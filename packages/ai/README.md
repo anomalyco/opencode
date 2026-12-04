@@ -3,8 +3,9 @@
 Schema-first APIs for text, images, video, decisions, and embeddings, built with Effect. Speech, transcription,
 extraction, and realtime voice are [experimental](#experimental).
 
-`@opencode/ai` is the Promise API: one managed runtime behind the LLM and media methods, plus asset helpers. `ai.file`
-and `ai.write` load `node:fs/promises` on first use, so no Effect `FileSystem` is needed:
+`@opencode/ai` is the Promise API: plain Promises and `AsyncIterable`s, no Effect types. One managed runtime runs the
+text and media methods, plus asset helpers. `ai.file` and `ai.write` load `node:fs/promises` on first use, so no
+Effect `FileSystem` is needed:
 
 ```ts
 import { ai, Message } from "@opencode/ai"
@@ -22,6 +23,23 @@ await ai.write(generated.images[0], "./lighthouse.png") // also ai.file(path), a
 for await (const event of ai.stream(ai.request(input))) {
   // StreamEvent
 }
+```
+
+`ai` sends requests with `globalThis.fetch`. `AI.make` builds a client with its own `fetch` and client-wide
+`middleware`; timeouts and polling intervals are milliseconds:
+
+```ts
+import { AI } from "@opencode/ai"
+
+const client = AI.make({
+  fetch: myFetch,
+  middleware: async (request, next) => {
+    request.headers.set("x-team", "search")
+    return next(request)
+  },
+})
+await client.text({ model: openai.model("gpt-4o-mini"), prompt: "Hello", http: { timeout: 30_000 } })
+await client.dispose()
 ```
 
 The Effect API lives at `@opencode/ai/effect`. Its `ai` has the same namespaces and methods, returning `Effect` or
@@ -285,7 +303,7 @@ const logged = RequestExecutor.middleware((request, next) =>
   Effect.log(`${request.method} ${request.url}`).pipe(Effect.andThen(next(request))),
 )
 
-const everything = AI.layerWith(logged) // or, from `@opencode/ai`, AI.make({ layer: logged })
+const everything = AI.layerWith(logged) // or, from `@opencode/ai`, AI.make({ middleware }) with a FetchMiddleware
 ```
 
 To hook only some calls, such as adding a per-user header, scope middleware to them. It runs on every provider request
@@ -1259,8 +1277,8 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 - **`Generation`** — provider-neutral handle for an in-flight media generation (`await`, `refresh`, `cancel`, `events`) used by queued media routes.
 - **`ai.decision.request` / `ai.decision.generate`** — typed predicate, choice, and score questions over text, JSON, and media input.
 - **`ai.embedding.request` / `ai.embedding.generate`** — one vector per text or media value, with optional `dimensions` and `inputType`.
-- **`AI`** — one Effect service for every operation: text as `stream`, `generate` and `compact`, and media grouped as `image`, `video`, `speech`, `transcription`, `decision` and `embedding`. `AI.stream` and `AI.generate` run a prepared `LLMRequest` through it. `AI.layer` requires `RequestExecutor.Service`; `AI.layerWith(executor)` and `AI.fetchLayer` provide `AI` and the executor in one layer.
-- **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `stream`, `loop`, `compact`, `canCompact`) at the top level plus `image`, `decision`, `embedding` and `video` (plus `experimental.speech` and `experimental.transcription`) as Promise / `AsyncIterable` APIs, `run(effect)` for any package Effect, plus `file`, `write`, `bytes`, `base64`, and `materialize` for assets. `AI.make({ layer? })` builds a client over a custom executor. The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
+- **`AI`** — one Effect service for every operation: text as `stream`, `generate` and `compact`, and media grouped as `image`, `video`, `speech`, `transcription`, `decision` and `embedding`. `ai.*` from `@opencode/ai/effect` runs through it. `AI.layer` requires `RequestExecutor.Service`; `AI.layerWith(executor)` and `AI.fetchLayer` provide `AI` and the executor in one layer.
+- **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `stream`, `loop`, `compact`, `canCompact`) at the top level plus `image`, `decision`, `embedding` and `video` (plus `experimental.speech` and `experimental.transcription`) as Promise / `AsyncIterable` APIs, plus `file`, `write`, `bytes`, `base64`, and `materialize` for assets. `AI.make({ fetch?, middleware? })` builds a client with its own `fetch` and client-wide `middleware`. The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
 - **`@opencode/ai/experimental`** — APIs that may change without compatibility guarantees: `Speech`, `Transcription`, `Extraction`, and `Realtime`. See [Experimental](#experimental).
 
 ## Experimental
@@ -1443,11 +1461,12 @@ Extraction models read typed values out of text instead of answering questions w
 match; other types are sent and answered as-is. Only Cloudflare's Clairic serves it today.
 
 ```ts
-import { ai } from "@opencode/ai"
+import { Effect } from "effect"
+import { AI } from "@opencode/ai/effect"
 import { Extraction } from "@opencode/ai/experimental"
 import { CloudflareWorkersAI } from "@opencode/ai/providers"
 
-const response = await ai.run(
+const response = await Effect.runPromise(
   Extraction.generate({
     model: CloudflareWorkersAI.extractionModel("@cf/cloudflare/clairic", { accountId }),
     input: "Invoice INV-2291, issued 2026-09-02, net 30. Total $1,080.00. Contact: Dana Ruiz, Priya Shah.",
@@ -1457,15 +1476,15 @@ const response = await ai.run(
       total: { type: "number", decimals: 2, unit: "USD" },
       contacts: { type: "list", items: "text" },
     },
-  }),
+  }).pipe(Effect.provide(AI.fetchLayer)),
 )
 response.answers.total.value // 1080, or null when the input does not say
 ```
 
 Value answers carry `guess`, `nullProbability` and `confidence`; text answers carry a `span` into `input`. Estimates and
 forecasts return `median`, `p10` and `p90`. Field options other than `type`, `instructions` and `nullThreshold` go to
-Clairic as written. Effect users provide `RequestExecutor.fetchLayer` (or `AI.fetchLayer`). Images are not supported
-yet.
+Clairic as written. Extraction is Effect-only: provide `AI.fetchLayer` (or `RequestExecutor.fetchLayer`). Images are
+not supported yet.
 
 ## Testing
 
@@ -1536,8 +1555,8 @@ const layer = TestAI.layer({
 
 `TestAI.make(implementation)` returns the same service value without a layer.
 
-Other modalities and the Promise client have no scripted test double. Test them over a custom executor layer, such as
-`AI.make({ layer })`, that answers the HTTP requests.
+Other modalities and the Promise client have no scripted test double. Test them with a `fetch` that answers the HTTP
+requests: `AI.layerWith(executor)` for the Effect API, `AI.make({ fetch })` for the Promise API.
 
 ## Provider compaction
 
@@ -1614,7 +1633,7 @@ Enable OpenAI compaction with typed provider options:
 
 ```ts
 import { Effect } from "effect"
-import { ai, AI, Message } from "@opencode/ai/effect"
+import { ai, Message } from "@opencode/ai/effect"
 import { OpenAI } from "@opencode/ai/providers"
 
 const request = ai.request({
@@ -1625,7 +1644,7 @@ const request = ai.request({
   },
 })
 const continued = Effect.gen(function* () {
-  const response = yield* AI.generate(request)
+  const response = yield* ai.generate(request)
   return { ...request, messages: [...request.messages, response.message, Message.user("Continue")] }
 })
 ```

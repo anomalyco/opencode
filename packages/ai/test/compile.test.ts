@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Ref, Schema } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
-import { AI, ai, LanguageModel, Message, ToolCallPart, ToolDefinition, ToolNamespace, TextPart } from "../src/effect.js"
+import { ai, LanguageModel, Message, ToolCallPart, ToolDefinition, ToolNamespace, TextPart } from "../src/effect.js"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
 import { BedrockConverse } from "../src/protocols/bedrock-converse.js"
 import { CohereChat } from "../src/protocols/cohere-chat.js"
@@ -337,138 +337,144 @@ describe("request option precedence", () => {
   )
 
   it.effect("applies model HTTP defaults before request HTTP overlays", () =>
-    AI.generate(
-      ai.request({
-        model: LanguageModel.make({
-          id: "gpt-4o-mini",
-          provider: "openai",
-          api: OpenAIChat.api.with({
-            baseURL: "https://api.openai.test/v1/",
-            auth: Auth.bearer("fresh-key"),
-            options: {
-              http: {
-                headers: { "x-route": "route", "x-shared": "route" },
-                body: { metadata: { route: true, shared: "route" }, value: "route" },
-                query: { route: "1", shared: "route" },
-              },
-            },
-          }),
-          options: {
-            http: {
-              headers: { "x-model": "model", "x-shared": "model" },
-              body: { metadata: { model: true, shared: "model" }, value: "model" },
-              query: { model: "1", shared: "model" },
-            },
-          },
-        }),
-        prompt: "Say hello.",
-        http: {
-          headers: { "x-request": "request" },
-          body: { metadata: { request: true }, value: null },
-          query: { request: "1" },
-        },
-      }),
-    ).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-            expect(web.url).toBe("https://api.openai.test/v1/chat/completions?route=1&shared=model&model=1&request=1")
-            expect(web.headers.get("authorization")).toBe("Bearer fresh-key")
-            expect(web.headers.get("x-route")).toBe("route")
-            expect(web.headers.get("x-model")).toBe("model")
-            expect(web.headers.get("x-request")).toBe("request")
-            expect(web.headers.get("x-shared")).toBe("model")
-            expect(decodeJson(input.text)).toMatchObject({
-              metadata: { route: true, model: true, request: true, shared: "model" },
-              value: null,
-            })
-            return input.respond(sseEvents(deltaChunk({}, "stop")), {
-              headers: { "content-type": "text/event-stream" },
-            })
-          }),
-        ),
-      ),
-    ),
-  )
-
-  it.effect("transforms the final HTTP request after serialization and authentication", () =>
-    AI.generate(
-      ai.request({
-        model: LanguageModel.make({
-          id: "gpt-4o-mini",
-          provider: "openai",
-          api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("fresh-key") }),
-        }),
-        prompt: "Say hello.",
-      }),
-      {
-        http: (request, handler) =>
-          Effect.gen(function* () {
-            return yield* handler(
-              request.pipe(
-                HttpClientRequest.setUrl("https://proxy.test/v1/chat/completions"),
-                HttpClientRequest.setMethod("PUT"),
-                HttpClientRequest.setHeader("x-plugin", "transformed"),
-                HttpClientRequest.bodyText(JSON.stringify({ transformed: true }), "application/custom+json"),
-              ),
-            )
-          }),
-      },
-    ).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-            expect(web.url).toBe("https://proxy.test/v1/chat/completions")
-            expect(web.method).toBe("PUT")
-            expect(web.headers.get("x-plugin")).toBe("transformed")
-            expect(web.headers.get("content-type")).toBe("application/custom+json")
-            expect(decodeJson(input.text)).toEqual({ transformed: true })
-            return input.respond(sseEvents(deltaChunk({}, "stop")), {
-              headers: { "content-type": "text/event-stream" },
-            })
-          }),
-        ),
-      ),
-    ),
-  )
-
-  it.effect("transforms the HTTP response before protocol decoding", () =>
-    Effect.gen(function* () {
-      const response = yield* AI.generate(
+    ai
+      .generate(
         ai.request({
           model: LanguageModel.make({
             id: "gpt-4o-mini",
             provider: "openai",
-            api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
+            api: OpenAIChat.api.with({
+              baseURL: "https://api.openai.test/v1/",
+              auth: Auth.bearer("fresh-key"),
+              options: {
+                http: {
+                  headers: { "x-route": "route", "x-shared": "route" },
+                  body: { metadata: { route: true, shared: "route" }, value: "route" },
+                  query: { route: "1", shared: "route" },
+                },
+              },
+            }),
+            options: {
+              http: {
+                headers: { "x-model": "model", "x-shared": "model" },
+                body: { metadata: { model: true, shared: "model" }, value: "model" },
+                query: { model: "1", shared: "model" },
+              },
+            },
+          }),
+          prompt: "Say hello.",
+          http: {
+            headers: { "x-request": "request" },
+            body: { metadata: { request: true }, value: null },
+            query: { request: "1" },
+          },
+        }),
+      )
+      .pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+              expect(web.url).toBe("https://api.openai.test/v1/chat/completions?route=1&shared=model&model=1&request=1")
+              expect(web.headers.get("authorization")).toBe("Bearer fresh-key")
+              expect(web.headers.get("x-route")).toBe("route")
+              expect(web.headers.get("x-model")).toBe("model")
+              expect(web.headers.get("x-request")).toBe("request")
+              expect(web.headers.get("x-shared")).toBe("model")
+              expect(decodeJson(input.text)).toMatchObject({
+                metadata: { route: true, model: true, request: true, shared: "model" },
+                value: null,
+              })
+              return input.respond(sseEvents(deltaChunk({}, "stop")), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
+        ),
+      ),
+  )
+
+  it.effect("transforms the final HTTP request after serialization and authentication", () =>
+    ai
+      .generate(
+        ai.request({
+          model: LanguageModel.make({
+            id: "gpt-4o-mini",
+            provider: "openai",
+            api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("fresh-key") }),
           }),
           prompt: "Say hello.",
         }),
         {
           http: (request, handler) =>
             Effect.gen(function* () {
-              const response = yield* handler(request)
-              return HttpClientResponse.fromWeb(
-                response.request,
-                new Response((yield* response.text).replace("network", "hooked"), {
-                  status: response.status,
-                  headers: response.headers,
-                }),
+              return yield* handler(
+                request.pipe(
+                  HttpClientRequest.setUrl("https://proxy.test/v1/chat/completions"),
+                  HttpClientRequest.setMethod("PUT"),
+                  HttpClientRequest.setHeader("x-plugin", "transformed"),
+                  HttpClientRequest.bodyText(JSON.stringify({ transformed: true }), "application/custom+json"),
+                ),
               )
             }),
         },
-      ).pipe(
+      )
+      .pipe(
         Effect.provide(
           dynamicResponse((input) =>
-            Effect.succeed(
-              input.respond(sseEvents(deltaChunk({ content: "network" }, "stop")), {
+            Effect.gen(function* () {
+              const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+              expect(web.url).toBe("https://proxy.test/v1/chat/completions")
+              expect(web.method).toBe("PUT")
+              expect(web.headers.get("x-plugin")).toBe("transformed")
+              expect(web.headers.get("content-type")).toBe("application/custom+json")
+              expect(decodeJson(input.text)).toEqual({ transformed: true })
+              return input.respond(sseEvents(deltaChunk({}, "stop")), {
                 headers: { "content-type": "text/event-stream" },
-              }),
-            ),
+              })
+            }),
           ),
         ),
-      )
+      ),
+  )
+
+  it.effect("transforms the HTTP response before protocol decoding", () =>
+    Effect.gen(function* () {
+      const response = yield* ai
+        .generate(
+          ai.request({
+            model: LanguageModel.make({
+              id: "gpt-4o-mini",
+              provider: "openai",
+              api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
+            }),
+            prompt: "Say hello.",
+          }),
+          {
+            http: (request, handler) =>
+              Effect.gen(function* () {
+                const response = yield* handler(request)
+                return HttpClientResponse.fromWeb(
+                  response.request,
+                  new Response((yield* response.text).replace("network", "hooked"), {
+                    status: response.status,
+                    headers: response.headers,
+                  }),
+                )
+              }),
+          },
+        )
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
+              Effect.succeed(
+                input.respond(sseEvents(deltaChunk({ content: "network" }, "stop")), {
+                  headers: { "content-type": "text/event-stream" },
+                }),
+              ),
+            ),
+          ),
+        )
 
       expect(Message.text(response.message)).toBe("hooked")
     }),
@@ -477,37 +483,39 @@ describe("request option precedence", () => {
   it.effect("can inspect an error response and retry the native request", () =>
     Effect.gen(function* () {
       const attempts = yield* Ref.make(0)
-      const response = yield* AI.generate(
-        ai.request({
-          model: LanguageModel.make({
-            id: "gpt-4o-mini",
-            provider: "openai",
-            api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("stale") }),
+      const response = yield* ai
+        .generate(
+          ai.request({
+            model: LanguageModel.make({
+              id: "gpt-4o-mini",
+              provider: "openai",
+              api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("stale") }),
+            }),
+            prompt: "Say hello.",
           }),
-          prompt: "Say hello.",
-        }),
-        {
-          http: (request, handler) =>
-            Effect.gen(function* () {
-              const response = yield* handler(request)
-              expect(response.status).toBe(401)
-              return yield* handler(HttpClientRequest.setHeader(request, "authorization", "Bearer refreshed"))
-            }),
-        },
-      ).pipe(
-        Effect.provide(
-          dynamicResponse((input) =>
-            Effect.gen(function* () {
-              yield* Ref.update(attempts, (value) => value + 1)
-              if (input.request.headers.authorization !== "Bearer refreshed")
-                return input.respond("unauthorized", { status: 401 })
-              return input.respond(sseEvents(deltaChunk({ content: "retried" }, "stop")), {
-                headers: { "content-type": "text/event-stream" },
-              })
-            }),
+          {
+            http: (request, handler) =>
+              Effect.gen(function* () {
+                const response = yield* handler(request)
+                expect(response.status).toBe(401)
+                return yield* handler(HttpClientRequest.setHeader(request, "authorization", "Bearer refreshed"))
+              }),
+          },
+        )
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
+              Effect.gen(function* () {
+                yield* Ref.update(attempts, (value) => value + 1)
+                if (input.request.headers.authorization !== "Bearer refreshed")
+                  return input.respond("unauthorized", { status: 401 })
+                return input.respond(sseEvents(deltaChunk({ content: "retried" }, "stop")), {
+                  headers: { "content-type": "text/event-stream" },
+                })
+              }),
+            ),
           ),
-        ),
-      )
+        )
 
       expect(Message.text(response.message)).toBe("retried")
       expect(yield* Ref.get(attempts)).toBe(2)
@@ -515,99 +523,105 @@ describe("request option precedence", () => {
   )
 
   it.effect("sanitizes outbound JSON without an HTTP overlay", () =>
-    AI.generate(
-      ai.request({
-        model: LanguageModel.make({
-          id: "gpt-4o-mini",
-          provider: "openai",
-          api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
-        }),
-        prompt: "hello \uD800 \u{1F600}",
-      }),
-    ).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            expect(decodeJson(input.text)).toMatchObject({
-              messages: [{ role: "user", content: "hello \uFFFD \u{1F600}" }],
-            })
-            return input.respond(sseEvents(deltaChunk({}, "stop")), {
-              headers: { "content-type": "text/event-stream" },
-            })
+    ai
+      .generate(
+        ai.request({
+          model: LanguageModel.make({
+            id: "gpt-4o-mini",
+            provider: "openai",
+            api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
           }),
+          prompt: "hello \uD800 \u{1F600}",
+        }),
+      )
+      .pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              expect(decodeJson(input.text)).toMatchObject({
+                messages: [{ role: "user", content: "hello \uFFFD \u{1F600}" }],
+              })
+              return input.respond(sseEvents(deltaChunk({}, "stop")), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
         ),
       ),
-    ),
   )
 
   it.effect("sanitizes unpaired surrogates throughout outbound JSON", () =>
-    AI.generate(
-      ai.request({
-        model: LanguageModel.make({
-          id: "gpt-4o-mini",
-          provider: "openai",
-          api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
-        }),
-        system: "system \uD800 \u{1F600}",
-        messages: [
-          Message.user("user \uDC00"),
-          Message.assistant([
-            TextPart.make("assistant \uD800"),
-            ToolCallPart.make({ id: "call_1", name: "lookup", input: { query: "input \uDC00" } }),
-          ]),
-          Message.tool({ id: "call_1", name: "lookup", result: { output: "result \uD800" } }),
-        ],
-        http: { body: { metadata: { "key\uD800": ["overlay \uDC00", "valid \u{1F600}"] } } },
-      }),
-    ).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            expect(decodeJson(input.text)).toMatchObject({
-              messages: [
-                { role: "system", content: "system \uFFFD \u{1F600}" },
-                { role: "user", content: "user \uFFFD" },
-                {
-                  role: "assistant",
-                  content: "assistant \uFFFD",
-                  tool_calls: [{ function: { arguments: '{"query":"input \uFFFD"}' } }],
-                },
-                { role: "tool", content: '{"output":"result \uFFFD"}' },
-              ],
-              metadata: { "key\uFFFD": ["overlay \uFFFD", "valid \u{1F600}"] },
-            })
-            return input.respond(sseEvents(deltaChunk({}, "stop")), {
-              headers: { "content-type": "text/event-stream" },
-            })
+    ai
+      .generate(
+        ai.request({
+          model: LanguageModel.make({
+            id: "gpt-4o-mini",
+            provider: "openai",
+            api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
           }),
+          system: "system \uD800 \u{1F600}",
+          messages: [
+            Message.user("user \uDC00"),
+            Message.assistant([
+              TextPart.make("assistant \uD800"),
+              ToolCallPart.make({ id: "call_1", name: "lookup", input: { query: "input \uDC00" } }),
+            ]),
+            Message.tool({ id: "call_1", name: "lookup", result: { output: "result \uD800" } }),
+          ],
+          http: { body: { metadata: { "key\uD800": ["overlay \uDC00", "valid \u{1F600}"] } } },
+        }),
+      )
+      .pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              expect(decodeJson(input.text)).toMatchObject({
+                messages: [
+                  { role: "system", content: "system \uFFFD \u{1F600}" },
+                  { role: "user", content: "user \uFFFD" },
+                  {
+                    role: "assistant",
+                    content: "assistant \uFFFD",
+                    tool_calls: [{ function: { arguments: '{"query":"input \uFFFD"}' } }],
+                  },
+                  { role: "tool", content: '{"output":"result \uFFFD"}' },
+                ],
+                metadata: { "key\uFFFD": ["overlay \uFFFD", "valid \u{1F600}"] },
+              })
+              return input.respond(sseEvents(deltaChunk({}, "stop")), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
         ),
       ),
-    ),
   )
 
   it.effect("applies raw body overlays after protocol lowering", () =>
-    AI.generate(
-      ai.request({
-        model: LanguageModel.make({
-          id: "gpt-4o-mini",
-          provider: "openai",
-          api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
-        }),
-        prompt: "Say hello.",
-        http: { body: { model: "gpt-5", messages: [], tools: [] } },
-      }),
-    ).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            expect(decodeJson(input.text)).toMatchObject({ model: "gpt-5", messages: [], tools: [] })
-            return input.respond(sseEvents(deltaChunk({}, "stop")), {
-              headers: { "content-type": "text/event-stream" },
-            })
+    ai
+      .generate(
+        ai.request({
+          model: LanguageModel.make({
+            id: "gpt-4o-mini",
+            provider: "openai",
+            api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
           }),
+          prompt: "Say hello.",
+          http: { body: { model: "gpt-5", messages: [], tools: [] } },
+        }),
+      )
+      .pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              expect(decodeJson(input.text)).toMatchObject({ model: "gpt-5", messages: [], tools: [] })
+              return input.respond(sseEvents(deltaChunk({}, "stop")), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
         ),
       ),
-    ),
   )
 
   it.effect("uses the Anthropic default before call maxTokens", () =>

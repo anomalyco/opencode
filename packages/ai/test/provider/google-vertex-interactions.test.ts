@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Redacted } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { AI, ai, LanguageModel, Message, ToolCallPart } from "../../src/effect.js"
+import { ai, LanguageModel, Message, ToolCallPart } from "../../src/effect.js"
 import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -79,29 +79,33 @@ describe("Google Vertex Interactions", () => {
 
   it.effect("uses the project-free Express endpoint with API-key auth", () =>
     Effect.gen(function* () {
-      yield* AI.generate(
-        ai.request({
-          model: GoogleVertex.googleVertex({ apiKey: "vertex-key" }).model("gemini-3.8-flash", { api: "interactions" }),
-          prompt: "Say hello.",
-        }),
-      ).pipe(
-        Effect.provide(
-          dynamicResponse((input) =>
-            Effect.sync(() => {
-              expect(input.request.url).toBe(
-                "https://aiplatform.googleapis.com/v1beta1/locations/global/interactions?alt=sse",
-              )
-              expect(input.request.headers["x-goog-api-key"]).toBe("vertex-key")
-              expect(input.request.headers).not.toHaveProperty("authorization")
-              expect(input.request.headers).not.toHaveProperty("x-vertex-ai-llm-shared-request-type")
-              return input.respond(
-                sseEvents({ event_type: "interaction.completed", interaction: { status: "completed" } }),
-                { headers: { "content-type": "text/event-stream" } },
-              )
+      yield* ai
+        .generate(
+          ai.request({
+            model: GoogleVertex.googleVertex({ apiKey: "vertex-key" }).model("gemini-3.8-flash", {
+              api: "interactions",
             }),
+            prompt: "Say hello.",
+          }),
+        )
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
+              Effect.sync(() => {
+                expect(input.request.url).toBe(
+                  "https://aiplatform.googleapis.com/v1beta1/locations/global/interactions?alt=sse",
+                )
+                expect(input.request.headers["x-goog-api-key"]).toBe("vertex-key")
+                expect(input.request.headers).not.toHaveProperty("authorization")
+                expect(input.request.headers).not.toHaveProperty("x-vertex-ai-llm-shared-request-type")
+                return input.respond(
+                  sseEvents({ event_type: "interaction.completed", interaction: { status: "completed" } }),
+                  { headers: { "content-type": "text/event-stream" } },
+                )
+              }),
+            ),
           ),
-        ),
-      )
+        )
     }),
   )
 
@@ -117,7 +121,7 @@ describe("Google Vertex Interactions", () => {
         }),
       })
       const headers: string[] = []
-      yield* Effect.forEach(["First.", "Second."], (prompt) => AI.generate(ai.request({ model, prompt }))).pipe(
+      yield* Effect.forEach(["First.", "Second."], (prompt) => ai.generate(ai.request({ model, prompt }))).pipe(
         Effect.provide(
           dynamicResponse((input) =>
             Effect.sync(() => {
@@ -179,7 +183,7 @@ describe("Google Vertex Interactions", () => {
         api: "interactions",
       })
       const generate = (...events: ReadonlyArray<unknown>) =>
-        AI.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(fixedResponse(sseEvents(...events))))
+        ai.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(fixedResponse(sseEvents(...events))))
       const response = yield* generate(
         { event_type: "step.start", index: 0, step: { type: "model_output" } },
         { event_type: "interaction.heartbeat" },
@@ -217,10 +221,9 @@ describe("Google Vertex Interactions", () => {
       ]
       for (const item of cases) {
         const event = { event_type: "interaction.completed", interaction: { status: "failed", errors: item.errors } }
-        const error = yield* AI.generate(ai.request({ model, prompt: "Hi" })).pipe(
-          Effect.provide(fixedResponse(sseEvents(event))),
-          Effect.flip,
-        )
+        const error = yield* ai
+          .generate(ai.request({ model, prompt: "Hi" }))
+          .pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
         expect([error.reason._tag, error.reason.message, error.reason.body]).toEqual([
           item.tag,
           item.message,

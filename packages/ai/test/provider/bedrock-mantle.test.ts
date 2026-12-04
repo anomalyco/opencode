@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { AI, ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -98,7 +98,7 @@ describe("Amazon Bedrock Mantle provider", () => {
         configured.model("openai.gpt-oss-120b", { api: "responses" }),
         configured.model("anthropic.claude-opus-4-8", { api: "messages" }),
       ]) {
-        yield* AI.generate(ai.request({ model: selected, prompt: "Hi" })).pipe(
+        yield* ai.generate(ai.request({ model: selected, prompt: "Hi" })).pipe(
           Effect.provide(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -149,7 +149,7 @@ describe("Amazon Bedrock Mantle provider", () => {
       const model = AmazonBedrock.amazonBedrock({ region: "us-west-1" }).model("openai.gpt-oss-120b", {
         api: "responses",
       })
-      yield* AI.generate(ai.request({ model, prompt: "Hi" })).pipe(
+      yield* ai.generate(ai.request({ model, prompt: "Hi" })).pipe(
         Effect.provide(
           dynamicResponse((input) =>
             Effect.gen(function* () {
@@ -182,7 +182,7 @@ describe("Amazon Bedrock Mantle provider", () => {
         apiKey: "test-key",
         baseURL: "https://mantle.test/v1",
       }).model("openai.gpt-oss-safeguard-20b", { api: "chat-completions" })
-      yield* AI.generate(ai.request({ model, prompt: "Hi" })).pipe(
+      yield* ai.generate(ai.request({ model, prompt: "Hi" })).pipe(
         Effect.provide(
           dynamicResponse((input) =>
             Effect.gen(function* () {

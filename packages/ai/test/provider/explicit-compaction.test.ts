@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { AI, ai, LanguageModel, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, LanguageModel, Message, ToolDefinition } from "../../src/effect.js"
 import { Api } from "../../src/api.js"
 import { Auth } from "../../src/route/auth.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
@@ -93,7 +93,7 @@ testEffect(
         return next(request)
       },
     }
-    yield* AI.generate(request, options)
+    yield* ai.generate(request, options)
     yield* ai.compact(request, options)
     expect(headers).toEqual(["fixture", "fixture"])
     expect(middleware).toEqual(["/fixture/responses", "/fixture/responses/compact"])
@@ -158,7 +158,7 @@ for (const model of [
           model.provider === "xai" ? "UnsupportedOperation" : "InvalidRequest",
         ],
       ] as const) {
-        const error = yield* AI.generate(candidate).pipe(Effect.flip)
+        const error = yield* ai.generate(candidate).pipe(Effect.flip)
         expect(error.reason._tag).toBe(tag)
         if (candidate.tools.length > 0) {
           const compactError = yield* ai.compact(candidate).pipe(Effect.flip)
@@ -259,7 +259,7 @@ for (const model of [
       expect(compacted.replacement[4]?.content.map((part) => part.type)).toEqual(["media", "media", "media"])
       const codec = Schema.fromJsonString(Schema.Array(Message))
       const messages = Schema.decodeSync(codec)(Schema.encodeSync(codec)(compacted.replacement))
-      yield* AI.generate({ ...request, messages })
+      yield* ai.generate({ ...request, messages })
     }),
   )
 }
@@ -392,7 +392,7 @@ for (const model of [
       const compacted = yield* ai.compact(request)
       const codec = Schema.fromJsonString(Schema.Array(Message))
       const messages = Schema.decodeSync(codec)(Schema.encodeSync(codec)(compacted.replacement))
-      yield* AI.generate({ ...request, messages })
+      yield* ai.generate({ ...request, messages })
     }),
   )
 }
@@ -403,7 +403,7 @@ testEffect(fixedResponse("must not execute")).effect("xAI rejects automatic comp
       ...ai.request({ model: XAI.xai({ apiKey: "test" }).model("grok-4.6"), prompt: "hello" }),
       providerOptions: { contextManagement: [{ type: "compaction" }] },
     }
-    const error = yield* AI.generate(request).pipe(Effect.flip)
+    const error = yield* ai.generate(request).pipe(Effect.flip)
     expect(error.reason._tag).toBe("UnsupportedOperation")
     expect(error.message).toContain("ai.compact")
     if (error.reason._tag === "UnsupportedOperation") expect(error.reason.operation).toBe("in-band-compaction")
@@ -469,7 +469,7 @@ for (const model of [
       ])
       const codec = Schema.fromJsonString(Schema.Array(Message))
       const messages = Schema.decodeSync(codec)(Schema.encodeSync(codec)(compacted.replacement))
-      yield* AI.generate({ ...request, messages: [...messages, Message.user("continue")] })
+      yield* ai.generate({ ...request, messages: [...messages, Message.user("continue")] })
     }),
   )
 }

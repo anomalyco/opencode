@@ -7,7 +7,7 @@ import {
   GenerationOptions,
   type GenerationOptionsFields,
   LanguageModel,
-  type LLM,
+  type LLMRequestInput,
   type LLMRequest,
   type Media,
   type MediaPart,
@@ -86,7 +86,7 @@ export interface Input {
   readonly tools?: Tool.Snapshot
   readonly system: Array<SystemPart>
   readonly messages: Array<SessionRequestMessage>
-  readonly toolChoice?: LLM.LLMRequestInput["toolChoice"]
+  readonly toolChoice?: LLMRequestInput["toolChoice"]
   /** Only the durable runner may use a stateful WebSocket. */
   readonly webSocket?: "session"
   /** Prompt size, measured by the provider or estimated. The default output limit leaves room for it. */

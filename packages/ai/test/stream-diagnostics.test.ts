@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
-import { AI, ai, AIError, HttpContext, InvalidProviderOutputError, LanguageModel } from "../src/effect.js"
+import { ai, AIError, HttpContext, InvalidProviderOutputError, LanguageModel } from "../src/effect.js"
 import { Anthropic } from "../src/providers.js"
 import { Api } from "../src/api.js"
 import { Framing } from "../src/route/framing.js"
@@ -22,10 +22,9 @@ describe("Stream diagnostics", () => {
   it.effect("retains an entire invalid event and its validation cause", () =>
     Effect.gen(function* () {
       const frame = '{ "choices": "invalid", "diagnostic": { "detail": "original" } }'
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents(frame), { headers })),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents(frame), { headers })), Effect.flip)
 
       expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(error.reason.body).toBe(frame)
@@ -40,10 +39,9 @@ describe("Stream diagnostics", () => {
     Effect.gen(function* () {
       const frame =
         '{ "error": { "message": "Rate limit exceeded", "code": "rate_limit_exceeded", "debug": { "trace": "original" } }, "request_id": "req_original" }'
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents(frame), { headers })),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents(frame), { headers })), Effect.flip)
 
       expect(error.reason._tag).toBe("RateLimit")
       expect(error.message).toBe("Rate limit exceeded")
@@ -86,9 +84,11 @@ describe("Stream diagnostics", () => {
             },
           },
         }).with({ baseURL: "https://provider.test/v1" })
-        const error = yield* AI.generate(
-          ai.request({ model: LanguageModel.make({ id: "test", provider: "test", api: failing }), prompt: "Hello" }),
-        ).pipe(Effect.provide(fixedResponse(sseEvents(frame), { headers })), Effect.flip)
+        const error = yield* ai
+          .generate(
+            ai.request({ model: LanguageModel.make({ id: "test", provider: "test", api: failing }), prompt: "Hello" }),
+          )
+          .pipe(Effect.provide(fixedResponse(sseEvents(frame), { headers })), Effect.flip)
 
         expect(error.message).toBe("Parser failed")
         expect(error.reason.body).toBe(body ?? frame)
@@ -101,34 +101,36 @@ describe("Stream diagnostics", () => {
   it.effect("retains malformed assembled Anthropic hosted-tool arguments", () =>
     Effect.gen(function* () {
       const body = '{"query": BROKEN}'
-      const error = yield* AI.generate(
-        ai.request({
-          model: Anthropic.anthropic({ apiKey: "test", baseURL: "https://provider.test" }).model("claude"),
-          prompt: "Hello",
-        }),
-      ).pipe(
-        Effect.provide(
-          fixedResponse(
-            sseEvents(
-              { type: "message_start", message: { usage: { input_tokens: 5 } } },
-              {
-                type: "content_block_start",
-                index: 0,
-                content_block: { type: "server_tool_use", id: "srv1", name: "web_search" },
-              },
-              {
-                type: "content_block_delta",
-                index: 0,
-                delta: { type: "input_json_delta", partial_json: '{"query": ' },
-              },
-              { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "BROKEN}" } },
-              { type: "content_block_stop", index: 0 },
+      const error = yield* ai
+        .generate(
+          ai.request({
+            model: Anthropic.anthropic({ apiKey: "test", baseURL: "https://provider.test" }).model("claude"),
+            prompt: "Hello",
+          }),
+        )
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "message_start", message: { usage: { input_tokens: 5 } } },
+                {
+                  type: "content_block_start",
+                  index: 0,
+                  content_block: { type: "server_tool_use", id: "srv1", name: "web_search" },
+                },
+                {
+                  type: "content_block_delta",
+                  index: 0,
+                  delta: { type: "input_json_delta", partial_json: '{"query": ' },
+                },
+                { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "BROKEN}" } },
+                { type: "content_block_stop", index: 0 },
+              ),
+              { headers },
             ),
-            { headers },
           ),
-        ),
-        Effect.flip,
-      )
+          Effect.flip,
+        )
 
       expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(error.message).toContain("Invalid JSON input for anthropic-messages tool call web_search")
@@ -156,10 +158,9 @@ describe("Stream diagnostics", () => {
           transport: HttpTransport.httpJson({ framing: { id: "failure", frame: () => Stream.fail(failure) } }),
         },
       })
-      const error = yield* AI.generate(ai.request({ model: failing, prompt: "Hello" })).pipe(
-        Effect.provide(fixedResponse("wire bytes", { headers })),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(ai.request({ model: failing, prompt: "Hello" }))
+        .pipe(Effect.provide(fixedResponse("wire bytes", { headers })), Effect.flip)
 
       expect(error.reason.body).toBe(failure.reason.body)
       expect(error.reason.cause).toBe(cause)
@@ -172,7 +173,7 @@ describe("Stream diagnostics", () => {
   it.effect("retains the original read error after successful response headers", () =>
     Effect.gen(function* () {
       const cause = new Error("socket disconnected")
-      const error = yield* AI.generate(request).pipe(Effect.provide(truncatedStream([], cause)), Effect.flip)
+      const error = yield* ai.generate(request).pipe(Effect.provide(truncatedStream([], cause)), Effect.flip)
 
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read" })
       expect(error.reason.cause).toBe(cause)
@@ -183,7 +184,7 @@ describe("Stream diagnostics", () => {
 
   it.effect("retains successful response headers on an incomplete stream", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(Effect.provide(fixedResponse("", { headers })), Effect.flip)
+      const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse("", { headers })), Effect.flip)
 
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
       expect(error.reason.http?.headers).toEqual(headers)

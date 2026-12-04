@@ -2,13 +2,14 @@ import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { Api } from "../src/api.js"
-import { ai, AI, LanguageModel, StreamEvent } from "../src/effect.js"
+import { ai, LanguageModel, StreamEvent } from "../src/effect.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, observe, type Call } from "./lib/http.js"
 import { deltaChunk, usageChunk } from "./lib/openai-chunks.js"
+import { protocolStream } from "./lib/response.js"
 import { sseEvents } from "./lib/sse.js"
 
 const ChatCompletions = OpenAIChat.api
@@ -24,16 +25,18 @@ const response = sseEvents(
 const send = (request: ReturnType<typeof ai.request>) =>
   Effect.gen(function* () {
     const calls: Array<Call> = []
-    yield* AI.stream(request).pipe(
-      Stream.runCollect,
-      Effect.provide(
-        dynamicResponse((input) =>
-          observe(calls, input).pipe(
-            Effect.map(() => input.respond(response, { headers: { "content-type": "text/event-stream" } })),
+    yield* ai
+      .stream(request)
+      .pipe(
+        Stream.runCollect,
+        Effect.provide(
+          dynamicResponse((input) =>
+            observe(calls, input).pipe(
+              Effect.map(() => input.respond(response, { headers: { "content-type": "text/event-stream" } })),
+            ),
           ),
         ),
-      ),
-    )
+      )
     // Trace headers differ per request.
     return calls.map((call) => ({
       ...call,
@@ -146,7 +149,7 @@ describe("Api.make", () => {
 
   it.effect("streams the function's events", () =>
     Effect.gen(function* () {
-      const events = yield* AI.stream(ai.request({ model, prompt: "hi", includeRaw: true })).pipe(
+      const events = yield* protocolStream(ai.request({ model, prompt: "hi", includeRaw: true })).pipe(
         Stream.runCollect,
         Effect.provide(dynamicResponse(() => Effect.die("custom APIs send no HTTP"))),
       )
@@ -178,18 +181,20 @@ describe("Api.make", () => {
             ),
         }),
       })
-      const events = yield* AI.stream(ai.request({ model: fetching, prompt: "hi" }), {
-        http: (request, handler) => handler(HttpClientRequest.setHeader(request, "x-middleware", "applied")),
-      }).pipe(
-        Stream.runCollect,
-        Effect.provide(
-          dynamicResponse((input) =>
-            observe(calls, input).pipe(
-              Effect.map(({ call }) => input.respond(call.headers.get("x-middleware") ?? "missing")),
+      const events = yield* ai
+        .stream(ai.request({ model: fetching, prompt: "hi" }), {
+          http: (request, handler) => handler(HttpClientRequest.setHeader(request, "x-middleware", "applied")),
+        })
+        .pipe(
+          Stream.runCollect,
+          Effect.provide(
+            dynamicResponse((input) =>
+              observe(calls, input).pipe(
+                Effect.map(({ call }) => input.respond(call.headers.get("x-middleware") ?? "missing")),
+              ),
             ),
           ),
-        ),
-      )
+        )
       expect(calls.map((call) => call.url)).toEqual(["https://custom.test/v1/answer"])
       expect(Array.from(events)[0]).toMatchObject({ text: "applied" })
     }),
@@ -216,11 +221,13 @@ describe("Api.make", () => {
           stream: () => Stream.make(StreamEvent.textDelta({ id: "t", text: "x" })),
         }),
       })
-      const error = yield* AI.stream(ai.request({ model: unfinished, prompt: "hi" })).pipe(
-        Stream.runCollect,
-        Effect.flip,
-        Effect.provide(dynamicResponse(() => Effect.die("custom APIs send no HTTP"))),
-      )
+      const error = yield* ai
+        .stream(ai.request({ model: unfinished, prompt: "hi" }))
+        .pipe(
+          Stream.runCollect,
+          Effect.flip,
+          Effect.provide(dynamicResponse(() => Effect.die("custom APIs send no HTTP"))),
+        )
       expect(error.reason).toMatchObject({ classification: "incomplete-stream" })
     }),
   )

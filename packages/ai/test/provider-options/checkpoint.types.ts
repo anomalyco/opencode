@@ -136,18 +136,19 @@ if (ai.canCompact(dynamic)) {
 // @ts-expect-error A dynamic model override cannot preserve trigger support.
 ai.compact({ ...request, ...patch }, { mechanism: "trigger" })
 
-void AI.ai.compact(request).then((result) => result satisfies CompactionResponse)
-void AI.ai.compact(request, { mechanism: "trigger", webSocket, signal: AbortSignal.timeout(1) }).then((result) => {
+const client = AI.make()
+void client.compact(request).then((result) => result satisfies CompactionResponse)
+void client.compact(request, { mechanism: "trigger", signal: AbortSignal.timeout(1) }).then((result) => {
   result satisfies CompactionCheckpointResponse
   // @ts-expect-error A trigger does not return replacement history.
   result.replacement
 })
-// @ts-expect-error Endpoint compaction does not accept a WebSocket executor.
-void AI.ai.compact(request, { webSocket })
+// @ts-expect-error The Promise API takes no Effect-typed WebSocket executor.
+void client.compact(request, { mechanism: "trigger", webSocket })
 // @ts-expect-error Azure must not inherit OpenAI's trigger operation.
-void AI.ai.compact(ai.request({ model: azure, prompt: "Hello" }), { mechanism: "trigger" })
+void client.compact(ai.request({ model: azure, prompt: "Hello" }), { mechanism: "trigger" })
 // @ts-expect-error OpenAI Chat does not expose explicit compaction.
-void AI.ai.compact(unsupported.openai)
+void client.compact(unsupported.openai)
 // @ts-expect-error Dynamic models must be narrowed.
-void AI.ai.compact(dynamic)
-if (ai.canCompact(dynamic, { mechanism: "trigger" })) void AI.ai.compact(dynamic, { mechanism: "trigger" })
+void client.compact(dynamic)
+if (ai.canCompact(dynamic, { mechanism: "trigger" })) void client.compact(dynamic, { mechanism: "trigger" })

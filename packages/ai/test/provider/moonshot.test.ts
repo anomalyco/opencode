@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { AI, ai, LanguageModel, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { ai, LanguageModel, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { Moonshot } from "../../src/providers/moonshot.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
@@ -75,27 +75,29 @@ it.effect("Moonshot preserves default reasoning across model IDs on custom endpo
 )
 
 it.effect("Moonshot honors fallback credentials and final HTTP body overlays", () =>
-  AI.generate(
-    ai.request({
-      model: Moonshot.moonshot({ reasoningEffort: "high" }).model("kimi-k3", { api: "responses" }),
-      prompt: "Hello",
-      providerOptions: { reasoningEffort: "low" },
-      http: { body: { reasoning: { effort: "max" }, future_option: true } },
-    }),
-  ).pipe(
-    Effect.provide(
-      dynamicResponse((input) =>
-        Effect.sync(() => {
-          expect(input.request.headers.authorization).toBe("Bearer fallback")
-          expect(JSON.parse(input.text)).toMatchObject({ reasoning: { effort: "max" }, future_option: true })
-          return input.respond(sseEvents({ type: "response.completed", response: {} }), {
-            headers: { "content-type": "text/event-stream" },
-          })
-        }),
+  ai
+    .generate(
+      ai.request({
+        model: Moonshot.moonshot({ reasoningEffort: "high" }).model("kimi-k3", { api: "responses" }),
+        prompt: "Hello",
+        providerOptions: { reasoningEffort: "low" },
+        http: { body: { reasoning: { effort: "max" }, future_option: true } },
+      }),
+    )
+    .pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.sync(() => {
+            expect(input.request.headers.authorization).toBe("Bearer fallback")
+            expect(JSON.parse(input.text)).toMatchObject({ reasoning: { effort: "max" }, future_option: true })
+            return input.respond(sseEvents({ type: "response.completed", response: {} }), {
+              headers: { "content-type": "text/event-stream" },
+            })
+          }),
+        ),
       ),
+      Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { MOONSHOTAI_API_KEY: "fallback" } }))),
     ),
-    Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { MOONSHOTAI_API_KEY: "fallback" } }))),
-  ),
 )
 
 it.effect("Moonshot lowers API-specific reasoning options without adding unrelated controls", () =>
@@ -199,24 +201,26 @@ it.effect("Moonshot retains unsigned and signed Messages reasoning and projects 
 )
 
 it.effect("Moonshot Responses uses HTTP even with a WebSocket executor", () =>
-  AI.generate(
-    ai.request({
-      model: Moonshot.moonshot({ apiKey: "fixture" }).model("kimi-k3", { api: "responses" }),
-      prompt: "Hello",
-    }),
-    {
-      webSocket: { execute: () => Effect.die("Unexpected WebSocket request") },
-    },
-  ).pipe(
-    Effect.provide(
-      dynamicResponse((input) =>
-        Effect.sync(() => {
-          expect(input.request.url).toBe("https://api.moonshot.ai/v1/responses")
-          return input.respond(sseEvents({ type: "response.completed", response: {} }), {
-            headers: { "content-type": "text/event-stream" },
-          })
-        }),
+  ai
+    .generate(
+      ai.request({
+        model: Moonshot.moonshot({ apiKey: "fixture" }).model("kimi-k3", { api: "responses" }),
+        prompt: "Hello",
+      }),
+      {
+        webSocket: { execute: () => Effect.die("Unexpected WebSocket request") },
+      },
+    )
+    .pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.sync(() => {
+            expect(input.request.url).toBe("https://api.moonshot.ai/v1/responses")
+            return input.respond(sseEvents({ type: "response.completed", response: {} }), {
+              headers: { "content-type": "text/event-stream" },
+            })
+          }),
+        ),
       ),
     ),
-  ),
 )

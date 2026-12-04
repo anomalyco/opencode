@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { AI, ai, LanguageModel, Message } from "../../src/effect.js"
+import { ai, LanguageModel, Message } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { OpenAI, Venice } from "../../src/providers.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -182,24 +182,26 @@ it.effect("Venice preserves opaque-only reasoning and does not eat an incomplete
 )
 
 it.effect("Venice encrypted trailers do not change the base OpenAI Chat protocol", () =>
-  AI.generate(
-    ai.request({
-      model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-4o", { api: "chat-completions" }),
-      prompt: "Hello",
-    }),
-  ).pipe(
-    Effect.provide(
-      fixedResponse(
-        sseEvents(
-          frame({ reasoning_content: "text __ENCRYPTED_REASONING__payload" }),
-          frame({ content: "42" }, "stop"),
+  ai
+    .generate(
+      ai.request({
+        model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-4o", { api: "chat-completions" }),
+        prompt: "Hello",
+      }),
+    )
+    .pipe(
+      Effect.provide(
+        fixedResponse(
+          sseEvents(
+            frame({ reasoning_content: "text __ENCRYPTED_REASONING__payload" }),
+            frame({ content: "42" }, "stop"),
+          ),
         ),
       ),
+      Effect.tap((response) =>
+        Effect.sync(() => expect(Message.reasoning(response.message)).toBe("text __ENCRYPTED_REASONING__payload")),
+      ),
     ),
-    Effect.tap((response) =>
-      Effect.sync(() => expect(Message.reasoning(response.message)).toBe("text __ENCRYPTED_REASONING__payload")),
-    ),
-  ),
 )
 
 it.effect("Venice keeps late Gemini signatures attached to the correct parallel call", () =>
@@ -315,7 +317,7 @@ it.effect("Venice merges signed Claude reasoning without losing its final signat
 )
 
 it.effect("Venice maps cache-write usage and retains the raw wire spelling", () =>
-  AI.generate(ai.request({ model, prompt: "Hello" })).pipe(
+  ai.generate(ai.request({ model, prompt: "Hello" })).pipe(
     Effect.provide(
       fixedResponse(
         sseEvents(frame({ content: "42" }, "stop"), {
@@ -350,7 +352,7 @@ it.effect("Venice maps cache-write usage and retains the raw wire spelling", () 
 
 it.effect("Venice surfaces HTTP string errors and streaming validation details without losing the payload", () =>
   Effect.gen(function* () {
-    const http = yield* AI.generate(ai.request({ model, prompt: "Hello" })).pipe(
+    const http = yield* ai.generate(ai.request({ model, prompt: "Hello" })).pipe(
       Effect.provide(
         fixedResponse('{"error":"Specified model not found"}', {
           status: 404,
@@ -365,10 +367,9 @@ it.effect("Venice surfaces HTTP string errors and streaming validation details w
       error: "Invalid request parameters",
       issues: [{ message: "Unsupported value", path: ["reasoning", "effort"] }],
     }
-    const streamed = yield* AI.generate(ai.request({ model, prompt: "Hello" })).pipe(
-      Effect.provide(fixedResponse(sseEvents(payload))),
-      Effect.result,
-    )
+    const streamed = yield* ai
+      .generate(ai.request({ model, prompt: "Hello" }))
+      .pipe(Effect.provide(fixedResponse(sseEvents(payload))), Effect.result)
     expect(streamed._tag).toBe("Failure")
     if (streamed._tag === "Failure") {
       expect(streamed.failure.message).toContain("reasoning.effort: Unsupported value")

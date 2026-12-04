@@ -2,7 +2,6 @@ import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
 import {
-  AI,
   ai,
   AIError,
   CacheHint,
@@ -1364,7 +1363,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("reports the cost the endpoint billed", () =>
     Effect.gen(function* () {
-      const response = yield* AI.generate(request).pipe(
+      const response = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1386,7 +1385,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("converts the GitHub Copilot billing on the message delta to USD", () =>
     Effect.gen(function* () {
-      const response = yield* AI.generate(request).pipe(
+      const response = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1440,20 +1439,22 @@ describe("Anthropic Messages route", () => {
 
   it.effect("requires message_stop before completing a streamed message", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(
-          fixedResponse(
-            sseEvents(
-              { type: "message_start", message: { usage: { input_tokens: 5 } } },
-              { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-              { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hello" } },
-              { type: "content_block_stop", index: 0 },
-              { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "message_start", message: { usage: { input_tokens: 5 } } },
+                { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+                { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hello" } },
+                { type: "content_block_stop", index: 0 },
+                { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+              ),
             ),
           ),
-        ),
-        Effect.flip,
-      )
+          Effect.flip,
+        )
 
       expect(error).toMatchObject({
         reason: { _tag: "InvalidProviderOutput", classification: "incomplete-stream" },
@@ -1533,17 +1534,19 @@ describe("Anthropic Messages route", () => {
 
   it.effect("rejects malformed recognized content block variants", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(
-          fixedResponse(
-            sseEvents(
-              { type: "message_start", message: { usage: { input_tokens: 5 } } },
-              { type: "content_block_start", index: 0, content_block: { type: "text", text: 42 } },
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "message_start", message: { usage: { input_tokens: 5 } } },
+                { type: "content_block_start", index: 0, content_block: { type: "text", text: 42 } },
+              ),
             ),
           ),
-        ),
-        Effect.flip,
-      )
+          Effect.flip,
+        )
 
       expect(error).toMatchObject({
         reason: { _tag: "InvalidProviderOutput" },
@@ -1554,18 +1557,20 @@ describe("Anthropic Messages route", () => {
 
   it.effect("rejects malformed recognized content delta variants", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(
-          fixedResponse(
-            sseEvents(
-              { type: "message_start", message: { usage: { input_tokens: 5 } } },
-              { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-              { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: 42 } },
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "message_start", message: { usage: { input_tokens: 5 } } },
+                { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+                { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: 42 } },
+              ),
             ),
           ),
-        ),
-        Effect.flip,
-      )
+          Effect.flip,
+        )
 
       expect(error).toMatchObject({
         reason: { _tag: "InvalidProviderOutput" },
@@ -1589,7 +1594,7 @@ describe("Anthropic Messages route", () => {
 
       yield* Effect.forEach(events, (event) =>
         Effect.gen(function* () {
-          const error = yield* AI.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
+          const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
 
           expect(error).toMatchObject({
             reason: { _tag: "InvalidProviderOutput" },
@@ -1602,10 +1607,9 @@ describe("Anthropic Messages route", () => {
 
   it.effect("rejects malformed recognized SSE events", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseRaw(sseNamedEvent("message_start", "[DONE]")))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseRaw(sseNamedEvent("message_start", "[DONE]")))), Effect.flip)
 
       expect(error).toMatchObject({
         reason: { _tag: "InvalidProviderOutput" },
@@ -1616,7 +1620,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("maps nullable input tokens and preserves unknown Anthropic usage fields", () =>
     Effect.gen(function* () {
-      const response = yield* AI.generate(request).pipe(
+      const response = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1880,7 +1884,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("maps context-window truncation to length", () =>
     Effect.gen(function* () {
-      const response = yield* AI.generate(request).pipe(
+      const response = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1902,17 +1906,19 @@ describe("Anthropic Messages route", () => {
 
   it.effect("preserves pause_turn while normalizing it to stop", () =>
     Effect.gen(function* () {
-      const response = yield* AI.generate(request).pipe(
-        Effect.provide(
-          fixedResponse(
-            sseEvents(
-              { type: "message_start", message: { usage: { input_tokens: 5 } } },
-              { type: "message_delta", delta: { stop_reason: "pause_turn" }, usage: { output_tokens: 1 } },
-              { type: "message_stop" },
+      const response = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "message_start", message: { usage: { input_tokens: 5 } } },
+                { type: "message_delta", delta: { stop_reason: "pause_turn" }, usage: { output_tokens: 1 } },
+                { type: "message_stop" },
+              ),
             ),
           ),
-        ),
-      )
+        )
 
       expect(response.finish).toEqual({ reason: "stop", raw: "pause_turn" })
     }),
@@ -1921,12 +1927,16 @@ describe("Anthropic Messages route", () => {
   it.effect("carries a refusal's explanation and category as the content-filter finish detail", () =>
     Effect.gen(function* () {
       const refusal = (stop_details: unknown) =>
-        AI.generate(request).pipe(
+        ai.generate(request).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents(
                 { type: "message_start", message: { usage: { input_tokens: 5 } } },
-                { type: "message_delta", delta: { stop_reason: "refusal", stop_details }, usage: { output_tokens: 0 } },
+                {
+                  type: "message_delta",
+                  delta: { stop_reason: "refusal", stop_details },
+                  usage: { output_tokens: 0 },
+                },
                 { type: "message_stop" },
               ),
             ),
@@ -2143,7 +2153,7 @@ describe("Anthropic Messages route", () => {
         { type: "content_block_stop", index: 0 },
       )
 
-      const error = yield* AI.generate(request).pipe(Effect.provide(fixedResponse(body)), Effect.flip)
+      const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(body)), Effect.flip)
 
       expect(error).toBeInstanceOf(AIError)
       expect(error.message).toContain("Invalid JSON input for anthropic-messages tool call web_search")
@@ -2152,12 +2162,14 @@ describe("Anthropic Messages route", () => {
 
   it.effect("fails with a typed provider error for stream error frames", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(
-          fixedResponse(sseEvents({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } })),
-        ),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(
+            fixedResponse(sseEvents({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } })),
+          ),
+          Effect.flip,
+        )
 
       expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "overloaded_error: Overloaded" })
     }),
@@ -2183,17 +2195,19 @@ describe("Anthropic Messages route", () => {
       )
       expect(response.text).toBe("OK")
 
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents({ error: { type: "overloaded_error", message: "Overloaded" } }))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(fixedResponse(sseEvents({ error: { type: "overloaded_error", message: "Overloaded" } }))),
+          Effect.flip,
+        )
       expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "overloaded_error: Overloaded" })
     }),
   )
 
   it.effect("classifies prompt-too-long provider errors", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
+      const error = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -2214,10 +2228,12 @@ describe("Anthropic Messages route", () => {
 
   it.effect("falls back to error type when no message is present", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents({ type: "error", error: { type: "overloaded_error", message: "" } }))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(fixedResponse(sseEvents({ type: "error", error: { type: "overloaded_error", message: "" } }))),
+          Effect.flip,
+        )
 
       expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "overloaded_error" })
     }),
@@ -2225,10 +2241,9 @@ describe("Anthropic Messages route", () => {
 
   it.effect("falls back to a stable default when error payload is absent", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents({ type: "error" }))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents({ type: "error" }))), Effect.flip)
 
       expect(error).toMatchObject({ reason: { _tag: "UnknownProvider" }, message: "Anthropic Messages stream error" })
     }),
@@ -2236,7 +2251,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("fails HTTP provider errors before stream parsing", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
+      const error = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse('{"type":"error","error":{"type":"invalid_request_error","message":"Bad request"}}', {
             status: 400,

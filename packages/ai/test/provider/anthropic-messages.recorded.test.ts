@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { AI, ai, AIError, Message, ToolCallPart } from "../../src/effect.js"
+import { ai, AIError, Message, ToolCallPart } from "../../src/effect.js"
 import * as Anthropic from "../../src/providers/anthropic.js"
 import { weatherToolName } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
@@ -33,7 +33,7 @@ const recorded = recordedTests({
 describe("Anthropic Messages sad-path recorded", () => {
   recorded.effect.with("rejects malformed assistant tool order", { tags: ["tool", "sad-path"] }, () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(malformedToolOrderRequest).pipe(Effect.flip)
+      const error = yield* ai.generate(malformedToolOrderRequest).pipe(Effect.flip)
 
       expect(error).toBeInstanceOf(AIError)
       expect(error.reason).toMatchObject({ _tag: "InvalidRequest" })

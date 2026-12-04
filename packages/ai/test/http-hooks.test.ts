@@ -2,12 +2,10 @@ import { describe, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect, Layer } from "effect"
-import { HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Effect } from "effect"
 import { AI, AIError, StreamEvent, Media, Message, type FetchMiddleware } from "../src/index.js"
-import { RequestExecutor } from "../src/route/executor.js"
 import { AssemblyAI, OpenAI, XAI } from "../src/providers.js"
-import { handlerLayer } from "./lib/http.js"
+import { handlerFetch } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 
 // Every Promise method that talks to a provider must send its requests through the caller's `middleware`. The
@@ -85,7 +83,6 @@ const providerCalls: Record<string, Call> = {
 // No provider request of their own: request builders, local folds and asset helpers. Downloads use the asset's own
 // `middleware` instead (see `Media.Asset`).
 const local = [
-  "run",
   "bytes",
   "base64",
   "materialize",
@@ -129,12 +126,8 @@ describe("fetch middleware", () => {
       const hooked: Array<string> = []
       const unhooked: Array<string> = []
       const ai = AI.make({
-        layer: RequestExecutor.layer.pipe(
-          Layer.provide(
-            handlerLayer((input) =>
-              Effect.sync(() => unhooked.push(input.request.url)).pipe(Effect.andThen(Effect.die("unhooked request"))),
-            ),
-          ),
+        fetch: handlerFetch((input) =>
+          Effect.sync(() => unhooked.push(input.request.url)).pipe(Effect.andThen(Effect.die("unhooked request"))),
         ),
       })
       // Answers 400 so the call stops at once: a transport failure would be retried.
@@ -156,7 +149,7 @@ describe("fetch middleware", () => {
   test("forwards a changed request and returns the provider's response for inspection", async () => {
     const headers: Array<string | null> = []
     const ai = AI.make({
-      layer: chatLayer((request) => {
+      fetch: chatFetch((request) => {
         headers.push(request.headers.get("x-user"))
         return new Response(chatBody, { headers: { "content-type": "text/event-stream", "x-request-id": "req_1" } })
       }),
@@ -176,10 +169,35 @@ describe("fetch middleware", () => {
     expect(Message.text(response.message)).toBe("Hello world")
   })
 
+  test("client middleware wraps every call, outside the call's own", async () => {
+    const order: Array<string> = []
+    const ai = AI.make({
+      fetch: chatFetch((request) => {
+        order.push(`fetch ${request.headers.get("x-client")} ${request.headers.get("x-call")}`)
+        return new Response(chatBody, { headers: { "content-type": "text/event-stream" } })
+      }),
+      middleware: async (request, next) => {
+        order.push(`client ${request.headers.get("x-call")}`)
+        request.headers.set("x-client", "1")
+        return next(request)
+      },
+    })
+    await ai.generate(chat)
+    await ai.generate(chat, {
+      middleware: (request, next) => {
+        order.push("call")
+        request.headers.set("x-call", "1")
+        return next(request)
+      },
+    })
+    await ai.dispose()
+    expect(order).toEqual(["client null", "fetch 1 null", "client null", "call", "fetch 1 1"])
+  })
+
   test("streams the response body through without buffering it", async () => {
     // Sends one delta and never finishes, so a buffered body would never yield it.
     const ai = AI.make({
-      layer: chatLayer(
+      fetch: chatFetch(
         () =>
           new Response(
             new ReadableStream({
@@ -205,7 +223,7 @@ describe("fetch middleware", () => {
   })
 
   test("aborts the request it hands the middleware when the call is aborted", async () => {
-    const ai = AI.make({ layer: chatLayer(() => new Response(chatBody)) })
+    const ai = AI.make({ fetch: chatFetch(() => new Response(chatBody)) })
     const controller = new AbortController()
     const reason = new Error("mine")
     const observed = Promise.withResolvers<boolean>()
@@ -232,7 +250,7 @@ describe("Media fetch middleware", () => {
   test("a url asset downloads through its own fetch middleware, not the caller's", async () => {
     const headers: Array<string | null> = []
     const ai = AI.make({
-      layer: chatLayer((request) => {
+      fetch: chatFetch((request) => {
         headers.push(request.headers.get("authorization"))
         return new Response(Uint8Array.from([1, 2, 3]))
       }),
@@ -248,7 +266,8 @@ describe("Media fetch middleware", () => {
       return next(request)
     }
     expect(await ai.bytes(asset, {})).toEqual(Uint8Array.from([1, 2, 3]))
-    expect(await ai.run(asset.bytes(), { middleware: caller })).toEqual(Uint8Array.from([1, 2, 3]))
+    // @ts-expect-error Asset reads take no caller middleware.
+    expect(await ai.bytes(asset, { middleware: caller })).toEqual(Uint8Array.from([1, 2, 3]))
     await ai.dispose()
     // The second read is cached, so only one download happens.
     expect(headers).toEqual(["Bearer asset"])
@@ -256,7 +275,7 @@ describe("Media fetch middleware", () => {
 
   test("streams a download through the middleware without buffering it", async () => {
     const ai = AI.make({
-      layer: chatLayer(
+      fetch: chatFetch(
         () =>
           new Response(
             new ReadableStream({
@@ -301,14 +320,7 @@ const chatBody = sseEvents(
   { choices: [{ delta: {}, finish_reason: "stop" }] },
 )
 
-const chatLayer = (respond: (request: Request) => Response) =>
-  RequestExecutor.layer.pipe(
-    Layer.provide(
-      handlerLayer((input) =>
-        HttpClientRequest.toWeb(input.request).pipe(
-          Effect.orDie,
-          Effect.map((request) => HttpClientResponse.fromWeb(input.request, respond(request))),
-        ),
-      ),
-    ),
-  )
+const chatFetch = (respond: (request: Request) => Response) =>
+  Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => respond(new Request(input, init)), {
+    preconnect: globalThis.fetch.preconnect,
+  })

@@ -3,7 +3,6 @@ import { Deferred, Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { Headers, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
 import {
-  AI,
   ai,
   AIError,
   HttpContext,
@@ -798,24 +797,26 @@ describe("RequestExecutor", () => {
         provider: "openai",
         api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1", metadataKey: "openai" }),
       })
-      const error = yield* AI.generate(ai.request({ model, prompt: "Say hello." })).pipe(
-        Effect.provide(
-          dynamicResponse((input) =>
-            Ref.update(attempts, (value) => value + 1).pipe(
-              Effect.as(
-                input.respond(
-                  sseRaw(
-                    `data: ${JSON.stringify(deltaChunk({ role: "assistant", content: "Hello" }))}`,
-                    "data: not-json",
+      const error = yield* ai
+        .generate(ai.request({ model, prompt: "Say hello." }))
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
+              Ref.update(attempts, (value) => value + 1).pipe(
+                Effect.as(
+                  input.respond(
+                    sseRaw(
+                      `data: ${JSON.stringify(deltaChunk({ role: "assistant", content: "Hello" }))}`,
+                      "data: not-json",
+                    ),
+                    { headers: { "content-type": "text/event-stream" } },
                   ),
-                  { headers: { "content-type": "text/event-stream" } },
                 ),
               ),
             ),
           ),
-        ),
-        Effect.flip,
-      )
+          Effect.flip,
+        )
 
       expectAIError(error)
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput" })
@@ -1077,17 +1078,14 @@ describe("WebSocket channel execution", () => {
       expect(response.text).toBe("Hi")
       expect(yield* Ref.get(commits)).toBe(1)
 
-      yield* AI.generate(request, { webSocket: executor(Stream.make("not-json")) }).pipe(
-        Effect.provide(fixedResponse("")),
-        Effect.flip,
-      )
+      yield* ai
+        .generate(request, { webSocket: executor(Stream.make("not-json")) })
+        .pipe(Effect.provide(fixedResponse("")), Effect.flip)
       expect(yield* Ref.get(commits)).toBe(1)
 
-      yield* AI.stream(request, { webSocket: executor(Stream.fromArray(frames)) }).pipe(
-        Stream.take(1),
-        Stream.runDrain,
-        Effect.provide(fixedResponse("")),
-      )
+      yield* ai
+        .stream(request, { webSocket: executor(Stream.fromArray(frames)) })
+        .pipe(Stream.take(1), Stream.runDrain, Effect.provide(fixedResponse("")))
       expect(yield* Ref.get(commits)).toBe(1)
     }),
   )
@@ -1107,11 +1105,9 @@ describe("WebSocket channel execution", () => {
             complete: Ref.update(commits, (value) => value + 1),
           }),
       }
-      const fiber = yield* AI.stream(request, { webSocket: executor }).pipe(
-        Stream.runDrain,
-        Effect.provide(fixedResponse("")),
-        Effect.forkChild({ startImmediately: true }),
-      )
+      const fiber = yield* ai
+        .stream(request, { webSocket: executor })
+        .pipe(Stream.runDrain, Effect.provide(fixedResponse("")), Effect.forkChild({ startImmediately: true }))
 
       yield* Deferred.await(started)
       yield* Fiber.interrupt(fiber)

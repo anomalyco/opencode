@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { AI, ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { Venice } from "../../src/providers.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
@@ -198,7 +198,7 @@ recorded.effect.with(
       expect((yield* compileRequest(followUp)).body.messages).toEqual(
         expect.arrayContaining([expect.objectContaining({ role: "assistant", thought_signature: signature })]),
       )
-      expect(Message.text((yield* AI.generate(followUp)).message)).toContain("385")
+      expect(Message.text((yield* ai.generate(followUp)).message)).toContain("385")
     }),
   180_000,
 )
@@ -224,12 +224,14 @@ recorded.effect.with(
 
 recorded.effect.with("surfaces Venice model errors", { tags: ["error"] }, () =>
   Effect.gen(function* () {
-    const result = yield* AI.generate(
-      ai.request({
-        model: Venice.venice({ apiKey }).model("no-such-model-xyz", { api: "chat-completions" }),
-        prompt: "Hello",
-      }),
-    ).pipe(Effect.result)
+    const result = yield* ai
+      .generate(
+        ai.request({
+          model: Venice.venice({ apiKey }).model("no-such-model-xyz", { api: "chat-completions" }),
+          prompt: "Hello",
+        }),
+      )
+      .pipe(Effect.result)
     expect(result._tag).toBe("Failure")
     if (result._tag === "Failure") {
       expect(result.failure.reason._tag).toBe("InvalidRequest")

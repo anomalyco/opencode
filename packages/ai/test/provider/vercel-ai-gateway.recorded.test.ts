@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { AI, ai, StreamEvent } from "../../src/effect.js"
+import { ai, StreamEvent } from "../../src/effect.js"
 import { isRetryable } from "../../src/provider-error.js"
 import { VercelAIGateway } from "../../src/providers/vercel-ai-gateway.js"
 import { recordedTests } from "../recorded-test.js"
@@ -85,18 +85,20 @@ recorded.effect(
   "rejects invalid credentials without retryable classification",
   () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(
-        ai.request({
-          model: VercelAIGateway.vercelAIGateway({ apiKey: "invalid-gateway-key" }).model(
-            "anthropic/claude-sonnet-5.5",
-            {
-              api: "messages",
-            },
-          ),
-          prompt: "Hello",
-          maxTokens: 32,
-        }),
-      ).pipe(Effect.flip)
+      const error = yield* ai
+        .generate(
+          ai.request({
+            model: VercelAIGateway.vercelAIGateway({ apiKey: "invalid-gateway-key" }).model(
+              "anthropic/claude-sonnet-5.5",
+              {
+                api: "messages",
+              },
+            ),
+            prompt: "Hello",
+            maxTokens: 32,
+          }),
+        )
+        .pipe(Effect.flip)
       expect(error.reason.http?.status).toBe(401)
       expect(isRetryable(error)).toBe(false)
     }),
@@ -123,8 +125,8 @@ recorded.effect(
         maxTokens: 32,
         providerOptions: { gateway: { only: ["anthropic"] } },
       })
-      yield* AI.generate(request)
-      const second = yield* AI.generate(request)
+      yield* ai.generate(request)
+      const second = yield* ai.generate(request)
       expect(second.usage?.cacheReadInputTokens).toBeGreaterThan(0)
     }),
   60_000,

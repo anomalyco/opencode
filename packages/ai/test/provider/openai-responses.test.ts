@@ -550,10 +550,9 @@ describe("OpenAI Responses route", () => {
       const model = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini")
 
       const errors = yield* Effect.forEach(["late", "mismatch"], (prompt) =>
-        AI.generate(ai.request({ model, prompt }), { webSocket }).pipe(
-          Effect.provide(AI.layer.pipe(Layer.provide(deps))),
-          Effect.flip,
-        ),
+        ai
+          .generate(ai.request({ model, prompt }), { webSocket })
+          .pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps))), Effect.flip),
       )
 
       expect(errors.map((error) => error.reason._tag)).toEqual(["InvalidProviderOutput", "InvalidProviderOutput"])
@@ -586,9 +585,9 @@ describe("OpenAI Responses route", () => {
       )
       const model = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini")
 
-      const response = yield* AI.generate(ai.request({ model, prompt: "hi" }), { webSocket }).pipe(
-        Effect.provide(AI.layer.pipe(Layer.provide(deps))),
-      )
+      const response = yield* ai
+        .generate(ai.request({ model, prompt: "hi" }), { webSocket })
+        .pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps))))
       expect(response.finish?.reason).toBe("stop")
     }),
   )
@@ -1084,51 +1083,53 @@ describe("OpenAI Responses route", () => {
       const attempts = yield* Ref.make(0)
       const message = yield* Ref.make("")
       const body = yield* Ref.make("")
-      const response = yield* AI.generate(
-        ai.request({
-          model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini"),
-          prompt: "Say hello.",
-          http: {
-            headers: { "x-request": "request" },
-            body: {
-              model: "overlaid-model",
-              metadata: { source: "overlay" },
-              stream_options: { include_usage: true },
-              background: true,
+      const response = yield* ai
+        .generate(
+          ai.request({
+            model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini"),
+            prompt: "Say hello.",
+            http: {
+              headers: { "x-request": "request" },
+              body: {
+                model: "overlaid-model",
+                metadata: { source: "overlay" },
+                stream_options: { include_usage: true },
+                background: true,
+              },
+              query: { mode: "test" },
             },
-            query: { mode: "test" },
+          }),
+          {
+            webSocket: {
+              execute: (exchange) =>
+                Effect.gen(function* () {
+                  expect(exchange.connect.rotateAfterMs).toBe(55 * 60 * 1000)
+                  expect(exchange.connect.headers["openai-beta"]).toBe("responses_websockets=2026-02-06")
+                  expect(exchange.connect.headers["content-length"]).toBeUndefined()
+                  yield* exchange.driver
+                    .create(undefined)
+                    .pipe(Effect.flatMap((create) => Ref.set(message, create.message)))
+                  return { frames: exchange.fallback(), complete: Effect.void }
+                }),
+            },
           },
-        }),
-        {
-          webSocket: {
-            execute: (exchange) =>
+        )
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
               Effect.gen(function* () {
-                expect(exchange.connect.rotateAfterMs).toBe(55 * 60 * 1000)
-                expect(exchange.connect.headers["openai-beta"]).toBe("responses_websockets=2026-02-06")
-                expect(exchange.connect.headers["content-length"]).toBeUndefined()
-                yield* exchange.driver
-                  .create(undefined)
-                  .pipe(Effect.flatMap((create) => Ref.set(message, create.message)))
-                return { frames: exchange.fallback(), complete: Effect.void }
+                yield* Ref.update(attempts, (value) => value + 1)
+                yield* Ref.set(body, input.text)
+                expect(input.request.url).toBe("https://api.openai.test/v1/responses?mode=test")
+                expect(input.request.headers.authorization).toBe("Bearer test")
+                expect(input.request.headers["x-request"]).toBe("request")
+                return input.respond(sseEvents({ type: "response.completed", response: {} }), {
+                  headers: { "content-type": "text/event-stream" },
+                })
               }),
-          },
-        },
-      ).pipe(
-        Effect.provide(
-          dynamicResponse((input) =>
-            Effect.gen(function* () {
-              yield* Ref.update(attempts, (value) => value + 1)
-              yield* Ref.set(body, input.text)
-              expect(input.request.url).toBe("https://api.openai.test/v1/responses?mode=test")
-              expect(input.request.headers.authorization).toBe("Bearer test")
-              expect(input.request.headers["x-request"]).toBe("request")
-              return input.respond(sseEvents({ type: "response.completed", response: {} }), {
-                headers: { "content-type": "text/event-stream" },
-              })
-            }),
+            ),
           ),
-        ),
-      )
+        )
 
       const httpBody = JSON.parse(yield* Ref.get(body))
       const { stream: _stream, stream_options: _streamOptions, background: _background, ...shared } = httpBody
@@ -1149,35 +1150,37 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const message = yield* Ref.make("")
       const body = yield* Ref.make("")
-      yield* AI.generate(
-        ai.request({
-          model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini"),
-          prompt: "Say \uD800hello \u{1F600}.",
-          http: { body: { metadata: { source: "overlay\uDC00" } } },
-        }),
-        {
-          webSocket: {
-            execute: (exchange) =>
-              Effect.gen(function* () {
-                yield* exchange.driver
-                  .create(undefined)
-                  .pipe(Effect.flatMap((create) => Ref.set(message, create.message)))
-                return { frames: exchange.fallback(), complete: Effect.void }
-              }),
+      yield* ai
+        .generate(
+          ai.request({
+            model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini"),
+            prompt: "Say \uD800hello \u{1F600}.",
+            http: { body: { metadata: { source: "overlay\uDC00" } } },
+          }),
+          {
+            webSocket: {
+              execute: (exchange) =>
+                Effect.gen(function* () {
+                  yield* exchange.driver
+                    .create(undefined)
+                    .pipe(Effect.flatMap((create) => Ref.set(message, create.message)))
+                  return { frames: exchange.fallback(), complete: Effect.void }
+                }),
+            },
           },
-        },
-      ).pipe(
-        Effect.provide(
-          dynamicResponse((input) =>
-            Effect.gen(function* () {
-              yield* Ref.set(body, input.text)
-              return input.respond(sseEvents({ type: "response.completed", response: {} }), {
-                headers: { "content-type": "text/event-stream" },
-              })
-            }),
+        )
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
+              Effect.gen(function* () {
+                yield* Ref.set(body, input.text)
+                return input.respond(sseEvents({ type: "response.completed", response: {} }), {
+                  headers: { "content-type": "text/event-stream" },
+                })
+              }),
+            ),
           ),
-        ),
-      )
+        )
 
       const expected = {
         input: [
@@ -1245,30 +1248,32 @@ describe("OpenAI Responses route", () => {
       ]
 
       yield* Effect.forEach(cases, (item) =>
-        AI.generate(ai.request({ model: item.model, prompt: "Say hello." }), {
-          webSocket: {
-            execute: (exchange) =>
-              Effect.gen(function* () {
-                expect(exchange.connect.url).toBe("wss://opencode-test.openai.azure.com/openai/v1/responses")
-                expect(exchange.connect.rotateAfterMs).toBe(55 * 60 * 1000)
-                expect(exchange.connect.headers.authorization).toBe(item.headers.authorization)
-                expect(exchange.connect.headers["api-key"]).toBe(item.headers["api-key"])
-                expect(exchange.connect.headers["openai-beta"]).toBeUndefined()
-                expect(JSON.parse((yield* exchange.driver.create(undefined)).message)).toMatchObject({
-                  type: "response.create",
-                  model: "deployment",
-                  store: false,
-                })
-                return {
-                  frames: Stream.make(
-                    JSON.stringify({ type: "response.created", response: { id: "resp_azure" } }),
-                    JSON.stringify({ type: "response.completed", response: { id: "resp_azure" } }),
-                  ),
-                  complete: Effect.void,
-                }
-              }),
-          },
-        }).pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps)))),
+        ai
+          .generate(ai.request({ model: item.model, prompt: "Say hello." }), {
+            webSocket: {
+              execute: (exchange) =>
+                Effect.gen(function* () {
+                  expect(exchange.connect.url).toBe("wss://opencode-test.openai.azure.com/openai/v1/responses")
+                  expect(exchange.connect.rotateAfterMs).toBe(55 * 60 * 1000)
+                  expect(exchange.connect.headers.authorization).toBe(item.headers.authorization)
+                  expect(exchange.connect.headers["api-key"]).toBe(item.headers["api-key"])
+                  expect(exchange.connect.headers["openai-beta"]).toBeUndefined()
+                  expect(JSON.parse((yield* exchange.driver.create(undefined)).message)).toMatchObject({
+                    type: "response.create",
+                    model: "deployment",
+                    store: false,
+                  })
+                  return {
+                    frames: Stream.make(
+                      JSON.stringify({ type: "response.created", response: { id: "resp_azure" } }),
+                      JSON.stringify({ type: "response.completed", response: { id: "resp_azure" } }),
+                    ),
+                    complete: Effect.void,
+                  }
+                }),
+            },
+          })
+          .pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps)))),
       )
     }),
   )
@@ -1304,20 +1309,22 @@ describe("OpenAI Responses route", () => {
         warnings.push(String(Array.isArray(entry.message) ? entry.message[0] : entry.message))
       })
       yield* Effect.forEach(cases, (item) =>
-        AI.generate(ai.request({ model: item.model, prompt: "Say hello." }), {
-          webSocket: { execute: () => Effect.die("unexpected WebSocket request") },
-        }).pipe(
-          Effect.provide(
-            dynamicResponse((input) =>
-              Effect.gen(function* () {
-                expect(input.request.url).toBe(item.url)
-                return input.respond(sseEvents({ type: "response.completed", response: {} }), {
-                  headers: { "content-type": "text/event-stream" },
-                })
-              }),
+        ai
+          .generate(ai.request({ model: item.model, prompt: "Say hello." }), {
+            webSocket: { execute: () => Effect.die("unexpected WebSocket request") },
+          })
+          .pipe(
+            Effect.provide(
+              dynamicResponse((input) =>
+                Effect.gen(function* () {
+                  expect(input.request.url).toBe(item.url)
+                  return input.respond(sseEvents({ type: "response.completed", response: {} }), {
+                    headers: { "content-type": "text/event-stream" },
+                  })
+                }),
+              ),
             ),
           ),
-        ),
       ).pipe(Effect.provide(Logger.layer([logger])))
       expect(warnings).toEqual(
         cases.map(() => "Azure OpenAI Responses does not offer WebSocket for this endpoint; using HTTP"),
@@ -1328,7 +1335,7 @@ describe("OpenAI Responses route", () => {
   it.effect("uses exactly one HTTP request when no WebSocket executor is supplied", () =>
     Effect.gen(function* () {
       const attempts = yield* Ref.make(0)
-      yield* AI.generate({ ...request, http: { body: { input: "raw-http-input" } } }).pipe(
+      yield* ai.generate({ ...request, http: { body: { input: "raw-http-input" } } }).pipe(
         Effect.provide(
           dynamicResponse((input) =>
             Effect.gen(function* () {
@@ -1362,26 +1369,28 @@ describe("OpenAI Responses route", () => {
           }),
       })
 
-      yield* AI.stream(
-        ai.request({
-          model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini"),
-          prompt: "Say hello.",
-        }),
-        { webSocket },
-      ).pipe(
-        Stream.take(1),
-        Stream.runDrain,
-        Effect.provide(
-          AI.layer.pipe(
-            Layer.provide(
-              Layer.succeed(
-                RequestExecutor.Service,
-                RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
+      yield* ai
+        .stream(
+          ai.request({
+            model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini"),
+            prompt: "Say hello.",
+          }),
+          { webSocket },
+        )
+        .pipe(
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.provide(
+            AI.layer.pipe(
+              Layer.provide(
+                Layer.succeed(
+                  RequestExecutor.Service,
+                  RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
+                ),
               ),
             ),
           ),
-        ),
-      )
+        )
 
       expect(yield* Ref.get(closed)).toBe(true)
     }),
@@ -1405,34 +1414,36 @@ describe("OpenAI Responses route", () => {
       ]
 
       const errors = yield* Effect.forEach(events, (event) =>
-        AI.generate(
-          ai.request({
-            model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini"),
-            prompt: "Say hello.",
-          }),
-          {
-            webSocket: WebSocketTransport.makeDirect({
-              open: () =>
-                Effect.succeed({
-                  sendText: () => Effect.void,
-                  messages: Stream.make(ProviderShared.encodeJson(event)).pipe(Stream.concat(Stream.never)),
-                  close: Effect.void,
-                }),
+        ai
+          .generate(
+            ai.request({
+              model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini"),
+              prompt: "Say hello.",
             }),
-          },
-        ).pipe(
-          Effect.provide(
-            AI.layer.pipe(
-              Layer.provide(
-                Layer.succeed(
-                  RequestExecutor.Service,
-                  RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
+            {
+              webSocket: WebSocketTransport.makeDirect({
+                open: () =>
+                  Effect.succeed({
+                    sendText: () => Effect.void,
+                    messages: Stream.make(ProviderShared.encodeJson(event)).pipe(Stream.concat(Stream.never)),
+                    close: Effect.void,
+                  }),
+              }),
+            },
+          )
+          .pipe(
+            Effect.provide(
+              AI.layer.pipe(
+                Layer.provide(
+                  Layer.succeed(
+                    RequestExecutor.Service,
+                    RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
+                  ),
                 ),
               ),
             ),
+            Effect.flip,
           ),
-          Effect.flip,
-        ),
       )
 
       expect(errors.map((error) => error.reason._tag)).toEqual([
@@ -1475,10 +1486,9 @@ describe("OpenAI Responses route", () => {
       const model = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini")
 
       const errors = yield* Effect.forEach(["first", "second"], (prompt) =>
-        AI.generate(ai.request({ model, prompt }), { webSocket }).pipe(
-          Effect.provide(AI.layer.pipe(Layer.provide(deps))),
-          Effect.flip,
-        ),
+        ai
+          .generate(ai.request({ model, prompt }), { webSocket })
+          .pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps))), Effect.flip),
       )
 
       expect(errors.map((error) => error.reason)).toEqual([
@@ -1525,44 +1535,93 @@ describe("OpenAI Responses route", () => {
 
   it.effect("adds native query params to the Responses URL", () =>
     Effect.gen(function* () {
-      yield* AI.generate({
-        ...request,
-        model: LanguageModel.update(model, {
-          api: model.api.with({ query: { "api-version": "v1" } }),
-        }),
-      }).pipe(
-        Effect.provide(
-          dynamicResponse((input) =>
-            Effect.gen(function* () {
-              const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-              expect(web.url).toBe("https://api.openai.test/v1/responses?api-version=v1")
-              return input.respond(sseEvents({ type: "response.completed", response: {} }), {
-                headers: { "content-type": "text/event-stream" },
-              })
-            }),
+      yield* ai
+        .generate({
+          ...request,
+          model: LanguageModel.update(model, {
+            api: model.api.with({ query: { "api-version": "v1" } }),
+          }),
+        })
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
+              Effect.gen(function* () {
+                const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+                expect(web.url).toBe("https://api.openai.test/v1/responses?api-version=v1")
+                return input.respond(sseEvents({ type: "response.completed", response: {} }), {
+                  headers: { "content-type": "text/event-stream" },
+                })
+              }),
+            ),
           ),
-        ),
-      )
+        )
     }),
   )
 
   it.effect("uses Azure api-key header for static OpenAI Responses keys", () =>
     Effect.gen(function* () {
-      yield* AI.generate({
+      yield* ai
+        .generate({
+          ...request,
+          model: Azure.azure({
+            baseURL: "https://opencode-test.openai.azure.com/openai/",
+            apiKey: "azure-key",
+            headers: { authorization: "Bearer stale" },
+          }).model("gpt-4.1-mini"),
+        })
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
+              Effect.gen(function* () {
+                const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+                expect(web.url).toBe("https://opencode-test.openai.azure.com/openai/v1/responses?api-version=v1")
+                expect(web.headers.get("api-key")).toBe("azure-key")
+                expect(web.headers.get("authorization")).toBeNull()
+                return input.respond(sseEvents({ type: "response.completed", response: {} }), {
+                  headers: { "content-type": "text/event-stream" },
+                })
+              }),
+            ),
+          ),
+        )
+    }),
+  )
+
+  it.effect("loads OpenAI default auth from Effect Config", () =>
+    ai
+      .generate({
         ...request,
-        model: Azure.azure({
-          baseURL: "https://opencode-test.openai.azure.com/openai/",
-          apiKey: "azure-key",
-          headers: { authorization: "Bearer stale" },
-        }).model("gpt-4.1-mini"),
-      }).pipe(
+        model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/" }).model("gpt-4.1-mini"),
+      })
+      .pipe(
+        configEnv({ OPENAI_API_KEY: "env-key" }),
         Effect.provide(
           dynamicResponse((input) =>
             Effect.gen(function* () {
               const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-              expect(web.url).toBe("https://opencode-test.openai.azure.com/openai/v1/responses?api-version=v1")
-              expect(web.headers.get("api-key")).toBe("azure-key")
-              expect(web.headers.get("authorization")).toBeNull()
+              expect(web.headers.get("authorization")).toBe("Bearer env-key")
+              return input.respond(sseEvents({ type: "response.completed", response: {} }), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
+        ),
+      ),
+  )
+
+  it.effect("lets explicit auth override OpenAI default API key auth", () => {
+    const oauth = OpenAI.openai({ baseURL: "https://api.openai.test/v1/" }).model("gpt-4.1-mini")
+    return ai
+      .generate({
+        ...request,
+        model: LanguageModel.update(oauth, { api: oauth.api.with({ auth: Auth.bearer("oauth-token") }) }),
+      })
+      .pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+              expect(web.headers.get("authorization")).toBe("Bearer oauth-token")
               return input.respond(sseEvents({ type: "response.completed", response: {} }), {
                 headers: { "content-type": "text/event-stream" },
               })
@@ -1570,47 +1629,6 @@ describe("OpenAI Responses route", () => {
           ),
         ),
       )
-    }),
-  )
-
-  it.effect("loads OpenAI default auth from Effect Config", () =>
-    AI.generate({
-      ...request,
-      model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/" }).model("gpt-4.1-mini"),
-    }).pipe(
-      configEnv({ OPENAI_API_KEY: "env-key" }),
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-            expect(web.headers.get("authorization")).toBe("Bearer env-key")
-            return input.respond(sseEvents({ type: "response.completed", response: {} }), {
-              headers: { "content-type": "text/event-stream" },
-            })
-          }),
-        ),
-      ),
-    ),
-  )
-
-  it.effect("lets explicit auth override OpenAI default API key auth", () => {
-    const oauth = OpenAI.openai({ baseURL: "https://api.openai.test/v1/" }).model("gpt-4.1-mini")
-    return AI.generate({
-      ...request,
-      model: LanguageModel.update(oauth, { api: oauth.api.with({ auth: Auth.bearer("oauth-token") }) }),
-    }).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-            expect(web.headers.get("authorization")).toBe("Bearer oauth-token")
-            return input.respond(sseEvents({ type: "response.completed", response: {} }), {
-              headers: { "content-type": "text/event-stream" },
-            })
-          }),
-        ),
-      ),
-    )
   })
 
   it.effect("prepares function call and function output input items", () =>
@@ -2354,7 +2372,7 @@ describe("OpenAI Responses route", () => {
           },
         },
       )
-      const response = yield* AI.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 2, cost: 0 })
     }),
@@ -2454,7 +2472,7 @@ describe("OpenAI Responses route", () => {
         { type: "response.refusal.done", item_id: "msg_1", output_index: 0, content_index: 0 },
       ]
       for (const event of events) {
-        const error = yield* AI.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
+        const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
         expect(error.reason._tag).toBe("InvalidProviderOutput")
       }
     }),
@@ -2795,17 +2813,19 @@ describe("OpenAI Responses route", () => {
 
   it.effect("rejects output text events without the spec-required item id", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(
-          fixedResponse(
-            sseEvents(
-              { type: "response.output_text.delta", delta: "orphaned" },
-              { type: "response.completed", response: { id: "resp_1" } },
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "response.output_text.delta", delta: "orphaned" },
+                { type: "response.completed", response: { id: "resp_1" } },
+              ),
             ),
           ),
-        ),
-        Effect.flip,
-      )
+          Effect.flip,
+        )
 
       expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(error.message).toContain("response.output_text.delta is missing item_id")
@@ -2814,17 +2834,19 @@ describe("OpenAI Responses route", () => {
 
   it.effect("requires item ids even when their output index is known", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(
-          fixedResponse(
-            sseEvents(
-              { type: "response.output_item.added", output_index: 0, item: { type: "message", id: "msg_1" } },
-              { type: "response.output_text.delta", output_index: 0, delta: "Missing item ID" },
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "response.output_item.added", output_index: 0, item: { type: "message", id: "msg_1" } },
+                { type: "response.output_text.delta", output_index: 0, delta: "Missing item ID" },
+              ),
             ),
           ),
-        ),
-        Effect.flip,
-      )
+          Effect.flip,
+        )
 
       expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(error.message).toContain("response.output_text.delta is missing item_id")
@@ -2886,7 +2908,7 @@ describe("OpenAI Responses route", () => {
       ]
 
       for (const event of events) {
-        const error = yield* AI.generate(request).pipe(
+        const error = yield* ai.generate(request).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents(
@@ -2918,10 +2940,12 @@ describe("OpenAI Responses route", () => {
       ]
 
       for (const event of events) {
-        const error = yield* AI.generate(request).pipe(
-          Effect.provide(fixedResponse(sseEvents(event, { type: "response.completed", response: { id: "resp_1" } }))),
-          Effect.flip,
-        )
+        const error = yield* ai
+          .generate(request)
+          .pipe(
+            Effect.provide(fixedResponse(sseEvents(event, { type: "response.completed", response: { id: "resp_1" } }))),
+            Effect.flip,
+          )
         expect(error.reason._tag).toBe("InvalidProviderOutput")
         expect(error.message).toContain(`${event.type} is missing item_id`)
       }
@@ -2931,7 +2955,7 @@ describe("OpenAI Responses route", () => {
   it.effect("maps incomplete response reasons", () =>
     Effect.gen(function* () {
       const generate = (incompleteDetails: object) =>
-        AI.generate(request).pipe(
+        ai.generate(request).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents({
@@ -3296,18 +3320,20 @@ describe("OpenAI Responses route", () => {
 
   it.effect("rejects a reasoning item that starts before the previous item ends", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(
-          fixedResponse(
-            sseEvents(
-              { type: "response.output_item.added", item: { type: "reasoning", id: "rs_1" } },
-              { type: "response.reasoning_summary_text.delta", item_id: "rs_1", summary_index: 0, delta: "First" },
-              { type: "response.output_item.added", item: { type: "reasoning", id: "rs_2" } },
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "response.output_item.added", item: { type: "reasoning", id: "rs_1" } },
+                { type: "response.reasoning_summary_text.delta", item_id: "rs_1", summary_index: 0, delta: "First" },
+                { type: "response.output_item.added", item: { type: "reasoning", id: "rs_2" } },
+              ),
             ),
           ),
-        ),
-        Effect.flip,
-      )
+          Effect.flip,
+        )
 
       expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(error.message).toContain("started reasoning before the previous item ended")
@@ -4948,7 +4974,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("rejects malformed image generation base64", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
+      const error = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -5125,10 +5151,14 @@ describe("OpenAI Responses route", () => {
 
   it.effect("fails with a typed rate limit for provider error frames", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents({ type: "error", code: "rate_limit_exceeded", message: "Slow down" }))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(
+            fixedResponse(sseEvents({ type: "error", code: "rate_limit_exceeded", message: "Slow down" })),
+          ),
+          Effect.flip,
+        )
 
       expect(error).toBeInstanceOf(AIError)
       expect(error).toMatchObject({ reason: { _tag: "RateLimit" }, message: "rate_limit_exceeded: Slow down" })
@@ -5137,10 +5167,9 @@ describe("OpenAI Responses route", () => {
 
   it.effect("falls back to error code when no message is present", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents({ type: "error", code: "internal_error" }))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents({ type: "error", code: "internal_error" }))), Effect.flip)
 
       expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "internal_error" })
     }),
@@ -5148,10 +5177,12 @@ describe("OpenAI Responses route", () => {
 
   it.effect("falls back to error code when message is empty", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents({ type: "error", code: "internal_error", message: "" }))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(fixedResponse(sseEvents({ type: "error", code: "internal_error", message: "" }))),
+          Effect.flip,
+        )
 
       expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "internal_error" })
     }),
@@ -5163,7 +5194,7 @@ describe("OpenAI Responses route", () => {
   // "OpenAI Responses response failed" string, hiding the real cause.
   it.effect("surfaces response.failed details from response.error", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
+      const error = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -5190,10 +5221,12 @@ describe("OpenAI Responses route", () => {
       const body = JSON.stringify({
         error: { code: "subscription_sharing_usage_limit_exceeded", message: "Rate limit exceeded" },
       })
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(body, { status: 429, headers: { "content-type": "application/json" } })),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(fixedResponse(body, { status: 429, headers: { "content-type": "application/json" } })),
+          Effect.flip,
+        )
 
       expect(error).toMatchObject({ reason: { _tag: "RateLimit", http: { status: 429 }, body } })
     }),
@@ -5201,7 +5234,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("retains the token-sharing response.failed event for retry hooks", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
+      const error = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -5223,7 +5256,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("surfaces response.failed code when no nested message is present", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
+      const error = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -5246,7 +5279,7 @@ describe("OpenAI Responses route", () => {
       // when they bubble up an HTTP error as an SSE `error` event. Honour
       // both shapes so the user still sees the underlying cause instead
       // of the catch-all string.
-      const error = yield* AI.generate(request).pipe(
+      const error = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -5267,7 +5300,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("surfaces error event details nested under error", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
+      const error = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -5294,7 +5327,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("accepts nullable fields in spec-compliant error events", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
+      const error = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -5315,10 +5348,9 @@ describe("OpenAI Responses route", () => {
 
   it.effect("falls back to the raw payload when error is null", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents({ type: "error", error: null }))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents({ type: "error", error: null }))), Effect.flip)
 
       expect(error.reason).toMatchObject({ _tag: "UnknownProvider" })
       expect(error.message).toContain('"error":null')
@@ -5328,10 +5360,9 @@ describe("OpenAI Responses route", () => {
 
   it.effect("classifies a detail-free error event as a transient provider failure", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents({ type: "error", sequence_number: 2 }))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents({ type: "error", sequence_number: 2 }))), Effect.flip)
 
       expect(error.reason).toMatchObject({ _tag: "ProviderInternal" })
       expect(error.message).toContain('"type":"error"')
@@ -5341,10 +5372,12 @@ describe("OpenAI Responses route", () => {
 
   it.effect("keeps the raw response payload when response.failed has no error payload", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents({ type: "response.failed", response: { id: "resp_failed_3" } }))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(fixedResponse(sseEvents({ type: "response.failed", response: { id: "resp_failed_3" } }))),
+          Effect.flip,
+        )
 
       expect(error.reason).toMatchObject({ _tag: "UnknownProvider" })
       expect(error.message).toContain('"resp_failed_3"')
@@ -5354,7 +5387,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("fails HTTP provider errors before stream parsing", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
+      const error = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse('{"error":{"type":"invalid_request_error","message":"Bad request"}}', {
             status: 400,

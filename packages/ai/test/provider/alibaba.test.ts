@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { AI, ai, LanguageModel, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { ai, LanguageModel, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { Alibaba } from "../../src/providers/alibaba.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -319,45 +319,47 @@ it.effect("Alibaba preserves unsigned and signed Messages thinking without a bud
 )
 
 it.effect("Alibaba serializes Messages configuration, per-request controls, and final HTTP overlays", () =>
-  AI.generate(
-    ai.request({
-      model: Alibaba.alibaba({
-        baseURL: "https://gateway.example/v1",
-        apiKey: "fixture",
-        thinking: { type: "enabled", budgetTokens: 512 },
-        effort: "high",
-      }).model("qwen3.8-max", { api: "messages" }),
-      prompt: "Hello",
-      providerOptions: { effort: "low" },
-      http: { body: { output_config: { effort: "medium" }, extension: true } },
-    }),
-  ).pipe(
-    Effect.provide(
-      dynamicResponse((input) =>
-        Effect.sync(() => {
-          expect(input.request.url).toBe("https://gateway.example/v1/messages")
-          expect(input.request.headers.authorization).toBe("Bearer fixture")
-          expect(input.request.headers["anthropic-version"]).toBe("2023-06-01")
-          expect(JSON.parse(input.text)).toMatchObject({
-            thinking: { type: "enabled", budget_tokens: 512 },
-            output_config: { effort: "medium" },
-            extension: true,
-          })
-          return input.respond(
-            sseEvents(
-              {
-                type: "message_start",
-                message: { id: "msg_fixture", content: [], usage: { input_tokens: 1, output_tokens: 0 } },
-              },
-              { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
-              { type: "message_stop" },
-            ),
-            { headers: { "content-type": "text/event-stream" } },
-          )
-        }),
+  ai
+    .generate(
+      ai.request({
+        model: Alibaba.alibaba({
+          baseURL: "https://gateway.example/v1",
+          apiKey: "fixture",
+          thinking: { type: "enabled", budgetTokens: 512 },
+          effort: "high",
+        }).model("qwen3.8-max", { api: "messages" }),
+        prompt: "Hello",
+        providerOptions: { effort: "low" },
+        http: { body: { output_config: { effort: "medium" }, extension: true } },
+      }),
+    )
+    .pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.sync(() => {
+            expect(input.request.url).toBe("https://gateway.example/v1/messages")
+            expect(input.request.headers.authorization).toBe("Bearer fixture")
+            expect(input.request.headers["anthropic-version"]).toBe("2023-06-01")
+            expect(JSON.parse(input.text)).toMatchObject({
+              thinking: { type: "enabled", budget_tokens: 512 },
+              output_config: { effort: "medium" },
+              extension: true,
+            })
+            return input.respond(
+              sseEvents(
+                {
+                  type: "message_start",
+                  message: { id: "msg_fixture", content: [], usage: { input_tokens: 1, output_tokens: 0 } },
+                },
+                { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+                { type: "message_stop" },
+              ),
+              { headers: { "content-type": "text/event-stream" } },
+            )
+          }),
+        ),
       ),
     ),
-  ),
 )
 
 it.effect("Alibaba Responses lowers hosted tools and named selection using HTTP even with a WebSocket executor", () =>

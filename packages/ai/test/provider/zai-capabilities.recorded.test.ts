@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { AI, ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { ZAI } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
@@ -13,13 +13,15 @@ recorded.effect.with(
   { tags: ["thinking", "model-specific", "error"] },
   () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(
-        ai.request({
-          model: ZAI.zai({ apiKey, thinking: { type: "disabled" } }).model("glm-5.3"),
-          prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
-          maxTokens: 4096,
-        }),
-      ).pipe(Effect.flip)
+      const error = yield* ai
+        .generate(
+          ai.request({
+            model: ZAI.zai({ apiKey, thinking: { type: "disabled" } }).model("glm-5.3"),
+            prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
+            maxTokens: 4096,
+          }),
+        )
+        .pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidRequest")
       expect(error.reason.http?.status).toBe(400)
       expect(error.message).toContain("always engages in thinking and cannot be disabled")

@@ -134,7 +134,7 @@ export function generate<
 export function generate(input: Input, options?: StreamOptions) {
   return prepare(input).pipe(
     Effect.flatMap(({ request, output }) =>
-      AI.generate(request, options).pipe(
+      AI.Service.use((ai) => ai.generate(request, options)).pipe(
         Effect.flatMap((response) =>
           output === undefined
             ? Effect.succeed(response)
@@ -291,7 +291,7 @@ const stepStream = (
     let state = ResponseFold.empty()
     let finish: Finish | undefined
     let started = false
-    return AI.stream(request, options).pipe(
+    return Stream.unwrap(AI.Service.useSync((ai) => ai.stream(request, options))).pipe(
       Stream.tap((event) =>
         Effect.sync(() => {
           state = ResponseFold.reduce(state, event)
@@ -508,4 +508,4 @@ const compactRequest = (
 
 export { canCompact }
 
-export * as LLM from "./llm.js"
+export * as Text from "./text.js"

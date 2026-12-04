@@ -2,7 +2,6 @@ import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
 import {
-  AI,
   ai,
   LanguageModel,
   StreamEvent,
@@ -512,7 +511,7 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("accepts nullable usage and preserves provider fields", () =>
     Effect.gen(function* () {
-      const response = yield* AI.generate(request).pipe(
+      const response = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -584,10 +583,12 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("rejects a stream without a required finish reason", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hello" }), deltaChunk({}, "")))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hello" }), deltaChunk({}, "")))),
+          Effect.flip,
+        )
 
       expect(error).toMatchObject({
         reason: { _tag: "InvalidProviderOutput", classification: "incomplete-stream" },
@@ -604,9 +605,9 @@ describe("OpenAI-compatible Chat route", () => {
         api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
         compatibility: { requireFinishReason: false },
       })
-      const response = yield* AI.generate({ ...request, model: compatible }).pipe(
-        Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hello" }), deltaChunk({}, "")))),
-      )
+      const response = yield* ai
+        .generate({ ...request, model: compatible })
+        .pipe(Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hello" }), deltaChunk({}, "")))))
 
       expect(response.finish).toEqual({ reason: "stop" })
     }),
@@ -614,9 +615,9 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("normalizes the end finish reason to stop", () =>
     Effect.gen(function* () {
-      const response = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hello" }), deltaChunk({}, "end")))),
-      )
+      const response = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hello" }), deltaChunk({}, "end")))))
 
       expect(response.finish).toEqual({ reason: "stop", raw: "end" })
     }),
@@ -624,10 +625,9 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("classifies provider error finish reasons", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "network_error")))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "network_error")))), Effect.flip)
 
       expect(error).toMatchObject({
         reason: { _tag: "ProviderInternal" },
@@ -638,25 +638,24 @@ describe("OpenAI-compatible Chat route", () => {
         choices: [{ finish_reason: "network_error" }],
       })
 
-      const generic = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "error")))),
-        Effect.flip,
-      )
+      const generic = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "error")))), Effect.flip)
       expect(generic).toMatchObject({
         reason: { _tag: "UnknownProvider" },
         message: "Provider reported an error (finish_reason: error)",
       })
 
-      const unknown = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "future_reason")))),
-      )
+      const unknown = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "future_reason")))))
       expect(unknown.finish).toEqual({ reason: "unknown", raw: "future_reason" })
     }),
   )
 
   it.effect("preserves explicit provider error events", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
+      const error = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -680,9 +679,9 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("maps Z.AI's model_context_window_exceeded finish to a length finish", () =>
     Effect.gen(function* () {
-      const response = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "model_context_window_exceeded")))),
-      )
+      const response = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "model_context_window_exceeded")))))
 
       expect(response.finish).toEqual({ reason: "length", raw: "model_context_window_exceeded" })
     }),
@@ -690,9 +689,9 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("preserves content-filter finishes in the common reason algebra", () =>
     Effect.gen(function* () {
-      const filtered = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "content_filter")))),
-      )
+      const filtered = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "content_filter")))))
 
       expect(filtered.finish).toEqual({ reason: "content-filter", raw: "content_filter" })
     }),
@@ -700,9 +699,9 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("maps Z.AI's sensitive finish to a content-filter finish", () =>
     Effect.gen(function* () {
-      const filtered = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "sensitive")))),
-      )
+      const filtered = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "sensitive")))))
 
       expect(filtered.finish).toEqual({ reason: "content-filter", raw: "sensitive" })
     }),
@@ -711,7 +710,7 @@ describe("OpenAI-compatible Chat route", () => {
   it.effect("names the content filter that blocked a response", () =>
     Effect.gen(function* () {
       const finish = (choice: object) =>
-        AI.generate(request).pipe(
+        ai.generate(request).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents({ id: "chatcmpl_fixture", choices: [{ finish_reason: "content_filter", ...choice }] }),
@@ -846,18 +845,20 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("rejects tool changes after a terminal chunk", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(
-          fixedResponse(
-            sseEvents(
-              deltaChunk({ content: "Hello" }),
-              deltaChunk({}, "stop"),
-              deltaChunk({ tool_calls: [{ index: 0, id: "call_1", function: { name: "lookup", arguments: "{}" } }] }),
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                deltaChunk({ content: "Hello" }),
+                deltaChunk({}, "stop"),
+                deltaChunk({ tool_calls: [{ index: 0, id: "call_1", function: { name: "lookup", arguments: "{}" } }] }),
+              ),
             ),
           ),
-        ),
-        Effect.flip,
-      )
+          Effect.flip,
+        )
 
       expect(error.message).toContain("OpenAI Chat received content after the finish reason")
       expect(error.reason._tag).toBe("InvalidProviderOutput")

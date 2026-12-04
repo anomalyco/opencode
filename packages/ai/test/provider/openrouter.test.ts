@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { AI, ai, CacheHint, LanguageModel, Message } from "../../src/effect.js"
+import { ai, CacheHint, LanguageModel, Message } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as OpenRouter from "../../src/providers/openrouter.js"
 import { it } from "../lib/effect.js"
@@ -389,41 +389,43 @@ describe("OpenRouter", () => {
   )
 
   it.effect("sends OpenRouter routing options on the Responses route", () =>
-    AI.generate(
-      ai.request({
-        model: OpenRouter.openrouter({
-          apiKey: "test-key",
-          models: ["openai/gpt-5.4-mini"],
-          provider: { only: ["openai"], allow_fallbacks: false },
-          plugins: [{ id: "response-healing" }],
-          debug: { echo_upstream_body: true },
-          user: "user_123",
-          reasoningEffort: "low",
-        }).model("openai/gpt-5.4", { api: "responses" }),
-        prompt: "Hello",
-      }),
-    ).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.sync(() => {
-            expect(input.request.url).toBe("https://openrouter.ai/api/v1/responses")
-            expect(JSON.parse(input.text)).toMatchObject({
-              model: "openai/gpt-5.4",
-              store: false,
-              reasoning: { effort: "low" },
-              models: ["openai/gpt-5.4-mini"],
-              provider: { only: ["openai"], allow_fallbacks: false },
-              plugins: [{ id: "response-healing" }],
-              debug: { echo_upstream_body: true },
-              user: "user_123",
-            })
-            return input.respond(sseEvents({ type: "response.completed", response: { id: "resp_1" } }), {
-              headers: { "content-type": "text/event-stream" },
-            })
-          }),
+    ai
+      .generate(
+        ai.request({
+          model: OpenRouter.openrouter({
+            apiKey: "test-key",
+            models: ["openai/gpt-5.4-mini"],
+            provider: { only: ["openai"], allow_fallbacks: false },
+            plugins: [{ id: "response-healing" }],
+            debug: { echo_upstream_body: true },
+            user: "user_123",
+            reasoningEffort: "low",
+          }).model("openai/gpt-5.4", { api: "responses" }),
+          prompt: "Hello",
+        }),
+      )
+      .pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.sync(() => {
+              expect(input.request.url).toBe("https://openrouter.ai/api/v1/responses")
+              expect(JSON.parse(input.text)).toMatchObject({
+                model: "openai/gpt-5.4",
+                store: false,
+                reasoning: { effort: "low" },
+                models: ["openai/gpt-5.4-mini"],
+                provider: { only: ["openai"], allow_fallbacks: false },
+                plugins: [{ id: "response-healing" }],
+                debug: { echo_upstream_body: true },
+                user: "user_123",
+              })
+              return input.respond(sseEvents({ type: "response.completed", response: { id: "resp_1" } }), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
         ),
       ),
-    ),
   )
 
   it.effect("omits the prompt cache key when caching is disabled", () =>
@@ -481,7 +483,7 @@ describe("OpenRouter", () => {
   it.effect("preserves the upstream provider finish reason", () =>
     Effect.gen(function* () {
       const model = OpenRouter.openrouter({ apiKey: "test-key" }).model("anthropic/claude-sonnet-4.6")
-      const response = yield* AI.generate(ai.request({ model, prompt: "Say hello." })).pipe(
+      const response = yield* ai.generate(ai.request({ model, prompt: "Say hello." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -498,7 +500,7 @@ describe("OpenRouter", () => {
   it.effect("fails on a mid-stream provider error", () =>
     Effect.gen(function* () {
       const model = OpenRouter.openrouter({ apiKey: "test-key" }).model("openai/gpt-4o-mini")
-      const error = yield* AI.generate(ai.request({ model, prompt: "Say hello." })).pipe(
+      const error = yield* ai.generate(ai.request({ model, prompt: "Say hello." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({

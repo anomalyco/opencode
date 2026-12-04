@@ -5,7 +5,6 @@ import { Effect, Ref, Schema, Stream } from "effect"
 import { Base64 } from "effect/encoding"
 import { HttpClientRequest } from "effect/http"
 import {
-  AI,
   ai,
   CacheHint,
   LanguageModel,
@@ -118,7 +117,7 @@ const noAmbientAWS = {
 const captureRequest = (target: LanguageModel) =>
   Effect.gen(function* () {
     const seen: Array<Request> = []
-    yield* AI.generate({ ...baseRequest, model: target }).pipe(
+    yield* ai.generate({ ...baseRequest, model: target }).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.gen(function* () {
@@ -853,10 +852,9 @@ describe("Bedrock Converse route", () => {
         ["metadata", { usage: { inputTokens: 5, outputTokens: 1, totalTokens: 6 } }],
       )
       const events = Array.from(
-        yield* AI.stream({ ...baseRequest, includeRaw: true }).pipe(
-          Stream.runCollect,
-          Effect.provide(fixedBytes(body)),
-        ),
+        yield* ai
+          .stream({ ...baseRequest, includeRaw: true })
+          .pipe(Stream.runCollect, Effect.provide(fixedBytes(body))),
       )
 
       expect(events.filter((event) => event.type === "raw").map((event) => event.data)).toEqual([
@@ -875,10 +873,12 @@ describe("Bedrock Converse route", () => {
       ]
 
       for (const partial of partialFrames) {
-        const error = yield* AI.generate(baseRequest).pipe(
-          Effect.provide(fixedBytes(concat([eventFrame("messageStop", { stopReason: "end_turn" }), partial]))),
-          Effect.flip,
-        )
+        const error = yield* ai
+          .generate(baseRequest)
+          .pipe(
+            Effect.provide(fixedBytes(concat([eventFrame("messageStop", { stopReason: "end_turn" }), partial]))),
+            Effect.flip,
+          )
 
         expect(error).toMatchObject({
           reason: { _tag: "InvalidProviderOutput", classification: "incomplete-stream" },
@@ -907,9 +907,11 @@ describe("Bedrock Converse route", () => {
 
   it.effect("maps model context window exhaustion to length", () =>
     Effect.gen(function* () {
-      const response = yield* AI.generate(baseRequest).pipe(
-        Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: "model_context_window_exceeded" }]))),
-      )
+      const response = yield* ai
+        .generate(baseRequest)
+        .pipe(
+          Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: "model_context_window_exceeded" }]))),
+        )
 
       expect(response.finish).toEqual({
         reason: "length",
@@ -922,7 +924,7 @@ describe("Bedrock Converse route", () => {
     Effect.gen(function* () {
       for (const reason of ["malformed_model_output", "malformed_tool_use"] as const) {
         const events = yield* Ref.make<ReadonlyArray<StreamEvent>>([])
-        const error = yield* AI.stream(baseRequest).pipe(
+        const error = yield* ai.stream(baseRequest).pipe(
           Stream.tap((event) => Ref.update(events, (current) => [...current, event])),
           Stream.runDrain,
           Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: reason }]))),
@@ -962,7 +964,7 @@ describe("Bedrock Converse route", () => {
           },
         ],
       )
-      const response = yield* AI.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+      const response = yield* ai.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
       expect(response.usage).toMatchObject({
         inputTokens: 10,
@@ -1005,12 +1007,14 @@ describe("Bedrock Converse route", () => {
 
   it.effect("rejects metadata-only streams as incomplete with HTTP context", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(baseRequest).pipe(
-        Effect.provide(
-          fixedBytes(eventStreamBody(["metadata", { usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }])),
-        ),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(baseRequest)
+        .pipe(
+          Effect.provide(
+            fixedBytes(eventStreamBody(["metadata", { usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }])),
+          ),
+          Effect.flip,
+        )
 
       expect(error.reason).toMatchObject({
         _tag: "InvalidProviderOutput",
@@ -1599,10 +1603,9 @@ describe("Bedrock Converse route", () => {
   it.effect("rejects invalid redacted reasoning base64 with the triggering event", () =>
     Effect.gen(function* () {
       const payload = { contentBlockIndex: 0, delta: { reasoningContent: { redactedContent: "%%==" } } }
-      const error = yield* AI.generate(baseRequest).pipe(
-        Effect.provide(fixedBytes(eventStreamBody(["contentBlockDelta", payload]))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(baseRequest)
+        .pipe(Effect.provide(fixedBytes(eventStreamBody(["contentBlockDelta", payload]))), Effect.flip)
 
       expect(error).toMatchObject({
         reason: { _tag: "InvalidProviderOutput" },
@@ -1623,7 +1626,7 @@ describe("Bedrock Converse route", () => {
         eventFrame("futureEvent", { message: "Ignore this" }),
         eventFrame("messageStop", { stopReason: "end_turn" }),
       ])
-      const response = yield* AI.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+      const response = yield* ai.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
       expect(response.finish).toEqual({ reason: "stop", raw: "end_turn" })
     }),
@@ -1636,7 +1639,7 @@ describe("Bedrock Converse route", () => {
         eventFrame("messageStop", { stopReason: "end_turn" }),
         exceptionFrame("futureException", { message: "A future provider failure" }),
       ])
-      const error = yield* AI.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)), Effect.flip)
+      const error = yield* ai.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)), Effect.flip)
 
       expect(error).toMatchObject({ reason: { _tag: "UnknownProvider" }, message: "A future provider failure" })
     }),
@@ -1649,7 +1652,7 @@ describe("Bedrock Converse route", () => {
         eventFrame("messageStart", { role: "assistant" }),
         exceptionFrame("throttlingException", payload),
       ])
-      const error = yield* AI.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)), Effect.flip)
+      const error = yield* ai.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)), Effect.flip)
 
       expect(error).toMatchObject({ reason: { _tag: "RateLimit" }, message: "Slow down" })
       expect(JSON.parse(error.reason.body ?? "")).toEqual({
@@ -1669,12 +1672,14 @@ describe("Bedrock Converse route", () => {
 
   it.effect("classifies input-too-long validation exceptions", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(baseRequest).pipe(
-        Effect.provide(
-          fixedBytes(exceptionFrame("validationException", { message: "Input is too long for requested model" })),
-        ),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(baseRequest)
+        .pipe(
+          Effect.provide(
+            fixedBytes(exceptionFrame("validationException", { message: "Input is too long for requested model" })),
+          ),
+          Effect.flip,
+        )
 
       expect(error).toMatchObject({
         reason: { _tag: "InvalidRequest", classification: "context-overflow" },
@@ -1685,7 +1690,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("uses originalMessage and originalStatusCode from model stream exception frames", () =>
     Effect.gen(function* () {
-      const serverError = yield* AI.generate(baseRequest).pipe(
+      const serverError = yield* ai.generate(baseRequest).pipe(
         Effect.provide(
           fixedBytes(
             exceptionFrame("modelStreamErrorException", {
@@ -1696,7 +1701,7 @@ describe("Bedrock Converse route", () => {
         ),
         Effect.flip,
       )
-      const clientError = yield* AI.generate(baseRequest).pipe(
+      const clientError = yield* ai.generate(baseRequest).pipe(
         Effect.provide(
           fixedBytes(
             exceptionFrame("modelStreamErrorException", {
@@ -1715,10 +1720,9 @@ describe("Bedrock Converse route", () => {
 
   it.effect("fails unmodeled AWS event-stream errors", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(baseRequest).pipe(
-        Effect.provide(fixedBytes(errorFrame("BadStream", "Stream failed"))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(baseRequest)
+        .pipe(Effect.provide(fixedBytes(errorFrame("BadStream", "Stream failed"))), Effect.flip)
 
       expect(error).toMatchObject({
         reason: { _tag: "InvalidProviderOutput" },
@@ -1738,10 +1742,9 @@ describe("Bedrock Converse route", () => {
         ":event-type": { type: "string" as const, value: "messageStart" },
       }
       const body = '{"malformed":'
-      const error = yield* AI.generate(baseRequest).pipe(
-        Effect.provide(fixedBytes(codec.encode({ headers, body: utf8Encoder.encode(body) }))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(baseRequest)
+        .pipe(Effect.provide(fixedBytes(codec.encode({ headers, body: utf8Encoder.encode(body) }))), Effect.flip)
       expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(JSON.parse(error.reason.body ?? "")).toEqual({ headers, body })
       expect(error.reason.cause).toBeInstanceOf(Error)
@@ -1755,10 +1758,9 @@ describe("Bedrock Converse route", () => {
         baseURL: "https://bedrock-runtime.test",
         profile: "opencode-test-missing-profile",
       }).model("anthropic.claude-3-5-sonnet-20240620-v1:0")
-      const error = yield* AI.generate({ ...baseRequest, model: unsignedModel }).pipe(
-        Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: "end_turn" }]))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate({ ...baseRequest, model: unsignedModel })
+        .pipe(Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: "end_turn" }]))), Effect.flip)
 
       expect(error.reason._tag).toBe("Authentication")
       expect(error.message).toContain("AWS default credential chain failed")
@@ -1860,12 +1862,14 @@ describe("Bedrock Converse route", () => {
         expect(headers.get("authorization")).toContain("Credential=AKIACHAINEXAMPLE/")
         expect(headers.get("authorization")).toContain("/ap-southeast-2/bedrock/aws4_request")
       }
-      const rejected = yield* AI.generate({
-        ...baseRequest,
-        model: AmazonBedrock.amazonBedrock({ auth: "sigv4", apiKey: "k" }).model(
-          "anthropic.claude-3-5-sonnet-20240620-v1:0",
-        ),
-      }).pipe(Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: "end_turn" }]))), Effect.flip)
+      const rejected = yield* ai
+        .generate({
+          ...baseRequest,
+          model: AmazonBedrock.amazonBedrock({ auth: "sigv4", apiKey: "k" }).model(
+            "anthropic.claude-3-5-sonnet-20240620-v1:0",
+          ),
+        })
+        .pipe(Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: "end_turn" }]))), Effect.flip)
       expect(String(rejected.message)).toContain("Amazon Bedrock SigV4 auth does not accept apiKey")
     }).pipe(
       withProcessEnv({
