@@ -43,6 +43,7 @@ import { Socket } from "effect/socket"
 import { IncomingMessage } from "node:http"
 import path from "node:path"
 import { ServerAuth } from "../auth"
+import { authorizedRequest } from "../middleware/authorization"
 import { ContentHeaders } from "../content-headers"
 import { serveFile } from "./fs"
 
@@ -523,9 +524,12 @@ export const makeMachine = Effect.gen(function* () {
       request: HttpServerRequest.HttpServerRequest,
       ticket: string | undefined,
     ) {
-      // The authorization middleware lets a ticketed read through unchecked; the ticket must be for this exact path.
-      if (ticket && ServerAuth.required(auth) && !ServerAuth.verifyFileTicket(ticket, text, auth))
-        return yield* new UnauthorizedError({ message: "File ticket is invalid, expired or for another path" })
+      if (ServerAuth.required(auth)) {
+        if (ticket && !ServerAuth.verifyFileTicket(ticket, text, auth))
+          return yield* new UnauthorizedError({ message: "File ticket is invalid, expired or for another path" })
+        if (!ticket && !(yield* authorizedRequest(request, auth)))
+          return yield* new UnauthorizedError({ message: "Authentication required" })
+      }
       const file = yield* locate(text)
       // A one-byte read follows symlinks, checks the kind, size and mtime, and opens the file, so a file the machine may
       // not open is refused before any header is sent. A zero-byte read skips opening it.

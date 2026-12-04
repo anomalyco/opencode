@@ -4,6 +4,7 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { HttpServer, HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { createServer } from "node:http"
+import { createConnection } from "node:net"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -156,7 +157,7 @@ describe("web UI", () => {
             transform(
               Effect.gen(function* () {
                 const request = yield* HttpServerRequest.HttpServerRequest
-                const pathname = new URL(request.url, "http://localhost").pathname
+                const pathname = URL.parse(request.url, "http://localhost")?.pathname
                 if (pathname === "/api/info")
                   return HttpServerResponse.jsonUnsafe({
                     version: "test",
@@ -230,6 +231,22 @@ describe("web UI", () => {
           const legacy = yield* Effect.promise(() => fetch(`${origin}/assets/missing.js`))
           expect(legacy.status).toBe(200)
           expect(yield* Effect.promise(() => legacy.text())).toContain("embedded")
+
+          const malformed = yield* Effect.promise(() =>
+            new Promise<number>((resolve, reject) => {
+              const socket = createConnection({ host: "127.0.0.1", port: Number(new URL(origin).port) })
+              let data = ""
+              socket.on("connect", () => {
+                socket.write("GET //a:b/api/info HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+              })
+              socket.on("data", (chunk) => {
+                data += chunk.toString("utf8")
+              })
+              socket.on("end", () => resolve(Number(/^HTTP\/1\.1 (\d{3})/.exec(data)?.[1] ?? 0)))
+              socket.on("error", reject)
+            }),
+          )
+          expect(malformed).toBe(404)
         }),
       ).pipe(Effect.provide(NodeFileSystem.layer)),
     )
