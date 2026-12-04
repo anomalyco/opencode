@@ -558,12 +558,26 @@ pub fn overlay<H: SettingsHost + 'static>(s: &H, p: &Pal, _cx: &Cx<H>) -> Vec<El
                 );
             list = list.child(opt);
         }
-        opencode_ui::scroller::scroller("settings-theme-picker-scroll").build::<H>(
-            p,
-            col().w_full().max_h(312.0).shrink().min_h(0.0),
-            list,
-        )
+        // Matches `<MenuScroll>` in `packages/app/src/settings/appearance/theme-picker.tsx`.
+        opencode_ui::scroller::scroller("settings-theme-picker-scroll")
+            .bar(opencode_ui::scroller::Bar::MenuScroll)
+            .build::<H>(
+                p,
+                col().w_full().max_h(312.0).shrink().min_h(0.0),
+                list,
+            )
     };
+
+    // The clip goes on a child: on the surface it would clip the popover's own `p.floating`
+    // ring and drop shadows (`packages/app/src/settings/appearance/theme-picker.css`).
+    let inner = col()
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .clip_rounded(8.0)
+        .child(search_row)
+        .child(rule(0.5, p.border))
+        .child(body);
 
     let surface = col()
         .key("settings-theme-picker-popover")
@@ -573,14 +587,11 @@ pub fn overlay<H: SettingsHost + 'static>(s: &H, p: &Pal, _cx: &Cx<H>) -> Vec<El
         .radius(8.0)
         .fill(p.layer1)
         .elevate(p.floating)
-        .clip_rounded(8.0)
         .transition(Transition::none())
         .motion(rune::Spring::NONE)
         .instant_changes()
         .on_press(|_: &mut H| {})
-        .child(search_row)
-        .child(rule(0.5, p.border))
-        .child(body);
+        .child(inner);
 
     let scrim = el()
         .key("settings-theme-picker-scrim")
