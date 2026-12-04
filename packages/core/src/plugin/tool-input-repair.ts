@@ -54,6 +54,7 @@ export const Plugin = define({
           const called = event.tool
           if (aliased) event.tool = aliased.id
           const schema = definition(tool, event.codemode).inputSchema
+          if (event.tool === "shell") event.input = renameCwd(event.input)
           if (schema.type === "object") event.input = repair(event.input, schema, schema, 0)
           if (!target || !isRecord(event.input)) return
           const input = { ...event.input }
@@ -191,6 +192,14 @@ function repairObject(
     const repaired = repair(current, property, root, depth + 1)
     return repaired === current ? result : { ...result, [key]: repaired }
   }, parsed)
+}
+
+// Models pass `cwd` for shell's `workdir`, which the closed-object repair would otherwise drop, running the command in
+// the wrong directory. Renamed unless the call passed `workdir` too.
+function renameCwd(input: unknown): unknown {
+  if (!isRecord(input) || !Object.hasOwn(input, "cwd") || Object.hasOwn(input, "workdir")) return input
+  const { cwd, ...rest } = input
+  return { ...rest, workdir: cwd }
 }
 
 function repairArray(
