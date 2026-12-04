@@ -432,6 +432,48 @@ describe("sessionMarker and isClosedWorker", () => {
     expect(CodeModeAgents.isClosedWorker(id, closed)).toBe(true)
     expect(CodeModeAgents.isClosedWorker("ses_other", closed)).toBe(false)
   })
+
+  test("tells a durable agent() child from an agent.start() worker, defaulting older markers to a worker", () => {
+    const id = "ses_child_kind"
+    const metadata = (marker: Record<string, unknown>) => ({
+      [CodeModeAgents.METADATA_KEY]: { childID: id, ...marker },
+    })
+
+    expect(CodeModeAgents.sessionMarker(id, metadata({ structured: false, kind: "agent", runID: "cm_run" }))).toEqual({
+      childID: id,
+      structured: false,
+      kind: "agent",
+      runID: "cm_run",
+    })
+    expect(CodeModeAgents.sessionMarker(id, metadata({ structured: false, kind: "worker" }))).toEqual({
+      childID: id,
+      structured: false,
+      kind: "worker",
+    })
+    // Markers written before durable agent() have no kind and must keep behaving as workers.
+    expect(CodeModeAgents.sessionMarker(id, metadata({ structured: false }))?.kind).toBeUndefined()
+    expect(CodeModeAgents.sessionMarker(id, metadata({ structured: false, kind: "other" }))?.kind).toBeUndefined()
+  })
+
+  test("reads a worker from its persisted marker and parent, not this process's open handles", () => {
+    const id = "ses_worker_persisted"
+    const metadata = { [CodeModeAgents.METADATA_KEY]: { childID: id, structured: false } }
+
+    expect(CodeModeAgents.isWorkerSession({ id, parentID: "ses_parent", metadata })).toBe(true)
+    // A durable agent() child is an ordinary session: its own scripts deliver their notices after a restart.
+    expect(
+      CodeModeAgents.isWorkerSession({
+        id,
+        parentID: "ses_parent",
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: id, structured: false, kind: "agent" } },
+      }),
+    ).toBe(false)
+    // A root session is not a worker even if it inherited a marker-shaped entry.
+    expect(CodeModeAgents.isWorkerSession({ id, metadata })).toBe(false)
+    // Only the child's own marker counts.
+    expect(CodeModeAgents.isWorkerSession({ id: "ses_other", parentID: "ses_parent", metadata })).toBe(false)
+    expect(CodeModeAgents.isOpenWorker(id)).toBe(false)
+  })
 })
 
 describe("durable agent() and idempotent llm()", () => {

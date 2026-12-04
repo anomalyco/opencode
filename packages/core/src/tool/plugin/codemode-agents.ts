@@ -114,10 +114,7 @@ export const Plugin = {
           yield* sessions
             .setMetadata({
               sessionID: childID,
-              metadata: {
-                ...(current.metadata ?? {}),
-                [CodeModeAgents.METADATA_KEY]: { childID, structured: false, closed: true },
-              },
+              metadata: CodeModeAgents.closedMetadata(childID, current.metadata),
             })
             .pipe(Effect.ignore)
         }
@@ -180,10 +177,20 @@ export const Plugin = {
       const output = input.output
       const id = SessionSchema.ID.create()
       // Stored durably on the child so schema validation and restart handling never depend on process memory.
-      const marker: Record<string, Schema.Json> =
-        output === undefined
-          ? { childID: id, structured: false }
-          : { childID: id, structured: true, schema: output.json as Schema.Json, wrapped: output.wrapped }
+      // `kind: "agent"` marks a child whose script waits on it durably, and `runID` names the exact run whose wait
+      // reconnects to it: a restart keeps it only when that run resumes.
+      const marker: Record<string, Schema.Json> = {
+        childID: id,
+        structured: output !== undefined,
+        kind: "agent",
+        ...(execution.runID === undefined ? {} : { runID: execution.runID }),
+        ...(output === undefined
+          ? {}
+          : {
+              schema: output.json as Schema.Json,
+              wrapped: output.wrapped,
+            }),
+      }
       const child = yield* sessions.create({
         id,
         parentID: parent.id,
@@ -315,6 +322,7 @@ export const Plugin = {
       const markerFor = (output?: CodeModeAgents.Output, closed?: boolean): Record<string, Schema.Json> => ({
         childID: id,
         structured: output !== undefined,
+        kind: "worker",
         ...(output === undefined ? {} : { schema: output.json as Schema.Json, wrapped: output.wrapped }),
         ...(closed === true ? { closed: true } : {}),
       })

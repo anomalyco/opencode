@@ -31,8 +31,8 @@ export interface Events {
   readonly connecting: Effect.Effect<void>
   /** The attempt connected and listed its tools. */
   readonly connected: Effect.Effect<void>
-  /** `answered` is true when the server was reached but refused or broke the handshake. */
-  readonly failed: (failure: Failure, answered: boolean) => Effect.Effect<void>
+  /** `refusal` says why connecting the same way again would fail the same way (`McpError.ConnectError`). */
+  readonly failed: (failure: Failure, refusal?: "answered" | "missing") => Effect.Effect<void>
   /** The attempt ended, however it ended. */
   readonly settled: Effect.Effect<void>
   /**
@@ -152,7 +152,7 @@ export const invalid = (events: Events, error: McpError.InvalidConfigError): Con
   prompts: undefined,
   skills: undefined,
   start: events.connecting.pipe(
-    Effect.andThen(events.failed({ status: "failed", error: error.message }, false)),
+    Effect.andThen(events.failed({ status: "failed", error: error.message })),
     Effect.ensuring(events.settled),
   ),
   stop: Effect.void,
@@ -328,7 +328,7 @@ export function make(input: Input): Connection {
           error instanceof McpError.NeedsAuthError
             ? { status: "needs_auth", error: error.message }
             : { status: "failed", error: error instanceof Error ? error.message : String(error) },
-          error instanceof McpError.ConnectError && error.answered === true,
+          error instanceof McpError.ConnectError ? error.refusal : undefined,
         )
       }
       const opened = result.value

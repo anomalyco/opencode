@@ -130,9 +130,10 @@ export function serveFile(
     onSome: (mtime) => mtime.getTime().toString(16),
   })}"`
   const lastModified = Option.getOrUndefined(Option.map(file.mtime, (mtime) => mtime.toUTCString()))
-  // Clients must revalidate after agent edits; no-transform keeps compression from changing Content-Length.
+  // Clients must revalidate after agent edits; private keeps shared proxies from caching ticketed/auth files,
+  // and no-transform keeps compression from changing Content-Length.
   const validators = {
-    "cache-control": "no-cache, no-transform",
+    "cache-control": "private, no-cache, no-transform",
     etag,
     ...(lastModified === undefined ? {} : { "last-modified": lastModified }),
   }
@@ -147,7 +148,11 @@ export function serveFile(
   if (range === "unsatisfiable")
     return HttpServerResponse.empty({
       status: 416,
-      headers: { "accept-ranges": "bytes", "content-range": `bytes */${file.size}` },
+      headers: {
+        "accept-ranges": "bytes",
+        "cache-control": "private, no-store",
+        "content-range": `bytes */${file.size}`,
+      },
     })
 
   const offset = range?.start ?? 0

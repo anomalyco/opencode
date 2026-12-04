@@ -10,7 +10,7 @@ import { getDirectory, getFilename, isMachinePath } from "@opencode/util/path"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePluginAttachment } from "@/runtime/plugin/host-apis"
-import { createPathHelpers } from "./path"
+import { createPathHelpers, machineFileMatches, splitMachineFile } from "./path"
 import { artifactKind, artifactMime } from "@opencode/util/artifact"
 import { usePlatform } from "@/runtime/platform/platform"
 import { fileStreamUrl, machineFileStreamUrl, serverRelativeUrl } from "@/runtime/server/api"
@@ -61,6 +61,21 @@ export const { use: useFile, provider: FileProvider, context: FileContext } = cr
     const reads = new Map<string, AbortController>()
 
     const waiters = new Map<string, PromiseWithResolvers<void>>()
+
+    const expiryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+    const clearExpiry = (file: string) => {
+      const timer = expiryTimers.get(file)
+
+      if (timer === undefined) return
+      clearTimeout(timer)
+      expiryTimers.delete(file)
+    }
+
+    const clearAllExpiries = () => {
+      expiryTimers.forEach(clearTimeout)
+      expiryTimers.clear()
+    }
 
     const tree = createFileTreeStore({
       normalizeDir: path.normalizeDir,
@@ -140,14 +155,25 @@ export const { use: useFile, provider: FileProvider, context: FileContext } = cr
         const active = attachment.files.active()
         const evicted = cache.evict(new Set(active ? [effect.path, active] : [effect.path]))
 
-        if (evicted.length > 0) dispatch({ type: "cache.evicted", paths: evicted })
+        if (evicted.length > 0) {
+          evicted.forEach(clearExpiry)
+          dispatch({ type: "cache.evicted", paths: evicted })
+        }
 
         return
       }
 
-      if (effect.type === "cache.remove") return cache.remove(effect.path)
+      if (effect.type === "cache.remove") {
+        clearExpiry(effect.path)
 
-      if (effect.type === "cache.reset") return cache.reset()
+        return cache.remove(effect.path)
+      }
+
+      if (effect.type === "cache.reset") {
+        clearAllExpiries()
+
+        return cache.reset()
+      }
 
       showToast({
         variant: "error",
@@ -255,7 +281,11 @@ export const { use: useFile, provider: FileProvider, context: FileContext } = cr
 
             return serverRelativeUrl(serverSDK.http, ticket.url)
           },
-          () => undefined,
+          (error) => {
+            if (signal.aborted) throw error
+
+            return undefined
+          },
         )
       }
 
@@ -267,13 +297,21 @@ export const { use: useFile, provider: FileProvider, context: FileContext } = cr
 
           const content = streamedFileContent(file, url, response)
 
-          // A ticketed URL stops working when its ticket expires, so the content goes stale then: the next load reads
-          // it again with a new ticket.
-          if (expires !== undefined)
-            setTimeout(
-              () => dispatch({ type: "content.expired", path: file, content }),
-              Math.max(0, expires - Date.now()),
+          // A ticketed URL stops working when its ticket expires, so mark it stale a minute early without interrupting
+          // active playback; the next load gets a fresh ticket. Use the server Date header when exposed to avoid skew.
+          if (expires !== undefined && !signal.aborted) {
+            clearExpiry(file)
+            const serverNow = Date.parse(response.headers.get("date") ?? "")
+            const delay = Math.max(0, expires - (Number.isFinite(serverNow) ? serverNow : Date.now()))
+
+            expiryTimers.set(
+              file,
+              setTimeout(() => {
+                expiryTimers.delete(file)
+                dispatch({ type: "content.expired", path: file, content })
+              }, delay),
             )
+          }
 
           return content
         })
@@ -331,16 +369,23 @@ export const { use: useFile, provider: FileProvider, context: FileContext } = cr
         return builtinSkill(file, scope()).then(Boolean, () => false)
       }
 
-      const list = isMachinePath(file)
-        ? serverSDK.api.experimental.machine.file.list({ path: getDirectory(file) })
-        : serverSDK.api.file
-            .list({ path: /[\\/]/.test(file) ? getDirectory(file) : undefined, location: { directory: scope() } })
-            .then((x) => x.data)
+      if (isMachinePath(file)) {
+        const target = splitMachineFile(file)
 
-      return list.then(
-        (entries) => entries.some((entry) => entry.type === "file" && getFilename(entry.path) === getFilename(file)),
-        () => false,
-      )
+        if (!target) return Promise.resolve(false)
+
+        return serverSDK.api.experimental.machine.file.list({ path: target.directory }).then(
+          (entries) => entries.some((entry) => entry.type === "file" && machineFileMatches(entry.path, target)),
+          () => false,
+        )
+      }
+
+      return serverSDK.api.file
+        .list({ path: /[\\/]/.test(file) ? getDirectory(file) : undefined, location: { directory: scope() } })
+        .then(
+          (x) => x.data.some((entry) => entry.type === "file" && getFilename(entry.path) === getFilename(file)),
+          () => false,
+        )
     }
 
     const search = (query: string, dirs: "true" | "false", options?: { limit?: number; signal?: AbortSignal }) =>

@@ -3,17 +3,21 @@ export * as CodeModeSnapshots from "./snapshots.js"
 import { Context, Duration, Effect, Layer, Option, Schema } from "effect"
 
 /** What a suspended run saves beside its program: the build it ran on, its run and session, and its call rows. */
-export type Header = {
-  readonly fingerprint: string
-  readonly runID: string
-  readonly sessionID: string
-  readonly state: Schema.Json
-}
+export const Header = Schema.Struct({
+  fingerprint: Schema.String,
+  runID: Schema.String,
+  sessionID: Schema.String,
+  /** Opaque run state: step rows, the call.key -> row map and diff baselines. */
+  state: Schema.Json,
+})
+
+export type Header = typeof Header.Type
 
 export type Saved = { readonly header: Header; readonly bytes: Uint8Array }
 
 export interface SweepOptions {
-  readonly keep: (runID: string) => boolean
+  /** Evaluated once, and only when the sweep has a file it might delete. */
+  readonly keep: Effect.Effect<ReadonlySet<string>>
   /** Snapshots last modified longer ago than this are deleted. Defaults to seven days. */
   readonly maxAge?: Duration.Input
 }
@@ -60,8 +64,10 @@ export const memory = (): Interface => {
     read: (runID) => Effect.sync(() => Option.fromNullishOr(saved.get(runID))),
     remove: (runID) => Effect.sync(() => void saved.delete(runID)),
     sweep: (options) =>
-      Effect.sync(() => {
-        for (const runID of saved.keys()) if (!options.keep(runID)) saved.delete(runID)
+      Effect.gen(function* () {
+        if (saved.size === 0) return
+        const keep = yield* options.keep
+        for (const runID of saved.keys()) if (!keep.has(runID)) saved.delete(runID)
       }),
   }
 }
