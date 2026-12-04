@@ -45,3 +45,26 @@ test("file tickets are scoped to one path, expire, resist tampering, and never p
   expect(ServerAuth.verifyFileTicket(session, path, config, now)).toBe(false)
   expect(ServerAuth.issueFileTicket({ ...config, password: Option.none() }, path)).toBeUndefined()
 })
+
+test("empty passwords disable auth consistently and non-canonical expiry strings are rejected", () => {
+  const empty = { password: Option.some(""), username: "opencode" }
+  expect(ServerAuth.required(empty)).toBe(false)
+  expect(ServerAuth.authorized({ username: "opencode", password: Redacted.make("") }, empty)).toBe(false)
+  expect(ServerAuth.issueSession(empty)).toBeUndefined()
+  expect(ServerAuth.verifySession("1.abc", empty)).toBe(false)
+  expect(ServerAuth.issueFileTicket(empty, "gpu:~/a.png")).toBeUndefined()
+  expect(ServerAuth.verifyFileTicket("1.abc", "gpu:~/a.png", empty)).toBe(false)
+
+  const config = { password: Option.some("secret"), username: "opencode" }
+  const now = Date.now()
+  const session = ServerAuth.issueSession(config, now)
+  const file = ServerAuth.issueFileTicket(config, "gpu:~/a.png", now)
+  if (!session || !file) throw new Error("Expected tokens")
+  const [sessionExp, sessionMac] = session.split(".")
+  const [fileExp, fileMac] = file.ticket.split(".")
+  expect(ServerAuth.verifySession(` ${sessionExp}.${sessionMac}`, config, now)).toBe(false)
+  expect(ServerAuth.verifySession(`+${sessionExp}.${sessionMac}`, config, now)).toBe(false)
+  expect(ServerAuth.verifySession(`0x${Number(sessionExp).toString(16)}.${sessionMac}`, config, now)).toBe(false)
+  expect(ServerAuth.verifyFileTicket(` ${fileExp}.${fileMac}`, "gpu:~/a.png", config, now)).toBe(false)
+  expect(ServerAuth.verifyFileTicket(`+${fileExp}.${fileMac}`, "gpu:~/a.png", config, now)).toBe(false)
+})
