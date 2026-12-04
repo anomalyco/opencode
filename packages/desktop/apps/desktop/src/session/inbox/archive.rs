@@ -41,7 +41,8 @@ impl App {
             self.open_inbox_session(&next, tx);
         }
         if let Some(uid) = &tab {
-            self.close_tab(uid, tx);
+            // Its page goes now, the tab next frame, on its springs (`tabs::strip_motion`).
+            crate::tabs::strip_motion::close(self, uid, tx);
         } else {
             if archive_current && !has_successor {
                 self.go_home(tx);
@@ -106,5 +107,6 @@ impl App {
             None => if let Some(info) = filed { self.sessions.insert(0, SessionInfo { archived: None, ..info }); },
         }
         self.invalidate_home_project_sessions(&here);
+        crate::inbox_model::refill_archived_if_drained(self);
     }
 }

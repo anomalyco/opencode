@@ -146,8 +146,8 @@ pub fn groups(s: &App, items: &[Meta]) -> Option<Vec<Group>> {
     let st = state(s);
     let mut built = model::build(items, &st.doc, known.len(), &known, &st.filter.text, opencode_i18n::t!("sidebar.view.other"))?;
     for g in &mut built {
-        g.all.retain(|&i| s.tabs.get(i).is_some_and(|t| s.tab_visible(t)));
-        g.visible.retain(|&i| s.tabs.get(i).is_some_and(|t| s.tab_visible(t)));
+        g.all.retain(|&i| s.tabs.get(i).is_some_and(|t| s.tab_in_strip(t)));
+        g.visible.retain(|&i| s.tabs.get(i).is_some_and(|t| s.tab_in_strip(t)));
     }
     built.retain(|g| !g.all.is_empty());
     Some(built)
@@ -180,7 +180,8 @@ pub fn visible_uids(s: &App) -> Option<Vec<String>> {
 /// `tab-groups-ui.tsx:396-415`, #65165). Keeps collapsed groups closed instead of stepping into a
 /// hidden tab-order neighbour and auto-expanding its group.
 pub fn next_visible_after_closing(s: &App, uid: &str) -> Option<String> {
-    let visible = visible_uids(s)?;
+    let mut visible = visible_uids(s)?;
+    visible.retain(|u| u == uid || !crate::tabs::strip_motion::closing_uid(s, u));
     let at = visible.iter().position(|u| u == uid)?;
     visible.get(at + 1).or_else(|| at.checked_sub(1).and_then(|p| visible.get(p))).cloned()
 }

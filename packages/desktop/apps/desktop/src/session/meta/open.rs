@@ -9,6 +9,7 @@ impl App {
     /// Opens a session: lands at the bottom on the first frame with nothing animating in. It
     /// leaves Settings, as any page the sidebar opens does.
     pub fn open(&mut self, id: &str, tx: &mut Tx) {
+        crate::shell::view::sidebar::archived::close(self);
         self.close_settings();
         if self.can_reveal_outside()
             && let Some(dir) = self.session(id).map(|s| s.directory.clone())

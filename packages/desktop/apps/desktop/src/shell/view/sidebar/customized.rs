@@ -38,7 +38,7 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
     let mut rows = vec![];
     let mut items = vec![];
     for (order, t) in s.tabs.iter().enumerate() {
-        if !s.tab_visible(t) {
+        if !s.tab_in_strip(t) {
             continue;
         }
         let uid = t.uid();

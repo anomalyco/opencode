@@ -86,6 +86,7 @@ pub(crate) static AUTOMATIONS: Slot<State> = Slot::new();
 /// Navigates to /automations or back to the prior tab / Home when already there
 /// (shell/tabs/tabs.tsx:872-892).
 pub fn toggle(s: &mut App, tx: &mut Tx) {
+    crate::shell::view::sidebar::archived::close(s);
     s.close_settings();
     if *s.route == Route::Automations {
         if let Some(uid) = s.gestures.home_return_tab.take()
@@ -106,6 +107,7 @@ pub fn toggle(s: &mut App, tx: &mut Tx) {
 
 /// Opens /automations directly (used by Home's utility nav, home/route.tsx:44).
 pub fn open(s: &mut App, tx: &mut Tx) {
+    crate::shell::view::sidebar::archived::close(s);
     s.close_settings();
     if let Some(cur) = s.current_tab() {
         *s.gestures.home_return_tab = Some(cur);

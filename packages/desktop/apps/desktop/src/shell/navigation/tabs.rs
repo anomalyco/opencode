@@ -25,7 +25,7 @@ pub fn visible_uids(s: &App) -> Vec<String> {
     let unpinned: Vec<&Tab> = s
         .tabs
         .iter()
-        .filter(|t| s.tab_visible(t) && !pins::holds(s, t))
+        .filter(|t| s.tab_in_strip(t) && !pins::holds(s, t))
         .collect();
     let group_ids: HashSet<&str> = doc.groups.iter().map(|g| g.id.as_str()).collect();
     for g in &doc.groups {
@@ -64,7 +64,7 @@ pub fn vertical(s: &App, p: &Pal) -> El {
         .tabs
         .iter()
         .enumerate()
-        .filter(|(_, t)| s.tab_visible(t) && !pins::holds(s, t))
+        .filter(|(_, t)| s.tab_in_strip(t) && !pins::holds(s, t))
         .collect();
 
     let mut body = col().key("nav-tabs-side").w_full().gap(8.0);
@@ -150,7 +150,7 @@ pub fn horizontal_strip_indices(s: &App, p: &Pal) -> (Vec<usize>, tab_strip::Sec
         .tabs
         .iter()
         .enumerate()
-        .filter(|(_, t)| s.tab_visible(t) && !pins::holds(s, t))
+        .filter(|(_, t)| s.tab_in_strip(t) && !pins::holds(s, t))
         .collect();
     let mut shown = Vec::new();
     let mut sections = tab_strip::Sections::default();

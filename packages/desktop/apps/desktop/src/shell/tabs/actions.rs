@@ -325,6 +325,7 @@ impl App {
     /// from the sidebar, reuses an already-active empty draft on the active server and prunes stale
     /// empty drafts so repeated "New session" clicks never accumulate hidden empty tabs.
     pub(crate) fn open_draft_tab(&mut self) -> String {
+        crate::shell::view::sidebar::archived::close(self);
         let dir = (*self.default_dir).clone();
         let here = crate::servers::runtime::active(self).clone();
         let id = if self.uses_drafts_section() {
@@ -370,6 +371,7 @@ impl App {
     /// Shows tab `key` (`tab_at`): a session tab opens its session, a draft tab its new-session
     /// page.
     pub fn select_tab(&mut self, key: &str, tx: &mut Tx) {
+        crate::shell::view::sidebar::archived::close(self);
         let Some(tab) = self.tab(key).cloned() else { return self.open(key, tx) };
         let changing = self.current_tab().as_deref() != Some(tab.uid().as_str());
         if changing && (tab.is_draft() || tab.server != *crate::servers::runtime::active(self)) {
@@ -433,12 +435,7 @@ impl App {
         crate::tabs::groups::remember_auto(self);
         let uid = self.tabs[i].uid();
         let shown = self.current_tab().as_deref() == Some(uid.as_str());
-        let next_visible = if shown {
-            crate::tabs::groups::next_visible_after_closing(self, &uid)
-                .or_else(|| crate::tabs::sections::next_visible_after_closing(self, &uid))
-        } else {
-            None
-        };
+        let next = if shown { self.next_tab_after_closing(&uid) } else { None };
         let tab = self.tabs.remove(i);
         let (id, server, closed_session) = (tab.id.clone(), tab.server.clone(), tab.kind == TabKind::Session);
         match tab.kind {
@@ -475,12 +472,7 @@ impl App {
             }
         }
         if shown {
-            let fallback_next = self.tabs[i..]
-                .iter()
-                .find(|t| self.tab_visible(t))
-                .or_else(|| self.tabs[..i].iter().rev().find(|t| self.tab_visible(t)))
-                .map(Tab::uid);
-            match next_visible.or(fallback_next) {
+            match next {
                 Some(next) => self.select_tab(&next, tx),
                 None => {
                     self.close_picker(false);
@@ -532,12 +524,14 @@ impl App {
     }
 
     /// Puts closed tab `target` back at its old index without showing it: the page stays where
-    /// it is.
-    pub(crate) fn put_back_closed(&mut self, target: &str) {
-        let Some(entry) = self.gestures.closed.take(&self.tabs, Some(target)) else { return };
+    /// it is. Its uid, if it was kept.
+    pub(crate) fn put_back_closed(&mut self, target: &str) -> Option<String> {
+        let entry = self.gestures.closed.take(&self.tabs, Some(target))?;
         let at = entry.index.min(self.tabs.len());
+        let uid = entry.tab.uid();
         self.tabs.insert(at, entry.tab);
         self.save_tabs();
+        Some(uid)
     }
 
     /// Whether session `id` had a prompt, so "Recently closed" lists it once closed (Desktop's
@@ -613,7 +607,7 @@ impl App {
     /// The exact top-to-bottom (or left-to-right for top tabs) visible session/draft order shown by
     /// the active sidebar or titlebar layout, read from the same helpers each view renders.
     pub(crate) fn nav_order(&self) -> Vec<String> {
-        let plain = || self.tabs.iter().filter(|t| self.tab_visible(t)).map(Tab::uid).collect::<Vec<_>>();
+        let plain = || self.tabs.iter().filter(|t| self.tab_in_strip(t)).map(Tab::uid).collect::<Vec<_>>();
         match self.nav_surface() {
             NavSurface::Inbox => {
                 let ui = self.kernel.slots.get(&crate::restore::RESTORE).inbox;
@@ -639,7 +633,7 @@ impl App {
                     None => self
                         .tabs
                         .iter()
-                        .filter(|t| self.tab_visible(t) && !crate::tabs::pins::holds(self, t))
+                        .filter(|t| self.tab_in_strip(t) && !crate::tabs::pins::holds(self, t))
                         .map(Tab::uid)
                         .collect(),
                 };

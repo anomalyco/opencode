@@ -83,8 +83,8 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
                 shown.extend(&g.tabs);
                 shown
             }),
-            None if proto => s.tabs.iter().enumerate().filter(|(_, t)| s.tab_visible(t) && !crate::tabs::pins::holds(s, t)).map(|(i, _)| i).collect(),
-            None => (0..s.tabs.len()).filter(|&i| s.tab_visible(&s.tabs[i])).collect(),
+            None if proto => s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && !crate::tabs::pins::holds(s, t)).map(|(i, _)| i).collect(),
+            None => (0..s.tabs.len()).filter(|&i| s.tab_in_strip(&s.tabs[i])).collect(),
         };
         (visible_indices, sections)
     };

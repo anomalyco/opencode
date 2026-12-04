@@ -272,21 +272,12 @@ pub fn shortcut(s: &mut App, tx: &mut Tx) -> bool {
 
 /// Brings `batch` back, each session as it showed: a tab behind the page goes back in its
 /// place, a session with no tab is only listed again, and the page shown opens again (the first
-/// archived, as it did). The Inbox layout keeps no tabs: its page opens as its row would.
+/// archived, as it did). The Inbox layout keeps no tabs: its page opens as its row would. A tab
+/// comes back a moment after its page, its slot opening as it fades in (`tabs::strip_motion`).
 fn restore(s: &mut App, batch: Batch, tx: &mut Tx) {
     for ((server, session), was) in batch.sessions.into_iter().rev() {
         crate::servers::runtime::with_server(s, &server, |s| s.unarchive_session(&session));
-        match was {
-            TabWas::Absent => {}
-            TabWas::Behind => {
-                s.put_back_closed(&session);
-            }
-            TabWas::Shown if s.tab_layout() == crate::layout_state::TabLayout::Inbox => {
-                crate::servers::runtime::switch(s, &server);
-                s.open(&session, tx);
-            }
-            TabWas::Shown => s.reopen_closed(Some(&session), false, tx),
-        }
+        crate::tabs::strip_motion::restore(s, &server, &session, was, tx);
     }
 }
 

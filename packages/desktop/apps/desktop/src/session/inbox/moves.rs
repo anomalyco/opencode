@@ -88,16 +88,17 @@ impl App {
     /// Runs `event` through the moves in flight and carries out what it asks.
     pub(crate) fn archive_move(&mut self, event: Event<'_>, tx: &mut Tx) {
         let Some(Effect::PutBack { server, session, was }) = self.sidebar_inbox.moves.step(event) else { return };
-        crate::servers::runtime::with_server(self, &server, |s| match was {
-            Was::Listed { tab } => {
+        if let Was::Listed { tab } = was {
+            crate::servers::runtime::with_server(self, &server, |s| {
                 s.unarchive_session_locally(&session);
                 crate::undo::withdraw_archived(s, &server, &session);
-                match tab {
-                    TabWas::Absent => {}
-                    TabWas::Behind => s.put_back_closed(&session),
-                    TabWas::Shown => s.reopen_closed(Some(&session), false, tx),
-                }
-            }
+            });
+            // Its tab as it was, its close called off if it hasn't run yet.
+            crate::tabs::strip_motion::restore(self, &server, &session, tab, tx);
+            return;
+        }
+        crate::servers::runtime::with_server(self, &server, |s| match was {
+            Was::Listed { .. } => {}
             Was::Archived(at) => {
                 // Search sessions' copies too, which its row's Unarchive cleared.
                 opencode_feature_switcher::SwitcherHost::switcher_mut(s).set_archived(&session, Some(at));

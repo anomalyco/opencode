@@ -17,6 +17,7 @@ pub mod pins;
 pub mod recently_closed;
 pub mod sections;
 pub mod snooze;
+pub mod strip_motion;
 
 use opencode_servers::tabs as doc;
 use opencode_kit::servers::{ServerKey, TabKey};

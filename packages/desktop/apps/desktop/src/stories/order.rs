@@ -23,6 +23,8 @@ pub(crate) const ORDER: &[&str] = &[
     "Sidebar/Project icons",
     "Sidebar/Peek",
     "Sidebar/Archive undo",
+    "Sidebar/Archived sessions",
+    "Sidebar/Archive out",
     "Shell/Whisper sections",
     "Home/Session search",
     "Home/No server",

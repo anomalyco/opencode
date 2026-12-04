@@ -265,6 +265,7 @@ impl App {
 
     /// Back to Home, dropping a session that was still opening.
     pub(crate) fn go_home(&mut self, tx: &mut Tx) {
+        crate::shell::view::sidebar::archived::close(self);
         let arrived = self.route != Route::Home;
         if arrived {
             *self.gestures.home_return_tab = self.current_tab();
@@ -655,6 +656,7 @@ impl App {
     /// or the open session's or draft's project. On Home and in Settings that's Home's project,
     /// else the last used or the first the server lists, and with neither it does nothing.
     pub fn new_session(&mut self, tx: &mut Tx) {
+        crate::shell::view::sidebar::archived::close(self);
         let home = self.settings_open() || self.route == Route::Home;
         if self.project_navigation() && home {
             return view::home::browse::start(self, tx);

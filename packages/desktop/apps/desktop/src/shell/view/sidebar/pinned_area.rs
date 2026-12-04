@@ -80,7 +80,7 @@ pub(crate) fn side_tabs(s: &App, p: &Pal) -> El {
     }
     let rest: Vec<usize> = match groups {
         Some(_) => vec![],
-        None => s.tabs.iter().enumerate().filter(|(_, t)| s.tab_visible(t) && !pins::holds(s, t)).map(|(i, _)| i).collect(),
+        None => s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && !pins::holds(s, t)).map(|(i, _)| i).collect(),
     };
     let mut content = col().key("consolidated-content").w_full().children(area);
     if let Some(groups) = groups {
@@ -132,7 +132,7 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[St
             PinItem::Group(g) => area.child(vertical_group(s, p, g, nav_order, show_hints)),
         };
     }
-    let has_unpinned = s.tabs.iter().any(|t| s.tab_visible(t) && !pins::holds(s, t));
+    let has_unpinned = s.tabs.iter().any(|t| s.tab_in_strip(t) && !pins::holds(s, t));
     if divider && has_unpinned {
         area = area.child(el().key("pinned-divider").mx(8.0).my(12.0).h(1.0).fill(p.border_muted).a11y_hidden());
     }
