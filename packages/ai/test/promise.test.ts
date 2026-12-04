@@ -109,6 +109,8 @@ const executor = (seen: Array<string>) =>
               { headers: { "content-type": "application/json" } },
             )
           }
+          if (web.url === "https://vidgen.x.ai/out.mp4")
+            return input.respond(Uint8Array.from([4, 5, 6]), { headers: { "content-type": "video/mp4" } })
           if (web.url.endsWith("/videos/generations"))
             return input.respond(JSON.stringify({ request_id: "req_1" }), {
               headers: { "content-type": "application/json" },
@@ -225,6 +227,48 @@ describe("AI promise client", () => {
       "https://xai.test/v1/videos/req_1",
     ])
     await ai.dispose()
+  })
+
+  test("awaits the reads of assets it returns, through its own executor", async () => {
+    const seen: Array<string> = []
+    const ai = AI.make({ layer: executor(seen) })
+    const model = xai.model("grok-imagine-video-1.5", { api: "xai-video" })
+    await ai.video.status(model, "req_1")
+    await ai.video.status(model, "req_1")
+    const [video] = (await ai.video.result(model, "req_1")).videos
+
+    const chunks: Array<number> = []
+    for await (const chunk of video.stream()) chunks.push(...chunk)
+    expect(chunks).toEqual([4, 5, 6])
+    expect(await video.bytes()).toEqual(Uint8Array.from([4, 5, 6]))
+    expect(await video.base64()).toBe("BAUG")
+    expect(await video.dataUrl()).toBe(`data:${video.mediaType};base64,BAUG`)
+    const owned = await video.materialize()
+    expect(owned.source.type).toBe("bytes")
+    expect(await owned.bytes()).toEqual(Uint8Array.from([4, 5, 6]))
+    expect(seen.filter((url) => url === "https://vidgen.x.ai/out.mp4")).toHaveLength(2)
+
+    const image = await ai.image.generate({ model: openai.model("gpt-image-2", { api: "openai-images" }), prompt: "A" })
+    expect(await image.images[0].bytes()).toEqual(Uint8Array.from([1, 2, 3]))
+    const speech = await Array.fromAsync(
+      ai.experimental.speech.stream({
+        model: openai.model("gpt-4o-mini-tts", { api: "openai-speech" }),
+        text: "Hi",
+        voice: "coral",
+      }),
+    )
+    const finish = speech.find((event) => event.type === "finish")
+    expect(await finish?.audio.bytes()).toEqual(Uint8Array.from([1, 2, 3]))
+    expect(await (await ai.materialize(video)).base64()).toBe("BAUG")
+    await ai.dispose()
+  })
+
+  test("awaits the reads of assets built with Media", async () => {
+    const asset = Media.bytes(Uint8Array.from([1, 2, 3]), "image/png")
+    expect(await asset.base64()).toBe("AQID")
+    expect(await asset.dataUrl()).toBe("data:image/png;base64,AQID")
+    expect(await Media.base64("AQID", "image/png").bytes()).toEqual(Uint8Array.from([1, 2, 3]))
+    expect(await Effect.runPromise(asset.base64().pipe(Effect.provide(RequestExecutor.fetchLayer)))).toBe("AQID")
   })
 
   test("rejects image job calls on an inline route without a request", async () => {

@@ -1,5 +1,6 @@
 import { Effect, Layer, ManagedRuntime, Schema, Stream } from "effect"
 import { AI } from "./ai.js"
+import { bind, register, type AssetRunner } from "./asset-runner.js"
 import { Decision, type DecisionModel, type DecisionQuestions, type DecisionRequestInput } from "./decision.js"
 import { Embedding, type EmbeddingModel, type EmbeddingRequestInput } from "./embedding.js"
 import { type FetchMiddleware, fromFetch } from "./fetch-middleware.js"
@@ -120,7 +121,9 @@ export const make = (options: Options = {}) => {
 
   /** Run any package Effect (for example `ai.compact(...)` from `@opencode/ai/effect`) inside this runtime. */
   const run = <A, E>(effect: Effect.Effect<A, E, Services>, options?: RunOptions) =>
-    runtime.runPromise(Effect.raceFirst(scoped(effect, options?.middleware), abortEffect(options?.signal)))
+    runtime
+      .runPromise(Effect.raceFirst(scoped(effect, options?.middleware), abortEffect(options?.signal)))
+      .then(bindAssets)
 
   const iterate = <A, E>(stream: Stream.Stream<A, E, Services>, options?: RunOptions): AsyncIterable<A> =>
     Stream.toAsyncIterable(
@@ -129,6 +132,7 @@ export const make = (options: Options = {}) => {
           Effect.map(
             (context): Stream.Stream<A, unknown> =>
               scoped(stream, options?.middleware).pipe(
+                Stream.map(bindAssets),
                 Stream.interruptWhen(abortEffect(options?.signal)),
                 Stream.provideContext(context),
               ),
@@ -136,6 +140,22 @@ export const make = (options: Options = {}) => {
         ),
       ),
     )
+
+  // Assets in results read through this client when awaited: `await asset.bytes()`, `for await (... of asset.stream())`.
+  const runner: AssetRunner = { run: (effect) => run(effect), iterate: (stream) => iterate(stream) }
+  register(runner)
+  const bindAssets = <A>(value: A): A => {
+    visit(value, new Set())
+    return value
+  }
+  // Own data properties only: a getter such as a tool-input delta's `input` would do work on every read.
+  const visit = (value: unknown, seen: Set<object>): void => {
+    if (typeof value !== "object" || value === null || ArrayBuffer.isView(value) || seen.has(value)) return
+    if (value instanceof Media.Asset) return bind(value, runner)
+    seen.add(value)
+    if (Array.isArray(value)) return value.forEach((item) => visit(item, seen))
+    for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) visit(descriptor.value, seen)
+  }
 
   function generate<
     const Model extends LanguageModel,

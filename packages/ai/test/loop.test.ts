@@ -246,7 +246,7 @@ describe("ai.loop", () => {
     }),
   )
 
-  it.effect("keeps the answer tool forced on every step with schema", () =>
+  it.effect("applies a caller's forced choice to the first step, then requires a tool call with schema", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       yield* client.push(
@@ -264,7 +264,10 @@ describe("ai.loop", () => {
         })
         .pipe(Stream.runDrain)
 
-      expect((yield* client.requests()).map((request) => request.toolChoice?.type)).toEqual(["required", "required"])
+      expect((yield* client.requests()).map((request) => ({ ...request.toolChoice }))).toEqual([
+        { type: "tool", name: "read_file" },
+        { type: "required" },
+      ])
     }),
   )
 

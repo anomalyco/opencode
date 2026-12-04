@@ -19,6 +19,7 @@ console.log(Message.text(response.message), response.usage?.totalTokens, respons
 // also Message.reasoning(response.message), Message.toolCalls(response.message)
 const generated = await ai.image.generate({ model: openai.model("gpt-image-2", { api: "openai-images" }), prompt: "A lighthouse" })
 await ai.write(generated.images[0], "./lighthouse.png") // also ai.file(path), ai.bytes(asset), ai.base64(asset), ai.materialize(asset)
+const png = await generated.images[0].bytes() // or base64(), dataUrl(), materialize(), and for await over stream()
 for await (const event of ai.stream(ai.request(input))) {
   // StreamEvent
 }
@@ -919,7 +920,8 @@ edits endpoint, so input images go to `/images/generations` as `input_references
 `Media.Asset` is the one asset type shared by image requests, image responses, LLM messages, and tool results.
 `asset.source` is the serializable `Media.Source` (`bytes`, `base64`, `url`, or `ref`); `asset.bytes()`,
 `asset.base64()`, and `asset.dataUrl()` decode or download lazily and cache; `asset.materialize()` pulls a `url`
-asset into owned bytes before the provider URL expires. Construct assets with `Media.bytes`, `Media.base64`,
+asset into owned bytes before the provider URL expires. These reads are Effects; with the Promise API, `await` them
+(`for await` over `asset.stream()`) and they run through the client that returned the asset. Construct assets with `Media.bytes`, `Media.base64`,
 `Media.url`, `Media.ref(provider, id)`, `Media.fromDataUrl`, or `Media.file(path)`.
 
 File inputs (message `media` parts, image `images`, decision `media` parts) also take plain data: a `Uint8Array`,

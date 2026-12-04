@@ -13,26 +13,41 @@ import {
   type Finish,
   type FinishDetails,
   type LLMRequest,
+  type ToolChoice,
   type ToolInputError,
 } from "./schema/index.js"
 import type { DispatchResult, PendingCall } from "./tool-runtime.js"
 
 /**
  * Client calls to answer before the next step. A call whose input was not valid JSON carries the error the model
- * gets back, so it can retry. A step is final when it calls `answerTool`, even alongside other tools, or when it hits
- * the output token limit, which may have cut its calls off.
+ * gets back, so it can retry. A step is final when it hits the output token limit, which may have cut its calls off,
+ * or when `answerTool` is its only client call. Called alongside other tools, `answerTool` gets an error asking the
+ * model to answer again once it has their results, so every call in the history has a result.
  */
 export const pendingCalls = (response: LLMResponse, answerTool?: string): ReadonlyArray<PendingCall> => {
   if (response.finish.reason === "length") return []
-  if (answerTool !== undefined && response.toolCalls.some((call) => call.name === answerTool)) return []
+  const calls = response.toolCalls.filter((call) => call.providerExecuted !== true)
+  const invalid = response.events.filter((event) => event.type === "tool-input-error")
+  if (
+    answerTool !== undefined &&
+    invalid.length === 0 &&
+    calls.length > 0 &&
+    calls.every((call) => call.name === answerTool)
+  )
+    return []
   return [
-    ...response.toolCalls.filter((call) => call.providerExecuted !== true).map((call) => ({ call })),
-    ...response.events
-      .filter((event) => event.type === "tool-input-error")
-      .map((event) => ({
-        call: invalidCall(event),
-        error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,
-      })),
+    ...calls.map((call) =>
+      call.name === answerTool
+        ? {
+            call,
+            error: `Not accepted: ${answerTool} was called alongside other tools. Call it again once you have their results.`,
+          }
+        : { call },
+    ),
+    ...invalid.map((event) => ({
+      call: invalidCall(event),
+      error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,
+    })),
   ]
 }
 
@@ -52,7 +67,9 @@ export const stepMessages = (
 ): ReadonlyArray<Message> => [
   withInvalidCalls(
     response.message,
-    calls.flatMap((item) => (item.error === undefined ? [] : [item.call])),
+    calls.flatMap((item) =>
+      item.error === undefined || response.toolCalls.some((call) => call.id === item.call.id) ? [] : [item.call],
+    ),
   ),
   ...calls.map((item, i) =>
     Message.tool({
@@ -66,20 +83,21 @@ export const stepMessages = (
 ]
 
 /**
- * The request for the step after `response`, with its messages and tool results appended. A caller's forced
- * `toolChoice` applies to the first step only; with `keepForcedChoice` (the answer tool's) it stays.
+ * The request for the step after `response`, with its messages and tool results appended. A forced `toolChoice`
+ * applies to the first step only; later steps get `then` (`auto`, or the answer tool's choice), keeping
+ * `disableParallelToolUse`.
  */
 export const nextRequest = (
   request: LLMRequest,
   response: LLMResponse,
   calls: ReadonlyArray<PendingCall>,
   results: ReadonlyArray<DispatchResult>,
-  keepForcedChoice: boolean,
+  then: ToolChoice = { type: "auto" },
 ): LLMRequest => ({
   ...request,
   toolChoice:
-    !keepForcedChoice && (request.toolChoice?.type === "required" || request.toolChoice?.type === "tool")
-      ? { type: "auto" as const, disableParallelToolUse: request.toolChoice.disableParallelToolUse }
+    request.toolChoice?.type === "required" || request.toolChoice?.type === "tool"
+      ? { ...then, disableParallelToolUse: request.toolChoice.disableParallelToolUse }
       : request.toolChoice,
   messages: [...request.messages, ...stepMessages(response, calls, results)],
 })

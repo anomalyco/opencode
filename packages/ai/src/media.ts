@@ -14,6 +14,7 @@ import {
   Service,
 } from "./route/executor-service.js"
 import { detectMediaType, fileMediaType } from "./utils/media-type.js"
+import { awaitable, iterable } from "./asset-runner.js"
 
 export { detectMediaType } from "./utils/media-type.js"
 
@@ -148,7 +149,11 @@ export class Asset {
   }
 
   /** Decoded payload; downloads `url` sources through the request executor and caches the result. */
-  bytes(): Effect.Effect<Uint8Array, AIError, Service> {
+  bytes(): Asset.Read<Uint8Array> {
+    return awaitable(this, this.#read())
+  }
+
+  #read(): Effect.Effect<Uint8Array, AIError, Service> {
     return Effect.suspend(() => {
       const source = this.source
       if (source.type === "bytes") return Effect.succeed(source.data)
@@ -166,23 +171,26 @@ export class Asset {
   }
 
   /** The payload as a byte stream; `url` sources stream from the network without being buffered or cached. */
-  stream(): Stream.Stream<Uint8Array, AIError, Service> {
+  stream(): Asset.ReadStream {
     const source = this.source
-    if (source.type !== "url" || this.#bytes !== undefined) return Stream.fromEffect(this.bytes())
-    return Stream.unwrap(downloadStream(source, this.headers, this.middleware))
+    if (source.type !== "url" || this.#bytes !== undefined) return iterable(this, Stream.fromEffect(this.#read()))
+    return iterable(this, Stream.unwrap(downloadStream(source, this.headers, this.middleware)))
   }
 
-  base64(): Effect.Effect<string, AIError, Service> {
-    return Effect.suspend(() => {
-      const source = this.source
-      if (source.type === "base64") return Effect.succeed(source.data)
-      if (this.#base64 !== undefined) return Effect.succeed(this.#base64)
-      return this.bytes().pipe(Effect.map((data) => (this.#base64 = Base64.encode(data))))
-    })
+  base64(): Asset.Read<string> {
+    return awaitable(
+      this,
+      Effect.suspend(() => {
+        const source = this.source
+        if (source.type === "base64") return Effect.succeed(source.data)
+        if (this.#base64 !== undefined) return Effect.succeed(this.#base64)
+        return this.#read().pipe(Effect.map((data) => (this.#base64 = Base64.encode(data))))
+      }),
+    )
   }
 
-  dataUrl(): Effect.Effect<string, AIError, Service> {
-    return this.base64().pipe(Effect.map((data) => `data:${this.mediaType};base64,${data}`))
+  dataUrl(): Asset.Read<string> {
+    return awaitable(this, this.base64().pipe(Effect.map((data) => `data:${this.mediaType};base64,${data}`)))
   }
 
   /**
@@ -199,17 +207,29 @@ export class Asset {
   }
 
   /** Pull `url` sources into owned bytes before the URL expires. Inline sources return themselves. */
-  materialize(): Effect.Effect<Asset, AIError, Service> {
-    if (this.source.type === "bytes" || this.source.type === "base64") return Effect.succeed(this)
-    return this.bytes().pipe(
-      Effect.map((data) =>
-        bytes(data, this.source.mediaType, { info: this.info, providerMetadata: this.providerMetadata }),
+  materialize(): Asset.Read<Asset> {
+    if (this.source.type === "bytes" || this.source.type === "base64") return awaitable(this, Effect.succeed(this))
+    return awaitable(
+      this,
+      this.#read().pipe(
+        Effect.map((data) =>
+          bytes(data, this.source.mediaType, { info: this.info, providerMetadata: this.providerMetadata }),
+        ),
       ),
     )
   }
 }
 
 export namespace Asset {
+  /**
+   * An asset read: an Effect, which assets from the Promise API also run when awaited, through the client that returned
+   * them. Under `@opencode/ai/effect` alone, awaiting one fails.
+   */
+  export type Read<A> = Effect.Effect<A, AIError, Service> & PromiseLike<A> & Pick<Promise<A>, "catch" | "finally">
+
+  /** `stream()`: a Stream, which assets from the Promise API also iterate with `for await`. */
+  export type ReadStream = Stream.Stream<Uint8Array, AIError, Service> & AsyncIterable<Uint8Array>
+
   export interface Input {
     readonly source: Source
     readonly info?: Info

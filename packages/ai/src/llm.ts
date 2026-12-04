@@ -239,11 +239,11 @@ export function loop<
 export function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, options?: StreamOptions) {
   const { tools, until, ...rest } = input
   return Stream.unwrap(
-    prepare({ ...rest, tools }).pipe(
+    prepare({ ...rest, tools }, true).pipe(
       // Untyped callers may omit `tools`.
-      Effect.map(({ request, output }) =>
+      Effect.map(({ request, output, answer }) =>
         driveLoop(
-          { tools: runnableTools(tools ?? [], input.messages ?? []), until, output, options },
+          { tools: runnableTools(tools ?? [], input.messages ?? []), until, output, answer, options },
           request,
           [],
           undefined,
@@ -343,6 +343,8 @@ interface LoopContext {
   readonly tools: ReadonlyArray<Tool>
   readonly until: LLMLoopInput["until"]
   readonly output: Tool | undefined
+  /** With `schema`, the tool choice for steps after a forced first one. */
+  readonly answer: ToolChoice | undefined
   readonly options: StreamOptions | undefined
 }
 
@@ -363,12 +365,7 @@ const driveLoop = (
         Effect.map((results) =>
           Stream.fromIterable(results.flatMap((result) => result.events)).pipe(
             Stream.concat(
-              driveLoop(
-                context,
-                nextRequest(request, step.response, calls, results, context.output !== undefined),
-                done,
-                total,
-              ),
+              driveLoop(context, nextRequest(request, step.response, calls, results, context.answer), done, total),
             ),
           ),
         ),
@@ -380,28 +377,30 @@ const OBJECT_TOOL = "generate_object"
 
 type Input = LLMRequestInput & { readonly schema?: OutputSchema }
 
-// `schema` adds a hidden tool whose input is the answer. With other tools the model only has to call some tool.
-const prepare = (input: Input) => {
+// `schema` adds a hidden tool whose input is the answer, and `answer` is the tool choice that gets it: one call must
+// call that tool, while a loop with other tools only requires some tool call so the model can run them first. A
+// caller's `toolChoice` wins; in a loop, steps after a forced first one go back to `answer`.
+const prepare = (input: Input, loop = false) => {
   const { schema, ...rest } = input
   return tryRequest(() => {
     const description = "Return the structured result by calling this tool."
     const output: Tool | undefined =
       schema === undefined ? undefined : tool({ name: OBJECT_TOOL, description, input: schema })
     const tools = rest.tools ?? []
-    const built = request(
+    const answer: ToolChoice | undefined =
       output === undefined
-        ? rest
-        : {
-            ...rest,
-            tools: [...tools, output],
-            toolChoice: tools.length === 0 ? { type: "tool", name: OBJECT_TOOL } : { type: "required" },
-          },
+        ? undefined
+        : loop && tools.length > 0
+          ? { type: "required" }
+          : { type: "tool", name: OBJECT_TOOL }
+    const built = request(
+      output === undefined ? rest : { ...rest, tools: [...tools, output], toolChoice: rest.toolChoice ?? answer },
     )
     const duplicate = built.tools.find(
       (entry, index) => built.tools.findIndex((other) => other.name === entry.name) !== index,
     )
     if (duplicate) throw new Error(`Duplicate tool name: ${duplicate.name}`)
-    return { request: built, output }
+    return { request: built, output, answer }
   })
 }
 
