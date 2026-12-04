@@ -70,6 +70,54 @@ test("renders observable doom_loop metadata from local tool input without relyin
     ],
   })
 
+  expect(
+    permissionPresentation(
+      {
+        action: "doom_loop",
+        resources: ["write:0123456789abcdef:c"],
+        input: { path: "/repo/src/out.ts", content: "export {}" },
+        metadata: {
+          source: "opencode.doom.loop",
+          signal: "c",
+          tool: "write",
+          count: 6,
+        },
+      },
+      (value) => value.replace("/repo/", ""),
+    ),
+  ).toMatchObject({
+    title: "Continue after repeated identical failures",
+    lines: [
+      "Signal C: write failed 6 times in a row with the same error.",
+      "Path: src/out.ts",
+      "Allow continues this call; reject with feedback to steer the model; plain reject blocks this call.",
+    ],
+  })
+
+  expect(
+    permissionPresentation(
+      {
+        action: "doom_loop",
+        resources: ["cd:0123456789abcdef"],
+        input: { path: "/repo/packages/core" },
+        metadata: {
+          source: "opencode.doom.loop",
+          signal: "a",
+          tool: "cd",
+          count: 6,
+        },
+      },
+      (value) => value.replace("/repo/", ""),
+    ),
+  ).toMatchObject({
+    title: "Continue after identical tool outputs",
+    lines: [
+      "Signal A: cd returned identical output 6 times in a row.",
+      "Path: packages/core",
+      "Allow continues this call; reject with feedback to steer the model; plain reject blocks this call.",
+    ],
+  })
+
   // Without local tool input, falls back cleanly to signal/tool/count and ignores any metadata.summary.
   expect(
     permissionPresentation({

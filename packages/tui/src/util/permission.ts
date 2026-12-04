@@ -150,7 +150,13 @@ function doomLoopTargetLine(
     const command = text(input.command)
     return command ? `$ ${command}` : undefined
   }
-  if (toolAction === "read" || toolAction === "edit" || toolAction === "list") {
+  if (
+    toolAction === "read" ||
+    toolAction === "edit" ||
+    toolAction === "write" ||
+    toolAction === "list" ||
+    toolAction === "cd"
+  ) {
     const path = text(input.path)
     return path ? `Path: ${formatPath(path)}` : undefined
   }
@@ -317,7 +323,7 @@ function normalizeInput(action: string, value: unknown): Dict {
   const agent = text(input.agent) || text(input.subagent_type)
   return {
     ...input,
-    ...(["read", "edit", "list", "lsp"].includes(action) && path ? { path } : {}),
+    ...(["read", "edit", "write", "list", "cd", "lsp"].includes(action) && path ? { path } : {}),
     ...(action === "subagent" && agent ? { agent } : {}),
   }
 }
