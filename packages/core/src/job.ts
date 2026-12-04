@@ -440,7 +440,7 @@ export const make = Effect.gen(function* () {
   const wait: Interface["wait"] = Effect.fn("Job.wait")(function* (input) {
     const job = (yield* SynchronizedRef.get(state.jobs)).get(input.id)
     if (!job) return { timedOut: false }
-    return yield* Effect.gen(function* () {
+    return yield* Effect.gen(function* (): Effect.fn.Return<WaitResult> {
       if (job.info.status !== "running") return { info: snapshot(job), timedOut: false }
       if (input.timeout === undefined) return { info: yield* Deferred.await(job.done), timedOut: false }
       if (input.timeout <= 0) return { info: snapshot(job), timedOut: true }
@@ -452,6 +452,8 @@ export const make = Effect.gen(function* () {
       Effect.tap((result) =>
         result.info?.status === "running" || job.recovery ? Effect.void : consume(input.id, job.scope),
       ),
+      // A quietly cancelled job is gone, as if it had been acknowledged: its caller reported it, so no one else does.
+      Effect.map((result) => (result.info?.quiet ? { timedOut: false } : result)),
     )
   })
 

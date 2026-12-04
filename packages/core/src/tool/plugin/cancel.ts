@@ -40,7 +40,7 @@ export const Plugin = {
       if (!job) return "missing" as const
       const info = yield* jobs.cancel(job.id, { quiet: true })
       // It finished, or started reporting, after the list was read, so its <background-result> still follows.
-      if (info?.status !== "cancelled" || !info.quiet) return "finished" as const
+      if (info?.status !== "cancelled") return "finished" as const
       // A subagent's own commands and scripts stop with it.
       if (job.kind === "subagent") yield* jobs.cancelSession(Session.ID.make(job.childSessionID))
       return "cancelled" as const
