@@ -357,6 +357,73 @@ it.live("updates a connected machine's worker and maps each failure to a declare
   }),
 )
 
+it.live("refuses Windows network shares and device paths with 400 before asking the machine", () =>
+  Effect.gen(function* () {
+    const server = yield* start(true)
+    const reach = [{ type: "url" as const, url: server.link.href }]
+    const invite = Option.getOrThrow(
+      Join.decode((yield* Effect.promise(() => server.api.experimental.machine.add({ name: "win", reach }))).join),
+    )
+    const socket = yield* dial(server.link)
+    const linked = yield* Link.connect(socket, {
+      home: invite.home,
+      identity: Identity.fromSeed(randomBytes(32)),
+      secret: invite.secret,
+    })
+    linked.send({
+      type: "hello",
+      protocol: 3,
+      os: "win32",
+      arch: "x64",
+      home: "C:\\Users\\worker",
+      instance: Machine.Instance.make(crypto.randomUUID()),
+      processes: [],
+      version: "0.2.0",
+    })
+    const asked: string[] = []
+    yield* linked.messages.pipe(
+      Stream.runForEach((message) => Effect.sync(() => asked.push(message.type))),
+      Effect.forkScoped,
+    )
+    yield* Effect.gen(function* () {
+      while (true) {
+        const machines = yield* Effect.promise(() => server.api.experimental.machine.list())
+        if (machines.some((machine) => machine.id === "win" && machine.status.type === "online")) return
+        yield* Effect.sleep("10 millis")
+      }
+    }).pipe(Effect.timeout("3 seconds"))
+
+    const paths = [
+      "win:\\\\attacker\\share\\a.png",
+      "win:/\\attacker\\share\\a.png",
+      "win:\\/attacker/share/a.png",
+      "win://attacker/share/a.png",
+      "win:\\\\?\\UNC\\attacker\\share\\a.png",
+      "win:\\\\?\\C:\\a.png",
+      "win:\\\\.\\C:\\a.png",
+      "win://./C:/a.png",
+      "win://?/C:/a.png",
+    ]
+    const responses = yield* Effect.promise(() =>
+      Promise.all(
+        paths.flatMap((path) =>
+          (["read", "list"] as const).map((action) =>
+            fetch(`${server.base}/api/experimental/machine/file/${action}?${new URLSearchParams({ path })}`, {
+              headers: { authorization },
+            }).then(async (response) => ({ status: response.status, body: await response.json() })),
+          ),
+        ),
+      ),
+    )
+    for (const response of responses) {
+      expect(response.status).toBe(400)
+      expect(response.body).toMatchObject({ _tag: "InvalidRequestError", field: "path" })
+    }
+    expect(responses[0].body.message).toContain("Windows network shares and device paths are not read")
+    expect(asked.filter((type) => type === "fs")).toEqual([])
+  }),
+)
+
 it.live("rejects every machine management route with 403 ForbiddenError while machines are off", () =>
   Effect.gen(function* () {
     const server = yield* start(false)

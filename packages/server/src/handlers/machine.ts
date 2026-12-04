@@ -59,6 +59,11 @@ const STOPPING = "1 second"
 /** How long a file read lost with its machine's link is asked again, every half second, before its response ends. */
 const RESUME = Schedule.max([Schedule.spaced("500 millis"), Schedule.during("15 seconds")])
 /**
+ * The most bytes one file read has in flight on workerd, whose link drops once 8 MiB waits unread
+ * (`WorkerClient`'s `MAX_WEBSOCKET_WAITING`). workerd names itself in `navigator.userAgent`; Node and Bun have no cap.
+ */
+const READ_IN_FLIGHT = globalThis.navigator?.userAgent === "Cloudflare-Workers" ? 4 * 1024 * 1024 : undefined
+/**
  * Policy violation, the code RFC 6455 gives for hiding the reason. Every close the home makes carries it and no
  * reason: a refused handshake, a bad frame, a removed machine and a shutdown look the same.
  */
@@ -415,7 +420,14 @@ export const makeMachine = Effect.gen(function* () {
         ? yield* environment.home.pipe(Effect.mapError(() => offline(machine)))
         : undefined
     const rooted = home === undefined ? written : rules.join(home, written.slice(1))
-    // On Windows only a drive with its root (`C:\`) or a UNC share is absolute.
+    // A UNC share (`\\server\share`, `\\?\UNC\…`) or a device path (`\\.\…`, `\\?\…`) is refused before the machine
+    // is asked: reaching for a share signs the machine in to that server, which a path in a markdown image could name.
+    if (windows && /^[\\/]{2}/.test(rooted))
+      return yield* new InvalidRequestError({
+        message: `Windows network shares and device paths are not read on machines: ${JSON.stringify(text)}. Write ${machine}:C:\\… or ${machine}:~/…`,
+        field: "path",
+      })
+    // On Windows only a drive with its root (`C:\`) is absolute.
     if (windows ? rules.parse(rooted).root.length <= 2 : !rules.isAbsolute(rooted))
       return yield* new InvalidRequestError({
         message: new EnvironmentPath.NotAbsolute({ machine, ...(windows ? { windows } : {}) }).message,
@@ -467,18 +479,21 @@ export const makeMachine = Effect.gen(function* () {
           // Headers are sent by then: a read lost with the link is asked again once the machine is back, for up to
           // RESUME, and a file that changed since the probe or a machine still gone ends the response short.
           stream: (options) =>
-            Environment.readAhead(options, (offset, length) =>
-              file.environment.files.read(file.absolute, { offset, length }).pipe(
-                Effect.retry({
-                  while: (error) => error._tag === "Environment.Failed" && error.transient === true,
-                  schedule: RESUME,
-                }),
-                Effect.flatMap((result) =>
-                  result.info.size === probe.info.size && result.info.mtimeMs === probe.info.mtimeMs
-                    ? Effect.succeed(result.bytes)
-                    : Effect.die(new Error(`${text} changed while it was read`)),
+            Environment.readAhead(
+              options,
+              (offset, length) =>
+                file.environment.files.read(file.absolute, { offset, length }).pipe(
+                  Effect.retry({
+                    while: (error) => error._tag === "Environment.Failed" && error.transient === true,
+                    schedule: RESUME,
+                  }),
+                  Effect.flatMap((result) =>
+                    result.info.size === probe.info.size && result.info.mtimeMs === probe.info.mtimeMs
+                      ? Effect.succeed(result.bytes)
+                      : Effect.die(new Error(`${text} changed while it was read`)),
+                  ),
                 ),
-              ),
+              READ_IN_FLIGHT,
             ).pipe(Stream.orDie),
         },
         ContentHeaders.download({ path: name, mime }),

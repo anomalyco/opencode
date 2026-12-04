@@ -51,13 +51,15 @@ describe("readAhead", () => {
   // A file of `size` bytes whose byte at offset i is i % 251, read with a delay so reads overlap.
   const file = (size: number) => {
     const reads: Array<{ offset: number; length: number }> = []
-    const state = { inFlight: 0, most: 0 }
+    const state = { inFlight: 0, most: 0, bytes: 0, mostBytes: 0 }
     const read = (offset: number, length: number) =>
       Effect.gen(function* () {
         reads.push({ offset, length })
         state.most = Math.max(state.most, ++state.inFlight)
+        state.mostBytes = Math.max(state.mostBytes, (state.bytes += length))
         yield* Effect.sleep("5 millis")
         state.inFlight--
+        state.bytes -= length
         const end = Math.min(size, offset + length)
         return Uint8Array.from({ length: Math.max(0, end - offset) }, (_, i) => (offset + i) % 251)
       })
@@ -82,6 +84,17 @@ describe("readAhead", () => {
         10 * MiB - (256 * KiB + 512 * KiB + 7 * MiB),
       ])
       expect(state.most).toBe(3)
+    }),
+  )
+
+  it.live("keeps the bytes in flight within a cap by reading less at once", () =>
+    Effect.gen(function* () {
+      const { reads, state, read } = file(20 * MiB)
+      const chunks = yield* Stream.runCollect(Environment.readAhead({ offset: 0, bytesToRead: 6 * MiB }, read, 4 * MiB))
+      expect(Buffer.concat(chunks).length).toBe(6 * MiB)
+      expect(reads.map((range) => range.length)).toEqual([256 * KiB, 512 * KiB, MiB, MiB, MiB, MiB, MiB, 256 * KiB])
+      expect(state.most).toBe(3)
+      expect(state.mostBytes).toBe(3 * MiB)
     }),
   )
 
