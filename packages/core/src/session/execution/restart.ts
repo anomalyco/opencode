@@ -2,7 +2,7 @@ export * as SessionRestart from "./restart.js"
 
 import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Schema } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
-import { and, asc, eq, sql } from "drizzle-orm"
+import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { ID } from "@opencode/schema/shell"
 import { Agent } from "../../agent.js"
@@ -714,6 +714,65 @@ export const layer = (options?: Options) =>
         )
       })
 
+      // A command whose call cannot resume is stopped and released, so the daemon may forget its retained shell.
+      const stopAndReleaseShell = (shell: Shell.Interface, id: ID) =>
+        shell.stop(id, "killed").pipe(Effect.ignore, Effect.andThen(shell.release(id).pipe(Effect.ignore)))
+
+      // Running commands a Code Mode script started record the execute call as `metadata.callID`. When that call will
+      // not resume — its session is a dead worker, or its part is no longer running — nobody waits on the command:
+      // stop it and release the retained shell. A running part or a script job that may resume still waits on it.
+      const settleCodeModeShells = Effect.fnUntraced(function* (input: {
+        readonly sessionID: SessionSchema.ID
+        /** The session is a dead worker: none of its calls can resume. */
+        readonly dead?: boolean
+        /** Its script job may still resume and wait on its commands. */
+        readonly resumable?: boolean
+      }) {
+        if (input.resumable) return
+        const shell = yield* shellOf(input.sessionID)
+        if (!shell) return
+        const running = (yield* shell.list()).flatMap((info) =>
+          Schema.is(Schema.String)(info.metadata.callID) && info.metadata.sessionID === input.sessionID
+            ? [{ id: info.id, callID: info.metadata.callID }]
+            : [],
+        )
+        if (running.length === 0) return
+        // A dead worker never resumes, so every command it left is orphaned. Otherwise only a command whose execute
+        // part settled is: a running part may still be resumed and wait on it.
+        const parts = input.dead
+          ? []
+          : yield* db
+              .select({ callID: SessionPartTable.call_id, data: SessionPartTable.data })
+              .from(SessionPartTable)
+              .where(
+                and(
+                  eq(SessionPartTable.session_id, input.sessionID),
+                  eq(SessionPartTable.type, "tool"),
+                  inArray(
+                    SessionPartTable.call_id,
+                    running.map((item) => item.callID),
+                  ),
+                ),
+              )
+              .all()
+              .pipe(Effect.orDie)
+        const resumed = new Set(
+          parts.flatMap((row) =>
+            row.callID !== null &&
+            row.data.type === "tool" &&
+            row.data.name === "execute" &&
+            row.data.state.status === "running"
+              ? [row.callID]
+              : [],
+          ),
+        )
+        yield* Effect.forEach(
+          running,
+          (item) => (resumed.has(item.callID) ? Effect.void : stopAndReleaseShell(shell, item.id)),
+          { discard: true },
+        )
+      })
+
       // A shell job the previous server left running is watched again if its command is still known (running or
       // finished during the restart); otherwise it is reported as lost.
       const recoverShellJob = Effect.fnUntraced(function* (
@@ -913,6 +972,33 @@ export const layer = (options?: Options) =>
         )
       })
 
+      // Ends the work saved on running parts whose call will never be resumed, such as a dead Code Mode worker's
+      // script. Each tool's cancel stops what it started; a failure only leaves the orphan to the shell sweep.
+      const cancelSavedCalls = Effect.fnUntraced(function* (input: {
+        readonly session: SessionSchema.Info
+        readonly calls: ReadonlyArray<{ readonly name: string; readonly data: Schema.Json }>
+      }) {
+        if (input.calls.length === 0) return
+        yield* Effect.gen(function* () {
+          const tools = yield* Tool.Service
+          const available = yield* tools.list()
+          yield* Effect.forEach(
+            input.calls,
+            (call) => {
+              const tool = available.find((item) => item.id === call.name)
+              if (!tool) return Effect.void
+              const phases = Tool.durablePhases(tool.execute)
+              if (phases === undefined) return Effect.void
+              return Effect.suspend(() => phases.cancel(call.data)).pipe(Effect.ignoreCause)
+            },
+            { discard: true },
+          )
+        }).pipe(
+          instances.provide(input.session),
+          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.void),
+        )
+      })
+
       const deliverSubagentSafe = Effect.fnUntraced(function* (
         notices: Notices,
         notificationID: Job.Background["notificationID"],
@@ -1051,9 +1137,7 @@ export const layer = (options?: Options) =>
             }
             if (recovery.kind === "shell" && background.status === "running") {
               const shell = yield* shellOf(recovery.sessionID)
-              if (shell && Schema.is(ID)(recovery.shellID)) {
-                yield* shell.stop(recovery.shellID, "killed").pipe(Effect.ignore)
-              }
+              if (shell && Schema.is(ID)(recovery.shellID)) yield* stopAndReleaseShell(shell, recovery.shellID)
             }
             if (recovery.kind === "subagent" && !active.has(recovery.childSessionID)) {
               yield* store.release(recovery.childSessionID)
@@ -1062,9 +1146,10 @@ export const layer = (options?: Options) =>
           }
           for (const sessionID of yield* store.listSuspended()) {
             if (active.has(sessionID) || !(yield* isDeadWorkerTree(sessionID))) continue
-            const calls = (yield* SessionHistory.incompleteAssistants(db, sessionID).pipe(
+            const messages = yield* SessionHistory.incompleteAssistants(db, sessionID).pipe(
               Effect.orElseSucceed(() => []),
-            )).flatMap((message) =>
+            )
+            const calls = messages.flatMap((message) =>
               message.type === "assistant"
                 ? message.content.flatMap((part) =>
                     part.type === "tool" && part.name === ShellTool.name && part.state.status === "running"
@@ -1073,6 +1158,17 @@ export const layer = (options?: Options) =>
                   )
                 : [],
             )
+            const saved = messages.flatMap((message) =>
+              message.type === "assistant"
+                ? message.content.flatMap((part) =>
+                    part.type === "tool" && part.state.status === "running" && part.state.data !== undefined
+                      ? [{ name: part.name, data: part.state.data }]
+                      : [],
+                  )
+                : [],
+            )
+            const session = yield* store.get(sessionID)
+            if (session) yield* cancelSavedCalls({ session, calls: saved })
             const shell = calls.length > 0 ? yield* shellOf(sessionID) : undefined
             if (shell) {
               yield* Effect.forEach(
@@ -1080,14 +1176,11 @@ export const layer = (options?: Options) =>
                 (call) =>
                   shell
                     .byToolCall({ sessionID, assistantMessageID: call.assistantMessageID, callID: call.part.id })
-                    .pipe(
-                      Effect.flatMap((info) =>
-                        info ? shell.stop(info.id, "killed").pipe(Effect.ignore) : Effect.void,
-                      ),
-                    ),
+                    .pipe(Effect.flatMap((info) => (info ? stopAndReleaseShell(shell, info.id) : Effect.void))),
                 { discard: true },
               )
             }
+            yield* settleCodeModeShells({ sessionID, dead: true })
             yield* store.release(sessionID)
           }
           for (const session of orphanedWorkers.values()) {
@@ -1172,6 +1265,14 @@ export const layer = (options?: Options) =>
             }),
             { discard: true },
           )
+          // A script job a restarted server will resume still waits on the commands its script started.
+          const codeModeJobs = new Set(
+            pending.flatMap((background) =>
+              background.status === "running" && background.recovery.kind === "codemode"
+                ? [background.recovery.sessionID]
+                : [],
+            ),
+          )
           yield* Effect.forEach(
             suspended,
             (sessionID) =>
@@ -1189,6 +1290,11 @@ export const layer = (options?: Options) =>
                 recoverCodeModeCalls(sessionID, notices, pendingIDs).pipe(
                   Effect.catch((error) =>
                     Effect.logWarning("failed to resume a Code Mode script", { sessionID, error }),
+                  ),
+                ),
+                settleCodeModeShells({ sessionID, resumable: codeModeJobs.has(sessionID) }).pipe(
+                  Effect.catch((error) =>
+                    Effect.logWarning("failed to settle orphaned Code Mode shells", { sessionID, error }),
                   ),
                 ),
               ]),

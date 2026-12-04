@@ -6,6 +6,7 @@ import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { Instance } from "@opencode/core/instance/service"
 import { Job } from "@opencode/core/job"
 import { JobTable } from "@opencode/core/job/sql"
@@ -47,7 +48,7 @@ import { Agent } from "@opencode/core/agent"
 import { ID } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { daemonShells } from "./fixture/shell-daemon"
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Schedule, Scope, Stream } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Schedule, Schema, Scope, Stream } from "effect"
 import { eq } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
 
@@ -1086,6 +1087,186 @@ describe("SessionRestart background recovery", () => {
       yield* restarted.cancel(info.id)
       while (daemon.signals(1).length === 0) yield* Effect.sleep(5)
       expect(daemon.signals(1)).toEqual(["SIGTERM"])
+    }),
+  )
+
+  it.live("stops and releases a dead worker's Code Mode shells and cancels its saved durable calls", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const jobs = yield* Job.Service
+      const bus = yield* Bus.Service
+      const worker = Session.ID.make("ses_dead_worker_shells")
+      yield* seedSessions(database, [worker], {
+        time_suspended: Date.now(),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: worker, structured: false, closed: true } },
+      })
+      const execute = yield* seedToolCall(bus, worker, "call-execute", "execute")
+      yield* seedToolCall(bus, worker, "call-durable", "fake_durable", { token: "work-1" })
+
+      const daemon = yield* daemonShells()
+      const [command, backgrounded] = yield* daemon.withShell("/project", (shell) =>
+        Effect.all([
+          shell.create({
+            shell: "/bin/sh",
+            command: "sleep 60",
+            cwd: "/tmp",
+            retain: true,
+            metadata: { sessionID: worker, callID: execute.callID },
+            toolCall: { sessionID: worker, assistantMessageID: execute.assistantMessageID, callID: "call-inner" },
+          }),
+          shell.create({
+            shell: "/bin/sh",
+            command: "sleep 60",
+            cwd: "/tmp",
+            retain: true,
+            metadata: { sessionID: worker },
+          }),
+        ]),
+      )
+      // Only the background job knows this command: the shell job sweep alone must stop and release it.
+      yield* seedBackground(jobs, worker, [{ id: "call-background", shellID: backgrounded.id, command: "sleep 60" }])
+
+      const cancels: Array<{ token: string }> = []
+      const durable: Tool.Info & { readonly id: string } = {
+        id: "fake_durable",
+        name: "fake_durable",
+        description: "Records its cancel.",
+        input: Schema.Struct({}),
+        execute: Tool.durable<{}, undefined, { token: string }>({
+          start: () => Effect.succeed({ token: "new" }),
+          wait: () => Effect.die("unused"),
+          cancel: (data) => Effect.sync(() => void cancels.push(data)),
+        }),
+      }
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const shell = yield* daemon.openShell("/project")
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) => SessionInbox.promote(database.db, bus, sessionID, "steer").pipe(Effect.asVoid),
+        undefined,
+        undefined,
+        shell,
+        Layer.mock(Tool.Service, {
+          list: () => Effect.succeed([durable]),
+          transform: () => Effect.die("unused"),
+        }),
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      expect(cancels).toEqual([{ token: "work-1" }])
+      const processOf = (id: string) => daemon.daemon.processes.find((item) => item.pipe?.metadata.id === id)
+      for (const shell of [command, backgrounded]) {
+        const process = processOf(shell.id)
+        expect(process && daemon.signals(process.id)).toContain("SIGTERM")
+        expect(process?.pipe?.metadata).not.toHaveProperty("retain")
+      }
+      expect(yield* store.listSuspended()).toEqual([])
+      expect((yield* jobs.pendingBackground).map((item) => item.id)).toEqual([])
+    }),
+  )
+
+  it.live("releases a Code Mode shell whose execute call ended but leaves a running script's alone", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const sessionID = Session.ID.make("ses_codemode_shells")
+      yield* seedSessions(database, [sessionID], { time_suspended: Date.now() })
+      const finished = yield* seedToolCall(bus, sessionID, "call-execute-finished", "execute")
+      yield* bus.publish(SessionEvent.Tool.Success, {
+        sessionID,
+        assistantMessageID: finished.assistantMessageID,
+        id: finished.callID,
+        content: [{ type: "text", text: "done" }],
+        executed: false,
+      })
+      yield* seedToolCall(bus, sessionID, "call-execute-running", "execute")
+
+      const daemon = yield* daemonShells()
+      const [ended, running] = yield* daemon.withShell("/project", (shell) =>
+        Effect.all(
+          ["call-execute-finished", "call-execute-running"].map((callID) =>
+            shell.create({
+              shell: "/bin/sh",
+              command: "sleep 60",
+              cwd: "/tmp",
+              retain: true,
+              metadata: { sessionID, callID },
+            }),
+          ),
+        ),
+      )
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const shell = yield* daemon.openShell("/project")
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) => SessionInbox.promote(database.db, bus, sessionID, "steer").pipe(Effect.asVoid),
+        undefined,
+        undefined,
+        shell,
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      const processOf = (id: string) => daemon.daemon.processes.find((item) => item.pipe?.metadata.id === id)
+      expect(daemon.signals(processOf(ended.id)?.id ?? 0)).toContain("SIGTERM")
+      expect(processOf(ended.id)?.pipe?.metadata).not.toHaveProperty("retain")
+      expect(daemon.signals(processOf(running.id)?.id ?? 0)).toEqual([])
+      expect(processOf(running.id)?.pipe?.metadata).toHaveProperty("retain", true)
+      expect(processOf(running.id)?.lifecycle.status).toBe("running")
+    }),
+  )
+
+  it.live("leaves a Code Mode shell alone while its script job may resume", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const bus = yield* Bus.Service
+      const sessionID = Session.ID.make("ses_codemode_shell_resumable")
+      yield* seedSessions(database, [sessionID], { time_suspended: Date.now() })
+      const execute = yield* seedToolCall(bus, sessionID, "call-execute", "execute")
+      yield* bus.publish(SessionEvent.Tool.Success, {
+        sessionID,
+        assistantMessageID: execute.assistantMessageID,
+        id: execute.callID,
+        content: [{ type: "text", text: "Script is still running." }],
+        executed: false,
+      })
+      yield* jobs.start({
+        id: "cm_script",
+        type: "codemode",
+        recovery: { kind: "codemode", sessionID, jobID: "cm_script" },
+        run: Effect.never,
+      })
+      yield* jobs.background("cm_script")
+
+      const daemon = yield* daemonShells()
+      const script = yield* daemon.withShell("/project", (shell) =>
+        shell.create({
+          shell: "/bin/sh",
+          command: "sleep 60",
+          cwd: "/tmp",
+          retain: true,
+          metadata: { sessionID, callID: execute.callID },
+        }),
+      )
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const shell = yield* daemon.openShell("/project")
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) => SessionInbox.promote(database.db, bus, sessionID, "steer").pipe(Effect.asVoid),
+        undefined,
+        undefined,
+        shell,
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      const process = daemon.daemon.processes.find((item) => item.pipe?.metadata.id === script.id)
+      expect(process?.lifecycle.status).toBe("running")
+      expect(process && daemon.signals(process.id)).toEqual([])
+      expect(process?.pipe?.metadata).toHaveProperty("retain", true)
     }),
   )
 
@@ -2391,7 +2572,10 @@ function seedSessions(
   database: Database.Service["Service"],
   sessionIDs: ReadonlyArray<Session.ID>,
   values: Partial<
-    Pick<typeof SessionTable.$inferInsert, "time_suspended" | "resume_attempts" | "parent_id" | "permission">
+    Pick<
+      typeof SessionTable.$inferInsert,
+      "time_suspended" | "resume_attempts" | "parent_id" | "permission" | "metadata"
+    >
   > = {},
 ) {
   return Effect.gen(function* () {
@@ -2546,6 +2730,31 @@ function seedShellCall(bus: Bus.Interface, sessionID: Session.ID, callID: string
       executed: false,
     })
     return assistantMessageID
+  })
+}
+
+/** Records a running tool call, with the durable data a previous server saved on its part when given. */
+function seedToolCall(bus: Bus.Interface, sessionID: Session.ID, callID: string, name: string, data?: Schema.Json) {
+  return Effect.gen(function* () {
+    const assistantMessageID = SessionMessage.ID.create()
+    yield* bus.publish(SessionEvent.Step.Started, {
+      sessionID,
+      assistantMessageID,
+      agent: Agent.ID.make("build"),
+      model: { id: ID.make("fake-model"), providerID: Provider.ID.make("fake") },
+      started: 0,
+    })
+    yield* bus.publish(SessionEvent.Tool.Input.Started, { sessionID, assistantMessageID, id: callID, name })
+    yield* bus.publish(SessionEvent.Tool.Called, {
+      sessionID,
+      assistantMessageID,
+      id: callID,
+      input: {},
+      executed: false,
+    })
+    if (data !== undefined)
+      yield* bus.publish(SessionEvent.Tool.Durable, { sessionID, assistantMessageID, id: callID, data })
+    return { assistantMessageID, callID }
   })
 }
 
