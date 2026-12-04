@@ -508,88 +508,61 @@ export const validateWith =
   (payload: I) =>
     decode(payload).pipe(Effect.mapError((error) => invalidRequest(error.message, error)))
 
-export interface JsonPostInput {
-  readonly url: string
-  readonly body: string
-  readonly headers?: Headers.Input
-  readonly encoding?: RequestEncoding
-}
-
-const buildJsonPost = (
-  input: JsonPostInput,
-  compressed: { readonly encoding: RequestEncoding; readonly body: Uint8Array } | undefined,
-) => {
-  const headers = Headers.set(Headers.fromInput(input.headers), "content-type", "application/json")
-  if (!compressed)
-    return HttpClientRequest.post(input.url).pipe(
-      HttpClientRequest.setHeaders(headers),
-      HttpClientRequest.bodyText(input.body, "application/json"),
-    )
-  return HttpClientRequest.post(input.url).pipe(
-    HttpClientRequest.setHeaders(Headers.set(headers, "content-encoding", compressed.encoding)),
-    HttpClientRequest.bodyUint8Array(compressed.body, "application/json"),
-  )
-}
-
 /**
  * Build an HTTP POST with a JSON body. Sets `content-type: application/json`
  * automatically after caller-supplied headers so routes cannot accidentally
  * send JSON with a stale content type. The body is passed pre-encoded so
  * routes can choose between
  * `Schema.encodeSync(payload)` and `ProviderShared.encodeJson(payload)`.
- * A `zstd` or `gzip` encoding compresses the body and sets `content-encoding`;
+ * A `zstd` or `gzip` encoding compresses the body off the event loop and sets `content-encoding`;
  * it falls back to plain JSON when the runtime has no zlib.
  */
-export const jsonPost = (input: JsonPostInput) => buildJsonPost(input, compressBody(input.body, input.encoding))
+export const jsonPost = (input: {
+  readonly url: string
+  readonly body: string
+  readonly headers?: Headers.Input
+  readonly encoding?: RequestEncoding
+}) =>
+  compressBody(input.body, input.encoding).pipe(
+    Effect.map((compressed) => {
+      const headers = Headers.set(Headers.fromInput(input.headers), "content-type", "application/json")
+      if (!compressed)
+        return HttpClientRequest.post(input.url).pipe(
+          HttpClientRequest.setHeaders(headers),
+          HttpClientRequest.bodyText(input.body, "application/json"),
+        )
+      return HttpClientRequest.post(input.url).pipe(
+        HttpClientRequest.setHeaders(Headers.set(headers, "content-encoding", compressed.encoding)),
+        HttpClientRequest.bodyUint8Array(compressed.body, "application/json"),
+      )
+    }),
+  )
 
-/**
- * Effectful variant of `jsonPost` that runs gzip/zstd compression off the JS event loop via async `node:zlib`
- * so large multimodal payloads do not stall concurrent sessions, PTYs, or UI streams.
- */
-export const jsonPostEffect = (input: JsonPostInput) =>
-  Effect.map(compressBodyAsync(input.body, input.encoding), (compressed) => buildJsonPost(input, compressed))
-
+// Above this many bytes gzip drops to level 1, so a large multimodal body does not hold up the request.
 const fastGzipThreshold = 2 * 1024 * 1024
-const gzipOptions = (text: string) => (text.length > fastGzipThreshold ? { level: 1 } : {})
 
-function compressBody(text: string, encoding: RequestEncoding | undefined) {
-  if (encoding === undefined || encoding === "none") return undefined
+function compressBody(
+  text: string,
+  encoding: RequestEncoding | undefined,
+): Effect.Effect<{ readonly encoding: "gzip" | "zstd"; readonly body: Uint8Array } | undefined> {
+  if (encoding === undefined || encoding === "none") return Effect.succeed(undefined)
   // Looked up at call time instead of imported: a runtime without node:zlib or its zstd export
   // (browsers, older Node, some workerd setups) sends plain JSON rather than failing to load this module.
   const zlib = globalThis.process?.getBuiltinModule?.("node:zlib")
-  try {
-    const body = encoding === "zstd" ? zlib?.zstdCompressSync?.(text) : zlib?.gzipSync(text, gzipOptions(text))
-    return body && { encoding, body }
-  } catch {
+  if (!zlib || (encoding === "zstd" && typeof zlib.zstdCompress !== "function")) return Effect.succeed(undefined)
+  const bytes = new TextEncoder().encode(text)
+  return Effect.tryPromise(
+    () =>
+      new Promise<Uint8Array>((resolve, reject) => {
+        const done = (error: Error | null, body: Uint8Array) => (error ? reject(error) : resolve(body))
+        if (encoding === "zstd") return zlib.zstdCompress(bytes, done)
+        zlib.gzip(bytes, bytes.byteLength > fastGzipThreshold ? { level: 1 } : {}, done)
+      }),
+  ).pipe(
+    Effect.map((body) => ({ encoding, body })),
     // Compression is an optimization, so a failure sends plain JSON instead of failing the request.
-    return undefined
-  }
-}
-
-function compressBodyAsync(
-  text: string,
-  encoding: RequestEncoding | undefined,
-): Effect.Effect<{ readonly encoding: RequestEncoding; readonly body: Uint8Array } | undefined> {
-  if (encoding === undefined || encoding === "none") return Effect.succeed(undefined)
-  const zlib = globalThis.process?.getBuiltinModule?.("node:zlib")
-  if (!zlib) return Effect.succeed(undefined)
-  return Effect.callback((resume) => {
-    const onDone = (error: Error | null, body: Buffer) => {
-      // Compression is an optimization, so a failure sends plain JSON instead of failing the request.
-      resume(Effect.succeed(error || !body ? undefined : { encoding, body }))
-    }
-    try {
-      if (encoding === "zstd") {
-        if (typeof zlib.zstdCompress !== "function") return resume(Effect.succeed(undefined))
-        zlib.zstdCompress(text, onDone)
-        return
-      }
-      if (typeof zlib.gzip !== "function") return resume(Effect.succeed(undefined))
-      zlib.gzip(text, gzipOptions(text), onDone)
-    } catch {
-      resume(Effect.succeed(undefined))
-    }
-  })
+    Effect.orElseSucceed(() => undefined),
+  )
 }
 
 /** The model's base URL once it is read; protocols see requests whose model URL is resolved. */

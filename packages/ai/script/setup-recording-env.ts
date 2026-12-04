@@ -451,7 +451,7 @@ const validateChat = (input: {
       max_tokens: 3,
       temperature: 0,
     }),
-  }).pipe(executeRequest)
+  }).pipe(Effect.flatMap(executeRequest))
 
 const validateBedrock = (env: Env) =>
   Effect.gen(function* () {
