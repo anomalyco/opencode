@@ -512,22 +512,24 @@ export namespace Timeline {
     return {
       activeMessageID,
       turnPhaseByID,
-      rows: detail
-        ? groupMessages(
-            rows,
-            detail,
-            new Set(
-              messages.flatMap((message) =>
-                message.type === "compaction" ||
-                message.type === "model-switched" ||
-                message.type === "location-switched" ||
-                (message.type === "synthetic" && placeNotice(message, detail, "current") === "separate")
-                  ? [message.id]
-                  : [],
+      rows: spaceUnderNotices(
+        detail
+          ? groupMessages(
+              rows,
+              detail,
+              new Set(
+                messages.flatMap((message) =>
+                  message.type === "compaction" ||
+                  message.type === "model-switched" ||
+                  message.type === "location-switched" ||
+                  (message.type === "synthetic" && placeNotice(message, detail, "current") === "separate")
+                    ? [message.id]
+                    : [],
+                ),
               ),
-            ),
-          )
-        : rows,
+            )
+          : rows,
+      ),
     }
   }
 
@@ -785,6 +787,17 @@ function isFailedIdle(message: SessionMessageInfo): message is FailedIdle {
 function shellFailed(message: SessionMessageShell) {
   return (
     message.status === "timeout" || (message.status === "exited" && message.exit !== undefined && message.exit !== 0)
+  )
+}
+
+// A row under a report stands one step below it, as under another row of activity. This holds wherever the report
+// sits (inside a turn, or above the first turn of a page that starts mid-turn), so the row keeps its gap when older
+// history loads above the report.
+function spaceUnderNotices(rows: TimelineRow.TimelineRow[]) {
+  return rows.map((row, index) =>
+    Predicate.isTagged(row, "AssistantPart") && !row.spacing && Predicate.isTagged(rows[index - 1], "Notice")
+      ? new TimelineRow.AssistantPart({ ...row, spacing: "content" })
+      : row,
   )
 }
 
