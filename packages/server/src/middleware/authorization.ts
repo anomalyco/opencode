@@ -6,13 +6,18 @@ import { PTY_CONNECT_PATH, PTY_CONNECT_TICKET_QUERY } from "@opencode/protocol/g
 import { PERSISTENT_PTY_CONNECT_PATH } from "@opencode/protocol/groups/persistent-pty"
 import { MCP_CLIENT_PATH } from "@opencode/protocol/groups/mcp"
 import { BROWSER_TUNNEL_PATH, hasBrowserTunnelUpgrade } from "@opencode/protocol/groups/experimental/browser-tunnel"
-import { isWebSocketUpgrade, MACHINE_LINK_PATH } from "@opencode/protocol/groups/machine"
+import {
+  isWebSocketUpgrade,
+  MACHINE_FILE_READ_PATH,
+  MACHINE_FILE_TICKET_QUERY,
+  MACHINE_LINK_PATH,
+} from "@opencode/protocol/groups/machine"
 import { PAIRING_CONNECT_PATH } from "@opencode/protocol/groups/server"
 import { Effect, Layer, Redacted } from "effect"
 import { Base64 } from "effect/encoding"
 import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 
-const AUTH_TOKEN_QUERY = "auth_token"
+export const AUTH_TOKEN_QUERY = "auth_token"
 const WWW_AUTHENTICATE = 'Basic realm="Secure Area"'
 
 function emptyCredential() {
@@ -100,6 +105,10 @@ export const authorizationLayer = Layer.effect(
         // request to the route is checked like the rest, and with machines off the handler answers the upgrade as an
         // unknown route.
         if (route.route.path === MACHINE_LINK_PATH && isWebSocketUpgrade(request)) return yield* effect
+        // Media elements cannot send credentials, so a machine file read may carry a signed ticket instead. The read
+        // handler checks it against the request's exact path; nothing else accepts one.
+        if (route.route.path === MACHINE_FILE_READ_PATH && !!url.searchParams.get(MACHINE_FILE_TICKET_QUERY))
+          return yield* effect
         // Browser stream tunnel upgrades authenticate with a short-lived, single-use attachment-bound ticket
         // in the x-opencode-browser-ticket header, consumed atomically by the handler.
         if (route.route.path === BROWSER_TUNNEL_PATH && hasBrowserTunnelUpgrade(request)) return yield* effect

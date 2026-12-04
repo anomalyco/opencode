@@ -983,7 +983,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode 已連線",
   "provider.connect.console.noModels":
     "你的帳戶已連線，但此 Console 工作區沒有可用的模型。請在 Console 中檢查其設定，然後重新整理。",
-  "provider.connect.console.modelsLoading": "模型仍在載入中。請重新整理以再次檢查。",
   "provider.connect.console.refresh": "重新整理模型",
   "provider.connect.console.openingBrowser": "正在開啟瀏覽器",
   "provider.connect.remote.label": "於 {{server}}",
@@ -1373,8 +1372,6 @@ export const dict = {
   "settings.providers.account.switched.description": "目前使用 {{account}}。",
   "settings.providers.account.removed.title": "已移除 {{account}}",
   "settings.providers.account.removed.description": "{{provider}} 將不再使用此帳戶。",
-  "settings.providers.console.available.one": "{{count}} 個可用的提供者",
-  "settings.providers.console.available.other": "{{count}} 個可用的提供者",
   "settings.providers.tag.account": "帳戶",
   "settings.models.enableAll": "啟用所有模型",
   "settings.models.disableAll": "停用所有模型",

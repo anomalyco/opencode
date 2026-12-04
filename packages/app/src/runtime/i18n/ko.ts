@@ -957,7 +957,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode 연결됨",
   "provider.connect.console.noModels":
     "계정은 연결되었지만 이 Console 워크스페이스에 사용 가능한 모델이 없습니다. Console에서 설정을 확인한 후 새로 고치세요.",
-  "provider.connect.console.modelsLoading": "모델을 아직 로딩 중입니다. 새로 고쳐서 다시 확인하세요.",
   "provider.connect.console.refresh": "모델 새로고침",
   "provider.connect.console.openingBrowser": "브라우저 여는 중",
   "provider.connect.remote.label": "{{server}}에서",
@@ -1367,8 +1366,6 @@ export const dict = {
   "settings.providers.account.switched.description": "이제 {{account}} 계정을 사용합니다.",
   "settings.providers.account.removed.title": "{{account}} 제거됨",
   "settings.providers.account.removed.description": "{{provider}}에서 더 이상 이 계정을 사용하지 않습니다.",
-  "settings.providers.console.available.one": "프로바이더 {{count}}개 사용 가능",
-  "settings.providers.console.available.other": "프로바이더 {{count}}개 사용 가능",
   "settings.providers.tag.account": "계정",
   "settings.models.enableAll": "모든 모델 활성화",
   "settings.models.disableAll": "모든 모델 비활성화",

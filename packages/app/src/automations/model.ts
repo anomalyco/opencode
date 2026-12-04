@@ -119,7 +119,7 @@ export function createAutomationsController() {
   })
 
   const change = useMutation(() => ({
-    mutationFn: async (input: { entry: AutomationEntry; operation: "pause" | "resume" | "delete" }) => {
+    mutationFn: async (input: { entry: AutomationEntry; operation: "pause" | "resume" | "run" | "delete" }) => {
       await input.entry.ctx.sdk.api.experimental.automation[input.operation]({ automationID: input.entry.row.id })
     },
     onSuccess: (_, { entry }) =>
@@ -149,7 +149,7 @@ export function createAutomationsController() {
     // Project names only tell rows apart when they differ.
     context: (entry: { projectName: string }) => (multiProject() ? [entry.projectName] : []),
     busy: () => change.isPending,
-    update: (entry: AutomationEntry, operation: "pause" | "resume" | "delete") => {
+    update: (entry: AutomationEntry, operation: "pause" | "resume" | "run" | "delete") => {
       if (!change.isPending) change.mutate({ entry, operation })
     },
     openSession(entry: AutomationEntry, sessionId: string) {
@@ -157,13 +157,32 @@ export function createAutomationsController() {
       tabs.rememberSessionRoute(tab, sessionId)
       void startTransition(() => tabs.select(tab))
     },
-    openNewAutomation(prompt = "/automation ") {
+    openNewAutomation(prompt?: string) {
       const target = draftTarget()
 
-      if (target) void tabs.newDraft({ ...target, worktree: target.directory }, prompt)
+      if (!target) return
+      const prefix = "/automation "
+      const placeholder = prompt ?? language.t("automations.placeholder")
+      const text = placeholder.startsWith(prefix) ? placeholder : `${prefix}${placeholder}`
+      const start = prefix.length
+      const selection = text.length > start ? { start, end: text.length } : undefined
+      void tabs.newDraft({ ...target, worktree: target.directory }, text, undefined, { selection })
+    },
+    fixInSession(entry: AutomationEntry) {
+      const row = entry.row
+      const output = row.lastOutput?.trim()
+      const tail = output && output.length > MAX_FIX_OUTPUT ? output.slice(-MAX_FIX_OUTPUT) : output
+
+      const prompt = tail
+        ? language.t("automations.fixPromptWithError", { name: row.name, id: row.id, error: tail })
+        : language.t("automations.fixPrompt", { name: row.name, id: row.id })
+
+      void tabs.newDraft({ server: entry.server, directory: row.directory, worktree: row.directory }, prompt)
     },
   }
 }
+
+const MAX_FIX_OUTPUT = 2000
 
 const statuses: AutomationInfo["status"][] = ["active", "paused", "done"]
 

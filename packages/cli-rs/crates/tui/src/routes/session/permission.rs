@@ -168,17 +168,13 @@ impl Permission {
             }
             *inner.family.borrow_mut() = family;
         }
+        let mut requests = requests;
         if autoaccept {
-            // Hide any existing prompt when entering auto-accept mode.
-            if inner.shown() {
-                inner.show(tui, Prompt::Hidden);
-            }
             inner.auto_approve(tui, &requests);
-            return;
+            requests.retain(is_required);
         }
         // The shown request stays until it is answered, so a newer one can't take its place under the cursor.
         let current = inner.prompt.borrow().request().map(|request| request.id.clone());
-        let mut requests = requests;
         let head = current
             .as_ref()
             .and_then(|id| requests.iter().position(|request| &request.id == id))
@@ -213,15 +209,17 @@ impl Drop for Permission {
     }
 }
 
-/// Is this call waiting on the session's first permission request? Read from the supplied state so the transcript can
-/// check inside its store read.
+fn is_required(request: &PermissionRequest) -> bool {
+    request.metadata.as_ref().and_then(|meta| meta.get("required")).is_some_and(|value| value == true)
+}
+
+/// Is this call waiting on the session's first prompted permission request? Read from the supplied state so the
+/// transcript can check inside its store read.
 pub fn tool_pending(tui: &Tui, state: &State, session: &SessionID, part: &str) -> bool {
-    if tui.config().permissions == Permissions::Autoaccept {
-        return false;
-    }
+    let autoaccept = tui.config().permissions == Permissions::Autoaccept;
     state
         .permissions(session)
-        .and_then(<[_]>::first)
+        .and_then(|list| list.iter().find(|request| !autoaccept || is_required(request)))
         .and_then(|request| request.source.as_ref())
         .is_some_and(|source| source.r#type == "tool" && source.id == part)
 }
@@ -236,6 +234,9 @@ fn family(state: &State, session: &SessionID) -> Vec<SessionID> {
 impl Inner {
     fn auto_approve(self: &Rc<Self>, tui: &Tui, requests: &[PermissionRequest]) {
         for request in requests {
+            if is_required(request) {
+                continue;
+            }
             if !self.approved.borrow_mut().insert(request.id.clone()) {
                 continue;
             }

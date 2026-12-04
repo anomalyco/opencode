@@ -18,6 +18,9 @@ const oauth: ProviderConnectMethod = { id: "device", type: "oauth", label: "Sign
 
 const external: ProviderConnectMethod = { id: "claude-login", type: "external", label: "Claude Code login" }
 
+// OpenCode's first screen for [oauth, key]: the account sign-in, with the API key as the way out.
+const CONSOLE_START = { kind: "console-start", signIn: 0, apiKey: 1 } as const
+
 const none: ProviderAccounts = { count: 0, activeID: undefined, problem: false }
 
 const accounts = (count: number, problem = false): ProviderAccounts => ({
@@ -134,17 +137,11 @@ function refreshingConsole() {
   return { ...refreshing, attempt: connectEffect(refreshing.effects, "refresh").attempt }
 }
 
-function consoleWithoutModels(pending: boolean) {
+function consoleWithoutModels() {
   const refreshing = refreshingConsole()
 
   return replay(
-    [
-      result(
-        refreshing.state,
-        { type: "refresh.succeeded", attempt: refreshing.attempt },
-        { pending, hasModels: false },
-      ),
-    ],
+    [result(refreshing.state, { type: "refresh.succeeded", attempt: refreshing.attempt }, { hasModels: false })],
     refreshing.state,
   )
 }
@@ -164,13 +161,7 @@ function claudeChecking(from: Run) {
   const refresh = connectEffect(saved.effects, "refresh")
 
   return replay(
-    [
-      result(
-        saved.state,
-        { type: "refresh.succeeded", attempt: refresh.attempt },
-        { pending: false, hasModels: false },
-      ),
-    ],
+    [result(saved.state, { type: "refresh.succeeded", attempt: refresh.attempt }, { hasModels: false })],
     saved.state,
   )
 }
@@ -196,16 +187,12 @@ test("Back from a pending OAuth sign-in to the provider list allows backdrop dis
 })
 
 test("Back from a Console connection without models returns to the sign-in methods", () => {
-  const empty = consoleWithoutModels(false)
-  expect(selectProviderDialogView(empty.state).body).toEqual({
-    kind: "no-models",
-    catalogPending: false,
-    refreshing: false,
-  })
+  const empty = consoleWithoutModels()
+  expect(selectProviderDialogView(empty.state).body).toEqual({ kind: "no-models", refreshing: false })
   expect(types(empty.effects)).toEqual(["connected.notify", "models.reveal", "toast.connected"])
 
   const methods = replay([goBack(empty.state)], empty.state)
-  expect(selectProviderDialogView(methods.state).body).toEqual({ kind: "methods" })
+  expect(selectProviderDialogView(methods.state).body).toEqual(CONSOLE_START)
   expect(selectProviderDialogView(methods.state).crumbs).toEqual([
     { kind: "root", target: "picker" },
     { kind: "provider", target: undefined },
@@ -215,13 +202,9 @@ test("Back from a Console connection without models returns to the sign-in metho
 })
 
 test("Back from a failed Console refresh returns to the sign-in methods", () => {
-  const empty = consoleWithoutModels(true)
+  const empty = consoleWithoutModels()
   const refreshing = replay([{ type: "connect.input", event: { type: "refresh" } }], empty.state)
-  expect(selectProviderDialogView(refreshing.state).body).toEqual({
-    kind: "no-models",
-    catalogPending: true,
-    refreshing: true,
-  })
+  expect(selectProviderDialogView(refreshing.state).body).toEqual({ kind: "no-models", refreshing: true })
   const attempt = connectEffect(refreshing.effects, "refresh").attempt
 
   const failed = replay(
@@ -235,15 +218,20 @@ test("Back from a failed Console refresh returns to the sign-in methods", () => 
     { kind: "provider", target: "methods" },
   ])
 
-  expect(selectProviderDialogView(replay([goBack(failed.state)], failed.state).state).body).toEqual({ kind: "methods" })
+  expect(selectProviderDialogView(replay([goBack(failed.state)], failed.state).state).body).toEqual(CONSOLE_START)
 })
 
-test("Back during the Console workspace wait stops the wait", () => {
-  const refreshing = refreshingConsole()
-  const back = replay([goBack(refreshing.state)], refreshing.state)
+test("OpenCode starts on the account sign-in, and its API key step leads back to it", () => {
+  const opened = replay([selected("opencode", false)])
+  const start = replay([loaded(opened.state, [oauth, key])], opened.state)
+  expect(selectProviderDialogView(start.state).body).toEqual(CONSOLE_START)
 
-  expect(back.effects).toContainEqual({ type: "settle.cancel" })
-  expect(selectProviderDialogView(back.state).body).toEqual({ kind: "methods" })
+  const entering = replay([{ type: "connect.input", event: { type: "method.selected", index: 1 } }], start.state)
+  expect(selectProviderDialogView(entering.state).body).toEqual({ kind: "console-key", signIn: 0 })
+
+  const signIn = replay([{ type: "connect.input", event: { type: "method.selected", index: 0 } }], entering.state)
+  expect(connectEffect(signIn.effects, "start").method).toEqual(oauth)
+  expect(selectProviderDialogView(signIn.state).body).toEqual({ kind: "busy" })
 })
 
 test("Back from a Claude Agent check started from Add account returns to the accounts", () => {
@@ -479,15 +467,14 @@ test("a credential saved after the dialog moved to another provider only reloads
   ])
 })
 
-test("Refresh on a Console connection whose models were still loading continues to the models", () => {
-  const empty = consoleWithoutModels(true)
-  expect(types(empty.effects)).toEqual(["connected.notify", "models.reveal"])
+test("Refresh on a Console connection without models continues to the models once they load", () => {
+  const empty = consoleWithoutModels()
 
   const refreshing = replay([{ type: "connect.input", event: { type: "refresh" } }], empty.state)
   const attempt = connectEffect(refreshing.effects, "refresh").attempt
 
   const models = replay(
-    [result(refreshing.state, { type: "refresh.succeeded", attempt }, { pending: false, hasModels: true })],
+    [result(refreshing.state, { type: "refresh.succeeded", attempt }, { hasModels: true })],
     refreshing.state,
   )
 
@@ -520,7 +507,7 @@ test("a connection without models closes the dialog", () => {
       result(
         refreshing.state,
         { type: "refresh.succeeded", attempt: connectEffect(refreshing.effects, "refresh").attempt },
-        { pending: false, hasModels: false },
+        { hasModels: false },
       ),
     ],
     refreshing.state,
@@ -532,8 +519,50 @@ test("a connection without models closes the dialog", () => {
   expect(replay([goBack(done.state)], done.state).state).toBe(done.state)
 })
 
+test("a sign-in with a preset model selects it and closes instead of opening the models step", () => {
+  const picked = replay([selected("google-ai-plan", true)])
+
+  const submitting = replay(
+    [loaded(picked.state, [key]), { type: "connect.input", event: { type: "entry.submitted", value: "sk-1" } }],
+    picked.state,
+  )
+
+  const refreshing = replay(
+    [
+      result(submitting.state, {
+        type: "submit.succeeded",
+        attempt: connectEffect(submitting.effects, "submit").attempt,
+      }),
+    ],
+    submitting.state,
+  )
+
+  const selection = { providerID: "google-ai-plan", modelID: "gemini-4-hydrogen", variant: "high" }
+
+  const done = replay(
+    [
+      result(
+        refreshing.state,
+        { type: "refresh.succeeded", attempt: connectEffect(refreshing.effects, "refresh").attempt },
+        { hasModels: true, signInModel: selection },
+      ),
+    ],
+    refreshing.state,
+  )
+
+  expect(done.effects.slice(-2)).toEqual([{ type: "dialog.close" }, { type: "model.apply", selection }])
+  expect(types(done.effects)).toEqual([
+    "connected.notify",
+    "models.reveal",
+    "toast.connected",
+    "dialog.close",
+    "model.apply",
+  ])
+  expect(replay([{ type: "disposed" }], done.state).state).toMatchObject({ status: "disposed", completed: true })
+})
+
 test("confirming a model closes once and keeps the outcome through disposal", () => {
-  const empty = consoleWithoutModels(true)
+  const empty = consoleWithoutModels()
   const refreshing = replay([{ type: "connect.input", event: { type: "refresh" } }], empty.state)
 
   const models = replay(
@@ -541,7 +570,7 @@ test("confirming a model closes once and keeps the outcome through disposal", ()
       result(
         refreshing.state,
         { type: "refresh.succeeded", attempt: connectEffect(refreshing.effects, "refresh").attempt },
-        { pending: false, hasModels: true },
+        { hasModels: true },
       ),
     ],
     refreshing.state,
@@ -558,7 +587,7 @@ test("confirming a model closes once and keeps the outcome through disposal", ()
 })
 
 test("closing the models step without a pick applies no model", () => {
-  const empty = consoleWithoutModels(true)
+  const empty = consoleWithoutModels()
   const refreshing = replay([{ type: "connect.input", event: { type: "refresh" } }], empty.state)
 
   const models = replay(
@@ -566,7 +595,7 @@ test("closing the models step without a pick applies no model", () => {
       result(
         refreshing.state,
         { type: "refresh.succeeded", attempt: connectEffect(refreshing.effects, "refresh").attempt },
-        { pending: false, hasModels: true },
+        { hasModels: true },
       ),
     ],
     refreshing.state,
@@ -603,7 +632,7 @@ test("a ChatGPT token sharing sign-in shows the welcome on close", () => {
       result(
         refreshing.state,
         { type: "refresh.succeeded", attempt: connectEffect(refreshing.effects, "refresh").attempt },
-        { pending: false, hasModels: true },
+        { hasModels: true },
       ),
     ],
     refreshing.state,

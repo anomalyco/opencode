@@ -56,6 +56,7 @@ export const SettingsServerList: Component<{
   onServerChange: (server: ServerConnection.Any) => void
 }> = (props) => {
   const language = useLanguage()
+  const controller = useServerCollectionController()
 
   return (
     <>
@@ -67,6 +68,7 @@ export const SettingsServerList: Component<{
             <section
               class="settings-section settings-server-connection"
               data-component="settings-server-connection"
+              data-server-hidden={controller.connection.isHidden(entry.key) ? "true" : undefined}
               aria-label={entry.name}
             >
               <SettingsList>
@@ -114,6 +116,7 @@ function ServerConnectionRow(props: {
   const language = useLanguage()
   const controller = useServerCollectionController()
   const health = createMemo(() => controller.collection.health()[props.entry.key])
+  const hidden = () => controller.connection.isHidden(props.entry.key)
 
   const edit = (server: ServerConnection.Http) =>
     void dialog.push(() => <DialogServer mode="edit" server={server} onSave={props.onServerChange} />)
@@ -129,9 +132,16 @@ function ServerConnectionRow(props: {
               <div class="settings-servers-lead">
                 <ServerHealthIndicator health={health()} />
                 <div class="settings-servers-copy">
-                  <bdi class="settings-servers-name" dir="auto">
-                    {props.entry.name}
-                  </bdi>
+                  <span class="flex min-w-0 items-center gap-1.5">
+                    <bdi class="settings-servers-name truncate" dir="auto">
+                      {props.entry.name}
+                    </bdi>
+                    <Show when={hidden()}>
+                      <span class="shrink-0 rounded-[3px] border border-v2-border-border-base px-1 py-0.5 text-[9px] leading-none text-v2-text-text-muted">
+                        {language.t("settings.servers.hidden")}
+                      </span>
+                    </Show>
+                  </span>
                   <bdi class="settings-servers-meta" dir="ltr">
                     {ServerConnection.http(server())?.url}
                   </bdi>

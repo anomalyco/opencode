@@ -99,6 +99,149 @@ it.live("updates the global shell without replacing unrelated JSONC", () =>
   }),
 )
 
+it.live("updates and clears the global title agent model without replacing unrelated JSONC", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-title-model-")))
+    const global = path.join(tmp.path, "global")
+    const config = path.join(global, "opencode.jsonc")
+    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
+    yield* Effect.promise(() =>
+      fs.writeFile(
+        config,
+        `{
+  // keep this comment
+  "model": "provider/model"
+}
+`,
+      ),
+    )
+    const server = yield* startServer(global)
+
+    const set = yield* Effect.promise(() =>
+      fetch(new URL("/api/experimental/config", server.base), {
+        method: "PATCH",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({ agents: { title: { model: "anthropic/claude-haiku-5-5" } } }),
+      }),
+    )
+    expect(set.status).toBe(204)
+
+    const updatedText = yield* Effect.promise(() => fs.readFile(config, "utf8"))
+    expect(updatedText).toContain("// keep this comment")
+    expect(updatedText).toContain('"model": "provider/model"')
+    expect(updatedText).toContain('"anthropic/claude-haiku-5-5"')
+
+    const afterSetDoc = yield* readConfigDoc(server, config)
+    expect(afterSetDoc?.info.agents?.title?.model).toMatchObject({
+      providerID: "anthropic",
+      model: "claude-haiku-5-5",
+    })
+
+    const clear = yield* Effect.promise(() =>
+      fetch(new URL("/api/experimental/config", server.base), {
+        method: "PATCH",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({ agents: { title: { model: null } } }),
+      }),
+    )
+    expect(clear.status).toBe(204)
+
+    const clearedText = yield* Effect.promise(() => fs.readFile(config, "utf8"))
+    expect(clearedText).toContain("// keep this comment")
+    expect(clearedText).toContain('"model": "provider/model"')
+    expect(clearedText).not.toContain('"agents"')
+
+    const afterClearDoc = yield* readConfigDoc(server, config)
+    expect(afterClearDoc?.info.agents?.title?.model).toBeUndefined()
+  }),
+)
+
+it.live("preserves sibling title fields and other agents when clearing agents.title.model", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-title-siblings-")))
+    const global = path.join(tmp.path, "global")
+    const config = path.join(global, "opencode.jsonc")
+    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
+    yield* Effect.promise(() =>
+      fs.writeFile(
+        config,
+        `{
+  "agents": {
+    "build": { "model": "openai/gpt-5" },
+    "title": {
+      "model": "anthropic/claude-haiku-5-5",
+      "system": "Keep it short"
+    }
+  }
+}
+`,
+      ),
+    )
+    const server = yield* startServer(global)
+
+    const clear = yield* Effect.promise(() =>
+      fetch(new URL("/api/experimental/config", server.base), {
+        method: "PATCH",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({ agents: { title: { model: null } } }),
+      }),
+    )
+    expect(clear.status).toBe(204)
+
+    const doc = yield* readConfigDoc(server, config)
+    expect(doc?.info.agents?.title?.model).toBeUndefined()
+    expect(doc?.info.agents?.title?.system).toBe("Keep it short")
+    expect(doc?.info.agents?.build?.model).toMatchObject({ providerID: "openai", model: "gpt-5" })
+  }),
+)
+
+it.live("overrides legacy small_model with an empty native title entry when cleared to automatic", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-title-legacy-")))
+    const global = path.join(tmp.path, "global")
+    const config = path.join(global, "opencode.jsonc")
+    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
+    yield* Effect.promise(() =>
+      fs.writeFile(
+        config,
+        `{
+  "small_model": "legacy/small"
+}
+`,
+      ),
+    )
+    const server = yield* startServer(global)
+
+    const before = yield* readConfigDoc(server, config)
+    expect(before?.info.agents?.title?.model).toMatchObject({ providerID: "legacy", model: "small" })
+
+    const clear = yield* Effect.promise(() =>
+      fetch(new URL("/api/experimental/config", server.base), {
+        method: "PATCH",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({ agents: { title: { model: null } } }),
+      }),
+    )
+    expect(clear.status).toBe(204)
+
+    const text = yield* Effect.promise(() => fs.readFile(config, "utf8"))
+    expect(text).toContain('"small_model": "legacy/small"')
+
+    const after = yield* readConfigDoc(server, config)
+    expect(after?.info.agents?.title?.model).toBeUndefined()
+  }),
+)
+
+function readConfigDoc(server: { base: string; headers: Record<string, string> }, configPath: string) {
+  return Effect.gen(function* () {
+    const response = yield* Effect.promise(() =>
+      fetch(new URL("/api/config", server.base), { headers: server.headers }),
+    )
+    const entries = Schema.decodeUnknownSync(Schema.Array(Config.Entry))(yield* Effect.promise(() => response.json()))
+    return entries.find((entry): entry is Config.Document => entry.type === "document" && entry.path === configPath)
+  })
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }

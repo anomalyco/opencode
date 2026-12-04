@@ -1,10 +1,10 @@
 import fs from "fs/promises"
 import path from "path"
 import { expect } from "bun:test"
-import { LanguageModel, LLMClient } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
-import { TestLLM } from "@opencode/ai/testing"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { LanguageModel } from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { TestAI, TestLLM } from "@opencode/ai/testing"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { makeMemoryDriver } from "@opencode/core/environment/index"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { WorkspaceDriver } from "@opencode/core/workspace/driver"
@@ -76,7 +76,7 @@ for (const selection of ["explicit", "default"] as const) {
             fs: { filewatcher: false },
           },
           {
-            overrides: [llmClient.replace(Layer.succeed(LLMClient.Service, llm))],
+            overrides: [aiClient.replace(TestAI.layer(llm))],
           },
         )
         yield* loaded("custom/fictional-chat", opencode.model.list({ location: location(fixture) }), (models) =>
@@ -147,7 +147,7 @@ it.live("seeds host plugins from CreateOptions and loads delayed model plugins w
           plugins: [plugin],
         },
         {
-          overrides: [llmClient.replace(Layer.succeed(LLMClient.Service, llm))],
+          overrides: [aiClient.replace(TestAI.layer(llm))],
         },
       )
 
@@ -505,7 +505,11 @@ const workspaceModelScenario = (fixture: Fixture, policy: "eager" | "lazy") =>
     const createRelease = yield* Deferred.make<void>()
     const modelStarted = yield* Deferred.make<void>()
     yield* Effect.addFinalizer(() => Deferred.succeed(createRelease, undefined).pipe(Effect.asVoid))
-    const model = LanguageModel.make({ id: "workspace-test", provider: "test", route: OpenAIChat.route })
+    const model = LanguageModel.make({
+      id: "workspace-test",
+      provider: "test",
+      api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+    })
     const client = TestLLM.testLayer({
       fallback: TestLLM.text("ready", "answer"),
       transformRequest: (request) => {
@@ -547,7 +551,7 @@ const workspaceModelScenario = (fixture: Fixture, policy: "eager" | "lazy") =>
         workspaceProviders: { fake: driver },
       },
       {
-        overrides: [llmClient.replace(client), SessionRunnerModel.node.replace(models)],
+        overrides: [aiClient.replace(client), SessionRunnerModel.node.replace(models)],
       },
     )
     const workspaceID = yield* opencode.workspace.create({ provider: "fake" })
@@ -604,7 +608,11 @@ it.live(
         const createStarted = yield* Deferred.make<void>()
         const createRelease = yield* Deferred.make<void>()
         yield* Effect.addFinalizer(() => Deferred.succeed(createRelease, undefined).pipe(Effect.asVoid))
-        const model = LanguageModel.make({ id: "workspace-tool-test", provider: "test", route: OpenAIChat.route })
+        const model = LanguageModel.make({
+          id: "workspace-tool-test",
+          provider: "test",
+          api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+        })
         // The first tool-advertising request selects the shell tool; everything else
         // (including title generation, which carries no tools) answers with text.
         let toolIssued = false
@@ -649,10 +657,7 @@ it.live(
             workspaceProviders: { fake: driver },
           },
           {
-            overrides: [
-              llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
-              SessionRunnerModel.node.replace(models),
-            ],
+            overrides: [aiClient.replace(TestAI.layer(llm)), SessionRunnerModel.node.replace(models)],
           },
         )
         const workspaceID = yield* opencode.workspace.create({ provider: "fake" })
@@ -818,4 +823,32 @@ it.live(
         })
       })
     }),
+)
+
+// One-shot `at` triggers take a minimum 1s relative delay on the host's live clock.
+it.live(
+  "embedded host runs scheduled automations",
+  () =>
+    withEmbedded("opencode-embedded-automation-", (fixture) =>
+      Effect.gen(function* () {
+        const opencode = yield* fixture.sdk.OpenCode.create()
+        const session = yield* opencode.sessions.create({ location: location(fixture) })
+        const created = yield* opencode.experimental.automation.create({
+          sessionID: session.id,
+          name: "embedded-once",
+          trigger: { type: "at", at: "in 1 second" },
+          action: { type: "code", code: "return { state: { ran: true } }" },
+        })
+        const completed = yield* loaded(
+          "embedded automation run",
+          opencode.experimental.automation.get({ automationID: created.id }),
+          (info) => info.runCount > 0 && info.status === "done",
+        )
+
+        expect(completed.runCount).toBe(1)
+        expect(completed.lastOutcome).toBe("fired")
+        expect(completed.state).toEqual({ ran: true })
+      }),
+    ),
+  10_000,
 )

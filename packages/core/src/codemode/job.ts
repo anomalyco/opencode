@@ -5,6 +5,7 @@ import { Cause, Context, Deferred, Duration, Effect, Exit, Option, type Scope, S
 import { extension } from "mime-types"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
+import { CodeModeAgents } from "./agents.js"
 import { BackgroundResult } from "../session/background-result.js"
 import type { Session } from "../session.js"
 import type { Tool } from "../tool.js"
@@ -21,6 +22,14 @@ export function notice(job: Pick<Job.Info, "id" | "status" | "output" | "error">
 }
 
 const BLOCK_TIMEOUT = "2 minutes"
+
+// How long a call waited before its script moved to the background, as its receipt says it.
+const waited = (timeout: number | undefined) =>
+  timeout === undefined
+    ? BLOCK_TIMEOUT
+    : timeout % 60_000 === 0
+      ? `${timeout / 60_000} minute${timeout === 60_000 ? "" : "s"}`
+      : `${timeout / 1000} seconds`
 
 type Execute = (context: Tool.Context) => Effect.Effect<Tool.NormalizedResult, Tool.Error>
 /** The execute call's own `timeout` and `background` inputs, which only exist with `full_codemode`. */
@@ -51,6 +60,7 @@ export const make = Effect.fnUntraced(function* (
     if (!(yield* flags.enabled("full_codemode"))) return yield* execute(context)
     const id = `cm_${Identifier.ascending()}`
     const sessionID = context.sessionID
+    const worker = CodeModeAgents.isOpenWorker(sessionID)
     const result = yield* Deferred.make<Tool.NormalizedResult, Tool.Error>()
     const detached = yield* Deferred.make<void>()
     const progress = Semaphore.makeUnsafe(1)
@@ -109,8 +119,12 @@ export const make = Effect.fnUntraced(function* (
         yield* progress.withPermit(Deferred.succeed(detached, undefined))
         yield* Effect.gen(function* () {
           const { info } = yield* jobs.wait({ id })
-          // Session removal cancels the job and removes its outbox row.
+          // Session removal or worker teardown cancels the job and removes its outbox row.
           if (!info || info.status === "cancelled") return
+          if (CodeModeAgents.isStopping(sessionID) || (worker && !CodeModeAgents.isOpenWorker(sessionID))) {
+            yield* jobs.completeBackground(notificationID)
+            return
+          }
           // Synthetic messages carry text. Keep the script's file results accessible without putting base64 in its inbox.
           const exit = yield* Deferred.await(result).pipe(Effect.exit)
           const files = Exit.isSuccess(exit) ? exit.value.content.filter((part) => part.type === "file") : []
@@ -127,12 +141,14 @@ export const make = Effect.fnUntraced(function* (
               ? { ...info, output: yield* truncate([info.output ?? info.error, ...paths].join("\n")) }
               : info,
           )
-          yield* synthetic({ id: notificationID, sessionID, ...message }).pipe(
+          yield* synthetic({ id: notificationID, sessionID, ...message, ...(worker ? { resume: false } : {}) }).pipe(
             Effect.catchTag("Session.NotFoundError", () => Effect.void),
           )
           yield* jobs.completeBackground(notificationID)
         }).pipe(Effect.interruptible, Effect.forkIn(scope))
-        const text = `Script ${id} is still running; its result will arrive in this session.`
+        const text = options?.background
+          ? `Script ${id} started in the background. Its result will arrive as a <background-result> message, even after you end your turn.`
+          : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`
         return {
           content: [{ type: "text" as const, text }],
           output: { output: text, toolCalls: [], files: [] },

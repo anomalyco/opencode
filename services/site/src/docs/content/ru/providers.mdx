@@ -52,6 +52,24 @@ OpenCode использует каталог провайдеров и моде�
 }
 ```
 
+## Claude Agent
+
+Используйте тариф Claude или другой вход Claude Code. Claude Agent запускает Claude Code на вашей машине, поэтому сначала установите Claude Code 2.1.248 или новее и войдите.
+
+```bash
+claude auth login
+```
+
+Затем подключите **Claude Agent** и выберите модель. Список моделей берётся из Claude Code. Уровни интенсивности — это варианты, например `claude-agent/opus#high`.
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+Подробности см. в разделе [Claude Agent](/claude-agent).
+
 ## Свой провайдер
 
 Добавьте провайдера, если его API ещё нет в каталоге. В этом примере для API, совместимого с OpenAI, в одной записи заданы учётные данные, пакет среды выполнения, эндпоинт и первая модель.
@@ -588,6 +606,9 @@ OpenRouter использует свою среду выполнения и ка
 | Bedrock не появляется | Укажите профиль или другой поддерживаемый вход цепочки учётных данных AWS. Один `AWS_REGION` только выбирает регион. |
 | У Ollama нет моделей | Убедитесь, что сервер предоставляет `/api/tags` и `/api/show` по пути, выведенному из `baseURL`, и что `/api/show` сообщает возможность `completion`. |
 | У Copilot нет моделей | Убедитесь, что активный аккаунт OAuth имеет доступ к Copilot Chat. Неудачная синхронизация моделей записывается как `failed to sync GitHub Copilot models`. |
+| `Claude Code is not installed` | Установите Claude Code или задайте `OPENCODE_CLAUDE_PATH` с его путём. |
+| `Claude Code is not logged in` | Выполните `claude auth login`, затем снова подключите Claude Agent. С `configDir` выполните команду, которую показывает ошибка для этого каталога. |
+| `Claude Code ... is too old` | Выполните `claude update`. |
 
 V2 отклоняет устаревшие ID провайдеров, предлагая прямую замену. Используйте `azure/<model>` вместо `azure-cognitive-services/<model>` и `google-vertex/<model>` вместо `google-vertex-anthropic/<model>`.
 

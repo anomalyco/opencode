@@ -3,6 +3,7 @@ import { describe, expect } from "bun:test"
 import { AIError, TransportError } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
 import { Automation } from "@opencode/schema/automation"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -117,6 +118,93 @@ describe("SubagentReport settlement", () => {
       const reports = yield* SessionInbox.list(database.db, parent)
       expect(reports).toHaveLength(1)
       expect(text(reports[0])).toContain("Follow-up done")
+    }),
+  )
+
+  it.effect("does not report a Code Mode agent() child unless a follow-up is sent through a Job", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = sessionID("ses_codemode_parent")
+      const child = sessionID("ses_codemode_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], {
+        parent_id: parent,
+        agent: "explore",
+        title: "Code Mode worker",
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: child, structured: false } },
+      })
+      yield* seedAssistant(database, child, 100, "Worker done")
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, () => Effect.void)
+      const execution = Context.get(context, SessionExecution.Service)
+
+      yield* execution.wake(child)
+      yield* execution.awaitIdle(child)
+      yield* execution.awaitIdle(parent)
+      expect(yield* claims(database)).toEqual({ [parent]: false, [child]: false })
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+
+      yield* seedAssistant(database, child, 200, "Follow-up done")
+      const job = yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "explore",
+          description: "Code Mode worker",
+        },
+        background: true,
+        run: execution.resume(child).pipe(Effect.as("")),
+      })
+      yield* jobs.wait({ id: job.id })
+      yield* execution.awaitIdle(parent)
+      const reports = yield* SessionInbox.list(database.db, parent)
+      expect(reports).toHaveLength(1)
+      expect(text(reports[0])).toContain("Follow-up done")
+    }),
+  )
+
+  it.effect("keeps stopping children quiet", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = sessionID("ses_cm_parent")
+      const stopping = sessionID("ses_cm_stopping")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [stopping], { parent_id: parent, agent: "explore" })
+      yield* seedAssistant(database, stopping, 100, "Stopping reply")
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, () => Effect.void)
+      const execution = Context.get(context, SessionExecution.Service)
+
+      CodeModeAgents.markStopping(stopping)
+      yield* Effect.gen(function* () {
+        const job = yield* jobs.start({
+          id: stopping,
+          type: "subagent",
+          recovery: {
+            kind: "subagent",
+            parentSessionID: parent,
+            childSessionID: stopping,
+            agent: "explore",
+            description: "Stopping child",
+          },
+          background: true,
+          run: execution.resume(stopping).pipe(Effect.as("")),
+        })
+        yield* jobs.wait({ id: job.id })
+        yield* execution.awaitIdle(stopping)
+      }).pipe(Effect.ensuring(Effect.sync(() => CodeModeAgents.unmarkStopping(stopping))))
+
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      expect(yield* jobs.pendingBackground).toEqual([])
     }),
   )
 
@@ -558,7 +646,13 @@ describe("SubagentReport outbox", () => {
           output: "Outbox report",
           recovery: {
             outstanding: [
-              { kind: "subagent", sessionID: child, childSessionID: grandchild, agent: "explore", description: "Check logs" },
+              {
+                kind: "subagent",
+                sessionID: child,
+                childSessionID: grandchild,
+                agent: "explore",
+                description: "Check logs",
+              },
             ],
           },
         },
@@ -751,7 +845,10 @@ function buildExecution(scope: Scope.Scope, drain: Drain) {
 }
 
 type SeedValues = Partial<
-  Pick<typeof SessionTable.$inferInsert, "time_suspended" | "resume_attempts" | "parent_id" | "title" | "revert">
+  Pick<
+    typeof SessionTable.$inferInsert,
+    "time_suspended" | "resume_attempts" | "parent_id" | "title" | "revert" | "metadata"
+  >
 > & { readonly agent?: string }
 
 function seedSessions(

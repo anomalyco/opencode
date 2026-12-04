@@ -16,6 +16,11 @@ export const WindowSetFocus = Rpc.make("WindowSetFocus")
 
 export const WindowShow = Rpc.make("WindowShow")
 
+export const WindowOpenSettings = Rpc.make("WindowOpenSettings", {
+  payload: { url: Schema.String },
+  success: Schema.Boolean,
+})
+
 export const WindowGetZoomFactor = Rpc.make("WindowGetZoomFactor", { success: Schema.Number })
 
 export const WindowSetZoomFactor = Rpc.make("WindowSetZoomFactor", {
@@ -74,6 +79,7 @@ export const WindowRpcs = RpcGroup.make(
   WindowGetFullscreen,
   WindowSetFocus,
   WindowShow,
+  WindowOpenSettings,
   WindowGetZoomFactor,
   WindowSetZoomFactor,
   WindowGetZoomLevel,

@@ -1,7 +1,7 @@
 import type { JsonValue } from "@opencode/client/promise"
 import { describe, expect, test } from "bun:test"
 import { useI18n } from "@opencode/ui/context/i18n"
-import { storyTool } from "../../storybook/current-session-scenarios"
+import { labTool } from "../../lab/current-session-scenarios"
 import { factsOf, type FileFact } from "../../timeline/facts"
 import { contextGroupLabel } from "../../tools/context-group-label"
 import { activityLabel, activityText, usedLabel } from "./activity-label"
@@ -11,7 +11,7 @@ import type { ActivityGroupPart } from "./context-group"
 
 const i18n = useI18n()
 
-const script = storyTool(
+const script = labTool(
   "exec_1",
   "execute",
   "completed",
@@ -62,8 +62,8 @@ describe("script labels", () => {
   })
 
   test("a hidden script's changes count as a patch beside the other calls in their group", () => {
-    const read = storyTool("read_1", "read", "completed", { path: "/repo/z.ts" })
-    const patch = storyTool("patch_2", "patch", "completed", {}, { metadata: { files: [{ file: "/repo/d.ts" }] } })
+    const read = labTool("read_1", "read", "completed", { path: "/repo/z.ts" })
+    const patch = labTool("patch_2", "patch", "completed", {}, { metadata: { files: [{ file: "/repo/d.ts" }] } })
 
     expect(contextGroupLabel([read, ...files], i18n).text).toBe("Used 2 Read, Patch")
     expect(contextGroupLabel([...files, patch], i18n).text).toBe("Used 2 Patch")
@@ -74,7 +74,7 @@ describe("script labels", () => {
   test("a script moved to the background, or run as a job, has no changes to show", () => {
     const changed = (metadata: { background?: boolean; jobID?: string }) =>
       factsOf([
-        storyTool(
+        labTool(
           "exec_2",
           "execute",
           "completed",
@@ -101,7 +101,7 @@ describe("script labels", () => {
     const changes = script.state.status === "completed" ? (script.state.metadata?.files ?? []) : []
 
     const stepped = (toolCalls: JsonValue[], status: "running" | "completed" = "completed") =>
-      storyTool("exec_1", "execute", status, { code: "x" }, { metadata: { files: changes, toolCalls } })
+      labTool("exec_1", "execute", status, { code: "x" }, { metadata: { files: changes, toolCalls } })
 
     const steps = stepped([
       step("read", { path: "/repo/a.ts" }),
@@ -128,10 +128,34 @@ describe("script labels", () => {
     test("a script with no steps to count counts as itself", () => {
       expect(contextGroupLabel([stepped([], "running")], i18n, true).text).toBe("Used 1 Execute")
       expect(contextGroupLabel([stepped([step("Bun", { method: "spawn" })])], i18n, true).text).toBe("Used 1 Execute")
+      expect(contextGroupLabel([stepped([]), ...files], i18n, true).text).toBe("Used 1 Execute")
+      expect(stepsNext([stepped([]), ...files])).toBe("Edited 3 files · 1 command")
+    })
+
+    test("a script with no steps to count counts as itself only when nothing else in its group counts", () => {
+      const backgrounded = labTool("exec_9", "execute", "completed", { code: "x" }, { metadata: { jobID: "job_1" } })
+
+      const steps = [
+        step("shell", { command: "ls" }),
+        step("shell", { command: "pwd" }),
+        step("edit", { path: "/z.ts" }),
+      ]
+
+      const group = [
+        labTool("exec_8", "execute", "completed", { code: "x" }, { metadata: { toolCalls: steps } }),
+        backgrounded,
+      ]
+
+      expect(contextGroupLabel(group, i18n, true).text).toBe("Used 3 Shell, Edit")
+      expect(contextGroupLabel([backgrounded], i18n, true).text).toBe("Used 1 Execute")
+      expect(stepsNext(group)).toBe("Ran 2 commands")
+      expect(stepsNext([backgrounded])).toBe("Ran 1 command")
+      expect(contextGroupLabel(group, i18n).text).toBe("Used 2 Execute")
+      expect(next(group)).toBe("Ran 2 commands")
     })
 
     test("live Bun steps count as recorded, and old Bun writes as edits", () => {
-      const live = storyTool(
+      const live = labTool(
         "exec_3",
         "execute",
         "completed",
@@ -162,7 +186,7 @@ describe("script labels", () => {
     })
 
     test("an edit step before its files land does not name the group as edits", () => {
-      const running = storyTool(
+      const running = labTool(
         "exec_2",
         "execute",
         "running",
@@ -180,7 +204,7 @@ describe("script labels", () => {
   })
 
   test("the New timeline names unknown script steps as one Tool, last", () => {
-    const unknown = storyTool(
+    const unknown = labTool(
       "exec_9",
       "execute",
       "completed",
