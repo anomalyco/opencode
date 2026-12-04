@@ -869,6 +869,7 @@ describe("Session.prompt", () => {
         files: [
           { uri: `data:audio/mpeg;base64,${data}`, name: "padded" },
           { uri: `data:;base64,${data}`, name: "clip.wav" },
+          { uri: `data:text/plain;base64,${data}`, name: "notes.txt" },
         ],
         resume: false,
       })
@@ -876,6 +877,7 @@ describe("Session.prompt", () => {
       expect(message.payload.files).toEqual([
         { data, mime: "audio/mpeg", source: { type: "inline" }, name: "padded" },
         { data, mime: "audio/wav", source: { type: "inline" }, name: "clip.wav" },
+        { data, mime: "application/octet-stream", source: { type: "inline" }, name: "notes.txt" },
       ])
     }),
   )

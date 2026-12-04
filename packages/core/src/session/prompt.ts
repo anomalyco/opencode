@@ -262,12 +262,17 @@ function decodeDataURL(uri: string, label: string) {
   })
 }
 
-// Unrecognized bytes take the client's declared type, then the file extension's. Sniffing already recognizes every image
-// and PDF the session can use, so those labels are not trusted on bytes it rejected.
+// Unrecognized bytes take the client's declared type, then the file extension's. Sniffing already recognizes every image,
+// PDF and UTF-8 text the session can use, so those labels are not trusted on bytes it rejected.
 function fallbackMime(...candidates: Array<string | undefined>) {
   return (
     candidates.find(
-      (mime) => mime && mime !== "application/octet-stream" && !mime.startsWith("image/") && mime !== "application/pdf",
+      (mime) =>
+        mime &&
+        mime !== "application/octet-stream" &&
+        !mime.startsWith("image/") &&
+        mime !== "application/pdf" &&
+        !Mime.isTextual(mime),
     ) ?? "application/octet-stream"
   )
 }
