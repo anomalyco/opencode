@@ -1414,7 +1414,7 @@ describe("ModelResolver", () => {
         Credential.Key.make({ type: "key", key: "workers-secret" }),
       )
 
-      expect(google.api.name).toBe("gemini")
+      expect(google.api.name).toBe("generate-content")
       expect(google.options?.providerOptions).toEqual({ thinkingConfig: { thinkingBudget: 1_024 } })
       expect(openrouter.api.name).toBe("chat-completions")
       expect(openrouter.options?.providerOptions).toEqual({ reasoning: { effort: "high" } })
