@@ -151,7 +151,11 @@ describe("Transcription", () => {
 
       expect(bodies[0]).not.toContain('name="stream"')
       expect(events).toEqual([
-        expect.objectContaining({ type: "finish", text: "Hello there.", usage: { type: "seconds", seconds: 2 } }),
+        expect.objectContaining({
+          type: "finish",
+          text: "Hello there.",
+          usage: { audio: { input: { seconds: 2 } }, providerMetadata: { openai: { type: "duration", seconds: 2 } } },
+        }),
       ])
     }),
   )
@@ -196,7 +200,7 @@ describe("Transcription", () => {
           type: "finish",
           text: "Hello there.",
           segments,
-          usage: { type: "seconds", seconds: 2 },
+          usage: { audio: { input: { seconds: 2 } }, providerMetadata: { openai: { type: "duration", seconds: 2 } } },
         }),
       ])
     }),
@@ -245,7 +249,7 @@ describe("Transcription", () => {
         ],
         language: "english",
         durationSeconds: 1.25,
-        usage: { type: "seconds", seconds: 2 },
+        usage: { audio: { input: { seconds: 2 } }, providerMetadata: { openai: { type: "duration", seconds: 2 } } },
       })
     }),
   )
@@ -310,7 +314,7 @@ describe("Transcription", () => {
       expect(JSON.parse(calls[0].body)).toEqual({ url: "https://a.test/call.mp3" })
       expect(response).toMatchObject({
         text: "Hello there.",
-        usage: { type: "seconds", seconds: 2 },
+        usage: { audio: { input: { seconds: 2 } } },
         providerMetadata: { deepgram: { requestId: "dg_1" } },
       })
     }),
@@ -344,7 +348,7 @@ describe("Transcription", () => {
         speech_models: ["universal-3-5-pro"],
         language_detection: true,
       })
-      expect(response).toMatchObject({ text: "Hello there.", usage: { type: "seconds", seconds: 2 } })
+      expect(response).toMatchObject({ text: "Hello there.", usage: { audio: { input: { seconds: 2 } } } })
     }),
   )
 
@@ -439,7 +443,7 @@ describe("Transcription", () => {
       expect(response).toMatchObject({
         text: "Hello there.",
         language: "en_us",
-        usage: { type: "seconds", seconds: 2 },
+        usage: { audio: { input: { seconds: 2 } } },
       })
       expect(failure.reason).toMatchObject({ _tag: "ProviderInternal", body: failed })
     }),
@@ -569,7 +573,7 @@ describe("Transcription", () => {
         ["Go", "speaker_0", 1],
       ])
       expect(response.language).toBe("eng")
-      expect(response.usage).toEqual({ type: "seconds", seconds: 2 })
+      expect(response.usage).toEqual({ audio: { input: { seconds: 2 } } })
       expect(response.providerMetadata).toEqual({ elevenlabs: { transcriptionId: "tr_1" } })
     }),
   )

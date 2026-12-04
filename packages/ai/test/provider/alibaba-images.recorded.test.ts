@@ -28,6 +28,7 @@ describe("Alibaba Images recorded", () => {
 
       expect(response.images).toHaveLength(2)
       expect(response.images[0].source.type === "url" && response.images[0].source.url).toStartWith("https://")
+      expect(response.usage).toEqual({ image: { output: { images: 2 } } })
       expect(response.providerMetadata?.alibaba).toMatchObject({ usage: { image_count: 2, width: 512, height: 512 } })
     }),
   )
@@ -43,6 +44,7 @@ describe("Alibaba Images recorded", () => {
       })
 
       expect(response.images).toHaveLength(2)
+      expect(response.usage).toEqual({ image: { output: { images: 2 } } })
       expect(response.providerMetadata?.alibaba).toMatchObject({ usage: { image_count: 2, size: "768*768" } })
     }),
   )

@@ -27,6 +27,7 @@ describe("Google Images recorded", () => {
 
       expect(response.images).toHaveLength(1)
       expect(response.images[0].mediaType).toMatch(/^image\//)
+      expect(response.usage?.image?.output?.tokens).toBeGreaterThan(0)
       expect((yield* response.images[0].bytes()).length).toBeGreaterThan(0)
     }),
   )

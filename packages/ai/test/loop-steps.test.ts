@@ -74,4 +74,30 @@ describe("addUsage", () => {
     )
     expect(total).toEqual(new Usage({ inputTokens: 30, outputTokens: 2, contextTokens: 34 }))
   })
+
+  test("sums media meters, web searches and experimental units key by key", () => {
+    const total = addUsage(
+      new Usage({
+        webSearches: 1,
+        image: { input: { tokens: 258 } },
+        audio: { output: { seconds: 2 } },
+        experimental: { inputCharacters: 20 },
+      }),
+      new Usage({
+        webSearches: 2,
+        image: { input: { tokens: 10, images: 1 }, output: { images: 2 } },
+        video: { output: { seconds: 4 } },
+        experimental: { inputCharacters: 5, planCredits: 3 },
+      }),
+    )
+    expect(total).toEqual(
+      new Usage({
+        webSearches: 3,
+        image: { input: { tokens: 268, images: 1 }, output: { images: 2 } },
+        audio: { output: { seconds: 2 } },
+        video: { output: { seconds: 4 } },
+        experimental: { inputCharacters: 25, planCredits: 3 },
+      }),
+    )
+  })
 })

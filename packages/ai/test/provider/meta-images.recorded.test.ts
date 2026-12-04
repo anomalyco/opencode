@@ -36,7 +36,7 @@ recorded.effect.with(
       const bytes = yield* response.images[0].bytes()
       expect(new TextDecoder().decode(bytes.slice(0, 4))).toBe("RIFF")
       expect(new TextDecoder().decode(bytes.slice(8, 12))).toBe("WEBP")
-      expect(response.usage?.type === "tokens" ? response.usage.output : undefined).toBeGreaterThan(0)
+      expect(response.usage?.outputTokens).toBeGreaterThan(0)
     }),
   180_000,
 )

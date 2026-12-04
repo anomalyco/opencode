@@ -12,8 +12,8 @@ import { Media } from "../media.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, mergeJsonRecords, ProviderID, tokenUsage, type MediaUsage, type OpenString } from "../schema/index.js"
-import { optionalNull, ProviderShared } from "./shared.js"
+import { AIError, mergeJsonRecords, ProviderID, Usage, type OpenString } from "../schema/index.js"
+import { lenient, optionalNull, ProviderShared } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
 import { MediaInput } from "./utils/media-input.js"
 
@@ -47,12 +47,16 @@ export type Request = ImageRequest<ImageModel<OpenAIImageOptions>>
 // 2. Response schema
 // ---------------------------------------------------------------------------
 
-const Usage = Schema.Struct({
+const TokenDetails = Schema.StructWithRest(Schema.Struct({ image_tokens: lenient(Schema.Number) }), [
+  Schema.Record(Schema.String, Schema.Unknown),
+])
+
+const NativeUsage = Schema.Struct({
   input_tokens: Schema.optional(Schema.Number),
   output_tokens: Schema.optional(Schema.Number),
   total_tokens: Schema.optional(Schema.Number),
-  input_tokens_details: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-  output_tokens_details: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  input_tokens_details: Schema.optional(TokenDetails),
+  output_tokens_details: Schema.optional(TokenDetails),
 })
 
 /** What the provider actually rendered; it can differ from the request when `auto` or a default applied. */
@@ -67,7 +71,7 @@ const OpenAIImageResponse = Schema.Struct({
   // GPT Image models always return `b64_json`; compatible hosts that default to `url` can return either.
   data: Schema.Array(Schema.Struct({ b64_json: optionalNull(Schema.String), url: optionalNull(Schema.String) })),
   ...Settings,
-  usage: Schema.optional(Usage),
+  usage: Schema.optional(NativeUsage),
 })
 
 // ---------------------------------------------------------------------------
@@ -103,7 +107,7 @@ const StreamEvent = Schema.Union([
     b64_json: Schema.String,
     ...Settings,
     output_format: Schema.String,
-    usage: Schema.optional(Usage),
+    usage: Schema.optional(NativeUsage),
   }),
   Schema.Struct({
     type: Schema.Literal("error"),
@@ -128,7 +132,7 @@ interface State {
   readonly size?: string
   readonly quality?: string
   readonly background?: string
-  readonly usage?: Schema.Schema.Type<typeof Usage>
+  readonly usage?: Schema.Schema.Type<typeof NativeUsage>
 }
 
 // ---------------------------------------------------------------------------
@@ -296,14 +300,20 @@ const fromRequest = Effect.fn("OpenAIImages.fromRequest")(function* (
 // 6. Stream parsing
 // ---------------------------------------------------------------------------
 
-const usage = (value: Schema.Schema.Type<typeof Usage> | undefined, provider: ProviderID): MediaUsage | undefined =>
-  value === undefined
+// A usage object without any count is no usage.
+const usage = (value: Schema.Schema.Type<typeof NativeUsage> | undefined, provider: ProviderID) =>
+  value === undefined ||
+  (value.input_tokens === undefined && value.output_tokens === undefined && value.total_tokens === undefined)
     ? undefined
-    : tokenUsage({
-        input: value.input_tokens,
-        output: value.output_tokens,
-        total: value.total_tokens,
-        details: { [provider]: value },
+    : new Usage({
+        inputTokens: value.input_tokens,
+        outputTokens: value.output_tokens,
+        totalTokens: value.total_tokens,
+        image: ProviderShared.tokenFlow(
+          value.input_tokens_details?.image_tokens,
+          value.output_tokens_details?.image_tokens,
+        ),
+        providerMetadata: { [provider]: value },
       })
 
 /** `size` echoes the rendered `WIDTHxHEIGHT`; `auto` or any other value leaves the dimensions unknown. */

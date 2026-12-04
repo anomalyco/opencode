@@ -80,6 +80,7 @@ describe("Embedding recorded", () => {
       expect(response.embeddings).toHaveLength(2)
       for (const vector of response.embeddings) expect(vector).toHaveLength(128)
       expect(response.usage?.inputTokens).toBeGreaterThan(258)
+      expect(response.usage?.image).toEqual({ input: { tokens: 258 } })
     }),
   )
 

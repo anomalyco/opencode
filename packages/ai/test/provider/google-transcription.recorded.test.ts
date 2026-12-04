@@ -34,7 +34,7 @@ describe("Google Transcription recorded", () => {
           speaker: expect.any(String),
         },
       ])
-      expect(response.usage?.type).toBe("tokens")
+      expect(response.usage?.audio?.input?.tokens).toBeGreaterThan(0)
     }),
   )
 

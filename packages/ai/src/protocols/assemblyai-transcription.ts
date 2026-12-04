@@ -3,7 +3,7 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
 import { TranscriptionModel, TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 import { MediaInput } from "./utils/media-input.js"
@@ -176,7 +176,7 @@ const decodeResult = Effect.fn("AssemblyAITranscription.decodeResult")(function*
     })),
     language: transcript.language_code?.toLowerCase(),
     durationSeconds: duration,
-    usage: duration === undefined ? undefined : { type: "seconds", seconds: duration },
+    usage: duration === undefined ? undefined : new Usage({ audio: { input: { seconds: duration } } }),
     providerMetadata: {
       assemblyai: { transcriptId: transcript.id, speechModel: transcript.speech_model_used ?? undefined },
     },

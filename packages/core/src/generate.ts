@@ -215,12 +215,12 @@ export const layer = Layer.effect(
           Effect.mapError((error) => providerError(input.model, error)),
         ),
       )
-      const usage = response.usage?.type === "tokens" ? response.usage : undefined
+      const usage = response.usage
       return {
         images: outputs,
-        ...(usage?.input === undefined && usage?.output === undefined
+        ...(usage?.inputTokens === undefined && usage?.outputTokens === undefined
           ? {}
-          : { tokens: { input: usage.input, output: usage.output } }),
+          : { tokens: { input: usage.inputTokens, output: usage.outputTokens } }),
         ...(response.providerMetadata ? { native: plainJson(response.providerMetadata) } : {}),
       } satisfies ImageResult
     })

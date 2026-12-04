@@ -44,7 +44,6 @@ export {
   ToolChoice,
   FinishReason,
   Usage,
-  MediaUsage,
   CompactionResponse,
   CompactionCheckpointResponse,
   StepStart,
@@ -145,7 +144,6 @@ export {
   DecisionTextPart,
   DecisionErrorAnswer,
   DecisionErrorReason,
-  DecisionUsage,
   PredicateAnswer,
   PredicateQuestion,
   ScoreAnswer,
@@ -164,7 +162,7 @@ export type {
   DecisionRequestInput,
   DecisionResponseFor,
 } from "./decision.js"
-export { EmbeddingModel, EmbeddingModelSchema, EmbeddingResponse, EmbeddingUsage, EmbeddingValue } from "./embedding.js"
+export { EmbeddingModel, EmbeddingModelSchema, EmbeddingResponse, EmbeddingValue } from "./embedding.js"
 export type {
   EmbeddingInputType,
   EmbeddingModelOptions,
