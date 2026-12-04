@@ -147,10 +147,9 @@ fn build_status_line(host: &dyn SubagentsHost, p: &Pal, id: &str, back: El) -> O
         summary = sep(summary, &mut count, &mut min_w).child(run_time(format!("bar-time-{id}"), ms, BAR, p.faint));
         min_w += bar_w(&crate::elapsed(ms));
     }
-    if !info.agent.trim().is_empty() {
-        let agent = model::capitalize(info.agent.trim());
-        min_w += bar_w(&agent);
-        summary = sep(summary, &mut count, &mut min_w).child(words(agent).key("agent"));
+    if let Some(name) = session_view::activity::events::agent_name(Some(&info.agent)) {
+        min_w += bar_w(&name);
+        summary = sep(summary, &mut count, &mut min_w).child(words(name).key("agent"));
     }
     if let Some(m) = host.subagent_model(id) {
         let (model_el, model_min) = model_view(p, m);

@@ -54,6 +54,7 @@ pub(crate) const ORDER: &[&str] = &[
     "Timeline/Working relabel",
     "Timeline/Stop",
     "Timeline/Motion audit",
+    "Timeline/Command count",
     "Timeline/Steer and Pending",
     "Timeline/Sends behind waiting steers",
     "Timeline/Move to background",

@@ -523,7 +523,9 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     // A script's or shell's command spans the agent and task columns and the gap between them.
     let commands = scripts.iter().map(|sc| sc.label.as_str()).chain(shell_items.iter().map(|sh| sh.command.as_str()));
     let command_w = commands.map(|c| width(&shells_view::one_line(c), shells_view::COMMAND)).fold(0.0, f32::max);
-    let span = (agent_w + 6.0 + label_w).max(command_w);
+    // With no named agent the column and its gap go.
+    let agent_col = if agent_w > 0.0 { agent_w + 6.0 } else { 0.0 };
+    let span = (agent_col + label_w).max(command_w);
     // Panel inset 4 + hairline 0.5, row inset 4, then the mark, agent and task (or command) and
     // time, 6 apart, with 8 more before the time (`activity-chips.css:9-64`).
     let natural = 2.0 * (PANEL_PAD + 0.5 + 4.0) + 16.0 + 6.0 + span + 14.0 + time_w + if session_view::style::hover_none() { 46.0 } else { 0.0 };
@@ -533,15 +535,16 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     Some(PanelLayout { items, scripts, shell_items, agent_w, time_w, span, natural, h, label })
 }
 
+/// The agent's name in its column: none for the default `general` agent (`events::agent_name`).
 fn subagent_name(it: &Running) -> String {
-    if it.agent.is_empty() { opencode_i18n::t!("ui.tool.agent.default").to_owned() } else { model::capitalize(&it.agent) }
+    session_view::activity::events::agent_name(Some(&it.agent)).unwrap_or_default()
 }
 
 fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, agent_w: f32, end_el: El) -> El {
     row()
         .key(format!("sub-{}", it.session))
         .role("menuitem")
-        .label(format!("{name} {}", it.label))
+        .label(if name.is_empty() { it.label.clone() } else { format!("{name} {}", it.label) })
         .w_full()
         .h(panel_row())
         .px(4.0)
@@ -553,7 +556,9 @@ fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, agent_w: f32, e
         .hover_motion(INSTANT, INSTANT)
         .hover_group_focus()
         .child(activity_ring_sized(p, 16.0))
-        .child(text(name).font(UI_MED).color(p.text).w(agent_w))
+        // A `general` row keeps the column empty so the tasks line up; with no named agent at all
+        // the column and its gap go.
+        .children((agent_w > 0.0).then(|| text(name).font(UI_MED).color(p.text).w(agent_w)))
         .child(text(it.label.clone()).key("label").dir(rune::Direction::Auto).font(UI).color(p.muted).truncate_fade().grow(1.0).shrink().min_w(0.0))
         .child(end_el)
 }
