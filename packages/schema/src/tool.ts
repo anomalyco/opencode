@@ -182,6 +182,11 @@ export interface DurableOptions<
   readonly start: (input: Input, context: Context) => Effect.Effect<Data, Error>
   readonly wait: (data: Data, context: Context) => Effect.Effect<Result<Output>, Error>
   readonly cancel: (data: Data, context: Context) => Effect.Effect<void, Error>
+  /**
+   * Whether this call's work is saved for the next process when a handoff interrupts it. A call without one counts as
+   * saved once its data reached its part, which the next process waits on instead of cancelling it.
+   */
+  readonly saved?: (data: Data) => boolean
 }
 
 /** An execute whose work survives a Code Mode suspend and reconnects through its JSON data. */
