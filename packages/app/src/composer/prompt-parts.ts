@@ -203,8 +203,9 @@ export function insertAttachmentMention(
   if (!placed) nextInline.push(...inserted)
 
   const normalized = withOffsets(mergeAdjacentText([...nextInline, ...attachments]))
-  // Step past an existing space too so typing right after inserting never abuts the pill.
-  const nextCursor = startPos + (leadingSpace ? 1 : 0) + mention.content.length + 1
+  const stepSpace = trailingSpace || afterChar === " " || afterChar === "\t"
+  // Step past an existing space/tab (never a newline) so typing right after inserting does not abut the pill.
+  const nextCursor = startPos + (leadingSpace ? 1 : 0) + mention.content.length + (stepSpace ? 1 : 0)
 
   return { prompt: normalized, cursor: nextCursor }
 }

@@ -6,7 +6,7 @@ import type { ComposerStateTarget } from "@/composer/submission-state"
 import type { ImageAttachmentPart, Prompt } from "@/composer/state"
 import { clonePrompt, promptLength } from "@/composer/prompt-parts"
 import { deduplicateAttached } from "@opencode/session-ui/message-file"
-import { readPromptPresentation } from "@/composer/comment-note"
+import { formatAttachmentReference, readPromptPresentation } from "@/composer/comment-note"
 import { buildPromptRequest } from "@/composer/request"
 import { type BlobReference, blobDataUrl } from "@/runtime/persistence/drafts"
 import { pinPromptMedia } from "@/composer/media"
@@ -518,6 +518,103 @@ function storedFileUri(file: PromptAttachment) {
   return source?.type === "uri" ? source.uri : "uri" in file ? file.uri : `data:${file.mime};base64,${file.data}`
 }
 
+function mentionOccurrences(text: string, label: string) {
+  const ranges: { start: number; end: number; text: string }[] = []
+
+  if (!label) return ranges
+  const boundary = (char: string | undefined) => char === undefined || /[\s.,!?;:()\[\]{}"'<>]/.test(char)
+  let from = 0
+
+  while (from <= text.length - label.length) {
+    const start = text.indexOf(label, from)
+
+    if (start < 0) break
+    const end = start + label.length
+
+    if (boundary(text[start - 1]) && boundary(text[end])) ranges.push({ start, end, text: label })
+    from = end
+  }
+
+  return ranges
+}
+
+// Re-attaches surviving plain-text mentions from a queued prompt onto its built request so
+// degraded pills keep their wire offsets even when the edit also contains a serialized @session pill.
+export function reattachQueuedAttachmentMentions(
+  item: QueuedPrompt | undefined,
+  prompt: Prompt,
+  request: ReturnType<typeof buildPromptRequest>,
+) {
+  if (!item) return request
+  const text = request.displayText
+  const mentioned = new Set(prompt.flatMap((part) => (part.type === "attachment" ? [part.attachmentID] : [])))
+  const storedFiles: readonly PromptAttachment[] = item.payload.files ?? []
+  const originalInline = deduplicateAttached(storedFiles.filter(isComposerAttachment))
+  const originalPaths = readPromptPresentation(item.payload.metadata)?.attachments ?? []
+  const promptImages = prompt.filter((part): part is ImageAttachmentPart => part.type === "image")
+  const promptPaths = prompt.filter((part) => part.type === "path")
+  const inlineStart = request.files.length - countRequestInlineFiles(promptImages, prompt)
+
+  let cursor = inlineStart
+
+  const nextInline = promptImages.flatMap((part) => {
+    const count = Math.max(
+      1,
+      prompt.filter((entry) => entry.type === "attachment" && entry.attachmentID === part.id).length,
+    )
+
+    const slice = request.files.slice(cursor, cursor + count)
+    cursor += count
+
+    if (mentioned.has(part.id) || !part.id.startsWith(`${item.id}:file:`)) return slice
+    const index = Number(part.id.slice(`${item.id}:file:`.length))
+    const label = originalInline[index]?.mention?.text
+    const base = slice[0]
+
+    if (!label || !base) return slice
+    const hits = mentionOccurrences(text, label)
+
+    return hits.length ? hits.map((mention) => ({ ...base, mention })) : slice
+  })
+
+  const nextAttachments = request.attachments.map((attachment, position) => {
+    const part = promptPaths[position]
+
+    if (!part || attachment.mentions?.length || mentioned.has(part.id) || !part.id.startsWith(`${item.id}:path:`))
+      return attachment
+    const index = Number(part.id.slice(`${item.id}:path:`.length))
+    const labels = [...new Set((originalPaths[index]?.mentions ?? []).map((entry) => entry.text))]
+    const hits = labels.flatMap((label) => mentionOccurrences(text, label)).sort((a, b) => a.start - b.start)
+
+    return hits.length ? { ...attachment, mentions: hits } : attachment
+  })
+
+  const attachmentLinesChanged = nextAttachments.some(
+    (attachment, index) =>
+      formatAttachmentReference(attachment) !== formatAttachmentReference(request.attachments[index]!),
+  )
+
+  const nextText = attachmentLinesChanged
+    ? [...(text.trim() ? [text] : []), ...nextAttachments.map(formatAttachmentReference)].join("\n")
+    : request.text
+
+  return {
+    ...request,
+    text: nextText,
+    files: [...request.files.slice(0, inlineStart), ...nextInline],
+    attachments: nextAttachments,
+  }
+}
+
+function countRequestInlineFiles(images: readonly ImageAttachmentPart[], prompt: Prompt) {
+  return images.reduce(
+    (total, part) =>
+      total +
+      Math.max(1, prompt.filter((entry) => entry.type === "attachment" && entry.attachmentID === part.id).length),
+    0,
+  )
+}
+
 // Confirming an edit submits the current composer content as the replacement:
 // mentions and attachments are parsed like a normal submission, so removed
 // attachments drop and added ones join. Stored file mentions and context files
@@ -525,78 +622,6 @@ function storedFileUri(file: PromptAttachment) {
 // to the original's model-visible text survive. Ambient composer context (open
 // review comments) stays out: it belongs to the next fresh prompt, not to a
 // queued edit.
-function mentionOccurrences(text: string, label: string) {
-  const ranges: { start: number; end: number; text: string }[] = []
-
-  if (!label) return ranges
-  let from = 0
-
-  while (from <= text.length - label.length) {
-    const start = text.indexOf(label, from)
-
-    if (start < 0) break
-    ranges.push({ start, end: start + label.length, text: label })
-    from = start + label.length
-  }
-
-  return ranges
-}
-
-// Restores mentions for queued attachments whose structured pills degraded to plain text when the edit loaded,
-// whenever their original mention text still appears in the edited text and no fresh pill replaced them.
-export function reattachQueuedAttachmentMentions(item: QueuedPrompt | undefined, prompt: Prompt, text: string): Prompt {
-  if (!item) return prompt
-  const existing = new Set(prompt.flatMap((part) => (part.type === "attachment" ? [part.attachmentID] : [])))
-
-  const files: readonly PromptAttachment[] = item.payload.files ?? []
-  const inlineFiles = deduplicateAttached(files.filter(isComposerAttachment))
-
-  const pathFiles = readPromptPresentation(item.payload.metadata)?.attachments ?? []
-  const extras: Prompt[number][] = []
-
-  for (const part of prompt) {
-    if (part.type === "image" && !existing.has(part.id) && part.id.startsWith(`${item.id}:file:`)) {
-      const index = Number(part.id.slice(`${item.id}:file:`.length))
-      const label = inlineFiles[index]?.mention?.text
-
-      if (!label) continue
-
-      for (const range of mentionOccurrences(text, label)) {
-        extras.push({
-          type: "attachment",
-          attachmentID: part.id,
-          filename: part.filename,
-          mime: part.mime,
-          content: range.text,
-          start: range.start,
-          end: range.end,
-        })
-      }
-    }
-
-    if (part.type === "path" && !existing.has(part.id) && part.id.startsWith(`${item.id}:path:`)) {
-      const index = Number(part.id.slice(`${item.id}:path:`.length))
-      const labels = [...new Set((pathFiles[index]?.mentions ?? []).map((entry) => entry.text))]
-
-      for (const label of labels) {
-        for (const range of mentionOccurrences(text, label)) {
-          extras.push({
-            type: "attachment",
-            attachmentID: part.id,
-            filename: part.filename,
-            mime: part.mime,
-            content: range.text,
-            start: range.start,
-            end: range.end,
-          })
-        }
-      }
-    }
-  }
-
-  return extras.length ? [...prompt, ...extras] : prompt
-}
-
 async function editedPromptInput(
   sessionID: string,
   directory: string,
@@ -610,8 +635,12 @@ async function editedPromptInput(
       .map(async (part) => ({ ...part, dataUrl: await blobDataUrl(part.blob, part.mime) })),
   )
 
-  const resolvedPrompt = reattachQueuedAttachmentMentions(item, prompt, text)
-  const request = buildPromptRequest({ prompt: resolvedPrompt, context: [], images, text, sessionDirectory: directory })
+  const request = reattachQueuedAttachmentMentions(
+    item,
+    prompt,
+    buildPromptRequest({ prompt, context: [], images, text, sessionDirectory: directory }),
+  )
+
   const payload = item?.payload
   const display = item ? queuedPromptText(item) : ""
   const notes = payload && display && payload.text.startsWith(display) ? payload.text.slice(display.length) : ""

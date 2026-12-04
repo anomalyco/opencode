@@ -211,16 +211,19 @@ export function createComposerEditor(input: {
           current: () => draft.state.prompt,
           cursor: () => draft.state.cursor,
           set: (prompt, cursor) => {
+            const inlineChanged = !sameInlineParts(draft.state.prompt, prompt)
             draft.setPrompt(prompt, cursor)
             dispatch(DRAFT_EDITED)
 
-            if (cursor !== undefined && editor && document.activeElement === editor) restoreFocus(cursor)
+            if (inlineChanged && cursor !== undefined && editor && document.activeElement === editor)
+              restoreFocus(cursor)
           },
         }),
         editor: () => editor,
         focusEditor: () => editor?.focus(),
         addPart,
         setDraggingType: (type) => dispatch({ type: type ? "drag.enter" : "drag.leave" }),
+        shouldMentionPaste: () => mode() === "normal",
       })
     : undefined
 
@@ -692,7 +695,11 @@ export function createComposerEditor(input: {
 
       if (!current.some((part) => isAttachment(part) && part.id === attachment.id)) return
       const cursor = Math.min(draft.state.cursor ?? promptLength(current), promptLength(current))
-      const range = readState().popover.type === "context" ? activeMentionRange(current, cursor) : undefined
+      const currentPopover = readState().popover
+
+      const range =
+        currentPopover.type === "context" ? activeMentionRange(current, cursor, currentPopover.query) : undefined
+
       const inserted = insertAttachmentMention(current, cursor, attachment, range)
       draft.setPrompt(inserted.prompt, inserted.cursor)
       dispatch({ type: "popover.close" })
@@ -856,24 +863,28 @@ export function createComposerEditor(input: {
 
 export type ComposerEditorModel = ReturnType<typeof createComposerEditor>
 
-function activeMentionRange(prompt: ComposerPersistedState["prompt"], cursor: number) {
-  let offset = 0
+function sameInlineParts(a: ComposerPersistedState["prompt"], b: ComposerPersistedState["prompt"]) {
+  const inlineA = a.filter((part) => !isAttachment(part))
+  const inlineB = b.filter((part) => !isAttachment(part))
 
-  for (const part of prompt) {
-    if (isAttachment(part)) continue
-    const start = offset
-    const end = start + part.content.length
-    offset = end
+  if (inlineA.length !== inlineB.length) return false
 
-    if (part.type !== "text" || cursor < start || cursor > end) continue
-    const index = part.content.slice(0, cursor - start).lastIndexOf("@")
+  return inlineA.every((part, index) => {
+    const other = inlineB[index]!
 
-    if (index >= 0) return { start: start + index, end: cursor }
+    return part.type === other.type && part.content === other.content
+  })
+}
 
-    return undefined
-  }
+function activeMentionRange(prompt: ComposerPersistedState["prompt"], cursor: number, query: string) {
+  const start = cursor - query.length - 1
 
-  return undefined
+  if (start < 0) return undefined
+  const text = prompt.map((part) => (isAttachment(part) ? "" : part.content)).join("")
+
+  if (text.slice(start, cursor) !== `@${query}`) return undefined
+
+  return { start, end: cursor }
 }
 
 export function shouldHandlePasteAsAttachment(
@@ -885,6 +896,7 @@ export function shouldHandlePasteAsAttachment(
   // Word, Excel and other Office apps add RTF and a rendered image beside the text; paste the text.
   // Browsers' "Copy image" also puts text/plain and text/html next to the image, but never RTF.
   if (types.includes("text/plain") && types.includes("text/rtf")) return false
+
   if (Array.from(clipboard?.items ?? []).some((item) => item.kind === "file")) return true
 
   if (types.some((type) => type.startsWith("text/"))) return false

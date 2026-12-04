@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { SessionInboxInfo } from "@opencode/client/promise"
+import { Session } from "@opencode/schema/session"
 import { extractPromptFromMessage } from "@/composer/prompt"
 import { blobDataUrl, setMediaBlobLoader } from "@/runtime/persistence/drafts"
 import { buildPromptRequest } from "@/composer/request"
@@ -308,35 +309,43 @@ describe("queuedPromptAttachments", () => {
       },
     } satisfies SessionInboxInfo
 
-    const editedText = "Updated @shot-2.png + [Image 1] + @clip-2.mp4"
+    const sessionID = Session.ID.make("ses_0123456789abcdefghijklmnop")
+    const suffix = " @shot-2.png + [Image 1] + @clip-2.mp4"
+    const editedText = `@Auth${suffix}`
     const attachments = queuedPromptAttachments(item)
 
-    const prompt = reattachQueuedAttachmentMentions(
+    const prompt = [
+      { type: "session" as const, id: sessionID, content: "@Auth", start: 0, end: 5 },
+      { type: "text" as const, content: suffix, start: 5, end: editedText.length },
+      ...attachments,
+    ]
+
+    const request = reattachQueuedAttachmentMentions(
       item,
-      [{ type: "text", content: editedText, start: 0, end: editedText.length }, ...attachments],
-      editedText,
+      prompt,
+      buildPromptRequest({
+        prompt,
+        context: [],
+        images: attachments.flatMap((part) => (part.type === "image" ? [{ ...part, dataUrl: part.blob.url }] : [])),
+        text: editedText,
+        sessionDirectory: "/repo",
+      }),
     )
 
-    const request = buildPromptRequest({
-      prompt,
-      context: [],
-      images: attachments.flatMap((part) => (part.type === "image" ? [{ ...part, dataUrl: part.blob.url }] : [])),
-      text: editedText,
-      sessionDirectory: "/repo",
-    })
-
+    const prefix = `@session:${sessionID} `
+    expect(request.displayText).toBe(`@session:${sessionID}${suffix}`)
     expect(request.files).toEqual([
       {
         uri: "data:image/png;base64,AAA",
         mime: "image/png",
         name: "shot.png",
-        mention: { start: 8, end: 19, text: "@shot-2.png" },
+        mention: { start: prefix.length, end: prefix.length + 11, text: "@shot-2.png" },
       },
       {
         uri: "data:image/png;base64,BBB",
         mime: "image/png",
         name: "tui.png",
-        mention: { start: 22, end: 31, text: "[Image 1]" },
+        mention: { start: prefix.length + 14, end: prefix.length + 23, text: "[Image 1]" },
       },
     ])
     expect(request.attachments).toEqual([
@@ -344,9 +353,10 @@ describe("queuedPromptAttachments", () => {
         name: "clip.mp4",
         mime: "video/mp4",
         path: "/tmp/clip.mp4",
-        mentions: [{ start: 34, end: 45, text: "@clip-2.mp4" }],
+        mentions: [{ start: prefix.length + 26, end: prefix.length + 37, text: "@clip-2.mp4" }],
       },
     ])
+    expect(request.text).toContain("Attached file (@clip-2.mp4): `/tmp/clip.mp4`")
   })
 
   test("undoQueuedPrompt pins media:<hash> attachments locally before inbox.cancel sweeps the server blob", async () => {

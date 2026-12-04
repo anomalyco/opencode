@@ -148,9 +148,11 @@ export function extractPromptFromMessage(
 
     const isInlineMedia =
       (file.mime.startsWith("image/") || file.mime === "application/pdf") &&
-      (source.type === "inline" || (source.type === "uri" && source.uri.startsWith("data:")))
+      (source.type === "inline" ||
+        (source.type === "uri" && (source.uri.startsWith("data:") || source.uri.startsWith("blob:"))))
 
-    if (mention && isInlineMedia && dataUrl) {
+    if (mention && isInlineMedia) {
+      if (!dataUrl) continue
       const key = JSON.stringify([file.mime, file.name ?? null, file.description ?? null, mention.text, dataUrl])
       const existing = restoredInline.get(key)
 

@@ -97,6 +97,13 @@ describe("extractPromptFromMessage", () => {
       files: [
         { data: "AAA", mime: "image/png", source: { type: "uri", uri: "https://example.com/a.png" }, name: "a.png" },
         { data: "", mime: "image/png", source: { type: "uri", uri: "blob:http://app/handoff" }, name: "b.png" },
+        {
+          data: "",
+          mime: "image/png",
+          source: { type: "uri", uri: "blob:http://app/handoff-mentioned" },
+          name: "c.png",
+          mention: { start: 0, end: 6, text: "@c.png" },
+        },
       ],
       time: { created: 1 },
     } satisfies SessionMessageUser
