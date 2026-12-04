@@ -2,6 +2,7 @@ import type { Config, Redacted } from "effect"
 import { Api } from "./api.js"
 import type { DecisionModel } from "./decision.js"
 import type { EmbeddingModel } from "./embedding.js"
+import type { ProviderPackage } from "./provider-package.js"
 import { Auth } from "./route/auth.js"
 import { LanguageModel, mergeRequestOptions, ProviderID, type ProviderOptions } from "./schema/index.js"
 
@@ -60,16 +61,22 @@ export type ModelOf<T, Options extends ProviderOptions = OptionsOf<T>> =
 export type ApiKey = string | Redacted.Redacted<string> | Config.Config<string | Redacted.Redacted<string>> | false
 
 /**
- * What any provider takes: the connection settings, plus anything else, which every request sends as a provider
- * option. Headers and body go on every request; `baseURL` replaces every API's.
+ * What any provider takes: the connection settings, plus the provider options `Options` declares, which every request
+ * sends. Other provider options go in `providerOptions`. Headers and body go on every request; `baseURL` replaces
+ * every API's.
  */
-export interface Settings {
+export type Settings<Options = {}> = Declared<Options> & {
   readonly apiKey?: ApiKey
   readonly baseURL?: string
   readonly headers?: Readonly<Record<string, string>>
   readonly body?: Readonly<Record<string, unknown>>
-  readonly [key: string]: unknown
+  /** Sent on every request, after the provider options set by name. */
+  readonly providerOptions?: ProviderOptions
 }
+
+// Option types keep index signatures so a request's `providerOptions` can carry keys the SDK doesn't know yet;
+// settings take only the declared ones, so a misspelled setting is a type error rather than a provider option.
+type Declared<T> = { [K in keyof T as string extends K ? never : number extends K ? never : K]: T[K] }
 
 export interface Input<A extends Apis> {
   readonly id: string
@@ -93,34 +100,52 @@ export interface Provider<A extends Apis = Apis> {
 }
 
 /**
+ * What a provider function takes: its connection settings, its own settings and its default API's provider options.
+ * With `Name`, the provider options of the API it names instead.
+ */
+export type SettingsOf<P, Name extends string = never> = P extends (settings: infer S) => {
+  readonly apis: infer A extends Apis
+}
+  ? ApiSettings<S, A, Name>
+  : never
+
+type ApiSettings<S, A extends Apis, Name> = [Name] extends [never]
+  ? Exclude<S, undefined>
+  : Without<Exclude<S, undefined>, keyof Declared<OptionsOf<DefaultApi<A>>>> & Declared<OptionsOf<Named<A, Name>>>
+
+type Without<T, K> = { [P in keyof T as P extends K ? never : P]: T[P] }
+
+/**
  * A provider from plain data: the function from settings to the provider. Making one reads nothing; credentials and
  * the environment are read when a request is sent.
  */
 export const make =
   <const A extends Apis>(input: Input<A>) =>
-  (settings: Settings = {}): Provider<A> => ({
+  (settings?: Settings<OptionsOf<DefaultApi<A>>>): Provider<A> => ({
     id: ProviderID.make(input.id),
     apis: input.apis,
     model: <const Name extends ApiName<A> = never, Options extends ProviderOptions = OptionsOf<Named<A, Name>>>(
       modelID: string,
       options?: { readonly api?: Name },
-    ) => bind(input, settings, select(input, options?.api), modelID) as ModelOf<Named<A, Name>, Options>,
+    ) => bind(input, settings ?? {}, select(input, options?.api), modelID) as ModelOf<Named<A, Name>, Options>,
   })
 
 /**
  * The `model(modelID, settings)` a package path exports: the provider built from the settings, and the model on the
- * API it names.
+ * API it names. Its settings come from config files, so they take any key: every key the provider doesn't read is
+ * sent as a provider option.
  */
 export const entrypoint =
-  <S extends Settings, A extends Apis, const Name extends ApiName<A> = never>(
-    provider: (settings?: S) => Provider<A>,
+  <S, A extends Apis, const Name extends ApiName<A> = never>(
+    provider: (settings: S) => Provider<A>,
     options?: { readonly api?: Name },
   ) =>
   <Options extends ProviderOptions = OptionsOf<Named<A, Name>>>(
     modelID: string,
-    settings?: S,
+    ...settings: ProviderPackage.Arguments<ApiSettings<S, A, Name>>
   ): ModelOf<Named<A, Name>, Options> =>
-    provider(settings).model<Name, Options>(modelID, options)
+    // Optional exactly when the provider's settings are.
+    provider(settings[0] as S).model<Name, Options>(modelID, options)
 
 const listed = (apis: Apis): ReadonlyArray<Api.Any> =>
   Object.values(apis).flatMap((value: Apis[Api.Kind]) =>
@@ -136,8 +161,15 @@ const select = <A extends Apis>(input: Input<A>, name: string | undefined): Api.
   return selected
 }
 
-const bind = <A extends Apis>(input: Input<A>, settings: Settings, api: Api.Any, modelID: string): unknown => {
-  const { apiKey, baseURL, headers, body, ...providerOptions } = settings
+// Package paths pass provider options flat, so every key that isn't a connection setting is one.
+const bind = <A extends Apis>(
+  input: Input<A>,
+  settings: Settings & ProviderPackage.Settings,
+  api: Api.Any,
+  modelID: string,
+): unknown => {
+  const { apiKey, baseURL, headers, body, providerOptions: named, ...flat } = settings
+  const providerOptions = { ...flat, ...named }
   const connection = {
     baseURL: baseURL ?? Api.baseURL(api.baseURL, modelID) ?? input.baseURL,
     auth: Auth.fromAuthentication(api.auth ?? input.auth, apiKey),

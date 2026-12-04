@@ -64,15 +64,14 @@ describe("Provider.make", () => {
     }),
   )
 
-  it.effect("sends connection settings and every other key as a provider option", () =>
+  it.effect("sends connection settings and provider options", () =>
     Effect.gen(function* () {
       const model = local({
         apiKey: "fixture",
         baseURL: "https://override.test/v1",
         headers: { "x-source": "test" },
         body: { extra: true },
-        user: "someone",
-        query: { v: "2" },
+        providerOptions: { user: "someone", query: { v: "2" } },
       }).model("m", { api: "responses" })
       expect(model.api.baseURL).toBe("https://override.test/v1")
       expect(model.options).toMatchObject({
@@ -84,6 +83,13 @@ describe("Provider.make", () => {
       expect(calls[0]?.url).toBe("https://override.test/v1/responses")
       expect(calls[0]?.headers.get("authorization")).toBe("Bearer fixture")
       expect(calls[0]?.headers.get("x-source")).toBe("test")
+    }),
+  )
+
+  it.effect("sends every other package settings key as a provider option", () =>
+    Effect.sync(() => {
+      const model = Provider.entrypoint(local)("m", { user: "someone", providerOptions: { query: { v: "2" } } })
+      expect(model.options).toMatchObject({ providerOptions: { user: "someone", query: { v: "2" } } })
     }),
   )
 

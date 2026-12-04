@@ -1,19 +1,14 @@
 import { OpenResponses } from "../protocols/open-responses.js"
 import { VeniceChat } from "../protocols/venice-chat.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
 
 export type ChatOptionsInput = VeniceChat.OptionsInput
 
-export type Settings<Options = ChatOptionsInput> = ProviderPackage.Settings &
-  Options & {
-    readonly apiKey?: string | false
-    readonly baseURL?: string
-    readonly queryParams?: Readonly<Record<string, string>>
-  }
-
-export const venice = ({ queryParams, ...settings }: Settings<Readonly<Record<string, unknown>>> = {}) =>
+export const venice = ({
+  queryParams,
+  ...settings
+}: Provider.Settings<ChatOptionsInput> & { readonly queryParams?: Readonly<Record<string, string>> } = {}) =>
   Provider.make({
     id: "venice",
     baseURL: "https://api.venice.ai/api/v1",
@@ -26,6 +21,8 @@ export const venice = ({ queryParams, ...settings }: Settings<Readonly<Record<st
     },
   })(settings)
 
-export const model: ProviderPackage.Model<Settings, ChatOptionsInput> = Provider.entrypoint(venice)
+export type Settings = Provider.SettingsOf<typeof venice>
+
+export const model = Provider.entrypoint(venice)
 
 export * as Venice from "./venice.js"

@@ -1,17 +1,10 @@
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import type { OpenAIProviderOptionsInput } from "./openai-options.js"
 
-export type Settings = ProviderPackage.Settings &
-  OpenAIProviderOptionsInput & {
-    readonly apiKey?: string | false
-    readonly baseURL?: string
-  }
-
 /** DeepInfra serves the OpenAI API under `/openai`, which a custom `baseURL` gets when it lacks it. */
-export const deepinfra = ({ baseURL, ...settings }: Settings = {}) => {
+export const deepinfra = ({ baseURL, ...settings }: Provider.Settings<OpenAIProviderOptionsInput> = {}) => {
   const root = baseURL?.replace(/\/+$/, "")
   return Provider.make({
     id: "deepinfra",
@@ -28,6 +21,8 @@ export const deepinfra = ({ baseURL, ...settings }: Settings = {}) => {
   })(settings)
 }
 
-export const model: ProviderPackage.Model<Settings, OpenAIProviderOptionsInput> = Provider.entrypoint(deepinfra)
+export type Settings = Provider.SettingsOf<typeof deepinfra>
+
+export const model = Provider.entrypoint(deepinfra)
 
 export * as DeepInfra from "./deepinfra.js"

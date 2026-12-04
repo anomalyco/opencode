@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test"
+import { toStandardJsonSchema } from "@valibot/to-json-schema"
 import { Effect, Schema, Stream } from "effect"
+import * as v from "valibot"
+import { z } from "zod"
 import { ai, LanguageModel, StreamEvent, Message } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route/auth.js"
@@ -197,6 +200,73 @@ describe("ai.generate with schema", () => {
           schema: Schema.Struct({ value: Schema.Number }),
         })
         .pipe(Effect.provide(layer), Effect.flip)
+
+      expect(error.message).toContain("schema decode failed")
+      expect(error.partial && Message.toolCalls(error.partial.message)[0]?.input).toEqual({ value: "not-a-number" })
+    }),
+  )
+})
+
+describe("ai.generate with a Standard Schema", () => {
+  const answering = (input: string, bodies: OpenAIChatBody[]) =>
+    dynamicResponse((request) =>
+      Effect.sync(() => {
+        bodies.push(decodeBody(request.text))
+        return request.respond(
+          sseEvents(toolCallChunk("call_1", "generate_object", input), finishChunk("tool_calls")),
+          {
+            headers: { "content-type": "text/event-stream" },
+          },
+        )
+      }),
+    )
+
+  it.effect("sends a Zod schema's JSON Schema and decodes the answer with it", () =>
+    Effect.gen(function* () {
+      const bodies: OpenAIChatBody[] = []
+      const response = yield* ai
+        .generate({
+          model,
+          prompt: "Return a structured weather report.",
+          schema: z.object({ city: z.string(), unit: z.enum(["C", "F"]).default("C") }),
+        })
+        .pipe(Effect.provide(answering('{"city":"Paris"}', bodies)))
+
+      expect(response.object).toEqual({ city: "Paris", unit: "C" })
+      expect(bodies[0].tool_choice).toEqual({ type: "function", function: { name: "generate_object" } })
+      expect(bodies[0].tools?.[0]?.function.parameters).toEqual({
+        type: "object",
+        properties: { city: { type: "string" }, unit: { type: "string", enum: ["C", "F"], default: "C" } },
+        required: ["city"],
+      })
+    }),
+  )
+
+  it.effect("sends a Valibot schema's JSON Schema and decodes the answer with it", () =>
+    Effect.gen(function* () {
+      const bodies: OpenAIChatBody[] = []
+      const response = yield* ai
+        .generate({
+          model,
+          prompt: "Extract the user.",
+          schema: toStandardJsonSchema(v.object({ name: v.string(), age: v.number() })),
+        })
+        .pipe(Effect.provide(answering('{"name":"Ada","age":30}', bodies)))
+
+      expect(response.object).toEqual({ name: "Ada", age: 30 })
+      expect(bodies[0].tools?.[0]?.function.parameters).toMatchObject({
+        type: "object",
+        properties: { name: { type: "string" }, age: { type: "number" } },
+        required: ["name", "age"],
+      })
+    }),
+  )
+
+  it.effect("fails with a decode error when the answer does not match a Zod schema", () =>
+    Effect.gen(function* () {
+      const error = yield* ai
+        .generate({ model, prompt: "Return a structured value.", schema: z.object({ value: z.number() }) })
+        .pipe(Effect.provide(answering('{"value":"not-a-number"}', [])), Effect.flip)
 
       expect(error.message).toContain("schema decode failed")
       expect(error.partial && Message.toolCalls(error.partial.message)[0]?.input).toEqual({ value: "not-a-number" })

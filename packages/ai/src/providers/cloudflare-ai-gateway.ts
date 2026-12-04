@@ -13,29 +13,7 @@ import { CloudflareShared } from "./cloudflare-shared.js"
 
 const ID = "cloudflare-ai-gateway"
 
-type GatewayURL = AtLeastOne<{
-  readonly accountId: string
-  readonly baseURL: string
-}>
-
 type AtLeastOne<T> = { [K in keyof T]: Required<Pick<T, K>> & Partial<Omit<T, K>> }[keyof T]
-
-type GatewayOptions = {
-  readonly gatewayId?: string
-  readonly metadata?: unknown
-  readonly cacheTtl?: number
-  readonly cacheKey?: string
-  readonly skipCache?: boolean
-  readonly collectLog?: boolean
-}
-
-export type Settings = ProviderPackage.Settings &
-  OpenAIProviderOptionsInput &
-  GatewayURL &
-  GatewayOptions & {
-    readonly apiKey?: string | false
-    readonly gatewayApiKey?: string | Redacted.Redacted | Config.Config<string | Redacted.Redacted>
-  }
 
 /**
  * Cloudflare AI Gateway on `accountId`. Chat and Run API decisions go through the gateway's REST API; Anthropic
@@ -55,7 +33,16 @@ export const cloudflareAIGateway = ({
   collectLog,
   headers,
   ...settings
-}: Partial<Settings> = {}) => {
+}: Provider.Settings<OpenAIProviderOptionsInput> &
+  AtLeastOne<{ readonly accountId: string; readonly baseURL: string }> & {
+    readonly gatewayApiKey?: string | Redacted.Redacted | Config.Config<string | Redacted.Redacted>
+    readonly gatewayId?: string
+    readonly metadata?: unknown
+    readonly cacheTtl?: number
+    readonly cacheKey?: string
+    readonly skipCache?: boolean
+    readonly collectLog?: boolean
+  }) => {
   const key = gatewayApiKey ?? settings.apiKey
   const gateway = gatewayId?.trim() || "default"
   const location = { accountId, baseURL }
@@ -110,6 +97,8 @@ export const cloudflareAIGateway = ({
     },
   })
 }
+
+export type Settings = Provider.SettingsOf<typeof cloudflareAIGateway>
 
 /**
  * Gateway model IDs name the upstream: `openai/` models use Responses and `anthropic/` models Messages, under the

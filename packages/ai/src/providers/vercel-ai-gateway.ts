@@ -88,8 +88,6 @@ export type ProviderOptionsInput = OpenResponsesProviderOptionsInput &
     readonly cacheAnchorItems?: number
   }
 
-export type Settings = ProviderPackage.Settings & ProviderOptionsInput & { readonly apiKey?: string | false }
-
 const GatewayOptionsSchema = Schema.Struct({
   gateway: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   upstream: Schema.optional(ProviderMetadata),
@@ -217,6 +215,8 @@ export const vercelAIGateway = Provider.make({
     embedding: OpenAIEmbeddings.api,
   },
 })
+
+export type Settings = Provider.SettingsOf<typeof vercelAIGateway>
 
 /** Each family uses the API whose Gateway translation carries its reasoning state across turns. */
 export const model: ProviderPackage.Model<Settings, ProviderOptionsInput> = (modelID, settings) =>

@@ -1,9 +1,6 @@
-import type { ProviderPackage } from "../../provider-package.js"
 import { Provider } from "../../provider.js"
-import { alibaba, type MessagesOptionsInput, type Settings as AlibabaSettings } from "../alibaba.js"
+import { alibaba } from "../alibaba.js"
 
-export type Settings = AlibabaSettings<MessagesOptionsInput>
+export type Settings = Provider.SettingsOf<typeof alibaba, "messages">
 
-export const model: ProviderPackage.Model<Settings, MessagesOptionsInput> = Provider.entrypoint(alibaba, {
-  api: "messages",
-})
+export const model = Provider.entrypoint(alibaba, { api: "messages" })

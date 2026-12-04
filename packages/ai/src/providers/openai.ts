@@ -5,7 +5,6 @@ import { OpenAIImages } from "../protocols/openai-images.js"
 import { OpenAIResponses } from "../protocols/openai-responses.js"
 import { OpenAISpeech } from "../protocols/openai-speech.js"
 import { OpenAITranscription } from "../protocols/openai-transcription.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { mergeRequestOptions, ToolDefinition, type OpenString } from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
@@ -51,19 +50,20 @@ export const imageGeneration = (options: ImageGenerationOptions = {}) =>
     },
   })
 
-export type Settings = ProviderPackage.Settings &
-  OpenAIProviderOptionsInput & {
-    readonly apiKey?: string | false
-    readonly baseURL?: string
-    readonly organization?: string
-    readonly project?: string
-    readonly queryParams?: Readonly<Record<string, string>>
-  }
-
 const options = (modelID: string) => ({ providerOptions: openAIDefaultOptions(modelID) })
 
 /** `organization` and `project` become OpenAI's headers; `queryParams` goes on every request. */
-export const openai = ({ organization, project, queryParams, headers, ...settings }: Settings = {}) => {
+export const openai = ({
+  organization,
+  project,
+  queryParams,
+  headers,
+  ...settings
+}: Provider.Settings<OpenAIProviderOptionsInput> & {
+  readonly organization?: string
+  readonly project?: string
+  readonly queryParams?: Readonly<Record<string, string>>
+} = {}) => {
   const scoped = {
     ...(organization === undefined ? {} : { "OpenAI-Organization": organization }),
     ...(project === undefined ? {} : { "OpenAI-Project": project }),
@@ -98,7 +98,8 @@ export const openai = ({ organization, project, queryParams, headers, ...setting
   })({ ...settings, headers: Object.keys(scoped).length === 0 ? undefined : scoped })
 }
 
-export const model: ProviderPackage.Model<Settings, OpenAIProviderOptionsInput, typeof OpenAIResponses.api.compact> =
-  Provider.entrypoint(openai)
+export type Settings = Provider.SettingsOf<typeof openai>
+
+export const model = Provider.entrypoint(openai)
 
 export * as OpenAI from "./openai.js"

@@ -5,7 +5,6 @@ import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenResponses } from "../protocols/open-responses.js"
 import { BedrockAuth, type Credentials } from "../protocols/utils/bedrock-auth.js"
 import { claudeVersion } from "../protocols/utils/claude-model.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { ProviderConfigurationError, ProviderID, mergeRequestOptions, type RequestOptions } from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
@@ -14,32 +13,6 @@ import { openAIDefaultOptions, type OpenAIProviderOptionsInput } from "./openai-
 export type { Credentials as BedrockCredentials } from "../protocols/utils/bedrock-auth.js"
 export type OpenAIOptionsInput = OpenAIProviderOptionsInput
 export type MessagesOptionsInput = AnthropicMessages.ProviderOptionsInput
-
-export type Settings<Options = BedrockConverse.OptionsInput> = ProviderPackage.Settings &
-  Options & {
-    /** Bedrock API key. Falls back to `AWS_BEARER_TOKEN_BEDROCK`; bearer auth takes precedence over SigV4. */
-    readonly apiKey?: string
-    /** `sigv4` ignores `apiKey` fallbacks from the environment; `bearer` requires a token. */
-    readonly auth?: "bearer" | "sigv4"
-    /**
-     * Replaces the selected API's computed URL: `https://bedrock-runtime.<region>.amazonaws.com` for Converse.
-     * Mantle serves each model under one path prefix and rejects it on the others. Responses and Chat default to
-     * `https://bedrock-mantle.<region>.api.aws/v1`, which serves open-weight models such as `openai.gpt-oss-120b`.
-     * Others, including GPT models such as `openai.gpt-5.4`, need `.../openai/v1`; each AWS model card lists the
-     * base URL under Programmatic Access. Messages defaults to `.../anthropic/v1`.
-     */
-    readonly baseURL?: string
-    /** Static SigV4 credentials. When omitted the AWS default credential chain resolves them per request. */
-    readonly credentials?: Credentials
-    /** Shared config profile for the default credential chain. */
-    readonly profile?: string
-    /** AWS region. Falls back to `credentials.region`, `AWS_REGION`, `AWS_DEFAULT_REGION`, then `us-east-1`. */
-    readonly region?: string
-    readonly topP?: number
-  }
-
-export type MantleSettings = Settings<OpenAIProviderOptionsInput>
-export type MantleMessagesSettings = Settings<AnthropicMessages.ProviderOptionsInput>
 
 const mantleMessages = {
   ...AnthropicMessages.api,
@@ -62,7 +35,29 @@ const mantleMessages = {
  * Amazon Bedrock: Converse on `bedrock-runtime`, and Responses, Chat Completions and Anthropic Messages on Bedrock
  * Mantle. The region and `AWS_BEARER_TOKEN_BEDROCK` are read when a request is sent.
  */
-export const amazonBedrock = (input: Partial<Settings<Readonly<Record<string, unknown>>>> = {}) => {
+export const amazonBedrock = (
+  input: Provider.Settings<BedrockConverse.OptionsInput> & {
+    /** Bedrock API key. Falls back to `AWS_BEARER_TOKEN_BEDROCK`; bearer auth takes precedence over SigV4. */
+    readonly apiKey?: string
+    /** `sigv4` ignores `apiKey` fallbacks from the environment; `bearer` requires a token. */
+    readonly auth?: "bearer" | "sigv4"
+    /**
+     * Replaces the selected API's computed URL: `https://bedrock-runtime.<region>.amazonaws.com` for Converse.
+     * Mantle serves each model under one path prefix and rejects it on the others. Responses and Chat default to
+     * `https://bedrock-mantle.<region>.api.aws/v1`, which serves open-weight models such as `openai.gpt-oss-120b`.
+     * Others, including GPT models such as `openai.gpt-5.4`, need `.../openai/v1`; each AWS model card lists the
+     * base URL under Programmatic Access. Messages defaults to `.../anthropic/v1`.
+     */
+    readonly baseURL?: string
+    /** Static SigV4 credentials. When omitted the AWS default credential chain resolves them per request. */
+    readonly credentials?: Credentials
+    /** Shared config profile for the default credential chain. */
+    readonly profile?: string
+    /** AWS region. Falls back to `credentials.region`, `AWS_REGION`, `AWS_DEFAULT_REGION`, then `us-east-1`. */
+    readonly region?: string
+    readonly topP?: number
+  } = {},
+) => {
   const { apiKey, auth, baseURL, credentials, profile, region, topP, ...settings } = input
   const mode = auth === "bearer" || auth === "sigv4" ? auth : undefined
   const host = (name: string, url: (region: string) => string) =>
@@ -127,6 +122,10 @@ export const amazonBedrock = (input: Partial<Settings<Readonly<Record<string, un
   })(settings)
 }
 
-export const model: ProviderPackage.Model<Settings, BedrockConverse.OptionsInput> = Provider.entrypoint(amazonBedrock)
+export type Settings = Provider.SettingsOf<typeof amazonBedrock>
+export type MantleSettings = Provider.SettingsOf<typeof amazonBedrock, "responses">
+export type MantleMessagesSettings = Provider.SettingsOf<typeof amazonBedrock, "messages">
+
+export const model = Provider.entrypoint(amazonBedrock)
 
 export * as AmazonBedrock from "./amazon-bedrock.js"

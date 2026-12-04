@@ -1,14 +1,7 @@
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import type { OpenAIProviderOptionsInput } from "./openai-options.js"
-
-export type Settings = ProviderPackage.Settings &
-  OpenAIProviderOptionsInput & {
-    readonly apiKey?: string | false
-    readonly baseURL?: string
-  }
 
 export const fireworks = Provider.make({
   id: "fireworks",
@@ -20,6 +13,8 @@ export const fireworks = Provider.make({
   },
 })
 
-export const model: ProviderPackage.Model<Settings, OpenAIProviderOptionsInput> = Provider.entrypoint(fireworks)
+export type Settings = Provider.SettingsOf<typeof fireworks>
+
+export const model = Provider.entrypoint(fireworks)
 
 export * as Fireworks from "./fireworks.js"

@@ -2,7 +2,6 @@ import { OpenAIChat } from "../protocols/openai-chat.js"
 import { XAIImages } from "../protocols/xai-images.js"
 import { XAIResponses } from "../protocols/xai-responses.js"
 import { XAIVideo } from "../protocols/xai-video.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import type { LLMRequest } from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
@@ -10,12 +9,6 @@ import type { OpenAIOptionsInput } from "./openai-options.js"
 
 export type XAIProviderOptionsInput = OpenAIOptionsInput &
   XAIResponses.OptionsInput & { readonly contextManagement?: never }
-
-export type Settings = ProviderPackage.Settings &
-  XAIProviderOptionsInput & {
-    readonly apiKey?: string | false
-    readonly baseURL?: string
-  }
 
 export type { XAIImageOptions } from "../protocols/xai-images.js"
 export type { XAIVideoOptions } from "../protocols/xai-video.js"
@@ -38,7 +31,8 @@ export const xai = Provider.make({
   },
 })
 
-export const model: ProviderPackage.Model<Settings, XAIProviderOptionsInput, typeof XAIResponses.api.compact> =
-  Provider.entrypoint(xai)
+export type Settings = Provider.SettingsOf<typeof xai>
+
+export const model = Provider.entrypoint(xai)
 
 export * as XAI from "./xai.js"

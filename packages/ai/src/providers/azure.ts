@@ -5,7 +5,6 @@ import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
 import { OpenAIImages } from "../protocols/openai-images.js"
 import { OpenAIResponses } from "../protocols/openai-responses.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Auth } from "../route/auth.js"
 import { Endpoint } from "../route/endpoint.js"
@@ -15,22 +14,7 @@ import { openAIDefaultOptions, type OpenAIProviderOptionsInput } from "./openai-
 
 const RESPONSES_WEBSOCKET_ROTATE_AFTER_MS = 55 * 60 * 1000
 
-// Azure needs the customer's resource URL; supply either `resourceName`
-// (helper builds the URL) or `baseURL` directly.
-type AzureURL = AtLeastOne<{ readonly resourceName: string; readonly baseURL: string }>
-
 type AtLeastOne<T> = { [K in keyof T]: Required<Pick<T, K>> & Partial<Omit<T, K>> }[keyof T]
-
-export type Settings<Options = OpenAIProviderOptionsInput> = ProviderPackage.Settings &
-  Options &
-  AzureURL & {
-    readonly apiKey?: string | false
-    readonly apiVersion?: string
-    readonly queryParams?: Readonly<Record<string, string>>
-    readonly useDeploymentBasedUrls?: boolean
-  }
-
-export type MessagesSettings = Settings<AnthropicMessages.ProviderOptionsInput>
 
 const responses = Api.http({
   name: "responses",
@@ -73,7 +57,13 @@ export const azure = ({
   useDeploymentBasedUrls,
   baseURL,
   ...settings
-}: Partial<Settings<Readonly<Record<string, unknown>>>> = {}) => {
+}: Provider.Settings<OpenAIProviderOptionsInput> &
+  // The customer's resource URL: `resourceName` builds it, or `baseURL` gives it.
+  AtLeastOne<{ readonly resourceName: string; readonly baseURL: string }> & {
+    readonly apiVersion?: string
+    readonly queryParams?: Readonly<Record<string, string>>
+    readonly useDeploymentBasedUrls?: boolean
+  }) => {
   const invalid = Effect.fail(
     new ProviderConfigurationError({
       provider: ProviderID.make("azure"),
@@ -131,7 +121,9 @@ export const azure = ({
   })(settings)
 }
 
-export const model: ProviderPackage.Model<Settings, OpenAIProviderOptionsInput, typeof responses.compact> =
-  Provider.entrypoint(azure)
+export type Settings = Provider.SettingsOf<typeof azure>
+export type MessagesSettings = Provider.SettingsOf<typeof azure, "messages">
+
+export const model = Provider.entrypoint(azure)
 
 export * as Azure from "./azure.js"

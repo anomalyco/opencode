@@ -3,21 +3,20 @@ import { OpenAICompatibleChat } from "../protocols/openai-compatible-chat.js"
 import { OpenAIEmbeddings, type OptionsInput as OpenAIEmbeddingOptions } from "../protocols/openai-embeddings.js"
 import { OpenAIImages } from "../protocols/openai-images.js"
 import { SystemOne } from "../protocols/system-one.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { ProviderConfigurationError, ProviderID } from "../schema/index.js"
 import type { OpenAIProviderOptionsInput } from "./openai-options.js"
 
-export type Settings = ProviderPackage.Settings &
-  OpenAIProviderOptionsInput & {
-    readonly apiKey?: string | false
-    readonly baseURL: string
-    /** The provider models report and `providerMetadata` is keyed by. */
-    readonly provider?: string
-  }
-
 /** A host that serves the OpenAI API at `baseURL`. */
-export const openaiCompatible = ({ provider, baseURL, ...settings }: Partial<Settings> = {}) => {
+export const openaiCompatible = ({
+  provider,
+  baseURL,
+  ...settings
+}: Provider.Settings<OpenAIProviderOptionsInput> & {
+  readonly baseURL: string
+  /** The provider models report and `providerMetadata` is keyed by. */
+  readonly provider?: string
+}) => {
   const id = provider ?? "openai-compatible"
   return Provider.make({
     id,
@@ -41,6 +40,8 @@ export const openaiCompatible = ({ provider, baseURL, ...settings }: Partial<Set
   })(settings)
 }
 
-export const model: ProviderPackage.Model<Settings, OpenAIProviderOptionsInput> = Provider.entrypoint(openaiCompatible)
+export type Settings = Provider.SettingsOf<typeof openaiCompatible>
+
+export const model = Provider.entrypoint(openaiCompatible)
 
 export * as OpenAICompatible from "./openai-compatible.js"
