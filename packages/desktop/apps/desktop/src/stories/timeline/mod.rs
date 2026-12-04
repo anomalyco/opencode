@@ -9,6 +9,7 @@ pub(crate) mod odometer;
 pub(crate) mod question;
 pub(crate) mod rewind;
 pub(crate) mod selection;
+pub(crate) mod status_move;
 pub(crate) mod stop;
 pub(crate) mod tool_group;
 pub(crate) mod tool_open;

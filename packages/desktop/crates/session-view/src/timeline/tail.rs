@@ -425,9 +425,12 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
     if drawn && !reduced {
         // Floating matched Working status: when a steer delivers and opens a new turn below,
         // the exact same Working label glides smoothly downward into its new space while Copy
-        // fades cleanly into the vacated spot above!
+        // fades cleanly into the vacated spot above. The line keeps its own size as it flies
+        // (`matched_crop`): a plain flight scales its contents to cover the moving frame, so
+        // "Thinking" with a heading flying to a narrower "Working" drew the words twice as big.
         status_pair = status_pair
             .matched(format!("working-status/{session}"))
+            .matched_crop()
             .matched_motion(opencode_ui::roll::SLIDE);
     }
     let status_pair = match fades {
