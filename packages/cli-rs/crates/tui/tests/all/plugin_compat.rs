@@ -12,7 +12,7 @@ use opencode_tui::{Deps, Route};
 use opentui::input::{MouseButton, MouseEventKind};
 use serde_json::{Value, json};
 
-use crate::plugin_pipe::{Pipe, config, copy, open};
+use crate::plugin_pipe::{Pipe, config, copy, open, still};
 use crate::support;
 
 const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../plugin/examples/pipe");
@@ -1977,4 +1977,30 @@ fn keys_typed_as_a_dialog_opens_go_to_its_field() {
     let screen = pipe.harness.app.text();
     assert!(screen.contains("Plain dialog"), "{screen}");
     assert!(!pipe.scripts().holds_input(), "the keys wait for a dialog with nothing to focus");
+}
+
+#[test]
+fn keys_typed_as_a_dialog_opens_wait_for_the_focus_its_first_tree_asks_for() {
+    let Some(config) = config() else { return };
+    let (pipe, log) = probe(config);
+    let (app, scripts) = (&pipe.harness.app, pipe.scripts());
+    let held = |kind: &str| scripts.held_types().iter().any(|held| held == kind);
+    // The JS host sends the focus the dialog's field asks for after the dialog's first tree, in a message of its own,
+    // which a loaded machine reads a turn later (flakes-z). Its messages are held, not its trees: the tree comes alone.
+    scripts.hold_answers(true);
+    app.press("f2");
+    app.type_text("ab");
+    pipe.until("the command answered", || held("done"));
+    while scripts.held_types().first().is_some_and(|kind| kind != "done") {
+        scripts.release_one();
+    }
+    scripts.release_one();
+    pipe.until("the dialog's first tree came, and its focus after it", || held("effects"));
+    // A frame adopts the tree, and the turn after runs what waited for it.
+    still(app);
+    still(app);
+    assert!(scripts.holds_input(), "the keys went on with the dialog's first tree, before its field had the focus");
+    scripts.hold_answers(false);
+    let ahead = || calls(&log).into_iter().filter_map(|call| call.get("ahead").cloned()).collect::<Vec<_>>();
+    pipe.until("the field heard the keys", || ahead().last() == Some(&json!("ab")));
 }
