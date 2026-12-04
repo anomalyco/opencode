@@ -208,10 +208,11 @@ fn build<S: PopupHost + 'static>(
                     }
                     None => o,
                 };
-                let o = match &i.shortcut {
-                    _ if !i.keycaps.is_empty() => o.trailing(crate::keymap::view::chips(p, i.keycaps.clone())),
-                    Some(keys) => o.trailing(popover::hint(p, keys)),
-                    None => o,
+                let tone = if active == Some(n) { crate::keycap::Tone::Selected } else { crate::keycap::Tone::Row };
+                let o = if i.keycaps.is_empty() {
+                    o
+                } else {
+                    o.trailing(crate::keycap::chord(p, &i.keycaps, crate::keycap::Size::Md, tone))
                 };
                 let o = match &i.hint {
                     // `ServerLabel`'s `gap-1`: 4 from the name.

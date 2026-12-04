@@ -12,6 +12,7 @@ pub mod dialog;
 pub mod drum;
 pub mod focus;
 pub mod inline;
+pub mod keycap;
 pub mod keymap;
 pub mod model_paint;
 pub mod odometer;

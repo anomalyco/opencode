@@ -514,8 +514,7 @@ fn prepare_commands_view(host: &dyn SlashHost, width: f32, boundary: Option<f32>
             label: format!("/{}", c.name),
             lead: None,
             description: c.description.clone(),
-            // A chord's strokes read with a space between them ("Ctrl+K Ctrl+C").
-            trail: (!c.keys.is_empty()).then(|| c.keys.iter().map(|chord| opencode_ui::keymap::caps(*chord).join("+")).collect::<Vec<_>>().join(" ")),
+            keycaps: opencode_ui::keymap::sequence::caps(&c.keys),
         })
         .collect();
     let label = opencode_i18n::t!("ui.promptInput.commands");

@@ -104,7 +104,7 @@ pub(super) fn action_row(p: &Pal, key: &str, glyph: &'static Icon, label: &str, 
                     .a11y_hidden()
                     .group_opacity(0.0, 1.0)
                     .child(row().grow(1.0).min_w(0.0).h(28.0).center_y().child(name()))
-                    .child(row().key("hint").h(28.0).center_y().child(crate::keymap::chips(p, keys))),
+                    .child(row().key("hint").h(28.0).center_y().child(opencode_ui::keycap::chord(p, &keys, opencode_ui::keycap::Size::Md, opencode_ui::keycap::Tone::Selected))),
             ),
     )
 }

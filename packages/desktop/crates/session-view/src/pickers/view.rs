@@ -282,7 +282,8 @@ pub fn picker<S: PickerHost>(s: &S, p: &Pal) -> El {
         let is_active = active.as_deref() == Some(key.as_str());
         let mut o = Opt::new(format!("option-{key}"), item.label.clone()).active(is_active).checked(!is_add && item.key == selected);
         if is_add {
-            o = o.role("menuitem").lead(icon(&ic::PLUS, 16.0).color(p.icon_muted)).trailing(pop::hint(p, &crate::keymap::Bind::OpenProject.label()));
+            let tone = if is_active { crate::keycap::Tone::Selected } else { crate::keycap::Tone::Row };
+            o = o.role("menuitem").lead(icon(&ic::PLUS, 16.0).color(p.icon_muted)).trailing(crate::keycap::chord(p, crate::keymap::Bind::OpenProject.keycaps(), crate::keycap::Size::Md, tone).key("hint"));
         } else {
             o = o.slides();
             if kind == Kind::Project && let Some(lead) = s.picker_project_lead(p, &item.key, &item.label) {

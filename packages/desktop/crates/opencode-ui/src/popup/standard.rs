@@ -22,7 +22,6 @@ const GAP: f32 = 8.0;
 /// A submenu's narrowest (`min-width: 8rem`).
 const SUB_MIN_W: f32 = 128.0;
 const LABEL: TextStyle = TextStyle::new(13.0, 530.0).lh(19.5);
-const SHORTCUT: TextStyle = TextStyle::new(11.0, 530.0).lh(11.0).tracking(0.05);
 
 /// `menu-v2-item-chevron`.
 static CHEVRON: Icon = Icon {
@@ -38,14 +37,14 @@ pub(super) fn root<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<
         // other item in the menu is highlighted.
         let lit = active == Some(n) || (active.is_none() && sub.is_some_and(|o| o.at == n));
         match entry {
-            Entry::Item(i) => item(p, &row_key(&i.id), &i.title, i.shortcut.as_deref(), i.enabled, lit)
+            Entry::Item(i) => item(p, &row_key(&i.id), &i.title, &i.keycaps, i.enabled, lit)
                 .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| hover_row(s, 0, n, inside, tx))
                 .on_press_tx(move |s: &mut S, tx: &mut Tx| choose(s, n, tx)),
-            Entry::Sub(sub) if sub.enabled => item(p, &row_key(&sub.id), &sub.title, None, true, lit)
+            Entry::Sub(sub) if sub.enabled => item(p, &row_key(&sub.id), &sub.title, &[], true, lit)
                 .child(icon(&CHEVRON, 16.0).key("chevron").color(p.standard.icon).mirror_in_rtl())
                 .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| hover_row(s, 0, n, inside, tx))
                 .on_press_tx(move |s: &mut S, tx: &mut Tx| open_sub(s, n, false, tx)),
-            Entry::Sub(sub) => item(p, &row_key(&sub.id), &sub.title, None, false, false)
+            Entry::Sub(sub) => item(p, &row_key(&sub.id), &sub.title, &[], false, false)
                 .child(icon(&CHEVRON, 16.0).key("chevron").color(p.standard.icon).mirror_in_rtl()),
             Entry::Separator => rule(p, n, hair),
             Entry::Group(title) => heading(p, n, title),
@@ -65,7 +64,7 @@ pub(super) fn root<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<
 /// A submenu, row `active` lit.
 pub(super) fn sub<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<usize>, hair: f32) -> El {
     let rows = menu.entries.iter().enumerate().map(|(m, entry)| match entry {
-        Entry::Item(i) => item(p, &row_key(&i.id), &i.title, i.shortcut.as_deref(), i.enabled, active == Some(m))
+        Entry::Item(i) => item(p, &row_key(&i.id), &i.title, &i.keycaps, i.enabled, active == Some(m))
             .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| hover_row(s, 1, m, inside, tx))
             .on_press_tx(move |s: &mut S, tx: &mut Tx| choose_sub(s, m, tx)),
         Entry::Separator => rule(p, m, hair),
@@ -83,7 +82,7 @@ fn row_w(entry: &Entry) -> f32 {
     let w = |s: &str, style| rune::text::measure(s, &[], style, None).0;
     2.0 * ROW_X
         + match entry {
-            Entry::Item(i) => w(&i.title, LABEL) + i.shortcut.as_deref().map_or(0.0, |k| GAP + w(k, SHORTCUT)),
+            Entry::Item(i) => w(&i.title, LABEL) + if i.keycaps.is_empty() { 0.0 } else { GAP + crate::keycap::chord_width(&i.keycaps, crate::keycap::Size::Md) },
             Entry::Group(title) => w(title, LABEL),
             Entry::Sub(sub) => w(&sub.title, LABEL) + GAP + 16.0,
             Entry::Separator => 0.0,
@@ -120,7 +119,14 @@ fn surface<S: 'static>(p: &Pal, key: &str, menu: &Menu, hair: f32) -> El {
 
 /// A row: its label, and a shortcut at its end. A disabled one is faint and neither lights nor
 /// picks.
-fn item(p: &Pal, key: &str, title: &str, shortcut: Option<&str>, enabled: bool, lit: bool) -> El {
+fn item(p: &Pal, key: &str, title: &str, keycaps: &[String], enabled: bool, lit: bool) -> El {
+    let tone = if !enabled {
+        crate::keycap::Tone::Quiet
+    } else if lit {
+        crate::keycap::Tone::Selected
+    } else {
+        crate::keycap::Tone::Row
+    };
     let r = row()
         .key(key.to_owned())
         .role("menuitem")
@@ -132,7 +138,7 @@ fn item(p: &Pal, key: &str, title: &str, shortcut: Option<&str>, enabled: bool, 
         .radius(ROW_RADIUS)
         .fill(if lit && enabled { p.standard.hover } else { rune::Color::TRANSPARENT })
         .child(text(title.to_owned()).key("label").font(LABEL).color(if enabled { p.standard.text } else { p.standard.weak }).grow(1.0))
-        .children(shortcut.map(|keys| text(keys.to_owned()).key("shortcut").dir(rune::Direction::Ltr).font(SHORTCUT).color(p.faint)));
+        .children((!keycaps.is_empty()).then(|| crate::keycap::chord(p, keycaps, crate::keycap::Size::Md, tone).key("shortcut")));
     if enabled { takes_focus(r) } else { r.disabled(true) }
 }
 

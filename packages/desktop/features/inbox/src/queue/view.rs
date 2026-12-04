@@ -7,7 +7,8 @@
 use std::rc::Rc;
 
 use opencode_kit::model::{self, InboxItem, PromptComment};
-use opencode_ui::keymap::{Bind, LABEL as KEYMAP_LABEL, chips as keymap_chips};
+use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
+use opencode_ui::keymap::Bind;
 use rune::{El, Icon, Key, KeyEvent, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::odometer::odometer;
@@ -313,9 +314,7 @@ pub fn alternate_hint<H: QueueHost + 'static>(p: &Pal, room: f32, sm: bool, stee
         .transition(rune::Transition::opacity())
         .on_press_tx(|s: &mut H, tx: &mut Tx| on_alternate_press(s, tx))
         .child(text(word).font(UI_MED).color(p.faint))
-        // The keys sit in a block `span` (`hidden sm:block`) whose line box sets the inline-flex
-        // `Keybind` on its baseline, 2 pt below the button's centre (measured at a true 1x).
-        .children((!labels.is_empty()).then(|| keymap_chips(p, labels).offset(0.0, 2.0)));
+        .children((!labels.is_empty()).then(|| keycap::chord(p, &labels, KeycapSize::Sm, KeycapTone::Row)));
     // `inactive={delivery !== "steer" && !view.submit.queue?.count()}` (`editor.tsx:1474`).
     let hint = if has_queue {
         hint.help(word)
@@ -333,11 +332,8 @@ pub fn alternate_hint<H: QueueHost + 'static>(p: &Pal, room: f32, sm: bool, stee
 
 fn alternate_hint_spec(room: f32, sm: bool, steer: bool) -> Option<(&'static str, Vec<String>)> {
     let word = if steer { opencode_i18n::t!("ui.promptInput.steer") } else { opencode_i18n::t!("ui.promptInput.queue") };
-    // Its padding and right margin, the word, and the keycaps 6 after it (`gap-1.5`), each
-    // Desktop's neutral `Keybind` chip 2 apart (`keymap::chips`).
-    let labels: Vec<String> = Bind::SubmitAlternate.keycaps().iter().map(|k| k.to_uppercase()).collect();
-    let caps: f32 = labels.iter().map(|k| (rune::text::measure(k, &[], KEYMAP_LABEL, None).0 + 8.0).max(14.0)).sum();
-    let keys = caps + 6.0 + 2.0 * labels.len().saturating_sub(1) as f32;
+    let labels = Bind::SubmitAlternate.keycaps();
+    let keys = if labels.is_empty() { 0.0 } else { 6.0 + keycap::chord_width(&labels, KeycapSize::Sm) };
     let width = rune::text::measure(word, &[], UI_MED, None).0 + 12.0 + 10.0;
     if room < width {
         return None;

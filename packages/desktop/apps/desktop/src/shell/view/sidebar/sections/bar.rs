@@ -8,7 +8,6 @@ use opencode_i18n::t;
 
 const COUNT: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).features("\"tnum\"");
 const BUTTON: TextStyle = TextStyle::new(12.0, 520.0).lh(16.0);
-const KEYS: TextStyle = TextStyle::new(11.0, 500.0).lh(16.0);
 /// The bar's height; its buttons stand 6 pt in from its edges all round.
 pub(super) const H: f32 = 36.0;
 const BUTTON_H: f32 = 24.0;
@@ -20,9 +19,7 @@ const OUT: Spring = Spring::new(0.18, 0.0);
 pub(super) fn bar(s: &App, p: &Pal) -> El {
     let n = sec::state(s).selection.len();
     let keys = crate::keymap::Bind::FindNext.keycaps();
-    // The keys as one quiet word, as a menu writes them: a keycap's box inside the button inside
-    // the bar would be three boxes deep.
-    let hint = text(keys.concat().to_uppercase()).key("keys").font(KEYS).color(p.text.alpha(0.5)).dir(rune::Direction::Ltr);
+    let hint = opencode_ui::keycap::chord(p, &keys, opencode_ui::keycap::Size::Sm, opencode_ui::keycap::Tone::Quiet).key("keys");
     let group = row()
         .key("sections-group")
         .role("button")

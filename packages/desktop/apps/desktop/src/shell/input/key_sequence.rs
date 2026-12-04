@@ -131,29 +131,28 @@ pub(crate) fn view(s: &App, p: &Pal) -> Option<El> {
         return None;
     }
     let ghost = |chord: Chord| {
-        keymap::caps(chord).into_iter().fold(row().dir(rune::Direction::Ltr).gap(2.0).center_y(), |r, cap| {
-            r.child(row().h(14.0).min_w(14.0).px(4.0).center().child(text(cap.to_uppercase()).font(keymap::LABEL).color(p.faint)))
-        })
+        opencode_ui::keycap::chord(p, keymap::caps(chord), opencode_ui::keycap::Size::Md, opencode_ui::keycap::Tone::Quiet)
     };
     let next = sequence::continuations(&state.pending, &sequence::all());
     let mut keys = col().key("key-sequence-keys").gap(4.0);
     let mut names = col().key("key-sequence-names").gap(4.0).grow(1.0).shrink().min_w(0.0);
     for (n, (chord, command)) in next.into_iter().enumerate() {
         let name = command.map_or_else(|| "…".to_owned(), |id| title(s, &id));
-        keys = keys.child(row().key(format!("key-{n}")).h(16.0).center_y().child(ghost(chord)));
-        names = names.child(text(name).key(format!("name-{n}")).font(ROW).color(p.text).truncate());
+        keys = keys.child(row().key(format!("key-{n}")).h(18.0).center_y().child(ghost(chord)));
+        names = names.child(row().key(format!("name-{n}")).h(18.0).center_y().child(text(name).font(ROW).color(p.text).truncate()));
     }
+    let held_caps: Vec<String> = held.iter().flat_map(|c| keymap::caps(*c)).collect();
     let card = col()
         .key("key-sequence-hint")
         .role("status")
         .min_w(240.0)
         .padding(12.0)
         .gap(8.0)
-        // ounded-xl is 10px in Desktop's theme (measured on the card: border-radius 10px).
+        // `rounded-xl` is 10px in Desktop's theme (measured on the card: border-radius 10px).
         .radius(10.0)
         .fill(p.bg_base)
         .elevate(p.floating)
-        .child(keymap::chips(p, held.iter().flat_map(|c| keymap::caps(*c)).collect()))
+        .child(opencode_ui::keycap::chord(p, &held_caps, opencode_ui::keycap::Size::Md, opencode_ui::keycap::Tone::Selected))
         .child(row().gap(12.0).child(keys).child(names));
     Some(row().key("key-sequence").pin(Some(0.0), None, Some(0.0), Some(24.0)).justify_center().inert().raise().child(card))
 }

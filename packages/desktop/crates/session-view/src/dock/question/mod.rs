@@ -198,11 +198,11 @@ pub fn enter(ev: &KeyEvent, submit: SubmitKey) -> Option<Enter> {
 
 /// How the Next and Submit buttons show the submit key (`questionSubmitShortcuts`,
 /// `question-submit.ts:4-8`): ⏎ alone, or ⌘⏎ on a Mac and Ctrl+⏎ elsewhere.
-pub(super) fn submit_hint(submit: SubmitKey) -> String {
+pub(super) fn submit_keys(submit: SubmitKey) -> Vec<String> {
     match submit {
-        SubmitKey::Enter => "⏎".to_owned(),
-        SubmitKey::ModEnter if cfg!(target_os = "macos") => "⌘⏎".to_owned(),
-        SubmitKey::ModEnter => format!("{}+⏎", opencode_i18n::t!("common.key.ctrl")),
+        SubmitKey::Enter => vec!["⏎".to_owned()],
+        SubmitKey::ModEnter if cfg!(target_os = "macos") => vec!["⌘".to_owned(), "⏎".to_owned()],
+        SubmitKey::ModEnter => vec![opencode_i18n::t!("common.key.ctrl").to_owned(), "⏎".to_owned()],
     }
 }
 

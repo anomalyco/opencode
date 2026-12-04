@@ -92,6 +92,11 @@ impl Bind {
     pub fn label(self) -> String {
         self.keybind().chords().first().map_or_else(String::new, |c| label(*c))
     }
+
+    /// One string per keycap of the first chord (`["⌘", "U"]`), or empty when unbound here.
+    pub fn keycaps(self) -> Vec<String> {
+        self.keybind().chords().first().map_or_else(Vec::new, |c| caps(*c))
+    }
 }
 
 /// The host's shortcut settings over the defaults, in `Bind` order.

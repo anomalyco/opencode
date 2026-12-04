@@ -117,8 +117,8 @@ pub struct PopoverRow {
     pub label: String,
     pub lead: Option<El>,
     pub description: String,
-    /// Drawn at the row's end, muted: a command's keys as Desktop writes them ("Ctrl+P").
-    pub trail: Option<String>,
+    /// Keycap chips drawn at the row's end for slash commands.
+    pub keycaps: Vec<String>,
 }
 
 fn focus_composer_if_auto(host: &mut dyn SuggestionsHost, tx: &Tx) {
@@ -142,7 +142,8 @@ fn build_row_shell(p: &Pal, r: PopoverRow, is_active: bool) -> El {
     if !r.description.is_empty() {
         words = words.child(text(r.description).key("description").font(WORDS).color(p.muted).truncate());
     }
-    let trail = r.trail.map(|keys| text(keys).key("keys").font(WORDS).color(p.muted));
+    let tone = if is_active { opencode_ui::keycap::Tone::Selected } else { opencode_ui::keycap::Tone::Row };
+    let trail = (!r.keycaps.is_empty()).then(|| opencode_ui::keycap::chord(p, &r.keycaps, opencode_ui::keycap::Size::Sm, tone).key("keys"));
     row()
         .key(r.key)
         .role("option")

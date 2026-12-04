@@ -201,7 +201,7 @@ pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Option<El> {
                         "side-tab-menu-open-out",
                         None,
                         opencode_i18n::t!("plugin.browser.menu.openPage"),
-                        "",
+                        &[],
                         url.is_some(),
                         move |s: &mut H, tx: &mut Tx| on_tab_menu_open_out(s, id, tx),
                     ))
@@ -210,7 +210,7 @@ pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Option<El> {
                         "side-tab-menu-copy-url",
                         None,
                         opencode_i18n::t!("plugin.browser.link.copy"),
-                        "",
+                        &[],
                         copy.is_some(),
                         move |s: &mut H, tx: &mut Tx| on_tab_menu_copy_url(s, copy.as_deref(), tx),
                     ))
@@ -222,7 +222,7 @@ pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Option<El> {
                     "side-tab-menu-close",
                     None,
                     opencode_i18n::t!("common.closeTab"),
-                    "",
+                    &[],
                     meta.can_close,
                     move |s: &mut H, tx: &mut Tx| on_tab_menu_close(s, &tk, tx),
                 ))
@@ -231,7 +231,7 @@ pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Option<El> {
                     "side-tab-menu-close-others",
                     None,
                     opencode_i18n::t!("session.tab.closeOthers"),
-                    "",
+                    &[],
                     has_others,
                     move |s: &mut H, tx: &mut Tx| on_tab_menu_close_list(s, &others, tx),
                 ))
@@ -240,7 +240,7 @@ pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Option<El> {
                     "side-tab-menu-close-after",
                     None,
                     meta.after_label,
-                    "",
+                    &[],
                     has_after,
                     move |s: &mut H, tx: &mut Tx| on_tab_menu_close_list(s, &after, tx),
                 ));
@@ -256,13 +256,13 @@ pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Option<El> {
             for &(_pl, ref desc, launch) in &reg.launchers {
                 let key = format!("side-add-menu-{}", desc.id);
                 let id = desc.id;
-                let hint = launcher_hint(host, desc);
+                let caps = desc.keycaps(host);
                 let row = menu_row::<H>(
                     p,
                     &key,
                     Some(desc.icon),
                     &desc.title,
-                    &hint,
+                    &caps,
                     true,
                     move |s: &mut H, tx: &mut Tx| on_add_menu_pick(s, launch, id, pane, tx),
                 );
@@ -326,13 +326,6 @@ fn tab_menu_meta(host: &dyn PanelsHost, target_key: &str) -> TabMenuMeta {
     TabMenuMeta { can_close, others, after, after_label, browser }
 }
 
-fn launcher_hint(host: &dyn PanelsHost, desc: &PanelLauncherDesc) -> String {
-    match keymap::first_label(desc.shortcut) {
-        l if l.is_empty() => desc.command.map(|c| keymap::sequence::label(&host.command_strokes(c))).unwrap_or_default(),
-        l => l,
-    }
-}
-
 /// `menu` at the point (`x`, `y`), kept inside the window, over a layer whose press closes it.
 fn layer<H: PanelsHost + 'static>(host: &H, (x, y): (f32, f32), menu: El, close: fn(&mut dyn PanelsHost)) -> El {
     el().key("side-menu-backdrop")
@@ -350,7 +343,7 @@ fn menu_row<H: PanelsHost + 'static>(
     key: &str,
     glyph: Option<&'static Icon>,
     label: &str,
-    hint: &str,
+    caps: &[String],
     enabled: bool,
     pick: impl Fn(&mut H, &mut Tx) + 'static,
 ) -> El {
@@ -358,8 +351,8 @@ fn menu_row<H: PanelsHost + 'static>(
     if let Some(glyph) = glyph {
         o = o.lead(icon(glyph, popover::SLOT).color(p.icon_muted));
     }
-    if !hint.is_empty() {
-        o = o.trailing(popover::hint(p, hint));
+    if !caps.is_empty() {
+        o = o.trailing(opencode_ui::keycap::chord(p, caps, opencode_ui::keycap::Size::Md, opencode_ui::keycap::Tone::Row).key("hint"));
     }
     popover::option::<H>(p, MENU, o, |_| {}, pick)
         .hover(p.row_active)

@@ -100,7 +100,8 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     let dismiss_btn = if live {
         dismiss_btn
             .focus_default(p)
-            .help(format!("{dismiss_label} Esc"))
+            .help(dismiss_label)
+            .help_keys([opencode_i18n::t!("common.key.esc")])
             .help_above()
             .hover(p.hover)
             .press(p.pressed)
@@ -328,9 +329,9 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
 
     let last = f.last(tab);
     // The New question UI sends with Enter, as the chat composer does (`opencode#68047`).
-    let submit = submit_hint(SubmitKey::Enter);
+    let submit = super::submit_keys(SubmitKey::Enter);
     let advance_label = if last { opencode_i18n::t!("ui.promptInput.send") } else { opencode_i18n::t!("ui.common.next") };
-    let advance_btn = composer_advance_button::<S>(p, last, advance_label, &submit, live);
+    let advance_btn = composer_advance_button::<S>(p, last, advance_label, submit, live);
 
     // Hide the custom answer field & card chrome when this question only accepts preset options
     // (`allowCustom`, `question-answer-composer.css:70-75`, `opencode#67999`).
@@ -436,13 +437,13 @@ fn option_mark(p: &Pal, multi: bool, picked: bool) -> El {
 
 /// Labelled Next / Send button in the composer footer (`session-question-dock-classic.tsx:1031-1047`,
 /// `opencode#68047`): `Submit` variant on the last question, `Neutral` before it, normal 28 pt height.
-fn composer_advance_button<S: DockHost>(p: &Pal, last: bool, label: &'static str, submit_hint: &str, live: bool) -> El {
+fn composer_advance_button<S: DockHost>(p: &Pal, last: bool, label: &'static str, submit_keys: Vec<String>, live: bool) -> El {
     let variant = if last { Variant::Submit } else { Variant::Neutral };
     let b = button(p, "q-next", label, variant, None, live).h(28.0).px(12.0);
     if !live {
         return b;
     }
-    b.help(format!("{label} {submit_hint}")).help_above().on_press_tx(|s: &mut S, tx: &mut Tx| {
+    b.help(label).help_keys(submit_keys).help_above().on_press_tx(|s: &mut S, tx: &mut Tx| {
         if let Some(f) = asking(s) {
             next(s, &f, tx);
         }

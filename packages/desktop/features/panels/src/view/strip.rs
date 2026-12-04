@@ -222,7 +222,9 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
         bar = bar.child(
             el().key("bottom-hide")
                 .role("button")
-                .label(Bind::BottomToggle.tip(opencode_i18n::t!("session.panel.bottom.hide")))
+                .label_static(opencode_i18n::t!("session.panel.bottom.hide"))
+                .help(opencode_i18n::t!("session.panel.bottom.hide"))
+                .help_keys(Bind::BottomToggle.keycaps())
                 .size(28.0, 28.0)
                 .radius(6.0)
                 .center()

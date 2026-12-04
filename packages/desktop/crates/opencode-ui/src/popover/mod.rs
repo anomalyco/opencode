@@ -202,9 +202,9 @@ pub fn badge(p: &Pal, label: &str) -> El {
         .child(text(label.to_owned()).font(BADGE).color(p.muted))
 }
 
-/// A row's shortcut at its end.
+/// A row's shortcut at its end as Compact Square keycaps.
 pub fn hint(p: &Pal, keys: &str) -> El {
-    text(keys.to_owned()).key("hint").font(HINT).color(p.faint)
+    crate::keycap::from_label(p, keys, crate::keycap::Size::Md, crate::keycap::Tone::Row).key("hint")
 }
 
 /// One option row. Its parts go in order: lead (an icon), label, what follows the label (a faint

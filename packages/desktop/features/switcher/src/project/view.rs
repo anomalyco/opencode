@@ -3,7 +3,8 @@
 
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt as _;
-use opencode_ui::keymap::{Bind, keycaps};
+use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
+use opencode_ui::keymap::Bind;
 use opencode_ui::widgets::DialogSize;
 use rune::{Color, Cx, Direction, El, PointerEvent, Span, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
@@ -227,10 +228,15 @@ fn draw_row<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, r: &SwitcherRow, a
         .on_pointer_move_local(move |s: &mut H, ev: PointerEvent, tx: &mut Tx| super::row_pointer_move(s, &hover, ev, tx))
         .on_press_tx(move |s: &mut H, tx: &mut Tx| super::choose(s, &key, tx));
     match &r.kind {
-        RowKind::Add if multi => line
-            .child(keycaps(p, Bind::OpenProject))
-            .child(drill(p, "psw-drill-servers", t!("session.new.location.servers"), |s: &mut H, tx: &mut Tx| super::choose(s, "+add", tx))),
-        RowKind::Add => line.child(keycaps(p, Bind::OpenProject)),
+        RowKind::Add if multi => {
+            let tone = if active { KeycapTone::Selected } else { KeycapTone::Row };
+            line.child(keycap::chord(p, Bind::OpenProject.keycaps(), KeycapSize::Md, tone))
+                .child(drill(p, "psw-drill-servers", t!("session.new.location.servers"), |s: &mut H, tx: &mut Tx| super::choose(s, "+add", tx)))
+        }
+        RowKind::Add => {
+            let tone = if active { KeycapTone::Selected } else { KeycapTone::Row };
+            line.child(keycap::chord(p, Bind::OpenProject.keycaps(), KeycapSize::Md, tone))
+        }
         RowKind::Other { .. } => line.child(drill(p, "psw-drill-other", t!("session.new.location.otherProjects"), |s: &mut H, tx: &mut Tx| super::choose(s, "other", tx))),
         RowKind::Project { id, drillable: true, server, .. } => {
             let (pid, server, key) = (id.clone(), server.clone(), r.key.clone());

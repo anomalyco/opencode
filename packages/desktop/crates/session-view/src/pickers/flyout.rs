@@ -21,8 +21,6 @@ const W: f32 = 160.0;
 const GAP: f32 = 6.0;
 /// The model stats that close it: 11 on 16 (`select-dialog.css:238-244`).
 const STATS: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0);
-/// `keybind-v2-label`: 11, 530, line-height 1, 0.05 tracking, tabular figures (`keybind.css:55-75`).
-const KEYCAP: TextStyle = TextStyle::new(11.0, 530.0).lh(11.0).tracking(0.05).features("\"tnum\", \"lnum\"");
 
 /// The flyout's actions, for any [`PickerHost`].
 pub trait EffortFlyout: PickerHost + Sized + 'static {
@@ -91,7 +89,8 @@ pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
     list = list.child(separator(p, "effort-separator"));
     let favorite = if pk.prefs.is_favorite(flyout) { opencode_i18n::t!("dialog.model.unfavorite") } else { opencode_i18n::t!("dialog.model.favorite") };
     let key = flyout.to_owned();
-    list = list.child(item::<S>(p, lit, "effort-favorite", "menuitem", None, favorite, keycaps(p), move |s: &mut S, tx: &mut Tx| {
+    let fav_lit = lit == Some("effort-favorite");
+    list = list.child(item::<S>(p, lit, "effort-favorite", "menuitem", None, favorite, keycaps(p, fav_lit), move |s: &mut S, tx: &mut Tx| {
         tx.instant();
         // The row moves between Favorites and its group, so the flyout would be left beside nothing.
         s.toggle_favorite(&key, true);
@@ -170,14 +169,10 @@ fn separator(p: &Pal, key: &str) -> El {
     el().key(key.to_owned()).w_full().h(1.0).my(MENU.inset).fill(p.border_muted)
 }
 
-/// Favorite's shortcut as Desktop's neutral `Keybind` (`keybind.css`): 2 pt apart, each key 14
-/// tall and at least 14 wide with 4 pt sides and 2 pt corners on `bg-layer-03`, uppercase in
-/// `text-muted`.
-fn keycaps(p: &Pal) -> El {
-    let caps = crate::keymap::Bind::Favorite.keybind().chords().first().map(|c| crate::keymap::caps(*c)).unwrap_or_default();
-    caps.iter().fold(row().key("keys").gap(2.0).center_y(), |r, c| {
-        r.child(row().h(14.0).min_w(14.0).px(4.0).center().radius(2.0).fill(p.layer3).child(text(c.to_uppercase()).font(KEYCAP).color(p.muted)))
-    })
+/// Favorite's shortcut as Compact Square keycap chips.
+fn keycaps(p: &Pal, lit: bool) -> El {
+    let tone = if lit { crate::keycap::Tone::Selected } else { crate::keycap::Tone::Row };
+    crate::keycap::chord(p, crate::keymap::Bind::Favorite.keycaps(), crate::keycap::Size::Sm, tone)
 }
 
 /// `ModelDetails` compact and standalone (`details.tsx:150-172`): its provider and context

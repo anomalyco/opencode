@@ -30,6 +30,7 @@ pub(crate) const ORDER: &[&str] = &[
     "Components/Odometer",
     "Components/Toast",
     "Components/Update pill",
+    "Components/Keycaps",
     "Header/Session header",
     "Header/Ticking",
     "Header/Title change",

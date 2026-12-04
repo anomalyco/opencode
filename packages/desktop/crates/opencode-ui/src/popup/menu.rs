@@ -2,7 +2,7 @@
 //! conversion.
 
 use rune::{Align, Icon, PopupEntry, PopupItem, PopupMenu, Side, TextStyle};
-use crate::popover::{self, MENU};
+use crate::popover::MENU;
 
 use super::{GROUP, MAX_H, MIN_W, SELECT_MAX_H, SELECT_MIN_W};
 
@@ -229,6 +229,9 @@ impl Item {
     /// The keys that do the same, at the row's end ("Ctrl+Shift+N"); none when empty.
     pub fn shortcut(mut self, keys: impl Into<String>) -> Item {
         let keys = keys.into();
+        if self.keycaps.is_empty() {
+            self.keycaps = crate::keycap::split_label(&keys);
+        }
         self.shortcut = (!keys.is_empty()).then_some(keys);
         self
     }
@@ -565,7 +568,7 @@ pub(super) fn hug_width(menu: &Menu) -> f32 {
             let check = if i.checked || matches!(i.glyph, Some(Glyph::Status(_))) { MENU.gap + 16.0 } else { 0.0 };
             i.glyph.map_or(0.0, |_| 16.0 + MENU.gap)
                 + w(&i.title, label)
-                + i.shortcut.as_deref().map_or(0.0, |k| MENU.gap + w(k, popover::HINT))
+                + if i.keycaps.is_empty() { 0.0 } else { MENU.gap + crate::keycap::chord_width(&i.keycaps, crate::keycap::Size::Md) }
                 + words(&i.hint, "· ", 4.0)
                 + words(&i.note, "", MENU.gap)
                 + check
@@ -586,8 +589,11 @@ fn convert_popup_entries(mut menu: Menu, entries: &[PopupEntry], prefix: &str) -
                 let mut row = Item::new(item.id(), item.title()).enabled(item.is_enabled()).checked(item.is_checked());
                 if let Some(shortcut) = item.key_equivalent_shortcut() {
                     let raw = shortcut.to_string();
-                    let label = raw.parse::<rune::Chord>().ok().map(crate::keymap::base::label).unwrap_or(raw);
-                    row = row.shortcut(label);
+                    if let Ok(chord) = raw.parse::<rune::Chord>() {
+                        row = row.keycaps(crate::keymap::base::caps(chord)).shortcut(crate::keymap::base::label(chord));
+                    } else {
+                        row = row.shortcut(raw);
+                    }
                 }
                 menu = menu.item(row);
             }

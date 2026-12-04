@@ -309,6 +309,6 @@ pub fn hint(s: &App, p: &Pal, session: &str, lane: bool) -> Option<El> {
             s.move_to_background(tx);
         })
         .child(text(opencode_i18n::t!("session.background.moveRunning")).font(UI_MED).color(p.faint))
-        .child(crate::keymap::keycaps(p, crate::keymap::Bind::Background));
+        .child(opencode_ui::keycap::chord(p, crate::keymap::Bind::Background.keycaps(), opencode_ui::keycap::Size::Sm, opencode_ui::keycap::Tone::Row));
     Some(if matches!(bg.hint, Hint::Shown { .. }) { hint } else { hint.inert().a11y_hidden() })
 }

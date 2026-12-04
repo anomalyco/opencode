@@ -18,7 +18,8 @@ pub mod view;
 
 pub use base::{caps, label, sentence};
 pub use rune::Chord;
-pub use view::{LABEL, chips, keycaps};
+pub use crate::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
+pub use view::{LABEL, chips, chips_with, keycaps};
 
 use KeyPlatform::{Linux, Mac, Windows};
 
@@ -448,12 +449,6 @@ impl Bind {
     /// The first chord as a menu item's key equivalent.
     pub fn shortcut(self) -> Option<rune::Shortcut> {
         self.chord().and_then(|c| c.to_string().parse().ok())
-    }
-
-    /// `text` with this command's label after it in parentheses, for a tooltip: "Reload page (⌘R)".
-    pub fn tip(self, text: &str) -> String {
-        let keys = self.label();
-        if keys.is_empty() { text.to_owned() } else { format!("{text} ({keys})") }
     }
 }
 

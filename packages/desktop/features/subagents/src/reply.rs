@@ -41,8 +41,6 @@ pub fn esc(host: &mut dyn SubagentsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 const BAR: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0).tracking(-0.04).features("\"tnum\"");
 /// The back button's label (`Button size="small"`): 13 on 20 at 530.
 const BACK: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
-/// A keycap's label (`keybind-v2`): 11 at 530, upper case.
-const KEY: TextStyle = TextStyle::new(11.0, 530.0).lh(11.0).tracking(0.05);
 /// Trailing linear fade when left metadata overflows a narrow bar (1.5 em at 12 pt `BAR`).
 const SUMMARY_FADE: f32 = 18.0;
 /// Minimum width the model name keeps while truncating so it never collapses to 0 pt and leaves
@@ -85,7 +83,7 @@ fn build_back_shell(p: &Pal, show_esc: bool) -> El {
         .hover_motion(INSTANT, INSTANT)
         .child(text(opencode_i18n::t!("session.child.backToParent")).font(BACK).color(p.faint))
         // The key shows only in a window at least 640 wide (`hidden sm:block`, `subagent-bar.tsx:110`).
-        .children(show_esc.then(|| row().key("esc").h(14.0).min_w(14.0).px(4.0).center().radius(2.0).fill(p.layer3).child(text("ESC").font(KEY).color(p.muted))))
+        .children(show_esc.then(|| session_view::keycap::cap(p, opencode_i18n::t!("common.key.esc"), session_view::keycap::Size::Sm, session_view::keycap::Tone::Row).key("esc")))
 }
 
 fn model_view(p: &Pal, m: SubagentModel) -> (El, f32) {
