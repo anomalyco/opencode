@@ -246,7 +246,7 @@ export const make = Effect.gen(function* () {
         if (
           !publisher.record().outputStarted &&
           streamFailure instanceof AIError &&
-          streamFailure.details.kind === "invalid-thinking-signature" &&
+          streamFailure.details.kind === "invalid-reasoning" &&
           sendsEmptySignature(input.prepared.request, providerMetadataKey) &&
           (yield* restore(input.recoverSignature))
         ) {

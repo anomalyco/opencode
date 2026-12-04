@@ -219,25 +219,27 @@ try {
 }
 ```
 
-| `kind`                       | Meaning                                                                                | Fields                           |
-| ---------------------------- | -------------------------------------------------------------------------------------- | -------------------------------- |
-| `rate-limit`                 | Throttled; send again later                                                            | `status`, `code`, `retryAfterMs` |
-| `quota-exceeded`             | Out of credits or plan limits; waiting rarely helps                                    | `status`, `code`, `retryAfterMs` |
-| `context-overflow`           | The request is longer than the model's context window                                  | `status`, `code`                 |
-| `payload-too-large`          | The request body is over the provider's size limit                                     | `status`, `code`                 |
-| `invalid-thinking-signature` | The provider rejected a replayed thinking block's signature                            | `status`, `code`                 |
-| `invalid-request`            | The provider rejected the request as sent, such as an unknown model or a bad parameter | `status`, `code`, `parameter`    |
-| `auth`                       | Missing, invalid or unauthorized credentials                                           | `status`, `code`                 |
-| `content-filter`             | Blocked by the provider's content policy                                               | `status`, `code`                 |
-| `provider`                   | The provider failed: a server error, an overload, malformed output or an unknown error | `status`, `code`, `retryAfterMs` |
-| `timeout`                    | A request, response or caller-supplied deadline elapsed                                | `timeoutMs`                      |
-| `network`                    | The connection failed                                                                  | `code`, such as `"ECONNRESET"`   |
-| `unsupported`                | The model's route does not implement the operation; detected before any request        | `operation`                      |
+| `kind`              | Meaning                                                                                | Fields                           |
+| ------------------- | -------------------------------------------------------------------------------------- | -------------------------------- |
+| `rate-limit`        | Throttled; send again later                                                            | `status`, `code`, `retryAfterMs` |
+| `quota-exceeded`    | Out of credits or plan limits; waiting rarely helps                                    | `status`, `code`, `retryAfterMs` |
+| `context-overflow`  | The request is longer than the model's context window                                  | `status`, `code`                 |
+| `payload-too-large` | The request body is over the provider's size limit                                     | `status`, `code`                 |
+| `invalid-reasoning` | The provider rejected reasoning state sent back to it, such as a thinking signature    | `status`, `code`                 |
+| `invalid-request`   | The provider rejected the request as sent, such as an unknown model or a bad parameter | `status`, `code`, `parameter`    |
+| `auth`              | Missing, invalid or unauthorized credentials                                           | `status`, `code`                 |
+| `content-filter`    | Blocked by the provider's content policy                                               | `status`, `code`                 |
+| `provider`          | The provider failed: a server error, an overload, malformed output or an unknown error | `status`, `code`, `retryAfterMs` |
+| `timeout`           | A request, response or caller-supplied deadline elapsed                                | `timeoutMs`                      |
+| `network`           | The connection failed                                                                  | `code`, such as `"ECONNRESET"`   |
+| `unsupported`       | The model's route does not implement the operation; detected before any request        | `operation`                      |
 
 `status` is absent when the provider reported the failure mid-stream rather than in a failed response. `error.status`,
 `error.code` and `error.retryAfterMs` read the same values without narrowing. `error.message` is the provider's or
 transport's message, and `error.reason` keeps the full detail the kind is read from, such as the raw response body and
 headers.
+
+Today `invalid-reasoning` covers one message, Anthropic's ``Invalid `signature` in `thinking` block``.
 
 ### Raw provider events
 

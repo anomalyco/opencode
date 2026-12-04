@@ -8,7 +8,7 @@ import { awsErrorType, providerCodes } from "../utils/provider-codes.js"
 export const ProviderFailureClassification = Schema.Literals([
   "context-overflow",
   "payload-too-large",
-  "invalid-thinking-signature",
+  "invalid-reasoning",
 ])
 export type ProviderFailureClassification = typeof ProviderFailureClassification.Type
 
@@ -176,7 +176,7 @@ interface RetryAfter {
  * - `rate-limit`: throttled; send again later. `quota-exceeded`: out of credits or plan limits; waiting rarely helps.
  * - `context-overflow`: the request is longer than the model's context window. `payload-too-large`: the request
  *   body is over the provider's size limit.
- * - `invalid-thinking-signature`: the provider rejected a replayed thinking block's signature.
+ * - `invalid-reasoning`: the provider rejected reasoning state sent back to it, such as a thinking signature.
  * - `invalid-request`: the provider rejected the request as sent, such as an unknown model or a bad parameter.
  * - `auth`: missing, invalid or unauthorized credentials. `content-filter`: blocked by the provider's content policy.
  * - `provider`: the provider failed: a server error, an overload, malformed output or an unrecognized error.
@@ -188,7 +188,7 @@ export type AIErrorDetails =
   | ({ readonly kind: "quota-exceeded" } & ProviderReport & RetryAfter)
   | ({ readonly kind: "context-overflow" } & ProviderReport)
   | ({ readonly kind: "payload-too-large" } & ProviderReport)
-  | ({ readonly kind: "invalid-thinking-signature" } & ProviderReport)
+  | ({ readonly kind: "invalid-reasoning" } & ProviderReport)
   | ({ readonly kind: "invalid-request"; readonly parameter?: string } & ProviderReport)
   | ({ readonly kind: "auth" } & ProviderReport)
   | ({ readonly kind: "content-filter" } & ProviderReport)
@@ -268,8 +268,7 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
       case "InvalidRequest":
         if (reason.classification === "context-overflow") return { kind: "context-overflow", ...report }
         if (reason.classification === "payload-too-large") return { kind: "payload-too-large", ...report }
-        if (reason.classification === "invalid-thinking-signature")
-          return { kind: "invalid-thinking-signature", ...report }
+        if (reason.classification === "invalid-reasoning") return { kind: "invalid-reasoning", ...report }
         return { kind: "invalid-request", ...report, parameter: reason.parameter }
       case "Authentication":
         return { kind: "auth", ...report }

@@ -238,7 +238,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   if (input.status === 413 || isPayloadTooLarge(text))
     return new InvalidRequestError({ ...details, classification: "payload-too-large" })
   if (clientScoped && input.status !== 429 && THINKING_SIGNATURE_TEXT.test(input.message))
-    return new InvalidRequestError({ ...details, classification: "invalid-thinking-signature" })
+    return new InvalidRequestError({ ...details, classification: "invalid-reasoning" })
   if (codes.some((code) => CONTENT_POLICY_CODES.has(code)) || (clientScoped && CONTENT_POLICY_TEXT.test(input.message)))
     return new ContentPolicyError(details)
   if (
