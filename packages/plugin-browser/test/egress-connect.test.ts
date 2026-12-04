@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import { EgressPolicy } from "../src/egress-policy.js"
 import { BrowserProxy } from "../src/proxy.js"
 import { StreamMux } from "../src/stream-mux.js"
@@ -125,6 +128,7 @@ test("falls back to the reachable verified address without a second DNS lookup",
   })
   try {
     const target = { host: "preview.example.invalid", port: Number(server.url.port) }
+    policy.grant(target.host, target.port)
     const socket = await EgressPolicy.resolveAndConnect(target, policy)
     try {
       expect(socket.remoteAddress).toBe("127.0.0.1")
@@ -137,7 +141,10 @@ test("falls back to the reachable verified address without a second DNS lookup",
   }
 })
 
-test("split-origin loopback Vite assets work with zero config while DNS rebinding is still blocked with 502", async () => {
+test("hosts-file split-origin Vite assets work with zero OpenCode config while DNS-only aliases and rebinding return 502", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "opencode-hosts-e2e-"))
+  const hostsPath = path.join(dir, "hosts")
+  writeFileSync(hostsPath, "127.0.0.1 app.dev.example assets.dev.example\n")
   const appServer = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -156,14 +163,16 @@ test("split-origin loopback Vite assets work with zero config while DNS rebindin
   })
   const appPort = Number(appServer.url.port)
   const vitePort = Number(viteServer.url.port)
-  const pinnedHosts = new Map<string, EgressPolicy.PinnableAddressClass>([["rebind.evil.example", "public"]])
+  const pinStore = EgressPolicy.createPinStore()
+  pinStore.publicPins.set("rebind.evil.example", "public")
   const policy = EgressPolicy.makePolicy({
-    pinnedHosts,
-    hostsFilePath: "/nonexistent/hosts",
+    pinStore,
+    hostsFilePath: hostsPath,
     resolve: async () => [{ address: "127.0.0.1", family: 4 }],
   })
-  // Only the primary app origin was navigated (no config, no grant for assets.dev.example).
+  // Simulate navigating to the primary app origin (and even granting a previously public host).
   policy.grant("app.dev.example", appPort)
+  policy.grant("rebind.evil.example", vitePort)
 
   const [clientSocket, serverSocket] = createSocketPair()
   const serverMux = StreamMux.createServerMux(serverSocket, { policy })
@@ -174,19 +183,24 @@ test("split-origin loopback Vite assets work with zero config while DNS rebindin
   try {
     const appRes = await proxyGet(proxy, `http://app.dev.example:${appPort}/`)
     const assetRes = await proxyGet(proxy, `http://assets.dev.example:${vitePort}/main.js`)
+    const aliasRes = await proxyGet(proxy, `http://127.0.0.1.evil.example:${vitePort}/main.js`)
     const rebindRes = await proxyGet(proxy, `http://rebind.evil.example:${vitePort}/main.js`)
 
     expect(appRes.status).toBe(200)
     expect(assetRes.status).toBe(200)
     expect(assetRes.body).toBe("export const ok = true")
     expect(assetRes.headers["access-control-allow-origin"]).toBe("http://app.dev.example")
+    expect(aliasRes.status).toBe(502)
+    expect(aliasRes.body).not.toContain("127.0.0.1")
     expect(rebindRes.status).toBe(502)
-    expect(rebindRes.body).toContain("Blocked DNS rebinding")
+    expect(rebindRes.body).toContain("DNS address class changed")
+    expect(rebindRes.body).not.toContain("127.0.0.1")
   } finally {
     await proxy.close()
     clientMux.close()
     serverMux.close()
     await appServer.stop(true)
     await viteServer.stop(true)
+    rmSync(dir, { recursive: true, force: true })
   }
 })

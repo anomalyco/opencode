@@ -133,8 +133,8 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
   yield* Effect.addFinalizer((exit) => Scope.close(work, exit))
   const machine = { state: BrowserMachine.createConnectionState() }
   const attachments = new Map<number, Attachment>()
-  // Shared across attachments in this connection so reconnecting cannot flush DNS-rebinding pins.
-  const pinnedHosts = new Map<string, EgressPolicy.PinnableAddressClass>()
+  // Prefer the process-wide pin store from BrowserTunnelHost so switching Locations never drops pins.
+  const fallbackPinStore = EgressPolicy.createPinStore()
   const requests = new Map<string, Deferred.Deferred<Browser.Result, Tool.Error>>()
   const drained = Deferred.makeUnsafe<void>()
   // One event at a time, effects included, so controls reach the bus in transition order: `attached` before any
@@ -287,7 +287,7 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
                   streamEnabled && tunnelHost
                     ? EgressPolicy.makePolicy({
                         reservedLocalPorts: tunnelHost.reservedLocalPorts,
-                        pinnedHosts,
+                        pinStore: tunnelHost.pinStore ?? fallbackPinStore,
                       })
                     : undefined
                 const attachment: Attachment = {
