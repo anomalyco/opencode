@@ -290,10 +290,7 @@ const RunState = Schema.Struct({
     }),
   ),
   // Each unsettled call's before-hook outcome by its key, so an idempotent call run again on resume fires the hook once.
-  // Optional with a default so a snapshot saved before this field existed still decodes, and can still be cancelled.
-  before: Schema.optionalKey(
-    Schema.Record(Schema.String, Schema.Struct({ callID: CallID, tool: Schema.String, input: Schema.Json })),
-  ).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
+  before: Schema.Record(Schema.String, Schema.Struct({ callID: CallID, tool: Schema.String, input: Schema.Json })),
   diffs: CodeModeDiffs.State,
 })
 type RunState = typeof RunState.Type
