@@ -97,7 +97,7 @@ describe("Decision", () => {
           { type: "media", media: png },
         ],
         questions,
-        providerOptions: { trace: { enabled: true } },
+        native: { trace: { enabled: true } },
         http: { headers: { "x-request": "yes" }, body: { request_metadata: "value" }, query: { trace: "1" } },
       })
 
@@ -246,7 +246,7 @@ describe("Decision", () => {
           { type: "media", media: Media.base64("AAAA", "audio/wav") },
         ],
         questions: [{ name: "red", type: "predicate", instructions: "Is the image mostly red?" }],
-        providerOptions: { user: "user-1", session_id: "session-1" },
+        native: { user: "user-1", session_id: "session-1" },
       })
       .pipe(
         Effect.tap((response) =>
@@ -413,7 +413,7 @@ describe("Decision", () => {
           { type: "media", media: Media.url("https://assets.test/receipt.jpg", { mediaType: "image/jpeg" }) },
         ],
         questions,
-        providerOptions: { safetyIdentifier: "user-1", promptCacheKey: "support-v1" },
+        native: { safetyIdentifier: "user-1", promptCacheKey: "support-v1" },
       })
       .pipe(
         Effect.tap((response) =>
@@ -573,7 +573,7 @@ describe("Decision", () => {
           ...questions.slice(0, 2),
           { ...questions[2], criteria: { true: "They want money back.", false: "Anything else." } },
         ],
-        providerOptions: { mediaResolution: "low", labels: { team: "support" } },
+        native: { mediaResolution: "low", labels: { team: "support" } },
       })
       .pipe(
         Effect.tap((response) =>
@@ -652,7 +652,7 @@ describe("Decision", () => {
           { type: "media", media: Media.url("https://assets.test/clip.mp4", { mediaType: "video/mp4" }) },
         ],
         questions: [{ name: "match", type: "predicate", instructions: "Does the clip match the image?" }],
-        providerOptions: { mediaResolution: "ultra_high" },
+        native: { mediaResolution: "ultra_high" },
       })
       .pipe(
         Effect.provide(

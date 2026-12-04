@@ -9,14 +9,14 @@ const selected = GoogleVertex.googleVertex({ project: "project" }).model("gemini
 ai.request({
   model: selected,
   prompt: "Hello",
-  providerOptions: { thinkingLevel: "low", thinkingSummaries: "auto", serviceTier: "flex", store: false },
+  native: { thinkingLevel: "low", thinkingSummaries: "auto", serviceTier: "flex", store: false },
 })
 
 ai.request({
   model: selected,
   prompt: "Hello",
   // @ts-expect-error Interactions store must be boolean.
-  providerOptions: { store: "yes" },
+  native: { store: "yes" },
 })
 
 LanguageModel.update(selected, { api: Api.record(selected.api).with({ auth: Auth.bearer("token") }) })

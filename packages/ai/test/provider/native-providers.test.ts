@@ -228,7 +228,7 @@ describe("native OpenAI-compatible providers", () => {
       expect(selected.api.baseURL).toBe("https://gateway.example/v1")
       expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
       expect(selected.options?.http?.body).toEqual({ service_tier: "priority" })
-      expect(selected.options?.providerOptions).toEqual({ reasoningEffort: "high" })
+      expect(selected.options?.native).toEqual({ reasoningEffort: "high" })
     }
   })
 

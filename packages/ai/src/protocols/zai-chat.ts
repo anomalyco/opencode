@@ -41,7 +41,7 @@ const supportsToolStreaming = (modelID: string) => {
 }
 
 const fromRequest = Effect.fn("ZAIChat.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.providerOptions ?? {})
+  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   const body = yield* OpenAIChat.protocol.body.from(request)
   return {
     ...body,

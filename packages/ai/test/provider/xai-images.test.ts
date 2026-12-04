@@ -23,7 +23,7 @@ describe("xAI Images", () => {
         n: 2,
         aspect: "16:9",
         resolution: "4K",
-        providerOptions: {
+        native: {
           aspect_ratio: "4:3",
           responseFormat: "url",
           response_format: "b64_json",

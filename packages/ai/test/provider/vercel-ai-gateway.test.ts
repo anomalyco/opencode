@@ -76,7 +76,7 @@ it.effect("Gateway keeps distinct system blocks, cache hints, and upstream-scope
         ],
         prompt: "Hello",
         cache: "none",
-        providerOptions: {
+        native: {
           gateway: { only: ["anthropic", "bedrock"], order: ["bedrock"], zeroDataRetention: true },
           upstream: {
             anthropic: { thinking: { type: "adaptive" } },
@@ -126,7 +126,7 @@ it.effect("Gateway Responses keeps cache-key and cache controls out of upstream 
         model: VercelAIGateway.vercelAIGateway({ apiKey: "fixture" }).model("openai/gpt-6-luna", { api: "responses" }),
         prompt: "Hello",
         affinity: "opaque-session",
-        providerOptions: { cacheTTL: "1h", cacheAnchorItems: 1 },
+        native: { cacheTTL: "1h", cacheAnchorItems: 1 },
       }),
     )
     expect(compiled.body).toMatchObject({ prompt_cache_key: "opaque-session", cache_ttl: "1h", cache_anchor_items: 1 })

@@ -42,7 +42,7 @@ describe("Cloudflare Workers AI Images", () => {
       const response = yield* ai.image.generate({
         model: imageModel("@cf/leonardo/lucid-origin"),
         prompt: "A red apple",
-        providerOptions: { width: 512, height: 256, seed: 7, steps: 4, guidance: 3 },
+        native: { width: 512, height: 256, seed: 7, steps: 4, guidance: 3 },
         http: { body: { guidance: 5 } },
       })
 

@@ -40,11 +40,11 @@ const model = LanguageModel.update(provider.model("gpt-4o-mini"), { options: { m
 //   - `maxTokens`, `temperature`, `topP`, `topK`, penalties, `seed` and `stop`:
 //     common controls set at the top level.
 //   - `affinity`: stable cache affinity for protocols that support it.
-//   - `providerOptions`: model-typed provider-native behavior. For example,
+//   - `native`: model-typed provider-native behavior. For example,
 //     OpenAI store behavior, Anthropic thinking, Gemini thinking config, or
 //     OpenRouter routing/reasoning.
 //   - `http`: last-resort serializable overlays for final request body, headers,
-//     and query params. Prefer typed `providerOptions` when a field is stable.
+//     and query params. Prefer typed `native` when a field is stable.
 //
 // Model options are defaults. Request options override them for this call.
 const request = ai.request({
@@ -243,7 +243,7 @@ const generateImage = Effect.gen(function* () {
     prompt: "A flat black circle centered on a plain white background.",
     aspect: "1:1",
     // Exact pixel sizes and output formats are provider options.
-    providerOptions: { quality: "low", outputFormat: "jpeg" },
+    native: { quality: "low", outputFormat: "jpeg" },
   })
 
   console.log("\n== image ==")

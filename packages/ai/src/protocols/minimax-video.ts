@@ -155,7 +155,7 @@ const fromRequest = Effect.fn("MiniMaxVideo.fromRequest")(function* (request: Re
         duration: request.duration,
         ratio,
       },
-      request.providerOptions,
+      request.native,
       request.http?.body,
     ) ?? {},
   )

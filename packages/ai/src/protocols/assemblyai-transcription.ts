@@ -116,7 +116,7 @@ const fromRequest = Effect.fn("AssemblyAITranscription.fromRequest")(function* (
             : undefined,
         speakers_expected: request.speakers,
       },
-      request.providerOptions,
+      request.native,
       request.http?.body,
     ) ?? {},
   )

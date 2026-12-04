@@ -57,7 +57,7 @@ it.effect("Venice lowers typed options, model defaults, and explicit reasoning o
         prompt: "Hello",
         maxTokens: 200,
         topK: 20,
-        providerOptions: {
+        native: {
           reasoningEffort: "future-effort",
           reasoning: { effort: "high", enabled: true, summary: "concise" },
           veniceParameters: { includeVeniceSystemPrompt: true, enableWebSearch: "auto", stripThinkingResponse: false },
@@ -100,9 +100,8 @@ it.effect("Venice lowers typed options, model defaults, and explicit reasoning o
     expect(compiled.body.reasoning_effort).toBeUndefined()
     expect(compiled.body.max_tokens).toBeUndefined()
     expect(
-      (yield* compileRequest(
-        ai.request({ model, prompt: "Hello", providerOptions: { reasoning: { enabled: false } } }),
-      )).body.reasoning,
+      (yield* compileRequest(ai.request({ model, prompt: "Hello", native: { reasoning: { enabled: false } } }))).body
+        .reasoning,
     ).toEqual({ enabled: false })
     expect(
       (yield* compileRequest(ai.request({ model, prompt: "Hello", cache: "none", affinity: "session-123" }))).body

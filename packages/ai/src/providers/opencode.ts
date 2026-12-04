@@ -18,7 +18,7 @@ import { XAIVideo } from "../protocols/xai-video.js"
 import { Provider } from "../provider.js"
 import { mergeRequestOptions } from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
-import { openAIDefaultOptions, type OpenAIProviderOptionsInput } from "./openai-options.js"
+import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
 const env = "OPENCODE_API_KEY"
 const anthropic = {
@@ -42,16 +42,15 @@ export const opencode = Provider.make({
   auth: Provider.apiKey(env),
   apis: {
     language: [
-      OpenAICompatibleChat.api.with<OpenAIProviderOptionsInput>({}),
-      AnthropicMessages.api.with<AnthropicMessages.ProviderOptionsInput>({ ...anthropic, metadataKey: "anthropic" }),
-      OpenAIResponses.api.with<OpenAIProviderOptionsInput>({
+      OpenAICompatibleChat.api.with<OpenAINativeOptionsInput>({}),
+      AnthropicMessages.api.with<AnthropicMessages.NativeOptionsInput>({ ...anthropic, metadataKey: "anthropic" }),
+      OpenAIResponses.api.with<OpenAINativeOptionsInput>({
         metadataKey: "openai",
-        options: (modelID) =>
-          mergeRequestOptions(statelessResponses, { providerOptions: openAIDefaultOptions(modelID) }),
+        options: (modelID) => mergeRequestOptions(statelessResponses, { native: openAIDefaultOptions(modelID) }),
       }),
-      Gemini.api.with<Gemini.ProviderOptionsInput>({ ...google, metadataKey: "google" }),
-      GoogleInteractions.api.with<GoogleInteractions.ProviderOptionsInput>({ ...google, metadataKey: "google" }),
-      MistralChat.api.with<MistralChat.ProviderOptionsInput>({ metadataKey: "mistral" }),
+      Gemini.api.with<Gemini.NativeOptionsInput>({ ...google, metadataKey: "google" }),
+      GoogleInteractions.api.with<GoogleInteractions.NativeOptionsInput>({ ...google, metadataKey: "google" }),
+      MistralChat.api.with<MistralChat.NativeOptionsInput>({ metadataKey: "mistral" }),
     ],
     image: [OpenAIImages.api, GoogleImages.api.with(google), XAIImages.api.with(xai)],
     video: [

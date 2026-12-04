@@ -122,7 +122,7 @@ const fromRequest = Effect.fn("XAIVideo.fromRequest")(function* (request: Reques
         resolution: request.resolution,
         generate_audio: request.sound,
       },
-      nativeOptions(request.providerOptions),
+      nativeOptions(request.native),
       request.http?.body,
     ) ?? {},
   )
@@ -208,10 +208,10 @@ export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(rout
   result: { path: statusPath, decode: decodeResult },
 })
 
-// `providerOptions.mode` sends the native `video` source to the edit or extension endpoint.
+// `native.mode` sends the native `video` source to the edit or extension endpoint.
 const startPath = (request: Request) => {
-  if (request.providerOptions?.mode === "edit") return EDIT_PATH
-  if (request.providerOptions?.mode === "extend") return EXTEND_PATH
+  if (request.native?.mode === "edit") return EDIT_PATH
+  if (request.native?.mode === "extend") return EXTEND_PATH
   return PATH
 }
 

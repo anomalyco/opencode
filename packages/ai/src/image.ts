@@ -3,7 +3,7 @@ import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./gener
 import { Media } from "./media.js"
 import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
-import { AIError, ProviderMetadata, ProviderOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
+import { AIError, ProviderMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
 import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
@@ -41,7 +41,7 @@ export class ImageModel<Options extends ImageOptions = ImageOptions> extends Med
       id: input.id,
       provider: route.protocol.provider,
       transport: input.transport,
-      providerOptions: input.providerOptions,
+      native: input.native,
       route: composeRoute(route, input, collectResponse) as ImageRoute,
     })
   }
@@ -68,7 +68,7 @@ const ImageRequestSchema = Schema.Struct({
   n: Schema.optional(Schema.Int),
   aspect: Schema.optional(ImageAspectRatio),
   resolution: Schema.optional(Schema.String),
-  providerOptions: Schema.optional(ProviderOptions),
+  native: Schema.optional(NativeOptions),
 })
 
 /** A normalized image request, the plain object `ai.image.request(...)` returns. */
@@ -87,11 +87,11 @@ export type ImageModelOptions<Model> = Model extends ImageModel<infer Options> ?
 /** Input accepted by `ai.image.request`, `generate`, `stream` and `start`. An `ImageRequest` is also a valid input. */
 export type ImageRequestInput<Model extends ImageModel = ImageModel> = Omit<
   ImageRequest<Model>,
-  "images" | "providerOptions"
+  "images" | "native"
 > & {
   /** Edit sources or style/subject references, in order: assets or plain data with a detectable type. */
   readonly images?: ReadonlyArray<Media.Input>
-  readonly providerOptions?: NoInfer<ImageModelOptions<Model>>
+  readonly native?: NoInfer<ImageModelOptions<Model>>
 }
 
 // ---------------------------------------------------------------------------

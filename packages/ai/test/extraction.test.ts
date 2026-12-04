@@ -23,7 +23,7 @@ describe("Extraction", () => {
         sales: { type: "forecast", min: 0, max: 500, horizon: 2, interval: "month" },
       },
       referenceDate: "2026-01-01",
-      providerOptions: { options: { include_quantiles: true } },
+      native: { options: { include_quantiles: true } },
     }).pipe(
       Effect.tap((response) =>
         Effect.sync(() => {

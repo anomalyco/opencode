@@ -69,7 +69,7 @@ const fromRequest = Effect.fn("ZAIImages.fromRequest")(function* (request: Reque
         prompt: request.prompt,
         size: size === undefined ? undefined : `${size.width}x${size.height}`,
       },
-      nativeOptions(request.providerOptions),
+      nativeOptions(request.native),
       request.http?.body,
     ) ?? {},
   )

@@ -198,7 +198,7 @@ const fromRequest = Effect.fn("OpenAITranscription.fromRequest")(function* (requ
       stream: streamsEvents(request) ? true : undefined,
     },
     {
-      overlay: mergeJsonRecords(request.providerOptions, request.http?.body),
+      overlay: mergeJsonRecords(request.native, request.http?.body),
       reserved: RESERVED_FORM_FIELDS,
       repeatArrays: "key[]",
     },

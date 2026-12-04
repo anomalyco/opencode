@@ -22,7 +22,7 @@ describe("Google Vertex Interactions", () => {
           }).model("gemini-3.8-flash", { api: "interactions" }),
           system: "Be concise.",
           prompt: "Say hello.",
-          providerOptions: { serviceTier: "flex", thinkingLevel: "low" },
+          native: { serviceTier: "flex", thinkingLevel: "low" },
         }),
       ).pipe(
         Effect.provide(

@@ -7,7 +7,7 @@ import type { OpenString } from "../schema/index.js"
 const COMPATIBILITY_BASE_URL = "https://api.cohere.ai/compatibility/v1"
 
 export type ChatOptionsInput = { readonly reasoningEffort?: OpenString<"none" | "high"> }
-export type ProviderOptions = CohereChat.ProviderOptionsInput & ChatOptionsInput
+export type NativeOptions = CohereChat.NativeOptionsInput & ChatOptionsInput
 
 export const cohere = Provider.make({
   id: "cohere",
@@ -15,7 +15,7 @@ export const cohere = Provider.make({
   auth: Provider.apiKey("COHERE_API_KEY"),
   apis: {
     language: [
-      CohereChat.api.with<CohereChat.ProviderOptionsInput>({}),
+      CohereChat.api.with<CohereChat.NativeOptionsInput>({}),
       OpenAIChat.api.with<ChatOptionsInput>({
         baseURL: COMPATIBILITY_BASE_URL,
         compatibility: { maxTokensField: "max_tokens", reasoningField: "reasoning_content" },

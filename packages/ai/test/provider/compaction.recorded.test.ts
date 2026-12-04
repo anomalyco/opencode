@@ -66,7 +66,7 @@ recordedTests({
           ),
         ],
         maxTokens: 4096,
-        providerOptions: {
+        native: {
           contextManagement: {
             edits: [
               { type: "compact_20260112", trigger: { type: "input_tokens", value: 50000 }, pauseAfterCompaction: true },

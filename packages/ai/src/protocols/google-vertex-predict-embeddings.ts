@@ -49,7 +49,7 @@ const fromRequest = Effect.fn("GoogleVertexPredictEmbeddings.fromRequest")(funct
         message: `${request.model.id} on Vertex :predict embeds text only; use gemini-embedding-2 for media values`,
       }),
     })
-  const { taskType, title, ...parameters } = request.providerOptions ?? {}
+  const { taskType, title, ...parameters } = request.native ?? {}
   const instance = {
     ...(taskType === undefined
       ? request.inputType === undefined

@@ -21,7 +21,7 @@ describe("Embedding", () => {
         values: ["first", "second"],
         dimensions: 2,
         inputType: "query",
-        providerOptions: { user: "user-1" },
+        native: { user: "user-1" },
       })
       .pipe(
         Effect.tap((response) =>
@@ -73,7 +73,7 @@ describe("Embedding", () => {
           body: { truncate: "END" },
         }).model("nvidia/nemotron-3.5-embed-1b", { api: "openai-embeddings" }),
         values: ["a document"],
-        providerOptions: { input_type: "passage", encoding_format: "base64" },
+        native: { input_type: "passage", encoding_format: "base64" },
       })
       .pipe(
         Effect.tap((response) =>
@@ -144,7 +144,7 @@ describe("Embedding", () => {
         values: ["a caption", Media.base64("iVBORw0KGgo=", "image/png")],
         dimensions: 256,
         inputType: "document",
-        providerOptions: { title: "Restroom" },
+        native: { title: "Restroom" },
       })
       .pipe(
         Effect.tap((response) =>
@@ -195,7 +195,7 @@ describe("Embedding", () => {
         }).model("gemini-embedding-001", { api: "google-embed-content" }),
         values: ["query"],
         inputType: "query",
-        providerOptions: { taskType: "CODE_RETRIEVAL_QUERY" },
+        native: { taskType: "CODE_RETRIEVAL_QUERY" },
       })
       .pipe(
         Effect.tap((response) =>
@@ -268,7 +268,7 @@ describe("Embedding", () => {
           }),
           values: ["first", Media.base64("JVBERi0=", "application/pdf")],
           dimensions: 128,
-          providerOptions: { documentOcr: true },
+          native: { documentOcr: true },
         })
         .pipe(
           Effect.provide(
@@ -326,7 +326,7 @@ describe("Embedding", () => {
         values: ["first", "second"],
         dimensions: 256,
         inputType: "query",
-        providerOptions: { title: "Docs", autoTruncate: false },
+        native: { title: "Docs", autoTruncate: false },
       })
       .pipe(
         Effect.tap((response) =>
@@ -378,7 +378,7 @@ describe("Embedding", () => {
         .generate({
           model: model("gemini-embedding-001", { apiKey: "vertex-key" }),
           values: ["0", "1", "2"],
-          providerOptions: { taskType: "CLUSTERING" },
+          native: { taskType: "CLUSTERING" },
         })
         .pipe(
           Effect.provide(

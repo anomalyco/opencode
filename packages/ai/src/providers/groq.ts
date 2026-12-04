@@ -5,7 +5,7 @@ import { lenient, ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
 import type { LLMRequest } from "../schema/index.js"
-import type { OpenAIProviderOptionsInput } from "./openai-options.js"
+import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
 const Options = Schema.Struct({
   /** Controls visible reasoning on GPT-OSS; other models always use parsed reasoning. */
@@ -16,8 +16,8 @@ const Options = Schema.Struct({
 })
 
 // Chat Completions reads the effort and parallel tool calls itself.
-export type ProviderOptions = typeof Options.Encoded &
-  Pick<OpenAIProviderOptionsInput, "reasoningEffort" | "parallelToolCalls">
+export type NativeOptions = typeof Options.Encoded &
+  Pick<OpenAINativeOptionsInput, "reasoningEffort" | "parallelToolCalls">
 
 const protocol = Protocol.make({
   id: "groq-chat",
@@ -29,9 +29,7 @@ const protocol = Protocol.make({
       user: Schema.optional(Schema.String),
     }),
     from: Effect.fn("Groq.fromRequest")(function* (request: LLMRequest) {
-      const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(
-        request.providerOptions ?? {},
-      )
+      const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
       const gptOSS = request.model.id.startsWith("openai/gpt-oss-")
       return {
         ...(yield* OpenAIChat.fromRequest(request)),
@@ -50,7 +48,7 @@ const api = Api.http({
   protocol,
   path: OpenAIChat.PATH,
   framing: OpenAIChat.framing,
-}).with<ProviderOptions>({
+}).with<NativeOptions>({
   compatibility: { maxTokensField: "max_completion_tokens", reasoningField: "reasoning", requireReasoning: false },
   capabilities: { tools: { strict: false } },
 })

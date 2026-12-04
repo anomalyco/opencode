@@ -3,7 +3,7 @@ import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./gener
 import { Media } from "./media.js"
 import { MediaModel, composeQueuedRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
-import { AIError, ProviderMetadata, ProviderOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
+import { AIError, ProviderMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
 import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
@@ -27,7 +27,7 @@ export class VideoModel<Options extends VideoOptions = VideoOptions> extends Med
       id: input.id,
       provider: route.protocol.provider,
       transport: input.transport,
-      providerOptions: input.providerOptions,
+      native: input.native,
       route: composeQueuedRoute(route, input) as VideoRoute,
     })
   }
@@ -63,13 +63,13 @@ const VideoRequestSchema = Schema.Struct({
   resolution: Schema.optional(Schema.String),
   /** Whether the video has a generated soundtrack; unset leaves the model's default. */
   sound: Schema.optional(Schema.Boolean),
-  providerOptions: Schema.optional(ProviderOptions),
+  native: Schema.optional(NativeOptions),
 })
 
 /** A normalized video request, the plain object `ai.video.request(...)` returns. */
 export type VideoRequest<Model extends VideoModel = VideoModel> = Omit<
   typeof VideoRequestSchema.Type,
-  "model" | "providerOptions" | "resolution"
+  "model" | "native" | "resolution"
 > &
   BaseRequest<Model, VideoModelOptions<Model>> & { readonly resolution?: VideoResolution }
 
@@ -78,13 +78,13 @@ export type VideoModelOptions<Model> = Model extends VideoModel<infer Options> ?
 /** Input accepted by `ai.video.request`, `generate`, `stream` and `start`; a `VideoRequest` is also a valid input. */
 export type VideoRequestInput<Model extends VideoModel = VideoModel> = Omit<
   VideoRequest<Model>,
-  "start" | "end" | "references" | "providerOptions"
+  "start" | "end" | "references" | "native"
 > & {
   /** An image: `Media.image(...)`, or a URL, data URL, base64 string or bytes, which must not be a known non-image. */
   readonly start?: Media.ImageAsset | Media.Data
   readonly end?: Media.ImageAsset | Media.Data
   readonly references?: ReadonlyArray<Media.Input>
-  readonly providerOptions?: NoInfer<VideoModelOptions<Model>>
+  readonly native?: NoInfer<VideoModelOptions<Model>>
 }
 
 // ---------------------------------------------------------------------------

@@ -9,7 +9,7 @@ import {
   InvalidRequestError,
   ModelID,
   ProviderID,
-  type ProviderOptions,
+  type NativeOptions,
   type TransportOptions,
 } from "./schema/index.js"
 
@@ -30,20 +30,20 @@ export class MediaModel<Route extends MediaModel.Route, Options> {
   readonly route: MediaModel.Route
   /** Deployment `http` settings, below each request's own. */
   readonly transport?: TransportOptions
-  /** Defaults under each request's `providerOptions`, such as options a provider package reads from its settings. */
-  readonly providerOptions?: ProviderOptions
+  /** Defaults under each request's `native`, such as options a provider package reads from its settings. */
+  readonly native?: NativeOptions
 
   constructor(input: MediaModel.Input<Route>) {
     this.id = ModelID.make(input.id)
     this.provider = ProviderID.make(input.provider)
     this.route = input.route
     this.transport = input.transport
-    this.providerOptions = input.providerOptions
+    this.native = input.native
   }
 }
 
 export namespace MediaModel {
-  export type Options = ProviderOptions
+  export type Options = NativeOptions
 
   /** A media model's route as public types show it. */
   export interface Route {
@@ -56,7 +56,7 @@ export namespace MediaModel {
     readonly provider: string | ProviderID
     readonly route: Route
     readonly transport?: TransportOptions
-    readonly providerOptions?: ProviderOptions
+    readonly native?: NativeOptions
   }
 
   /** A protocol plus its canonical start path; `ModelInput.baseURL` overrides `baseURL` per deployment. */

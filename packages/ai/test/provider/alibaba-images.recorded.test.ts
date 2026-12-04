@@ -23,7 +23,7 @@ describe("Alibaba Images recorded", () => {
         n: 2,
         aspect: "1:1",
         resolution: "0.5K",
-        providerOptions: { seed: 7, promptExtend: false, watermark: false },
+        native: { seed: 7, promptExtend: false, watermark: false },
       })
 
       expect(response.images).toHaveLength(2)
@@ -40,7 +40,7 @@ describe("Alibaba Images recorded", () => {
         prompt: "A simple flat blue square centered on a plain white background.",
         n: 2,
         resolution: "0.75K",
-        providerOptions: { thinkingMode: false },
+        native: { thinkingMode: false },
       })
 
       expect(response.images).toHaveLength(2)
@@ -62,7 +62,7 @@ describe("Alibaba Images recorded", () => {
               "image/jpeg",
             ),
           ],
-          providerOptions: { size: "512*512" },
+          native: { size: "512*512" },
         })
 
         expect(response.images).toHaveLength(1)

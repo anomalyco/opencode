@@ -65,7 +65,7 @@ describe("Mistral Chat", () => {
           frequencyPenalty: 0.1,
           presencePenalty: 0.3,
           stop: ["done"],
-          providerOptions: {
+          native: {
             safePrompt: true,
             documentImageLimit: 3,
             documentPageLimit: 8,
@@ -159,7 +159,7 @@ describe("Mistral Chat", () => {
           model,
           affinity: "common-key",
           messages: [Message.assistant("Earlier"), Message.user("Continue"), Message.assistant("Prefix")],
-          providerOptions: { promptCacheKey: "native-key", promptMode: "reasoning" },
+          native: { promptCacheKey: "native-key", promptMode: "reasoning" },
         }),
       )
       expect(prepared.body.prompt_cache_key).toBe("native-key")
@@ -191,7 +191,7 @@ describe("Mistral Chat", () => {
           prompt: "Hello",
           affinity: "common-key",
           cache: "none",
-          providerOptions: { promptCacheKey: "native-key" },
+          native: { promptCacheKey: "native-key" },
         }),
       )
       expect(uncached.body.prompt_cache_key).toBeUndefined()
@@ -201,7 +201,7 @@ describe("Mistral Chat", () => {
           model: LanguageModel.update(model, { capabilities: { cache: { affinity: false } } }),
           prompt: "Hello",
           affinity: "common-key",
-          providerOptions: { promptCacheKey: "native-key" },
+          native: { promptCacheKey: "native-key" },
         }),
       )
       expect(unsupported.body.prompt_cache_key).toBeUndefined()
@@ -220,7 +220,7 @@ describe("Mistral Chat", () => {
         ai.request({
           model,
           prompt: "Hello",
-          providerOptions: { reasoningEffort: "high", promptMode: "reasoning" },
+          native: { reasoningEffort: "high", promptMode: "reasoning" },
         }),
       ).pipe(Effect.flip)
       expect(conflict.message).toContain("mutually exclusive")
