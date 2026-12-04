@@ -1,10 +1,10 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, LLMEvent, Message, ToolChoice, ToolDefinition } from "../../src/effect.js"
-import { Venice } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
+import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { Venice } from "../../src/providers/venice.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.VENICE_API_KEY ?? "fixture"
 const recorded = recordedTests({
@@ -39,22 +39,22 @@ for (const item of [
     () =>
       Effect.gen(function* () {
         const request = ai.request({
-          model: Venice.configure({ apiKey }).chat(item.model),
+          model: Venice.venice({ apiKey }).model(item.model, { api: "chat-completions" }),
           system:
             "Use the provided tool for private data. After receiving the result, give only the requested number; do not call the tool again.",
           prompt:
             "Look up conversion rate for code ZEBRA. Then multiply that rate by 17 and add 9. You must use lookup_rate before answering.",
           tools: [lookup],
           maxTokens: 4096,
-          providerOptions: "effort" in item ? { reasoningEffort: item.effort } : undefined,
+          native: "effort" in item ? { reasoningEffort: item.effort } : undefined,
         })
-        const first = yield* LLMClient.generate(request)
+        const first = yield* generateResponse(request)
         expect(first.toolCalls).toMatchObject([{ name: "lookup_rate", input: { code: "ZEBRA" } }])
-        expect(first.finishReason.normalized).toBe("tool-calls")
-        expect(first.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+        expect(first.finish.reason).toBe("tool-calls")
+        expect(first.events.filter((event) => event.type === "finish")).toHaveLength(1)
         const continuation = {
           ...request,
-          toolChoice: ToolChoice.make("none"),
+          toolChoice: { type: "none" },
           messages: [
             ...request.messages,
             first.message,
@@ -94,11 +94,11 @@ for (const item of [
             .flatMap((part) => part.providerMetadata?.venice?.reasoningDetails ?? [])
           if (details.length > 0) expect(assistant).toMatchObject({ reasoning_details: details })
         }
-        const second = yield* LLMClient.generate(continuation)
+        const second = yield* generateResponse(continuation)
         expect(second.text).toContain("400")
         expect(second.reasoning).not.toContain("__ENCRYPTED_REASONING__")
         expect(second.toolCalls).toHaveLength(0)
-        expect(second.finishReason.normalized).toBe("stop")
+        expect(second.finish.reason).toBe("stop")
         expect(second.usage?.inputTokens).toBeGreaterThan(0)
         expect(second.usage?.outputTokens).toBeGreaterThan(0)
         const followUp = {
@@ -109,9 +109,9 @@ for (const item of [
             Message.user("Add 7 to your previous final answer. Reply with just the number."),
           ],
         }
-        const third = yield* LLMClient.generate(followUp)
+        const third = yield* generateResponse(followUp)
         expect(third.text).toContain("407")
-        expect(third.finishReason.normalized).toBe("stop")
+        expect(third.finish.reason).toBe("stop")
         if (item.reasoning === "encrypted") {
           expect(
             [first, second, third].flatMap((response) =>
@@ -136,18 +136,18 @@ recorded.effect.with(
   () =>
     Effect.gen(function* () {
       const request = ai.request({
-        model: Venice.configure({ apiKey }).chat("gemini-3-8-flash"),
+        model: Venice.venice({ apiKey }).model("gemini-3-8-flash", { api: "chat-completions" }),
         prompt:
           "Look up private rates for both ZEBRA and MOOSE using two calls to lookup_rate. Then add the rates and multiply by 7. Use parallel calls if possible.",
         tools: [lookup],
-        providerOptions: { reasoningEffort: "high", parallelToolCalls: true },
+        native: { reasoningEffort: "high", parallelToolCalls: true },
         maxTokens: 4096,
       })
-      const first = yield* LLMClient.generate(request)
+      const first = yield* generateResponse(request)
       expect(first.toolCalls).toHaveLength(2)
       const continuation = {
         ...request,
-        toolChoice: ToolChoice.make("none"),
+        toolChoice: { type: "none" },
         messages: [
           ...request.messages,
           first.message,
@@ -180,7 +180,7 @@ recorded.effect.with(
           }),
         ]),
       )
-      const second = yield* LLMClient.generate(continuation)
+      const second = yield* generateResponse(continuation)
       expect(second.text).toContain("378")
       const signature = second.message.content
         .filter((part) => part.type === "text")
@@ -198,7 +198,7 @@ recorded.effect.with(
       expect((yield* compileRequest(followUp)).body.messages).toEqual(
         expect.arrayContaining([expect.objectContaining({ role: "assistant", thought_signature: signature })]),
       )
-      expect((yield* LLMClient.generate(followUp)).text).toContain("385")
+      expect(Message.text((yield* ai.generate(followUp)).message)).toContain("385")
     }),
   180_000,
 )
@@ -208,11 +208,11 @@ recorded.effect.with(
   { tags: ["text", "reasoning", "toggle"] },
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
-          model: Venice.configure({ apiKey }).chat("qwen3-6-27b"),
+          model: Venice.venice({ apiKey }).model("qwen3-6-27b", { api: "chat-completions" }),
           prompt: "What is 23 multiplied by 17 plus 9? Reply with just the number.",
-          providerOptions: { reasoning: { enabled: false } },
+          native: { reasoning: { enabled: false } },
           maxTokens: 4096,
         }),
       )
@@ -224,9 +224,14 @@ recorded.effect.with(
 
 recorded.effect.with("surfaces Venice model errors", { tags: ["error"] }, () =>
   Effect.gen(function* () {
-    const result = yield* LLMClient.generate(
-      ai.request({ model: Venice.configure({ apiKey }).chat("no-such-model-xyz"), prompt: "Hello" }),
-    ).pipe(Effect.result)
+    const result = yield* ai
+      .generate(
+        ai.request({
+          model: Venice.venice({ apiKey }).model("no-such-model-xyz", { api: "chat-completions" }),
+          prompt: "Hello",
+        }),
+      )
+      .pipe(Effect.result)
     expect(result._tag).toBe("Failure")
     if (result._tag === "Failure") {
       expect(result.failure.reason._tag).toBe("InvalidRequest")

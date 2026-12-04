@@ -8,6 +8,7 @@ use opencode_api::generated::{
 };
 use opencode_local::cli_config::Permissions;
 use opencode_local::jsonl::empty_prompt;
+use opencode_plugin::slot;
 use opencode_store::SessionStatus;
 use opencode_store::location::Location;
 use opencode_ui::motion::{ScannerOptions, ScannerStyle, Spinner, SpinnerColor, scanner_colors, scanner_frames};
@@ -183,7 +184,7 @@ fn wait_and_take_back(tui: &Tui, session: SessionID) {
                     client.session_revert_commit(&SessionRevertCommitInput { session_id: session }).await
                 },
                 bind!(tui, |tui, _, result| match result {
-                    Ok(()) => crate::routes::session::actions::append_prompt(&tui, &target, prompt.clone()),
+                    Ok(()) => crate::routes::session::actions::append_prompt(&tui, &target, prompt.clone(), false),
                     Err(error) => interrupt_error(&tui, &error),
                 }),
             );
@@ -301,7 +302,7 @@ impl Prompt {
         inner.previews.restyle(&theme);
         let restyled = inner.footer_slots.borrow().1.iter().filter(|slot| !slot.restyle(tui)).count() == 0;
         if !restyled {
-            inner.footer_slots.borrow_mut().0 = None;
+            *inner.footer_slots.borrow_mut() = (None, Vec::new());
         }
         inner.refresh(tui);
         if let Some(complete) = inner.autocomplete.get() {
@@ -590,6 +591,14 @@ impl Inner {
     }
 
     pub(crate) fn reset(&self) {
+        if let (Some(tui), Some(session)) = (self.tui.upgrade(), &self.session) {
+            tui.prompt.drafts.forget(session);
+        }
+        if self.interrupt.replace(0) != 0
+            && let Some(tui) = self.tui.upgrade()
+        {
+            self.refresh(&tui);
+        }
         self.history.reset();
         *self.prompt.borrow_mut() = empty_prompt();
         self.parts.clear();
@@ -887,23 +896,24 @@ impl Inner {
         if slots.0.as_ref() == Some(&input) {
             return;
         }
-        self.location_box.detach();
-        self.editor_file.detach();
+        if !slots.1.is_empty() {
+            // The slots stay; their claims take the new input in place.
+            slots.0 = Some(input.clone());
+            let mounts = slots.1.clone();
+            drop(slots);
+            tui.plugins.batch(|| mounts.iter().for_each(|slot| slot.set_input(&input)));
+            return;
+        }
         self.footer_row.clear();
-        let row = &self.footer_row;
-        let mut mounts = Vec::new();
-        let footer = crate::plugins::host::slot(tui, row, opencode_plugin::slot::PROMPT_FOOTER, &input, |row| {
-            let status =
-                crate::plugins::host::slot(tui, row, opencode_plugin::slot::PROMPT_FOOTER_STATUS, &input, |row| {
-                    row.add(&self.location_box);
-                });
-            let file = crate::plugins::host::slot(tui, row, opencode_plugin::slot::PROMPT_FOOTER_FILE, &input, |row| {
-                row.add(&self.editor_file);
-            });
-            mounts.push(status);
-            mounts.push(file);
+        let mounts = tui.plugins.batch(|| {
+            let footer = crate::plugins::host::slot(tui, &self.footer_row, slot::PROMPT_FOOTER, &input);
+            let inner = |path| footer.mount(path, &input).expect("the footer's slots are inside it");
+            let (status, file) = (inner(slot::PROMPT_FOOTER_STATUS), inner(slot::PROMPT_FOOTER_FILE));
+            status.content().add(&self.location_box);
+            file.content().add(&self.editor_file);
+            footer.content().add(&status).add(&file);
+            vec![footer, status, file]
         });
-        mounts.push(footer);
         *slots = (Some(input), mounts);
     }
 
@@ -1152,6 +1162,12 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
         ])
         .target(target)
         .priority(1),
+        // Down also toggles the subagent picker; keep it moving through a multi-line prompt when history doesn't claim it.
+        KeymapLayer::default()
+            .enabled(when(|prompt, _| history::above_last_row(&prompt.textarea)))
+            .target(target)
+            .priority(1)
+            .bindings(["input.move.down"]),
     ]
     .into_iter()
     .chain(super::shell::layers(inner, target));

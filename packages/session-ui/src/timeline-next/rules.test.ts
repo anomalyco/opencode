@@ -70,6 +70,49 @@ describe("starting work that runs on follows its own setting", () => {
     expect(timelineStatus({ content, blocked: "approval" })).toBe("waitingApproval")
   })
 
+  test("an execute script running a shell command reports waitingShell", () => {
+    const runningShell: SessionMessageAssistantTool = {
+      ...tool("execute"),
+      state: {
+        status: "running",
+        input: { code: 'await tools.shell({ command: "bun test" })' },
+        metadata: {
+          toolCalls: [
+            { tool: "read", status: "completed", input: { path: "a.ts" } },
+            { tool: "shell", status: "running", input: { command: "bun test" } },
+          ],
+        },
+      },
+    }
+
+    const finishedShell: SessionMessageAssistantTool = {
+      ...tool("execute"),
+      state: {
+        status: "running",
+        input: { code: 'await tools.shell({ command: "bun test" })' },
+        metadata: {
+          toolCalls: [
+            { tool: "shell", status: "completed", input: { command: "bun test" } },
+            { tool: "read", status: "running", input: { path: "b.ts" } },
+          ],
+        },
+      },
+    }
+
+    const streamingExec: SessionMessageAssistantTool = {
+      ...tool("execute"),
+      state: { status: "streaming", input: '{"code":"await tools.shell(' },
+    }
+
+    const completedRead = tool("read", { path: "c.ts" })
+
+    expect(timelineStatus({ content: [runningShell] })).toBe("waitingShell")
+    expect(timelineStatus({ content: [runningShell, completedRead] })).toBe("waitingShell")
+    expect(timelineStatus({ content: [runningShell], blocked: "approval" })).toBe("waitingApproval")
+    expect(timelineStatus({ content: [finishedShell] })).toBe("working")
+    expect(timelineStatus({ content: [streamingExec] })).toBe("working")
+  })
+
   test("a failed subagent launch says Started; a stored foreground result says Ran", () => {
     expect(
       toolEvent(errored("subagent", { type: "ToolExecutionError", message: "Failed to prompt subagent" })),

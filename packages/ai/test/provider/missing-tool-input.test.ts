@@ -1,19 +1,21 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, Message, ToolCallPart } from "../../src/effect.js"
+import { ai, LanguageModel, Message, ToolCallPart } from "../../src/effect.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 
-for (const route of [OpenAIChat.route, OpenAIResponses.route]) {
-  const model = route
-    .with({ endpoint: { baseURL: "https://api.openai.test/v1" }, auth: Auth.bearer("test") })
-    .model({ id: "gpt-4.1-mini" })
-  const chat = route.id === "openai-chat"
+for (const api of [OpenAIChat.api, OpenAIResponses.api]) {
+  const model = LanguageModel.make({
+    id: "gpt-4.1-mini",
+    provider: "openai",
+    api: api.with({ baseURL: "https://api.openai.test/v1", auth: Auth.bearer("test") }),
+  })
+  const chat = api.name === "chat-completions"
 
-  it.effect(`${route.id} serializes schema-valid undefined historical tool input as an empty object`, () =>
+  it.effect(`${api.name} serializes schema-valid undefined historical tool input as an empty object`, () =>
     Effect.gen(function* () {
       const message = Schema.decodeUnknownSync(Message)({
         role: "assistant",
@@ -47,7 +49,7 @@ for (const route of [OpenAIChat.route, OpenAIResponses.route]) {
     }),
   )
 
-  it.effect(`${route.id} preserves defined historical tool inputs`, () =>
+  it.effect(`${api.name} preserves defined historical tool inputs`, () =>
     Effect.gen(function* () {
       for (const [input, encoded] of [
         [null, "null"],

@@ -1,6 +1,6 @@
 export * as CodeModeFetch from "./fetch.js"
 
-import { Extension } from "@opencode/codemode"
+import { Extension, Host } from "@opencode/codemode"
 import { isRecord } from "@opencode/util/record"
 import { Effect, Option } from "effect"
 import { Location } from "../location.js"
@@ -162,11 +162,29 @@ const redirected = (request: Init, status: number, from: string, to: URL): Init 
   }
 }
 
-export const extension = Extension.make({ name: "fetch", globals: { fetch: Extension.async(fetch) } })
+export const extension = Extension.make({
+  name: "fetch",
+  globals: {
+    fetch: Host.fn((args) => fetch(args[0] as string | URL, (args[1] ?? {}) as Init), {
+      type: "async",
+      // Only a GET or HEAD in flight is aborted and sent again when the run resumes; anything else is not retried,
+      // so a run with one in flight cannot be suspended.
+      idempotent: (args) => {
+        const init = args[1]
+        // fetch only accepts a string method, and a request with anything else may be a write it would reject. Never
+        // treat one as a read: the suspend would abort it and a resume would send it again.
+        if (isRecord(init) && init.method !== undefined && typeof init.method !== "string") return false
+        const { method } = display(args)
+        return method === "GET" || method === "HEAD"
+      },
+      takesFunctions: true,
+    }),
+  },
+})
 
 /** What to show for a fetch call: its method and URL. */
 export const display = (args: ReadonlyArray<unknown>) => {
   const [input, init] = args
-  const method = isRecord(init) && typeof init.method === "string" ? init.method.toUpperCase() : "GET"
+  const method = isRecord(init) && init.method !== undefined ? String(init.method).toUpperCase() : "GET"
   return { method, url: String(input) }
 }

@@ -2,6 +2,8 @@ import { Database } from "@opencode/core/database/database"
 import { V1Migration } from "@opencode/core/database/v1-migration"
 import { App } from "@opencode/core/app"
 import { CodeModeApi } from "@opencode/core/codemode/api"
+import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
+import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Node } from "@opencode/util/effect/app-node"
 import { fetchLayer, httpClient, httpFetch } from "@opencode/util/effect/app-node-platform"
@@ -46,10 +48,11 @@ import { PushList } from "@opencode/core/push/list"
 import { PushSender } from "@opencode/core/push/sender"
 import { PushWatcher } from "@opencode/core/push/watcher"
 import { Workspace } from "@opencode/core/workspace"
+import { Environments } from "@opencode/core/environments"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { FileWatch } from "@opencode/core/filesystem/file-watch"
-import { HttpEffect, HttpRouter } from "effect/http"
+import { HttpEffect, HttpRouter, UrlParams } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { Context, Effect, Layer, Option } from "effect"
 import { Base64 } from "effect/encoding"
@@ -58,6 +61,7 @@ import { ServerAuth } from "./auth"
 import { SpaceStore } from "./space-store"
 import { CorsConfig } from "./cors"
 import { handlers } from "./handlers"
+import { MachinesFlag } from "./handlers/machine"
 import { authorizationLayer } from "./middleware/authorization"
 import { schemaErrorLayer } from "./middleware/schema-error"
 import { defectResponseLayer } from "./middleware/defect-response"
@@ -66,11 +70,15 @@ import { layer } from "./location"
 import { formLocationLayer } from "./middleware/form-location"
 import { sessionLocationLayer } from "./middleware/session-location"
 import { ServerInfo } from "./server-info"
-import type { ServerOptions } from "./options"
+import { REDACTED_URL_PARAMS } from "./request-tracing"
+import type { EmbeddedRoutesOptions, ServerOptions } from "./options"
 
 const applicationServiceNodes = [
   App.node,
   CodeModeApi.node,
+  ServerHandoff.node,
+  // Read by the persistent PTY handoff, which saves running Code Mode scripts before the server stops.
+  CodeModeSnapshotFile.node,
   Global.node,
   FSUtil.node,
   Database.node,
@@ -110,8 +118,11 @@ const applicationServiceNodes = [
   VideoGeneration.node,
   SessionSearchBuild.node,
   Workspace.node,
+  // Where the machine file routes find a workspace's files.
+  Environments.node,
   // The machine list: where a carrier hands over the workers dialing in from other computers.
   Machines.node,
+  MachinesFlag.node,
   // The home's key, which the link's handshake signs with.
   Identity.node,
   FileWatch.node,
@@ -131,21 +142,30 @@ export function createRoutes(
 
 type InstanceNode = LayerNode.Provider<Instance.Service, never, typeof Node.tags.values.global>
 
+/**
+ * The routes without a listener: no Basic auth, so the embedder owns access control. A per-Session `Instance`
+ * provider goes in `overrides` as `Instance.node.replace(...)`.
+ */
 export function createEmbeddedRoutes(
-  options: ServerOptions = {},
+  options: EmbeddedRoutesOptions = {},
   overrides: LayerNode.Replacements = [],
+  /** @deprecated Pass `Instance.node.replace(instances)` first in `overrides`. Removed in the next minor. */
   instances?: InstanceNode,
 ) {
-  return makeRoutes(Option.none(), options, () => [], overrides, instances)
+  return makeRoutes(
+    Option.none(),
+    options,
+    () => [],
+    instances ? [Instance.node.replace(instances), ...overrides] : overrides,
+  )
 }
 
 function makeRoutes(
   password: Option.Option<string>,
-  options: ServerOptions,
+  options: EmbeddedRoutesOptions,
   serviceURLs: () => ReadonlyArray<string>,
   // Runtime-profile replacements (e.g. workerd) applied after the standard set, so later entries win.
   overrides: LayerNode.Replacements,
-  instances?: InstanceNode,
 ) {
   const auth = ServerAuth.Config.configLayer({ password })
   // Code Mode `opencode://` fetches go straight to this router, set once the router below is built. They carry the
@@ -206,11 +226,7 @@ function makeRoutes(
     ),
   ]
   const build = (overrides: LayerNode.Replacements) =>
-    AppNodeBuilder.build(applicationServices, [
-      ...standard,
-      ...(instances ? [Instance.node.replace(instances)] : []),
-      ...overrides,
-    ])
+    AppNodeBuilder.build(applicationServices, [...standard, ...overrides])
   const serviceLayer = options.simulation
     ? Layer.unwrap(
         Effect.gen(function* () {
@@ -247,7 +263,12 @@ function makeRoutes(
         HttpRouter.provideRequest(requestServices),
         Layer.merge(defectResponseLayer),
         Layer.provideMerge(services),
-        Layer.provideMerge(HttpRouter.layer),
+        // MCP server names are path parameters, and clients name servers longer than find-my-way's default 100 characters.
+        Layer.provideMerge(
+          HttpRouter.layer.pipe(Layer.provide(Layer.succeed(HttpRouter.RouterConfig)({ maxParamLength: 512 }))),
+        ),
+        // In the built context, so handlers served from it (workerd, embedders) redact credentials in logged URLs.
+        Layer.provideMerge(Layer.succeed(UrlParams.CurrentRedactedNames, REDACTED_URL_PARAMS)),
         Layer.tap((context) =>
           Effect.sync(() => {
             internal = Context.get(context, HttpRouter.HttpRouter)

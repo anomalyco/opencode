@@ -1,25 +1,23 @@
 import { Effect, Option, Schema, SchemaGetter, Stream } from "effect"
-import { Route } from "../route/client.js"
-import { Auth } from "../route/auth.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
-import {
-  HttpTransport,
-  type Transport,
-  type TransportExecution,
-  type TransportPrepareInput,
-} from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
+import type { Transport, TransportExecution, TransportPrepareInput } from "../route/transport/index.js"
 import {
   AIError,
   ContentPolicyError,
   InvalidProviderOutputError,
-  LLMEvent,
+  StreamEvent,
   ProviderID,
   Usage,
   type LLMRequest,
   type ProviderMetadata,
+  type SystemMessage,
+  type ToolDefinition,
+  type ToolEntry,
   type ToolResultPart,
 } from "../schema/index.js"
+import { foldTools, type ToolUpdateEncoding } from "../tool-updates.js"
 import { Media } from "../media.js"
 import { classifyProviderFailure, providerErrorMessage } from "../provider-error.js"
 import { encodeJson } from "../utils/json.js"
@@ -49,7 +47,7 @@ const Options = Schema.Struct({
   safetySettings: lenient(Schema.Array(GeminiGenerateContent.SafetySetting)),
 })
 export type OptionsInput = typeof Options.Encoded
-export type ProviderOptionsInput = OptionsInput
+export type NativeOptionsInput = OptionsInput
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
 
 // =============================================================================
@@ -63,6 +61,21 @@ const MediaContent = Schema.Struct({
   mime_type: Schema.String,
 })
 const Content = Schema.Union([Text, MediaContent])
+const FunctionTool = Schema.Struct({
+  type: Schema.Literal("function"),
+  name: Schema.String,
+  description: Schema.String,
+  parameters: JsonObject,
+})
+const SystemInputStep = Schema.Struct({
+  type: Schema.Literal("system_input"),
+  content: Schema.optional(Schema.Array(Text)),
+  removed_tools: Schema.optional(
+    Schema.Array(Schema.Struct({ type: Schema.Literal("function"), name: Schema.String })),
+  ),
+  added_tools: Schema.optional(Schema.Array(FunctionTool)),
+})
+type SystemInputStep = typeof SystemInputStep.Type
 const InputStep = Schema.Union([
   Schema.Struct({ type: Schema.Literals(["user_input", "model_output"]), content: Schema.Array(Content) }),
   Schema.Struct({
@@ -84,6 +97,7 @@ const InputStep = Schema.Union([
     result: Schema.Unknown,
     is_error: Schema.optional(Schema.Boolean),
   }),
+  SystemInputStep,
 ])
 type InputStep = typeof InputStep.Type
 const ToolChoice = Schema.Union([
@@ -100,16 +114,7 @@ const Body = Schema.Struct({
   system_instruction: Schema.optional(Schema.String),
   service_tier: Schema.optional(Schema.String),
   safety_settings: Schema.optional(Schema.Array(Schema.Struct({ type: Schema.String, threshold: Schema.String }))),
-  tools: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        type: Schema.Literal("function"),
-        name: Schema.String,
-        description: Schema.String,
-        parameters: JsonObject,
-      }),
-    ),
-  ),
+  tools: Schema.optional(Schema.Array(FunctionTool)),
   generation_config: Schema.Struct({
     max_output_tokens: Schema.optional(Schema.Number),
     temperature: Schema.optional(Schema.Number),
@@ -147,7 +152,13 @@ const OutputStep = Schema.Struct({
   content: Schema.optional(Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) }))),
 })
 type OutputStep = typeof OutputStep.Type
-const KNOWN_DELTA_TYPES = new Set(["text", "arguments_delta", "thought_signature", "thought_summary"])
+const KNOWN_DELTA_TYPES = new Set([
+  "text",
+  "text_annotation_delta",
+  "arguments_delta",
+  "thought_signature",
+  "thought_summary",
+])
 const UnknownDelta = Schema.Struct({
   type: Schema.String.check(Schema.makeFilter((type) => !KNOWN_DELTA_TYPES.has(type))),
 }).pipe(
@@ -158,6 +169,8 @@ const UnknownDelta = Schema.Struct({
 )
 const Delta = Schema.Union([
   Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
+  // Citation/annotation metadata is outside this basic text surface.
+  Schema.Struct({ type: Schema.Literal("text_annotation_delta") }),
   Schema.Struct({ type: Schema.Literal("arguments_delta"), arguments: Schema.String }),
   Schema.Struct({ type: Schema.Literal("thought_signature"), signature: Schema.String }),
   Schema.Struct({ type: Schema.Literal("thought_summary"), content: Text }),
@@ -237,7 +250,7 @@ interface ParserState {
   readonly steps: Partial<Record<number, OutputStep>>
   readonly tools: ToolStream.State<number>
 }
-type StepResult = readonly [ParserState, ReadonlyArray<LLMEvent>]
+type StepResult = readonly [ParserState, ReadonlyArray<StreamEvent>]
 
 // =============================================================================
 // Request Body Construction
@@ -286,13 +299,28 @@ const signature = (metadata: ProviderMetadata | undefined, key: string) => {
 
 const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
   const steps: InputStep[] = []
-  const key = request.model.route.providerMetadataKey ?? request.model.provider
+  const key = Api.record(request.model.api).metadataKey ?? request.model.provider
+  const native = supportsSystemUpdates(request)
+  // Updates since the last model step go out as one `system_input`, since Google accepts only one per turn.
+  const held: SystemMessage[] = []
+  let tools = request.tools
+  const release = Effect.fnUntraced(function* () {
+    if (held.length === 0) return
+    const update = yield* lowerSystemInput(held.splice(0), tools)
+    tools = update.tools
+    if (update.step) placeSystemInput(steps, update.step)
+  })
   for (const message of request.messages) {
     if (message.role === "system") {
+      if (native) {
+        held.push(message)
+        continue
+      }
       const part = yield* ProviderShared.wrappedSystemUpdate("Google Interactions", message)
       steps.push({ type: "user_input", content: [{ type: "text", text: part.text }] })
       continue
     }
+    if (message.role === "assistant" && message.content.length > 0) yield* release()
     const start = steps.length
     // Consecutive ordinary content remains one native message; tools and thoughts retain their chronology.
     const append = (content: typeof Content.Type) => {
@@ -353,8 +381,76 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
       )
     }
   }
+  yield* release()
   return steps
 })
+
+const supportsSystemUpdates = (request: LLMRequest) => request.model.capabilities?.systemUpdates === true
+
+// Google rejects a `system_input` unless it directly precedes a `user_input` and follows a model step or starts the
+// input; one right after a `function_result` fails even with a `user_input` after it (live probes, HTTP 400). So the
+// updates before a model step go just before the user inputs that end its turn, or, mid tool loop, after a placeholder
+// `model_output` and before a "Continue." `user_input`, the shape the probes validated (obeyed every time, cache kept).
+// Tool history normalization answers every call before the next model step, so a spot always exists. Placement depends
+// only on history, so a replay sends the same bytes.
+const placeSystemInput = (steps: InputStep[], update: SystemInputStep) => {
+  const at = steps.findLastIndex((step) => step.type !== "user_input") + 1
+  steps.splice(
+    at,
+    0,
+    ...(steps[at - 1]?.type === "function_result" ? [{ type: "model_output" as const, content: [textPart("…")] }] : []),
+    update,
+    ...(at === steps.length ? [{ type: "user_input" as const, content: [textPart("Continue.")] }] : []),
+  )
+}
+
+// Google processes `removed_tools` before `added_tools`, and re-adding an active name fails, so a redefinition is a
+// removal plus an addition. Merged updates send their net change.
+const lowerSystemInput = Effect.fnUntraced(function* (
+  updates: ReadonlyArray<SystemMessage>,
+  before: ReadonlyArray<ToolEntry>,
+) {
+  const content = (yield* Effect.forEach(updates, (update) =>
+    ProviderShared.systemUpdateText("Google Interactions", update),
+  )).flatMap((parts) => parts.map((part) => textPart(part.text)))
+  const tools = updates.reduce(
+    (current, update) => (update.tools ? foldTools(current, update.tools.add, update.tools.remove) : current),
+    before,
+  )
+  const added = new Set(updates.flatMap((update) => update.tools?.add.map((tool) => tool.name) ?? []))
+  const removed = ProviderShared.flattenTools(before).filter(
+    (tool) => added.has(tool.name) || !tools.some((next) => next.name === tool.name),
+  )
+  const additions = ProviderShared.flattenTools(tools).filter((tool) => added.has(tool.name))
+  if (content.length === 0 && removed.length === 0 && additions.length === 0) return { tools }
+  return {
+    tools,
+    step: {
+      type: "system_input" as const,
+      content: content.length ? content : undefined,
+      removed_tools: removed.length
+        ? removed.map((tool) => ({ type: "function" as const, name: tool.name }))
+        : undefined,
+      added_tools: additions.length ? additions.map(lowerTool) : undefined,
+    },
+  }
+})
+
+const textPart = (value: string) => ({ type: "text" as const, text: value })
+
+const lowerTool = (tool: ToolDefinition) => ({
+  type: "function" as const,
+  name: tool.name,
+  description: tool.description,
+  parameters: tool.inputSchema,
+})
+
+// Only function tools can be added or removed in place; changing a hosted one folds as before.
+const toolUpdates = {
+  kinds: ["add", "remove", "replace"],
+  placeable: supportsSystemUpdates,
+  declarable: (tool) => ProviderShared.flattenTools([tool]).every((definition) => definition.native === undefined),
+} satisfies ToolUpdateEncoding
 
 const lowerToolResult = Effect.fnUntraced(function* (part: ToolResultPart) {
   if (part.result.type === "json" && ProviderShared.isRecord(part.result.value)) return part.result.value
@@ -367,7 +463,7 @@ const lowerToolResult = Effect.fnUntraced(function* (part: ToolResultPart) {
 })
 
 const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* decodeOptions(request.providerOptions ?? {})
+  const options = yield* decodeOptions(request.native ?? {})
   const definitions = ProviderShared.flattenTools(request.tools)
   if (definitions.some((tool) => tool.native !== undefined))
     return yield* ProviderShared.invalidRequest("Google Interactions hosted tools are not supported")
@@ -378,7 +474,7 @@ const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (reque
   const choice =
     request.toolChoice === undefined
       ? undefined
-      : yield* ProviderShared.matchToolChoice(ADAPTER, request.toolChoice, {
+      : ProviderShared.matchToolChoice(request.toolChoice, {
           auto: () => "auto" as const,
           none: () => "none" as const,
           required: () => "any" as const,
@@ -397,14 +493,7 @@ const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (reque
       type: setting.category.replace(/^HARM_CATEGORY_/, "").toLowerCase(),
       threshold: setting.threshold.toLowerCase(),
     })),
-    tools: definitions.length
-      ? definitions.map((tool) => ({
-          type: "function" as const,
-          name: tool.name,
-          description: tool.description,
-          parameters: tool.inputSchema,
-        }))
-      : undefined,
+    tools: definitions.length ? definitions.map(lowerTool) : undefined,
     generation_config: {
       max_output_tokens: request.maxTokens,
       temperature: request.temperature,
@@ -468,8 +557,8 @@ const mapUsage = (usage: RawUsage | undefined, key: string, continued: ParserSta
 const blockID = (state: ParserState, index: number) => (state.hop === 0 ? String(index) : `${state.hop}:${index}`)
 
 const onStart = Effect.fnUntraced(function* (state: ParserState, index: number, step: OutputStep) {
-  const events: LLMEvent[] = []
-  let lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+  const events: StreamEvent[] = []
+  let lifecycle = Lifecycle.start(state.lifecycle)
   let tools = state.tools
   const id = blockID(state, index)
   if (step.type === "thought") {
@@ -495,7 +584,7 @@ const onStart = Effect.fnUntraced(function* (state: ParserState, index: number, 
       providerMetadata: metadata(state, step),
       input: step.arguments && Object.keys(step.arguments).length ? encodeJson(step.arguments) : "",
     })
-    events.push(LLMEvent.toolInputStart({ id: step.id, name: step.name, providerMetadata: metadata(state, step) }))
+    events.push(StreamEvent.toolInputStart({ id: step.id, name: step.name, providerMetadata: metadata(state, step) }))
   } else
     return yield* ProviderShared.eventError(ADAPTER, `Unsupported Interactions step: ${step.type}`, encodeJson(step))
   return [
@@ -514,12 +603,14 @@ const onDelta = Effect.fnUntraced(function* (state: ParserState, index: number, 
   const step = state.steps[index]
   if (!step)
     return yield* ProviderShared.eventError(ADAPTER, "Interactions delta without step.start", encodeJson(delta))
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   if (delta.type === "text" && step.type === "model_output")
     return [
       { ...state, lifecycle: Lifecycle.textDelta(state.lifecycle, events, blockID(state, index), delta.text) },
       events,
     ] satisfies StepResult
+  if (delta.type === "text_annotation_delta" && step.type === "model_output")
+    return [state, events] satisfies StepResult
   if (delta.type === "thought_summary" && step.type === "thought")
     return [
       {
@@ -561,7 +652,7 @@ const onDelta = Effect.fnUntraced(function* (state: ParserState, index: number, 
 const onStop = Effect.fnUntraced(function* (state: ParserState, index: number) {
   const step = state.steps[index]
   if (!step) return yield* ProviderShared.eventError(ADAPTER, "Interactions step.stop without step.start")
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   if (step.type === "thought")
     return [
       {
@@ -676,15 +767,13 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: Event | Nex
       const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
       const events = [...pending.events]
       const lifecycle = Lifecycle.finish(state.lifecycle, events, {
-        reason: {
-          normalized:
-            interaction.status === "requires_action" || (interaction.status === "completed" && state.hasToolCalls)
-              ? "tool-calls"
-              : interaction.status === "incomplete"
-                ? "length"
-                : "stop",
-          raw: interaction.status,
-        },
+        reason:
+          interaction.status === "requires_action" || (interaction.status === "completed" && state.hasToolCalls)
+            ? "tool-calls"
+            : interaction.status === "incomplete"
+              ? "length"
+              : "stop",
+        raw: interaction.status,
         usage: mapUsage(interaction.usage ?? state.usage, state.metadataKey, state.continuedUsage),
         providerMetadata: { [state.metadataKey]: { interactionId: interaction.id } },
       })
@@ -718,7 +807,7 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
   prepare: (input) => sse.prepare(input).pipe(Effect.map((http) => ({ http, input }))),
   execute: (prepared, request, runtime) =>
     Effect.gen(function* () {
-      const label = `${request.model.provider}/${request.model.route.id}`
+      const label = `${request.model.provider}/${request.model.api.name}`
       const raw = new WeakMap<object, string>()
       const respond = (
         execution: TransportExecution<string>,
@@ -871,11 +960,12 @@ export const protocol = Protocol.make({
   id: ADAPTER,
   sanitizer: "gemini",
   body: { schema: Body, from: fromRequest },
+  toolUpdates,
   stream: {
     event: Schema.Union([Schema.instanceOf(NextRequest), Schema.toType(Event), WireEvent]),
     initial: (request): ParserState => ({
-      route: `${request.model.provider}/${request.model.route.id}`,
-      metadataKey: request.model.route.providerMetadataKey ?? request.model.provider,
+      route: `${request.model.provider}/${request.model.api.name}`,
+      metadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
       lifecycle: Lifecycle.initial(),
       hop: 0,
       hasToolCalls: false,
@@ -891,14 +981,7 @@ export const protocol = Protocol.make({
   },
 })
 
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "google",
-  providerMetadataKey: "google",
-  protocol,
-  endpoint: Endpoint.path("/interactions", { baseURL: DEFAULT_BASE_URL }),
-  auth: Auth.none,
-  transport,
-})
+/** The Google Interactions API, which any host binds with its own base URL and auth. */
+export const api = Api.http({ name: "interactions", kind: "language", protocol, path: "/interactions", transport })
 
 export * as GoogleInteractions from "./google-interactions.js"

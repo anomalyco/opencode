@@ -176,24 +176,22 @@ describe("PersistentPty pipe processes", () => {
         })
 
         yield* pty.setPipeMetadata(created.id, { id: "sh_test", status: "killed" })
-        expect((yield* pty.getPipe(created.id)).metadata).toEqual({ id: "sh_test", status: "killed" })
-        expect((yield* pty.listPipes()).map((item) => item.id)).toEqual([created.id])
+        expect(yield* pty.listPipes()).toEqual([
+          expect.objectContaining({ id: created.id, metadata: { id: "sh_test", status: "killed" } }),
+        ])
 
         const waiting = yield* pty.waitPipe(created.id).pipe(Effect.forkScoped({ startImmediately: true }))
         yield* pty.signalPipe(created.id, "SIGTERM")
         expect(yield* Fiber.join(waiting)).toMatchObject({ exitCode: undefined, signal: "SIGTERM", outputLines: 0 })
         // A finished process answers a later wait at once and keeps its record until it is terminated.
         expect((yield* pty.waitPipe(created.id)).signal).toBe("SIGTERM")
-        expect((yield* pty.getPipe(created.id)).lifecycle).toEqual({
+        expect((yield* pty.listPipes())[0]?.lifecycle).toEqual({
           status: "exited",
           exitCode: undefined,
           signal: "SIGTERM",
         })
 
         yield* pty.terminatePipe(created.id)
-        expect(yield* Effect.flip(pty.getPipe(created.id))).toEqual(
-          new PersistentPty.ProcessNotFoundError({ processID: created.id }),
-        )
         expect(yield* pty.listPipes()).toEqual([])
       }).pipe(Effect.provide(layer(daemon)))
     }),

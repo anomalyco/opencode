@@ -33,10 +33,11 @@ export function busyCounts(input: {
   }
 }
 
-// The tab the picker opens on when nothing asks for one: the first that has something running, else Subagents.
+// The tab the picker opens on when nothing asks for one: Subagents while one runs, even under the Code Mode script
+// that started it, then Scripts, then Shell, else Subagents.
 export function busyTab(input: { scripts: number; subagents: number; shells: number }) {
-  if (input.scripts) return "scripts"
   if (input.subagents) return "subagents"
+  if (input.scripts) return "scripts"
   if (input.shells) return "shell"
   return "subagents"
 }

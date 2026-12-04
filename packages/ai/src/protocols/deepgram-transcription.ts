@@ -1,8 +1,8 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
+import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
-import { mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
 import { TranscriptionModel, TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
 import { ProviderShared } from "./shared.js"
 import { MediaInput } from "./utils/media-input.js"
@@ -90,7 +90,7 @@ const query = (request: Request) =>
         diarize_model: request.diarize === true ? "latest" : undefined,
         utterances: request.diarize === true || request.timestamps === "segment" ? true : undefined,
       },
-      request.providerOptions,
+      request.native,
     ) ?? {},
   )
 
@@ -155,7 +155,7 @@ const decodeResponse = Effect.fn("DeepgramTranscription.decodeResponse")(functio
     })),
     language: channel?.detected_language?.toLowerCase(),
     durationSeconds: duration,
-    usage: duration === undefined ? undefined : { type: "seconds", seconds: duration },
+    usage: duration === undefined ? undefined : new Usage({ audio: { input: { seconds: duration } } }),
     providerMetadata: requestID === undefined ? undefined : { deepgram: { requestId: requestID } },
   })
 })
@@ -170,10 +170,15 @@ export const protocol = MediaProtocol.inline<Request, TranscriptionResponse>(rou
   response: { decode: decodeResponse },
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  TranscriptionModel.fromRoute<DeepgramTranscriptionOptions>({ protocol, baseURL: DEFAULT_BASE_URL, path: PATH }, input)
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "deepgram-transcription",
+  kind: "transcription",
+  protocol,
+  path: PATH,
+})
 
 export const DeepgramTranscription = {
   protocol,
-  model,
+  api,
 } as const
