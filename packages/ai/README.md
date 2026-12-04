@@ -975,7 +975,7 @@ asset into owned bytes before the provider URL expires. These methods are the Ef
 `for await (const chunk of ai.chunks(asset))` reads its bytes as they download (`asset.stream()` in Effect). Construct assets with `Media.bytes`, `Media.base64`,
 `Media.url`, `Media.ref(provider, id)`, `Media.fromDataUrl`, or `Media.file(path)`.
 
-File inputs (message `media` parts, image `images`, decision `media` parts) also take plain data: a `Uint8Array`,
+File inputs (message `media` parts, image `images`, decision `media` parts, transcription `audio`) also take plain data: a `Uint8Array`,
 `ArrayBuffer`, `URL`, or a string holding a data URL, an http(s) URL or base64. Bytes and base64 are sniffed from
 magic bytes; pass `mediaType` when that fails:
 
