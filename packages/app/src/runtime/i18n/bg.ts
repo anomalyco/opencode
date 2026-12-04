@@ -967,7 +967,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode е свързан",
   "provider.connect.console.noModels":
     "Акаунтът ви е свързан, но това работно пространство в Console няма налични модели. Проверете настройките му в Console и обновете.",
-  "provider.connect.console.modelsLoading": "Моделите ви все още се зареждат. Обновете, за да проверите отново.",
   "provider.connect.console.refresh": "Обновяване на моделите",
   "provider.connect.console.openingBrowser": "Отваряне на браузъра",
   "provider.connect.remote.label": "на {{server}}",
@@ -1389,8 +1388,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Вече се използва {{account}}.",
   "settings.providers.account.removed.title": "{{account}} е премахнат",
   "settings.providers.account.removed.description": "{{provider}} вече няма да използва този акаунт.",
-  "settings.providers.console.available.one": "{{count}} наличен доставчик",
-  "settings.providers.console.available.other": "{{count}} налични доставчици",
   "settings.providers.tag.account": "Акаунт",
   "settings.models.enableAll": "Активиране на всички модели",
   "settings.models.disableAll": "Деактивиране на всички модели",

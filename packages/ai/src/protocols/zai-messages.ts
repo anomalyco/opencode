@@ -17,11 +17,11 @@ const Body = Schema.Struct({
 })
 
 const fromRequest = Effect.fn("ZAIMessages.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.providerOptions ?? {})
+  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   // Z.AI accepts enabled thinking without Anthropic's mandatory token budget.
   const body = yield* AnthropicMessages.protocol.body.from({
     ...request,
-    providerOptions: { ...request.providerOptions, thinking: undefined },
+    native: { ...request.native, thinking: undefined },
   })
   return { ...body, thinking: options.thinking }
 })
@@ -42,6 +42,7 @@ export const api = Api.http({
   path: AnthropicMessages.PATH,
   framing: AnthropicMessages.framing,
   headers: () => ({ "anthropic-version": "2023-06-01" }),
+  cachePolicy: "auto",
 })
 
 export * as ZAIMessages from "./zai-messages.js"

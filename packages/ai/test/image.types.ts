@@ -11,7 +11,11 @@ import {
   type ImageStatus,
   Media,
 } from "../src/effect.js"
-import { Anthropic, Google, OpenAI, XAI, ZAI } from "../src/providers.js"
+import { Anthropic } from "../src/providers/anthropic.js"
+import { Google } from "../src/providers/google.js"
+import { OpenAI } from "../src/providers/openai.js"
+import { XAI } from "../src/providers/xai.js"
+import { ZAI } from "../src/providers/zai.js"
 
 type Requirements<T> = T extends Effect.Effect<infer _A, infer _E, infer R> ? R : never
 type Success<T> = T extends Effect.Effect<infer A, infer _E, infer _R> ? A : never
@@ -38,16 +42,16 @@ ai.image.generate({
   ],
   aspect: "16:9",
   resolution: "2K",
-  providerOptions: { imageSize: "2K", thinkingLevel: "HIGH", futureOption: true },
+  native: { imageSize: "2K", thinkingLevel: "HIGH", futureOption: true },
 })
 
-const googleProvider = Google.configure({ apiKey: "test" }).image("any-model-id")
+const googleProvider = Google.google({ apiKey: "test" }).model("any-model-id", { api: "google-images" })
 ai.image.generate({
   model: googleProvider,
   prompt: "A lighthouse",
   aspect: "16:9",
   resolution: "2K",
-  providerOptions: {
+  native: {
     seed: 7,
     thinkingLevel: "HIGH",
     includeThoughts: true,
@@ -58,22 +62,18 @@ ai.image.generate({
   model: googleProvider,
   prompt: "A lighthouse",
   resolution: "8K",
-  providerOptions: { thinkingLevel: "FUTURE" },
+  native: { thinkingLevel: "FUTURE" },
 })
-// @ts-expect-error Image generation options are request-scoped, not provider configuration.
-Google.configure({ image: { providerOptions: { thinkingLevel: "HIGH" } } })
 // @ts-expect-error Known Google string options retain their value kind.
-ai.image.generate({ model: googleProvider, prompt: "A lighthouse", providerOptions: { thinkingLevel: 2 } })
+ai.image.generate({ model: googleProvider, prompt: "A lighthouse", native: { thinkingLevel: 2 } })
 // @ts-expect-error Known Google numeric options retain their value kind.
-ai.image.generate({ model: googleProvider, prompt: "A lighthouse", providerOptions: { seed: "7" } })
+ai.image.generate({ model: googleProvider, prompt: "A lighthouse", native: { seed: "7" } })
 // @ts-expect-error Resolution tiers are strings.
 ai.image.generate({ model: googleProvider, prompt: "A lighthouse", resolution: 2 })
 // @ts-expect-error Known Google boolean options retain their value kind.
-ai.image.generate({ model: googleProvider, prompt: "A lighthouse", providerOptions: { includeThoughts: "yes" } })
+ai.image.generate({ model: googleProvider, prompt: "A lighthouse", native: { includeThoughts: "yes" } })
 
-const openai = OpenAI.image("gpt-image-2")
-// @ts-expect-error Image generation options are request-scoped, not provider configuration.
-OpenAI.configure({ image: { providerOptions: { quality: "medium" } } })
+const openai = OpenAI.openai().model("gpt-image-2", { api: "openai-images" })
 const futureOpenAIOptions: ImageModelOptions<typeof openai> = { quality: "future-quality" }
 void futureOpenAIOptions
 ai.image.generate({
@@ -81,7 +81,7 @@ ai.image.generate({
   prompt: "A lighthouse",
   images: [Media.url("https://example.com/source.png"), Media.ref("openai", "file_123")],
   n: 2,
-  providerOptions: {
+  native: {
     mask: Media.bytes(Uint8Array.from([1]), "image/png"),
     size: "2048x2048",
     outputFormat: "webp",
@@ -95,28 +95,26 @@ ai.image.generate({
   prompt: "A lighthouse",
   aspect: "16:9",
   resolution: "4K",
-  providerOptions: { quality: "future-quality" },
+  native: { quality: "future-quality" },
 })
-ai.image.generate({ model: openai, prompt: "A lighthouse", providerOptions: { outputFormat: "future-format" } })
-ai.image.generate({ model: openai, prompt: "A lighthouse", providerOptions: { native_future_option: true } })
+ai.image.generate({ model: openai, prompt: "A lighthouse", native: { outputFormat: "future-format" } })
+ai.image.generate({ model: openai, prompt: "A lighthouse", native: { native_future_option: true } })
 // @ts-expect-error Known OpenAI string options retain their value kind.
-ai.image.generate({ model: openai, prompt: "A lighthouse", providerOptions: { quality: 1 } })
+ai.image.generate({ model: openai, prompt: "A lighthouse", native: { quality: 1 } })
 // @ts-expect-error Known OpenAI numeric options retain their value kind.
-ai.image.generate({ model: openai, prompt: "A lighthouse", providerOptions: { outputCompression: "80" } })
+ai.image.generate({ model: openai, prompt: "A lighthouse", native: { outputCompression: "80" } })
 // @ts-expect-error Partial image counts are numeric.
-ai.image.stream({ model: openai, prompt: "A lighthouse", providerOptions: { partialImages: "1" } })
+ai.image.stream({ model: openai, prompt: "A lighthouse", native: { partialImages: "1" } })
 OpenAI.imageGeneration({ action: "future-action", quality: "future-quality", size: "2048x2048" })
 // @ts-expect-error Hosted image generation numeric options retain their value kind.
 OpenAI.imageGeneration({ partialImages: "2" })
 // @ts-expect-error Known Google-like options are inferred from the selected model.
-ai.image.generate({ model: google, prompt: "A lighthouse", providerOptions: { imageSize: "8K" } })
+ai.image.generate({ model: google, prompt: "A lighthouse", native: { imageSize: "8K" } })
 
 // @ts-expect-error Language models cannot be used for image requests.
-ai.image.generate({ model: Anthropic.configure({ apiKey: "test" }).model("claude-sonnet-4-5"), prompt: "A lighthouse" })
+ai.image.generate({ model: Anthropic.anthropic({ apiKey: "test" }).model("claude-sonnet-4-5"), prompt: "A lighthouse" })
 
-const xai = XAI.configure({ apiKey: "test" }).image("any-model-id")
-// @ts-expect-error Image generation options are request-scoped, not provider configuration.
-XAI.configure({ image: { providerOptions: { responseFormat: "b64_json" } } })
+const xai = XAI.xai({ apiKey: "test" }).model("any-model-id", { api: "xai-images" })
 ai.image.generate({
   model: xai,
   prompt: "A lighthouse",
@@ -124,7 +122,7 @@ ai.image.generate({
   n: 2,
   aspect: "16:9",
   resolution: "future-resolution",
-  providerOptions: {
+  native: {
     responseFormat: "future-format",
     future_option: true,
   },
@@ -132,31 +130,29 @@ ai.image.generate({
 ai.image.generate({
   model: xai,
   prompt: "A lighthouse",
-  providerOptions: { response_format: "b64_json", native_future_option: true },
+  native: { response_format: "b64_json", native_future_option: true },
 })
 // @ts-expect-error Common count is numeric.
 ai.image.generate({ model: xai, prompt: "A lighthouse", n: "2" })
 // @ts-expect-error Known xAI string options retain their value kind.
-ai.image.generate({ model: xai, prompt: "A lighthouse", providerOptions: { responseFormat: 2 } })
+ai.image.generate({ model: xai, prompt: "A lighthouse", native: { responseFormat: 2 } })
 
-const zai = ZAI.configure({ apiKey: "test" }).image("any-model-id")
-// @ts-expect-error Image generation options are request-scoped, not provider configuration.
-ZAI.configure({ image: { providerOptions: { quality: "hd" } } })
+const zai = ZAI.zai({ apiKey: "test" }).model("any-model-id", { api: "zai-images" })
 ai.image.generate({
   model: zai,
   prompt: "A lighthouse",
-  providerOptions: { quality: "future-quality", userID: "user-123", future_option: true },
+  native: { quality: "future-quality", userID: "user-123", future_option: true },
 })
-ai.image.generate({ model: zai, prompt: "A lighthouse", providerOptions: { user_id: "raw-user" } })
+ai.image.generate({ model: zai, prompt: "A lighthouse", native: { user_id: "raw-user" } })
 // @ts-expect-error Known Z.ai string options retain their value kind.
-ai.image.generate({ model: zai, prompt: "A lighthouse", providerOptions: { quality: 1 } })
+ai.image.generate({ model: zai, prompt: "A lighthouse", native: { quality: 1 } })
 // @ts-expect-error Known Z.ai user IDs retain their value kind.
-ai.image.generate({ model: zai, prompt: "A lighthouse", providerOptions: { userID: 1 } })
+ai.image.generate({ model: zai, prompt: "A lighthouse", native: { userID: 1 } })
 
 declare const generic: ImageModel<ImageOptions>
 const widenImage = <Options extends ImageOptions>(model: ImageModel<Options>): ImageModel => model
 void widenImage
-ai.image.generate({ model: generic, prompt: "A lighthouse", providerOptions: { arbitrary: true } })
+ai.image.generate({ model: generic, prompt: "A lighthouse", native: { arbitrary: true } })
 const explicitAsset: Media.Asset = Media.url("https://example.com/image.png")
 void explicitAsset
 
@@ -168,12 +164,12 @@ ai.image.generate({
 // @ts-expect-error Plain source objects must be lifted into `Media.Asset` first.
 ai.image.generate({ model: openai, prompt: "A lighthouse", images: [{ type: "bytes", data: new Uint8Array() }] })
 // @ts-expect-error Masks are media assets, not strings.
-ai.image.generate({ model: openai, prompt: "A lighthouse", providerOptions: { mask: "https://example.com/mask.png" } })
+ai.image.generate({ model: openai, prompt: "A lighthouse", native: { mask: "https://example.com/mask.png" } })
 
 const request = ai.image.request({
   model: google,
   prompt: "A lighthouse",
-  providerOptions: { imageSize: "1K", futureOption: true },
+  native: { imageSize: "1K", futureOption: true },
 })
 const typedRequest: ImageRequest<ImageModel<GoogleLikeOptions>> = request
 void typedRequest
@@ -198,5 +194,5 @@ ai.image.generate({ model: openai, prompt: "A lighthouse", size: "1024x1024" })
 ai.image.generate({ model: openai, prompt: "A lighthouse", aspect: "wide" })
 // @ts-expect-error Image requests do not expose metadata.
 ai.image.generate({ model: openai, prompt: "A lighthouse", metadata: { trace: true } })
-// @ts-expect-error `options` was renamed to `providerOptions`.
+// @ts-expect-error `options` was renamed to `native`.
 ai.image.generate({ model: openai, prompt: "A lighthouse", options: { quality: "hd" } })

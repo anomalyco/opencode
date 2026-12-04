@@ -150,7 +150,8 @@ export const SessionQuestionDockClassic: Component<{
   const language = useLanguage()
   const command = useCommand()
   const settings = useSettings()
-  const submitKey = settings.general.questionSubmitKey
+  // The New question UI sends with Enter, as the chat composer does; the submit key setting is the classic dock's.
+  const submitKey = (): QuestionSubmitKey => (props.composer ? "enter" : settings.general.questionSubmitKey())
 
   const form = createQuestionDock({
     ...(props.respond ? { respond: props.respond } : { sdk: useServerSDK() }),
@@ -246,10 +247,9 @@ export const SessionQuestionDockClassic: Component<{
 
   const last = createMemo(() => form.tab() >= total() - 1)
 
-  const showSendButton = () => !!props.composer && last()
+  const lastLabel = () => language.t(props.composer ? "ui.promptInput.send" : "ui.common.submit")
 
-  const advanceLabel = () =>
-    language.t(showSendButton() ? "ui.promptInput.send" : last() ? "ui.common.submit" : "ui.common.next")
+  const advanceLabel = () => (last() ? lastLabel() : language.t("ui.common.next"))
 
   const collapse = useSpring(
     () => (store.minimized ? 1 : 0),
@@ -534,6 +534,9 @@ export const SessionQuestionDockClassic: Component<{
     event.preventDefault()
 
     if (event.repeat) return
+
+    // A number answers a single-choice question: it picks and moves on, or sends on the last question.
+    if (/^[1-9]$/.test(event.key) && !multi()) return commit(index)
     selectOption(index)
   }
 
@@ -589,6 +592,7 @@ export const SessionQuestionDockClassic: Component<{
         return
       }
 
+      if (props.composer && !multi()) return commit(index)
       selectOption(index)
       focus(index)
 
@@ -663,7 +667,7 @@ export const SessionQuestionDockClassic: Component<{
   const answerFieldFocused = () => !!props.composer && document.activeElement === customInput
 
   const enterAnswer = () => {
-    const active = activeOption()
+    const active = document.activeElement === optionsRef ? activeOption() : undefined
 
     if (active !== undefined) return commit(active)
     next()
@@ -1024,38 +1028,23 @@ export const SessionQuestionDockClassic: Component<{
                   </>
                 }
               >
-                <Show
-                  when={props.composer}
-                  fallback={
-                    <Button
-                      variant={last() ? "contrast" : "neutral"}
-                      size="large"
-                      disabled={sending()}
-                      onClick={next}
-                      aria-label={advanceLabel()}
-                      aria-keyshortcuts={shortcuts().aria}
-                    >
-                      <span data-slot="question-advance-labels" aria-hidden="true">
-                        <span data-slot="question-advance-label" data-active={!last()}>
-                          {language.t("ui.common.next")}
-                        </span>
-                        <span data-slot="question-advance-label" data-active={last()}>
-                          {language.t("ui.common.submit")}
-                        </span>
-                      </span>
-                    </Button>
-                  }
+                <Button
+                  variant={last() ? (props.composer ? "submit" : "contrast") : "neutral"}
+                  size={props.composer ? "normal" : "large"}
+                  disabled={sending()}
+                  onClick={next}
+                  aria-label={advanceLabel()}
+                  aria-keyshortcuts={shortcuts().aria}
                 >
-                  <IconButton
-                    icon={<Icon name={showSendButton() ? "arrow-up" : "arrow-right"} />}
-                    variant={showSendButton() ? "submit" : "neutral"}
-                    size="large"
-                    disabled={sending()}
-                    onClick={next}
-                    aria-label={advanceLabel()}
-                    aria-keyshortcuts={shortcuts().aria}
-                  />
-                </Show>
+                  <span data-slot="question-advance-labels" aria-hidden="true">
+                    <span data-slot="question-advance-label" data-active={!last()}>
+                      {language.t("ui.common.next")}
+                    </span>
+                    <span data-slot="question-advance-label" data-active={last()}>
+                      {lastLabel()}
+                    </span>
+                  </span>
+                </Button>
               </Tooltip>
             </div>
           </>
@@ -1119,7 +1108,7 @@ export const SessionQuestionDockClassic: Component<{
                 submit={submitKey()}
                 ref={(el) => (optsRef[i()] = el)}
                 onFocus={() => setStore("focus", i())}
-                onClick={() => selectOption(i())}
+                onClick={() => (props.composer && !multi() ? commit(i()) : selectOption(i()))}
                 onCommit={() => commit(i())}
               />
             )}

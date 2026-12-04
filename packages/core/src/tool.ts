@@ -29,12 +29,14 @@ import { CodeMode } from "@opencode/codemode"
 import { Tool } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
 import { isRecord } from "@opencode/util/record"
-import { Context, Effect, Exit, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Agent } from "./agent.js"
 import { Bus } from "./bus.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
 import { CodeModeJob } from "./codemode/job.js"
+import { CodeModeSnapshotFile } from "./codemode/snapshot-file.js"
+import { CodeModeSnapshots } from "./codemode/snapshots.js"
 import { CodeModeTool } from "./codemode/tool.js"
 import { Flag } from "./flag.js"
 import { Image } from "./image.js"
@@ -171,6 +173,7 @@ const layer = Layer.effect(
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
     const bus = yield* Bus.Service
+    const snapshots = yield* CodeModeSnapshots.Service
 
     type NormalizedItem = Tool.Content | "decode" | "size"
     const normalizeImages = Effect.fnUntraced(function* (content: ReadonlyArray<Tool.Content>) {
@@ -292,9 +295,10 @@ const layer = Layer.effect(
       const { handoff, nested, ...rest } = context
       const phases = Tool.durablePhases(tool.execute)
       // A direct durable call runs its phases here, to save its data on the running part for a restarted server to
-      // wait on. Nested and Code Mode calls run the durable execute itself, which cancels on any failure.
+      // wait on. Nested and Code Mode calls, and every call without full_codemode, run the durable execute itself,
+      // which cancels on any failure.
       const runnable =
-        phases === undefined || context.codemode === true || nested === true
+        phases === undefined || context.codemode === true || nested === true || !flags.current().full_codemode.enabled
           ? tool
           : { ...tool, execute: (decoded: unknown, call: Tool.Context) => runDurable(phases, decoded, call, handoff) }
       const execution = yield* execute(runnable, input, { ...rest, tool: calls(reachable, context) }).pipe(
@@ -326,7 +330,8 @@ const layer = Layer.effect(
             (saved) =>
               restore(Effect.suspend(() => phases.wait(data, context))).pipe(
                 Effect.onExit((exit) =>
-                  Exit.isSuccess(exit) || (Exit.isSuccess(saved) && handoff?.() === true)
+                  Exit.isSuccess(exit) ||
+                  (Cause.hasInterruptsOnly(exit.cause) && Exit.isSuccess(saved) && handoff?.() === true)
                     ? Effect.void
                     : Effect.ignoreCause(Effect.suspend(() => phases.cancel(data))),
                 ),
@@ -706,9 +711,10 @@ const layer = Layer.effect(
               if (codemode && (name === "execute" || found)) {
                 // Like an execute program, it moves to the background when it runs long.
                 const run = (ctx: Tool.Context) =>
-                  found
+                  (found
                     ? executeTool(found.registration, found.id, event.input, { ...ctx, codemode: true }, reachable)
                     : executeTool(codemode.tool, name, event.input, ctx, reachable)
+                  ).pipe(Effect.provideService(CodeModeSnapshots.Service, snapshots))
                 const background = yield* CodeModeJob.Current
                 if (!background) return yield* run(context)
                 if (found) return yield* background(context, run)
@@ -899,5 +905,5 @@ function namespaceError(name: string) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, Image.node, Permission.node, Flag.node, Bus.node],
+  deps: [PluginHooks.node, Image.node, Permission.node, Flag.node, Bus.node, CodeModeSnapshotFile.node],
 })

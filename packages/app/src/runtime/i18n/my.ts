@@ -967,7 +967,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode ချိတ်ဆက်ပြီးပါပြီ",
   "provider.connect.console.noModels":
     "သင့်အကောင့် ချိတ်ဆက်ပြီးပါပြီ၊ သို့သော် ဤ Console အလုပ်နေရာတွင် ရရှိနိုင်သော မော်ဒယ်မရှိပါ။ Console တွင် ၎င်း၏ သတ်မှတ်ချက်များကို စစ်ဆေးပြီးနောက် ပြန်လည်ရယူပါ။",
-  "provider.connect.console.modelsLoading": "သင့်မော်ဒယ်များကို ဖွင့်နေဆဲဖြစ်သည်။ ထပ်စစ်ရန် ပြန်လည်ရယူပါ။",
   "provider.connect.console.refresh": "မော်ဒယ်များကို ပြန်လည်ရယူရန်",
   "provider.connect.console.openingBrowser": "ဘရောက်ဇာကို ဖွင့်နေသည်",
   "provider.connect.remote.label": "{{server}} ပေါ်တွင်",
@@ -1389,8 +1388,6 @@ export const dict = {
   "settings.providers.account.switched.description": "ယခု {{account}} ကို အသုံးပြုနေသည်။",
   "settings.providers.account.removed.title": "{{account}} ကို ဖယ်ရှားပြီးပါပြီ",
   "settings.providers.account.removed.description": "{{provider}} သည် ဤအကောင့်ကို အသုံးပြုတော့မည် မဟုတ်ပါ။",
-  "settings.providers.console.available.one": "ဝန်ဆောင်မှုပေးသူ {{count}} ခု ရရှိနိုင်သည်",
-  "settings.providers.console.available.other": "ဝန်ဆောင်မှုပေးသူ {{count}} ခု ရရှိနိုင်သည်",
   "settings.providers.tag.account": "အကောင့်",
   "settings.models.enableAll": "မော်ဒယ်အားလုံးကို ဖွင့်ရန်",
   "settings.models.disableAll": "မော်ဒယ်အားလုံးကို ပိတ်ရန်",

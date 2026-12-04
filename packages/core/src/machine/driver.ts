@@ -220,9 +220,14 @@ export interface Interface {
   ) => Effect.Effect<UpdateResult, InvalidVersion | UpdateFailed | UpdateTimeout | NotSent | Unknown>
 }
 
-type Reply = Extract<FromWorker, { type: "fs" }>
-type PeerReply = Extract<FromWorker, { type: "peer" }>
+type RpcReply = Extract<FromWorker, { type: "fs" | "stdin" | "peer" | "update" }>
 type UpdateReply = Extract<FromWorker, { type: "update" }>
+
+interface Pending {
+  readonly stdinProcess?: ProcessID
+  readonly deliver: (message: RpcReply) => boolean
+  readonly fail: (error: Unknown) => void
+}
 
 interface Link {
   readonly describe: Connection["describe"]
@@ -230,13 +235,8 @@ interface Link {
   readonly hello: Hello
   readonly send: Connection["send"]
   readonly lost: Deferred.Deferred<void>
-  /** File calls sent on this connection and not yet answered. */
-  readonly calls: Map<number, Deferred.Deferred<Reply, Unknown>>
-  readonly inputs: Map<number, { id: ProcessID; reply: Deferred.Deferred<void, Error> }>
-  /** Peer requests sent on this connection and not yet answered. */
-  readonly peers: Map<number, Deferred.Deferred<PeerReply, Unknown>>
-  /** Updates sent on this connection and not yet answered. */
-  readonly updates: Map<number, Deferred.Deferred<UpdateReply, Unknown>>
+  /** Requests sent on this connection and not yet answered (file calls, stdin writes, peer requests, updates). */
+  readonly pending: Map<number, Pending>
   readonly links: Set<PeerLink>
   /** What `busy` was last told, so it hears only of changes. */
   told?: boolean
@@ -274,13 +274,7 @@ export const make = (id: Environment.ID): Interface => {
   const report = () => {
     const current = link()
     if (!current?.busy) return
-    const busy =
-      processes.size > 0 ||
-      current.calls.size > 0 ||
-      current.inputs.size > 0 ||
-      current.peers.size > 0 ||
-      current.updates.size > 0 ||
-      current.links.size > 0
+    const busy = processes.size > 0 || current.pending.size > 0 || current.links.size > 0
     if (current.told === busy) return
     current.told = busy
     current.busy(busy)
@@ -309,12 +303,34 @@ export const make = (id: Environment.ID): Interface => {
   const lose = (current: Link) => {
     if (link() === current) state = disconnected
     Deferred.doneUnsafe(current.lost, Effect.void)
-    current.calls.forEach((call) => Deferred.doneUnsafe(call, Effect.fail(new Unknown({ machine: id }))))
-    current.inputs.forEach((input) => Deferred.doneUnsafe(input.reply, Effect.fail(new Unknown({ machine: id }))))
-    current.inputs.clear()
-    current.peers.forEach((reply) => Deferred.doneUnsafe(reply, Effect.fail(new Unknown({ machine: id }))))
-    current.updates.forEach((reply) => Deferred.doneUnsafe(reply, Effect.fail(new Unknown({ machine: id }))))
+    const error = new Unknown({ machine: id })
+    current.pending.forEach((entry) => entry.fail(error))
+    current.pending.clear()
     current.links.clear()
+  }
+
+  const sendRequest = <A, E = never>(
+    current: Link,
+    message: (requestID: number) => ToWorker,
+    match: (msg: RpcReply) => Effect.Effect<A, E> | undefined,
+    stdinProcess?: ProcessID,
+  ) => {
+    const requestID = ++req
+    const reply = Deferred.makeUnsafe<A, E | Unknown>()
+    current.pending.set(requestID, {
+      stdinProcess,
+      deliver: (msg) => {
+        const outcome = match(msg)
+        if (!outcome) return false
+        // Removed here, not when the waiter resumes, so a later frame with the same `req` is not matched again.
+        current.pending.delete(requestID)
+        Deferred.doneUnsafe(reply, outcome)
+        return true
+      },
+      fail: (error) => Deferred.doneUnsafe(reply, Effect.fail(error)),
+    })
+    current.send(message(requestID))
+    return Deferred.await(reply).pipe(Effect.ensuring(Effect.sync(() => current.pending.delete(requestID))))
   }
 
   const settleGone = (process: Process, error: Error) => {
@@ -350,10 +366,7 @@ export const make = (id: Environment.ID): Interface => {
         hello: connection.hello,
         send: connection.send,
         lost: Deferred.makeUnsafe(),
-        calls: new Watched(report),
-        inputs: new Watched(report),
-        peers: new Watched(report),
-        updates: new Watched(report),
+        pending: new Watched(report),
         links: new WatchedSet(report, connection.hello.links),
       }
       const restarted = connection.hello.instance !== instance
@@ -404,15 +417,7 @@ export const make = (id: Environment.ID): Interface => {
   const updated = (current: Link, message: UpdateReply) =>
     Effect.suspend(() => {
       if (link() !== current) return Effect.void
-      if (message.req !== undefined) {
-        const reply = current.updates.get(message.req)
-        // Removed here, not when the waiter resumes, so a frame read before then with the same `req` counts as progress.
-        if (reply) {
-          current.updates.delete(message.req)
-          Deferred.doneUnsafe(reply, Effect.succeed(message))
-          return Effect.void
-        }
-      }
+      if (message.req !== undefined && current.pending.get(message.req)?.deliver(message)) return Effect.void
       if (!message.ok)
         return Effect.logWarning(
           `${id}'s worker update failed: ${message.message ?? message.reason ?? "no reason given"}`,
@@ -422,21 +427,8 @@ export const make = (id: Environment.ID): Interface => {
 
   const receive = (current: Link, message: Exclude<FromWorker, Hello | UpdateReply>) => {
     if (link() !== current) return
-    if (message.type === "stdin") {
-      const input = current.inputs.get(message.req)
-      if (input?.id !== message.id) return
-      current.inputs.delete(message.req)
-      Deferred.doneUnsafe(input.reply, message.ok ? Effect.void : Effect.fail(new Error(message.message)))
-      return
-    }
-    if (message.type === "fs") {
-      const call = current.calls.get(message.req)
-      if (call) Deferred.doneUnsafe(call, Effect.succeed(message))
-      return
-    }
-    if (message.type === "peer") {
-      const reply = current.peers.get(message.req)
-      if (reply) Deferred.doneUnsafe(reply, Effect.succeed(message))
+    if (message.type === "stdin" || message.type === "fs" || message.type === "peer") {
+      current.pending.get(message.req)?.deliver(message)
       return
     }
     if (message.type === "peer-closed") {
@@ -450,15 +442,19 @@ export const make = (id: Environment.ID): Interface => {
         Deferred.doneUnsafe(process.started, Effect.succeed(message.pid))
         return
       case "failed":
-        // A refused start never ran, and a refused attach leaves no way to resume the process. A refused kill
+        // A refused start never ran. A refused attach can leave the process running on the worker, for one whose
+        // offline output outgrew its buffer, so it is killed and released before nothing tracks it. A refused kill
         // changes nothing: the exit still arrives through the attach, or the attach is refused too.
         if (message.request === "start") gone(message.id, process, new Error(message.message))
-        if (message.request === "attach")
+        if (message.request === "attach") {
+          current.send({ type: "kill", id: message.id, signal: "SIGKILL" })
+          current.send({ type: "release", id: message.id })
           gone(
             message.id,
             process,
             new ProcessLost({ machine: id, reason: { _tag: "Refused", detail: message.message } }),
           )
+        }
         return
       case "output": {
         if (!process.output) return
@@ -548,26 +544,27 @@ export const make = (id: Environment.ID): Interface => {
         const current = link()
         if (!current) return Effect.fail(platform("spawn")(notSent()))
         if (input.outputFile !== undefined && !current.hello.capabilities?.includes("output-file"))
-          return Effect.succeed(undefined)
+          return Effect.fail(
+            platform("spawn")(
+              new Error(`${id}'s worker does not support output-file; update opencode-worker on that machine`),
+            ),
+          )
         processes.set(processID, process)
         current.send(start)
         return Effect.succeed(current)
       }),
-      (started) =>
-        !started
-          ? Effect.void
-          : stop({ forceKillAfter: input.forceKillAfter ?? CrossSpawnSpawner.RELEASE_FORCE_KILL_AFTER }).pipe(
-              Effect.raceFirst(
-                Effect.suspend(() => {
-                  const current = link()
-                  return current ? Deferred.await(current.lost) : Effect.void
-                }),
-              ),
-              Effect.ignore,
-              Effect.ensuring(Effect.sync(() => processes.delete(processID))),
-            ),
+      () =>
+        stop({ forceKillAfter: input.forceKillAfter ?? CrossSpawnSpawner.RELEASE_FORCE_KILL_AFTER }).pipe(
+          Effect.raceFirst(
+            Effect.suspend(() => {
+              const current = link()
+              return current ? Deferred.await(current.lost) : Effect.void
+            }),
+          ),
+          Effect.ignore,
+          Effect.ensuring(Effect.sync(() => processes.delete(processID))),
+        ),
     )
-    if (!live) return undefined
     const pid = yield* Deferred.await(process.started).pipe(
       Effect.raceFirst(
         Deferred.await(live.lost).pipe(
@@ -612,7 +609,6 @@ export const make = (id: Environment.ID): Interface => {
         forceKillAfter: options.forceKillAfter,
         output: queues,
       })
-      if (!started) return yield* platform("spawn")(notSent())
       const processID = started.processID
       const process = started.process
       const stop = started.stop
@@ -621,13 +617,19 @@ export const make = (id: Environment.ID): Interface => {
         Effect.suspend(() => {
           const current = link()
           if (!current) return Effect.fail(notSent())
-          if ([...current.inputs.values()].some((pending) => pending.id === processID))
+          if ([...current.pending.values()].some((entry) => entry.stdinProcess === processID))
             return Effect.fail(new Error("stdin write already pending"))
-          const reply = Deferred.makeUnsafe<void, Error>()
-          const request = ++req
-          current.inputs.set(request, { id: processID, reply })
-          current.send({ type: "stdin", id: processID, req: request, data })
-          return Deferred.await(reply).pipe(Effect.ensuring(Effect.sync(() => current.inputs.delete(request))))
+          return sendRequest(
+            current,
+            (requestID) => ({ type: "stdin", id: processID, req: requestID, data }),
+            (msg) =>
+              msg.type === "stdin" && msg.id === processID
+                ? msg.ok
+                  ? Effect.void
+                  : Effect.fail(new Error(msg.message))
+                : undefined,
+            processID,
+          )
         }).pipe(
           Effect.mapError((cause) =>
             PlatformError.systemError({
@@ -719,7 +721,6 @@ export const make = (id: Environment.ID): Interface => {
         forceKillAfter: input.forceKillAfter,
         outputFile: input.outputFile,
       })
-      if (!started) return undefined
       return {
         pid: started.pid,
         exit: Deferred.await(started.process.exited).pipe(
@@ -774,8 +775,7 @@ export const make = (id: Environment.ID): Interface => {
       ) {
         return Effect.fail(new Failed({ path, cause: new Error("Invalid read range") }))
       }
-      const callID = req + 1
-      if (fsBytes(callID, request) > Frames.MAX_MESSAGE) {
+      if (fsBytes(req + 1, request) > Frames.MAX_MESSAGE) {
         return Effect.fail(
           new Failed({
             path,
@@ -783,14 +783,11 @@ export const make = (id: Environment.ID): Interface => {
           }),
         )
       }
-      req = callID
-      const reply = Deferred.makeUnsafe<Reply, Unknown>()
-      current.calls.set(callID, reply)
-      current.send({ type: "fs", req: callID, ...request })
-      return Deferred.await(reply).pipe(
-        Effect.ensuring(Effect.sync(() => current.calls.delete(callID))),
-        Effect.mapError((cause) => new Failed({ path, cause, transient: true })),
-      )
+      return sendRequest(
+        current,
+        (requestID) => ({ type: "fs", req: requestID, ...request }),
+        (msg) => (msg.type === "fs" ? Effect.succeed(msg) : undefined),
+      ).pipe(Effect.mapError((cause) => new Failed({ path, cause, transient: true })))
     }).pipe(
       Effect.flatMap((reply): Effect.Effect<A, E | Failed> => {
         if (reply.ok) return Effect.succeed(reply.result as A)
@@ -805,19 +802,17 @@ export const make = (id: Environment.ID): Interface => {
     Effect.suspend((): Effect.Effect<void, PeerFailed | NotSent | Unknown> => {
       const current = link()
       if (!current) return Effect.fail(notSent())
-      const peerID = ++req
-      const reply = Deferred.makeUnsafe<PeerReply, Unknown>()
-      current.peers.set(peerID, reply)
-      current.send({ ...request, req: peerID })
-      return Deferred.await(reply).pipe(
-        Effect.flatMap((answer) => {
-          if (!answer.ok) return Effect.fail(new PeerFailed({ machine: id, reason: answer.message }))
-          if (link() !== current) return Effect.void
+      return sendRequest(
+        current,
+        (requestID) => ({ ...request, req: requestID }),
+        (msg) => {
+          if (msg.type !== "peer") return undefined
+          if (!msg.ok) return Effect.fail(new PeerFailed({ machine: id, reason: msg.message }))
+          // Updated before `pending.delete` runs so `busy` never dips to false between the reply and fiber resume.
           if (request.type === "peer-accept" || request.type === "peer-connect") current.links.add(request.link)
           if (request.type === "peer-close") current.links.delete(request.link)
           return Effect.void
-        }),
-        Effect.ensuring(Effect.sync(() => current.peers.delete(peerID))),
+        },
       )
     })
 
@@ -838,11 +833,11 @@ export const make = (id: Environment.ID): Interface => {
           )
         if (options.version === undefined && atLeast(current.hello.version, WORKER_VERSION))
           return Effect.succeed({ version: current.hello.version, state: "up-to-date" })
-        const updateID = ++req
-        const reply = Deferred.makeUnsafe<UpdateReply, Unknown>()
-        current.updates.set(updateID, reply)
-        current.send({ type: "update", req: updateID, version, mode: options.mode ?? "drain" })
-        return Deferred.await(reply).pipe(
+        return sendRequest(
+          current,
+          (requestID) => ({ type: "update", req: requestID, version, mode: options.mode ?? "drain" }),
+          (msg) => (msg.type === "update" ? Effect.succeed(msg) : undefined),
+        ).pipe(
           Effect.timeoutOrElse({
             duration: UPDATE_DEADLINE,
             orElse: () => Effect.fail(new UpdateTimeout({ machine: id })),
@@ -864,7 +859,6 @@ export const make = (id: Environment.ID): Interface => {
               ...(answer.activeForwards === undefined ? {} : { activeForwards: answer.activeForwards }),
             })
           }),
-          Effect.ensuring(Effect.sync(() => current.updates.delete(updateID))),
         )
       },
     )

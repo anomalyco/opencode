@@ -9,15 +9,36 @@ const SESSION_CONTENT_PREFERRED_WIDTH: i64 = 64;
 /// A docked panel fits when the session keeps its preferred width beside a minimum-width pane.
 pub const SESSION_PANEL_SPLIT_MIN_WIDTH: i64 = SESSION_CONTENT_PREFERRED_WIDTH + SESSION_CONTENT_MIN_WIDTH;
 
-pub fn tabs_fit_vertically(total: i64, width: u16) -> bool {
-    total >= i64::from(width) + SESSION_CONTENT_PREFERRED_WIDTH
-}
-
+/// The rail's width in a `total`-column terminal: as wide as leaves the session its preferred width, and never
+/// narrower than the compact rail, which stays even when the session gets less.
 pub fn clamp_tabs_width(width: i64, total: i64) -> u16 {
-    SESSION_TABS_COMPACT_WIDTH.max(width.min(SESSION_SIDEBAR_MAX_WIDTH).min(total - SESSION_CONTENT_MIN_WIDTH)) as u16
+    SESSION_TABS_COMPACT_WIDTH.max(width.min(SESSION_SIDEBAR_MAX_WIDTH).min(total - SESSION_CONTENT_PREFERRED_WIDTH))
+        as u16
 }
 
 pub fn clamp_pane_width(width: i64, total: i64) -> u16 {
     let half = (total / 2).max(1);
     24.min(half).max(width.min(half.max(total - SESSION_CONTENT_MIN_WIDTH))).max(0) as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rail_stays_between_its_bounds_and_leaves_the_session_its_preferred_width() {
+        let (min, max) = (SESSION_TABS_COMPACT_WIDTH, SESSION_SIDEBAR_MAX_WIDTH);
+        for total in 20..=300 {
+            for saved in 0..=120 {
+                let shown = i64::from(clamp_tabs_width(saved, total));
+                assert!((min..=max).contains(&shown), "{saved} in {total}: {shown}");
+                if total >= min + SESSION_CONTENT_PREFERRED_WIDTH {
+                    assert!(total - shown >= SESSION_CONTENT_PREFERRED_WIDTH, "{saved} in {total}: {shown}");
+                }
+                if (min..=max).contains(&saved) && total - saved >= SESSION_CONTENT_PREFERRED_WIDTH {
+                    assert_eq!(shown, saved, "{saved} in {total}");
+                }
+            }
+        }
+    }
 }

@@ -1,11 +1,8 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
-import { Auth } from "../route/auth.js"
-import { Route } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
-import { HttpTransport } from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
 import {
   AIError,
   InvalidProviderOutputError,
@@ -117,7 +114,7 @@ const MistralOptions = Schema.Struct({
   promptMode: Schema.optional(Schema.Literal("reasoning")),
   promptCacheKey: Schema.optional(Schema.String),
 })
-export type ProviderOptionsInput = typeof MistralOptions.Type & { readonly [key: string]: unknown }
+export type NativeOptionsInput = typeof MistralOptions.Type & { readonly [key: string]: unknown }
 
 export const MistralBody = Schema.Struct({
   model: Schema.String,
@@ -372,9 +369,7 @@ const lowerTool = (tool: ToolDefinition): MistralTool => ({
 
 /** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
 export const fromRequest = Effect.fn("MistralChat.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(MistralOptions))(
-    request.providerOptions ?? {},
-  )
+  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(MistralOptions))(request.native ?? {})
   if (options.reasoningEffort !== undefined && options.promptMode !== undefined)
     return yield* ProviderShared.invalidRequest(
       "Mistral Chat reasoningEffort and promptMode provider options are mutually exclusive",
@@ -754,16 +749,6 @@ export const protocol = Protocol.make({
 
 export const framing = Framing.sseWithDone
 export const httpTransport = HttpTransport.sseJson.with<MistralBody>().with({ framing })
-
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "mistral",
-  providerMetadataKey: "mistral",
-  protocol,
-  endpoint: Endpoint.path(PATH, { baseURL: DEFAULT_BASE_URL }),
-  auth: Auth.none,
-  transport: httpTransport,
-})
 
 /** Mistral's Chat Completions dialect. */
 export const api = Api.http({

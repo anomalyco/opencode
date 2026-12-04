@@ -237,12 +237,10 @@ fn layout(width: usize, terminal_width: u16, display: &Display) -> Display {
     let narrow = terminal_width < 44;
     let agent = if narrow { None } else { display.agent.clone() };
     let provider = if narrow { String::new() } else { display.provider.clone() };
-    let short = provider.rsplit(" / ").next().unwrap_or(&provider).to_owned();
     let full = Display { agent: agent.clone(), provider, ..display.clone() };
     let candidates = [
         full.clone(),
         Display { auto: false, ..full.clone() },
-        Display { auto: false, provider: short, ..full.clone() },
         Display { auto: false, provider: String::new(), ..full },
     ];
     if let Some(fit) = candidates.into_iter().find(|candidate| flat(candidate).width() <= width) {
@@ -330,7 +328,11 @@ mod tests {
     fn layout_drops_the_provider_before_it_truncates_the_model() {
         let full = display("Claude Sonnet", "OpenCode / Anthropic", Some("high"));
         assert_eq!(layout(80, 100, &full).provider, "OpenCode / Anthropic");
-        assert_eq!(layout(40, 100, &full).provider, "Anthropic");
+        // A provider name is shown whole or not at all, never cut at a " / " inside it.
+        for width in 0..80 {
+            let provider = layout(width, 100, &full).provider;
+            assert!(provider.is_empty() || provider == "OpenCode / Anthropic", "{width}: {provider}");
+        }
         assert_eq!(layout(30, 100, &full).provider, "");
         let narrow = layout(18, 100, &full);
         assert_eq!(narrow.model, "Claude S…");
@@ -351,7 +353,6 @@ mod tests {
         };
         assert_eq!(flat(&full), "Build · Claude Sonnet OpenCode / Anthropic · high  $5 left");
         // The provider goes before the limit does, and the model truncates around it.
-        assert_eq!(layout(50, 100, &full).provider, "Anthropic");
         assert_eq!(layout(40, 100, &full).provider, "");
         let narrow = layout(30, 100, &full);
         assert_eq!(narrow.model, "Claude S…");

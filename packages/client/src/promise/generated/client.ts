@@ -301,6 +301,10 @@ import type {
   ExperimentalMachineRemoveOutput,
   ExperimentalMachineUpdateInput,
   ExperimentalMachineUpdateOutput,
+  ExperimentalMachineFileReadInput,
+  ExperimentalMachineFileReadOutput,
+  ExperimentalMachineFileListInput,
+  ExperimentalMachineFileListOutput,
   ExperimentalPushGetOutput,
   ExperimentalPushDeviceRegisterInput,
   ExperimentalPushDeviceRegisterOutput,
@@ -1619,7 +1623,12 @@ export function make(options: ClientOptions) {
             {
               method: "GET",
               path: `/api/experimental/blob`,
-              query: { sessionID: input?.["sessionID"], limit: input?.["limit"], cursor: input?.["cursor"] },
+              query: {
+                sessionID: input?.["sessionID"],
+                mime: input?.["mime"],
+                limit: input?.["limit"],
+                cursor: input?.["cursor"],
+              },
               successStatus: 200,
               declaredStatuses: [400, 401],
               empty: false,
@@ -1965,6 +1974,33 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        file: {
+          read: (input: ExperimentalMachineFileReadInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalMachineFileReadOutput>(
+              {
+                method: "GET",
+                path: `/api/experimental/machine/file/read`,
+                query: { path: input["path"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 403, 404, 409, 503],
+                empty: false,
+                binary: true,
+              },
+              requestOptions,
+            ),
+          list: (input: ExperimentalMachineFileListInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalMachineFileListOutput }>(
+              {
+                method: "GET",
+                path: `/api/experimental/machine/file/list`,
+                query: { path: input["path"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 403, 404, 409, 503],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+        },
       },
       push: {
         get: (requestOptions?: RequestOptions) =>
@@ -2616,7 +2652,7 @@ export function make(options: ClientOptions) {
               agent: input["agent"],
             },
             successStatus: 200,
-            declaredStatuses: [400, 401, 404],
+            declaredStatuses: [400, 401, 404, 409],
             empty: false,
           },
           requestOptions,

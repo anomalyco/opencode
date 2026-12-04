@@ -7,7 +7,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
-const meta = Meta.configure({ apiKey: process.env.META_API_KEY ?? "fixture" })
+const meta = Meta.meta({ apiKey: process.env.META_API_KEY ?? "fixture" })
 const modelID = "muse-spark-1.3"
 const weather = ToolDefinition.make({
   name: "lookup_weather",
@@ -37,10 +37,10 @@ for (const api of ["responses", "chat"] as const) {
         () =>
           Effect.gen(function* () {
             const request = ai.request({
-              model: meta[api](modelID),
+              model: meta.model(modelID, { api: api === "responses" ? "responses" : "chat-completions" }),
               prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
               maxTokens: 1024,
-              providerOptions: {
+              native: {
                 reasoningEffort: effort,
                 ...(api === "responses" && effort === "high" ? { reasoningSummary: "auto" } : {}),
               },
@@ -87,12 +87,12 @@ for (const api of ["responses", "chat"] as const) {
       () =>
         Effect.gen(function* () {
           const request = ai.request({
-            model: meta[api](modelID),
+            model: meta.model(modelID, { api: api === "responses" ? "responses" : "chat-completions" }),
             prompt:
               "Look up the current weather in Paris using lookup_weather before answering. After receiving the result, report Paris's weather in one short sentence.",
             tools: [weather],
             toolChoice: "auto",
-            providerOptions: { reasoningEffort: "low" },
+            native: { reasoningEffort: "low" },
             maxTokens: 1024,
           })
           const compiled = yield* compileRequest(request)

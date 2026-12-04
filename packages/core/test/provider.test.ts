@@ -42,11 +42,14 @@ describe("Provider", () => {
         .map((api) => api.sdk?.opencodeai)
         .filter((specifier): specifier is string => specifier?.startsWith("@opencode/ai/") === true),
     )
-    // Protocol entrypoints export no model(), so Core skips the APIs that name them.
+    // `@opencode/ai` exports no protocol entrypoints, so Core skips the APIs that name them.
     const protocolOnly = new Set(["@opencode/ai/protocols/openai-decisions"])
 
     expect(
-      [...specifiers].filter((specifier) => !(`.${specifier.slice("@opencode/ai".length)}` in manifest.exports)),
+      [...specifiers].filter(
+        (specifier) =>
+          !protocolOnly.has(specifier) && !(`.${specifier.slice("@opencode/ai".length)}` in manifest.exports),
+      ),
     ).toEqual([])
     expect([...specifiers].filter((specifier) => !Provider.builtinPackages.has(specifier)).toSorted()).toEqual(
       [...protocolOnly].filter((specifier) => specifiers.has(specifier)),

@@ -958,7 +958,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode yhdistetty",
   "provider.connect.console.noModels":
     "Tilisi on yhdistetty, mutta tässä Console-työtilassa ei ole saatavilla malleja. Tarkista sen asetukset Consolessa ja päivitä sitten.",
-  "provider.connect.console.modelsLoading": "Mallejasi ladataan vielä. Tarkista uudelleen päivittämällä.",
   "provider.connect.console.refresh": "Päivitä mallit",
   "provider.connect.console.openingBrowser": "Avataan selainta",
   "provider.connect.remote.label": "palvelimella {{server}}",
@@ -1371,8 +1370,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Nyt käytössä: {{account}}.",
   "settings.providers.account.removed.title": "{{account}} poistettu",
   "settings.providers.account.removed.description": "{{provider}} ei enää käytä tätä tiliä.",
-  "settings.providers.console.available.one": "{{count}} palveluntarjoaja saatavilla",
-  "settings.providers.console.available.other": "{{count}} palveluntarjoajaa saatavilla",
   "settings.providers.tag.account": "Tili",
   "settings.models.enableAll": "Ota kaikki mallit käyttöön",
   "settings.models.disableAll": "Poista kaikki mallit käytöstä",

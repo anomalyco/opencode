@@ -1188,7 +1188,7 @@ pub fn permission_saved_remove(input: &PermissionSavedRemoveInput) -> Call<()> {
 
 /// `POST /api/session/:sessionID/permission` (`create`)
 pub fn permission_create(input: &PermissionCreateInput) -> Call<PermissionCreateOutput> {
-    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404]);
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404, 409]);
     call.path = format!("/api/session/{}/permission", call.param(&input.session_id));
     call.object();
     if let Some(value) = &input.id {
@@ -1687,6 +1687,13 @@ pub fn experimental_automation_resume(
     call
 }
 
+/// `POST /api/experimental/automation/:automationID/run` (`automation.run`)
+pub fn experimental_automation_run(input: &ExperimentalAutomationRunInput) -> Call<ExperimentalAutomationRunOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 403, 404]);
+    call.path = format!("/api/experimental/automation/{}/run", call.param(&input.automation_id));
+    call
+}
+
 /// `DELETE /api/experimental/automation/:automationID` (`automation.delete`)
 pub fn experimental_automation_delete(input: &ExperimentalAutomationDeleteInput) -> Call<()> {
     let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 403, 404]);
@@ -1866,6 +1873,34 @@ pub fn experimental_machine_update(input: &ExperimentalMachineUpdateInput) -> Ca
     if let Some(value) = &input.mode {
         call.field("mode", value);
     }
+    call
+}
+
+/// `GET /api/experimental/machine/file/read` (`machine.file.read`)
+pub fn experimental_machine_file_read(input: &ExperimentalMachineFileReadInput) -> Call<bytes::Bytes> {
+    let mut call = Call::new(
+        "GET",
+        "/api/experimental/machine/file/read".to_owned(),
+        Reply::Binary,
+        200,
+        &[400, 401, 403, 404, 409, 503],
+    );
+    call.query("path", &input.path);
+    call
+}
+
+/// `GET /api/experimental/machine/file/list` (`machine.file.list`)
+pub fn experimental_machine_file_list(
+    input: &ExperimentalMachineFileListInput,
+) -> Call<ExperimentalMachineFileListOutput> {
+    let mut call = Call::new(
+        "GET",
+        "/api/experimental/machine/file/list".to_owned(),
+        Reply::Data,
+        200,
+        &[400, 401, 403, 404, 409, 503],
+    );
+    call.query("path", &input.path);
     call
 }
 
@@ -3173,6 +3208,12 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             })
             .cast())
         })()),
+        "experimental.automation.run" => Some((|| {
+            Ok(experimental_automation_run(&ExperimentalAutomationRunInput {
+                automation_id: field(input, "automationID")?,
+            })
+            .cast())
+        })()),
         "experimental.automation.delete" => Some((|| {
             Ok(experimental_automation_delete(&ExperimentalAutomationDeleteInput {
                 automation_id: field(input, "automationID")?,
@@ -3268,6 +3309,12 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 mode: field(input, "mode")?,
             })
             .cast())
+        })()),
+        "experimental.machine.file.read" => Some((|| {
+            Ok(experimental_machine_file_read(&ExperimentalMachineFileReadInput { path: field(input, "path")? }).cast())
+        })()),
+        "experimental.machine.file.list" => Some((|| {
+            Ok(experimental_machine_file_list(&ExperimentalMachineFileListInput { path: field(input, "path")? }).cast())
         })()),
         "experimental.push.get" => Some((|| Ok(experimental_push_get().cast()))()),
         "experimental.push.device.register" => Some((|| {

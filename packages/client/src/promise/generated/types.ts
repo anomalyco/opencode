@@ -393,6 +393,8 @@ export type MachineVersion = string
 
 export type MachineUpdateState = "downloading" | "draining" | "restarting" | "up-to-date"
 
+export type MachineFileEntry = { path: string; type: "file" | "directory" }
+
 export type PushSettings = { paused: boolean; until?: number }
 
 export type PushDeviceID = string
@@ -760,6 +762,7 @@ export type ModelCompatibility = {
   supportsPromptCacheKey?: boolean
   streamUsage?: boolean
   cacheFormat?: ModelCacheFormat
+  requireSignature?: boolean
   supportsThinkingBlockBinding?: boolean
   supportsEffortUpdates?: boolean
   supportsSystemUpdates?: boolean
@@ -775,6 +778,7 @@ export type ProviderCompatibility = {
   supportsPromptCacheKey?: boolean
   streamUsage?: boolean
   cacheFormat?: ModelCacheFormat
+  requireSignature?: boolean
   mediaInput?: ModelMediaInput
 }
 
@@ -4982,6 +4986,7 @@ export type ExperimentalMediaGetOutput = globalThis.Uint8Array
 
 export type ExperimentalBlobListInput = {
   readonly sessionID?: string | undefined
+  readonly mime?: string | undefined
   readonly limit?: number | undefined
   readonly cursor?: string | undefined
 }
@@ -5166,6 +5171,14 @@ export type ExperimentalMachineUpdateInput = {
 }
 
 export type ExperimentalMachineUpdateOutput = { data: MachineUpdateResult }["data"]
+
+export type ExperimentalMachineFileReadInput = { readonly path: string }
+
+export type ExperimentalMachineFileReadOutput = globalThis.Uint8Array
+
+export type ExperimentalMachineFileListInput = { readonly path: string }
+
+export type ExperimentalMachineFileListOutput = { data: Array<MachineFileEntry> }["data"]
 
 export type ExperimentalPushGetOutput = { data: PushInfo }["data"]
 

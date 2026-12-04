@@ -1,6 +1,6 @@
 export * as CodeModeSnapshots from "./snapshots.js"
 
-import { Context, Effect, Layer, Option, Schema } from "effect"
+import { Context, Duration, Effect, Layer, Option, Schema } from "effect"
 
 /** What a suspended run saves beside its program: the build it ran on, its run and session, and its call rows. */
 export type Header = {
@@ -12,10 +12,41 @@ export type Header = {
 
 export type Saved = { readonly header: Header; readonly bytes: Uint8Array }
 
+export interface SweepOptions {
+  readonly keep: (runID: string) => boolean
+  /** Snapshots last modified longer ago than this are deleted. Defaults to seven days. */
+  readonly maxAge?: Duration.Input
+}
+
+export class TooLargeError extends Schema.TaggedError<TooLargeError>()("CodeModeSnapshots.TooLargeError", {
+  size: Schema.Number,
+  max: Schema.Number,
+}) {
+  override get message() {
+    return `Code mode snapshot is ${this.size} bytes, over the ${this.max} byte limit`
+  }
+}
+
+export class WriteError extends Schema.TaggedError<WriteError>()("CodeModeSnapshots.WriteError", {
+  runID: Schema.String,
+  cause: Schema.Defect(),
+}) {
+  override get message() {
+    return `Could not save Code Mode snapshot ${JSON.stringify(this.runID)}`
+  }
+}
+
 export interface Interface {
-  readonly write: (runID: string, header: Header, bytes: Uint8Array) => Effect.Effect<void>
+  /**
+   * A failed write leaves no snapshot behind. `CodeModeTool.suspend` writes after the program has suspended, so there a
+   * failed write means the run is gone, not still running.
+   */
+  readonly write: (runID: string, header: Header, bytes: Uint8Array) => Effect.Effect<void, TooLargeError | WriteError>
+  /** A missing or unreadable snapshot is none; a damaged one is deleted before returning none. */
   readonly read: (runID: string) => Effect.Effect<Option.Option<Saved>>
   readonly remove: (runID: string) => Effect.Effect<void>
+  /** Deletes snapshots `keep` rejects and snapshots older than `maxAge`. */
+  readonly sweep: (options: SweepOptions) => Effect.Effect<void>
 }
 
 /** Where suspended Code Mode runs are kept until a wait resumes them. */
@@ -28,6 +59,10 @@ export const memory = (): Interface => {
     write: (runID, header, bytes) => Effect.sync(() => void saved.set(runID, { header, bytes })),
     read: (runID) => Effect.sync(() => Option.fromNullishOr(saved.get(runID))),
     remove: (runID) => Effect.sync(() => void saved.delete(runID)),
+    sweep: (options) =>
+      Effect.sync(() => {
+        for (const runID of saved.keys()) if (!options.keep(runID)) saved.delete(runID)
+      }),
   }
 }
 

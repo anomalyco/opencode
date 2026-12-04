@@ -206,6 +206,31 @@ describe("SessionExecution lifecycle", () => {
     }),
   )
 
+  it.effect("a drain that stops itself for the user (a declined tool call) releases the claim", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_claim_declined")
+      yield* seedSessions(database, [sessionID])
+
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
+        Effect.sync(() => void drained.push(input.sessionID)).pipe(
+          Effect.andThen(input.stopReason?.("user") ?? Effect.void),
+          Effect.andThen(Effect.interrupt),
+        ),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID).pipe(Effect.exit)
+      yield* execution.awaitIdle(sessionID)
+      expect((yield* claims(database))[sessionID]).toBe(false)
+
+      // Nothing is left for the next server start to resume.
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* execution.awaitIdle(sessionID)
+      expect(drained).toEqual([sessionID])
+    }),
+  )
+
   it.effect("tells the drain once the user stopped it", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -332,6 +357,61 @@ describe("SessionExecution lifecycle", () => {
         { payload: { text: expect.stringContaining("Subagent cancelled"), metadata: { state: "cancelled" } } },
       ])
       expect(yield* restartedJobs.pendingBackground).toEqual([])
+    }),
+  )
+
+  it.effect("settles a subagent a declined permission interrupted instead of treating it as a shutdown", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const parent = Session.ID.make("ses_declined_child_parent")
+      const child = Session.ID.make("ses_declined_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent })
+
+      const started = yield* Deferred.make<void>()
+      const declined = yield* Deferred.make<void>()
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const jobs = yield* Job.make.pipe(Scope.provide(scope))
+      const context = yield* buildExecution(
+        scope,
+        (input) =>
+          // SessionStep records the stop a decline causes before it interrupts the step.
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(declined)),
+            Effect.andThen(input.stopReason?.("user") ?? Effect.void),
+            Effect.andThen(Effect.interrupt),
+          ),
+        undefined,
+        jobs,
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "general",
+          description: "Declined inspection",
+        },
+        run: execution.resume(child).pipe(Effect.as("unused")),
+      })
+      yield* Deferred.await(started)
+      yield* jobs.background(child)
+      expect((yield* claims(database))[child]).toBe(true)
+
+      yield* Deferred.succeed(declined, undefined)
+      yield* execution.awaitIdle(child)
+      yield* jobs.wait({ id: child })
+
+      // The parent must still learn the child stopped, and no durable row may stay running.
+      expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
+        { payload: { text: expect.stringContaining("Subagent cancelled"), metadata: { state: "cancelled" } } },
+      ])
+      expect(yield* jobs.pendingBackground).toEqual([])
+      expect((yield* claims(database))[child]).toBe(false)
     }),
   )
 

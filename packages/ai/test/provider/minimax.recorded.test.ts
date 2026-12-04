@@ -2,13 +2,13 @@ import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, type LanguageModel, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { LLMResponse } from "../../src/schema/index.js"
-import { MiniMax } from "../../src/providers.js"
+import { MiniMax } from "../../src/providers/minimax.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.MINIMAX_API_KEY ?? "fixture"
-const minimax = MiniMax.configure({ apiKey })
+const minimax = MiniMax.minimax({ apiKey })
 const weather = ToolDefinition.make({
   name: "get_weather",
   description: "Get the current weather in a city",
@@ -32,7 +32,7 @@ const textCases: ReadonlyArray<{
     name: "M3 streams text with thinking disabled",
     api: "messages",
     protocol: "anthropic-messages",
-    model: MiniMax.configure({ apiKey, providerOptions: { thinking: { type: "disabled" } } }).model("MiniMax-M3"),
+    model: MiniMax.minimax({ apiKey, thinking: { type: "disabled" } }).model("MiniMax-M3"),
     reasoning: false,
     body: { thinking: { type: "disabled" } },
   },
@@ -40,7 +40,7 @@ const textCases: ReadonlyArray<{
     name: "M3 streams adaptive thinking",
     api: "messages",
     protocol: "anthropic-messages",
-    model: MiniMax.configure({ apiKey, providerOptions: { thinking: { type: "adaptive" } } }).messages("MiniMax-M3"),
+    model: MiniMax.minimax({ apiKey, thinking: { type: "adaptive" } }).model("MiniMax-M3", { api: "messages" }),
     reasoning: true,
     body: { thinking: { type: "adaptive" } },
   },
@@ -56,7 +56,7 @@ const textCases: ReadonlyArray<{
     name: "M3 streams text with thinking disabled",
     api: "chat",
     protocol: "minimax-chat",
-    model: MiniMax.configure({ apiKey, providerOptions: { thinking: { type: "disabled" } } }).chat("MiniMax-M3"),
+    model: MiniMax.minimax({ apiKey, thinking: { type: "disabled" } }).model("MiniMax-M3", { api: "chat-completions" }),
     reasoning: false,
     body: { thinking: { type: "disabled" }, reasoning_split: true },
   },
@@ -64,7 +64,7 @@ const textCases: ReadonlyArray<{
     name: "M3 streams text with effort none",
     api: "responses",
     protocol: "open-responses",
-    model: MiniMax.configure({ apiKey, providerOptions: { reasoningEffort: "none" } }).responses("MiniMax-M3"),
+    model: MiniMax.minimax({ apiKey, reasoningEffort: "none" }).model("MiniMax-M3", { api: "responses" }),
     reasoning: false,
     body: { reasoning: { effort: "none" } },
   },
@@ -140,19 +140,19 @@ describe("MiniMax recorded", () => {
       api: "messages",
       protocol: "anthropic-messages",
       mode: "adaptive thinking",
-      model: MiniMax.configure({ apiKey, providerOptions: { thinking: { type: "adaptive" } } }).model("MiniMax-M3"),
+      model: MiniMax.minimax({ apiKey, thinking: { type: "adaptive" } }).model("MiniMax-M3"),
     },
     {
       api: "chat",
       protocol: "minimax-chat",
       mode: "default thinking",
-      model: minimax.chat("MiniMax-M3"),
+      model: minimax.model("MiniMax-M3", { api: "chat-completions" }),
     },
     {
       api: "responses",
       protocol: "open-responses",
       mode: "effort minimal",
-      model: MiniMax.configure({ apiKey, providerOptions: { reasoningEffort: "minimal" } }).responses("MiniMax-M3"),
+      model: MiniMax.minimax({ apiKey, reasoningEffort: "minimal" }).model("MiniMax-M3", { api: "responses" }),
     },
   ]
 

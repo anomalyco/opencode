@@ -1,4 +1,4 @@
-import { AI, Message } from "@opencode/ai/effect"
+import { ai, AI, Message } from "@opencode/ai/effect"
 import { RequestExecutor } from "@opencode/ai/internal"
 import { Agent } from "@opencode/core/agent"
 import { Credential } from "@opencode/core/credential"
@@ -84,11 +84,13 @@ const fixture = Effect.fn(function* () {
       system: [],
       messages: [Message.user("Hello")],
     })
-    return yield* AI.stream(prepared.request, prepared.options).pipe(
-      Stream.runCollect,
-      Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
-      Effect.provideService(HttpClient.HttpClient, http),
-    )
+    return yield* ai
+      .stream(prepared.request, prepared.options)
+      .pipe(
+        Stream.runCollect,
+        Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
+        Effect.provideService(HttpClient.HttpClient, http),
+      )
   }).pipe(Effect.provide(SessionModelRequest.layer), Effect.provide(ModelResolver.layer))
   const stop = Effect.gen(function* () {
     replies.push(Response.json({ message: "Conversation complete", error: {} }, { status: 400 }))

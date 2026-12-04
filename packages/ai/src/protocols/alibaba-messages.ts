@@ -25,11 +25,11 @@ export const protocol = Protocol.make({
       thinking: Schema.optional(Schema.Struct({ type: Schema.String, budget_tokens: Schema.optional(Schema.Int) })),
     }),
     from: Effect.fn("AlibabaMessages.fromRequest")(function* (req) {
-      const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.providerOptions ?? {})
+      const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.native ?? {})
       // Model Studio accepts enabled thinking without Anthropic's mandatory token budget.
       const body = yield* AnthropicMessages.protocol.body.from({
         ...req,
-        providerOptions: { ...req.providerOptions, thinking: undefined },
+        native: { ...req.native, thinking: undefined },
       })
       const budget = opts.thinking?.budgetTokens ?? opts.thinking?.budget_tokens
       return {
@@ -58,6 +58,7 @@ export const api = Api.http({
   path: AnthropicMessages.PATH,
   framing: Framing.sse,
   headers: () => ({ "anthropic-version": "2023-06-01" }),
+  cachePolicy: "auto",
 })
 
 export * as AlibabaMessages from "./alibaba-messages.js"

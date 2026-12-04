@@ -227,6 +227,25 @@ function spawnerLayer(input: {
   spawned?: Effect.Effect<void>
 }) {
   const driver = Environment.makeMemoryDriver()
+  const spawner = ChildProcessSpawner.make(() =>
+    (input.spawned ?? Effect.void).pipe(
+      Effect.as(
+        makeHandle({
+          pid: ProcessId(1),
+          exitCode: input.exitCode ?? Effect.succeed(ExitCode(0)),
+          isRunning: Effect.succeed(false),
+          kill: (options) => (input.kill ? Effect.asVoid(input.kill(options?.killSignal ?? "SIGTERM")) : Effect.void),
+          stdin: Sink.drain,
+          stdout: input.stdout,
+          stderr: input.stderr ?? Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        }),
+      ),
+    ),
+  )
   return Layer.succeed(
     Environment.Service,
     Environment.Service.of({
@@ -235,26 +254,8 @@ function spawnerLayer(input: {
       available: true,
       path,
       files: Environment.makeFiles(driver),
-      spawner: ChildProcessSpawner.make(() =>
-        (input.spawned ?? Effect.void).pipe(
-          Effect.as(
-            makeHandle({
-              pid: ProcessId(1),
-              exitCode: input.exitCode ?? Effect.succeed(ExitCode(0)),
-              isRunning: Effect.succeed(false),
-              kill: (options) =>
-                input.kill ? Effect.asVoid(input.kill(options?.killSignal ?? "SIGTERM")) : Effect.void,
-              stdin: Sink.drain,
-              stdout: input.stdout,
-              stderr: input.stderr ?? Stream.empty,
-              all: Stream.empty,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-              unref: Effect.succeed(Effect.void),
-            }),
-          ),
-        ),
-      ),
+      spawner,
+      spawnToFile: Environment.execSpawnToFile(spawner),
     }),
   )
 }

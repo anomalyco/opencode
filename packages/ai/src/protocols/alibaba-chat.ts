@@ -67,7 +67,7 @@ export const protocol = Protocol.make({
       search_options: Options.fields.searchOptions,
     }),
     from: Effect.fn("AlibabaChat.fromRequest")(function* (req) {
-      const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.providerOptions ?? {})
+      const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.native ?? {})
       return {
         ...(yield* OpenAIChat.fromRequest(req, { cacheControl: cacheControl() })),
         enable_thinking: opts.enableThinking,
@@ -102,6 +102,7 @@ export const api = Api.http({
   path: OpenAIChat.PATH,
   framing: Framing.sse,
   capabilities,
+  cachePolicy: "qwen",
 })
 
 export * as AlibabaChat from "./alibaba-chat.js"

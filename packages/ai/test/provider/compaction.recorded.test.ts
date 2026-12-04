@@ -1,7 +1,9 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Message } from "../../src/effect.js"
-import { OpenAI, XAI, Anthropic } from "../../src/providers.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { XAI } from "../../src/providers/xai.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
@@ -16,12 +18,12 @@ for (const provider of [
   {
     id: "openai",
     key: "OPENAI_API_KEY",
-    model: OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).responses("gpt-5.3-codex"),
+    model: OpenAI.openai({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).model("gpt-5.3-codex"),
   },
   {
     id: "xai",
     key: "XAI_API_KEY",
-    model: XAI.configure({ apiKey: process.env.XAI_API_KEY ?? "fixture" }).responses("grok-4.6"),
+    model: XAI.xai({ apiKey: process.env.XAI_API_KEY ?? "fixture" }).model("grok-4.6"),
   },
 ]) {
   recordedTests({ prefix: `${provider.id}-compaction`, provider: provider.id, requires: [provider.key] }).effect(
@@ -52,7 +54,7 @@ recordedTests({
   "automatically compacts and continues after a pause",
   () =>
     Effect.gen(function* () {
-      const model = Anthropic.configure({ apiKey: process.env.ANTHROPIC_API_KEY ?? "fixture" }).model(
+      const model = Anthropic.anthropic({ apiKey: process.env.ANTHROPIC_API_KEY ?? "fixture" }).model(
         "claude-sonnet-4-6",
       )
       const request = ai.request({
@@ -64,7 +66,7 @@ recordedTests({
           ),
         ],
         maxTokens: 4096,
-        providerOptions: {
+        native: {
           contextManagement: {
             edits: [
               { type: "compact_20260112", trigger: { type: "input_tokens", value: 50000 }, pauseAfterCompaction: true },

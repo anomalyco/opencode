@@ -1,6 +1,7 @@
 import { Tool } from "@opencode/schema/tool"
 import { Effect, Option, Predicate, Schema, SchemaGetter, SchemaTransformation } from "effect"
 import { Headers, HttpClientRequest } from "effect/http"
+import { Api } from "../api.js"
 import { Media } from "../media.js"
 import {
   InvalidProviderOutputError,
@@ -8,6 +9,7 @@ import {
   UnsupportedOperationError,
   AIError,
   AssistantMessage,
+  type LanguageModel,
   type LLMRequest,
   SystemMessage,
   ToolDefinition,
@@ -21,6 +23,7 @@ import {
   type ToolCallPart,
   type ToolEntry,
   type ToolResultPart,
+  Usage,
 } from "../schema/index.js"
 import { Json, decodeJson, encodeJson } from "../utils/json.js"
 import { isRecord } from "../utils/record.js"
@@ -178,6 +181,44 @@ export const subtractTokens = (total: number | undefined, subtrahend: number | u
   if (total === undefined) return undefined
   if (subtrahend === undefined) return total
   return Math.max(0, total - subtrahend)
+}
+
+/**
+ * An image, audio or video flow of token meters from the counts a provider reported. A missing or zero count gets no
+ * meter, so a modality the request didn't use leaves no empty entry.
+ */
+export const tokenFlow = (input: number | undefined, output: number | undefined) => {
+  const meter = (tokens: number | undefined) => (tokens === undefined || tokens <= 0 ? undefined : { tokens })
+  return meter(input) === undefined && meter(output) === undefined
+    ? undefined
+    : { input: meter(input), output: meter(output) }
+}
+
+/** Image, audio and video token flows from per-modality counts, as Gemini and Interactions report them. */
+export const modalityUsage = (
+  input: ReadonlyArray<ModalityTokens> | undefined,
+  output: ReadonlyArray<ModalityTokens> | undefined,
+) => {
+  const count = (counts: ReadonlyArray<ModalityTokens> | undefined, modality: string) =>
+    (counts ?? [])
+      .filter((item) => item.modality.toLowerCase() === modality)
+      .reduce((sum, item) => sum + (item.tokens ?? 0), 0)
+  const flow = (modality: string) => tokenFlow(count(input, modality), count(output, modality))
+  return { image: flow("image"), audio: flow("audio"), video: flow("video") }
+}
+
+interface ModalityTokens {
+  readonly modality: string
+  readonly tokens?: number
+}
+
+/** xAI reports what it charged as `cost_in_usd_ticks`, ten-billionths of a USD. */
+const XAIBilling = Schema.Struct({ cost_in_usd_ticks: billedAmount })
+
+/** The USD an xAI media endpoint reported in its raw `usage`, as a `Usage`; undefined when it reported none. */
+export const xaiUsage = (usage: unknown) => {
+  const ticks = Option.getOrUndefined(Schema.decodeUnknownOption(XAIBilling)(usage))?.cost_in_usd_ticks
+  return ticks === undefined ? undefined : new Usage({ cost: ticks / 10_000_000_000 })
 }
 
 /**
@@ -590,6 +631,12 @@ function compressBodyAsync(
       resume(Effect.succeed(undefined))
     }
   })
+}
+
+/** The model's base URL once it is read; protocols see requests whose model URL is resolved. */
+export const baseURL = (model: LanguageModel) => {
+  const url = Api.record(model.api).baseURL
+  return typeof url === "string" ? url : undefined
 }
 
 export * as ProviderShared from "./shared.js"

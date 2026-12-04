@@ -1333,6 +1333,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "unicode-segmentation",
  "unicode-width",
  "url",
 ]
@@ -1727,8 +1728,8 @@ dependencies = [
 
 [[package]]
 name = "psychoscript"
-version = "0.1.3"
-source = "git+https://github.com/anomalyco/psychoscript?rev=52337cb6114aa93ad24e2303984257b41fda7c52#52337cb6114aa93ad24e2303984257b41fda7c52"
+version = "0.2.0"
+source = "git+https://github.com/anomalyco/psychoscript?rev=aeba13aa135062cd007ef122d1cb0f20b9860bb6#aeba13aa135062cd007ef122d1cb0f20b9860bb6"
 dependencies = [
  "fixed_decimal",
  "icu_calendar",

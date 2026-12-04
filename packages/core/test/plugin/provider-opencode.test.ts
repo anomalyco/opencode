@@ -2138,10 +2138,9 @@ describe("OpencodePlugin", () => {
               })
               expect(projected.settings).toBeUndefined()
               const resolved = yield* ModelResolver.resolveModel(model, Model.VariantID.make(variant.id), credential)
-              yield* AI.stream(ai.request({ model: resolved, prompt: "Hello" })).pipe(
-                Stream.runDrain,
-                Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer))),
-              )
+              yield* ai
+                .stream(ai.request({ model: resolved, prompt: "Hello" }))
+                .pipe(Stream.runDrain, Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer))))
               expect(requests).toHaveLength(index + 1)
               const request = required(requests.at(-1))
               expect(request.variant).toBe(variant.id)

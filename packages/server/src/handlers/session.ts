@@ -142,6 +142,15 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                       resource: error.sessionID,
                     }),
                 ),
+                Effect.catchTag(
+                  "SessionTransfer.MessageConflictError",
+                  // Only the message IDs conflict; the destination session row was never created.
+                  (error) =>
+                    new ConflictError({
+                      message: `Session messages already exist: ${error.sessionID}`,
+                      resource: error.sessionID,
+                    }),
+                ),
               ),
           }
         }),

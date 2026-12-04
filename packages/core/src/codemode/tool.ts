@@ -21,7 +21,7 @@ import {
   Error as ToolError,
   isIdempotent,
 } from "@opencode/schema/tool"
-import { Clock, Context, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Semaphore } from "effect"
+import { Clock, Context, Deferred, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Semaphore } from "effect"
 import { App } from "../app.js"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
@@ -204,7 +204,7 @@ const description = (full: boolean) =>
     "Await every call whose completion matters; pending calls are interrupted when execution ends. Run independent calls concurrently with `Promise.allSettled`.",
     ...(full
       ? [
-          "Scripts still running after their timeout move to the background and keep running. Background scripts return a job ID immediately, and you will be notified when they complete; do not poll for them.",
+          "A script still running after its timeout (2 minutes by default) moves to the background and keeps running; with `background: true` it starts there. Its result arrives later as a <background-result> message that wakes this session, even after your turn ends. Meanwhile, do other work or end your turn. Don't poll, sleep, or run it again.",
           // Only described with full Code Mode, where scripts can call write, edit and shell.
           "Put multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag that doesn't appear in the text. To end the text with a newline, leave an empty line before the closing tag.",
           "// @input: readme <<'END'",
@@ -224,7 +224,7 @@ export const FullInput = Schema.Struct({
   }),
   background: Schema.optionalKey(Schema.Boolean).annotate({
     description:
-      "Run the script in the background and return immediately with its job ID (useful for long-running work). You will be notified when it completes. DO NOT poll for completion.",
+      "Start the script in the background and return its job ID at once, for work you don't need to wait on.",
   }),
 })
 
@@ -232,7 +232,7 @@ type RunServices = Run | CodeModeExecution.Service | Permission.Service | CodeMo
 
 type Settled = { output: typeof ExecuteOutput.Type; content: Array<Content>; metadata: Metadata }
 
-/** An execute call's run in this process, by run ID, from its start until it ends or is suspended. */
+/** An execute call's run in this process, by run ID, from its start until it is waited on, cancelled or suspended. */
 type LocalRun = {
   readonly sessionID: string
   /** Absent for code that failed to compile, which has nothing to suspend. */
@@ -240,11 +240,20 @@ type LocalRun = {
   // Undefined once the run was suspended.
   readonly fiber: Fiber.Fiber<Settled | undefined, Error>
   readonly state: () => RunState
+  /** Continues a suspended run here from its state, when its snapshot couldn't be saved. */
+  readonly relaunch?: (state: CodeMode.Snapshot) => Effect.Effect<LocalRun>
+  /** Set while a suspend saves the run: the run continued here when the save failed, or undefined once saved. */
+  saving?: Deferred.Deferred<LocalRun | undefined>
 }
 
 const runs = new Map<string, LocalRun>()
-// Runs whose waiter here saw them suspend: that waiter's cancel must keep the snapshot a later wait resumes.
-const detached = new Set<string>()
+
+const forget = (runID: string, run: LocalRun) => {
+  if (runs.get(runID) === run) runs.delete(runID)
+}
+
+// The data of waits that saw their run suspend: that waiter's cancel must keep the snapshot a later wait resumes.
+const detached = new WeakSet<RunData>()
 
 const RunState = Schema.Struct({
   toolCalls: Schema.Array(ExecuteCall),
@@ -272,32 +281,62 @@ const lost = (runID: string) =>
 
 /**
  * Saves a running execute call to the snapshot store and ends it here without cancelling its work, so a later `wait`
- * resumes it. Fails, leaving the run running, while it is in a host call that can't be detached. False when the run
- * isn't in this process or already ended.
+ * resumes it. Fails, leaving the run running, while it is in a host call that can't be detached. A failed snapshot
+ * write (`TooLargeError`/`WriteError`) also fails it, but the run is already gone. False when the run isn't in this
+ * process or already ended.
  */
 export const suspend: (
   runID: string,
-) => Effect.Effect<boolean, InstanceType<typeof CodeMode.SuspendError>, CodeModeSnapshots.Service> = Effect.fn(
-  "CodeModeTool.suspend",
-)(function* (runID: string) {
+) => Effect.Effect<
+  boolean,
+  InstanceType<typeof CodeMode.SuspendError> | CodeModeSnapshots.TooLargeError | CodeModeSnapshots.WriteError,
+  CodeModeSnapshots.Service
+> = Effect.fn("CodeModeTool.suspend")(function* (runID: string) {
   const run = runs.get(runID)
-  if (run?.program === undefined) return false
+  const program = run?.program
+  if (run === undefined || program === undefined || run.saving !== undefined) return false
   const store = yield* CodeModeSnapshots.Service
-  const outcome = yield* run.program.suspend()
-  if (outcome.ok !== "suspended") return false
-  runs.delete(runID)
-  yield* store.write(
-    runID,
-    {
-      fingerprint: yield* fingerprint,
-      runID,
-      sessionID: run.sessionID,
-      state: Schema.encodeSync(RunState)(run.state()) as Schema.Json,
-    },
-    CodeMode.toBytes(outcome.state),
+  const version = yield* fingerprint
+  const saving = yield* Deferred.make<LocalRun | undefined>()
+  // Uninterruptible, so a waiter or cancel blocked on `saving` always learns how the save ended.
+  const saved = yield* Effect.uninterruptible(
+    Effect.gen(function* () {
+      // Set before the run stops, so its waiter learns whether it was saved or continues here.
+      run.saving = saving
+      const outcome = yield* program.suspend()
+      if (outcome.ok !== "suspended") return false
+      const written = yield* Effect.exit(
+        store.write(
+          runID,
+          {
+            fingerprint: version,
+            runID,
+            sessionID: run.sessionID,
+            state: Schema.encodeSync(RunState)(run.state()) as Schema.Json,
+          },
+          CodeMode.toBytes(outcome.state),
+        ),
+      )
+      if (Exit.isFailure(written) && run.relaunch !== undefined) {
+        // Nothing was saved: the run goes on here, and its waiter waits on it.
+        yield* Deferred.succeed(saving, yield* run.relaunch(outcome.state))
+        return false
+      }
+      forget(runID, run)
+      yield* Deferred.succeed(saving, undefined)
+      return Exit.isSuccess(written)
+    }).pipe(
+      // However the save ends, nothing is left blocked on it.
+      Effect.ensuring(
+        Effect.suspend(() => {
+          if (run.saving === saving) run.saving = undefined
+          return Deferred.succeed(saving, undefined)
+        }),
+      ),
+    ),
   )
   yield* Fiber.await(run.fiber)
-  return true
+  return saved
 })
 
 export const create = (
@@ -325,6 +364,9 @@ export const create = (
       const calls: Array<ExecuteCall> = restored?.toolCalls.slice() ?? []
       const keys = new Map(Object.entries(restored?.rows ?? {}))
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
+      // Durable calls whose wait settled, until the program takes the result. A suspend drops it, and the resumed
+      // run waits again, so a result is recorded only then.
+      const settledCalls = new Map<string, { name: string; input: unknown; index: number; result: Result }>()
       const lock = Semaphore.makeUnsafe(1)
       // Each update replaces the last, so send at most one per 100 ms; a trailing one carries the latest rows.
       // A success drops a pending one when the scope closes, since the result carries the final rows.
@@ -369,7 +411,9 @@ export const create = (
       const settled = Effect.gen(function* () {
         const executed = yield* run.run().pipe(
           // Only a resume fails: the saved state can't be continued in this runtime.
-          Effect.mapError(() => lost(runID)),
+          Effect.catch((error) =>
+            error instanceof CodeMode.SnapshotError ? Effect.fail(lost(runID)) : Effect.die(error),
+          ),
           Effect.provideService(Run, {
             executeTool: (name, tool, input) =>
               Effect.gen(function* () {
@@ -404,8 +448,9 @@ export const create = (
                     start: (name, tool, input, key) =>
                       Effect.gen(function* () {
                         const index = yield* Ref.getAndUpdate(callIndex, (index) => index + 1)
-                        durableCalls.set(key, { index, input: JSON.parse(JSON.stringify(input ?? null)) })
+                        durableCalls.set(key, { index, input: jsonClone(input) })
                         return yield* durable.start(name, tool, input, durableContext).pipe(
+                          Effect.tapError(() => Effect.sync(() => durableCalls.delete(key))),
                           Effect.provideService(Parent, context.id),
                           Effect.mapError(
                             (error) => new ToolFailure({ message: toSessionError(error).message, error }),
@@ -416,24 +461,30 @@ export const create = (
                       Effect.gen(function* () {
                         const started = durableCalls.get(key)
                         const index = started?.index ?? (yield* Ref.getAndUpdate(callIndex, (index) => index + 1))
-                        const waited = yield* CodeModeDiffs.around(
-                          diffs,
-                          name,
-                          started?.input,
-                          durable.wait(name, tool, data, durableContext).pipe(
-                            Effect.provideService(Parent, context.id),
-                            Effect.mapError(
-                              (error) => new ToolFailure({ message: toSessionError(error).message, error }),
-                            ),
+                        const waited = yield* durable.wait(name, tool, data, durableContext).pipe(
+                          Effect.provideService(Parent, context.id),
+                          Effect.mapError(
+                            (error) => new ToolFailure({ message: toSessionError(error).message, error }),
                           ),
                         )
-                        yield* collect(index, waited)
+                        settledCalls.set(key, { name, input: started?.input, index, result: waited })
                         return resultValue(waited)
                       }),
                     cancel: (name, tool, data) =>
                       durable.cancel(name, tool, data, durableContext).pipe(Effect.provideService(Parent, context.id)),
                   },
-            hooks: progressHooks(record, keys),
+            hooks: durableHooks(progressHooks(record, keys), (call, result) =>
+              Effect.gen(function* () {
+                const settled = settledCalls.get(call.key)
+                settledCalls.delete(call.key)
+                // A suspend interrupts the wait, and the saved run still needs the call's entry.
+                if (result.status !== "interrupted") durableCalls.delete(call.key)
+                if (settled === undefined || result.status !== "success") return
+                // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
+                yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
+                yield* collect(settled.index, settled.result)
+              }),
+            ),
           }),
           // A failed or interrupted call keeps its last progress, so send pending rows before it settles.
           Effect.onError(() =>
@@ -471,41 +522,42 @@ export const create = (
           ...(changed.length > 0 ? { files: changed } : {}),
         }
         return { output: value, content, metadata }
-      }).pipe(
-        Scope.provide(scope),
-        Effect.ensuring(
-          Effect.andThen(
-            Scope.close(scope, Exit.void),
-            Effect.sync(() => {
-              if (runs.get(runID)?.program === run) runs.delete(runID)
-            }),
-          ),
-        ),
-      )
-      const fiber = yield* Effect.forkDetach(settled)
-      runs.set(runID, {
+      }).pipe(Scope.provide(scope), Effect.ensuring(Scope.close(scope, Exit.void)))
+      const state = () => ({
+        toolCalls: calls.slice(),
+        rows: Object.fromEntries(keys),
+        files: Ref.getUnsafe(files),
+        callIndex: Ref.getUnsafe(callIndex),
+        durable: Object.fromEntries(durableCalls),
+        diffs: diffs.state(),
+      })
+      // The run stays registered after it ends, until its waiter, a cancel or a suspend takes it.
+      const local: LocalRun = {
         sessionID: context.sessionID,
         program: run,
-        fiber,
-        state: () => ({
-          toolCalls: calls.slice(),
-          rows: Object.fromEntries(keys),
-          files: Ref.getUnsafe(files),
-          callIndex: Ref.getUnsafe(callIndex),
-          durable: Object.fromEntries(durableCalls),
-          diffs: diffs.state(),
-        }),
-      })
-      return fiber
+        fiber: yield* Effect.forkDetach(settled),
+        state,
+        relaunch: (snapshot) =>
+          launch(runID, context, runtime(inventory).resume(snapshot, { extensions: runExtensions(mode) }), state()),
+      }
+      runs.set(runID, local)
+      return local
     })
 
-  const join = (runID: string, fiber: Fiber.Fiber<Settled | undefined, Error>) =>
-    Effect.flatMap(Fiber.join(fiber), (result) => {
-      if (result !== undefined) return Effect.succeed(result)
-      // Suspended into the store: this waiter ends, and its cancel leaves the snapshot for a later wait.
-      detached.add(runID)
-      return Effect.interrupt
-    })
+  const join = (runID: string, local: LocalRun, data: RunData): Effect.Effect<Settled, Error> =>
+    Effect.flatMap(Fiber.await(local.fiber), (exit) =>
+      Effect.gen(function* () {
+        if (Exit.isSuccess(exit) && exit.value === undefined) {
+          const next = local.saving === undefined ? undefined : yield* Deferred.await(local.saving)
+          if (next !== undefined) return yield* join(runID, next, data)
+          // Suspended into the store: this waiter ends, and its cancel leaves the snapshot for a later wait.
+          detached.add(data)
+          return yield* Effect.interrupt
+        }
+        forget(runID, local)
+        return yield* exit as Exit.Exit<Settled, Error>
+      }),
+    )
 
   // Start runs the program in this process; wait settles it, or resumes it from its snapshot in a fresh process.
   const phases: DurableExecute<CodeMode.Input, typeof ExecuteOutput, RunData> = durableExecute({
@@ -522,7 +574,7 @@ export const create = (
                 output: { output, toolCalls: [], files: [], error: true as const },
                 content: [{ type: "text" as const, text: output }],
                 metadata: { toolCalls: [], error: true },
-              }).pipe(Effect.ensuring(Effect.sync(() => runs.delete(runID)))),
+              }),
             ),
             state: () => ({
               toolCalls: [],
@@ -545,37 +597,55 @@ export const create = (
         )
         return { runID }
       }),
-    wait: ({ runID }: RunData, context) =>
+    wait: (data: RunData, context) =>
       Effect.gen(function* () {
+        const runID = data.runID
+        detached.delete(data)
         const local = runs.get(runID)
-        if (local !== undefined) return yield* join(runID, local.fiber)
+        if (local !== undefined) return yield* join(runID, local, data)
         const store = yield* Effect.serviceOption(CodeModeSnapshots.Service)
         if (Option.isNone(store)) return yield* lost(runID)
         const saved = yield* store.value.read(runID)
+        if (Option.isNone(saved)) return yield* lost(runID)
         const version = yield* fingerprint
-        const state = Option.flatMap(
-          Option.filter(saved, (saved) => saved.header.fingerprint === version),
-          (saved) => decodeRunState(saved.header.state),
-        )
-        if (Option.isNone(saved) || Option.isNone(state)) return yield* lost(runID)
-        // The snapshot is spent once resumed; a later suspend saves a new one.
-        detached.delete(runID)
+        const header = saved.value.header
+        const state =
+          header.fingerprint === version && header.runID === runID && header.sessionID === context.sessionID
+            ? decodeRunState(header.state)
+            : Option.none()
+        // The snapshot is spent once resumed, and useless if it can't be; a later suspend saves a new one.
         yield* store.value.remove(runID)
-        const fiber = yield* launch(
+        if (Option.isNone(state)) return yield* lost(runID)
+        return yield* join(
           runID,
-          context,
-          runtime(inventory).resume(saved.value.bytes, { extensions: runExtensions(mode) }),
-          state.value,
+          yield* launch(
+            runID,
+            context,
+            runtime(inventory).resume(saved.value.bytes, { extensions: runExtensions(mode) }),
+            state.value,
+          ),
+          data,
         )
-        return yield* join(runID, fiber)
       }),
-    cancel: ({ runID }: RunData) =>
+    cancel: (data: RunData) =>
       Effect.gen(function* () {
-        if (detached.delete(runID)) return
-        const local = runs.get(runID)
-        if (local !== undefined) yield* Fiber.interrupt(local.fiber)
+        if (detached.has(data)) {
+          detached.delete(data)
+          return
+        }
+        const local = runs.get(data.runID)
+        if (local !== undefined) {
+          yield* Fiber.interrupt(local.fiber)
+          // A suspend saving the run finishes first, so the snapshot it writes is removed below.
+          const next = local.saving === undefined ? undefined : yield* Deferred.await(local.saving)
+          if (next !== undefined) {
+            yield* Fiber.interrupt(next.fiber)
+            forget(data.runID, next)
+          }
+          forget(data.runID, local)
+        }
         const store = yield* Effect.serviceOption(CodeModeSnapshots.Service)
-        if (Option.isSome(store)) yield* store.value.remove(runID)
+        if (Option.isSome(store)) yield* store.value.remove(data.runID)
       }),
   })
 
@@ -594,6 +664,27 @@ export const create = (
   } satisfies Info
 }
 
+// A durable call's input is saved with a suspended run, so a value that isn't JSON is saved as null.
+export function jsonClone(value: unknown): Schema.Json {
+  try {
+    return JSON.parse(JSON.stringify(value ?? null)) ?? null
+  } catch {
+    return null
+  }
+}
+
+// Runs `settle` when a call really ends: psychoscript skips `tool.after` for a call a suspend detached.
+function durableHooks(
+  hooks: CodeMode.Hooks,
+  settle: (call: { readonly key: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
+): CodeMode.Hooks {
+  const after = hooks["tool.after"]
+  return {
+    ...hooks,
+    "tool.after": (call, result) => Effect.andThen(settle(call, result), after?.(call, result) ?? Effect.void),
+  }
+}
+
 // Rows appear in start order; the same call object arrives at both hooks, so a call finds its row again.
 // A call resumed after a suspend arrives as another object with the same key, and finds its row by the key.
 function progressHooks(
@@ -605,7 +696,7 @@ function progressHooks(
   const start = (call: { readonly key: string }, entry: ExecuteCall) =>
     record((items) => {
       const known = keys.get(call.key)
-      if (known !== undefined) {
+      if (known !== undefined && known < items.length) {
         rows.set(call, known)
         items[known] = { ...items[known], status: "running" }
         return
@@ -618,6 +709,7 @@ function progressHooks(
     const index = rows.get(call) ?? keys.get(call.key)
     if (index === undefined) return Effect.void
     return record((items) => {
+      if (index >= items.length) return
       items[index] = { ...items[index], status: result.status === "success" ? "completed" : "error" }
     })
   }
