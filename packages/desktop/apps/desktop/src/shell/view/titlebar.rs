@@ -21,6 +21,10 @@ pub(crate) const NAV_HOME: &str = "shell-nav-home";
 pub(crate) const NAV_SEARCH: &str = "shell-nav-search";
 pub(crate) const NAV_NEW: &str = "shell-nav-new";
 pub(crate) const NAV_AUTOMATIONS: &str = "shell-nav-automations";
+pub(crate) const NAV_HISTORY: &str = "shell-nav-history";
+
+/// Width of the Back + Forward button pair: two 28 pt buttons with a 2 pt gap.
+pub(super) const HISTORY_W: f32 = 28.0 * 2.0 + 2.0;
 
 /// The row, where this layout and platform keep one.
 pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
@@ -30,17 +34,19 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     }
     let insets = cx.chrome_insets();
     let top = chrome.layout == TabLayout::Horizontal;
+    let lead_pad = leading_pad(top, chrome.caption_row, insets.leading, *s.zoom);
     let mut bar = WindowTitlebar::from_insets(insets)
         .key("titlebar")
         .height(chrome.row_h)
         .top_padding(chrome.row_pad)
-        .leading_padding(leading_pad(top, chrome.caption_row, insets.leading, *s.zoom))
+        .leading_padding(lead_pad)
         .fill(p.bg_deep)
         // Right to left the row runs from the caption buttons, which stay on the right
         // (`titlebar.tsx:192`), as the traffic lights stay on the left.
         .direction(ui_direction());
     // Desktop's app menu is Windows' and Linux's (`windows-menu.tsx`); a browser has none.
-    if !cfg!(any(target_os = "macos", target_arch = "wasm32")) {
+    let has_menu = !cfg!(any(target_os = "macos", target_arch = "wasm32"));
+    if has_menu {
         bar = bar.leading(crate::app_menu::button(s, p).motion(GLIDE));
     }
     // A narrow window's row holds one trigger for the tabs' drawer, `px-2` (`titlebar.tsx:755`),
@@ -59,7 +65,24 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         return Some(built.build(crate::palette::kit(p)));
     }
     if !top {
-        return Some(bar.leading(toggle_button(s, p, *s.sidebar_open)).build(crate::palette::kit(p)));
+        // Align Back/Forward to the open sidebar's end edge (Slack-style), gliding beside the
+        // sidebar toggle when the sidebar collapses.
+        let open = *s.sidebar_open;
+        let start_inset = match ui_direction() {
+            rune::Direction::Rtl => insets.trailing,
+            rune::Direction::Ltr | rune::Direction::Auto => insets.leading,
+        };
+        let menu_w = if has_menu { 36.0 + 6.0 } else { 0.0 };
+        let used = start_inset + lead_pad + menu_w + 28.0 + HISTORY_W;
+        let gap = if open { (*s.sidebar_w - INSET_END - used).max(6.0) } else { 6.0 };
+        let motion = if s.switching_layout() { GLIDE } else { SIDEBAR_SPRING };
+        let controls = row()
+            .key("titlebar-sidebar-controls")
+            .center_y()
+            .child(toggle_button(s, p, open))
+            .child(el().key("titlebar-history-gap").w(gap).h(28.0).motion(motion))
+            .child(history_buttons(s, p).matched(NAV_HISTORY).motion(motion));
+        return Some(bar.leading(controls).build(crate::palette::kit(p)));
     }
     // `-me-0.5`: the first tab's avatar 10 from Search, past the row's gap and the tab's own inset (#63108).
     // Consolidated navigation searches inline on Home (`titlebar.tsx`, #64668).
@@ -95,7 +118,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     let fits = full_strip_w(visible_indices.len()) + sections.breaks.len() as f32 * 7.0;
     let viewport = cx.layout_with(STRIP, move |r| (r[2] < fits).then_some(r[2])).flatten();
     let strip = super::tab_strip::tab_strip_filtered(s, p, STRIP, TabOrientation::Horizontal, viewport, Some(new_button(p)), &visible_indices, sections);
-    let bar = bar.leading(nav);
+    let bar = bar.leading(history_buttons(s, p).matched(NAV_HISTORY).motion(GLIDE)).leading(nav);
     let mut bar = match pinned_bar {
         Some(pins) => bar.leading(pins),
         None => bar,
@@ -123,6 +146,66 @@ fn leading_pad(top: bool, caption_row: bool, lights: f32, zoom: f32) -> f32 {
         _ if lights > 0.0 => (LIGHTS_W / zoom - lights).max(0.0) + 10.0,
         _ => 8.0,
     }
+}
+
+/// Back and Forward navigation buttons (`common.goBack`, `common.goForward`).
+pub(super) fn history_buttons(s: &App, p: &Pal) -> El {
+    row()
+        .key("titlebar-history")
+        .gap(2.0)
+        .center_y()
+        .no_window_drag()
+        .child(history_button(
+            p,
+            "history-back",
+            t!("common.goBack"),
+            &ic::ARROW_LEFT,
+            crate::keymap::Bind::GoBack,
+            s.can_go_back(),
+            false,
+        ))
+        .child(history_button(
+            p,
+            "history-forward",
+            t!("common.goForward"),
+            &ic::ARROW_RIGHT,
+            crate::keymap::Bind::GoForward,
+            s.can_go_forward(),
+            true,
+        ))
+}
+
+fn history_button(
+    p: &Pal,
+    key: &'static str,
+    label: &str,
+    glyph: &'static Icon,
+    bind: crate::keymap::Bind,
+    enabled: bool,
+    forward: bool,
+) -> El {
+    let glyph = icon(glyph, 16.0).color(p.icon_muted).mirror_in_rtl();
+    let base = row()
+        .key(key)
+        .role("button")
+        .label(label.to_owned())
+        .help(label)
+        .help_keys(bind.keycaps())
+        .size(28.0, 28.0)
+        .radius(6.0)
+        .center();
+    if !enabled {
+        return base.disabled(true).child(glyph.opacity(0.4));
+    }
+    base.focus_inset(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .press_color(p.icon)
+        .hover_motion(INSTANT, INSTANT)
+        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            s.navigate(forward, tx);
+        })
+        .child(glyph)
 }
 
 /// A titlebar icon button (`IconButton` ghost-muted large, `!w-9`): 36 × 28, the hover wash,

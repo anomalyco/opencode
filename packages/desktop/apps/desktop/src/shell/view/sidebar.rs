@@ -249,21 +249,26 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool) -> El {
         // Shares the session header's 48px centre line with the traffic lights; drags the window.
         // A titlebar row above holds the toggle instead (`titlebar.tsx` on Windows).
         .children(has_native_header.then(|| {
+            let lights_w = (chrome.lights_end - INSET_START).max(0.0);
+            let menu_w = if cfg!(target_os = "linux") { 34.0 } else { 0.0 };
+            let plugin_w = header_slots_iter.as_ref().map_or(0.0, |slots| slots.len() as f32 * 32.0);
+            let fits_history = *s.sidebar_w >= INSET_START + lights_w + menu_w + super::titlebar::HISTORY_W + plugin_w + 28.0 + INSET_END + 12.0;
             row()
                 .key("sidebar-header")
                 .w_full()
                 .h(48.0)
                 .mb(2.0)
-                .gap(8.0)
+                .gap(4.0)
                 .center_y()
                 .window_drag()
                 // The lights' end, less the sidebar's start padding.
-                .child(el().key("lights").w((chrome.lights_end - INSET_START).max(0.0)).h(28.0))
+                .child(el().key("lights").w(lights_w).h(28.0))
                 // Linux has no titlebar row with side tabs, so its app menu leads this header
                 // (official `titlebar.tsx`'s `linux()` branch, opencode#65912): its glyph sits 2
                 // further into its slot than the sidebar's icons sit into their rows (`-ms-0.5`).
                 .children(cfg!(target_os = "linux").then(|| crate::app_menu::button(s, p).ml(-2.0)))
                 .child(spacer())
+                .children(fits_history.then(|| super::titlebar::history_buttons(s, p).matched(super::titlebar::NAV_HISTORY).motion(GLIDE)))
                 .children(header_in_row.then(|| {
                     row()
                         .key("plugin-sidebar-header")

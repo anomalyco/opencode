@@ -51,6 +51,39 @@ impl History {
         match self.cursor { Cursor::Idle(i) => i, Cursor::Traversing { target, .. } => target }
     }
 
+    pub fn can_go_back(&self) -> bool {
+        self.index() > 0
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.index() + 1 < self.stack.len()
+    }
+
+    /// Whether stepping back from `now` would move, accounting for a route change before the next poll.
+    pub(crate) fn can_go_back_at(&self, now: &Place, settings_back: bool) -> bool {
+        if settings_back {
+            return true;
+        }
+        if self.stack.is_empty() {
+            return *now != Place { route: Route::Home, settings: None };
+        }
+        match self.cursor {
+            Cursor::Idle(i) if self.stack.get(i).is_some_and(|cur| !cur.same(now)) => true,
+            _ => self.can_go_back(),
+        }
+    }
+
+    /// Whether stepping forward from `now` would move, accounting for a route change before the next poll.
+    pub(crate) fn can_go_forward_at(&self, now: &Place) -> bool {
+        if self.stack.is_empty() {
+            return false;
+        }
+        match self.cursor {
+            Cursor::Idle(i) if self.stack.get(i).is_some_and(|cur| !cur.same(now)) => false,
+            _ => self.can_go_forward(),
+        }
+    }
+
     /// Whether `observe` would leave the history as it is: the app is where the current entry says.
     fn holds(&self, route: &Route, settings: &Option<Page>) -> bool {
         matches!(self.cursor, Cursor::Idle(i) if self.stack.get(i).is_some_and(|cur| cur.route == *route && cur.settings == *settings))
@@ -135,6 +168,23 @@ pub fn bracket(ev: &KeyEvent, tx: &Tx) -> Option<bool> {
 }
 
 impl App {
+    fn current_place(&self) -> Place {
+        let settings = self.settings_open().then(|| self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page.clone());
+        Place { route: (*self.route).clone(), settings }
+    }
+
+    /// Whether navigating back in history will move to an earlier page.
+    pub fn can_go_back(&self) -> bool {
+        let now = self.current_place();
+        self.nav.can_go_back_at(&now, self.settings_open() && self.project_navigation())
+    }
+
+    /// Whether navigating forward in history will move to a later page.
+    pub fn can_go_forward(&self) -> bool {
+        let now = self.current_place();
+        self.nav.can_go_forward_at(&now)
+    }
+
     /// Notes where the app is, so a move made since the last look joins the history.
     pub fn sync_history(&mut self) {
         let page = self.settings_open().then(|| self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page.clone());
@@ -150,7 +200,12 @@ impl App {
         self.sync_history();
         let dest = (self.settings_open() && self.project_navigation()).then(|| Place { route: self.restore_project_tab().map_or(Route::Home, |tab| tab.route()), settings: None });
         let Some(to) = self.nav.step(if forward { Event::Forward } else { Event::Back(dest) }) else { return false };
-        let keep_home = tx.focused() == Some("home");
+        let keep_trigger = match tx.focused() {
+            Some("home") => Some("home"),
+            Some("history-back") if tx.focus_visible() => Some("history-back"),
+            Some("history-forward") if tx.focus_visible() => Some("history-forward"),
+            _ => None,
+        };
         tx.instant();
         self.cancel_open(tx);
         self.close_picker(false);
@@ -170,10 +225,17 @@ impl App {
             (None, false) => {}
         }
         session_view::jump::settle(self, tx);
-        // The persistent titlebar trigger didn't leave when the route changed.
-        if keep_home {
-            self.composer.focused = false;
-            tx.focus("home", tx.focus_visible());
+        // Keep focus on persistent titlebar triggers that stayed mounted and actionable.
+        if let Some(key) = keep_trigger {
+            let still_enabled = match key {
+                "history-back" => self.can_go_back(),
+                "history-forward" => self.can_go_forward(),
+                _ => true,
+            };
+            if still_enabled {
+                self.composer.focused = false;
+                tx.focus(key, tx.focus_visible());
+            }
         }
         true
     }
