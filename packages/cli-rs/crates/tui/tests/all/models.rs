@@ -1012,6 +1012,54 @@ fn a_title_word_and_a_variant_select_the_model_with_that_variant() {
         }
     }
 }
+/// The config that turns both picker experiments on.
+const COLLAPSE: &str = r#"{ "experimental": { "model-picker": true, "model-picker-collapse": true } }"#;
+
+#[test]
+fn older_versions_collapse_but_never_the_current_favorite_or_recent_models() {
+    let (providers, models) = corpus_catalog();
+    let all: Vec<Model> = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| Model::new(m["providerID"].as_str().unwrap(), m["id"].as_str().unwrap()))
+        .collect();
+    let (h, _home) = serve(providers, models, support::decode(COLLAPSE));
+    let local = h.tui.local.clone();
+    // The models in their groups, and how many each group's `N older` row holds.
+    let grouped = || {
+        let rows = model::options(&local, "");
+        let rows = rows.into_iter().filter(|row| !matches!(row.category.as_deref(), Some("Favorites" | "Recent")));
+        let (older, shown): (Vec<_>, Vec<_>) = rows.partition(|row| row.value.model_id.is_empty());
+        let older: usize = older.iter().map(|row| row.title.split(' ').next().unwrap().parse::<usize>().unwrap()).sum();
+        (shown.into_iter().map(|row| row.value).collect::<Vec<_>>(), older)
+    };
+    assert!(grouped().1 > 0);
+    let mut rng = support::model::Rng::new(2);
+    for _ in 0..12 {
+        let model = rng.pick(&all);
+        if rng.below(2) == 0 {
+            local.set(model, true);
+        } else {
+            local.toggle_favorite(model);
+        }
+        let (shown, older) = grouped();
+        assert_eq!(shown.len() + older, all.len());
+        for model in local.recent().into_iter().chain(local.favorite()).chain(local.current()) {
+            assert!(shown.contains(&model), "{model:?} collapsed");
+        }
+    }
+    // Enter on an `N older` row lists the group's older versions in place of it.
+    h.app.resize(100, 200);
+    let listed = model::options(&local, "");
+    let from = listed.iter().position(|row| Some(&row.value) == local.standard().as_ref()).unwrap();
+    let to = listed.iter().position(|row| row.value.model_id.is_empty()).unwrap();
+    model::show(&local, None);
+    let rows = h.wait_for("older").matches(" older").count();
+    (0..from.abs_diff(to)).for_each(|_| h.app.press(if to > from { "down" } else { "up" }));
+    h.app.press("return");
+    h.wait("the group to expand", || h.app.text().matches(" older").count() == rows - 1);
+}
 /// The corpus catalog, cut from models.dev (`packages/core/src/models-dev/snapshot.txt`) with its release dates: the
 /// providers, in the picker's provider order, and the models in server order (newest first).
 fn corpus_catalog() -> (Value, Value) {
@@ -1057,6 +1105,21 @@ fn corpus_catalog() -> (Value, Value) {
         ("digitalocean", "openai-o1", "OpenAI o1", "2024-12-05"),
         ("digitalocean", "openai-gpt-4o", "OpenAI GPT-4o", "2024-05-13"),
     ];
+    // models.dev's families of the models that have an older version in the catalog.
+    const FAMILIES: &[(&str, &str)] = &[
+        ("gpt-6.2-sol", "gpt-sol"),
+        ("gpt-6.1-sol", "gpt-sol"),
+        ("gpt-6-sol", "gpt-sol"),
+        ("gpt-6.2-astra", "gpt-astra"),
+        ("gpt-6-astra", "gpt-astra"),
+        ("gpt-6-luna", "gpt-luna"),
+        ("gpt-5.6-luna", "gpt-luna"),
+        ("openai-gpt-5", "gpt"),
+        ("openai-gpt-4.1", "gpt"),
+        ("openai-gpt-4o", "gpt"),
+        ("openai-o3", "o"),
+        ("openai-o1", "o"),
+    ];
     let mut models = MODELS.to_vec();
     models.sort_by(|a, b| b.3.cmp(a.3));
     let models: Vec<Value> = models
@@ -1066,6 +1129,9 @@ fn corpus_catalog() -> (Value, Value) {
             let mut extra = json!({ "time": { "released": released } });
             if provider == "opencode" {
                 extra["cost"] = json!([{ "input": 0, "output": 0, "cache": { "read": 0, "write": 0 } }]);
+            }
+            if let Some((_, family)) = FAMILIES.iter().find(|(of, _)| *of == id) {
+                extra["family"] = json!(family);
             }
             if id == "gpt-6-astra" {
                 extra["variants"] = json!([{ "id": "low" }, { "id": "medium" }, { "id": "high" }]);
@@ -1122,6 +1188,9 @@ fn model_picker_corpus() {
         CORPUS.iter().zip(off.iter().zip(&on)).map(|(row, (off, on))| (row.0, row.1, row.2, off.0, on.0)).collect();
     let above: Vec<_> = off.iter().zip(&on).map(|(off, on)| (&off.1, &on.1)).collect();
     assert_eq!(measured, CORPUS, "the models above each intended one, off and on: {above:?}");
+    let costs =
+        |measured: Vec<(Option<usize>, Vec<Model>)>| measured.into_iter().map(|cost| cost.0).collect::<Vec<_>>();
+    assert_eq!(costs(measure(COLLAPSE)), costs(on), "no row gets worse with older versions collapsed");
     assert!(fixtures_dir().join("../deviations/E16-model-picker.md").exists());
 }
 

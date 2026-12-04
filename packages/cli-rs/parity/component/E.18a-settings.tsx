@@ -42,6 +42,11 @@ registry.push({
   title: "Model picker",
   description: "Try the model picker changes in progress, such as search by model ID and provider/model",
 })
+registry.push({
+  id: "model-picker-collapse",
+  title: "Model picker: older versions",
+  description: "Collapse older model versions in the model picker; needs Model picker on too",
+})
 const experiments = {
   width: 80,
   height: 24,

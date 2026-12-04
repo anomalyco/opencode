@@ -44,3 +44,14 @@ from E16-model-search-ties.
 those queries find nothing. The rules sit behind one experiment so the lead can try them before they replace the
 TypeScript behaviour (`next/model-picker/plan.md`). `parity/component/E.18a-settings.tsx` records the Experiments
 dialog with the same registry as Rust, as it does for X02-new-designs-graduated.
+
+## Collapse older versions (`model-picker-collapse`)
+
+A second Rust-only experiment, `experimental["model-picker-collapse"]` ("Model picker: older versions" in the
+Experiments dialog), takes effect only with `model-picker` on too. In the list without a search, each group shows the
+newest version of a model, and the older versions sit under one muted `N older` row at the group's end; Enter on that
+row lists them in its place. Versions of a model share their models.dev `family` and their title without version
+numbers (`GPT-6.2 Sol` and `GPT-6.1 Sol`; not `GPT-6.2 Sol Healthcare`, `GPT-6.2 Sol (US)` or `gpt-oss-120b`), since
+`family` alone groups a provider's sibling models together (OpenAI's `gpt-sol` holds GPT-6.2 Sol Healthcare and
+Daybreak Blue, `gemini` holds Gemini 4's four models). A model without a `family` never collapses. The current,
+favorite and recent models always show, and a search lists every model. TypeScript lists every version.

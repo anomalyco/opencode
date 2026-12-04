@@ -36,6 +36,8 @@ struct Row {
     variants: Vec<String>,
     /// With the experiment, the saved variant of the current or a recent model, shown beside its title.
     saved: Option<String>,
+    /// The model's family and its title without version numbers: the newer and older versions of a model share it.
+    version: Option<String>,
 }
 
 impl Row {
@@ -69,6 +71,12 @@ struct Catalog {
     widths: Option<[u32; 5]>,
     /// The variant a search names for each model it lists, which Enter sets with the model.
     picked: RefCell<Vec<(Model, String)>>,
+    /// Both experiments are on: older versions collapse into one row per group.
+    collapse: bool,
+    current: Option<Model>,
+    /// The groups whose older versions show, by category; kept while the dialog is open.
+    expanded: Rc<RefCell<HashSet<String>>>,
+    muted: Color,
     marker: Color,
 }
 
@@ -154,17 +162,22 @@ fn build(cx: &Rc<opencode_ui::dialog::DialogCx>, local: &Rc<Local>, integration:
     let favorites = Rc::new(local.favorite());
     let saved = favorites.clone();
     let favorites_at_open = cx.keep(move || saved.clone()).unwrap_or(favorites);
-    let marker = cx.theme.text.formfield.selected;
+    let (marker, muted) = (cx.theme.text.formfield.selected, cx.theme.text.muted);
     let catalog: Rc<RefCell<Option<Catalog>>> = Rc::default();
+    let expanded: Rc<RefCell<HashSet<String>>> = Rc::default();
     let options: select::Options<Model> = {
-        let (integration, catalog) = (integration.clone(), catalog.clone());
+        let (integration, catalog, expanded) = (integration.clone(), catalog.clone(), expanded.clone());
         Rc::new(bind!(local, |local, query: &str| {
             let mut catalog = catalog.borrow_mut();
-            let catalog =
-                catalog.get_or_insert_with(|| Catalog::new(&local, integration.as_deref(), &favorites_at_open, marker));
+            let catalog = catalog.get_or_insert_with(|| {
+                Catalog::new(&local, integration.as_deref(), &favorites_at_open, marker)
+                    .expanding(expanded.clone(), muted)
+            });
             catalog.options(query)
         }))
     };
+    // The select's handle, for Enter on an `N older` row, which lists the group's older versions in place.
+    let select: Rc<RefCell<Option<select::Select<Model>>>> = Rc::default();
     let title = integration
         .as_deref()
         .and_then(|id| local.integration(id))
@@ -178,8 +191,16 @@ fn build(cx: &Rc<opencode_ui::dialog::DialogCx>, local: &Rc<Local>, integration:
     props.search_in_title = true;
     props.title_placeholder = Some("Search models".to_owned());
     props.on_select = Some(Rc::new({
-        let catalog = catalog.clone();
+        let (catalog, select, options) = (catalog.clone(), select.clone(), options.clone());
         bind!(local, |local, option: &SelectOption<Model>| {
+            if option.value.model_id.is_empty() {
+                expanded.borrow_mut().insert(option.value.provider_id.clone());
+                let handle = select.borrow().clone();
+                if let Some(handle) = handle {
+                    handle.set_options(options(&handle.filter()));
+                }
+                return;
+            }
             let picked = catalog.borrow().as_ref().and_then(|catalog| {
                 catalog
                     .picked
@@ -208,11 +229,15 @@ fn build(cx: &Rc<opencode_ui::dialog::DialogCx>, local: &Rc<Local>, integration:
         SelectAction {
             title: Rc::new(favorite_title),
             ..SelectAction::new("model.dialog.favorite", "Favorite", {
-                bind!(local, |local, option| local.toggle_favorite(&option.value))
+                // An `N older` row is no model.
+                bind!(local, |local, option: &SelectOption<Model>| if !option.value.model_id.is_empty() {
+                    local.toggle_favorite(&option.value)
+                })
             })
         },
     ];
     let (view, handle) = select::select(cx, props);
+    select.replace(Some(handle.clone()));
     if !filter.is_empty() && !cx.rebuilt() {
         handle.set_filter(filter);
     }
@@ -325,6 +350,7 @@ impl Catalog {
                     facts: facts(model),
                     variants: model.variants.iter().map(|variant| variant.id.clone()).collect(),
                     saved: None,
+                    version: model.family.as_ref().map(|family| format!("{family}\n{}", unversioned(&model.name))),
                 }
             })
             .collect();
@@ -374,6 +400,10 @@ impl Catalog {
             experiment,
             widths,
             picked: RefCell::default(),
+            collapse: experiment && local.experiment("model-picker-collapse"),
+            current: local.standard(),
+            expanded: Rc::default(),
+            muted: Color::TRANSPARENT,
             marker,
         }
     }
@@ -508,13 +538,52 @@ impl Catalog {
             .chain(&self.recents)
             .cloned()
             .map(pinned)
-            .chain(paid.into_iter().map(option))
-            .chain(free.into_iter().map(option))
+            .chain(self.collapsed(paid, option))
+            .chain(self.collapsed(free, option))
             .collect()
     }
 }
 
 impl Catalog {
+    /// Shares `expanded` across the catalogs of one dialog, and draws a collapsed row in `muted`.
+    fn expanding(mut self, expanded: Rc<RefCell<HashSet<String>>>, muted: Color) -> Self {
+        self.expanded = expanded;
+        self.muted = muted;
+        self
+    }
+
+    /// With both experiments, each group shows the newest version of a model and one `N older` row at its end for the
+    /// rest, until Enter on that row expands the group. The current, favorite and recent models always show.
+    fn collapsed(&self, rows: Vec<&Row>, option: impl Fn(&Row) -> SelectOption<Model>) -> Vec<SelectOption<Model>> {
+        let mut newest = HashSet::new();
+        let mut hidden = 0;
+        let mut options = Vec::new();
+        for (at, row) in rows.iter().enumerate() {
+            let category = row.category.clone().unwrap_or_default();
+            let kept = !self.collapse
+                || row.favorite
+                || row.recent != usize::MAX
+                || self.current.as_ref() == Some(&row.value)
+                || self.expanded.borrow().contains(&category);
+            // Rows are newest first, so the first of a version group is its newest.
+            let first = row.version.as_ref().is_none_or(|version| newest.insert((row.provider_id(), version)));
+            if kept || first {
+                options.push(option(row));
+            } else {
+                hidden += 1;
+            }
+            if hidden > 0 && rows.get(at + 1).is_none_or(|next| next.category != row.category) {
+                let title = format!("{hidden} older");
+                let mut older = SelectOption::new(title.clone(), Model::new(&category, ""));
+                older.category = row.category.clone();
+                older.title_spans = Some(vec![(title, Some(self.muted))]);
+                options.push(older);
+                hidden = 0;
+            }
+        }
+        options
+    }
+
     /// With the experiment, moves the provider out of the description into the first of the row's columns, and shows
     /// `variant` (or the saved one) beside the title.
     fn columns(&self, option: &mut SelectOption<Model>, row: &Row, variant: Option<&str>) {
@@ -532,6 +601,32 @@ impl Catalog {
             .map(|(at, (text, width))| select::Column { text: text.to_owned(), width, right: matches!(at, 1 | 2) })
             .collect();
     }
+}
+
+/// `title` without its version numbers, so that `GPT-6.2 Sol` and `GPT-6.1 Sol` read the same while `gpt-oss-20b` and
+/// `gpt-oss-120b` do not: a number goes unless a letter or digit follows it.
+fn unversioned(title: &str) -> String {
+    let chars: Vec<char> = title.to_lowercase().chars().collect();
+    let mut kept = String::new();
+    let mut at = 0;
+    while at < chars.len() {
+        if !chars[at].is_ascii_digit() {
+            kept.push(chars[at]);
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while chars
+            .get(at)
+            .is_some_and(|c| c.is_ascii_digit() || (*c == '.' && chars.get(at + 1).is_some_and(char::is_ascii_digit)))
+        {
+            at += 1;
+        }
+        if chars.get(at).is_some_and(|c| c.is_alphanumeric()) {
+            kept.extend(&chars[start..at]);
+        }
+    }
+    kept.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// The facts a row shows under the `model-picker` experiment: the context window, the price in dollars per million
