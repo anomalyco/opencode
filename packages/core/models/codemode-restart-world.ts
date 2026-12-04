@@ -9,12 +9,10 @@ import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
-import { CodeModeHandoff } from "@opencode/core/codemode/handoff"
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeSnapshotSweep } from "@opencode/core/codemode/snapshot-sweep"
-import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
@@ -466,7 +464,6 @@ export class RestartWorld {
     readonly withDaemon: boolean
     readonly recover: boolean
   }) {
-    await Effect.runPromise(CodeModeTool.unblockStarts)
     this.version = options.version
     this.handingOff = false
     this.adoptedDaemon = options.withDaemon
@@ -613,7 +610,7 @@ export class RestartWorld {
     if (!this.app) throw new Error("server not running")
     const app = this.app
     Context.get(app, ServerHandoff.Service).begin()
-    const hadFullRuns = await Effect.runPromise(CodeModeHandoff.prepare.pipe(Effect.provide(app)))
+    const hadFullRuns = await Effect.runPromise(ServerHandoff.prepare.pipe(Effect.provide(app)))
     const ticket = withDaemon
       ? await Effect.runPromise(
           Context.get(app, PersistentPty.Service)
@@ -631,9 +628,9 @@ export class RestartWorld {
     const app = this.app
     if (!fromActiveHandoff) {
       Context.get(app, ServerHandoff.Service).begin()
-      await Effect.runPromise(CodeModeHandoff.prepare.pipe(Effect.provide(app)))
+      await Effect.runPromise(ServerHandoff.prepare.pipe(Effect.provide(app)))
     }
-    await Effect.runPromise(CodeModeHandoff.discard.pipe(Effect.provide(app)))
+    await Effect.runPromise(ServerHandoff.discard.pipe(Effect.provide(app)))
     Context.get(app, ServerHandoff.Service).clear()
     await Effect.runPromise(Context.get(app, PersistentPty.Service).shutdown().pipe(Effect.ignore))
     this.handingOff = false
@@ -881,7 +878,10 @@ export class RestartWorld {
       sessions[id] = await this.readSession(id)
     }
 
-    const hasFullRuns = await Effect.runPromise(CodeModeTool.hasFullRuns)
+    // The run registry is private after the Code Mode simplification (#68375), which replaced the old process-wide
+    // probe with `suspendAll`'s boolean. A full script stays visible through its Code Mode job, whose row is running
+    // for as long as the script's run is.
+    const hasFullRuns = codemodeJobs.some((job) => job.status === "running")
 
     return {
       version: this.version,
@@ -925,10 +925,9 @@ export class RestartWorld {
   async close() {
     this.http.stop()
     if (this.app && this.handingOff) {
-      await Effect.runPromise(CodeModeHandoff.discard.pipe(Effect.provide(this.app))).catch(() => undefined)
+      await Effect.runPromise(ServerHandoff.discard.pipe(Effect.provide(this.app))).catch(() => undefined)
     }
     await this.closeCurrentServer().catch(() => undefined)
-    await Effect.runPromise(CodeModeTool.unblockStarts).catch(() => undefined)
     if (this.trialScope) await Effect.runPromise(Scope.close(this.trialScope, Exit.void)).catch(() => undefined)
     if (this.root) await fs.rm(this.root, { recursive: true, force: true }).catch(() => undefined)
   }
