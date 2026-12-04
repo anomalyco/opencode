@@ -28,7 +28,7 @@ import { Persist, persisted } from "@/runtime/persistence/storage"
 import { SettingsList } from "@/settings/list"
 import { SettingsRow } from "@/settings/row"
 import { SettingsServerDataScope } from "@/settings/server-scope"
-import { CONSOLE_GROUP_KEY, consoleModelGroup, ProviderModelSections } from "@/providers/models/provider-group"
+import { ProviderModelSections } from "@/providers/models/provider-group"
 import { DialogSelectModel } from "@/providers/models/select-dialog"
 import { LocationProvider } from "@/workspaces/location"
 import { SettingsSearchEmpty } from "@/settings/search-empty"
@@ -128,7 +128,6 @@ export const SettingsModels: Component<{
     },
   })
 
-  const managed = createMemo(() => consoleModelGroup(models.listed()))
   const searching = () => list.filter().length > 0
   const expanded = (key: string) => searching() || !store.collapsed[key]
 
@@ -184,7 +183,6 @@ export const SettingsModels: Component<{
 
         // Expand only the path to the target so the saved layout of other providers is kept.
         if (effect.type === "section.expand") {
-          if (effect.expandConsole) setStore("collapsed", CONSOLE_GROUP_KEY, false)
           setStore("collapsed", effect.provider, false)
 
           return
@@ -242,7 +240,6 @@ export const SettingsModels: Component<{
       type: "catalog.synced",
       hasFilter: !!list.filter(),
       inCatalog: list.grouped.latest.some((group) => group.category === provider),
-      inConsoleGroup: !!managed()?.providers.some((item) => item.id === provider),
       sectionReady: !!sections.get(provider)?.isConnected,
     })
   })
@@ -339,7 +336,6 @@ export const SettingsModels: Component<{
           >
             <ProviderModelSections
               groups={list.grouped.latest}
-              managed={managed()}
               expanded={expanded}
               disabled={searching()}
               onExpandedChange={(key, value) => setStore("collapsed", key, !value)}

@@ -944,7 +944,6 @@ export const dict = {
   "provider.connect.console.connected": "ເຊື່ອມຕໍ່ OpenCode ແລ້ວ",
   "provider.connect.console.noModels":
     "ບັນຊີຂອງທ່ານເຊື່ອມຕໍ່ແລ້ວ, ແຕ່ພື້ນທີ່ເຮັດວຽກ Console ນີ້ບໍ່ມີຕົວແບບທີ່ໃຊ້ໄດ້. ກວດສອບການຕັ້ງຄ່າໃນ Console ແລ້ວໂຫຼດໃໝ່.",
-  "provider.connect.console.modelsLoading": "ຕົວແບບຂອງທ່ານຍັງກຳລັງໂຫຼດຢູ່. ໂຫຼດໃໝ່ເພື່ອກວດສອບອີກຄັ້ງ.",
   "provider.connect.console.refresh": "ໂຫຼດຕົວແບບໃໝ່",
   "provider.connect.console.openingBrowser": "ກຳລັງເປີດເບຣາວເຊີ",
   "provider.connect.remote.label": "ໃນ {{server}}",
@@ -1354,8 +1353,6 @@ export const dict = {
   "settings.providers.account.switched.description": "ຕອນນີ້ກຳລັງໃຊ້ {{account}}.",
   "settings.providers.account.removed.title": "ເອົາ {{account}} ອອກແລ້ວ",
   "settings.providers.account.removed.description": "{{provider}} ຈະບໍ່ໃຊ້ບັນຊີນີ້ອີກຕໍ່ໄປ.",
-  "settings.providers.console.available.one": "ມີຜູ້ໃຫ້ບໍລິການ {{count}} ລາຍ",
-  "settings.providers.console.available.other": "ມີຜູ້ໃຫ້ບໍລິການ {{count}} ລາຍ",
   "settings.providers.tag.account": "ບັນຊີ",
   "settings.models.enableAll": "ເປີດໃຊ້ຕົວແບບທັງໝົດ",
   "settings.models.disableAll": "ປິດໃຊ້ຕົວແບບທັງໝົດ",

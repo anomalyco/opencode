@@ -3,13 +3,14 @@ import { FREE_GROUP_KEY, pickerSections, signInAccounts, splitFreeModels } from 
 
 const provider = (id: string, name: string, integrationID = id) => ({ id, name, integrationID })
 
-const root = provider("opencode", "NVIDIA / OpenCode", "opencode")
+// Names are opaque display values: nothing about the sections depends on them.
+const root = provider("opencode", "xyz", "opencode")
 
-const go = provider("opencode-go", "NVIDIA / OpenCode Go", "opencode")
+const go = provider("opencode-go", "Foo", "opencode")
 
-const google = provider("console-google", "NVIDIA / Google", "opencode")
+const google = provider("console-google", "Bar / Baz", "opencode")
 
-const anthropic = provider("anthropic", "Anthropic")
+const anthropic = provider("anthropic", "Qux")
 
 const model = (p: { id: string; name: string; integrationID: string }, id: string, input = 1) => ({
   id,
@@ -34,56 +35,41 @@ const groups = [
   { category: "console-google", items: [gemini] },
 ]
 
-const all = [kimi, pickle, opus, sonnet, gemini]
-
 const sections = (
   input: {
     groups?: typeof groups
-    favorites?: (typeof all)[number][]
-    recent?: (typeof all)[number][]
+    favorites?: (typeof pickle)[]
+    recent?: (typeof pickle)[]
     searching?: boolean
   } = {},
 ) =>
   pickerSections({
     groups: input.groups ?? groups,
-    all,
     favorites: input.favorites ?? [],
     recent: input.recent ?? [],
     searching: input.searching ?? false,
   })
 
-test("lists the workspace's providers together, OpenCode's own then Go's first, and the free models last", () => {
+test("lists every provider as its own section in the catalog's order, and the free models last", () => {
   const list = sections()
-  expect(list.map((section) => section.key)).toEqual(["opencode", "opencode-go", "console-google", "anthropic", "free"])
-  expect(list.map((section) => section.workspace)).toEqual(["lead", "sub", "sub", undefined, undefined])
-  expect(list[0].items).toEqual([opus])
+  expect(list.map((section) => section.key)).toEqual(["opencode-go", "opencode", "anthropic", "console-google", "free"])
+  expect(list[1].items).toEqual([opus])
   expect(list[4]).toEqual({ key: "free", list: "free", items: [pickle] })
-})
-
-test("the workspace's first listed provider heads its group when OpenCode has no paid models left", () => {
-  const list = pickerSections({ groups, all, favorites: [opus], recent: [], searching: false })
-  expect(list.map((section) => [section.key, section.workspace])).toEqual([
-    ["favorite", undefined],
-    ["opencode-go", "lead"],
-    ["console-google", "sub"],
-    ["anthropic", undefined],
-    ["free", undefined],
-  ])
 })
 
 test("a favorite free model leaves the Free group, which stays last while searching", () => {
   expect(sections({ favorites: [pickle] }).map((section) => section.key)).toEqual([
     "favorite",
-    "opencode",
     "opencode-go",
-    "console-google",
+    "opencode",
     "anthropic",
+    "console-google",
   ])
   expect(sections({ favorites: [pickle], searching: true }).map((section) => section.key)).toEqual([
-    "opencode",
     "opencode-go",
-    "console-google",
+    "opencode",
     "anthropic",
+    "console-google",
     "free",
   ])
 })
