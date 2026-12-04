@@ -10,7 +10,7 @@ Report only what a maintainer can act on:
   into one, naming which should survive.
 - stale: a skill whose description names a command, path or tool that no longer
   appears anywhere else in this library, and which is therefore suspect.
-- bloated: a skill over 120 lines, where the fix is to split or cut it.
+- bloated: a skill over ${maxLines} lines, where the fix is to split or cut it.
 
 Be strict: a near-miss is not a duplicate. If there is nothing to report in a
 category, leave it empty. Do not suggest new skills.
