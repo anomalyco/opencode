@@ -222,7 +222,10 @@ const codeModeNotices = (sessions: Session.Interface, sessionID: Session.ID) =>
   sessions.context(sessionID).pipe(
     Effect.orDie,
     Effect.map((messages) =>
-      messages.filter((message) => message.type === "synthetic" && message.metadata?.source === "codemode"),
+      messages.filter(
+        (message): message is SessionMessage.Synthetic =>
+          message.type === "synthetic" && message.metadata?.source === "codemode",
+      ),
     ),
   )
 
