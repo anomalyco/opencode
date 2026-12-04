@@ -30,6 +30,7 @@ mod video;
 pub mod jump;
 pub mod knobs;
 pub mod line_reveal;
+mod paragraph_hold;
 pub mod pickers;
 pub mod popover;
 pub mod question_row;

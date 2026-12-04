@@ -419,6 +419,7 @@ const ROWS: &[Row] = &[
     (Page::Experimental, "settings-new-code-mode-timeline", key!("settings.experimental.row.newCodeModeTimeline.title"), None, Some(key!("settings.experimental.row.newCodeModeTimeline.description")), "new code mode timeline flatten execute scripts tools"),
     (Page::Experimental, "settings-smooth-timeline", key!("rune.settings.experimental.row.smoothTimeline.title"), None, Some(key!("rune.settings.experimental.row.smoothTimeline.description")), "motion animation pending working queue steer tray delivery"),
     (Page::Experimental, "settings-readability", key!("rune.settings.experimental.row.readability.title"), None, Some(key!("rune.settings.experimental.row.readability.description")), "readability contrast line width measure typography halation font"),
+    (Page::Experimental, "settings-justified-text", key!("rune.settings.experimental.row.justifiedText.title"), None, Some(key!("rune.settings.experimental.row.justifiedText.description")), "justified justify text align typography paragraphs flush knuth plass"),
     (Page::Experimental, "settings-sidebar-organize", key!("settings.experimental.row.sidebarOrganize.title"), None, Some(key!("settings.experimental.row.sidebarOrganize.description")), "vertical side tabs projects recents organize sidebar"),
     (Page::Appearance, "settings-color-scheme", key!("settings.general.row.colorScheme.title"), None, None, "dark mode light mode system"),
     (Page::Appearance, "settings-theme", key!("settings.general.row.theme.title"), None, None, ""),

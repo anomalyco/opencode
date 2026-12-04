@@ -127,4 +127,5 @@ pub(crate) const ORDER: &[&str] = &[
     "Shell/Automations",
     "Windows/Tab from another window",
     "Prototypes/Readability",
+    "Prototypes/Justified text",
 ];
