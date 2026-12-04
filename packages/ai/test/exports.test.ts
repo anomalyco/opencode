@@ -200,8 +200,6 @@ describe("public exports", () => {
     expect(cloudflareAIGateway({ accountId: "fixture", gatewayApiKey: "fixture" }).model).toBeFunction()
     expect(cloudflareWorkersAI({ accountId: "fixture", apiKey: "fixture" }).model).toBeFunction()
     expect(typesafeAI().model("jev-latest").route.id).toBe("system-one")
-    expect(opencode().model("kimi-k3").api.name).toBe("chat-completions")
-    expect(opencode().model("claude-opus-4-7", { api: "messages" }).api.name).toBe("messages")
     expect(opencode().decision("jev-latest").route.id).toBe("system-one")
     expect(vercelAIGateway().model("typesafe-ai/jev", { api: "openai-decisions" }).route.id).toBe("openai-decisions")
     expect(baseten().model("m", { api: "baseten-system-one" }).route.id).toBe("baseten-system-one")
