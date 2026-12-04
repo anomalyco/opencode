@@ -3,7 +3,8 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Select } from "@opencode/ui/select"
 import { Tooltip } from "@opencode/ui/tooltip"
-import { createEffect, createMemo, createSignal, onCleanup, onMount, Show, type Component } from "solid-js"
+import { createEffect, createMemo, onCleanup, onMount, Show, type Component } from "solid-js"
+import { createStore } from "solid-js/store"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { formatServerError } from "@/runtime/server/errors"
@@ -38,30 +39,38 @@ export const InlineSecretBar: Component<{
     return []
   })
 
-  const canProject = () => projects().length > 0
+  const canProject = () => (rotate() ? props.initialScope === "project" && !!props.projectID : projects().length > 0)
 
-  const [name, setName] = createSignal(normalizeSecretName(props.initialName ?? ""))
-  const [value, setValue] = createSignal("")
-  const [revealed, setRevealed] = createSignal(false)
-
-  const [scope, setScope] = createSignal<EnvSecretScope>(
-    props.initialScope ?? (canProject() ? "project" : "global"),
-  )
-
-  const [projectID, setProjectID] = createSignal<string | undefined>(props.projectID ?? projects()[0]?.id)
-  const [busy, setBusy] = createSignal(false)
-  const [error, setError] = createSignal<string | undefined>(undefined)
+  const [state, setState] = createStore<{
+    name: string
+    value: string
+    revealed: boolean
+    scope: EnvSecretScope
+    projectID: string | undefined
+    busy: boolean
+    error: string | undefined
+  }>({
+    name: normalizeSecretName(props.initialName ?? ""),
+    value: "",
+    revealed: false,
+    scope: props.initialScope ?? (projects().length > 0 ? "project" : "global"),
+    projectID: props.projectID ?? projects()[0]?.id,
+    busy: false,
+    error: undefined,
+  })
 
   let nameInput: HTMLInputElement | undefined
   let valueInput: HTMLInputElement | undefined
 
   createEffect(() => {
     const nextName = normalizeSecretName(props.initialName ?? "")
-    setName(nextName)
-    setValue("")
-    setError(undefined)
-
-    if (props.initialScope) setScope(props.initialScope)
+    setState({
+      name: nextName,
+      value: "",
+      error: undefined,
+      scope: props.initialScope ?? (projects().length > 0 ? "project" : "global"),
+      projectID: props.projectID ?? projects()[0]?.id,
+    })
   })
 
   onMount(() => {
@@ -77,100 +86,106 @@ export const InlineSecretBar: Component<{
   })
 
   onCleanup(() => {
-    setValue("")
+    setState("value", "")
   })
 
-  const selectedProject = createMemo(() => projects().find((item) => item.id === projectID()) ?? projects()[0])
+  const selectedProject = createMemo(() => projects().find((item) => item.id === state.projectID) ?? projects()[0])
 
   const toggleScope = () => {
     if (rotate() || !canProject()) return
-    setScope((current) => (current === "project" ? "global" : "project"))
+    setState("scope", (current) => (current === "project" ? "global" : "project"))
   }
 
-  const submit = async () => {
-    if (busy()) return
+  const submit = () => {
+    if (state.busy) return
 
-    const secretName = normalizeSecretName(name())
+    const secretName = normalizeSecretName(state.name)
 
     if (!isValidSecretName(secretName)) {
-      setError(language.t("settings.secrets.error.invalidName"))
+      setState("error", language.t("settings.secrets.error.invalidName"))
       nameInput?.focus()
 
       return
     }
 
-    const secretValue = value()
+    const secretValue = state.value
 
     if (!secretValue) {
-      setError(language.t("settings.secrets.error.emptyValue"))
+      setState("error", language.t("settings.secrets.error.emptyValue"))
       valueInput?.focus()
 
       return
     }
 
-    const chosenScope: EnvSecretScope = canProject() ? scope() : "global"
-    const chosenProject = chosenScope === "project" ? selectedProject()?.id : undefined
+    // Rotate always preserves the existing secret's exact scope and projectID.
+    const chosenScope: EnvSecretScope = rotate()
+      ? (props.initialScope ?? "global")
+      : canProject()
+        ? state.scope
+        : "global"
+
+    const chosenProject =
+      chosenScope === "project" ? (rotate() ? props.projectID : selectedProject()?.id) : undefined
 
     if (chosenScope === "project" && !chosenProject) {
-      setError(language.t("settings.secrets.error.missingProject"))
+      setState("error", language.t("settings.secrets.error.missingProject"))
 
       return
     }
 
-    setBusy(true)
-    setError(undefined)
+    setState({ busy: true, error: undefined })
 
     const payload: ExperimentalSecretSetInput =
       chosenScope === "project" && chosenProject
         ? { name: secretName, value: secretValue, scope: chosenScope, projectID: chosenProject }
         : { name: secretName, value: secretValue, scope: "global" }
 
-    try {
-      await sdk.api.experimental.secret.set(payload)
-      setValue("")
-      showToast({
-        variant: "success",
-        title: rotate()
-          ? language.t("settings.secrets.toast.rotated", { name: secretName })
-          : language.t("settings.secrets.toast.saved", { name: secretName }),
-      })
+    void Promise.try(() => sdk.api.experimental.secret.set(payload)).then(
+      () => {
+        setState({ value: "", busy: false })
+        showToast({
+          variant: "success",
+          title: rotate()
+            ? language.t("settings.secrets.toast.rotated", { name: secretName })
+            : language.t("settings.secrets.toast.saved", { name: secretName }),
+        })
 
-      if (chosenScope === "project" && chosenProject) {
-        props.onSaved?.({ name: secretName, scope: chosenScope, projectID: chosenProject })
-      } else {
+        if (chosenScope === "project" && chosenProject) {
+          props.onSaved?.({ name: secretName, scope: chosenScope, projectID: chosenProject })
+
+          return
+        }
+
         props.onSaved?.({ name: secretName, scope: "global" })
-      }
-    } catch (cause) {
-      setError(formatServerError(cause, language.t))
-    } finally {
-      setBusy(false)
-    }
+      },
+      (cause) => {
+        setState({ busy: false, error: formatServerError(cause, language.t) })
+      },
+    )
   }
 
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === "Escape") {
-      event.preventDefault()
-      event.stopPropagation()
-      setValue("")
-      props.onCancel?.()
+  const onInputKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return
+    event.preventDefault()
+    event.stopPropagation()
+    submit()
+  }
 
-      return
-    }
-
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault()
-      event.stopPropagation()
-      void submit()
-    }
+  const onEscapeKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Escape") return
+    event.preventDefault()
+    event.stopPropagation()
+    setState("value", "")
+    props.onCancel?.()
   }
 
   const scopeLabel = () =>
-    scope() === "project" && canProject()
+    state.scope === "project" && canProject()
       ? language.t("settings.secrets.scope.project")
       : language.t("settings.secrets.scope.global")
 
   return (
-    <div data-component="inline-secret-bar" onKeyDown={onKeyDown}>
+    <div data-component="inline-secret-bar" onKeyDown={onEscapeKeyDown}>
       <div data-slot="inline-secret-row">
         <span data-slot="inline-secret-icon">
           <Icon name="lock" size="small" />
@@ -184,12 +199,12 @@ export const InlineSecretBar: Component<{
           spellcheck={false}
           placeholder="ELEVENLABS_API_KEY"
           aria-label={language.t("settings.secrets.field.name.label")}
-          value={name()}
-          disabled={rotate() || busy()}
+          value={state.name}
+          disabled={rotate() || state.busy}
           onInput={(event) => {
-            setName(event.currentTarget.value.toUpperCase())
-            setError(undefined)
+            setState({ name: event.currentTarget.value.toUpperCase(), error: undefined })
           }}
+          onKeyDown={onInputKeyDown}
         />
 
         <span data-slot="inline-secret-divider" />
@@ -198,37 +213,38 @@ export const InlineSecretBar: Component<{
           <input
             ref={valueInput}
             data-slot="inline-secret-value"
-            type={revealed() ? "text" : "password"}
+            type={state.revealed ? "text" : "password"}
             autocomplete="off"
             spellcheck={false}
             placeholder={language.t("settings.secrets.field.value.placeholder")}
             aria-label={language.t("settings.secrets.field.value.label")}
-            value={value()}
-            disabled={busy()}
+            aria-invalid={state.error ? true : undefined}
+            value={state.value}
+            disabled={state.busy}
             onInput={(event) => {
-              setValue(event.currentTarget.value)
-              setError(undefined)
+              setState({ value: event.currentTarget.value, error: undefined })
             }}
+            onKeyDown={onInputKeyDown}
           />
           <button
             type="button"
             data-slot="inline-secret-eye"
             aria-label={
-              revealed()
+              state.revealed
                 ? language.t("settings.secrets.action.hideValue")
                 : language.t("settings.secrets.action.showValue")
             }
-            onClick={() => setRevealed((prev) => !prev)}
+            onClick={() => setState("revealed", (prev) => !prev)}
           >
-            <Icon name={revealed() ? "outline-eye-slash" : "eye"} size="small" />
+            <Icon name={state.revealed ? "outline-eye-slash" : "eye"} size="small" />
           </button>
         </div>
 
-        <Show when={canProject()}>
+        <Show when={canProject() || rotate()}>
           <Tooltip
             placement="top"
             value={
-              scope() === "project"
+              state.scope === "project"
                 ? language.t("settings.secrets.scope.projectDescription")
                 : language.t("settings.secrets.scope.globalDescription")
             }
@@ -236,7 +252,7 @@ export const InlineSecretBar: Component<{
             <button
               type="button"
               data-slot="inline-secret-scope"
-              disabled={rotate() || busy()}
+              disabled={rotate() || state.busy}
               onClick={toggleScope}
             >
               {scopeLabel()}
@@ -244,14 +260,14 @@ export const InlineSecretBar: Component<{
           </Tooltip>
         </Show>
 
-        <Show when={!rotate() && scope() === "project" && projects().length > 1}>
+        <Show when={!rotate() && state.scope === "project" && projects().length > 1}>
           <Select
             options={[...projects()]}
             current={selectedProject()}
             value={(item) => item.id}
             label={(item) => item.label}
             onSelect={(item) => {
-              if (item) setProjectID(item.id)
+              if (item) setState("projectID", item.id)
             }}
           />
         </Show>
@@ -260,8 +276,8 @@ export const InlineSecretBar: Component<{
           type="button"
           variant="submit"
           size="small"
-          disabled={busy() || !name().trim() || !value()}
-          onClick={() => void submit()}
+          disabled={state.busy || !state.name.trim() || !state.value}
+          onClick={submit}
         >
           {rotate() ? language.t("settings.secrets.action.rotate") : language.t("common.save")}
         </Button>
@@ -272,7 +288,7 @@ export const InlineSecretBar: Component<{
             data-slot="inline-secret-close"
             aria-label={language.t("common.cancel")}
             onClick={() => {
-              setValue("")
+              setState("value", "")
               props.onCancel?.()
             }}
           >
@@ -281,8 +297,12 @@ export const InlineSecretBar: Component<{
         </Show>
       </div>
 
-      <Show when={error()}>
-        {(message) => <div data-slot="inline-secret-error">{message()}</div>}
+      <Show when={state.error}>
+        {(message) => (
+          <div data-slot="inline-secret-error" role="alert">
+            {message()}
+          </div>
+        )}
       </Show>
     </div>
   )

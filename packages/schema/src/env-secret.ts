@@ -42,10 +42,16 @@ export const Summary = Schema.Struct({
   timeUpdated: NonNegativeInt,
 }).annotate({ identifier: "EnvSecret.Summary" })
 
+const SecretValue = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(65536),
+  Schema.isPattern(/^[^\0]+$/),
+)
+
 export interface SetInput extends Schema.Schema.Type<typeof SetInput> {}
 export const SetInput = Schema.Struct({
   name: Name,
-  value: Schema.String.check(Schema.isMinLength(1)),
+  value: SecretValue,
   scope: Scope,
   projectID: optional(ProjectID),
 }).annotate({ identifier: "EnvSecret.SetInput" })

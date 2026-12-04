@@ -3,26 +3,20 @@ export * as InstructionBuiltIns from "./builtins.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, DateTime, Effect, Layer, Schema } from "effect"
 import { Global } from "@opencode/util/global"
-import { EnvSecret } from "../env-secret.js"
-import { Flag } from "../flag.js"
 import { Location } from "../location.js"
 import { Instructions } from "./index.js"
 
-const SecretEntry = Schema.Struct({
-  name: EnvSecret.Name,
-  scope: EnvSecret.Scope,
-})
-
-const formatSecrets = (entries: ReadonlyArray<typeof SecretEntry.Type>) =>
-  [
-    "<env-secrets>",
-    "The following environment secrets are configured and injected automatically into shell command process.env (their values are hidden and scrubbed from tool output):",
-    ...entries.map((entry) => `  - ${entry.name} (${entry.scope})`),
-    "</env-secrets>",
-  ].join("\n")
+/** A session's working directory as the model writes it, when one is set. */
+export interface Cwd {
+  /** A path on this server, or `machine:/path` for a paired machine. */
+  readonly path: string
+  /** The machine holding the directory, when it is not this server. */
+  readonly machine?: string
+}
 
 export interface Interface {
-  readonly load: () => Effect.Effect<Instructions.List>
+  /** Loads the built-in instructions, with the session's working directory when it has one. */
+  readonly load: (input?: { readonly cwd?: Cwd }) => Effect.Effect<Instructions.List>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/InstructionBuiltIns") {}
@@ -32,10 +26,8 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const global = yield* Global.Service
     const location = yield* Location.Service
-    const envSecrets = yield* EnvSecret.Service
-    const flags = yield* Flag.Service
     return Service.of({
-      load: () =>
+      load: (input) =>
         Effect.succeed(
           Instructions.combine([
             Instructions.make({
@@ -51,15 +43,13 @@ const layer = Layer.effect(
               key: Instructions.Key.make("core/environment"),
               codec: Schema.toCodecJson(Schema.String),
               read: Effect.sync(() =>
-                [
-                  "<env>",
-                  `  Working directory: ${location.directory}`,
-                  `  Workspace root folder: ${location.project.directory}`,
-                  `  Is directory a git repo: ${location.vcs?.type === "git" ? "yes" : "no"}`,
-                  `  Platform: ${process.platform}`,
-                  `  Prefer ${global.tmp} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
-                  "</env>",
-                ].join("\n"),
+                environment(input?.cwd, {
+                  directory: location.directory,
+                  projectDirectory: location.project.directory,
+                  git: location.vcs?.type === "git" ? "yes" : "no",
+                  platform: process.platform,
+                  temporary: global.tmp,
+                }),
               ),
               render: {
                 initial: (environment) =>
@@ -68,40 +58,46 @@ const layer = Layer.effect(
                   ["The environment you are running in is now:", environment].join("\n"),
               },
             }),
-            Instructions.make({
-              key: Instructions.Key.make("core/secrets"),
-              codec: Schema.toCodecJson(Schema.Array(SecretEntry)),
-              read: Effect.gen(function* () {
-                if (!(yield* flags.enabled("env_secrets"))) return Instructions.removed
-                const list = yield* envSecrets.list({ projectID: location.project.id })
-                const effective = new Map<EnvSecret.Name, EnvSecret.Scope>()
-                for (const item of list) {
-                  if (item.scope === "global") effective.set(item.name, "global")
-                }
-                for (const item of list) {
-                  if (item.scope === "project") effective.set(item.name, "project")
-                }
-                if (effective.size === 0) return Instructions.removed
-                return Array.from(effective.entries())
-                  .toSorted(([a], [b]) => a.localeCompare(b))
-                  .map(([name, scope]) => ({ name, scope }))
-              }),
-              render: {
-                initial: (entries) => formatSecrets(entries),
-                changed: (_previous, entries) =>
-                  ["The available environment secrets have been updated:", formatSecrets(entries)].join("\n"),
-                removed: () =>
-                  "No environment secrets are currently configured. Use request_secret if a command requires one.",
-              },
-            }),
           ]),
         ),
     })
   }),
 )
 
-export const node = makeLocationNode({
-  service: Service,
-  layer,
-  deps: [Global.node, Location.node, EnvSecret.node, Flag.node],
-})
+/**
+ * The environment block. A cwd on a paired machine is a different computer, so this server's
+ * workspace, repository and platform are left out rather than claimed for it.
+ */
+function environment(
+  cwd: Cwd | undefined,
+  local: {
+    readonly directory: string
+    readonly projectDirectory: string
+    readonly git: string
+    readonly platform: string
+    readonly temporary: string
+  },
+) {
+  if (!cwd || (cwd.machine === undefined && cwd.path === local.directory))
+    return box([
+      `  Working directory: ${local.directory}`,
+      `  Workspace root folder: ${local.projectDirectory}`,
+      `  Is directory a git repo: ${local.git}`,
+      `  Platform: ${local.platform}`,
+      preferTemporary(local.temporary),
+    ])
+  if (cwd.machine)
+    return box([
+      `  Working directory: ${cwd.path}`,
+      `  Machine: ${cwd.machine}`,
+      `  Commands and relative paths run on ${cwd.machine}, not on this server.`,
+    ])
+  return box([`  Working directory: ${cwd.path}`, `  Platform: ${local.platform}`, preferTemporary(local.temporary)])
+}
+
+const box = (lines: ReadonlyArray<string>) => ["<env>", ...lines, "</env>"].join("\n")
+
+const preferTemporary = (path: string) =>
+  `  Prefer ${path} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`
+
+export const node = makeLocationNode({ service: Service, layer, deps: [Global.node, Location.node] })

@@ -3,7 +3,8 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { Option, Schema } from "effect"
-import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
+import { createMemo, onCleanup, onMount, Show } from "solid-js"
+import { createStore } from "solid-js/store"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { useData } from "@/runtime/server/current"
@@ -41,11 +42,19 @@ export function SessionSecretDock(props: {
     return projectID() ? "project" : "global"
   })
 
-  const [value, setValue] = createSignal("")
-  const [revealed, setRevealed] = createSignal(false)
-  const [scope, setScope] = createSignal<EnvSecretScope>(defaultScope())
-  const [busy, setBusy] = createSignal(false)
-  const [error, setError] = createSignal<string | undefined>(undefined)
+  const [state, setState] = createStore<{
+    value: string
+    revealed: boolean
+    scope: EnvSecretScope
+    busy: boolean
+    error: string | undefined
+  }>({
+    value: "",
+    revealed: false,
+    scope: defaultScope(),
+    busy: false,
+    error: undefined,
+  })
 
   let inputRef: HTMLInputElement | undefined
 
@@ -54,83 +63,90 @@ export function SessionSecretDock(props: {
   })
 
   onCleanup(() => {
-    setValue("")
+    setState("value", "")
   })
 
-  const save = async () => {
-    if (busy()) return
+  const save = () => {
+    if (state.busy) return
     const name = secretName()
-    const secretValue = value()
+    const secretValue = state.value
 
     if (!name || !secretValue) {
-      setError(language.t("settings.secrets.error.emptyValue"))
+      setState("error", language.t("settings.secrets.error.emptyValue"))
 
       return
     }
 
     const project = projectID()
-    const chosenScope: EnvSecretScope = project ? scope() : "global"
+    const chosenScope: EnvSecretScope = project ? state.scope : "global"
 
-    setBusy(true)
-    setError(undefined)
+    setState({ busy: true, error: undefined })
 
     const payload: ExperimentalSecretSetInput =
       chosenScope === "project" && project
         ? { name, value: secretValue, scope: chosenScope, projectID: project }
         : { name, value: secretValue, scope: "global" }
 
-    try {
-      // Write directly to the write-only secret API so the value never enters Form.reply or SSE events.
-      await sdk.api.experimental.secret.set(payload)
-      setValue("")
-      await data.session.form.reply(
-        {
-          sessionID: props.request.sessionID,
-          formID: props.request.id,
-          answer: { status: "saved", scope: chosenScope },
-        },
-        props.request.location,
-      )
-      showToast({
-        variant: "success",
-        title: language.t("settings.secrets.toast.saved", { name }),
+    // Write directly to the write-only secret API so the value never enters Form.reply or SSE events.
+    void Promise.try(() => sdk.api.experimental.secret.set(payload))
+      .then(() => {
+        setState("value", "")
+
+        return data.session.form.reply(
+          {
+            sessionID: props.request.sessionID,
+            formID: props.request.id,
+            answer: { status: "saved", scope: chosenScope },
+          },
+          props.request.location,
+        )
       })
-      props.onSubmit()
-    } catch (cause) {
-      setError(formatServerError(cause, language.t))
-    } finally {
-      setBusy(false)
-    }
+      .then(
+        () => {
+          setState("busy", false)
+          showToast({
+            variant: "success",
+            title: language.t("settings.secrets.toast.saved", { name }),
+          })
+          props.onSubmit()
+        },
+        (cause) => {
+          setState({ busy: false, error: formatServerError(cause, language.t) })
+        },
+      )
   }
 
-  const dismiss = async () => {
-    if (busy()) return
-    setBusy(true)
-    setValue("")
+  const dismiss = () => {
+    if (state.busy) return
+    setState({ busy: true, value: "", error: undefined })
 
-    try {
-      await data.session.form.cancel(
+    void Promise.try(() =>
+      data.session.form.cancel(
         {
           sessionID: props.request.sessionID,
           formID: props.request.id,
         },
         props.request.location,
-      )
-      props.onSubmit()
-    } catch (cause) {
-      showToast({
-        variant: "error",
-        title: language.t("common.requestFailed"),
-        description: formatServerError(cause, language.t),
-      })
-    } finally {
-      setBusy(false)
-    }
+      ),
+    ).then(
+      () => {
+        setState("busy", false)
+        props.onSubmit()
+      },
+      (cause) => {
+        setState("busy", false)
+        showToast({
+          variant: "error",
+          title: language.t("common.requestFailed"),
+          description: formatServerError(cause, language.t),
+        })
+      },
+    )
   }
 
   const toggleScope = () => {
-    if (!projectID() || busy()) return
-    setScope((current) => (current === "project" ? "global" : "project"))
+    if (!projectID() || state.busy) return
+    setState("scope", (current) => (current === "project" ? "global" : "project"))
   }
 
   return (
@@ -138,19 +154,10 @@ export function SessionSecretDock(props: {
       data-component="session-secret-dock"
       data-secret-dock="true"
       onKeyDown={(event) => {
-        if (event.defaultPrevented) return
-
-        if (event.key === "Escape") {
-          event.preventDefault()
-          void dismiss()
-
-          return
-        }
-
-        if (event.key === "Enter" && !event.shiftKey) {
-          event.preventDefault()
-          void save()
-        }
+        if (event.defaultPrevented || event.key !== "Escape") return
+        event.preventDefault()
+        event.stopPropagation()
+        dismiss()
       }}
     >
       <div data-slot="secret-dock-header">
@@ -172,13 +179,13 @@ export function SessionSecretDock(props: {
           <Tooltip
             placement="top"
             value={
-              scope() === "project"
+              state.scope === "project"
                 ? language.t("settings.secrets.scope.projectDescription")
                 : language.t("settings.secrets.scope.globalDescription")
             }
           >
-            <button type="button" data-slot="inline-secret-scope" disabled={busy()} onClick={toggleScope}>
-              {scope() === "project"
+            <button type="button" data-slot="inline-secret-scope" disabled={state.busy} onClick={toggleScope}>
+              {state.scope === "project"
                 ? language.t("settings.secrets.scope.project")
                 : language.t("settings.secrets.scope.global")}
             </button>
@@ -191,43 +198,53 @@ export function SessionSecretDock(props: {
           <input
             ref={inputRef}
             data-slot="inline-secret-value"
-            type={revealed() ? "text" : "password"}
+            type={state.revealed ? "text" : "password"}
             autocomplete="off"
             spellcheck={false}
             placeholder={language.t("settings.secrets.field.value.placeholder")}
             aria-label={secretName()}
-            value={value()}
-            disabled={busy()}
+            aria-invalid={state.error ? true : undefined}
+            value={state.value}
+            disabled={state.busy}
             onInput={(event) => {
-              setValue(event.currentTarget.value)
-              setError(undefined)
+              setState({ value: event.currentTarget.value, error: undefined })
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.shiftKey || event.isComposing) return
+              event.preventDefault()
+              event.stopPropagation()
+              save()
             }}
           />
           <button
             type="button"
             data-slot="inline-secret-eye"
             aria-label={
-              revealed()
+              state.revealed
                 ? language.t("settings.secrets.action.hideValue")
                 : language.t("settings.secrets.action.showValue")
             }
-            onClick={() => setRevealed((prev) => !prev)}
+            onClick={() => setState("revealed", (prev) => !prev)}
           >
-            <Icon name={revealed() ? "outline-eye-slash" : "eye"} size="small" />
+            <Icon name={state.revealed ? "outline-eye-slash" : "eye"} size="small" />
           </button>
         </div>
 
-        <Button variant="ghost" size="normal" disabled={busy()} onClick={() => void dismiss()}>
+        <Button variant="ghost" size="normal" disabled={state.busy} onClick={dismiss}>
           {language.t("ui.common.dismiss")}
         </Button>
 
-        <Button variant="submit" size="normal" disabled={busy() || !value()} onClick={() => void save()}>
+        <Button variant="submit" size="normal" disabled={state.busy || !state.value} onClick={save}>
           {language.t("common.save")}
         </Button>
       </div>
 
-      <Show when={error()}>
-        {(message) => <div data-slot="inline-secret-error">{message()}</div>}
+      <Show when={state.error}>
+        {(message) => (
+          <div data-slot="inline-secret-error" role="alert">
+            {message()}
+          </div>
+        )}
       </Show>
     </div>
   )

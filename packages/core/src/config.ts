@@ -491,7 +491,7 @@ export const layer = (options?: Options) =>
             catch: (cause) => new FSUtil.FileSystemError({ method: "config.update", cause }),
           })
           yield* fs.writeWithDirs(filepath, updated.endsWith("\n") ? updated : `${updated}\n`)
-          yield* requestReload
+          yield* reload().pipe(Effect.provide(context))
         },
         (effect) => updateLock.withPermit(effect),
       )

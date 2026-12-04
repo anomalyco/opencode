@@ -245,24 +245,25 @@ export function SessionUIProvider(
   const decodeSecretMeta = Schema.decodeUnknownOption(SecretFormMeta)
 
   const secretRequest: SecretRequestHost = {
-    pending: ({ callID, name }) => {
+    pending: (query) => {
       const sid = params.id
 
       if (!sid) return undefined
       const forms = data.session.form.list(sid) ?? []
 
       const match =
-        (callID
-          ? forms.find((form) => Option.getOrUndefined(decodeSecretMeta(form.metadata))?.tool?.id === callID)
+        (query.callID
+          ? forms.find((form) => Option.getOrUndefined(decodeSecretMeta(form.metadata))?.tool?.id === query.callID)
           : undefined) ??
-        (name
-          ? forms.find((form) => Option.getOrUndefined(decodeSecretMeta(form.metadata))?.name === name)
+        (query.name
+          ? forms.find((form) => Option.getOrUndefined(decodeSecretMeta(form.metadata))?.name === query.name)
           : undefined)
 
       if (!match) return undefined
       const meta = Option.getOrUndefined(decodeSecretMeta(match.metadata))
 
       if (!meta) return undefined
+      const sessionLocation = data.session.get(sid)?.location
 
       const pending: SecretRequestPending = {
         formID: match.id,
@@ -271,6 +272,7 @@ export function SessionUIProvider(
         reason: meta.reason,
         defaultScope: meta.defaultScope ?? (meta.projectID ? "project" : "global"),
         projectID: meta.projectID,
+        location: sessionLocation,
       }
 
       return pending

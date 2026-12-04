@@ -37,7 +37,6 @@ import { SessionEnvironment } from "./session/environment.js"
 import { SessionSchema } from "./session/schema.js"
 import { Config } from "./config.js"
 import { EnvSecret } from "./env-secret.js"
-import { EnvSecretRedact } from "./env-secret/redact.js"
 import { Flag } from "./flag.js"
 import { ToolOutput } from "./tool-output.js"
 import { ShellResult } from "./shell/result.js"
@@ -760,13 +759,52 @@ const layer = () =>
         const last = splitCharacter(bytes, to, running)
         // Keep the usual limit unless even the first complete character would not fit.
         const end = last && last.start === first && last.end !== undefined ? last.end : (last?.start ?? to)
-        const raw = bytes.toString("utf8", first, end)
-        const scrubbed = (yield* flags.enabled("env_secrets"))
-          ? EnvSecretRedact.create(yield* envSecrets.resolve(location.project.id)).text(raw)
-          : raw
+        const nextCursor = offset + Math.max(first, end)
+        if (!(yield* flags.enabled("env_secrets"))) {
+          return {
+            output: bytes.toString("utf8", first, end),
+            cursor: nextCursor,
+            size,
+            truncated: false,
+          }
+        }
+        const redactor = yield* envSecrets.redactor(location.project.id)
+        if (!redactor.active) {
+          return {
+            output: bytes.toString("utf8", first, end),
+            cursor: nextCursor,
+            size,
+            truncated: false,
+          }
+        }
+        // Hold back trailing bytes up to the longest secret needle while the process is still writing so a
+        // half-flushed secret at EOF cannot be returned unredacted before the remaining bytes arrive.
+        const overlap = redactor.maxNeedleLength
+        const safeByteLimit = running ? Math.max(start, size - overlap) : size
+        const safeEnd = Math.min(end, Math.max(first, safeByteLimit - offset))
+        const safeCursor = offset + Math.max(first, safeEnd)
+        const body = bytes.toString("utf8", first, safeEnd)
+        if (body.length === 0) {
+          return {
+            output: "",
+            cursor: start,
+            size,
+            truncated: false,
+          }
+        }
+        const absStart = offset + first
+        const absEnd = offset + safeEnd
+        const prefixStart = Math.max(0, absStart - overlap)
+        const suffixEnd = Math.min(size, absEnd + overlap)
+        const [prefixBytes, suffixBytes] = yield* Effect.all([
+          readRange(command.info.file, prefixStart, absStart - prefixStart),
+          readRange(command.info.file, absEnd, suffixEnd - absEnd),
+        ])
         return {
-          output: scrubbed,
-          cursor: offset + Math.max(first, end),
+          output: redactor.window(prefixBytes.toString("utf8"), body, suffixBytes.toString("utf8"), {
+            emitLeading: false,
+          }),
+          cursor: safeCursor,
           size,
           truncated: false,
         }
@@ -838,7 +876,25 @@ const layer = () =>
           // Read the byte before the window too, to tell whether the window starts on a line boundary.
           const before = Math.max(0, start - 1)
           const window = yield* readRange(info.file, before, size - before)
-          const page = TextBoundary.utf8Tail(window, size - start)
+          const rawPage = TextBoundary.utf8Tail(window, size - start)
+          const redactor = (yield* flags.enabled("env_secrets"))
+            ? yield* envSecrets.redactor(location.project.id)
+            : undefined
+          const page =
+            redactor?.active
+              ? start > 0
+                ? redactor.window(
+                    (yield* readRange(
+                      info.file,
+                      Math.max(0, start - redactor.maxNeedleLength),
+                      start - Math.max(0, start - redactor.maxNeedleLength),
+                    )).toString("utf8"),
+                    rawPage,
+                    "",
+                    { emitLeading: true },
+                  )
+                : redactor.text(rawPage)
+              : rawPage
           const partial = start > 0 && window[0] !== 10
           const endsWithNewline = page.endsWith("\n")
           const lines = page.split("\n")
@@ -887,10 +943,7 @@ const layer = () =>
           const shown = stoppedEarly && page.endsWith("\n") ? page.slice(0, -1) : page
           return { output: `${shown || "(no output)"}${stoppedEarly}`, truncated: false, ...killed }
         }).pipe(Effect.catchTag("Shell.NotFoundError", () => Effect.succeed(undefined)))
-        if (!capture || !(yield* flags.enabled("env_secrets"))) return { info, capture }
-        const redactor = EnvSecretRedact.create(yield* envSecrets.resolve(location.project.id))
-        if (!redactor.active) return { info, capture }
-        return { info, capture: { ...capture, output: redactor.text(capture.output) } }
+        return { info, capture }
       })
 
       const create = Effect.fn("Shell.create")(function* <E = never, R = never>(

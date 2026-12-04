@@ -1,11 +1,12 @@
 export * as EnvSecret from "./env-secret.js"
 
 import { and, asc, eq, isNull, or } from "drizzle-orm"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Clock, Context, Effect, Layer, Schema } from "effect"
 import { EnvSecret } from "@opencode/schema/env-secret"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
+import { EnvSecretRedact } from "./env-secret/redact.js"
 import { EnvSecretTable } from "./env-secret/sql.js"
 import type { ProjectSchema } from "./project/schema.js"
 import { ProjectTable } from "./project/sql.js"
@@ -28,8 +29,25 @@ export type SetInput = EnvSecret.SetInput
 export const RemoveInput = EnvSecret.RemoveInput
 export type RemoveInput = EnvSecret.RemoveInput
 
-
 export const Event = EnvSecret.Event
+
+const RESERVED_NAMES = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "SHELL",
+  "IFS",
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "DYLD_INSERT_LIBRARIES",
+  "DYLD_LIBRARY_PATH",
+  "NODE_OPTIONS",
+  "BUN_OPTIONS",
+  "OPENCODE_SESSION_ID",
+  "OPENCODE_PASSWORD",
+  "OPENCODE_FLAGS",
+  "OPENCODE_CONFIG",
+])
 
 export class InvalidError extends Schema.TaggedError<InvalidError>()("EnvSecret.InvalidError", {
   message: Schema.String,
@@ -49,10 +67,12 @@ export interface Interface {
   /** Removes a stored secret if present and emits an update event. */
   readonly remove: (input: RemoveInput) => Effect.Effect<void, InvalidError>
   /**
-   * Internal-only runtime resolver for shell injection and output scrubbing.
+   * Internal-only runtime resolver for shell injection.
    * Project-scoped secrets override global secrets of the same name.
    */
   readonly resolve: (projectID: ProjectSchema.ID) => Effect.Effect<Record<string, string>>
+  /** Cached per-project redactor covering active and recently rotated/removed secrets. */
+  readonly redactor: (projectID: ProjectSchema.ID) => Effect.Effect<EnvSecretRedact.Redactor>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/EnvSecret") {}
@@ -77,31 +97,47 @@ const validateScope = (scope: Scope, projectID: ProjectSchema.ID | undefined) =>
   return Effect.void
 }
 
+const listCondition = (input: ListInput | undefined) => {
+  if (input?.scope === "global") return eq(EnvSecretTable.scope, "global")
+  if (input?.scope === "project" && input.projectID)
+    return and(eq(EnvSecretTable.scope, "project"), eq(EnvSecretTable.project_id, input.projectID))
+  if (input?.scope === "project") return eq(EnvSecretTable.scope, "project")
+  if (input?.projectID)
+    return or(
+      and(eq(EnvSecretTable.scope, "global"), isNull(EnvSecretTable.project_id)),
+      and(eq(EnvSecretTable.scope, "project"), eq(EnvSecretTable.project_id, input.projectID)),
+    )
+  return undefined
+}
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     const bus = yield* Bus.Service
+    const redactors = new Map<ProjectSchema.ID, EnvSecretRedact.Redactor>()
+    // Retain values rotated or removed during this server's lifetime so retained shell output files stay scrubbed.
+    const retired = new Map<string, Array<{ readonly name: string; readonly value: string }>>()
+
+    const rememberRetired = (key: string, name: string, value: string) => {
+      const current = retired.get(key) ?? []
+      if (current.some((entry) => entry.name === name && entry.value === value)) return
+      retired.set(key, [...current, { name, value }])
+    }
+
+    const invalidate = (scope: Scope, projectID: ProjectSchema.ID | undefined) => {
+      if (scope === "global") {
+        redactors.clear()
+        return
+      }
+      if (projectID) redactors.delete(projectID)
+    }
 
     const list = Effect.fn("EnvSecret.list")(function* (input?: ListInput) {
-      const where =
-        input?.scope === "global"
-          ? eq(EnvSecretTable.scope, "global")
-          : input?.scope === "project" && input.projectID
-            ? and(eq(EnvSecretTable.scope, "project"), eq(EnvSecretTable.project_id, input.projectID))
-            : input?.scope === "project"
-              ? eq(EnvSecretTable.scope, "project")
-              : input?.projectID
-                ? or(
-                    and(eq(EnvSecretTable.scope, "global"), isNull(EnvSecretTable.project_id)),
-                    and(eq(EnvSecretTable.scope, "project"), eq(EnvSecretTable.project_id, input.projectID)),
-                  )
-                : undefined
-
       const rows = yield* db
         .select()
         .from(EnvSecretTable)
-        .where(where)
+        .where(listCondition(input))
         .orderBy(asc(EnvSecretTable.name), asc(EnvSecretTable.scope), asc(EnvSecretTable.time_created))
         .all()
         .pipe(Effect.orDie)
@@ -111,8 +147,13 @@ const layer = Layer.effect(
 
     const set = Effect.fn("EnvSecret.set")(function* (input: SetInput) {
       yield* validateScope(input.scope, input.projectID)
-      if (input.value.length === 0)
-        return yield* new InvalidError({ field: "value", message: "Secret value cannot be empty" })
+      if (RESERVED_NAMES.has(input.name))
+        return yield* new InvalidError({
+          field: "name",
+          message: `Environment variable name is reserved: ${input.name}`,
+        })
+      if (input.value.length === 0 || input.value.includes("\0"))
+        return yield* new InvalidError({ field: "value", message: "Secret value is invalid" })
 
       if (input.scope === "project" && input.projectID) {
         const project = yield* db
@@ -126,7 +167,15 @@ const layer = Layer.effect(
       }
 
       const key = scopeKey(input.scope, input.projectID)
-      const now = Date.now()
+      const previous = yield* db
+        .select({ value: EnvSecretTable.value })
+        .from(EnvSecretTable)
+        .where(and(eq(EnvSecretTable.scope_key, key), eq(EnvSecretTable.name, input.name)))
+        .get()
+        .pipe(Effect.orDie)
+      if (previous && previous.value !== input.value) rememberRetired(key, input.name, previous.value)
+
+      const now = yield* Clock.currentTimeMillis
       const projectID = input.scope === "project" ? (input.projectID ?? null) : null
       const row = yield* db
         .insert(EnvSecretTable)
@@ -151,6 +200,7 @@ const layer = Layer.effect(
         .get()
         .pipe(Effect.orDie)
 
+      invalidate(row.scope, row.project_id ?? undefined)
       yield* Effect.logInfo("env secret stored", {
         name: row.name,
         scope: row.scope,
@@ -174,11 +224,18 @@ const layer = Layer.effect(
       const deleted = yield* db
         .delete(EnvSecretTable)
         .where(and(eq(EnvSecretTable.scope_key, key), eq(EnvSecretTable.name, input.name)))
-        .returning({ name: EnvSecretTable.name, scope: EnvSecretTable.scope, project_id: EnvSecretTable.project_id })
+        .returning({
+          name: EnvSecretTable.name,
+          scope: EnvSecretTable.scope,
+          project_id: EnvSecretTable.project_id,
+          value: EnvSecretTable.value,
+        })
         .get()
         .pipe(Effect.orDie)
 
       if (!deleted) return
+      rememberRetired(key, deleted.name, deleted.value)
+      invalidate(deleted.scope, deleted.project_id ?? undefined)
       yield* Effect.logInfo("env secret removed", {
         name: deleted.name,
         scope: deleted.scope,
@@ -212,17 +269,23 @@ const layer = Layer.effect(
         .all()
         .pipe(Effect.orDie)
 
-      const resolved: Record<string, string> = {}
-      for (const row of rows) {
-        if (row.scope === "global") resolved[row.name] = row.value
-      }
-      for (const row of rows) {
-        if (row.scope === "project") resolved[row.name] = row.value
-      }
-      return resolved
+      return Object.fromEntries([
+        ...rows.filter((row) => row.scope === "global").map((row) => [row.name, row.value] as const),
+        ...rows.filter((row) => row.scope === "project").map((row) => [row.name, row.value] as const),
+      ])
     })
 
-    return Service.of({ list, set, remove, resolve })
+    const redactor = Effect.fn("EnvSecret.redactor")(function* (projectID: ProjectSchema.ID) {
+      const cached = redactors.get(projectID)
+      if (cached) return cached
+      const active = yield* resolve(projectID)
+      const previous = [...(retired.get("global") ?? []), ...(retired.get(scopeKey("project", projectID)) ?? [])]
+      const built = EnvSecretRedact.create(active, previous)
+      redactors.set(projectID, built)
+      return built
+    })
+
+    return Service.of({ list, set, remove, resolve, redactor })
   }),
 )
 

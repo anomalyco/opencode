@@ -3,7 +3,8 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { displayName } from "@opencode/ui/project-avatar"
 import type { EnvSecretScope, EnvSecretSummary, ExperimentalSecretRemoveInput } from "@opencode/client/promise"
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, type Component, type JSX } from "solid-js"
+import { createEffect, createMemo, For, onCleanup, Show, type Component, type JSX } from "solid-js"
+import { createStore } from "solid-js/store"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { useServer } from "@/runtime/server/current"
@@ -19,17 +20,23 @@ type EditorState =
   | { readonly mode: "rotate"; readonly name: string; readonly scope: EnvSecretScope; readonly projectID?: string }
 
 export const SettingsSecrets: Component<{
-  active?: boolean
   headerAction?: JSX.Element
 }> = (props) => {
   const language = useLanguage()
   const sdk = useServerSDK()
   const server = useServer()
 
-  const [items, setItems] = createSignal<EnvSecretSummary[]>([])
-  const [loading, setLoading] = createSignal(true)
-  const [removing, setRemoving] = createSignal<string | undefined>(undefined)
-  const [editor, setEditor] = createSignal<EditorState | undefined>(undefined)
+  const [state, setState] = createStore<{
+    items: EnvSecretSummary[]
+    loading: boolean
+    removing: string | undefined
+    editor: EditorState | undefined
+  }>({
+    items: [],
+    loading: true,
+    removing: undefined,
+    editor: undefined,
+  })
 
   const projectOptions = createMemo<SecretProjectOption[]>(() =>
     server.ctx.projects.unique().map((project) => ({
@@ -44,59 +51,62 @@ export const SettingsSecrets: Component<{
     return projectOptions().find((item) => item.id === projectID)?.label ?? projectID
   }
 
-  const refresh = async () => {
-    try {
-      const next = await sdk.api.experimental.secret.list()
-      setItems(next)
-    } catch (cause) {
-      showToast({
-        variant: "error",
-        title: language.t("common.requestFailed"),
-        description: formatServerError(cause, language.t),
-      })
-    } finally {
-      setLoading(false)
-    }
+  const refresh = () => {
+    void Promise.try(() => sdk.api.experimental.secret.list()).then(
+      (next) => {
+        setState({ items: next, loading: false })
+      },
+      (cause) => {
+        setState("loading", false)
+        showToast({
+          variant: "error",
+          title: language.t("common.requestFailed"),
+          description: formatServerError(cause, language.t),
+        })
+      },
+    )
   }
 
   createEffect(() => {
     if (sdk.connection.status() !== "connected") return
-    void refresh()
+    refresh()
   })
 
   const stop = sdk.event.on("env_secret.updated", () => {
-    void refresh()
+    refresh()
   })
 
   onCleanup(stop)
 
-  const globalSecrets = createMemo(() => items().filter((item) => item.scope === "global"))
-  const projectSecrets = createMemo(() => items().filter((item) => item.scope === "project"))
+  const globalSecrets = createMemo(() => state.items.filter((item) => item.scope === "global"))
+  const projectSecrets = createMemo(() => state.items.filter((item) => item.scope === "project"))
 
-  const removeSecret = async (item: EnvSecretSummary) => {
+  const removeSecret = (item: EnvSecretSummary) => {
     const key = `${item.scope}:${item.projectID ?? ""}:${item.name}`
-    setRemoving(key)
+    setState("removing", key)
 
     const input: ExperimentalSecretRemoveInput = item.projectID
       ? { name: item.name, scope: item.scope, projectID: item.projectID }
       : { name: item.name, scope: item.scope }
 
-    try {
-      await sdk.api.experimental.secret.remove(input)
-      showToast({
-        variant: "success",
-        title: language.t("settings.secrets.toast.deleted", { name: item.name }),
-      })
-      await refresh()
-    } catch (cause) {
-      showToast({
-        variant: "error",
-        title: language.t("common.requestFailed"),
-        description: formatServerError(cause, language.t),
-      })
-    } finally {
-      setRemoving(undefined)
-    }
+    void Promise.try(() => sdk.api.experimental.secret.remove(input)).then(
+      () => {
+        setState("removing", undefined)
+        showToast({
+          variant: "success",
+          title: language.t("settings.secrets.toast.deleted", { name: item.name }),
+        })
+        refresh()
+      },
+      (cause) => {
+        setState("removing", undefined)
+        showToast({
+          variant: "error",
+          title: language.t("common.requestFailed"),
+          description: formatServerError(cause, language.t),
+        })
+      },
+    )
   }
 
   const renderRows = (list: EnvSecretSummary[]) => (
@@ -134,7 +144,8 @@ export const SettingsSecrets: Component<{
                   size="normal"
                   variant="ghost-muted"
                   onClick={() =>
-                    setEditor(
+                    setState(
+                      "editor",
                       item.projectID
                         ? { mode: "rotate", name: item.name, scope: item.scope, projectID: item.projectID }
                         : { mode: "rotate", name: item.name, scope: item.scope },
@@ -146,8 +157,8 @@ export const SettingsSecrets: Component<{
                 <Button
                   size="normal"
                   variant="ghost-muted"
-                  disabled={removing() === rowKey}
-                  onClick={() => void removeSecret(item)}
+                  disabled={state.removing === rowKey}
+                  onClick={() => removeSecret(item)}
                 >
                   {language.t("common.delete")}
                 </Button>
@@ -169,7 +180,7 @@ export const SettingsSecrets: Component<{
           </div>
           <div class="flex items-center gap-2 shrink-0">
             {props.headerAction}
-            <Button size="normal" variant="neutral" icon="plus" onClick={() => setEditor({ mode: "add" })}>
+            <Button size="normal" variant="neutral" icon="plus" onClick={() => setState("editor", { mode: "add" })}>
               {language.t("settings.secrets.action.add")}
             </Button>
           </div>
@@ -177,7 +188,7 @@ export const SettingsSecrets: Component<{
       </div>
 
       <div class="settings-tab-body flex flex-col gap-6">
-        <Show when={editor()} keyed>
+        <Show when={state.editor} keyed>
           {(active) => (
             <InlineSecretBar
               mode={active.mode}
@@ -186,24 +197,24 @@ export const SettingsSecrets: Component<{
               projectID={active.mode === "rotate" ? active.projectID : undefined}
               projects={projectOptions()}
               onSaved={() => {
-                setEditor(undefined)
-                void refresh()
+                setState("editor", undefined)
+                refresh()
               }}
-              onCancel={() => setEditor(undefined)}
+              onCancel={() => setState("editor", undefined)}
             />
           )}
         </Show>
 
         <Show
-          when={!loading() && items().length > 0}
+          when={!state.loading && state.items.length > 0}
           fallback={
-            <Show when={!loading() && !editor()}>
+            <Show when={!state.loading && !state.editor}>
               <div class="flex items-center justify-between gap-4 rounded-lg border border-border-weak-base px-4 py-3.5">
                 <div class="flex items-center gap-2.5 text-13-regular text-text-weak">
                   <Icon name="lock" size="small" />
                   <span>{language.t("settings.secrets.empty.description")}</span>
                 </div>
-                <Button size="normal" variant="neutral" icon="plus" onClick={() => setEditor({ mode: "add" })}>
+                <Button size="normal" variant="neutral" icon="plus" onClick={() => setState("editor", { mode: "add" })}>
                   {language.t("settings.secrets.action.add")}
                 </Button>
               </div>

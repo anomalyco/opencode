@@ -297,16 +297,16 @@ export function createNextTimelineRowRenderer(input: {
     if (phase(messageID).hideCopy) return null
 
     const messages = input.projection.assistantMessagesByParent().get(messageID)
+    const last = messages?.at(-1)
 
     if (
-      messages?.some(
-        (message) =>
-          (message.time.completed === undefined && !message.error) ||
-          message.content.some(
-            (content) =>
-              content.type === "tool" && (content.state.status === "streaming" || content.state.status === "running"),
-          ),
-      )
+      last &&
+      !last.error &&
+      (last.content.some(
+        (content) =>
+          content.type === "tool" && (content.state.status === "streaming" || content.state.status === "running"),
+      ) ||
+        (last.time.completed === undefined && last.content.some((content) => content.type === "tool")))
     )
       return null
 

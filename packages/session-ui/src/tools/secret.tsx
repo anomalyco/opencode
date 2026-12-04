@@ -1,7 +1,9 @@
 import { Button } from "@opencode/ui/button"
+import { useI18n } from "@opencode/ui/context/i18n"
 import { Icon } from "@opencode/ui/icon"
 import { Option, Schema } from "effect"
-import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
+import { createMemo, onCleanup, onMount, Show } from "solid-js"
+import { createStore } from "solid-js/store"
 import { useData } from "../context"
 import type { ToolProps } from "./tool-renderer"
 import "./secret.css"
@@ -16,19 +18,26 @@ const SecretMetaSchema = Schema.Struct({
   name: Schema.optionalKey(Schema.String),
   scope: Schema.optionalKey(Schema.Literals(["global", "project"])),
   status: Schema.optionalKey(Schema.Literals(["already_set", "set"])),
+  cancelled: Schema.optionalKey(Schema.Boolean),
 })
 
 const decodeInput = Schema.decodeUnknownOption(SecretInputSchema)
 
 const decodeMeta = Schema.decodeUnknownOption(SecretMetaSchema)
 
-const scopeLabels = {
-  global: "Global",
-  project: "Project",
-} as const
+const focusedForms = new Set<string>()
+
+export function isCancelledSecretError(metadata: ToolProps["metadata"], error?: string) {
+  const parsed = Option.getOrUndefined(decodeMeta(metadata))
+
+  if (parsed?.cancelled === true) return true
+
+  return !!error && error.includes("was cancelled before a value was provided")
+}
 
 export function SecretRequestTool(props: ToolProps & { id?: string }) {
   const data = useData()
+  const i18n = useI18n()
 
   const parsedInput = createMemo(() => Option.getOrUndefined(decodeInput(props.input)))
   const parsedMeta = createMemo(() => Option.getOrUndefined(decodeMeta(props.metadata)))
@@ -52,17 +61,21 @@ export function SecretRequestTool(props: ToolProps & { id?: string }) {
   const waiting = createMemo(() => props.status === "running" || props.status === "streaming")
 
   const statusLabel = createMemo(() => {
-    if (declined()) return "Declined"
+    if (declined()) return i18n.t("ui.secret.status.declined")
 
-    if (waiting()) return "Waiting for secret…"
+    if (waiting()) return i18n.t("ui.secret.status.waiting")
 
-    return alreadySet() ? "Already set · Write-only" : "Saved · Write-only"
+    return alreadySet() ? i18n.t("ui.secret.status.alreadySet") : i18n.t("ui.secret.status.saved")
   })
 
   const scopeLabel = createMemo(() => {
     const raw = settledScope()
 
-    return raw ? scopeLabels[raw] : undefined
+    if (raw === "global") return i18n.t("ui.secret.scope.global")
+
+    if (raw === "project") return i18n.t("ui.secret.scope.project")
+
+    return undefined
   })
 
   return (
@@ -119,39 +132,52 @@ function PendingSecretCard(props: {
   fallbackReason?: string
 }) {
   const data = useData()
+  const i18n = useI18n()
 
-  const [value, setValue] = createSignal("")
-  const [revealed, setRevealed] = createSignal(false)
-  const [scope, setScope] = createSignal<"global" | "project">(props.request.defaultScope)
-  const [busy, setBusy] = createSignal(false)
-  const [error, setError] = createSignal<string | undefined>(undefined)
+  const [state, setState] = createStore<{
+    value: string
+    revealed: boolean
+    scope: "global" | "project"
+    phase: "idle" | "saving" | "dismissing"
+    error: string | undefined
+  }>({
+    value: "",
+    revealed: false,
+    scope: props.request.defaultScope,
+    phase: "idle",
+    error: undefined,
+  })
+
+  const busy = () => state.phase !== "idle"
 
   let inputRef: HTMLInputElement | undefined
 
   onMount(() => {
+    if (focusedForms.has(props.request.formID)) return
+    focusedForms.add(props.request.formID)
     queueMicrotask(() => inputRef?.focus({ preventScroll: true }))
   })
 
   onCleanup(() => {
-    setValue("")
+    setState("value", "")
   })
 
-  const save = async () => {
+  const save = () => {
     if (busy() || !data.secretRequest) return
-    const secretValue = value()
 
-    if (!secretValue) {
-      setError("Enter a secret value")
+    if (!state.value) {
+      setState("error", i18n.t("ui.secret.emptyError"))
+      inputRef?.focus()
 
       return
     }
 
-    const chosenScope: "global" | "project" = props.request.projectID ? scope() : "global"
-    setBusy(true)
-    setError(undefined)
+    const chosenScope: "global" | "project" = props.request.projectID ? state.scope : "global"
+    const secretValue = state.value
+    setState({ phase: "saving", error: undefined })
 
-    try {
-      await data.secretRequest.save({
+    void Promise.try(() =>
+      data.secretRequest!.save({
         formID: props.request.formID,
         sessionID: props.request.sessionID,
         name: props.request.name,
@@ -159,39 +185,43 @@ function PendingSecretCard(props: {
         scope: chosenScope,
         projectID: chosenScope === "project" ? props.request.projectID : undefined,
         location: props.request.location,
-      })
-      setValue("")
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-    } finally {
-      setBusy(false)
-    }
+      }),
+    ).then(
+      () => {
+        setState({ value: "", phase: "idle" })
+      },
+      (cause) => {
+        setState({ phase: "idle", error: cause instanceof Error ? cause.message : String(cause) })
+      },
+    )
   }
 
-  const dismiss = async () => {
+  const dismiss = () => {
     if (busy() || !data.secretRequest) return
-    setBusy(true)
-    setValue("")
+    setState({ phase: "dismissing", value: "", error: undefined })
 
-    try {
-      await data.secretRequest.dismiss({
+    void Promise.try(() =>
+      data.secretRequest!.dismiss({
         formID: props.request.formID,
         sessionID: props.request.sessionID,
         location: props.request.location,
-      })
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-    } finally {
-      setBusy(false)
-    }
+      }),
+    ).then(
+      () => {
+        setState("phase", "idle")
+      },
+      (cause) => {
+        setState({ phase: "idle", error: cause instanceof Error ? cause.message : String(cause) })
+      },
+    )
   }
 
   const toggleScope = () => {
     if (!props.request.projectID || busy()) return
-    setScope((current) => (current === "project" ? "global" : "project"))
+    setState("scope", (current) => (current === "project" ? "global" : "project"))
   }
 
-  const reasonText = () => props.request.reason ?? props.fallbackReason
+  const subtitleText = () => state.error ?? props.request.reason ?? props.fallbackReason
 
   return (
     <div
@@ -199,17 +229,10 @@ function PendingSecretCard(props: {
       data-secret-state="pending"
       data-transcript-secret="true"
       onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.preventDefault()
-          void dismiss()
-
-          return
-        }
-
-        if (event.key === "Enter" && !event.shiftKey) {
-          event.preventDefault()
-          void save()
-        }
+        if (event.key !== "Escape") return
+        event.preventDefault()
+        event.stopPropagation()
+        dismiss()
       }}
     >
       <div data-slot="transcript-secret-header">
@@ -218,9 +241,14 @@ function PendingSecretCard(props: {
             <Icon name="lock" size="small" />
           </span>
           <span data-slot="transcript-secret-name">{props.request.name}</span>
-          <Show when={reasonText()}>
+          <Show when={subtitleText()}>
             {(text) => (
-              <span data-slot="transcript-secret-reason" title={text()}>
+              <span
+                data-slot="transcript-secret-reason"
+                data-error={state.error ? "true" : undefined}
+                role={state.error ? "alert" : undefined}
+                title={text()}
+              >
                 {text()}
               </span>
             )}
@@ -235,50 +263,50 @@ function PendingSecretCard(props: {
             disabled={busy()}
             onClick={toggleScope}
           >
-            {scope() === "project" ? "Project" : "Global"}
+            {state.scope === "project" ? i18n.t("ui.secret.scope.project") : i18n.t("ui.secret.scope.global")}
           </button>
         </Show>
       </div>
 
       <div data-slot="transcript-secret-row">
-        <div data-slot="transcript-secret-input-box" data-invalid={error() ? "true" : undefined}>
+        <div data-slot="transcript-secret-input-box" data-invalid={state.error ? "true" : undefined}>
           <input
             ref={inputRef}
             data-slot="transcript-secret-input"
-            type={revealed() ? "text" : "password"}
+            type={state.revealed ? "text" : "password"}
             autocomplete="off"
             spellcheck={false}
-            placeholder={error() ?? "Paste secret value"}
+            placeholder={i18n.t("ui.secret.placeholder")}
             aria-label={props.request.name}
-            value={value()}
+            aria-invalid={state.error ? true : undefined}
+            value={state.value}
             disabled={busy()}
             onInput={(event) => {
-              setValue(event.currentTarget.value)
-              setError(undefined)
+              setState({ value: event.currentTarget.value, error: undefined })
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.shiftKey || event.isComposing) return
+              event.preventDefault()
+              event.stopPropagation()
+              save()
             }}
           />
           <button
             type="button"
             data-slot="transcript-secret-eye"
-            aria-label={revealed() ? "Hide secret value" : "Show secret value"}
-            onClick={() => setRevealed((prev) => !prev)}
+            aria-label={state.revealed ? i18n.t("ui.secret.hideValue") : i18n.t("ui.secret.showValue")}
+            onClick={() => setState("revealed", (prev) => !prev)}
           >
-            <Icon name={revealed() ? "outline-eye-slash" : "eye"} size="small" />
+            <Icon name={state.revealed ? "outline-eye-slash" : "eye"} size="small" />
           </button>
         </div>
 
-        <Button type="button" variant="ghost" size="small" disabled={busy()} onClick={() => void dismiss()}>
-          Dismiss
+        <Button type="button" variant="ghost" size="small" disabled={busy()} onClick={dismiss}>
+          {i18n.t("ui.secret.dismiss")}
         </Button>
 
-        <Button
-          type="button"
-          variant="submit"
-          size="small"
-          disabled={busy() || !value()}
-          onClick={() => void save()}
-        >
-          Save
+        <Button type="button" variant="submit" size="small" disabled={busy() || !state.value} onClick={save}>
+          {i18n.t("ui.secret.save")}
         </Button>
       </div>
     </div>

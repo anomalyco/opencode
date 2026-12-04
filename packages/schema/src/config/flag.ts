@@ -25,7 +25,7 @@ export const registry = {
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 
-export const optInOnly: ReadonlySet<Key> = new Set(["full_codemode"])
+export const optInOnly: ReadonlySet<Key> = new Set(["env_secrets", "full_codemode"])
 
 /** Earlier names of a flag, still read from `experimental.<name>` and `OPENCODE_FLAGS` when the new key is unset. */
 export const aliases = {

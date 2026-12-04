@@ -16,7 +16,7 @@ import {
 import { ErrorCard } from "./error-card"
 import { GlobTool, GrepTool, ListTool, WebFetchTool, WebSearchTool } from "./explore"
 import { PatchTool } from "./patch"
-import { SecretRequestTool } from "../../tools/secret"
+import { isCancelledSecretError, SecretRequestTool } from "../../tools/secret"
 import { ShellTool } from "./shell"
 
 /** The tools the New timeline draws its own way. Every other tool draws as it does in the current timeline. */
@@ -78,7 +78,7 @@ export function ToolDisplay(props: ToolProps & { id: string; error?: string; sto
           </Match>
           <Match when={error()}>
             {(error) => {
-              if (props.tool === "request_secret") {
+              if (props.tool === "request_secret" && isCancelledSecretError(props.metadata, error())) {
                 return <SecretRequestTool {...props} />
               }
 

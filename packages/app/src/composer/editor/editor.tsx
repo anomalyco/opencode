@@ -87,6 +87,7 @@ const COMPOSER_SUGGESTION_CONTEXT_RESERVE = 80
 export type ComposerSecretItem = {
   readonly name: string
   readonly scope: "global" | "project"
+  readonly projectID?: string
 }
 
 export type ComposerEditorProps = {
@@ -849,17 +850,19 @@ function ComposerAttachments(props: {
           <For each={props.secrets ?? []}>
             {(secret) => (
               <div class="relative group shrink-0" data-slot="composer-secret-card">
-                <AttachmentCard
-                  title={secret.name}
-                  surface="base"
-                  clickable
-                  onClick={() => props.onSecretClick?.(secret)}
-                >
-                  <Icon name="lock" />
-                  <span data-slot="attachment-card-label">
-                    {secret.scope === "project" ? "Secret · Project" : "Secret · Global"}
-                  </span>
-                </AttachmentCard>
+                <Tooltip value={i18n.t("ui.secret.card.tooltip")} placement="top">
+                  <AttachmentCard
+                    title={secret.name}
+                    surface="base"
+                    clickable
+                    onClick={() => props.onSecretClick?.(secret)}
+                  >
+                    <Icon name="lock" />
+                    <span data-slot="attachment-card-label">
+                      {secret.scope === "project" ? i18n.t("ui.secret.card.project") : i18n.t("ui.secret.card.global")}
+                    </span>
+                  </AttachmentCard>
+                </Tooltip>
                 <button
                   type="button"
                   onClick={() => props.onSecretRemove?.(secret.name)}
@@ -1070,7 +1073,7 @@ function ComposerEditorAddMenu(props: {
             </Menu.Item>
             <Show when={props.onAddSecret}>
               <Menu.Item onSelect={() => props.onAddSecret?.()}>
-                {props.secretLabel ?? "Secret"}
+                {props.secretLabel}
               </Menu.Item>
             </Show>
             <Menu.Separator />

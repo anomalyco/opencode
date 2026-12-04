@@ -2,11 +2,13 @@ import { Component } from "solid-js"
 import { Switch } from "@opencode/ui/switch"
 import { Select } from "@opencode/ui/select"
 import { useLanguage } from "@/runtime/i18n/language"
+import { formatServerError } from "@/runtime/server/errors"
 import { useGlobal } from "@/runtime/server/runtime"
 import { SettingsList } from "@/settings/list"
 import { useSettings } from "@/settings/model"
 import { SettingsRow } from "@/settings/row"
 import { useSettingsServers } from "@/settings/servers/inventory"
+import { showToast } from "@/shell/notifications/toast"
 import "@/settings/settings.css"
 
 export const experimentalSettingsAvailable = true
@@ -18,14 +20,30 @@ export const SettingsExperimental: Component = () => {
   const servers = useSettingsServers()
 
   const toggleEnvSecrets = (checked: boolean) => {
+    const previous = settings.general.envSecrets()
     settings.general.setEnvSecrets(checked)
 
-    for (const entry of servers()) {
+    const connected = servers().flatMap((entry) => {
       const ctx = global.serverCtx(entry.key)
 
-      if (!ctx) continue
-      void ctx.sdk.api.experimental.config.update({ experimental: { env_secrets: checked } }).catch(() => undefined)
-    }
+      return ctx ? [ctx] : []
+    })
+
+    if (connected.length === 0) return
+
+    void Promise.all(
+      connected.map((ctx) => ctx.sdk.api.experimental.config.update({ experimental: { env_secrets: checked } })),
+    ).then(
+      () => undefined,
+      (cause) => {
+        settings.general.setEnvSecrets(previous)
+        showToast({
+          variant: "error",
+          title: language.t("common.requestFailed"),
+          description: formatServerError(cause, language.t),
+        })
+      },
+    )
   }
 
   return (
@@ -105,11 +123,7 @@ export const SettingsExperimental: Component = () => {
               description={language.t("settings.experimental.row.envSecrets.description")}
             >
               <div data-action="settings-env-secrets">
-                <Switch
-                  checked={settings.general.envSecrets()}
-                  onChange={toggleEnvSecrets}
-                  hideLabel
-                >
+                <Switch checked={settings.general.envSecrets()} onChange={toggleEnvSecrets} hideLabel>
                   {language.t("settings.experimental.row.envSecrets.title")}
                 </Switch>
               </div>

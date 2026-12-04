@@ -326,7 +326,7 @@ function RootSettings() {
               />
             </Tabs.Content>
             <Tabs.Content value="secrets" class="settings-panel">
-              <SettingsSecrets active={surface.view().tab === "secrets"} headerAction={<SettingsServerSwitcher />} />
+              <SettingsSecrets headerAction={<SettingsServerSwitcher />} />
             </Tabs.Content>
             <Tabs.Content value="extensions" class="settings-panel">
               <SettingsExtensions

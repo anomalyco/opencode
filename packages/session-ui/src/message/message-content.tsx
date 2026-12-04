@@ -526,7 +526,7 @@ export function CurrentUserMessageDisplay(props: {
             <AttachmentCard title={secret.name}>
               <Icon name="lock" />
               <span data-slot="attachment-card-label">
-                {secret.scope === "project" ? "Secret · Project" : "Secret · Global"}
+                {secret.scope === "project" ? i18n.t("ui.secret.card.project") : i18n.t("ui.secret.card.global")}
               </span>
             </AttachmentCard>
           )}

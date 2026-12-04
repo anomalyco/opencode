@@ -36,7 +36,7 @@ import { composerSubmitView } from "./machine"
 import { isComposerPopoverOpen } from "./suggestions/machine"
 import { useAttachmentDestination } from "./attachments/destination"
 import { parseClientSlashCommand } from "./client-slash-command"
-import { composerSecrets } from "@/secrets/composer-secret-state"
+import { composerSecrets, secretScopeKey } from "@/secrets/composer-secret-state"
 
 export type ComposerModel = ComposerEditorModel & {
   readonly model: ComposerControls["model"]
@@ -333,11 +333,23 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     },
     comments: {
       capture: historyComments,
-      clear: () => {
-        comments.clear()
-        composerSecrets.clearAttached()
-      },
+      clear: comments.clear,
       restore: restoreHistoryComments,
+    },
+    secrets: {
+      capture: () => {
+        const key = secretScopeKey(adapter.kind === "active-session" ? adapter.session().id : undefined, sdk().directory)
+
+        return [...composerSecrets.attached(key)]
+      },
+      clear: () => {
+        const key = secretScopeKey(adapter.kind === "active-session" ? adapter.session().id : undefined, sdk().directory)
+        composerSecrets.clearAttached(key)
+      },
+      restore: (items) => {
+        const key = secretScopeKey(adapter.kind === "active-session" ? adapter.session().id : undefined, sdk().directory)
+        composerSecrets.restore(key, items)
+      },
     },
     clientCommand: (text) => {
       const selected = parseClientSlashCommand(slashCommands(), text)

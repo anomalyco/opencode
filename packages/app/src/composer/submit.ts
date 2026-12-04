@@ -30,13 +30,16 @@ import {
   type SubmitSnapshot,
 } from "./machine"
 import { retryFingerprint } from "./retry"
-import { composerSecrets } from "@/secrets/composer-secret-state"
+import type { AttachedSecret } from "@/secrets/composer-secret-state"
 import {
   SERVER_PROMPT_STATUS,
   transitionPromptStatus,
   type PromptStatusEvent,
   type PromptStatusState,
 } from "./prompt-status-machine"
+
+// Secrets captured synchronously at submit time, keyed by submission message ID so they never race with clear().
+const capturedSecrets = new Map<string, readonly AttachedSecret[]>()
 
 // The model each session was last switched to from this client, by session ID.
 const switched = new Map<string, string>()
@@ -68,6 +71,11 @@ type ComposerSubmitInput = {
     capture: () => PromptHistoryComment[]
     clear: () => void
     restore: (comments: PromptHistoryComment[]) => void
+  }
+  secrets?: {
+    capture: () => AttachedSecret[]
+    clear: () => void
+    restore: (secrets: readonly AttachedSecret[]) => void
   }
 }
 
@@ -338,7 +346,14 @@ function snapshot(input: ComposerSubmitInput, alternate: boolean, first = false)
     selection: currentSelection(input),
     loading: input.adapter.controls().model.loading,
     retry: target.retry.current(),
-    id: SessionMessage.ID.create(),
+    id: (() => {
+      const id = SessionMessage.ID.create()
+      const attached = input.secrets?.capture() ?? []
+
+      if (attached.length > 0) capturedSecrets.set(id, attached)
+
+      return id
+    })(),
     commands: input.commands(),
     clientCommand: mode === "normal" ? input.clientCommand?.(text) : undefined,
     comments: input.comments.capture(),
@@ -423,6 +438,7 @@ function clearComposer(input: ComposerSubmitInput, draft: CapturedDraft, kind: S
     // Like the TUI, sent context goes with the prompt rather than riding along on the next one.
     draft.context.forEach((item) => target.context.remove(item.key))
     input.comments.clear()
+    input.secrets?.clear()
   }
 
   if (draft.initial !== target) draft.initial.reset()
@@ -479,6 +495,38 @@ function handoffMessage(
   value: Pick<ComposerSubmission, "id" | "prompt" | "context" | "images"> & { selection?: ComposerSelection },
 ): SessionMessageUser {
   const text = submissionText(serializePrompt(value.prompt))
+  const attached = capturedSecrets.get(value.id)
+
+  const baseMetadata = {
+    displayText: text,
+    attachments: value.prompt.flatMap((part) =>
+      part.type === "path" ? [{ name: part.filename, mime: part.mime, path: part.path }] : [],
+    ),
+    comments: value.context.flatMap((item): PromptComment[] => {
+      if (item.type === "quote") return [quoteComment(item)]
+
+      if (item.type === "note") return [noteComment(item, item.comment.trim())]
+      const comment = item.comment?.trim()
+
+      if (!comment) return []
+
+      return [
+        {
+          path: item.path,
+          comment,
+          selection: item.selection && { ...item.selection },
+          preview: item.preview,
+          origin: item.commentOrigin,
+        },
+      ]
+    }),
+    ...(value.selection && { agent: value.selection.agent, model: selectionModel(value.selection) }),
+  }
+
+  const metadata =
+    attached && attached.length > 0
+      ? { ...baseMetadata, secrets: attached.map((item) => ({ name: item.name, scope: item.scope })) }
+      : baseMetadata
 
   return {
     id: value.id,
@@ -490,32 +538,7 @@ function handoffMessage(
       source: { type: "uri", uri: image.blob.url },
       name: image.sourcePath ?? image.filename,
     })),
-    metadata: {
-      displayText: text,
-      secrets: composerSecrets.attached().map((item) => ({ name: item.name, scope: item.scope })),
-      attachments: value.prompt.flatMap((part) =>
-        part.type === "path" ? [{ name: part.filename, mime: part.mime, path: part.path }] : [],
-      ),
-      comments: value.context.flatMap((item): PromptComment[] => {
-        if (item.type === "quote") return [quoteComment(item)]
-
-        if (item.type === "note") return [noteComment(item, item.comment.trim())]
-        const comment = item.comment?.trim()
-
-        if (!comment) return []
-
-        return [
-          {
-            path: item.path,
-            comment,
-            selection: item.selection && { ...item.selection },
-            preview: item.preview,
-            origin: item.commentOrigin,
-          },
-        ]
-      }),
-      ...(value.selection && { agent: value.selection.agent, model: selectionModel(value.selection) }),
-    },
+    metadata,
     time: { created: Date.now() },
   }
 }
@@ -617,6 +640,13 @@ function restoreSubmission(
   const value = submission.value
 
   if (!restoreDraft(input, { ...submission, mode: value.mode }, back)) return false
+
+  const failedSecrets = capturedSecrets.get(value.id)
+
+  if (failedSecrets) {
+    capturedSecrets.delete(value.id)
+    input.secrets?.restore(failedSecrets)
+  }
 
   // Only a prompt was admitted under its ID. A recovered follow-up changes the payload, so it needs a new one.
   if (submission.kind.type === "prompt" && !back.following)
@@ -807,6 +837,21 @@ async function sendPrompt(
   // A retried admission reuses the first commit rather than switching again.
   let committed: Promise<void> | undefined
 
+  const attached = capturedSecrets.get(value.id)
+
+  const baseMetadata = {
+    displayText: request.displayText,
+    comments: request.comments,
+    attachments: request.attachments,
+    agent: value.selection.agent,
+    model: selectionModel(value.selection),
+  }
+
+  const metadata =
+    attached && attached.length > 0
+      ? { ...baseMetadata, secrets: attached.map((item) => ({ name: item.name, scope: item.scope })) }
+      : baseMetadata
+
   const admission = {
     id: value.id,
     sessionID: session.id,
@@ -820,18 +865,12 @@ async function sendPrompt(
     })),
     agents: request.agents,
     skills: request.skills,
-    metadata: {
-      displayText: request.displayText,
-      comments: request.comments,
-      attachments: request.attachments,
-      secrets: composerSecrets.attached().map((item) => ({ name: item.name, scope: item.scope })),
-      agent: value.selection.agent,
-      model: selectionModel(value.selection),
-    },
+    metadata,
     prepare: staged ? undefined : () => (committed ??= commit()),
   }
 
   await session.data.session.prompt(admission).catch(() => session.data.session.prompt(admission))
+  capturedSecrets.delete(value.id)
   session.data.session.acceptSend(session.id)
 }
 

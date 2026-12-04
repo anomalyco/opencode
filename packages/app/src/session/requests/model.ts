@@ -118,13 +118,15 @@ export function createSessionRequestModel() {
 
   const secretRequest = createMemo(() => {
     if (websearch.request() || questionRequest()) return
-    const form = formRequest()
 
     // Primary-session request_secret calls render inline inside the transcript;
-    // keep the dock fallback only for background subagent secret requests.
-    if (form?.metadata?.kind !== "env-secret") return
-
-    return form.sessionID === params.id ? undefined : form
+    // keep the dock fallback only for background subagent secret requests, without masking questions.
+    return sessionFormRequest(
+      data.session.list(),
+      data.session.form.list,
+      params.id,
+      (item) => item.metadata?.kind === "env-secret" && item.sessionID !== params.id,
+    )
   })
 
   const elicitationRequest = createMemo(() => {

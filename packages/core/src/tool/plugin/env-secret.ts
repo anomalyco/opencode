@@ -7,16 +7,17 @@ import { Effect, Schema } from "effect"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { EnvSecret } from "../../env-secret.js"
-import { EnvSecretRedact } from "../../env-secret/redact.js"
+import type { EnvSecretRedact } from "../../env-secret/redact.js"
 import { Flag } from "../../flag.js"
 import { Form } from "../../form.js"
 import { Location } from "../../location.js"
+import { Permission } from "../../permission.js"
 
 export const name = "request_secret"
 
 export const description = `Request a named environment secret (such as an API key) from the user via a masked, write-only UI prompt.
 Use this tool when a command or task requires an environment variable secret (e.g. ELEVENLABS_API_KEY) that is not currently configured.
-The user enters the secret directly into OpenCode's secure secret store; you will never see the secret value, only confirmation that it is set and available in shell commands.`
+The user enters the secret directly into OpenCode's local secret store; this tool returns only confirmation that it is set and injected into shell commands (outputs are best-effort scrubbed).`
 
 export const Input = Schema.Struct({
   name: EnvSecret.Name.annotate({
@@ -43,6 +44,7 @@ export const Plugin = {
     const secrets = yield* EnvSecret.Service
     const forms = yield* Form.Service
     const location = yield* Location.Service
+    const permission = yield* Permission.Service
     const flags = yield* Flag.Service
     const config = yield* Config.Service
     const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload())
@@ -60,8 +62,7 @@ export const Plugin = {
     yield* ctx.tool.hook("execute.after", (event) =>
       Effect.gen(function* () {
         if (!(yield* flags.enabled("env_secrets"))) return
-        const resolved = yield* secrets.resolve(location.project.id)
-        const redactor = EnvSecretRedact.create(resolved)
+        const redactor = yield* secrets.redactor(location.project.id)
         if (!redactor.active) return
 
         if (event.status === "error") {
@@ -103,79 +104,99 @@ export const Plugin = {
           input: Input,
           output: Output,
           execute: (input, context) =>
-            Effect.gen(function* () {
-              const existing = findEffective(yield* secrets.list({ projectID: location.project.id }), input.name)
-              if (existing) {
-                const output: Output = { name: existing.name, status: "already_set", scope: existing.scope }
-                return {
-                  output,
-                  content: `${existing.name} is already set (${existing.scope} scope) and available in shell commands.`,
-                  metadata: { name: existing.name, scope: existing.scope, status: "already_set" },
-                }
-              }
+            permission
+              .assert({
+                action: name,
+                resources: [input.name],
+                save: ["*"],
+                ...Permission.invocation(context),
+              })
+              .pipe(
+                Effect.mapError((error) => new ToolFailure({ message: `Permission denied: ${name}`, error })),
+                Effect.andThen(
+                  Effect.gen(function* () {
+                    const existing = findEffective(
+                      yield* secrets.list({ projectID: location.project.id }),
+                      input.name,
+                    )
+                    if (existing) {
+                      const output: Output = { name: existing.name, status: "already_set", scope: existing.scope }
+                      return {
+                        output,
+                        content: `${existing.name} is already set (${existing.scope} scope) and available in shell commands.`,
+                        metadata: { name: existing.name, scope: existing.scope, status: "already_set" },
+                      }
+                    }
 
-              const defaultScope: EnvSecret.Scope = input.scope ?? "project"
-              const state = yield* forms
-                .ask({
-                  sessionID: context.sessionID,
-                  title: `Provide ${input.name}`,
-                  metadata: {
-                    kind: "env-secret",
-                    name: input.name,
-                    ...(input.reason ? { reason: input.reason } : {}),
-                    defaultScope,
-                    projectID: location.project.id,
-                    tool: { messageID: context.messageID, id: context.id },
-                  },
-                  fields: [
-                    {
-                      key: "status",
-                      title: "Status",
-                      description:
-                        input.reason ??
-                        `Save ${input.name} in OpenCode Secrets so shell commands can use it without exposing its value.`,
-                      type: "string",
-                      required: true,
-                      custom: false,
-                      options: [{ value: "saved", label: "Saved" }],
-                    },
-                    {
-                      key: "scope",
-                      title: "Scope",
-                      type: "string",
-                      required: false,
-                      custom: false,
-                      default: defaultScope,
-                      options: [
-                        { value: "project", label: "Project" },
-                        { value: "global", label: "Global" },
-                      ],
-                    },
-                  ],
-                })
-                .pipe(Effect.orDie)
+                    const defaultScope: EnvSecret.Scope = input.scope ?? "project"
+                    const state = yield* forms
+                      .ask({
+                        sessionID: context.sessionID,
+                        title: `Provide ${input.name}`,
+                        metadata: {
+                          kind: "env-secret",
+                          name: input.name,
+                          ...(input.reason ? { reason: input.reason } : {}),
+                          defaultScope,
+                          projectID: location.project.id,
+                          tool: { messageID: context.messageID, id: context.id },
+                        },
+                        fields: [
+                          {
+                            key: "status",
+                            title: "Status",
+                            description:
+                              input.reason ??
+                              `Save ${input.name} in OpenCode Secrets so shell commands can use it.`,
+                            type: "string",
+                            required: true,
+                            custom: false,
+                            options: [{ value: "saved", label: "Saved" }],
+                          },
+                          {
+                            key: "scope",
+                            title: "Scope",
+                            type: "string",
+                            required: false,
+                            custom: false,
+                            default: defaultScope,
+                            options: [
+                              { value: "project", label: "Project" },
+                              { value: "global", label: "Global" },
+                            ],
+                          },
+                        ],
+                      })
+                      .pipe(Effect.orDie)
 
-              if (state.status === "cancelled") {
-                return yield* new ToolFailure({
-                  message: state.message ?? `The user declined to provide the secret ${input.name}.`,
-                })
-              }
+                    if (state.status === "cancelled") {
+                      return yield* new ToolFailure({
+                        message:
+                          state.message ?? `The secret request for ${input.name} was cancelled before a value was provided.`,
+                        metadata: { name: input.name, cancelled: true },
+                      })
+                    }
 
-              // Re-read the store to verify the secret was actually persisted via the write-only API.
-              const saved = findEffective(yield* secrets.list({ projectID: location.project.id }), input.name)
-              if (!saved) {
-                return yield* new ToolFailure({
-                  message: `Secret ${input.name} was not saved. Ask the user to set it via /secret ${input.name} or Settings > Secrets.`,
-                })
-              }
+                    // Re-read the store to verify the secret was actually persisted via the write-only API.
+                    const saved = findEffective(
+                      yield* secrets.list({ projectID: location.project.id }),
+                      input.name,
+                    )
+                    if (!saved) {
+                      return yield* new ToolFailure({
+                        message: `Secret ${input.name} was not saved. Ask the user to configure it in OpenCode Secrets.`,
+                      })
+                    }
 
-              const output: Output = { name: saved.name, status: "set", scope: saved.scope }
-              return {
-                output,
-                content: `${saved.name} is now set (${saved.scope} scope) and available in shell commands.`,
-                metadata: { name: saved.name, scope: saved.scope, status: "set" },
-              }
-            }),
+                    const output: Output = { name: saved.name, status: "set", scope: saved.scope }
+                    return {
+                      output,
+                      content: `${saved.name} is now set (${saved.scope} scope) and available in shell commands.`,
+                      metadata: { name: saved.name, scope: saved.scope, status: "set" },
+                    }
+                  }),
+                ),
+              ),
         })
       })
       .pipe(Effect.orDie)

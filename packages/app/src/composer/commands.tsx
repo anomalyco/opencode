@@ -11,7 +11,7 @@ import { formatServerError } from "@/runtime/server/errors"
 import { showToast } from "@/shell/notifications/toast"
 import { toaster } from "@opencode/ui/toast"
 import { createConfigReloadState, transitionConfigReload, type ConfigReloadEvent } from "@/composer/reload-machine"
-import { composerSecrets } from "@/secrets/composer-secret-state"
+import { composerSecrets, secretScopeKey } from "@/secrets/composer-secret-state"
 import { useSettings } from "@/settings/model"
 import { parseSecretCommandName } from "@/secrets/name"
 
@@ -48,7 +48,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
 
   const openSecretBar = (_source?: string, rawInput?: string) => {
     const initialName = rawInput ? parseSecretCommandName(rawInput) : ""
-    composerSecrets.open({ mode: "add", name: initialName })
+    composerSecrets.open(secretScopeKey(params.id, workspace().directory), { mode: "add", name: initialName })
   }
 
   // Mirrors the TUI's `/reload`. The server rebuilds every loaded location and announces the changed agents,

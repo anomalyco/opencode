@@ -84,7 +84,7 @@ import {
   type SubagentRunState,
 } from "./run-machine"
 import { LinkedText } from "../components/linked-text"
-import { SecretRequestTool } from "./secret"
+import { isCancelledSecretError, SecretRequestTool } from "./secret"
 
 export function ShellSubmessage(props: { text: string; animate?: boolean }) {
   let widthRef: HTMLSpanElement | undefined
@@ -1416,7 +1416,7 @@ export function ToolDisplay(
             {(error) => {
               const cleaned = error().replace("Error: ", "")
 
-              if (props.tool === "request_secret") {
+              if (props.tool === "request_secret" && isCancelledSecretError(props.metadata, cleaned)) {
                 return <SecretRequestTool {...props} />
               }
 
