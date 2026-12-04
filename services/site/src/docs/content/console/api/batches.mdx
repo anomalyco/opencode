@@ -21,8 +21,7 @@ curl -X POST "https://opencode.ai/inference/v1/batches" \
   }'
 ```
 
-The API follows [OpenRouter's batch API](https://openrouter.ai/docs/guides/features/batch-api), so its clients work
-with OpenCode's base URL and model IDs.
+The API has the same shape as [OpenRouter's batch API](https://openrouter.ai/docs/guides/features/batch-api).
 
 ## Authentication
 
@@ -93,7 +92,7 @@ The batch is accepted with `202` and returned with `status` `validating` or `in_
 }
 ```
 
-Each request follows the workspace's model rules, as it would sent on its own. A batch with one request that can't be
+Each request follows the workspace's model rules, as it would if sent on its own. A batch with one request that can't be
 sent is refused whole, with `400` naming that request.
 
 ## Check a batch
@@ -134,7 +133,7 @@ batch's endpoint format, or an `error`.
   },
   {
     "custom_id": "farewell",
-    "error": { "code": "cancelled", "message": "The batch was cancelled before this request ran." }
+    "error": { "code": "cancelled", "message": "The batch was cancelled before this request ran" }
   }
 ]
 ```
