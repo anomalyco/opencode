@@ -56,7 +56,7 @@ if (process.env.RECORD === "true") {
 }
 const cassette = HttpRecorder.layerFetch(cassetteName, { directory: cassetteDirectory })
 const executor = RequestExecutor.layer.pipe(Layer.provide(cassette))
-const client = AI.layer.pipe(Layer.provide(executor))
+const client = AI.executorLayer.pipe(Layer.provide(executor))
 const permission = permissionLayer()
 const model = LanguageModel.make({
   id: "gpt-4o-mini",

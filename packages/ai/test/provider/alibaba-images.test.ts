@@ -44,7 +44,7 @@ describe("Alibaba Images", () => {
       })
     }).pipe(
       Effect.provide(
-        AI.layer.pipe(
+        AI.executorLayer.pipe(
           Layer.provide(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -103,7 +103,7 @@ describe("Alibaba Images", () => {
   it.effect("uses the regional shared host and complete base URL overrides", () =>
     Effect.gen(function* () {
       const urls: Array<string> = []
-      const layer = AI.layer.pipe(
+      const layer = AI.executorLayer.pipe(
         Layer.provide(
           dynamicResponse((input) =>
             Effect.sync(() => {
@@ -138,7 +138,7 @@ describe("Alibaba Images", () => {
       const model = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).model("qwen-image-2.0", {
         api: "alibaba-images",
       })
-      const layer = AI.layer.pipe(Layer.provide(fixedResponse(result, json)))
+      const layer = AI.executorLayer.pipe(Layer.provide(fixedResponse(result, json)))
       const ref = yield* ai.image
         .generate({ model, prompt: "test", images: [Media.ref("alibaba", "file-1")] })
         .pipe(Effect.provide(layer), Effect.flip)
@@ -170,7 +170,7 @@ describe("Alibaba Images", () => {
 
       yield* Effect.forEach(payloads, (payload) =>
         ai.image.generate({ model, prompt: "test" }).pipe(
-          Effect.provide(AI.layer.pipe(Layer.provide(fixedResponse(JSON.stringify(payload), json)))),
+          Effect.provide(AI.executorLayer.pipe(Layer.provide(fixedResponse(JSON.stringify(payload), json)))),
           Effect.flip,
           Effect.tap((error) => Effect.sync(() => expect(error.reason._tag).toBe("InvalidProviderOutput"))),
         ),
@@ -189,7 +189,7 @@ describe("Alibaba Images", () => {
         })
         .pipe(
           Effect.provide(
-            AI.layer.pipe(
+            AI.executorLayer.pipe(
               Layer.provide(
                 fixedResponse(
                   JSON.stringify({ code: "InvalidParameter", message: "Model not exist.", request_id: "r" }),

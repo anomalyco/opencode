@@ -297,6 +297,43 @@ describe("ai.loop", () => {
     }),
   )
 
+  it.effect("sends hosted tools and leaves the calls the provider ran to it", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(
+        TestLLM.complete(
+          { reason: "stop" },
+          StreamEvent.toolCall({
+            id: "search-1",
+            name: "web_search",
+            input: { query: "weather" },
+            providerExecuted: true,
+          }),
+          StreamEvent.toolResult({
+            id: "search-1",
+            name: "web_search",
+            result: { type: "json", value: [] },
+            providerExecuted: true,
+          }),
+          StreamEvent.textDelta({ id: "text-1", text: "Sunny." }),
+        ),
+      )
+
+      const result = yield* ai.collect(
+        ai.loop({
+          model,
+          prompt: "Search the weather.",
+          tools: [read_file, { name: "web_search", description: "Search.", inputSchema: {}, native: { openai: {} } }],
+        }),
+      )
+
+      expect((yield* client.requests())[0].tools.map((tool) => tool.name)).toEqual(["read_file", "web_search"])
+      expect(yield* client.requests()).toHaveLength(1)
+      expect(result.steps).toHaveLength(1)
+      expect(Message.text(result.message)).toBe("Sunny.")
+    }),
+  )
+
   it.effect("fails without running tools when a step's stream fails", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test

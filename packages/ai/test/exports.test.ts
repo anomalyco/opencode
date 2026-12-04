@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
+import { FetchHttpClient } from "effect/http"
 import {
   ai,
   AI,
@@ -48,7 +49,11 @@ describe("public exports", () => {
             [process.execPath, "-e", `await import(${JSON.stringify(`${import.meta.dir}/../src/${entry}.ts`)})`],
             { stderr: "pipe" },
           )
-          return { entry, exitCode: await child.exited, stderr: await new Response(child.stderr).text() }
+          return {
+            entry,
+            exitCode: await child.exited,
+            stderr: await new Response(child.stderr).text(),
+          }
         },
       ),
     )
@@ -142,7 +147,9 @@ describe("public exports", () => {
       RequestExecutor.Service,
       Effect.sync(() => {
         built++
-        return RequestExecutor.Service.of({ execute: () => Effect.die("unexpected request") })
+        return RequestExecutor.Service.of({
+          execute: () => Effect.die("unexpected request"),
+        })
       }),
     )
     await Effect.runPromise(
@@ -152,6 +159,44 @@ describe("public exports", () => {
       }).pipe(Effect.provide(AI.layerWith(counting))),
     )
     expect(built).toBe(1)
+  })
+
+  test("AI.layer sends through the HttpClient in context", async () => {
+    const seen: Array<string> = []
+    const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push(new Request(input, init).url)
+      return new Response(
+        'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    }
+    const text = await Effect.runPromise(
+      ai
+        .text({
+          model: openai({
+            apiKey: "key",
+            baseURL: "https://openai.test/v1",
+          }).model("gpt-4o-mini", { api: "chat-completions" }),
+          prompt: "Hi",
+        })
+        .pipe(
+          Effect.provide(
+            AI.layer.pipe(
+              Layer.provide(FetchHttpClient.layer),
+              Layer.provide(
+                Layer.succeed(
+                  FetchHttpClient.Fetch,
+                  Object.assign(fetch, {
+                    preconnect: globalThis.fetch.preconnect,
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ),
+    )
+    expect(text).toBe("Hi")
+    expect(seen).toEqual(["https://openai.test/v1/chat/completions"])
   })
 
   test("internal exposes API authoring", () => {
@@ -221,15 +266,21 @@ describe("public exports", () => {
     expect(gemini.model("gemini-3.5-transcribe", { api: "google-transcription" }).route.kind).toBe("stream")
     expect(meta({ apiKey: "fixture" }).model("muse-image", { api: "meta-images" }).route.id).toBe("meta-images")
     expect(zai({ apiKey: "fixture" }).model("glm-image", { api: "zai-images" }).route.id).toBe("zai-images")
-    expect(minimax({ apiKey: "fixture" }).model("image-01", { api: "minimax-images" }).route.id).toBe("minimax-images")
+    expect(
+      minimax({ apiKey: "fixture" }).model("image-01", {
+        api: "minimax-images",
+      }).route.id,
+    ).toBe("minimax-images")
     expect(
       alibaba({ region: "ap-southeast-1", apiKey: "fixture" }).model("qwen-image-2.0", {
         api: "alibaba-images",
       }).route.id,
     ).toBe("alibaba-images")
-    expect(vercelAIGateway({ apiKey: "fixture" }).model("meta/muse-image-1.0", { api: "openai-images" }).route.id).toBe(
-      "openai-images",
-    )
+    expect(
+      vercelAIGateway({ apiKey: "fixture" }).model("meta/muse-image-1.0", {
+        api: "openai-images",
+      }).route.id,
+    ).toBe("openai-images")
     expect(
       cloudflareWorkersAI({ accountId: "fixture", apiKey: "fixture" }).model("@cf/black-forest-labs/flux-1-schnell", {
         api: "cloudflare-workers-ai-images",

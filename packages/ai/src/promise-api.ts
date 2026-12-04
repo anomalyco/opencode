@@ -11,11 +11,15 @@ import { AIError, UnknownProviderError, type LanguageModel, type LLMRequest, typ
 export interface StreamOptions {
   /**
    * Sends one request like `fetch`, through the request executor: the request's TLS and timeout, the caller's
-   * middleware and executor-wide middleware applied. Send every HTTP request the API makes through it.
+   * middleware and executor-wide middleware applied. Send every HTTP request the API makes through it. A request to
+   * `baseURL`'s origin, or any request when there is none, also gets the request's `http.headers` (the provider's
+   * `headers` among them) under its own, and the provider's auth over both.
    */
   readonly fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>
   /** Aborts when the call is interrupted or its events are no longer read. */
   readonly signal: AbortSignal
+  /** The base URL the provider's settings or `with` set, read when the request is sent. */
+  readonly baseURL?: string
 }
 
 /** Turns a request into events; the last one must be a `finish` event. Throw an `AIError` to fail the call with it. */
@@ -55,7 +59,7 @@ export const make = <const Name extends string>(input: {
             return exit.value
           }
           const events = yield* Effect.try({
-            try: () => input.stream(request, model, { fetch, signal: controller.signal }),
+            try: () => input.stream(request, model, { fetch, signal: controller.signal, baseURL: options.baseURL }),
             catch: toAIError,
           })
           return Stream.fromAsyncIterable(events, toAIError)

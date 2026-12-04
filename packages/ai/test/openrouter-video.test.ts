@@ -7,7 +7,7 @@ import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call, type HandlerInput } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.executorLayer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const openrouter = OpenRouter.openrouter({ apiKey: "test", baseURL: "https://openrouter.test/api/v1" })
 const model = openrouter.model("x-ai/grok-imagine-video-1.5-lite", { api: "openrouter-video" })

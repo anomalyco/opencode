@@ -1,5 +1,5 @@
 import { Effect, Schema, Stream } from "effect"
-import type { HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Headers, HttpClientRequest, HttpMethod, type HttpClientResponse } from "effect/http"
 import type { DecisionModel, DecisionModelCompatibility, DecisionOptions, DecisionRequest } from "./decision.js"
 import type { EmbeddingModel, EmbeddingOptions, EmbeddingRequest } from "./embedding.js"
 import { ImageModel } from "./image.js"
@@ -298,13 +298,17 @@ export type StreamFunction = (
 export interface CustomStreamOptions {
   /**
    * Sends one request through the request executor with the request's TLS, timeout and `fetch`, the caller's scoped
-   * middleware and executor-wide middleware applied. Every HTTP request the API makes goes through it.
+   * middleware and executor-wide middleware applied. Every HTTP request the API makes goes through it. A request to
+   * `baseURL`'s origin, or any request when there is none, also gets the request's `http.headers` (the provider's
+   * `headers` among them) under its own, and the provider's auth over both.
    */
   readonly execute: (
     request: HttpClientRequest.HttpClientRequest,
   ) => Effect.Effect<HttpClientResponse.HttpClientResponse, AIError>
   /** The caller's middleware composed with the request's `fetch`, which `execute` already applies. */
   readonly http?: HttpMiddleware
+  /** The base URL the provider's settings or `with` set, read when the request is sent. */
+  readonly baseURL?: string
 }
 
 // Lists of APIs erase the body type once an API is built.
@@ -496,7 +500,6 @@ export const make = <const Name extends string>(input: {
   protocol: customProtocol(input.name),
   // The custom transport never sends to it; requests only need one set.
   path: "/",
-  baseURL: `https://${encodeURIComponent(input.name)}.local`,
   transport: customTransport(input.name, input.stream),
   compact: undefined,
   with: withLanguage as Http<Name, undefined, unknown>["with"],
@@ -527,24 +530,52 @@ const customProtocol = (name: string) =>
     },
   })
 
-const customTransport = (
-  name: string,
-  stream: StreamFunction,
-): Transport<unknown, { readonly middleware?: HttpMiddleware }, Emitted> => ({
+interface CustomPrepared {
+  readonly middleware?: HttpMiddleware
+  readonly auth: Auth.Definition
+  readonly baseURL?: string
+}
+
+const customTransport = (name: string, stream: StreamFunction): Transport<unknown, CustomPrepared, Emitted> => ({
   id: name,
-  prepare: (input) => Effect.succeed({ middleware: input.middleware }),
+  needsBaseURL: false,
+  prepare: (input) =>
+    Effect.succeed({ middleware: input.middleware, auth: input.auth, baseURL: input.endpoint.baseURL }),
   execute: (prepared, request, runtime) =>
     Effect.succeed({
       frames: stream(request, request.model, {
         execute: (http) =>
-          RequestExecutor.withTimeout(
-            RequestExecutor.withTls(runtime.http.execute, request.http?.tls),
-            request.http?.timeout,
-          )(http, prepared.middleware),
+          authorize(prepared, request, http).pipe(
+            Effect.flatMap((authorized) =>
+              RequestExecutor.withTimeout(
+                RequestExecutor.withTls(runtime.http.execute, request.http?.tls),
+                request.http?.timeout,
+              )(authorized, prepared.middleware),
+            ),
+          ),
         http: prepared.middleware,
+        baseURL: prepared.baseURL,
       }).pipe(Stream.map((event) => new Emitted(event))),
     }),
 })
+
+// Only the provider's own host gets its headers and credential, so a custom API that also fetches other URLs, such as
+// a media download, never sends them the key.
+const authorize = (prepared: CustomPrepared, request: LLMRequest, http: HttpClientRequest.HttpClientRequest) => {
+  // `HttpClientRequest` types its method as `string`; every request it builds has a known one.
+  if (
+    !HttpMethod.isHttpMethod(http.method) ||
+    (prepared.baseURL !== undefined && URL.parse(http.url)?.origin !== URL.parse(prepared.baseURL)?.origin)
+  )
+    return Effect.succeed(http)
+  return Auth.toEffect(prepared.auth)({
+    request,
+    method: http.method,
+    url: http.url,
+    body: http.body._tag === "Uint8Array" ? new TextDecoder().decode(http.body.body) : "",
+    headers: Headers.merge(Headers.fromInput(request.http?.headers), http.headers),
+  }).pipe(Effect.map((headers) => HttpClientRequest.setHeaders(http, headers)))
+}
 
 /** The model a media, decision or embedding API builds for `provider` over its connection. */
 export function bind<Request extends MediaRoute.MediaRequest>(
@@ -635,7 +666,7 @@ export const resolveBaseURL = (model: LanguageModel) => {
   const api = record(model.api)
   return Endpoint.baseURL(baseURL(api.baseURL, model.id)).pipe(
     Effect.flatMap((url) =>
-      url === undefined
+      url === undefined && api.transport.needsBaseURL !== false
         ? Effect.fail(
             new ProviderConfigurationError({
               provider: model.provider,

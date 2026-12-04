@@ -1,5 +1,5 @@
 import { Config, Effect, Option, Redacted } from "effect"
-import { Headers } from "effect/http"
+import { Headers, type HttpMethod } from "effect/http"
 import { AuthenticationError, AIError, type HttpOptions } from "../schema/index.js"
 
 export class MissingCredentialError extends Error {
@@ -19,7 +19,7 @@ type Secret = string | Redacted.Redacted | Config.Config<string | Redacted.Redac
 
 export interface AuthInput {
   readonly request: { readonly http?: HttpOptions }
-  readonly method: "POST" | "GET" | "PUT" | "DELETE"
+  readonly method: HttpMethod.HttpMethod
   readonly url: string
   readonly body: string
   readonly headers: Headers.Headers

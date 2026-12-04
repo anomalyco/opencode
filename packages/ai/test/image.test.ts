@@ -13,7 +13,7 @@ import { it } from "./lib/effect.js"
 import { dynamicResponse, json } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.executorLayer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 describe("Image", () => {
   const imageSettings = { apiKey: "test", baseURL: "https://image.test" }
@@ -35,7 +35,7 @@ describe("Image", () => {
           expect(error.reason.cause).toBeInstanceOf(Error)
         }).pipe(
           Effect.provide(
-            AI.layer.pipe(
+            AI.executorLayer.pipe(
               Layer.provide(
                 dynamicResponse((input) =>
                   Effect.succeed(
@@ -98,7 +98,7 @@ describe("Image", () => {
       })
     }).pipe(
       Effect.provide(
-        AI.layer.pipe(
+        AI.executorLayer.pipe(
           Layer.provideMerge(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -147,7 +147,7 @@ describe("Image", () => {
       expect(image.route.id).toBe("openai-images")
       const response = yield* ai.image.generate({ model: image, prompt: "A lighthouse" }).pipe(
         Effect.provide(
-          AI.layer.pipe(
+          AI.executorLayer.pipe(
             Layer.provide(
               dynamicResponse((input) =>
                 Effect.gen(function* () {
@@ -479,7 +479,7 @@ describe("Image", () => {
           }),
         ),
         Effect.provide(
-          AI.layer.pipe(
+          AI.executorLayer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toEqual({
@@ -522,7 +522,7 @@ describe("Image", () => {
       })
       .pipe(
         Effect.provide(
-          AI.layer.pipe(
+          AI.executorLayer.pipe(
             Layer.provide(
               dynamicResponse((input) =>
                 Effect.gen(function* () {
@@ -559,7 +559,7 @@ describe("Image", () => {
       })
       .pipe(
         Effect.provide(
-          AI.layer.pipe(
+          AI.executorLayer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toEqual({
@@ -686,7 +686,7 @@ describe("Image", () => {
       })
       .pipe(
         Effect.provide(
-          AI.layer.pipe(
+          AI.executorLayer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toEqual({
@@ -722,7 +722,7 @@ describe("Image", () => {
       })
       .pipe(
         Effect.provide(
-          AI.layer.pipe(
+          AI.executorLayer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toEqual({
@@ -779,7 +779,7 @@ describe("Image", () => {
       })
       .pipe(
         Effect.provide(
-          AI.layer.pipe(
+          AI.executorLayer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text).contents[0].parts).toEqual([
@@ -832,7 +832,9 @@ describe("Image", () => {
       )
     }).pipe(
       Effect.provide(
-        AI.layer.pipe(Layer.provide(dynamicResponse(() => Effect.die("unsupported input reached the network")))),
+        AI.executorLayer.pipe(
+          Layer.provide(dynamicResponse(() => Effect.die("unsupported input reached the network"))),
+        ),
       ),
     ),
   )
@@ -946,7 +948,7 @@ describe("Image", () => {
       })
     }).pipe(
       Effect.provide(
-        AI.layer.pipe(
+        AI.executorLayer.pipe(
           Layer.provideMerge(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -1044,7 +1046,7 @@ describe("Image", () => {
           }),
         ),
         Effect.provide(
-          AI.layer.pipe(
+          AI.executorLayer.pipe(
             Layer.provide(
               dynamicResponse((input) =>
                 Effect.succeed(
@@ -1105,7 +1107,7 @@ describe("Image", () => {
           }),
         ),
         Effect.provide(
-          AI.layer.pipe(
+          AI.executorLayer.pipe(
             Layer.provide(
               dynamicResponse((input) =>
                 Effect.succeed(

@@ -41,7 +41,7 @@ describe("xAI Images", () => {
       expect(response.providerMetadata).toEqual({ xai: { usage: { num_images: 2 } } })
     }).pipe(
       Effect.provide(
-        AI.layer.pipe(
+        AI.executorLayer.pipe(
           Layer.provideMerge(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -94,7 +94,7 @@ describe("xAI Images", () => {
       })
       .pipe(
         Effect.provide(
-          AI.layer.pipe(
+          AI.executorLayer.pipe(
             Layer.provide(
               dynamicResponse((input) =>
                 Effect.gen(function* () {

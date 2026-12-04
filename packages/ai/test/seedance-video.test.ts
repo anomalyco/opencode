@@ -7,7 +7,7 @@ import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.executorLayer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const model = Volcengine.volcengine({ apiKey: "test", baseURL: "https://ark.test/api/v3" }).model(
   "doubao-seedance-2-0-260128",

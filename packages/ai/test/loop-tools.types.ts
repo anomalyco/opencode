@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect"
 import { ai, LanguageModel, tool } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
+import { imageGeneration } from "../src/providers/openai.js"
 import { Auth } from "../src/route/auth.js"
 import { PromiseAPI } from "./lib/promise-api.js"
 
@@ -56,6 +57,14 @@ ai.loop({ model, prompt: "Use any tool.", tools: [add, echo, weather, shout] })
 
 // @ts-expect-error The loop runs tools, so each one needs an execute handler.
 ai.loop({ model, prompt: "Get weather.", tools: [schemaOnly] })
+// @ts-expect-error The loop runs tools, so each one needs an execute handler.
+PromiseAPI.ai.loop({ model, prompt: "Get weather.", tools: [schemaOnly] })
+
+// The provider runs hosted tools, so they go next to executable ones the same way they do in a single call.
+const hosted = { name: "web_search", description: "Search the web.", inputSchema: {}, native: { openai: {} } }
+ai.loop({ model, prompt: "Draw the weather.", tools: [weather, imageGeneration(), hosted] })
+PromiseAPI.ai.loop({ model, prompt: "Draw the weather.", tools: [add, imageGeneration(), hosted] })
+ai.loop({ model, prompt: "Draw.", tools: [imageGeneration()], schema: Schema.Struct({ caption: Schema.String }) })
 
 const unavailable = () => {
   throw new Error("Unavailable.")

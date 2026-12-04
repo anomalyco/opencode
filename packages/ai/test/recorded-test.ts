@@ -83,7 +83,7 @@ export const recordedTests = (options: RecordedTestsOptions) =>
         directory: FIXTURES_DIR,
         metadata: recorderMetadata,
       }).pipe(Layer.provide(NodeWS.layerWebSocketConstructor))
-      const layer = Layer.mergeAll(requestExecutor, AI.layer.pipe(Layer.provide(requestExecutor)), webSocket)
+      const layer = Layer.mergeAll(requestExecutor, AI.executorLayer.pipe(Layer.provide(requestExecutor)), webSocket)
       if (!recording) return layer
       // Remove the cassette when the test runs, not when it is registered, so tests filtered out by `-t` keep theirs.
       return Layer.unwrap(

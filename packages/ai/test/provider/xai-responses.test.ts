@@ -246,7 +246,7 @@ describe("xAI Responses route", () => {
         .generate(ai.request({ model, prompt: "Hello" }), { webSocket })
         .pipe(
           Effect.provide(
-            AI.layer.pipe(
+            AI.executorLayer.pipe(
               Layer.provide(
                 Layer.succeed(
                   RequestExecutor.Service,

@@ -88,7 +88,7 @@ const fixture = Effect.fn(function* () {
       .stream(prepared.request, prepared.options)
       .pipe(
         Stream.runCollect,
-        Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
+        Effect.provide(AI.executorLayer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
         Effect.provideService(HttpClient.HttpClient, http),
       )
   }).pipe(Effect.provide(SessionModelRequest.layer), Effect.provide(ModelResolver.layer))

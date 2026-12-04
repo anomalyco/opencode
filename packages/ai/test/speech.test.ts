@@ -15,7 +15,7 @@ import { sseEvents } from "./lib/sse.js"
 // Recorded tests in test/provider cover lowering and decoding; these cover what recordings cannot.
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.executorLayer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const respond = (body: string | ReadableStream<Uint8Array>, contentType: string) =>
   layer((input) => Effect.succeed(input.respond(body, { headers: { "content-type": contentType } })))

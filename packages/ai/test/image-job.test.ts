@@ -9,7 +9,7 @@ import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, settle, type Call } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.executorLayer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 // No shipped image protocol is queued, so this test-only one exercises the job calls over the real route machinery.
 const route = MediaProtocol.identity({ id: "test-queued-image", name: "Queued Image", provider: "test" })

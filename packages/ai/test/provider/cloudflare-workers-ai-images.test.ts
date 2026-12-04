@@ -29,7 +29,7 @@ describe("Cloudflare Workers AI Images", () => {
           model: gateway.model("@cf/black-forest-labs/flux-1-schnell", { api: "cloudflare-workers-ai-images" }),
           prompt: "test",
         })
-        .pipe(Effect.provide(AI.layer.pipe(Layer.provide(fixedResponse("{}")))), Effect.flip)
+        .pipe(Effect.provide(AI.executorLayer.pipe(Layer.provide(fixedResponse("{}")))), Effect.flip)
       expect(error.reason).toMatchObject({
         _tag: "InvalidRequest",
         message: "CloudflareWorkersAI needs accountId or a baseURL ending in /ai/v1 to derive the Run API base",
@@ -50,7 +50,7 @@ describe("Cloudflare Workers AI Images", () => {
       expect(response.providerMetadata).toEqual({ "cloudflare-workers-ai": { usage: { neurons: 12 } } })
     }).pipe(
       Effect.provide(
-        AI.layer.pipe(
+        AI.executorLayer.pipe(
           Layer.provide(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -87,7 +87,7 @@ describe("Cloudflare Workers AI Images", () => {
   it.effect("rejects an envelope without an image", () =>
     ai.image.generate({ model: imageModel("@cf/black-forest-labs/flux-1-schnell"), prompt: "test" }).pipe(
       Effect.provide(
-        AI.layer.pipe(
+        AI.executorLayer.pipe(
           Layer.provide(
             fixedResponse(JSON.stringify({ result: {}, success: true, errors: [], messages: [] }), {
               headers: { "content-type": "application/json" },
@@ -109,7 +109,7 @@ describe("Cloudflare Workers AI Images", () => {
       })
       .pipe(
         Effect.provide(
-          AI.layer.pipe(
+          AI.executorLayer.pipe(
             Layer.provide(
               dynamicResponse((input) =>
                 Effect.gen(function* () {
@@ -143,7 +143,7 @@ describe("Cloudflare Workers AI Images", () => {
       })
       .pipe(
         Effect.provide(
-          AI.layer.pipe(
+          AI.executorLayer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toEqual({ prompt: "Make it green", image_b64: "AQID" })
@@ -166,6 +166,6 @@ describe("Cloudflare Workers AI Images", () => {
         (request) => ai.image.generate(request).pipe(Effect.flip),
       )
       expect(errors.map((error) => error.reason._tag)).toEqual(["UnsupportedOperation", "UnsupportedOperation"])
-    }).pipe(Effect.provide(AI.layer.pipe(Layer.provide(fixedResponse("unused"))))),
+    }).pipe(Effect.provide(AI.executorLayer.pipe(Layer.provide(fixedResponse("unused"))))),
   )
 })

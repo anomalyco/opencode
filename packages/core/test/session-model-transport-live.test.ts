@@ -111,7 +111,7 @@ describe("SessionModelTransport local WebSocket server", () => {
             apiKey: "local",
           })
           const client = AI.Service
-          const layer = AI.layer.pipe(
+          const layer = AI.executorLayer.pipe(
             Layer.provide(
               Layer.succeed(
                 RequestExecutor.Service,
@@ -190,7 +190,7 @@ describe("SessionModelTransport local WebSocket server", () => {
             baseURL: server.url.replace(/^ws/, "http").replace(/responses$/, ""),
             apiKey: "local",
           })
-          const layer = AI.layer.pipe(
+          const layer = AI.executorLayer.pipe(
             Layer.provide(
               Layer.succeed(
                 RequestExecutor.Service,

@@ -24,6 +24,8 @@ export interface TransportExecuteOptions {
 
 export interface Transport<Body, Prepared, Frame> {
   readonly id: string
+  /** `false` when the transport picks its own URLs, as a custom API's does, so its models may have no base URL. */
+  readonly needsBaseURL?: boolean
   readonly prepare: (input: TransportPrepareInput<Body>) => Effect.Effect<Prepared, AIError>
   readonly execute: (
     prepared: Prepared,

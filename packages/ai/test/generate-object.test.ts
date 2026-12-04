@@ -302,15 +302,23 @@ describe("schema on ai.stream and ai.loop", () => {
     }),
   )
 
-  scripted.effect("stream puts the decoded object on finish", () =>
+  scripted.effect("stream puts the decoded object on finish and keeps the answer tool's events out", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
-      yield* client.push(TestLLM.toolCall("call-1", "generate_object", { city: "Paris" }))
+      yield* client.push(
+        TestLLM.toolCalls(
+          StreamEvent.toolInputStart({ id: "call-1", name: "generate_object" }),
+          StreamEvent.toolInputDelta({ id: "call-1", name: "generate_object", text: '{"city":"Paris"}' }),
+          StreamEvent.toolInputEnd({ id: "call-1", name: "generate_object" }),
+          StreamEvent.toolCall({ id: "call-1", name: "generate_object", input: { city: "Paris" } }),
+        ),
+      )
 
       const events = Array.from(
         yield* ai.stream({ model, prompt: "Pick a city.", schema: City }).pipe(Stream.runCollect),
       )
 
+      expect(events.map((event) => event.type)).toEqual(["finish"])
       const finish = events.at(-1)
       expect(finish?.type === "finish" && finish.object).toEqual({ city: "Paris" })
       expect(finish?.type === "finish" && finish.message?.content).toEqual([{ type: "text", text: '{"city":"Paris"}' }])
@@ -387,6 +395,7 @@ describe("schema on ai.stream and ai.loop", () => {
       )
 
       expect(events.filter((event) => event.type === "tool-result").map((event) => event.name)).toEqual(["echo"])
+      expect(events.filter((event) => event.type === "tool-call").map((event) => event.name)).toEqual(["echo"])
       expect(events.filter((event) => event.type === "finish").map((event) => event.object)).toEqual([
         { city: "Paris" },
       ])

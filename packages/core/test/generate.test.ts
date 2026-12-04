@@ -260,7 +260,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
       ),
     )
     const executor = RequestExecutor.layer.pipe(Layer.provide(http))
-    const native = AI.layer.pipe(Layer.provide(executor))
+    const native = AI.executorLayer.pipe(Layer.provide(executor))
     yield* Effect.gen(function* () {
       const generate = yield* Generate.Service
       for (let index = 0; index < 2; index++) {
@@ -445,7 +445,9 @@ describe("image and decision generation", () => {
   )
   const mediaIt = testEffect(
     Generate.layer.pipe(
-      Layer.provide(Layer.mergeAll(mediaResolver, AI.layer.pipe(Layer.provide(executor)), mediaModels, executor)),
+      Layer.provide(
+        Layer.mergeAll(mediaResolver, AI.executorLayer.pipe(Layer.provide(executor)), mediaModels, executor),
+      ),
     ),
   )
   const ref = (providerID: string, id: string, variant?: string) =>

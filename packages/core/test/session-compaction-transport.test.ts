@@ -79,7 +79,7 @@ for (const recovery of ["reconnect", "http-fallback", "ambiguous-send"] as const
               })),
             ),
         })
-        const client = AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.provide(FetchHttpClient.layer))
+        const client = AI.executorLayer.pipe(Layer.provide(RequestExecutor.layer), Layer.provide(FetchHttpClient.layer))
         yield* Effect.gen(function* () {
           const channels = yield* SessionModelTransport.Service
           const options = { webSocket: channels.bind(Session.ID.make(`ses_compaction_${recovery}`)) }

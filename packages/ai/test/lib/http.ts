@@ -93,7 +93,7 @@ export const systemError = (code: string, message: string): SystemError => Objec
 
 export const runtimeLayer = (layer: Layer.Layer<HttpClient.HttpClient>): Layer.Layer<RuntimeEnv> => {
   const requestExecutorLayer = RequestExecutor.layer.pipe(Layer.provide(layer))
-  return Layer.mergeAll(requestExecutorLayer, AI.layer.pipe(Layer.provide(requestExecutorLayer)))
+  return Layer.mergeAll(requestExecutorLayer, AI.executorLayer.pipe(Layer.provide(requestExecutorLayer)))
 }
 
 const SSE_HEADERS = { "content-type": "text/event-stream" } as const

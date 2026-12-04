@@ -17,7 +17,7 @@ const sent = (request: Omit<ImageRequestInput<ReturnType<typeof image>>, "model"
     let body: unknown
     yield* ai.image.generate({ model: image(model), prompt: "test", ...request }).pipe(
       Effect.provide(
-        AI.layer.pipe(
+        AI.executorLayer.pipe(
           Layer.provide(
             dynamicResponse((input) => {
               body = JSON.parse(input.text)
@@ -39,7 +39,9 @@ const failure = (
     .generate({ model: image(model), prompt: "test", ...request })
     .pipe(
       Effect.provide(
-        AI.layer.pipe(Layer.provide(fixedResponse(response, { headers: { "content-type": "application/json" } }))),
+        AI.executorLayer.pipe(
+          Layer.provide(fixedResponse(response, { headers: { "content-type": "application/json" } })),
+        ),
       ),
       Effect.flip,
     )
@@ -73,7 +75,7 @@ describe("MiniMax Images", () => {
       expect(response.providerMetadata).toEqual({ minimax: { id: "trace-1", successCount: 2, failedCount: 0 } })
     }).pipe(
       Effect.provide(
-        AI.layer.pipe(
+        AI.executorLayer.pipe(
           Layer.provide(
             dynamicResponse((input) =>
               Effect.gen(function* () {

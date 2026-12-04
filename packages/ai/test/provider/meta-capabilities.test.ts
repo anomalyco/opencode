@@ -102,7 +102,7 @@ it.effect("Meta Images preserves request overlays, bearer auth, JSON edit inputs
     })
   }).pipe(
     Effect.provide(
-      AI.layer.pipe(
+      AI.executorLayer.pipe(
         Layer.provide(
           dynamicResponse((input) =>
             Effect.gen(function* () {
@@ -144,7 +144,9 @@ it.effect("Meta Images validates the final output format before sending the requ
     expect(error.reason._tag).toBe("InvalidRequest")
   }).pipe(
     Effect.provide(
-      AI.layer.pipe(Layer.provide(dynamicResponse(() => Effect.die("Invalid image requests must not reach HTTP")))),
+      AI.executorLayer.pipe(
+        Layer.provide(dynamicResponse(() => Effect.die("Invalid image requests must not reach HTTP"))),
+      ),
     ),
   ),
 )

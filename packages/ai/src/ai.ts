@@ -23,7 +23,8 @@ export class AIService extends Context.Service<AIService, Interface>()("@opencod
 export const Service = AIService
 export type Service = AIService
 
-export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer.effect(
+/** `AI` over the request executor in context, for callers that share one executor across layers. */
+export const executorLayer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer.effect(
   Service,
   Effect.gen(function* () {
     const executor = yield* RequestExecutor.Service
@@ -70,9 +71,15 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer
 
 /** `AI` over `executor`, which stays in the output so `asset.bytes()` and `Media.write` resolve. */
 export const layerWith = <E, R>(executor: Layer.Layer<RequestExecutor.Service, E, R>) =>
-  layer.pipe(Layer.provideMerge(executor))
+  executorLayer.pipe(Layer.provideMerge(executor))
 
-/** `layerWith(RequestExecutor.fetchLayer)`: the one layer most programs need. */
+/**
+ * `AI` sending every request through the Effect `HttpClient` in context, so `HttpClient` combinators and
+ * `FetchHttpClient.Fetch` customize how requests are sent.
+ */
+export const layer = layerWith(RequestExecutor.layer)
+
+/** `layer` over `FetchHttpClient.layer`: the one layer most programs need. */
 export const fetchLayer = layerWith(RequestExecutor.fetchLayer)
 
 export type Services = Layer.Success<typeof fetchLayer>

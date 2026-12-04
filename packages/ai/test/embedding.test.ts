@@ -8,7 +8,7 @@ import { model } from "../src/providers/google-vertex/embeddings.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, type Handler } from "./lib/http.js"
 
-const client = (handler: Handler) => AI.layer.pipe(Layer.provide(dynamicResponse(handler)))
+const client = (handler: Handler) => AI.executorLayer.pipe(Layer.provide(dynamicResponse(handler)))
 const offline = client(() => Effect.die("an invalid embedding request reached the network"))
 
 const openai = OpenAI.openai({ apiKey: "openai-key" })

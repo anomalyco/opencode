@@ -206,6 +206,8 @@ export const label = (model: LanguageModel) => `${model.provider}/${model.api.na
 const resolveModel = (request: LLMRequest): Effect.Effect<LLMRequest, AIError> =>
   Endpoint.resolve({ baseURL: Api.baseURL(Api.record(request.model.api).baseURL, request.model.id), path: "" }).pipe(
     Effect.flatMap(({ baseURL }) => {
+      if (baseURL === undefined && Api.record(request.model.api).transport.needsBaseURL === false)
+        return Effect.succeed(request)
       if (baseURL === undefined)
         return Effect.fail(
           new AIError({

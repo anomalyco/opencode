@@ -23,7 +23,7 @@ const sentImage = (model: ImageModel) =>
     const calls: Array<Call> = []
     yield* ai.image
       .generate({ model, prompt: "A red circle" })
-      .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
+      .pipe(Effect.exit, Effect.provide(AI.executorLayer.pipe(Layer.provide(record(calls)))))
     return calls
   })
 
@@ -32,7 +32,7 @@ const sentVideo = (model: VideoModel) =>
     const calls: Array<Call> = []
     yield* ai.video
       .start({ model, prompt: "A red circle" })
-      .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
+      .pipe(Effect.exit, Effect.provide(AI.executorLayer.pipe(Layer.provide(record(calls)))))
     return calls
   })
 
@@ -45,7 +45,7 @@ const sentDecision = (model: DecisionModel) =>
         input: [{ type: "text", text: "The sky is red." }],
         questions: [{ name: "red", type: "predicate", instructions: "Is the sky red?" }],
       })
-      .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
+      .pipe(Effect.exit, Effect.provide(AI.executorLayer.pipe(Layer.provide(record(calls)))))
     return calls
   })
 
@@ -54,7 +54,7 @@ const sentEmbedding = (model: EmbeddingModel) =>
     const calls: Array<Call> = []
     yield* ai.embedding
       .generate({ model, values: ["The sky is red."] })
-      .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
+      .pipe(Effect.exit, Effect.provide(AI.executorLayer.pipe(Layer.provide(record(calls)))))
     return calls
   })
 
@@ -661,7 +661,7 @@ describe("openai-compatible without a baseURL", () => {
     it.effect(`${kind} fails without sending a request`, () =>
       Effect.gen(function* () {
         const calls: Array<Call> = []
-        const error = yield* send.pipe(Effect.flip, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
+        const error = yield* send.pipe(Effect.flip, Effect.provide(AI.executorLayer.pipe(Layer.provide(record(calls)))))
         expect(calls).toHaveLength(0)
         expect(String(error)).toContain("OpenAI-compatible providers require a baseURL")
       }),

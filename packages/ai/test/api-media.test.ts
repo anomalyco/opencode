@@ -32,7 +32,7 @@ const sent = (model: Model, options: Options = {}) =>
     yield* run(model, options).pipe(
       Effect.exit,
       Effect.provide(
-        AI.layer.pipe(
+        AI.executorLayer.pipe(
           Layer.provide(
             dynamicResponse((input) => observe(calls, input).pipe(Effect.as(input.respond("{}", { status: 400 })))),
           ),

@@ -13,7 +13,7 @@ import { VercelAIGateway } from "../src/providers/vercel-ai-gateway.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, type Handler } from "./lib/http.js"
 
-const client = (handler: Handler) => AI.layer.pipe(Layer.provide(dynamicResponse(handler)))
+const client = (handler: Handler) => AI.executorLayer.pipe(Layer.provide(dynamicResponse(handler)))
 const offline = client(() => Effect.die("an invalid decision request reached the network"))
 
 const png = Media.bytes(new Uint8Array([1, 2, 3]), "image/png")

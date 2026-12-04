@@ -60,6 +60,41 @@ describe("custom providers from the Promise entry", () => {
     expect(seen).toEqual(['POST https://echo.test/answer {"model":"m1","messages":1}'])
   })
 
+  test("send an Api.make generator's fetch to the provider's base URL with its auth and headers", async () => {
+    const relay = Provider.make({
+      id: "relay",
+      baseURL: "https://relay.test/v1",
+      auth: Provider.apiKey("RELAY_API_KEY"),
+      apis: {
+        language: Api.make({
+          name: "relay",
+          kind: "language",
+          async *stream(_request, _model, options) {
+            const response = await options.fetch(`${options.baseURL}/answer`, { method: "POST", body: "hi" })
+            await options.fetch("https://media.test/image.png")
+            yield StreamEvent.textDelta({ id: "text-0", text: await response.text() })
+            yield StreamEvent.finish({ reason: "stop" })
+          },
+        }),
+      },
+    })
+    const seen: Array<ReadonlyArray<string | null>> = []
+    const text = await ai.text(
+      { model: relay({ apiKey: "secret", headers: { "x-custom": "1" } }).model("m"), prompt: "hi" },
+      {
+        middleware: async (request) => {
+          seen.push([request.url, request.headers.get("authorization"), request.headers.get("x-custom")])
+          return new Response("answer")
+        },
+      },
+    )
+    expect(text).toBe("answer")
+    expect(seen).toEqual([
+      ["https://relay.test/v1/answer", "Bearer secret", "1"],
+      ["https://media.test/image.png", null, null],
+    ])
+  })
+
   test("fail an Api.make call with what its generator throws, as an AIError", async () => {
     const failing = Provider.make({
       id: "failing",

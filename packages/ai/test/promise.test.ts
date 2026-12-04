@@ -613,6 +613,15 @@ describe("AI promise client", () => {
     })
 
     expect(response.object.city).toBe("Paris")
+
+    const events: Array<string> = []
+    for await (const event of ai.stream({
+      model: openai.model("gpt-4o-mini", { api: "chat-completions" }),
+      prompt: "Pick a city.",
+      schema: Schema.Struct({ city: Schema.String }),
+    }))
+      events.push(event.type === "finish" ? JSON.stringify(event.object) : event.type)
+    expect(events).toEqual(['{"city":"Paris"}'])
     await ai.dispose()
   })
 

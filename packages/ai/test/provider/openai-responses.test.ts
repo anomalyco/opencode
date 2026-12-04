@@ -501,7 +501,7 @@ describe("OpenAI Responses route", () => {
           prompt: "Say hello.",
         }),
         { webSocket },
-      ).pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps))))
+      ).pipe(Effect.provide(AI.executorLayer.pipe(Layer.provide(deps))))
 
       expect(response.text).toBe("Hi")
       expect(opened).toEqual([
@@ -552,7 +552,7 @@ describe("OpenAI Responses route", () => {
       const errors = yield* Effect.forEach(["late", "mismatch"], (prompt) =>
         ai
           .generate(ai.request({ model, prompt }), { webSocket })
-          .pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps))), Effect.flip),
+          .pipe(Effect.provide(AI.executorLayer.pipe(Layer.provide(deps))), Effect.flip),
       )
 
       expect(errors.map((error) => error.reason._tag)).toEqual(["InvalidProviderOutput", "InvalidProviderOutput"])
@@ -587,7 +587,7 @@ describe("OpenAI Responses route", () => {
 
       const response = yield* ai
         .generate(ai.request({ model, prompt: "hi" }), { webSocket })
-        .pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps))))
+        .pipe(Effect.provide(AI.executorLayer.pipe(Layer.provide(deps))))
       expect(response.finish?.reason).toBe("stop")
     }),
   )
@@ -1221,7 +1221,7 @@ describe("OpenAI Responses route", () => {
               }
             }),
         },
-      }).pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps))))
+      }).pipe(Effect.provide(AI.executorLayer.pipe(Layer.provide(deps))))
 
       expect(response.finish.reason).toBe("stop")
     }),
@@ -1273,7 +1273,7 @@ describe("OpenAI Responses route", () => {
                 }),
             },
           })
-          .pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps)))),
+          .pipe(Effect.provide(AI.executorLayer.pipe(Layer.provide(deps)))),
       )
     }),
   )
@@ -1381,7 +1381,7 @@ describe("OpenAI Responses route", () => {
           Stream.take(1),
           Stream.runDrain,
           Effect.provide(
-            AI.layer.pipe(
+            AI.executorLayer.pipe(
               Layer.provide(
                 Layer.succeed(
                   RequestExecutor.Service,
@@ -1433,7 +1433,7 @@ describe("OpenAI Responses route", () => {
           )
           .pipe(
             Effect.provide(
-              AI.layer.pipe(
+              AI.executorLayer.pipe(
                 Layer.provide(
                   Layer.succeed(
                     RequestExecutor.Service,
@@ -1488,7 +1488,7 @@ describe("OpenAI Responses route", () => {
       const errors = yield* Effect.forEach(["first", "second"], (prompt) =>
         ai
           .generate(ai.request({ model, prompt }), { webSocket })
-          .pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps))), Effect.flip),
+          .pipe(Effect.provide(AI.executorLayer.pipe(Layer.provide(deps))), Effect.flip),
       )
 
       expect(errors.map((error) => error.reason)).toEqual([

@@ -65,7 +65,7 @@ const program = Effect.gen(function* () {
   console.log(Message.text(response.message))
 })
 
-// Every client plus the HTTP request executor; `AI.layerWith(executor)` swaps the executor.
+// Every client over `fetch`; `AI.layer` sends through the Effect `HttpClient` you provide instead.
 await Effect.runPromise(program.pipe(Effect.provide(AI.fetchLayer)))
 ```
 
@@ -82,8 +82,9 @@ it fails). Only `loop` emits step events: each step starts with `step-start` and
 carries that step's reason and usage; one `finish` ends the loop, carrying the final step's reason
 and the usage summed across steps. `until` is checked
 after each step that has tool calls, with every step's response (`{ message, usage?, finish }`); returning `true` ends the loop without running
-them. Tools are an array, sent in the order given so the provider can reuse its cached prompt prefix. Each tool has a
-`name`, and two tools with the same name fail the request. Tool arguments that are not valid JSON go back to the model
+them. Tools are an array, sent in the order given so the provider can reuse its cached prompt prefix. Next to
+`tool(...)` values, which `loop` runs and so need `execute`, it takes hosted provider tools such as `imageGeneration()`,
+which the provider runs. Each tool has a `name`, and two tools with the same name fail the request. Tool arguments that are not valid JSON go back to the model
 as an error result so it can retry. A step that hits the output token limit ends the loop without running its tool
 calls, which may be cut off. `toolChoice` takes a mode (`"auto"`, `"none"` or `"required"`) or
 `{ type: "tool", name: "weather" }` to force one of the request's tools; a string is always a mode. With `tool(...)`
@@ -189,7 +190,7 @@ res.object.city
 
 `stream` puts `object` on its `finish` event; `loop` runs tools first and puts it on the loop's `finish`. When a
 `loop` step calls the hidden tool alongside other tools, those tools run and the hidden call gets an error result asking
-the model to answer again once it has their results, so every call in the history has a result. A decode failure is an `AIError` whose `partial` holds the response.
+the model to answer again once it has their results, so every call in the history has a result. Neither streams the hidden call's tool events, so a UI rendering tool calls never sees it. A decode failure is an `AIError` whose `partial` holds the response.
 
 ### Errors
 
@@ -324,9 +325,33 @@ const image = Effect.gen(function* () {
 await Effect.runPromise(image.pipe(Effect.provide(AI.fetchLayer), Effect.provide(NodeFileSystem.layer)))
 ```
 
-Advanced: `AI.layer` requires `RequestExecutor.Service`. Compose it with
-`Layer.provideMerge`, not `Layer.provide`: `asset.bytes()`, `Media.write`, and Gemini's `media` output parts need the
-executor too, and hiding it fails type-checking with `RequestExecutorService` left in the requirements.
+`AI.layer` sends every request through the Effect `HttpClient` in context; `AI.fetchLayer` is `AI.layer` over
+`FetchHttpClient.layer`. Provide your own client, or change it with the standard `HttpClient` combinators, to choose
+how requests are sent:
+
+```ts
+import { FetchHttpClient, HttpClient } from "effect/http"
+
+// Another `fetch`, such as one with a proxy agent:
+const proxied = AI.layer.pipe(
+  Layer.provide(FetchHttpClient.layer),
+  Layer.provide(Layer.succeed(FetchHttpClient.Fetch, proxyFetch)),
+)
+
+// The default client with a combinator applied:
+const tagged = AI.layer.pipe(
+  Layer.provide(
+    Layer.effect(
+      HttpClient.HttpClient,
+      Effect.gen(function* () {
+        const client = yield* HttpClient.HttpClient
+        return HttpClient.mapRequest(client, HttpClientRequest.setHeader("x-app", "demo"))
+      }),
+    ),
+  ),
+  Layer.provide(FetchHttpClient.layer),
+)
+```
 
 To share a policy such as logging across every client, wrap the executor once with `RequestExecutor.middleware`:
 
@@ -1489,7 +1514,7 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 - **`Media`** — the shared asset type (`Media.Asset`, `Media.Source`) and constructors used by messages, tool results, and media requests.
 - **`ai.decision.request` / `ai.decision.generate`** — typed predicate, choice, and score questions over text, JSON, and media input.
 - **`ai.embedding.request` / `ai.embedding.generate`** — one vector per text or media value, with optional `dimensions` and `inputType`.
-- **`AI`** — one Effect service for every operation: text as `stream`, `generate` and `compact`, and media grouped as `image`, `video`, `speech`, `transcription`, `decision` and `embedding`. `ai.*` from `@opencode/ai/effect` runs through it. `AI.layer` requires `RequestExecutor.Service`; `AI.layerWith(executor)` and `AI.fetchLayer` provide `AI` and the executor in one layer.
+- **`AI`** — one Effect service for every operation: text as `stream`, `generate` and `compact`, and media grouped as `image`, `video`, `speech`, `transcription`, `decision` and `embedding`. `ai.*` from `@opencode/ai/effect` runs through it. `AI.layer` sends through the Effect `HttpClient` in context and `AI.fetchLayer` through `fetch`.
 - **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `stream`, `loop`, `compact`, `canCompact`) at the top level plus `image`, `video`, `speech`, `transcription`, `decision` and `embedding` as Promise / `AsyncIterable` APIs, plus `file`, `write`, `bytes`, `base64`, `dataUrl`, `chunks`, and `materialize` for assets. `AI.make({ fetch?, middleware? })` builds a client with its own `fetch` and client-wide `middleware`. The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
 - **`@opencode/ai/experimental`** — APIs that may change without compatibility guarantees: `Extraction` and `Realtime`. See [Experimental](#experimental).
 
@@ -1955,7 +1980,7 @@ const local = Provider.make({
 const text = await ai.text({ model: local({ apiKey: false }).model("llama-3.3-70b"), prompt: "Hello" })
 ```
 
-`Api.make({ name, kind: "language", stream })` defines an API from one function. From `@opencode/ai`, `stream` is an async generator of `StreamEvent`s ending in a `finish`, given a `fetch` that sends through the request executor (timeout, TLS and middleware applied) and an abort `signal`; a thrown `AIError` fails the call as is. From `@opencode/ai/effect`, `stream` returns a `Stream` and gets an Effect `execute`.
+`Api.make({ name, kind: "language", stream })` defines an API from one function. From `@opencode/ai`, `stream` is an async generator of `StreamEvent`s ending in a `finish`, given a `fetch` that sends through the request executor (timeout, TLS and middleware applied), an abort `signal` and the provider's `baseURL`; a thrown `AIError` fails the call as is. From `@opencode/ai/effect`, `stream` returns a `Stream` and gets an Effect `execute`. Requests to the `baseURL`'s origin, or every request when the provider sets no `baseURL`, carry the provider's `headers` and credential like a built-in API's; other hosts get neither.
 
 ```ts
 import { ai, Api, Provider, StreamEvent } from "@opencode/ai"
@@ -1963,8 +1988,8 @@ import { ai, Api, Provider, StreamEvent } from "@opencode/ai"
 const echo = Api.make({
   name: "echo",
   kind: "language",
-  async *stream(request, model, { fetch }) {
-    const response = await fetch("https://echo.example/v1/answer", {
+  async *stream(request, model, { fetch, baseURL }) {
+    const response = await fetch(`${baseURL}/answer`, {
       method: "POST",
       body: JSON.stringify({ model: model.id, messages: request.messages }),
     })
@@ -1973,13 +1998,18 @@ const echo = Api.make({
   },
 })
 
-const custom = Provider.make({ id: "custom", apis: { language: echo } })
-await ai.text({ model: custom().model("v1"), prompt: "hi" })
+const custom = Provider.make({
+  id: "custom",
+  baseURL: "https://echo.example/v1",
+  auth: Provider.apiKey("ECHO_API_KEY"),
+  apis: { language: echo },
+})
+await ai.text({ model: custom({ apiKey: "secret" }).model("v1"), prompt: "hi" })
 ```
 
 ## Effect
 
-This package is built on Effect. Public methods in `@opencode/ai/effect` return `Effect` or `Stream`; provide `AI.fetchLayer` (or `AI.layerWith(executor)`) for every modality, then import the provider/protocol modules for the routes you use. The example at `example/tutorial.ts` is a runnable walkthrough.
+This package is built on Effect. Public methods in `@opencode/ai/effect` return `Effect` or `Stream`; provide `AI.fetchLayer` (or `AI.layer` with your own `HttpClient`) for every modality, then import the provider/protocol modules for the routes you use. The example at `example/tutorial.ts` is a runnable walkthrough.
 
 ## See also
 

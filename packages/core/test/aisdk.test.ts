@@ -63,7 +63,7 @@ const usage = {
   outputTokens: { total: 1, text: 0, reasoning: 0 },
 } as const
 
-const client = AI.layer.pipe(
+const client = AI.executorLayer.pipe(
   Layer.provide(
     Layer.succeed(
       RequestExecutor.Service,

@@ -55,7 +55,7 @@ const layers = (body: string) => {
     AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, ToolOutput.node]), [
       Bus.node.replace(Bus.configured({ persist: true })),
     ]),
-    AI.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(http)))),
+    AI.executorLayer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(http)))),
   )
 }
 

@@ -11,7 +11,7 @@ import { testEffect } from "./lib/effect"
 import { makeWebSocketServer } from "./lib/websocket-server"
 
 const runtime = Layer.mergeAll(
-  AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.provide(FetchHttpClient.layer)),
+  AI.executorLayer.pipe(Layer.provide(RequestExecutor.layer), Layer.provide(FetchHttpClient.layer)),
   SessionModelTransport.layer.pipe(Layer.provide(WebSocketConstructor.layer)),
 )
 const it = testEffect(runtime)

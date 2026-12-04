@@ -7,7 +7,7 @@ import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, settle, type Call, type HandlerInput } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.executorLayer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const xai = XAI.xai({ apiKey: "test", baseURL: "https://xai.test/v1" })
 const model = xai.model("grok-imagine-video-1.5", { api: "xai-video" })

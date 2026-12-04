@@ -48,7 +48,7 @@ describe("Z.ai Images", () => {
       })
     }).pipe(
       Effect.provide(
-        AI.layer.pipe(
+        AI.executorLayer.pipe(
           Layer.provide(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -93,7 +93,7 @@ describe("Z.ai Images", () => {
       })
       .pipe(
         Effect.provide(
-          AI.layer.pipe(
+          AI.executorLayer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toMatchObject({
@@ -121,7 +121,7 @@ describe("Z.ai Images", () => {
       })
       .pipe(
         Effect.provide(
-          AI.layer.pipe(
+          AI.executorLayer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toMatchObject({ quality: "future-quality", user_id: "raw-user" })
@@ -151,7 +151,7 @@ describe("Z.ai Images", () => {
       yield* Effect.forEach(payloads, (payload) =>
         ai.image.generate({ model, prompt: "test" }).pipe(
           Effect.provide(
-            AI.layer.pipe(
+            AI.executorLayer.pipe(
               Layer.provide(
                 fixedResponse(JSON.stringify(payload), { headers: { "content-type": "application/json" } }),
               ),
