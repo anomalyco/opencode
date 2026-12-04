@@ -75,7 +75,15 @@ pub(crate) fn hash_json(value: &Value, h: &mut impl Hasher) {
     match value {
         Value::Null => {}
         Value::Bool(v) => v.hash(h),
-        Value::Number(v) => v.hash(h),
+        Value::Number(v) => {
+            if let Some(i) = v.as_i64() {
+                (0u8, i).hash(h);
+            } else if let Some(u) = v.as_u64() {
+                (1u8, u).hash(h);
+            } else if let Some(f) = v.as_f64() {
+                (2u8, f.to_bits()).hash(h);
+            }
+        }
         Value::String(v) => v.hash(h),
         Value::Array(v) => {
             v.len().hash(h);

@@ -6,20 +6,23 @@
 //! content-complete (`detail_of`) per-message hashes keyed on the host's transcript version (and
 //! narrowing invalidation via `TimelineHost::transcript_changed_from`) makes unchanged rows O(1).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::num::NonZeroU64;
 use std::ops::Range;
 
 use opencode_kit::model::{Message, Part, TextPhase, ToolStatus, Transcript};
-use serde_json::Value;
 
+use super::lru::SessionLru;
 use crate::TimelineHost;
+use crate::turns::codemode::hash_json;
 use crate::turns::{self, Step};
 
 /// Sessions kept in the thread-local cache (matches `projection::KEPT`).
 const KEPT: usize = 16;
+/// Settled tool-part detail hashes kept per session, keyed by authoritative `Assistant::part_gen`.
+const PART_KEPT: usize = 512;
 
 struct SessionCache {
     version: u64,
@@ -31,11 +34,11 @@ struct SessionCache {
     last_id: Option<String>,
     per_msg: Vec<Option<u64>>,
     per_msg_detail: Vec<Option<u64>>,
+    part_detail: SessionLru<NonZeroU64, u64, PART_KEPT>,
     /// Cached summary range hash keyed by `(range.start, range.end, group) -> hash`.
     ranges: HashMap<(usize, usize, bool), u64>,
     /// Cached content-complete range hash keyed by `(range.start, range.end) -> hash`.
     detail_ranges: HashMap<(usize, usize), u64>,
-    last_used: u64,
 }
 
 impl SessionCache {
@@ -51,9 +54,9 @@ impl SessionCache {
             last_id: t.messages.last().map(|m| m.id().to_owned()),
             per_msg: vec![None; n],
             per_msg_detail: vec![None; n],
+            part_detail: SessionLru::new(),
             ranges: HashMap::new(),
             detail_ranges: HashMap::new(),
-            last_used: 0,
         }
     }
 
@@ -70,6 +73,7 @@ impl SessionCache {
         self.per_msg.resize(n, None);
         self.per_msg_detail.clear();
         self.per_msg_detail.resize(n, None);
+        self.part_detail.clear();
         self.ranges.clear();
         self.detail_ranges.clear();
     }
@@ -100,12 +104,11 @@ impl SessionCache {
 }
 
 thread_local! {
-    static CACHE: RefCell<HashMap<(u64, String), SessionCache>> = RefCell::new(HashMap::new());
-    static LRU_TICK: Cell<u64> = const { Cell::new(0) };
+    static CACHE: RefCell<SessionLru<(u64, String), SessionCache, KEPT>> = RefCell::new(SessionLru::new());
 }
 
 fn sync_entry<'a, S: TimelineHost>(
-    map: &'a mut HashMap<(u64, String), SessionCache>,
+    cache: &'a mut SessionLru<(u64, String), SessionCache, KEPT>,
     s: &S,
     t: &Transcript,
     version: u64,
@@ -113,43 +116,30 @@ fn sync_entry<'a, S: TimelineHost>(
     script_diffs: bool,
     flatten_cm: bool,
 ) -> &'a mut SessionCache {
-    let tick = LRU_TICK.get().wrapping_add(1);
-    LRU_TICK.set(tick);
     let session_key = (s.transcript_source_id(), t.session.clone());
-    if !map.contains_key(&session_key)
-        && map.len() >= KEPT
-        && let Some(oldest) = map.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone())
-    {
-        map.remove(&oldest);
+    let (entry, existed) = cache.get_or_insert_with(session_key, || {
+        SessionCache::new(version, edits, script_diffs, flatten_cm, t)
+    });
+    if !existed {
+        return entry;
     }
-    match map.entry(session_key) {
-        Entry::Occupied(occ) => {
-            let entry = occ.into_mut();
-            let same_flags = entry.edits == edits && entry.script_diffs == script_diffs && entry.flatten_cm == flatten_cm;
-            entry.last_used = tick;
-            if same_flags && entry.version == version && entry.same_shape(t) {
-                return entry;
-            }
-            if same_flags {
-                match s.transcript_changed_from(&t.session, entry.version) {
-                    Some(usize::MAX) if entry.same_shape(t) => entry.version = version,
-                    Some(usize::MAX) => entry.reset(version, edits, script_diffs, flatten_cm, t),
-                    Some(at) if at == 0 || entry.first_id.as_deref() == t.messages.first().map(Message::id) => {
-                        entry.invalidate_from(at, version, t);
-                    }
-                    _ => entry.reset(version, edits, script_diffs, flatten_cm, t),
-                }
-            } else {
-                entry.reset(version, edits, script_diffs, flatten_cm, t);
-            }
-            entry
-        }
-        Entry::Vacant(vac) => {
-            let mut c = SessionCache::new(version, edits, script_diffs, flatten_cm, t);
-            c.last_used = tick;
-            vac.insert(c)
-        }
+    let same_flags = entry.edits == edits && entry.script_diffs == script_diffs && entry.flatten_cm == flatten_cm;
+    if same_flags && entry.version == version && entry.same_shape(t) {
+        return entry;
     }
+    if same_flags {
+        match s.transcript_changed_from(&t.session, entry.version) {
+            Some(usize::MAX) if entry.same_shape(t) => entry.version = version,
+            Some(usize::MAX) => entry.reset(version, edits, script_diffs, flatten_cm, t),
+            Some(at) if at == 0 || entry.first_id.as_deref() == t.messages.first().map(Message::id) => {
+                entry.invalidate_from(at, version, t);
+            }
+            _ => entry.reset(version, edits, script_diffs, flatten_cm, t),
+        }
+    } else {
+        entry.reset(version, edits, script_diffs, flatten_cm, t);
+    }
+    entry
 }
 
 /// Summary hash of the turn slice `range` of `t` for collapsed `c-*` groups, `Events`, and closed
@@ -167,9 +157,8 @@ pub(super) fn of<S: TimelineHost>(
     let Some(version) = s.transcript_version(&t.session) else {
         return hash_uncached(&t.messages[range], edits, group);
     };
-    CACHE.with(|cell| {
-        let mut map = cell.borrow_mut();
-        let entry = sync_entry(&mut map, s, t, version, edits, script_diffs, flatten_cm);
+    CACHE.with_borrow_mut(|cache| {
+        let entry = sync_entry(cache, s, t, version, edits, script_diffs, flatten_cm);
         if let Some(v) = entry.get_range(&range, group) {
             return v;
         }
@@ -207,60 +196,46 @@ pub(super) fn detail_of<S: TimelineHost>(
         let mut h = DefaultHasher::new();
         range.len().hash(&mut h);
         for m in &t.messages[range] {
-            detail_message_hash(m).hash(&mut h);
+            detail_message_hash(m, None).hash(&mut h);
         }
         return h.finish();
     };
-    CACHE.with(|cell| {
-        let mut map = cell.borrow_mut();
-        let entry = sync_entry(&mut map, s, t, version, edits, script_diffs, flatten_cm);
+    CACHE.with_borrow_mut(|cache| {
+        let entry = sync_entry(cache, s, t, version, edits, script_diffs, flatten_cm);
         if let Some(&v) = entry.detail_ranges.get(&(range.start, range.end)) {
             return v;
         }
+        let SessionCache { per_msg_detail, part_detail, detail_ranges, .. } = entry;
         let mut h = DefaultHasher::new();
         (range.end - range.start).hash(&mut h);
-        for (slot, m) in entry.per_msg_detail[range.clone()].iter_mut().zip(&t.messages[range.clone()]) {
-            let mh = *slot.get_or_insert_with(|| detail_message_hash(m));
+        for (slot, m) in per_msg_detail[range.clone()].iter_mut().zip(&t.messages[range.clone()]) {
+            let mh = *slot.get_or_insert_with(|| detail_message_hash(m, Some(part_detail)));
             mh.hash(&mut h);
         }
         let combined = h.finish();
-        entry.detail_ranges.insert((range.start, range.end), combined);
+        detail_ranges.insert((range.start, range.end), combined);
         combined
     })
 }
 
-fn hash_json(v: &Value, h: &mut impl Hasher) {
-    match v {
-        Value::Null => 0u8.hash(h),
-        Value::Bool(b) => (1u8, *b).hash(h),
-        Value::Number(n) => {
-            2u8.hash(h);
-            if let Some(i) = n.as_i64() {
-                (0u8, i).hash(h);
-            } else if let Some(u) = n.as_u64() {
-                (1u8, u).hash(h);
-            } else if let Some(f) = n.as_f64() {
-                (2u8, f.to_bits()).hash(h);
+fn detail_part_hash(p: &Part) -> u64 {
+    let mut h = DefaultHasher::new();
+    match p {
+        Part::Tool { id, name, title, status, input, files, metadata } => {
+            (0u8, id, name, title, std::mem::discriminant(status), files.len()).hash(&mut h);
+            for f in files {
+                (&f.mime, &f.name, &f.media, f.bytes.len()).hash(&mut h);
             }
+            hash_json(input, &mut h);
+            hash_json(metadata, &mut h);
         }
-        Value::String(s) => (3u8, s.as_str()).hash(h),
-        Value::Array(arr) => {
-            (4u8, arr.len()).hash(h);
-            for item in arr {
-                hash_json(item, h);
-            }
-        }
-        Value::Object(obj) => {
-            (5u8, obj.len()).hash(h);
-            for (k, val) in obj {
-                k.as_str().hash(h);
-                hash_json(val, h);
-            }
-        }
+        Part::Reasoning { text, started, completed } => (1u8, text, started, completed).hash(&mut h),
+        Part::Text { text } => (2u8, text).hash(&mut h),
     }
+    h.finish()
 }
 
-fn detail_message_hash(m: &Message) -> u64 {
+fn detail_message_hash(m: &Message, part_detail: Option<&mut SessionLru<NonZeroU64, u64, PART_KEPT>>) -> u64 {
     let mut h = DefaultHasher::new();
     match m {
         Message::User { id, text } => (0u8, id, text).hash(&mut h),
@@ -268,36 +243,34 @@ fn detail_message_hash(m: &Message) -> u64 {
         Message::Compaction(c) => (2u8, &c.id, std::mem::discriminant(&c.status), c.manual, &c.summary, c.native, &c.error, c.created).hash(&mut h),
         Message::Note { id, text, failed, step } => {
             (3u8, id, text, *failed).hash(&mut h);
-            detail_assistant_hash(step, &mut h);
+            detail_assistant_hash(step, part_detail, &mut h);
         }
         Message::Assistant(a) => {
             4u8.hash(&mut h);
-            detail_assistant_hash(a, &mut h);
+            detail_assistant_hash(a, part_detail, &mut h);
         }
     }
     h.finish()
 }
 
-fn detail_assistant_hash(a: &opencode_kit::model::Assistant, h: &mut impl Hasher) {
+fn detail_assistant_hash(
+    a: &opencode_kit::model::Assistant,
+    mut part_detail: Option<&mut SessionLru<NonZeroU64, u64, PART_KEPT>>,
+    h: &mut impl Hasher,
+) {
     (&a.id, a.completed, &a.error, &a.text_phases, a.parts.len()).hash(h);
     if let Some(f) = &a.failure {
         (true, &f.kind, &f.message, f.retry_after_ms, &f.body).hash(h);
     } else {
         false.hash(h);
     }
-    for p in &a.parts {
-        match p {
-            Part::Tool { id, name, title, status, input, files, metadata } => {
-                (0u8, id, name, title, std::mem::discriminant(status), files.len()).hash(h);
-                for f in files {
-                    (&f.mime, &f.name, &f.media, f.bytes.len()).hash(h);
-                }
-                hash_json(input, h);
-                hash_json(metadata, h);
-            }
-            Part::Reasoning { text, started, completed } => (1u8, text, started, completed).hash(h),
-            Part::Text { text } => (2u8, text).hash(h),
-        }
+    for (pi, p) in a.parts.iter().enumerate() {
+        let settled_tool = matches!(p, Part::Tool { status: ToolStatus::Completed | ToolStatus::Error, .. });
+        let ph = match (part_detail.as_deref_mut(), settled_tool.then(|| a.part_gen(pi)).flatten()) {
+            (Some(pd), Some(stamp)) => *pd.get_or_insert_with(stamp, || detail_part_hash(p)).0,
+            _ => detail_part_hash(p),
+        };
+        ph.hash(h);
     }
 }
 

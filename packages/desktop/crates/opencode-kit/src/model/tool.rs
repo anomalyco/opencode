@@ -107,6 +107,7 @@ pub(super) fn shell_step(id: &str, m: &Value) -> super::Assistant {
             files: Vec::new(),
             metadata,
         }],
+        part_gens: super::Assistant::fresh_part_gens(1),
         ..Default::default()
     }
 }

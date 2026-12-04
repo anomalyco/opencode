@@ -130,10 +130,12 @@ pub fn parse_message(m: &Value) -> Option<Message> {
                     parts.push(part);
                 }
             }
+            let part_gens = Assistant::fresh_part_gens(parts.len());
             Message::Assistant(Assistant {
                 id,
                 completed: m["time"]["completed"].as_i64(),
                 parts,
+                part_gens,
                 text_phases,
                 cost: m["cost"].as_f64().unwrap_or(0.0),
                 tokens: m["tokens"].is_object().then(|| Tokens::parse(&m["tokens"])),

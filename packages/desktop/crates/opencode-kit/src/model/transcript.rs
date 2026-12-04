@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use super::{
     Assistant, CompactionStatus, Message, Part, Retry, StepError, Tokens, ToolStatus, compaction,
-    keep_tool_error, keep_tool_output, keep_tool_ran, model_of, notice, parse_attachments,
-    replace_tool_metadata, s, set_user_created, strings, tool, tool_title,
+    keep_tool_error, keep_tool_output, keep_tool_ran, model_of, next_part_gen, notice,
+    parse_attachments, replace_tool_metadata, s, set_user_created, strings, tool, tool_title,
 };
 
 /// In a dropped stream's gapped steps (`Transcript::apply_caught`): a step not known yet when it
@@ -161,11 +161,13 @@ impl Transcript {
                 {
                     continue;
                 }
+                restamp_message(&mut m);
                 *slot = m;
                 changed = changed.min(index);
             } else {
                 // After the page's previous message, so a steered prompt stays where the server put it.
                 let at = after.map_or_else(|| self.messages.partition_point(|o| o.id() < m.id()), |a| a + 1);
+                restamp_message(&mut m);
                 self.messages.insert(at, m);
                 changed = changed.min(at);
             }
@@ -294,6 +296,7 @@ impl Transcript {
                     if status == "timeout" {
                         metadata["timeout"] = true.into();
                     }
+                    step.bump_part_gen(0);
                 }
                 Some(at)
             }
@@ -313,6 +316,7 @@ impl Transcript {
                         a.completed = None;
                         a.model = model.or(a.model.take());
                         a.agent = agent.or(a.agent.take());
+                        a.restamp_parts();
                         Some(at)
                     }
                     None => {
@@ -391,7 +395,13 @@ impl Transcript {
                 };
                 let at = slot(&a.parts, is_text, ordinal);
                 let idx = at.unwrap_or(a.parts.len());
-                place(&mut a.parts, at, part);
+                match at {
+                    Some(i) => {
+                        a.parts[i] = part;
+                        a.bump_part_gen(i);
+                    }
+                    None => a.push_part(part),
+                }
                 let ord = stream_ordinal(&a.parts, is_text, ordinal);
                 mark_streaming(&mid, is_text, ord);
                 if is_text && let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
@@ -405,20 +415,22 @@ impl Transcript {
                 let want_text = ty == "session.text.delta";
                 let ord = stream_ordinal(&a.parts, want_text, ordinal);
                 let at = slot(&a.parts, want_text, ordinal).or_else(|| slot(&a.parts, want_text, None));
-                match at.map(|k| &mut a.parts[k]) {
-                    Some(Part::Text { text }) => {
+                match at.map(|k| (k, &mut a.parts[k])) {
+                    Some((k, Part::Text { text })) => {
                         // A part read mid-stream came back empty and missed earlier deltas; wait
                         // for `session.text.ended`'s full text (`data.ts:1239`, `opencode#68097`).
                         if !is_streaming(&mid, want_text, ord) && text.is_empty() {
                             return None;
                         }
                         text.push_str(delta);
+                        a.bump_part_gen(k);
                     }
-                    Some(Part::Reasoning { text, .. }) => {
+                    Some((k, Part::Reasoning { text, .. })) => {
                         if !is_streaming(&mid, want_text, ord) && text.is_empty() {
                             return None;
                         }
                         text.push_str(delta);
+                        a.bump_part_gen(k);
                     }
                     _ => {
                         if !is_streaming(&mid, want_text, ord) {
@@ -429,7 +441,7 @@ impl Transcript {
                         } else {
                             Part::Reasoning { text: delta.to_owned(), started: now, completed: None }
                         };
-                        a.parts.push(part);
+                        a.push_part(part);
                     }
                 }
                 Some(msg_at)
@@ -449,12 +461,14 @@ impl Transcript {
                         if let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
                             a.set_text_phase(k, phase);
                         }
+                        a.bump_part_gen(k);
                     }
-                    Some((_, Part::Reasoning { text, completed, .. })) => {
+                    Some((k, Part::Reasoning { text, completed, .. })) => {
                         if let Some(f) = full {
                             *text = f;
                         }
                         *completed = Some(now);
+                        a.bump_part_gen(k);
                     }
                     _ => {
                         let f = full?;
@@ -464,7 +478,7 @@ impl Transcript {
                         } else {
                             Part::Reasoning { text: f, started: now, completed: Some(now) }
                         };
-                        a.parts.push(part);
+                        a.push_part(part);
                         if want_text && let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
                             a.set_text_phase(idx, phase);
                         }
@@ -476,20 +490,21 @@ impl Transcript {
                 let (msg_at, a) = self.assistant_at(&mid)?;
                 let id = s(&d["id"]);
                 let input = d["input"].clone();
-                let found = a.parts.iter_mut().find_map(|p| match p {
+                let found = a.parts.iter_mut().enumerate().find_map(|(pi, p)| match p {
                     Part::Tool { id: tid, name, status, title, input: inp, metadata, .. } if *tid == id => {
-                        Some((name, status, title, inp, metadata))
+                        Some((pi, name, status, title, inp, metadata))
                     }
                     _ => None,
                 });
                 match found {
-                    Some((name, status, title, inp, metadata)) => {
+                    Some((pi, name, status, title, inp, metadata)) => {
                         if ty == "session.tool.called" {
                             *status = ToolStatus::Running;
                             *title = tool_title(name, &input);
                             *inp = input;
                             // `packages/client/src/solid/data.ts:1254-1261`: record when the tool began running.
                             keep_tool_ran(metadata, &serde_json::json!({ "ran": now }));
+                            a.bump_part_gen(pi);
                         }
                     }
                     None => {
@@ -498,7 +513,7 @@ impl Transcript {
                         if ty == "session.tool.called" {
                             keep_tool_ran(&mut metadata, &serde_json::json!({ "ran": now }));
                         }
-                        a.parts.push(Part::Tool {
+                        a.push_part(Part::Tool {
                             id,
                             title: tool_title(&name, &input),
                             name,
@@ -514,8 +529,9 @@ impl Transcript {
             "session.tool.progress" => {
                 let (msg_at, a) = self.assistant_at(&mid)?;
                 let id = s(&d["id"]);
+                a.ensure_part_gens();
                 let mut hit = false;
-                for p in &mut a.parts {
+                for (pi, p) in a.parts.iter_mut().enumerate() {
                     // Progress counts only while the call runs, as the official reducer takes it:
                     // a late report never rewrites a finished call (a completed script reading
                     // as backgrounded).
@@ -525,6 +541,7 @@ impl Transcript {
                         && d["metadata"].is_object()
                     {
                         replace_tool_metadata(metadata, &d["metadata"]);
+                        a.part_gens[pi] = next_part_gen();
                         hit = true;
                     }
                 }
@@ -533,7 +550,8 @@ impl Transcript {
             "session.tool.success" | "session.tool.failed" => {
                 let (msg_at, a) = self.assistant_at(&mid)?;
                 let id = s(&d["id"]);
-                for p in &mut a.parts {
+                a.ensure_part_gens();
+                for (pi, p) in a.parts.iter_mut().enumerate() {
                     if let Part::Tool { id: tid, status, files, metadata, .. } = p
                         && *tid == id
                     {
@@ -549,6 +567,7 @@ impl Transcript {
                         if !got.is_empty() {
                             *files = got;
                         }
+                        a.part_gens[pi] = next_part_gen();
                     }
                 }
                 Some(msg_at)
@@ -597,10 +616,11 @@ fn slot(parts: &[Part], text: bool, ordinal: Option<usize>) -> Option<usize> {
     }
 }
 
-fn place(parts: &mut Vec<Part>, at: Option<usize>, part: Part) {
-    match at {
-        Some(i) => parts[i] = part,
-        None => parts.push(part),
+fn restamp_message(m: &mut Message) {
+    match m {
+        Message::Assistant(a) => a.restamp_parts(),
+        Message::Note { step, .. } => step.restamp_parts(),
+        _ => {}
     }
 }
 

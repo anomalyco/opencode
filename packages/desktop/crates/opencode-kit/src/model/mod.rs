@@ -3,6 +3,8 @@
 //! kept current by the same events `/api/event` streams.
 
 use std::collections::HashMap;
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde_json::Value;
@@ -346,11 +348,18 @@ impl TextPhase {
     }
 }
 
+pub(super) fn next_part_gen() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Assistant {
     pub id: String,
     pub completed: Option<i64>,
     pub parts: Vec<Part>,
+    /// Monotonic generation per `parts` slot assigned on parse, merge, and `Transcript` edits (`0` = unstamped).
+    pub part_gens: Vec<u64>,
     /// Optional provider `native.phase` labels by `parts` index (empty unless the provider sent one).
     pub text_phases: Vec<(usize, TextPhase)>,
     pub cost: f64,
@@ -379,6 +388,41 @@ pub struct Assistant {
 }
 
 impl Assistant {
+    pub fn part_gen(&self, part: usize) -> Option<NonZeroU64> {
+        if self.part_gens.len() != self.parts.len() {
+            return None;
+        }
+        NonZeroU64::new(*self.part_gens.get(part)?)
+    }
+
+    pub(super) fn fresh_part_gens(len: usize) -> Vec<u64> {
+        (0..len).map(|_| next_part_gen()).collect()
+    }
+
+    pub(super) fn ensure_part_gens(&mut self) {
+        if self.part_gens.len() != self.parts.len() {
+            self.part_gens.resize(self.parts.len(), 0);
+        }
+    }
+
+    pub(super) fn restamp_parts(&mut self) {
+        self.part_gens.clear();
+        self.part_gens.extend((0..self.parts.len()).map(|_| next_part_gen()));
+    }
+
+    pub(super) fn push_part(&mut self, part: Part) {
+        self.ensure_part_gens();
+        self.parts.push(part);
+        self.part_gens.push(next_part_gen());
+    }
+
+    pub(super) fn bump_part_gen(&mut self, part: usize) {
+        self.ensure_part_gens();
+        if let Some(slot) = self.part_gens.get_mut(part) {
+            *slot = next_part_gen();
+        }
+    }
+
     pub fn text_phase(&self, part: usize) -> Option<TextPhase> {
         self.text_phases.iter().find_map(|&(idx, phase)| (idx == part).then_some(phase))
     }

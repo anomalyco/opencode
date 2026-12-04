@@ -10,13 +10,13 @@
 //! [`Projection`], while mutable per-turn bounds (`end`, `live`) sit in [`Projection::turns`].
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
 use opencode_kit::model::{self, Message, NoticeKind, Part, Transcript};
 
+use super::lru::SessionLru;
 use super::span::{self, Inputs, SpanOut};
 use super::{RowSpec, dividers, rhythm};
 use crate::TimelineHost;
@@ -229,7 +229,6 @@ struct Session {
     rows: Rc<Projection>,
     /// A partial projection's spans above, projected a span a frame and landed at once ([`poll`]).
     fill: Fill,
-    last_used: u64,
 }
 
 /// The spans above a partial projection on their way: each landing costs the timeline's list a
@@ -253,12 +252,11 @@ impl Session {
 const KEPT: usize = 16;
 
 thread_local! {
-    static SESSIONS: RefCell<HashMap<(u64, String), Session>> = RefCell::new(HashMap::new());
+    static SESSIONS: RefCell<SessionLru<(u64, String), Session, KEPT>> = RefCell::new(SessionLru::new());
     /// Each projection's number; 0 is the empty one.
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     /// Moves when a partial projection was filled in, so the timeline's region builds again.
     static WANTED: Cell<u64> = const { Cell::new(0) };
-    static LRU_TICK: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Transcript `t`'s rows: kept while what they read holds, projected only where it doesn't.
@@ -288,24 +286,22 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
     // stands on.
     let partial = s.ends().at_end(&t.session);
     let session_key = (s.transcript_source_id(), t.session.clone());
+    if let Some(rows) = SESSIONS.with_borrow_mut(|m| {
+        m.get_mut(&session_key)
+            .filter(|k| k.global == global && k.version == version && k.tail == tail)
+            .map(|k| k.rows.clone())
+    }) {
+        return rows;
+    }
     let kept = SESSIONS.with_borrow_mut(|m| m.remove(&session_key));
-    let mut session = match kept {
-        Some(k) if k.global == global && k.version == version && k.tail == tail => k,
+    let session = match kept {
         Some(k) if k.global == global => update(s, t, &inp, k, version, tail).unwrap_or_else(|g| first(s, t, &inp, g, version, tail_of(s, t, &inp), false)),
         Some(_) => first(s, t, &inp, global, version, tail, false),
         None => first(s, t, &inp, global, version, tail, partial),
     };
-    let tick = LRU_TICK.get().wrapping_add(1);
-    LRU_TICK.set(tick);
-    session.last_used = tick;
     let rows = session.rows.clone();
     SESSIONS.with_borrow_mut(|m| {
-        if m.len() >= KEPT
-            && let Some(oldest) = m.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone())
-        {
-            m.remove(&oldest);
-        }
-        m.insert(session_key, session);
+        m.insert_or_evict(session_key, session);
     });
     rows
 }
@@ -340,7 +336,7 @@ fn first<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, global: Global, v
     let top = messages.get(top).map(|m| m.id().to_owned());
     let mut newest_shapes = Vec::new();
     refresh_shapes(t, inp, start..inp.shown, 0, &mut newest_shapes);
-    assemble(t, inp, Session { global, version, tail, spans, newest, newest_shapes, top, rows: Rc::default(), fill: Fill::Idle, last_used: 0 })
+    assemble(t, inp, Session { global, version, tail, spans, newest, newest_shapes, top, rows: Rc::default(), fill: Fill::Idle })
 }
 
 /// The transcript or the newest span's inputs changed: the spans above whose messages didn't
@@ -703,7 +699,9 @@ pub fn poll<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {
         let Some(k) = SESSIONS.with_borrow_mut(|m| m.remove(&key)) else { return false };
         let inp = Inputs::read(s, t);
         let (k, landed) = fill(s, t, &inp, k);
-        SESSIONS.with_borrow_mut(|m| m.insert(key, k));
+        SESSIONS.with_borrow_mut(|m| {
+            m.insert_or_evict(key, k);
+        });
         landed
     });
     // Climbing: the next frame projects the next span; nothing shows changed yet.

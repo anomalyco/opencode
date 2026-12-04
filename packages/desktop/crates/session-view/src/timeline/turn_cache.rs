@@ -4,12 +4,13 @@
 //! [`super::Projection::turn_bounds`] so unchanged prefix chunks share across frames without
 //! cloning their rows.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use opencode_kit::model::{Message, NoticeKind, Part, Transcript};
 
+use super::lru::SessionLru;
 use super::span::SpanBuilder;
 use super::{RowContent, RowSpec, TurnMeta, interrupted, parts, rhythm};
 use crate::TimelineHost;
@@ -37,7 +38,6 @@ struct Turn {
     start: usize,
     flags: Flags,
     chunks: Vec<Chunk>,
-    last_used: u64,
 }
 
 pub(super) struct PrefixHit {
@@ -48,8 +48,7 @@ pub(super) struct PrefixHit {
 }
 
 thread_local! {
-    static TURNS: RefCell<HashMap<(u64, String, String), Turn>> = RefCell::new(HashMap::new());
-    static LRU_TICK: Cell<u64> = const { Cell::new(0) };
+    static TURNS: RefCell<SessionLru<(u64, String, String), Turn, KEPT>> = RefCell::new(SessionLru::new());
 }
 
 fn flags_of(detail: &Detail, script_diffs: bool, flatten: bool, turn_diffs: bool) -> Flags {
@@ -149,7 +148,7 @@ pub(super) fn rows<S: TimelineHost>(
     let mut turn = TURNS
         .with_borrow_mut(|cache| cache.remove(&key))
         .filter(|k| k.start == start && k.flags == flags)
-        .unwrap_or(Turn { version, start, flags, chunks: Vec::new(), last_used: 0 });
+        .unwrap_or(Turn { version, start, flags, chunks: Vec::new() });
     let from = if turn.version == version {
         usize::MAX
     } else {
@@ -215,17 +214,9 @@ pub(super) fn rows<S: TimelineHost>(
         script_diffs,
         flatten,
     );
-    let tick = LRU_TICK.get().wrapping_add(1);
-    LRU_TICK.set(tick);
     turn.version = version;
-    turn.last_used = tick;
     TURNS.with_borrow_mut(|cache| {
-        if cache.len() >= KEPT
-            && let Some(oldest) = cache.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone())
-        {
-            cache.remove(&oldest);
-        }
-        cache.insert(key, turn);
+        cache.insert_or_evict(key, turn);
     });
 }
 
