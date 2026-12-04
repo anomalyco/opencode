@@ -26,6 +26,7 @@ import {
 import { createPanelMotion, guardClosingFocus, panelOpacity, setPanelResizing } from "@/shell/panel-motion"
 import { createSidebarPeek } from "@/shell/sidebar-peek"
 import { windowDragEnabled } from "@/session/header/drag-area"
+import { useLayout } from "@/shell/state/layout"
 
 type SidebarPose = { closed: number; peek: number | undefined }
 
@@ -135,6 +136,7 @@ function MainShell(props: ParentProps) {
   const command = useCommand()
   const language = useLanguage()
   const dialog = useDialog()
+  const layout = useLayout()
   const mobile = createMediaQuery("(max-width: 767px)")
 
   createTipToasts()
@@ -142,12 +144,10 @@ function MainShell(props: ParentProps) {
   useDeepLinks()
 
   const [state, setState] = createStore<{
-    tabsWidth: number
     tabsMount: HTMLElement | undefined
     tabsAside: HTMLElement | undefined
     tabsPanel: HTMLElement | undefined
   }>({
-    tabsWidth: 240,
     tabsMount: undefined,
     tabsAside: undefined,
     tabsPanel: undefined,
@@ -213,17 +213,18 @@ function MainShell(props: ParentProps) {
       sidebar.closed = closed
       const aside = state.tabsAside
 
-      if (aside) aside.style.width = `${state.tabsWidth * (1 - closed)}px`
+      if (aside) aside.style.width = `${layout.tabsSidebar.width() * (1 - closed)}px`
 
       // Dims the contents, background included, as they leave and brightens them as they arrive.
       paintSidebarContents()
       paintCollapsedSlots(closed)
     },
     // The contents slide by their own width, which a peek widens past the docked sidebar's.
-    measure: () => measureSidebarToggles((state.tabsMount?.offsetWidth ?? state.tabsWidth) * sidebarHidden()),
+    measure: () =>
+      measureSidebarToggles((state.tabsMount?.offsetWidth ?? layout.tabsSidebar.width()) * sidebarHidden()),
     // A dock from a peek already shows the sidebar, so reduced motion has nothing to fade in.
     element: () => (peek.handedOff() ? undefined : state.tabsPanel),
-    distance: () => state.tabsWidth,
+    distance: () => layout.tabsSidebar.width(),
   })
 
   const peek = createSidebarPeek({
@@ -330,8 +331,8 @@ function MainShell(props: ParentProps) {
             data-peek={peek.shown() ? "" : undefined}
             style={{
               "--sidebar-peek-width": peek.shown()
-                ? `calc(${state.tabsWidth}px + var(--shell-inline-inset, 8px))`
-                : `${state.tabsWidth}px`,
+                ? `calc(${layout.tabsSidebar.width()}px + var(--shell-inline-inset, 8px))`
+                : `${layout.tabsSidebar.width()}px`,
             }}
             ref={(element) => setState("tabsAside", element)}
             class="relative z-10 h-full min-h-0 shrink-0"
@@ -375,10 +376,10 @@ function MainShell(props: ParentProps) {
             <Show when={preferences.appearance.sidebarOpen()}>
               <ResizeHandle
                 direction="horizontal"
-                size={state.tabsWidth}
+                size={layout.tabsSidebar.width()}
                 min={136}
                 max={640}
-                onResize={(width) => setState("tabsWidth", width)}
+                onResize={layout.tabsSidebar.resize}
                 onDraggingChange={setPanelResizing}
               />
             </Show>

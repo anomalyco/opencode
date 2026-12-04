@@ -56,6 +56,12 @@ describe("open sessions across windows", () => {
     })
   })
 
+  test("the entry holds a copy of the rows, not the caller's array", () => {
+    const keys = [key("x")]
+
+    expect(publishOpen({}, "a", keys, NOW).a?.keys).not.toBe(keys)
+  })
+
   test("an entry another window's write dropped is written again", () => {
     expect(publishOpen({ b: { keys: [], at: NOW } }, "a", [key("x")], NOW)).toEqual({
       b: { keys: [], at: NOW },

@@ -68,7 +68,7 @@ test("mention a session by title, send its stable token, and open its own tab", 
   await view.editor.fill("Compare with @Auth")
   await expect(suggestions.locator('[data-suggestion-id^="session:"]')).toHaveCount(5)
   await view.editor.pressSequentially(" mid")
-  await suggestions.getByRole("button", { name: /Auth middleware/ }).click()
+  await suggestions.getByRole("option", { name: /Auth middleware/ }).click()
   await expect(view.editor.locator('[data-mention="session"]')).toHaveText("@Auth middleware")
   // The mention's context menu copies the ID it stands for; the rest of the editor keeps the native menu.
   await view.editor.locator('[data-mention="session"]').click({ button: "right" })
@@ -117,9 +117,9 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
 
   // A bare @ offers only this project's sessions.
   await view.editor.pressSequentially("Compare with @")
-  await expect(suggestions.getByRole("button", { name: /HOME/ })).toBeVisible()
-  await expect(suggestions.getByRole("button", { name: /OPENCODE CONSOLE/ })).toBeVisible()
-  await expect(suggestions.getByRole("button", { name: /HOME elsewhere/ })).toHaveCount(0)
+  await expect(suggestions.getByRole("option", { name: /HOME/ })).toBeVisible()
+  await expect(suggestions.getByRole("option", { name: /OPENCODE CONSOLE/ })).toBeVisible()
+  await expect(suggestions.getByRole("option", { name: /HOME elsewhere/ })).toHaveCount(0)
 
   // Typed matches rank this project first, then the exact title, a title start and a later word, ahead of recency.
   await view.editor.pressSequentially("home")
@@ -136,7 +136,7 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
   await view.editor.pressSequentially("open")
   await files.arrived
   await view.editor.pressSequentially(" con")
-  await expect(suggestions.getByRole("button", { name: /HOME/ })).toHaveCount(0)
+  await expect(suggestions.getByRole("option", { name: /HOME/ })).toHaveCount(0)
   await expect(suggestions.locator("[data-suggestion-id][data-active]")).toContainText("OPENCODE CONSOLE")
   await view.editor.press("Enter")
   await expect(view.editor.locator('[data-mention="session"]')).toHaveText("@OPENCODE CONSOLE")
@@ -151,7 +151,7 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
 
   // A space after a full title ends a typed mention, so the rest stays prose.
   await view.editor.pressSequentially("@home")
-  await expect(suggestions.getByRole("button", { name: /^HOME SessionMentionSearch$/ })).toBeVisible()
+  await expect(suggestions.getByRole("option", { name: /^HOME SessionMentionSearch$/ })).toBeVisible()
   await view.editor.pressSequentially(" now")
   await expect(suggestions).toBeHidden()
   await view.editor.press("Enter")
@@ -805,14 +805,14 @@ test("a managed composer label follows direct connections, not picker filtering 
         {
           id: "opencode",
           integrationID: "opencode",
-          name: "Anomaly / OpenCode",
+          name: "Foo / OpenCode",
           models: {},
         },
         {
           id: "console-openai",
           canonical: "openai",
           integrationID: "opencode",
-          name: "Anomaly / OpenAI",
+          name: "Foo / Bar",
           models: { gpt: { id: "gpt", name: "GPT" } },
         },
         ...(connected.direct
@@ -844,7 +844,7 @@ test("a managed composer label follows direct connections, not picker filtering 
   const control = page.locator('[data-action="composer-model"]')
   const picker = page.getByRole("dialog", { name: "Select model", exact: true })
   const selected = picker.locator('[data-option-key="console-openai:gpt"]')
-  await expect(control).toHaveText("OpenAI / GPT")
+  await expect(control).toHaveText("Foo / Bar / GPT")
 
   connected.direct = true
   await view.push([
@@ -863,15 +863,15 @@ test("a managed composer label follows direct connections, not picker filtering 
       data: {},
     },
   ])
-  await expect(control).toHaveText("OpenCode / OpenAI / GPT")
-  await expect(control).toHaveAccessibleName("OpenCode / OpenAI / GPT")
+  await expect(control).toHaveText("OpenCode / Foo / Bar / GPT")
+  await expect(control).toHaveAccessibleName("OpenCode / Foo / Bar / GPT")
   await control.click()
   const search = picker.getByRole("combobox", { name: "Search models", exact: true })
   await expect(picker.locator('[data-option-key="openai:direct-model"]')).toBeVisible()
   await search.fill("GPT")
   await expect(picker.locator('[data-option-key="openai:direct-model"]')).toHaveCount(0)
   await expect(selected).toHaveAttribute("aria-current", "true")
-  await expect(control).toHaveText("OpenCode / OpenAI / GPT")
+  await expect(control).toHaveText("OpenCode / Foo / Bar / GPT")
   await search.press("Escape")
   await expect(picker).toBeHidden()
 
@@ -892,7 +892,7 @@ test("a managed composer label follows direct connections, not picker filtering 
       data: {},
     },
   ])
-  await expect(control).toHaveText("OpenAI / GPT")
+  await expect(control).toHaveText("Foo / Bar / GPT")
 
   await view.editor.fill("Keep the managed provider selected")
   await view.editor.press("Enter")
@@ -1071,7 +1071,7 @@ test.describe("touch keyboard", () => {
     await slash.tap()
     await expect(suggestions).toBeVisible()
     // Focusing the editor programmatically leaves the caret wherever the browser puts it, so move it to the end first.
-    await expect(suggestions.getByRole("textbox", { name: "Commands", exact: true })).toBeFocused()
+    await expect(suggestions.getByRole("combobox", { name: "Commands", exact: true })).toBeFocused()
     await view.editor.focus()
     await page.keyboard.press("End")
     await page.keyboard.type(" now")
@@ -1628,7 +1628,7 @@ test("a sent shell command returns the composer to prompt mode, and ! enters she
   await expect(scroll).toHaveText("Enter shell command… git status")
 })
 
-test("marks a Console provider with its workspace only when it is also connected directly", async ({ page }) => {
+test("lists each Console provider as its own section under the name the server sends", async ({ page }) => {
   // Paid, so the workspace's own OpenCode model is not listed with the free models.
   const model = (id: string, name: string) => ({
     [id]: { id, name, cost: { input: 1, output: 1 }, limit: { context: 200_000 } },
@@ -1638,7 +1638,7 @@ test("marks a Console provider with its workspace only when it is also connected
     id,
     canonical,
     integrationID: "opencode",
-    name: `Anomaly / ${name}`,
+    name,
     models,
   })
 
@@ -1646,9 +1646,10 @@ test("marks a Console provider with its workspace only when it is also connected
     name: "ComposerConsoleProviders",
     provider: {
       all: [
-        managed("opencode", "opencode", "OpenCode", model("console-model", "Console Model")),
-        managed("console-google", "google", "Google", model("managed-gemini", "Managed Gemini")),
-        managed("console-openai", "openai", "OpenAI", model("managed-gpt", "Managed GPT")),
+        // Names are opaque: one shaped like "<workspace> / OpenCode" says nothing about the others.
+        managed("opencode", "opencode", "Foo / OpenCode", model("console-model", "Console Model")),
+        managed("console-google", "google", "Foo / Google", model("managed-gemini", "Managed Gemini")),
+        managed("console-openai", "openai", "xyz", model("managed-gpt", "Managed GPT")),
         { id: "google", canonical: "google", name: "Google", models: model("direct-gemini", "Direct Gemini") },
       ],
       connected: ["opencode", "console-google", "console-openai", "google"],
@@ -1675,13 +1676,7 @@ test("marks a Console provider with its workspace only when it is also connected
   const menu = page.getByRole("dialog", { name: "Select model", exact: true })
   await expect(menu.getByRole("option", { name: "Direct Gemini", exact: true })).toBeVisible()
   const headings = menu.locator('[data-slot="search-list-header"]')
-  await expect(headings).toHaveCount(4)
-  await expect(headings.filter({ hasText: /^GoogleAnomaly$/ })).toHaveCount(1)
-  await expect(headings.filter({ hasText: /^Google$/ })).toHaveCount(1)
-  await expect(headings.filter({ hasText: /^OpenAI$/ })).toHaveCount(1)
-  // The OpenCode group's header names the workspace, which lists no account to switch to.
-  await expect(headings.filter({ hasText: /^OpenCodeAnomaly$/ })).toHaveCount(1)
-  await expect(menu.getByText(/Anomaly \//)).toHaveCount(0)
+  await expect(headings).toHaveText(["Foo / OpenCode", "Google", "Foo / Google", "xyz"], { useInnerText: true })
 })
 
 test("shows thinking on hover or a non-default selection while preserving keyboard access", async ({ page }) => {

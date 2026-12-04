@@ -1,16 +1,15 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Layer, Schema, Stream } from "effect"
+import { Effect, Schema, Stream } from "effect"
 import { ai, LanguageModel, StreamEvent, ProviderInternalError, tool, Message } from "../src/effect.js"
 import { AI, AIError } from "../src/index.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
-import { OpenAI } from "../src/providers.js"
-import { RequestExecutor } from "../src/route.js"
+import { OpenAI } from "../src/providers/openai.js"
 import { TestLLM } from "../src/testing.js"
 import { testEffect } from "./lib/effect.js"
-import { handlerLayer } from "./lib/http.js"
+import { handlerFetch } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 
-const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", route: OpenAIChat.route })
+const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
 const it = testEffect(TestLLM.testLayer())
 const overloaded = new AIError({ reason: new ProviderInternalError({ message: "Overloaded" }) })
 
@@ -112,25 +111,21 @@ describe("AIError.partial", () => {
 describe("AIError.partial from the promise client", () => {
   test("rejects with the root-exported AIError carrying partial", async () => {
     const client = AI.make({
-      layer: RequestExecutor.layer.pipe(
-        Layer.provide(
-          handlerLayer((input) =>
-            Effect.succeed(
-              input.respond(
-                sseEvents(
-                  { choices: [{ delta: { content: "Partial answer" } }] },
-                  { error: { message: "Overloaded" } },
-                ),
-                { headers: { "content-type": "text/event-stream" } },
-              ),
-            ),
+      fetch: handlerFetch((input) =>
+        Effect.succeed(
+          input.respond(
+            sseEvents({ choices: [{ delta: { content: "Partial answer" } }] }, { error: { message: "Overloaded" } }),
+            { headers: { "content-type": "text/event-stream" } },
           ),
         ),
       ),
     })
 
     const error = await client
-      .generate({ model: OpenAI.configure({ apiKey: "test" }).chat("gpt-4o-mini"), prompt: "Hello" })
+      .generate({
+        model: OpenAI.openai({ apiKey: "test" }).model("gpt-4o-mini", { api: "chat-completions" }),
+        prompt: "Hello",
+      })
       .catch((error: unknown) => error)
 
     expect(error).toBeInstanceOf(AIError)

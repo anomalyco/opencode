@@ -1,6 +1,18 @@
 /* The question dock that answers from the composer: preset answers in a card, the custom answer and actions below. */
 [data-component="session-question-dock"][data-composer] > [data-component="dock-prompt"][data-kind="question"] {
+  --question-custom-mark-duration: 180ms;
+
   gap: 8px;
+
+  :root[data-motion="reduce"] & {
+    --question-custom-mark-duration: 0s;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :root:not([data-motion="full"]) & {
+      --question-custom-mark-duration: 0s;
+    }
+  }
 
   [data-slot="question-body"] {
     gap: 4px;
@@ -31,6 +43,50 @@
     grid-area: 1 / 1;
     align-self: start;
     padding-block-start: calc((28px - var(--line-height-compact)) / 2);
+  }
+
+  /* The question is Markdown, which lays out its own lines and blocks. A one-line question keeps the header's type;
+     the paragraphs and lists after it read as body text. */
+  [data-slot="question-text"] {
+    white-space: normal;
+
+    [data-component="markdown"] {
+      font-size: inherit;
+      font-weight: inherit;
+      line-height: inherit;
+    }
+
+    [data-component="markdown"] :is(p, li, blockquote, td, th) {
+      font-weight: 440;
+      line-height: var(--line-height-base);
+    }
+
+    [data-component="markdown"] > :first-child > p:first-child {
+      font-weight: inherit;
+      line-height: inherit;
+    }
+  }
+
+  /* Without a typed answer the footer holds only the send button, so it drops the field's card. */
+  [data-slot="question-footer"]:not(:has([data-slot="question-custom-input"])) {
+    background-color: transparent;
+    box-shadow: none;
+    padding: 0;
+  }
+
+  [data-slot="question-problem"] {
+    margin-block-start: 4px;
+    font-size: 13px;
+    line-height: var(--line-height-compact);
+    color: var(--v2-state-fg-danger);
+  }
+
+  /* The muted icon colour sits too close to the other lines in dark. */
+  [data-color-scheme="dark"]
+    &
+    [data-slot="question-progress-segment"][data-active="true"]
+    [data-slot="question-progress-bar"]::after {
+    background-color: var(--v2-icon-icon-base);
   }
 
   [data-slot="question-options"] {
@@ -156,6 +212,54 @@
     padding: 8px;
   }
 
+  /* Hidden, the mark takes no width, and the footer's 4px gap plus the field's 4px keep the text where it was. */
+  [data-slot="question-custom-mark"] {
+    appearance: none;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    align-self: start;
+    display: flex;
+    align-items: center;
+    block-size: 28px;
+    inline-size: 0;
+    /* Clips the mark while it grows, but not the focus ring around its box. */
+    overflow: clip;
+    overflow-clip-margin: 5px;
+    outline: none;
+    opacity: 0;
+    scale: 0.6;
+    transition-property: inline-size, margin-inline-start, opacity, scale;
+    transition-duration: var(--question-custom-mark-duration);
+    transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+
+    &:disabled {
+      cursor: default;
+    }
+
+    &:focus-visible [data-slot="question-option-box"] {
+      outline: 2px solid var(--v2-border-border-focus);
+      outline-offset: 2px;
+    }
+
+    &[data-shown] {
+      inline-size: 16px;
+      margin-inline-start: 8px;
+      opacity: 1;
+      scale: 1;
+    }
+
+    & + [data-slot="question-custom-input"] {
+      padding-inline-start: 4px;
+      transition: padding-inline-start var(--question-custom-mark-duration) cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    &[data-shown] + [data-slot="question-custom-input"] {
+      padding-inline-start: 6px;
+    }
+  }
+
   [data-slot="question-custom-input"] {
     flex: 1 1 12rem;
     inline-size: auto;
@@ -166,6 +270,10 @@
     line-height: var(--line-height-base);
 
     &::placeholder {
+      color: var(--v2-text-text-faint);
+    }
+
+    &[data-unchosen] {
       color: var(--v2-text-text-faint);
     }
   }

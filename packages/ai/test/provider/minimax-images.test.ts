@@ -3,21 +3,19 @@ import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { AI, ai, Media } from "../../src/effect.js"
 import type { ImageRequestInput } from "../../src/image.js"
-import { MiniMax } from "../../src/providers.js"
+import { MiniMax } from "../../src/providers/minimax.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 
-const minimax = MiniMax.configure({ apiKey: "test" })
+const minimax = MiniMax.minimax({ apiKey: "test" })
+const image = (id: string) => minimax.model(id, { api: "minimax-images" })
 const imageResponse = JSON.stringify({ data: { image_urls: ["https://cdn.minimax.test/a.jpeg"] } })
 
 /** The JSON body MiniMax receives for a request. */
-const sent = (
-  request: Omit<ImageRequestInput<ReturnType<typeof minimax.image>>, "model" | "prompt">,
-  model = "image-01",
-) =>
+const sent = (request: Omit<ImageRequestInput<ReturnType<typeof image>>, "model" | "prompt">, model = "image-01") =>
   Effect.gen(function* () {
     let body: unknown
-    yield* ai.image.generate({ model: minimax.image(model), prompt: "test", ...request }).pipe(
+    yield* ai.image.generate({ model: image(model), prompt: "test", ...request }).pipe(
       Effect.provide(
         AI.layer.pipe(
           Layer.provide(
@@ -33,12 +31,12 @@ const sent = (
   })
 
 const failure = (
-  request: Omit<ImageRequestInput<ReturnType<typeof minimax.image>>, "model" | "prompt">,
+  request: Omit<ImageRequestInput<ReturnType<typeof image>>, "model" | "prompt">,
   model = "image-01",
   response = imageResponse,
 ) =>
   ai.image
-    .generate({ model: minimax.image(model), prompt: "test", ...request })
+    .generate({ model: image(model), prompt: "test", ...request })
     .pipe(
       Effect.provide(
         AI.layer.pipe(Layer.provide(fixedResponse(response, { headers: { "content-type": "application/json" } }))),
@@ -50,11 +48,12 @@ describe("MiniMax Images", () => {
   it.effect("generates through the MiniMax image API", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: MiniMax.configure({
+        model: MiniMax.minimax({
           apiKey: "test",
           baseURL: "https://api.minimax.test/v1",
-          http: { headers: { "x-default": "yes" }, body: { configured: true } },
-        }).image("image-01"),
+          headers: { "x-default": "yes" },
+          body: { configured: true },
+        }).model("image-01", { api: "minimax-images" }),
         prompt: "A girl stands by the library window",
         n: 2,
         aspect: "16:9",

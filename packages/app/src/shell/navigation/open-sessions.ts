@@ -35,7 +35,8 @@ export function publishOpen(state: OpenSessions, windowKey: string, keys: RowKey
 
   if (current && others.length === Object.keys(state).length - 1) return state
 
-  return Object.fromEntries([...others, [windowKey, { keys, at: now }]])
+  // The store adopts the array it is given and later writes edit it in place, so it must not be the caller's.
+  return Object.fromEntries([...others, [windowKey, { keys: [...keys], at: now }]])
 }
 
 export function withoutWindow(state: OpenSessions, windowKey: string): OpenSessions {

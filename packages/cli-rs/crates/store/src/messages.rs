@@ -48,6 +48,12 @@ fn unsettled(message: &SessionMessageInfo) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MessageKey(pub u32);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum StreamPart {
+    Text(i64),
+    Reasoning(i64),
+}
+
 /// One session's loaded messages, oldest first, found by ID or by key.
 #[derive(Debug, Clone, Default)]
 pub struct Transcript {
@@ -57,6 +63,8 @@ pub struct Transcript {
     /// The position of each key's item, by key; `u32::MAX` once it left. The next key is its length.
     positions: Vec<u32>,
     index: HashMap<String, usize>,
+    /// Parts whose start we saw while their assistant was loaded.
+    streaming: HashSet<(MessageKey, StreamPart)>,
 }
 
 impl Transcript {
@@ -144,6 +152,7 @@ impl Transcript {
         }
         self.keys.retain(|key| self.positions[key.0 as usize] != u32::MAX);
         self.items.retain(keep);
+        self.streaming.retain(|(key, _)| self.positions[key.0 as usize] != u32::MAX);
         self.index = HashMap::new();
         self.reindex(0);
         self.items.shrink_to_fit();
@@ -166,7 +175,10 @@ impl Transcript {
     /// Replaces the item with the same ID, or appends it.
     pub(crate) fn upsert(&mut self, item: SessionMessageInfo) {
         match self.index.get(item.id()) {
-            Some(&position) => self.items[position] = item,
+            Some(&position) => {
+                self.streaming.retain(|(key, _)| *key != self.keys[position]);
+                self.items[position] = item;
+            }
             None => {
                 self.append(item);
             }
@@ -178,6 +190,7 @@ impl Transcript {
         let position = self.index.remove(id)?;
         self.items.remove(position);
         let key = self.keys.remove(position);
+        self.streaming.retain(|(stream, _)| *stream != key);
         self.positions[key.0 as usize] = u32::MAX;
         self.reindex(position);
         Some(position)
@@ -199,6 +212,7 @@ impl Transcript {
         for key in self.keys.drain(position..) {
             self.positions[key.0 as usize] = u32::MAX;
         }
+        self.streaming.retain(|(key, _)| self.positions[key.0 as usize] != u32::MAX);
         for item in self.items.drain(position..) {
             self.index.remove(item.id());
         }
@@ -593,6 +607,8 @@ impl State {
         for event in &read.edits {
             self.apply(event, &mut ignored);
         }
+        // Even a replayed start may precede the snapshot: the empty part it left has no known prefix.
+        self.transcript_mut(session).streaming.clear();
         unknown
     }
 
@@ -603,11 +619,20 @@ impl State {
         message: &(impl AsRef<str> + ?Sized),
         f: impl FnOnce(&mut SessionMessageAssistant),
     ) {
+        self.edit_parts(session, message, |assistant, _, _| f(assistant));
+    }
+
+    fn edit_parts(
+        &mut self,
+        session: &(impl AsRef<str> + ?Sized),
+        message: &(impl AsRef<str> + ?Sized),
+        f: impl FnOnce(&mut SessionMessageAssistant, MessageKey, &mut HashSet<(MessageKey, StreamPart)>),
+    ) {
         let Some((key, position)) = self.edited(session.as_ref(), message.as_ref()) else { return };
         let Some(transcript) = &mut self.sessions[key].transcript else { return };
-        let SessionMessageInfo::Assistant(assistant) = &mut transcript.items_mut()[position] else { return };
-        f(assistant);
-        let message = transcript.keys()[position];
+        let SessionMessageInfo::Assistant(assistant) = &mut transcript.items[position] else { return };
+        let message = transcript.keys[position];
+        f(assistant, message, &mut transcript.streaming);
         self.touch_message(key, message);
     }
 
@@ -647,46 +672,6 @@ impl State {
         });
     }
 
-    /// Edits the latest text part (`editText`).
-    fn edit_text(
-        &mut self,
-        session: &(impl AsRef<str> + ?Sized),
-        message: &(impl AsRef<str> + ?Sized),
-        f: impl FnOnce(&mut SessionMessageAssistantText),
-    ) {
-        self.edit_assistant(session, message, |assistant| {
-            let part = assistant.content.iter_mut().rev().find_map(|part| match part {
-                SessionMessageAssistantContentItem::Text(part) => Some(part),
-                _ => None,
-            });
-            if let Some(part) = part {
-                f(part);
-            }
-        });
-    }
-
-    /// Edits the latest reasoning part that has not completed (`editReasoning`).
-    fn edit_reasoning(
-        &mut self,
-        session: &(impl AsRef<str> + ?Sized),
-        message: &(impl AsRef<str> + ?Sized),
-        f: impl FnOnce(&mut SessionMessageAssistantReasoning),
-    ) {
-        self.edit_assistant(session, message, |assistant| {
-            let part = assistant.content.iter_mut().rev().find_map(|part| match part {
-                SessionMessageAssistantContentItem::Reasoning(part)
-                    if part.time.as_ref().is_none_or(|time| time.completed.is_none()) =>
-                {
-                    Some(part)
-                }
-                _ => None,
-            });
-            if let Some(part) = part {
-                f(part);
-            }
-        });
-    }
-
     pub(crate) fn on_step_started(&mut self, event: &SessionStepStarted) {
         let data = &event.data;
         let session = &data.session_id;
@@ -714,11 +699,11 @@ impl State {
             return;
         }
         if let Some(current) = transcript.active_assistant() {
-            current.retry = None;
             current.time.completed = Some(event.created);
             let id = current.id.clone();
             self.message_changed(session, &id);
         }
+        self.clear_retry(session);
         let assistant = SessionMessageAssistant {
             id: data.assistant_message_id.clone(),
             r#type: tag::Assistant,
@@ -783,7 +768,8 @@ impl State {
     /// A start the snapshot already holds (its `ordinal` counts the message's text parts) is skipped, so a replay
     /// over a fresh page does not show the part twice.
     pub(crate) fn on_text_started(&mut self, session: &SessionID, message: &SessionMessageID, ordinal: i64) {
-        self.edit_assistant(session, message, |assistant| {
+        self.edit_parts(session, message, |assistant, key, streaming| {
+            streaming.insert((key, StreamPart::Text(ordinal)));
             let held = assistant
                 .content
                 .iter()
@@ -800,12 +786,18 @@ impl State {
     }
 
     pub(crate) fn on_text_ended(&mut self, data: &SessionTextEndedData) {
-        self.edit_text(&data.session_id, &data.assistant_message_id, |text| text.text.clone_from(&data.text));
+        self.edit_parts(&data.session_id, &data.assistant_message_id, |assistant, key, streaming| {
+            streaming.remove(&(key, StreamPart::Text(data.ordinal)));
+            if let Some(part) = last_text(assistant) {
+                part.text.clone_from(&data.text);
+            }
+        });
     }
 
     pub(crate) fn on_reasoning_started(&mut self, event: &SessionReasoningStarted) {
         let data = &event.data;
-        self.edit_assistant(&data.session_id, &data.assistant_message_id, |assistant| {
+        self.edit_parts(&data.session_id, &data.assistant_message_id, |assistant, key, streaming| {
+            streaming.insert((key, StreamPart::Reasoning(data.ordinal)));
             let held = assistant
                 .content
                 .iter()
@@ -825,7 +817,9 @@ impl State {
 
     pub(crate) fn on_reasoning_ended(&mut self, event: &SessionReasoningEnded) {
         let data = &event.data;
-        self.edit_reasoning(&data.session_id, &data.assistant_message_id, |reasoning| {
+        self.edit_parts(&data.session_id, &data.assistant_message_id, |assistant, key, streaming| {
+            streaming.remove(&(key, StreamPart::Reasoning(data.ordinal)));
+            let Some(reasoning) = last_reasoning(assistant) else { return };
             reasoning.text.clone_from(&data.text);
             reasoning.time = Some(SessionMessageShellTime {
                 created: reasoning.time.as_ref().map_or(event.created, |time| time.created),
@@ -880,7 +874,16 @@ impl State {
                 status: tag::Running,
                 input: data.input.clone(),
                 metadata: Default::default(),
+                data: None,
             });
+        });
+    }
+
+    pub(crate) fn on_tool_durable(&mut self, data: &SessionToolDurableData) {
+        self.edit_tool(&data.session_id, &data.assistant_message_id, &data.id, |tool| {
+            if let SessionMessageAssistantToolState::Running(state) = &mut tool.state {
+                state.data = Some(data.data.clone());
+            }
         });
     }
 
@@ -949,9 +952,14 @@ impl State {
         });
     }
 
-    /// Clears the retry notice of the active assistant message.
+    /// A failed stream can retry after its assistant message has already completed.
     pub(crate) fn clear_retry(&mut self, session: &SessionID) {
-        let Some(current) = self.transcript_mut(session).active_assistant() else { return };
+        let Some(current) = self.transcript_mut(session).items.iter_mut().rev().find_map(|message| match message {
+            SessionMessageInfo::Assistant(assistant) => Some(assistant),
+            _ => None,
+        }) else {
+            return;
+        };
         if current.retry.take().is_some() {
             let id = current.id.clone();
             self.message_changed(session, &id);
@@ -1031,11 +1039,18 @@ impl State {
     pub(crate) fn apply_delta(&mut self, delta: Delta<'_>) {
         self.event_seq = None;
         match delta {
-            Delta::Text { session, message, delta } => {
-                self.edit_text(session, message, |text| text.text.push_str(delta))
-            }
-            Delta::Reasoning { session, message, delta } => {
-                self.edit_reasoning(session, message, |reasoning| reasoning.text.push_str(delta))
+            Delta::Fragment { session, message, part, delta } => {
+                self.edit_parts(session, message, |assistant, key, streaming| {
+                    let text = match part {
+                        StreamPart::Text(_) => last_text(assistant).map(|p| &mut p.text),
+                        StreamPart::Reasoning(_) => last_reasoning(assistant).map(|p| &mut p.text),
+                    };
+                    if let Some(text) = text
+                        && (!text.is_empty() || streaming.contains(&(key, part)))
+                    {
+                        text.push_str(delta);
+                    }
+                });
             }
             Delta::ToolInput { session, message, tool, delta } => self.edit_tool(session, message, tool, |tool| {
                 if let SessionMessageAssistantToolState::Streaming(state) = &mut tool.state {
@@ -1137,6 +1152,24 @@ fn running_compaction(transcript: &Transcript) -> Option<usize> {
         .rposition(|item| matches!(item, SessionMessageInfo::Compaction(SessionMessageCompaction::Running(_))))
 }
 
+fn last_text(assistant: &mut SessionMessageAssistant) -> Option<&mut SessionMessageAssistantText> {
+    assistant.content.iter_mut().rev().find_map(|part| match part {
+        SessionMessageAssistantContentItem::Text(part) => Some(part),
+        _ => None,
+    })
+}
+
+fn last_reasoning(assistant: &mut SessionMessageAssistant) -> Option<&mut SessionMessageAssistantReasoning> {
+    assistant.content.iter_mut().rev().find_map(|part| match part {
+        SessionMessageAssistantContentItem::Reasoning(part)
+            if part.time.as_ref().is_none_or(|t| t.completed.is_none()) =>
+        {
+            Some(part)
+        }
+        _ => None,
+    })
+}
+
 fn merge_native(target: &mut Option<SessionMessageNative>, next: &Option<SessionMessageNative>) {
     if let Some(next) = next {
         target.get_or_insert_default().extend(next.iter().map(|(key, value)| (key.clone(), value.clone())));
@@ -1194,6 +1227,7 @@ fn edit_session(event: &V2Event) -> Option<&SessionID> {
         V2Event::SessionToolInputStarted(event) => &event.data.session_id,
         V2Event::SessionToolInputEnded(event) => &event.data.session_id,
         V2Event::SessionToolCalled(event) => &event.data.session_id,
+        V2Event::SessionToolDurable(event) => &event.data.session_id,
         V2Event::SessionToolSuccess(event) => &event.data.session_id,
         V2Event::SessionToolFailed(event) => &event.data.session_id,
         V2Event::SessionRetryScheduled(event) => &event.data.session_id,

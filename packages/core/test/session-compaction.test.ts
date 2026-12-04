@@ -9,7 +9,7 @@ import {
   ToolDefinition,
   type LLMRequest,
 } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { aiClient } from "@opencode/core/effect/app-node-platform"
@@ -61,7 +61,7 @@ let reject: ((request: LLMRequest) => boolean) | undefined
 const model = LanguageModel.make({
   id: "summary-model",
   provider: "test",
-  route: OpenAIChat.route,
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const cost = [
   {
@@ -1035,7 +1035,7 @@ it.effect("native compaction fails without a model call on a route that cannot c
       status: "failed",
       error: {
         type: "provider.unsupported-operation",
-        message: "Native compaction is not supported for test/openai-chat",
+        message: "Native compaction is not supported for test/chat-completions",
       },
     })
     expect(requests).toHaveLength(0)

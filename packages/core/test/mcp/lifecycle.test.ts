@@ -27,7 +27,10 @@ type Follow =
   | { readonly _tag: "None" }
   | { readonly _tag: "Live"; readonly since: Since }
   | { readonly _tag: "Ended"; readonly since: Since }
-type Expected = { readonly _tag: "Closed" } | { readonly _tag: "Open"; status: Status; follow: Follow }
+// `retained`: whether it offers the tools it last listed, which a connection sets and an explicit disconnect clears.
+type Expected =
+  | { readonly _tag: "Closed" }
+  | { readonly _tag: "Open"; status: Status; retained: boolean; follow: Follow }
 
 interface Fault {
   /** The server answers 401: only a new sign-in helps. */
@@ -149,7 +152,8 @@ function scenario(row: Row, ops: ReadonlyArray<Op>) {
     }
     const open = Effect.fnUntraced(function* (index: At) {
       live[index] = yield* places.open({ directory: DIRECTORIES[index], servers: { fixture: config } })
-      model[index] = { _tag: "Open", status: start(index), follow: { _tag: "None" } }
+      // The first Locations open while the server serves, so every later one opens with their saved listing.
+      model[index] = { _tag: "Open", status: start(index), retained: true, follow: { _tag: "None" } }
     })
     // An open Location's state and service; operations on a closed one do nothing.
     const opened = (index: At) => {
@@ -203,7 +207,7 @@ function scenario(row: Row, ops: ReadonlyArray<Op>) {
           yield* target.place.mcp.connect("fixture")
           // It lets go of its own claim first, so it joins only a connection another Location still holds.
           target.state.status = "disabled"
-          target.state.status = start(op.at)
+          reach(target.state, start(op.at))
           return
         }
         case "Disconnect": {
@@ -211,6 +215,7 @@ function scenario(row: Row, ops: ReadonlyArray<Op>) {
           if (!target) return
           yield* target.place.mcp.disconnect("fixture")
           target.state.status = "disabled"
+          target.state.retained = false
           if (target.state.follow._tag === "Live")
             target.state.follow = { _tag: "Ended", since: target.state.follow.since }
           return
@@ -218,6 +223,11 @@ function scenario(row: Row, ops: ReadonlyArray<Op>) {
         case "Call": {
           const target = opened(op.at)
           if (!target) return
+          // A failed server that kept its tools reconnects on the next call once its backoff ends.
+          if (target.state.status === "failed" && target.state.retained) {
+            yield* TestClock.adjust("10 seconds")
+            reach(target.state, start(op.at))
+          }
           const result = yield* target.place.mcp.callTool({ server: "fixture", name: "echo" }).pipe(Effect.result)
           const outcome = target.state.status === "connected" ? answer(fault) : "down"
           expect(result._tag).toBe(outcome === "served" ? "Success" : "Failure")
@@ -251,6 +261,11 @@ function scenario(row: Row, ops: ReadonlyArray<Op>) {
     // Closing every Location leaves no event stream open.
     yield* settle(server, "event streams to close", Effect.sync(server.streams), (streams) => streams.length === 0)
   }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+}
+
+const reach = (state: Extract<Expected, { _tag: "Open" }>, status: Status) => {
+  state.status = status
+  if (status === "connected") state.retained = true
 }
 
 /** How the server answers right now. */
@@ -287,7 +302,7 @@ const check = (server: Fixture, live: ReadonlyArray<Place | undefined>, model: R
       yield* settle(server, `location ${index} to be ${expected.status}`, place.status("fixture"), (status) =>
         status === undefined ? false : settledOf(status)?.status === expected.status,
       )
-      expect((yield* place.mcp.tools()).length > 0).toBe(expected.status === "connected")
+      expect((yield* place.mcp.tools()).length > 0).toBe(expected.retained)
       if (expected.status !== "connected") expect(yield* place.mcp.prompts()).toEqual([])
       // Nothing is starting, so nobody waits for a startup.
       const waiting = yield* place.mcp.awaitStartup().pipe(Effect.forkChild({ startImmediately: true }))

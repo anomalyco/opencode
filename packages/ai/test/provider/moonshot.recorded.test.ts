@@ -2,13 +2,14 @@ import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { type LLMResponse } from "../../src/schema/index.js"
-import { Moonshot } from "../../src/providers.js"
+import { Moonshot } from "../../src/providers/moonshot.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.MOONSHOT_API_KEY ?? process.env.MOONSHOTAI_API_KEY ?? "fixture"
 const requires = [process.env.MOONSHOT_API_KEY ? "MOONSHOT_API_KEY" : "MOONSHOTAI_API_KEY"]
+const apiNames = { chat: "chat-completions", messages: "messages", responses: "responses" } as const
 
 for (const api of ["chat", "messages", "responses"] as const) {
   const recorded = recordedTests({ prefix: `moonshot-${api}`, provider: "moonshot", protocol: api, requires })
@@ -20,10 +21,10 @@ for (const api of ["chat", "messages", "responses"] as const) {
       () =>
         Effect.gen(function* () {
           const request = ai.request({
-            model: Moonshot.configure({
+            model: Moonshot.moonshot({
               apiKey,
-              providerOptions: api === "messages" ? { effort } : { reasoningEffort: effort },
-            })[api]("kimi-k3"),
+              ...(api === "messages" ? { effort } : { reasoningEffort: effort }),
+            }).model("kimi-k3", { api: apiNames[api] }),
             prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
             maxTokens: 4096,
           })
@@ -68,7 +69,9 @@ for (const item of [
       Effect.gen(function* () {
         const response = yield* generateResponse(
           ai.request({
-            model: Moonshot.configure({ apiKey, providerOptions: { thinking: item.thinking } }).chat(item.model),
+            model: Moonshot.moonshot({ apiKey, thinking: item.thinking }).model(item.model, {
+              api: "chat-completions",
+            }),
             prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
             maxTokens: 4096,
           }),
@@ -108,7 +111,7 @@ for (const item of [
     () =>
       Effect.gen(function* () {
         const request = ai.request({
-          model: Moonshot.configure({ apiKey, providerOptions: item.options })[item.api](item.model),
+          model: Moonshot.moonshot({ apiKey, ...item.options }).model(item.model, { api: apiNames[item.api] }),
           prompt:
             "Use get_weather to look up the current weather in Paris. After receiving the result, report the weather in one short sentence.",
           tools: [weather],

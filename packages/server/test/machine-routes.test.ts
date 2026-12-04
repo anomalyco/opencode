@@ -357,6 +357,177 @@ it.live("updates a connected machine's worker and maps each failure to a declare
   }),
 )
 
+it.live("refuses Windows network shares and device paths with 400 before asking the machine", () =>
+  Effect.gen(function* () {
+    const server = yield* start(true)
+    const reach = [{ type: "url" as const, url: server.link.href }]
+    const invite = Option.getOrThrow(
+      Join.decode((yield* Effect.promise(() => server.api.experimental.machine.add({ name: "win", reach }))).join),
+    )
+    const socket = yield* dial(server.link)
+    const linked = yield* Link.connect(socket, {
+      home: invite.home,
+      identity: Identity.fromSeed(randomBytes(32)),
+      secret: invite.secret,
+    })
+    linked.send({
+      type: "hello",
+      protocol: 3,
+      os: "win32",
+      arch: "x64",
+      home: "C:\\Users\\worker",
+      instance: Machine.Instance.make(crypto.randomUUID()),
+      processes: [],
+      version: "0.2.0",
+    })
+    const asked: string[] = []
+    yield* linked.messages.pipe(
+      Stream.runForEach((message) => Effect.sync(() => asked.push(message.type))),
+      Effect.forkScoped,
+    )
+    yield* Effect.gen(function* () {
+      while (true) {
+        const machines = yield* Effect.promise(() => server.api.experimental.machine.list())
+        if (machines.some((machine) => machine.id === "win" && machine.status.type === "online")) return
+        yield* Effect.sleep("10 millis")
+      }
+    }).pipe(Effect.timeout("3 seconds"))
+
+    const paths = [
+      "win:\\\\attacker\\share\\a.png",
+      "win:/\\attacker\\share\\a.png",
+      "win:\\/attacker/share/a.png",
+      "win://attacker/share/a.png",
+      "win:\\\\?\\UNC\\attacker\\share\\a.png",
+      "win:\\\\?\\C:\\a.png",
+      "win:\\\\.\\C:\\a.png",
+      "win://./C:/a.png",
+      "win://?/C:/a.png",
+    ]
+    const responses = yield* Effect.promise(() =>
+      Promise.all(
+        paths.flatMap((path) =>
+          (["read", "list"] as const).map((action) =>
+            fetch(`${server.base}/api/experimental/machine/file/${action}?${new URLSearchParams({ path })}`, {
+              headers: { authorization },
+            }).then(async (response) => ({ status: response.status, body: await response.json() })),
+          ),
+        ),
+      ),
+    )
+    for (const response of responses) {
+      expect(response.status).toBe(400)
+      expect(response.body).toMatchObject({ _tag: "InvalidRequestError", field: "path" })
+    }
+    expect(responses[0].body.message).toContain("Windows network shares and device paths are not read")
+    expect(asked.filter((type) => type === "fs")).toEqual([])
+  }),
+)
+
+it.live("maps a machine's refusals to declared errors and lists symlinks as what they point to", () =>
+  Effect.gen(function* () {
+    const server = yield* start(true)
+    const reach = [{ type: "url" as const, url: server.link.href }]
+    const invite = Option.getOrThrow(
+      Join.decode((yield* Effect.promise(() => server.api.experimental.machine.add({ name: "gpu", reach }))).join),
+    )
+    const socket = yield* dial(server.link)
+    const linked = yield* Link.connect(socket, {
+      home: invite.home,
+      identity: Identity.fromSeed(randomBytes(32)),
+      secret: invite.secret,
+    })
+    linked.send({
+      type: "hello",
+      protocol: 3,
+      os: "linux",
+      arch: "x64",
+      home: "/home/worker",
+      instance: Machine.Instance.make(crypto.randomUUID()),
+      processes: [],
+      version: "0.2.0",
+    })
+    const failed = (message: string) => ({ ok: false, error: { kind: "failed", message } })
+    // Each fs call the worker answers, by call and path.
+    const replies: Record<string, Record<string, object>> = {
+      list: {
+        "/home/worker/dir": {
+          ok: true,
+          result: [
+            { name: "a.txt", type: "file" },
+            { name: "sub", type: "directory" },
+            { name: "fifo", type: "other" },
+            { name: "to-file", type: "symlink" },
+            { name: "to-dir", type: "symlink" },
+            { name: "dangling", type: "symlink" },
+            { name: "to-locked", type: "symlink" },
+          ],
+        },
+        "/home/worker/huge": failed("File list exceeds maximum message size (65535 bytes)"),
+      },
+      read: {
+        "/home/worker/dir/to-file": {
+          ok: true,
+          result: { info: { type: "file", size: 0, mtimeMs: 1 }, bytes: new Uint8Array() },
+        },
+        "/home/worker/dir/to-dir": {
+          ok: false,
+          error: { kind: "wrong_kind", message: "is a directory", actual: "directory" },
+        },
+        "/home/worker/dir/dangling": { ok: false, error: { kind: "not_found", message: "ENOENT" } },
+        "/home/worker/dir/to-locked": failed("EACCES: permission denied, open '/home/worker/dir/to-locked'"),
+        "/home/worker/secret.txt": failed("EACCES: permission denied, open '/home/worker/secret.txt'"),
+      },
+    }
+    yield* linked.messages.pipe(
+      Stream.runForEach((message) =>
+        Effect.sync(() => {
+          if (message.type !== "fs" || message.call === "move") return
+          const reply = replies[message.call]?.[message.path]
+          if (reply) linked.send({ type: "fs", req: message.req, ...reply } as Machine.FromWorker)
+        }),
+      ),
+      Effect.forkScoped,
+    )
+    yield* Effect.gen(function* () {
+      while (true) {
+        const machines = yield* Effect.promise(() => server.api.experimental.machine.list())
+        if (machines.some((machine) => machine.id === "gpu" && machine.status.type === "online")) return
+        yield* Effect.sleep("10 millis")
+      }
+    }).pipe(Effect.timeout("3 seconds"))
+    const request = (action: "read" | "list", path: string) =>
+      Effect.promise(() =>
+        fetch(`${server.base}/api/experimental/machine/file/${action}?${new URLSearchParams({ path })}`, {
+          headers: { authorization },
+        }).then(async (response) => ({ status: response.status, body: await response.json() })),
+      )
+
+    // A dangling symlink and one whose target the machine refuses are left out; the others list as their targets.
+    expect(yield* request("list", "gpu:~/dir")).toEqual({
+      status: 200,
+      body: {
+        data: [
+          { path: "gpu:/home/worker/dir/sub", type: "directory" },
+          { path: "gpu:/home/worker/dir/to-dir", type: "directory" },
+          { path: "gpu:/home/worker/dir/a.txt", type: "file" },
+          { path: "gpu:/home/worker/dir/to-file", type: "file" },
+        ],
+      },
+    })
+
+    // A permission error is a 403 and any other refusal a 409, each with the worker's reason.
+    const forbidden = yield* request("read", "gpu:~/secret.txt")
+    expect(forbidden.status).toBe(403)
+    expect(forbidden.body).toMatchObject({ _tag: "ForbiddenError" })
+    expect(forbidden.body.message).toContain("EACCES: permission denied")
+    const refused = yield* request("list", "gpu:~/huge")
+    expect(refused.status).toBe(409)
+    expect(refused.body).toMatchObject({ _tag: "ConflictError", resource: "gpu:~/huge" })
+    expect(refused.body.message).toContain("File list exceeds maximum message size")
+  }),
+)
+
 it.live("rejects every machine management route with 403 ForbiddenError while machines are off", () =>
   Effect.gen(function* () {
     const server = yield* start(false)

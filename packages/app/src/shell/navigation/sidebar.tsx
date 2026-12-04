@@ -8,7 +8,6 @@ import { Persistence } from "@/runtime/persistence/schema"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
-import { useSettingsDialog } from "@/settings/command"
 import { useSettings } from "@/settings/model"
 import { useTabs } from "@/shell/tabs/tabs"
 import type { InboxEntry } from "@/shell/titlebar/inbox-model"
@@ -24,10 +23,10 @@ import {
   type SessionRow,
 } from "./model"
 import { createAutoArchive, createNavigationArchive } from "./archive"
-import { NavigationCustomizeMenu } from "./customize-menu"
 import type { NavigationGroupsStore } from "./groups"
 import { NavigationList } from "./list"
-import { NavigationRowActionButtons } from "./row-actions"
+import { NavigationFilterMenu } from "./filter-menu"
+import { NavigationRowActionButtons, toggleRowAction } from "./row-actions"
 import { createNavigationSource } from "./source"
 import { moreStep, navigationView } from "./view"
 
@@ -106,7 +105,6 @@ export function NavigationSessions(props: {
   const pins = usePins()
   const source = props.navigation.source
   const entryOf = props.navigation.entryOf
-  const moreSettings = useSettingsDialog("general")
 
   const [state, setState] = persisted(Persist.window("navigation.sessions"), SessionsViewSchema, {
     collapsed: {},
@@ -222,11 +220,10 @@ export function NavigationSessions(props: {
       groups={props.groups.groups()}
       loading={source.inbox.loading()}
       actions={props.actions}
-      customize={
-        <NavigationCustomizeMenu
+      filter={
+        <NavigationFilterMenu
           filters={local.filters}
           onFilters={(filters) => setLocal("filters", filters)}
-          onMoreSettings={moreSettings}
           projects={source.projects()}
           servers={source.servers()}
         />
@@ -245,15 +242,19 @@ export function NavigationSessions(props: {
       rowActions={(row) => (
         <NavigationRowActionButtons
           row={row}
-          actions={settings.navigation.get().rowActions.filter((action) => action !== "archive" || canArchive(row))}
+          // Pinned rows show no pin icon, so they always offer Unpin.
+          actions={(row.pinned
+            ? toggleRowAction(settings.navigation.get().rowActions, "pin", true)
+            : settings.navigation.get().rowActions
+          ).filter((action) => action !== "archive" || canArchive(row))}
           onArchive={(key, archived) => void (archived ? archive.archiveSession(key) : archive.restoreSession(key))}
           onPin={pin}
           onMarkRead={markRead}
           onHide={archive.hideSession}
         />
       )}
-      rowMenu={(row) => (
-        <>
+      rowMenu={(row, item) =>
+        item === "archive" ? (
           <Show when={canArchive(row)}>
             <Menu.Item
               onSelect={() => void (away(row) ? archive.restoreSession(row.key) : archive.archiveSession(row.key))}
@@ -261,13 +262,14 @@ export function NavigationSessions(props: {
               {language.t(away(row) ? "navigation.rowAction.undo.archive" : "navigation.rowAction.archive")}
             </Menu.Item>
           </Show>
+        ) : (
           <Show when={!away(row) && !row.surfaced}>
             <Menu.Item onSelect={() => archive.hideSession(row.key)}>
               {language.t("navigation.rowAction.hideUntilReply")}
             </Menu.Item>
           </Show>
-        </>
-      )}
+        )
+      }
       onRenameGroup={(id, name) => props.groups.rename(id, name)}
       onRecolorGroup={(id, color) => props.groups.recolor(id, color)}
       onUngroup={(id) => props.groups.ungroup(id)}

@@ -118,6 +118,7 @@ function messages(text: string) {
   return text
     .split("\n")
     .filter((line) => line.trim())
+    .map(modelOrder)
     .map((line) =>
       // A background shell's ID, process and output directory are the server's own for each run.
       [
@@ -130,6 +131,20 @@ function messages(text: string) {
         normalize(line.replaceAll(/(?:\/[\w.-]+)*\/opencode-cli-acp-[A-Za-z0-9]+/g, "<root>"), { root: "<root>" }),
       ),
     )
+}
+
+// TypeScript lists the `model` config option's models by name, Rust in the server's order inside each provider
+// (parity/deviations/C11-acp-model-order.md), so both sides compare that list sorted by value.
+function modelOrder(line: string) {
+  if (!line.includes('"configOptions"')) return line
+  return JSON.stringify(JSON.parse(line), (_, value) =>
+    value?.id === "model" && Array.isArray(value.options)
+      ? {
+          ...value,
+          options: value.options.toSorted((a: { value: string }, b: { value: string }) => (a.value < b.value ? -1 : 1)),
+        }
+      : value,
+  )
 }
 
 function compare(ts: Process[], rs: Process[]) {
