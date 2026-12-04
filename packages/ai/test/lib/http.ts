@@ -2,7 +2,7 @@ import { Effect, Fiber, Layer, Ref } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AI } from "../../src/effect.js"
-import { RequestExecutor } from "../../src/route.js"
+import { RequestExecutor } from "../../src/route/executor.js"
 import type { Service as RequestExecutorService } from "../../src/route/executor.js"
 
 export type HandlerInput = {

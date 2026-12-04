@@ -5,7 +5,9 @@ import { ElevenLabs } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
 import { TRANSCRIPT, audio, audioRecording, dialog } from "./transcription-recording.js"
 
-const model = ElevenLabs.configure({ apiKey: process.env.ELEVENLABS_API_KEY ?? "fixture" }).transcription("scribe_v2")
+const model = ElevenLabs.elevenlabs({ apiKey: process.env.ELEVENLABS_API_KEY ?? "fixture" }).model("scribe_v2", {
+  api: "elevenlabs-transcription",
+})
 
 const recorded = recordedTests({
   prefix: "elevenlabs-transcription",

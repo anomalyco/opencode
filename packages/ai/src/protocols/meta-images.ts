@@ -4,7 +4,6 @@ import { Api } from "../api.js"
 import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords, tokenUsage, type OpenString } from "../schema/index.js"
 import { JsonObject, ProviderShared, optionalNull } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
@@ -149,16 +148,6 @@ export const protocol = MediaProtocol.inline<Request, ImageResponse>(route, {
   body: { from: fromRequest },
   response: { decode: decodeResponse },
 })
-
-export const model = (input: MediaRoute.ModelInput) =>
-  ImageModel.fromRoute<ImageOptions>(
-    {
-      protocol,
-      baseURL: DEFAULT_BASE_URL,
-      path: ({ request }) => `/images/${isEdit(request) ? "edits" : "generations"}`,
-    },
-    input,
-  )
 
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({

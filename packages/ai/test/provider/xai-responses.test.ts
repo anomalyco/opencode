@@ -6,19 +6,19 @@ import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
 import * as ProviderShared from "../../src/protocols/shared.js"
 import { XAIResponses } from "../../src/protocols/xai-responses.js"
+import { RequestExecutor } from "../../src/route/executor.js"
 import {
-  RequestExecutor,
   WebSocketTransport,
   type ChannelCheckpoint,
   type WebSocketChannelDriver,
-} from "../../src/route.js"
+} from "../../src/route/transport/index.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = XAI.configure({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).responses("grok-4.6")
+const model = XAI.xai({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).model("grok-4.6")
 
 /** Runs a request through the WebSocket transport and hands back its channel driver; the HTTP fallback answers. */
 const channelDriver = (request: ReturnType<typeof ai.request>) =>
@@ -56,9 +56,9 @@ describe("xAI Responses route", () => {
       expect(XAIResponses.protocol.body).not.toBe(OpenAIResponses.protocol.body)
 
       const prepared = yield* compileRequest(ai.request({ model, prompt: "Hello" }))
-      expect(prepared.route).toBe("xai-responses")
+      expect(prepared.api).toBe("responses")
       expect(prepared.protocol).toBe("xai-responses")
-      expect(prepared.model.route.providerMetadataKey).toBe("xai")
+      expect(prepared.model.api.metadataKey).toBe("xai")
       expect(prepared.body.store).toBe(false)
       expect(prepared.body.include).toEqual(["reasoning.encrypted_content"])
     }),
@@ -330,10 +330,13 @@ describe("xAI Responses route", () => {
 it.effect("names the xAI Chat route separately from its OpenAI Chat protocol", () =>
   Effect.gen(function* () {
     const prepared = yield* compileRequest(
-      ai.request({ model: XAI.configure({ apiKey: "test" }).chat("grok-4.6"), prompt: "Hello" }),
+      ai.request({
+        model: XAI.xai({ apiKey: "test" }).model("grok-4.6", { api: "chat-completions" }),
+        prompt: "Hello",
+      }),
     )
-    expect(prepared.route).toBe("xai-chat")
+    expect(prepared.api).toBe("chat-completions")
     expect(prepared.protocol).toBe("openai-chat")
-    expect(prepared.model.route.providerMetadataKey).toBe("xai")
+    expect(prepared.model.api.metadataKey).toBe("xai")
   }),
 )

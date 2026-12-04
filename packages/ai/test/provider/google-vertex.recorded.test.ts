@@ -6,7 +6,7 @@ import { GoogleVertex } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = GoogleVertex.configure({
+const model = GoogleVertex.googleVertex({
   apiKey: process.env.GOOGLE_VERTEX_API_KEY ?? "fixture",
 }).model("gemini-3.5-flash")
 

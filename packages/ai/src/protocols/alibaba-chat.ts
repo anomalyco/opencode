@@ -102,6 +102,7 @@ export const api = Api.http({
   path: OpenAIChat.PATH,
   framing: Framing.sse,
   capabilities,
+  cachePolicy: "qwen",
 })
 
 export * as AlibabaChat from "./alibaba-chat.js"

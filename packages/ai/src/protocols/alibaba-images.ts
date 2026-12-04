@@ -3,7 +3,6 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords } from "../schema/index.js"
 import { JsonObject, ProviderShared, lenient } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
@@ -118,9 +117,6 @@ export const protocol = MediaProtocol.inline<Request, ImageResponse>(route, {
   response: { decode: decodeResponse },
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  ImageModel.fromRoute<AlibabaImageOptions>({ protocol, path: PATH }, input)
-
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
   name: "alibaba-images",
@@ -131,6 +127,5 @@ export const api = Api.http({
 
 export const AlibabaImages = {
   protocol,
-  model,
   api,
 } as const

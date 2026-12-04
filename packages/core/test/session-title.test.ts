@@ -45,12 +45,12 @@ let selections: Array<Session.Info["model"]> = []
 const model = LanguageModel.make({
   id: "title-model",
   provider: "test",
-  route: OpenAIChat.route,
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const smallModel = LanguageModel.make({
   id: "title-small",
   provider: "test",
-  route: OpenAIChat.route,
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const cost = [
   {

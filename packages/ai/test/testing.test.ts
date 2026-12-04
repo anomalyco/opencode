@@ -20,7 +20,7 @@ import { Cause, Effect, Exit, Fiber, Latch, Stream } from "effect"
 import { testEffect } from "./lib/effect.js"
 
 const request = ai.request({
-  model: LanguageModel.make({ id: "fictional-model", provider: "fixture", route: OpenAIChat.route }),
+  model: LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api }),
   prompt: "Say hello",
 })
 const it = testEffect(TestLLM.testLayer())
@@ -29,7 +29,7 @@ describe("TestLLM first-class client", () => {
   it.effect("returns scripted checkpoints only for trigger compaction", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
-      const request = ai.request({ model: OpenAI.configure().responses("fixture"), prompt: "hello" })
+      const request = ai.request({ model: OpenAI.openai().model("fixture"), prompt: "hello" })
       const checkpoint = new CompactionCheckpointResponse({
         checkpoint: { type: "compaction", provider: ProviderID.make("openai"), encrypted: "opaque" },
         responseID: "resp_fixture",
@@ -55,7 +55,7 @@ describe("TestLLM first-class client", () => {
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       const request = ai.request({
-        model: OpenAI.configure({ apiKey: "test" }).responses("fixture"),
+        model: OpenAI.openai({ apiKey: "test" }).model("fixture"),
         prompt: "hello",
       })
       yield* client.push(TestLLM.stop(), new CompactionResponse({ replacement: [] }))
@@ -72,7 +72,7 @@ describe("TestLLM first-class client", () => {
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       const request = ai.request({
-        model: OpenAI.configure({ apiKey: "test" }).responses("fixture"),
+        model: OpenAI.openai({ apiKey: "test" }).model("fixture"),
         prompt: "hello",
       })
       const compacted = new CompactionResponse({
@@ -384,7 +384,10 @@ describe("TestAI", () => {
         defect(
           yield* Effect.exit(
             AI.Service.use((client) =>
-              client.video.status(XAI.configure({ apiKey: "fixture" }).video("grok-imagine-video-1.5"), "id"),
+              client.video.status(
+                XAI.xai({ apiKey: "fixture" }).model("grok-imagine-video-1.5", { api: "xai-video" }),
+                "id",
+              ),
             ),
           ),
         ),

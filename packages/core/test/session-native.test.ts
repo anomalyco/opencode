@@ -36,7 +36,15 @@ const decode = (checkpoint: { readonly native: { readonly messages: unknown } })
   Schema.decodeUnknownSync(SessionHistory.NativeWindow)(checkpoint.native.messages)
 
 const model = SessionRunnerModel.resolved(
-  LanguageModel.make({ id: "deployment", provider: "openai", route: OpenAIResponses.route }),
+  LanguageModel.make({
+    id: "deployment",
+    provider: "openai",
+    api: OpenAIResponses.api.with({
+      baseURL: "https://api.openai.com/v1",
+      metadataKey: "openai",
+      options: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
+    }),
+  }),
   {
     capabilities: { tools: true, input: ["text"], output: ["text"] },
     cost: [],

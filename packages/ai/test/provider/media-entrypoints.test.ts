@@ -82,6 +82,18 @@ const expectRequest = (
 
 const images: ReadonlyArray<Case<ImageModel>> = [
   {
+    // Settings from config may omit the TypeScript-required baseURL; the protocol's own host is used.
+    name: "openai-compatible without a baseURL",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/openai-compatible/images")
+      // oxlint-disable-next-line no-restricted-globals -- Config JSON reaches package entrypoints untyped.
+      return Reflect.apply(model, undefined, ["gpt-image-2", { ...shared, apiKey: "compatible-key" }])
+    },
+    url: "https://api.openai.com/v1/images/generations",
+    auth: ["authorization", "Bearer compatible-key"],
+    provider: "openai-compatible",
+  },
+  {
     name: "openai-compatible",
     load: async () => {
       const { model } = await import("@opencode/ai/providers/openai-compatible/images")
@@ -230,6 +242,18 @@ const images: ReadonlyArray<Case<ImageModel>> = [
 
 const decisions: ReadonlyArray<Case<DecisionModel>> = [
   {
+    // Settings from config may omit the TypeScript-required baseURL; the protocol's own host is used.
+    name: "openai-compatible without a baseURL",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/openai-compatible/decisions")
+      // oxlint-disable-next-line no-restricted-globals -- Config JSON reaches package entrypoints untyped.
+      return Reflect.apply(model, undefined, ["jev-latest", { ...shared, apiKey: "compatible-key" }])
+    },
+    url: "https://api.typesafe.ai/v1/systemone",
+    auth: ["authorization", "Bearer compatible-key"],
+    provider: "openai-compatible",
+  },
+  {
     name: "typesafe-ai",
     load: async () => {
       const { model } = await import("@opencode/ai/providers/typesafe-ai/decisions")
@@ -351,6 +375,18 @@ const decisions: ReadonlyArray<Case<DecisionModel>> = [
 ]
 
 const embeddings: ReadonlyArray<Case<EmbeddingModel>> = [
+  {
+    // Settings from config may omit the TypeScript-required baseURL; the protocol's own host is used.
+    name: "openai-compatible without a baseURL",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/openai-compatible/embeddings")
+      // oxlint-disable-next-line no-restricted-globals -- Config JSON reaches package entrypoints untyped.
+      return Reflect.apply(model, undefined, ["text-embedding-3-small", { ...shared, apiKey: "compatible-key" }])
+    },
+    url: "https://api.openai.com/v1/embeddings",
+    auth: ["authorization", "Bearer compatible-key"],
+    provider: "openai-compatible",
+  },
   {
     name: "openai",
     load: async () => {

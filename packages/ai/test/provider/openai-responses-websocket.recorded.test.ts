@@ -9,14 +9,14 @@ import {
   type WebSocketChannelExchange,
   type WebSocketChannelExecutor,
   type WebSocketConnection,
-} from "../../src/route.js"
-import { configure } from "../../src/providers/openai.js"
+} from "../../src/route/transport/index.js"
+import { openai } from "../../src/providers/openai.js"
 import { decodeJson } from "../../src/protocols/shared.js"
 import { weatherRuntimeTool, weatherTool } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = configure({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).responses("gpt-5.5")
+const model = openai({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).model("gpt-5.5")
 const recorded = recordedTests({
   prefix: "openai-responses-websocket",
   provider: "openai",

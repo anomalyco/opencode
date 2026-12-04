@@ -1,62 +1,22 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
-import { AI, ai, AIError, HttpContext, InvalidProviderOutputError } from "../src/effect.js"
+import { AI, ai, AIError, HttpContext, InvalidProviderOutputError, LanguageModel } from "../src/effect.js"
 import { Anthropic } from "../src/providers.js"
-import { Auth, Framing, HttpTransport, Route } from "../src/route.js"
+import { Api } from "../src/api.js"
+import { Framing } from "../src/route/framing.js"
+import { HttpTransport } from "../src/route/transport/index.js"
 import { fixedResponse, truncatedStream } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
 
-describe("Route.with", () => {
-  test("merges endpoint query and header defaults while replacing auth and id", () => {
-    const auth = Auth.headers({ "x-auth": "new" })
-    const route = OpenAIChat.route
-      .with({
-        id: "base-chat",
-        endpoint: {
-          baseURL: "https://api.example.test/v1",
-          query: { keep: "base", base: "1" },
-        },
-        http: { headers: { "x-base": "base", "x-override": "base" } },
-        auth: Auth.headers({ "x-auth": "old" }),
-      })
-      .with({
-        id: "patched-chat",
-        endpoint: { query: { keep: "patch", patch: "1" } },
-        http: { headers: { "x-override": "patch", "x-patch": "patch" } },
-        auth,
-      })
-
-    expect(route.id).toBe("patched-chat")
-    expect(route.auth).toBe(auth)
-    expect(route.endpoint).toMatchObject({
-      baseURL: "https://api.example.test/v1",
-      path: "/chat/completions",
-      query: { keep: "patch", base: "1", patch: "1" },
-    })
-    expect(route.options?.http?.headers).toEqual({
-      "x-base": "base",
-      "x-override": "patch",
-      "x-patch": "patch",
-    })
+describe("Stream diagnostics", () => {
+  const model = LanguageModel.make({
+    id: "test",
+    provider: "openai",
+    api: OpenAIChat.api.with({ baseURL: "https://provider.test/v1" }),
   })
-
-  test("assigns metadata ownership to a replacement provider and preserves explicit overrides", () => {
-    const route = OpenAIChat.route.with({ provider: "azure" })
-    const overridden = route
-      .with({ providerMetadataKey: "custom-azure" })
-      .with({ http: { headers: { "x-test": "value" } } })
-
-    expect(route.providerMetadataKey).toBe("azure")
-    expect(overridden.providerMetadataKey).toBe("custom-azure")
-    expect(overridden.options).not.toHaveProperty("providerMetadataKey")
-  })
-})
-
-describe("Route diagnostics", () => {
-  const route = OpenAIChat.route.with({ endpoint: { baseURL: "https://provider.test/v1" } })
-  const request = ai.request({ model: route.model({ id: "test" }), prompt: "Hello" })
+  const request = ai.request({ model, prompt: "Hello" })
   const headers = { "content-type": "text/event-stream", "x-request-id": "req_stream" }
 
   it.effect("retains an entire invalid event and its validation cause", () =>
@@ -102,10 +62,10 @@ describe("Route diagnostics", () => {
           headers: { "x-trace": "precise" },
         })
         const frame = '{ "type": "failure", "debug": "not in schema" }'
-        const failing = Route.make({
-          id: "diagnostics",
-          provider: "test",
-          endpoint: route.endpoint,
+        const failing = Api.http({
+          name: "diagnostics",
+          kind: "language",
+          path: OpenAIChat.api.path,
           framing: Framing.sse,
           protocol: {
             ...OpenAIChat.protocol,
@@ -125,11 +85,10 @@ describe("Route diagnostics", () => {
                 ),
             },
           },
-        })
-        const error = yield* AI.generate(ai.request({ model: failing.model({ id: "test" }), prompt: "Hello" })).pipe(
-          Effect.provide(fixedResponse(sseEvents(frame), { headers })),
-          Effect.flip,
-        )
+        }).with({ baseURL: "https://provider.test/v1" })
+        const error = yield* AI.generate(
+          ai.request({ model: LanguageModel.make({ id: "test", provider: "test", api: failing }), prompt: "Hello" }),
+        ).pipe(Effect.provide(fixedResponse(sseEvents(frame), { headers })), Effect.flip)
 
         expect(error.message).toBe("Parser failed")
         expect(error.reason.body).toBe(body ?? frame)
@@ -144,7 +103,7 @@ describe("Route diagnostics", () => {
       const body = '{"query": BROKEN}'
       const error = yield* AI.generate(
         ai.request({
-          model: Anthropic.configure({ apiKey: "test", baseURL: "https://provider.test" }).model("claude"),
+          model: Anthropic.anthropic({ apiKey: "test", baseURL: "https://provider.test" }).model("claude"),
           prompt: "Hello",
         }),
       ).pipe(
@@ -189,10 +148,15 @@ describe("Route diagnostics", () => {
           cause,
         }),
       })
-      const failing = route.with({
-        transport: HttpTransport.httpJson({ framing: { id: "failure", frame: () => Stream.fail(failure) } }),
+      const failing = LanguageModel.make({
+        id: "test",
+        provider: "openai",
+        api: {
+          ...model.api,
+          transport: HttpTransport.httpJson({ framing: { id: "failure", frame: () => Stream.fail(failure) } }),
+        },
       })
-      const error = yield* AI.generate(ai.request({ model: failing.model({ id: "test" }), prompt: "Hello" })).pipe(
+      const error = yield* AI.generate(ai.request({ model: failing, prompt: "Hello" })).pipe(
         Effect.provide(fixedResponse("wire bytes", { headers })),
         Effect.flip,
       )

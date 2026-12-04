@@ -57,7 +57,6 @@ export interface Route extends TransportOptions {
   readonly endpoint: Endpoint.Definition<MediaProtocol.Body, EmbeddingRequest>
   readonly auth: Auth.Definition
   readonly maxValues?: number
-  readonly with: (patch: Patch) => Route
   readonly model: <Options extends EmbeddingOptions = EmbeddingOptions>(input: {
     readonly id: string
     readonly providerOptions?: ProviderOptions
@@ -73,7 +72,7 @@ export interface MakeInput extends Omit<Patch, "endpoint"> {
 
 export const make = (input: MakeInput): Route => {
   const provider = ProviderID.make(input.provider)
-  const route: Omit<Route, "with" | "model"> = {
+  const route: Omit<Route, "model"> = {
     id: input.id,
     provider,
     providerMetadataKey: input.providerMetadataKey ?? provider,
@@ -85,17 +84,6 @@ export const make = (input: MakeInput): Route => {
   }
   return {
     ...route,
-    with: (patch) =>
-      make({
-        ...route,
-        ...patch,
-        // A new provider gets its own metadata key unless the patch names one.
-        providerMetadataKey:
-          patch.providerMetadataKey ?? (patch.provider === undefined ? route.providerMetadataKey : undefined),
-        endpoint: patch.endpoint === undefined ? route.endpoint : Endpoint.merge(route.endpoint, patch.endpoint),
-        ...mergeTransport(route, patch),
-        maxValues: patch.maxValues ?? route.maxValues,
-      }),
     model: <Options extends EmbeddingOptions>(model: {
       readonly id: string
       readonly providerOptions?: ProviderOptions
@@ -151,7 +139,7 @@ const split =
 type Generate = EmbeddingModel["route"]["generate"]
 
 // The HTTP plumbing (URL, query, auth, headers, `http` overlays, surrogate sanitizing) is the one media routes use.
-const transport = (route: Omit<Route, "with" | "model">) =>
+const transport = (route: Omit<Route, "model">) =>
   MediaRoute.inline({
     protocol: MediaProtocol.inline<EmbeddingRequest, EmbeddingResponse>(
       MediaProtocol.identity({ id: route.id, name: route.protocol.name, provider: route.provider }),

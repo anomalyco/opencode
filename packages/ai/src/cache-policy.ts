@@ -57,27 +57,6 @@ const isAuto = (policy: CachePolicy | undefined) =>
 /** The requested cache lifetime, for routes that send it as a request-level option instead of on markers. */
 export const requestTTL = (request: LLMRequest) => (typeof request.cache === "object" ? request.cache.ttl : undefined)
 
-// Protocols whose wire format ignores inline cache markers (OpenAI's implicit
-// prefix caching, Gemini's implicit + out-of-band CachedContent). Skip the
-// whole policy pass for these — emitting hints would be harmless but pointless.
-const RESPECTS_INLINE_HINTS = new Set([
-  "alibaba-chat",
-  "alibaba-messages",
-  "anthropic-messages",
-  "anthropic-compatible-messages",
-  "bedrock-mantle-messages",
-  "cloudflare-ai-gateway-messages",
-  "google-vertex-messages",
-  "meta-messages",
-  "minimax-messages",
-  "moonshot-messages",
-  "vercel-ai-gateway-messages",
-  "zai-coding-messages",
-  "bedrock-converse",
-  "openrouter",
-  "digitalocean",
-])
-
 // OpenRouter and Vercel AI Gateway upstreams other than Anthropic and Alibaba Qwen cache without breakpoints.
 // Gemini uses only the last breakpoint, so a conversation-tail breakpoint writes a new cache every step and costs
 // more than none. Qwen ignores breakpoints on tool definitions and caches tools with the system prompt.
@@ -234,16 +213,18 @@ export const placesMarkers = (request: LLMRequest) => {
   return Boolean(policy.tools || policy.system || policy.messages)
 }
 
-// A declared cache format overrides the route allowlist and its model-ID heuristics.
+// A declared cache format overrides the API's cache policy and its model-ID heuristics. APIs whose wire format
+// ignores inline cache markers (OpenAI's implicit prefix caching, Gemini's implicit and out-of-band CachedContent)
+// set no policy, so the whole pass is skipped for them.
 const selectPolicy = (request: LLMRequest): CachePolicyObject => {
   const format = request.model.compatibility?.cacheFormat
-  const route = request.model.route.id
+  const placement = request.model.api.cachePolicy
   const auto = isAuto(request.cache)
   if (format === "alibaba") return auto ? QWEN : { ...resolve(request.cache), tools: false }
   if (format === "anthropic") return resolve(request.cache)
-  if (!RESPECTS_INLINE_HINTS.has(route)) return NONE
+  if (placement === undefined || placement === "none") return NONE
   if (!auto) return resolve(request.cache)
-  if (route === "openrouter" || route === "vercel-ai-gateway-messages") return gatewayPolicy(request.model.id)
-  if (route === "alibaba-chat") return request.model.id.toLowerCase().startsWith("qwen") ? QWEN : NONE
+  if (placement === "gateway") return gatewayPolicy(request.model.id)
+  if (placement === "qwen") return request.model.id.toLowerCase().startsWith("qwen") ? QWEN : NONE
   return AUTO
 }

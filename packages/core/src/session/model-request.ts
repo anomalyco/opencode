@@ -111,7 +111,7 @@ export const baseTranscript = (input: {
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
 }) => {
-  const providerMetadataKey = input.model.model.route.providerMetadataKey ?? input.model.model.provider
+  const providerMetadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
   return {
     providerMetadataKey,
     system: [
@@ -356,19 +356,18 @@ export const layer = Layer.effect(
         providerOptions: Object.keys(providerOptions).length === 0 ? undefined : providerOptions,
       })
 
-      const baseURL = base.model.route.endpoint.baseURL
+      const baseURL = typeof base.model.api.baseURL === "string" ? base.model.api.baseURL : undefined
       const modelHook = yield* hooks.trigger("session", "model.request", {
         ...scope,
         baseURL,
         headers: { ...base.http?.headers },
       })
-      const route =
-        modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
-          ? base.model.route.with({ endpoint: { baseURL: modelHook.baseURL } })
-          : base.model.route
       const request = {
         ...base,
-        model: route === base.model.route ? base.model : LanguageModel.update(base.model, { route }),
+        model:
+          modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
+            ? LanguageModel.update(base.model, { api: base.model.api.with({ baseURL: modelHook.baseURL }) })
+            : base.model,
         http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
       }
       const hasHttpHooks =

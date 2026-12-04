@@ -5,9 +5,9 @@ import { ElevenLabs } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
 import { TEXT, collectSpeech } from "./speech-recording.js"
 
-const model = ElevenLabs.configure({
+const model = ElevenLabs.elevenlabs({
   apiKey: process.env.ELEVENLABS_API_KEY ?? "fixture",
-}).speech("eleven_flash_v2_5")
+}).model("eleven_flash_v2_5", { api: "elevenlabs-speech" })
 
 // "George", an ElevenLabs premade voice.
 const voice = "JBFqnCBsd6RMkjVDRZzb"

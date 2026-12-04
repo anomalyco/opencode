@@ -1,8 +1,5 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
-import { Auth } from "../route/auth.js"
-import { Route } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/index.js"
@@ -754,16 +751,6 @@ export const protocol = Protocol.make({
 
 export const framing = Framing.sseWithDone
 export const httpTransport = HttpTransport.sseJson.with<MistralBody>().with({ framing })
-
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "mistral",
-  providerMetadataKey: "mistral",
-  protocol,
-  endpoint: Endpoint.path(PATH, { baseURL: DEFAULT_BASE_URL }),
-  auth: Auth.none,
-  transport: httpTransport,
-})
 
 /** Mistral's Chat Completions dialect. */
 export const api = Api.http({

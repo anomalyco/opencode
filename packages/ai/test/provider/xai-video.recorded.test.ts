@@ -5,9 +5,9 @@ import { XAI } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
 import { queuedPoll } from "./queued-recording.js"
 
-const model = XAI.configure({
+const model = XAI.xai({
   apiKey: process.env.XAI_API_KEY ?? "fixture",
-}).video("grok-imagine-video-1.5")
+}).model("grok-imagine-video-1.5", { api: "xai-video" })
 
 const recorded = recordedTests({
   prefix: "xai-video",

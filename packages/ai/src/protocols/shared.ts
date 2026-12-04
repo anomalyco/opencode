@@ -592,4 +592,8 @@ function compressBodyAsync(
   })
 }
 
+/** The model's base URL once it is read; protocols see requests whose model URL is resolved. */
+export const baseURL = (model: { readonly api: { readonly baseURL?: unknown } }) =>
+  typeof model.api.baseURL === "string" ? model.api.baseURL : undefined
+
 export * as ProviderShared from "./shared.js"

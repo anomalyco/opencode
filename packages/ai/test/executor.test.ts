@@ -2,15 +2,20 @@ import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { Headers, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
-import { AI, ai, AIError, HttpContext, InvalidProviderOutputError, isRetryable, TransportError } from "../src/effect.js"
 import {
-  RequestExecutor,
-  WebSocketTransport,
-  type HttpMiddleware,
-  type WebSocketChannelExecutor,
-} from "../src/route.js"
-import { route } from "../src/protocols/openai-chat.js"
-import { configure } from "../src/providers/openai.js"
+  AI,
+  ai,
+  AIError,
+  HttpContext,
+  InvalidProviderOutputError,
+  isRetryable,
+  LanguageModel,
+  TransportError,
+} from "../src/effect.js"
+import { RequestExecutor, type HttpMiddleware } from "../src/route/executor.js"
+import { WebSocketTransport, type WebSocketChannelExecutor } from "../src/route/transport/index.js"
+import { OpenAIChat } from "../src/protocols/openai-chat.js"
+import { openai } from "../src/providers/openai.js"
 import { dynamicResponse, fixedResponse, handlerLayer, systemError, truncatedStream } from "./lib/http.js"
 import { deltaChunk } from "./lib/openai-chunks.js"
 import { sseEvents, sseRaw } from "./lib/sse.js"
@@ -788,7 +793,11 @@ describe("RequestExecutor", () => {
   it.effect("does not re-execute after a successful response reaches stream parsing", () =>
     Effect.gen(function* () {
       const attempts = yield* Ref.make(0)
-      const model = route.with({ endpoint: { baseURL: "https://api.openai.test/v1" } }).model({ id: "gpt-4o-mini" })
+      const model = LanguageModel.make({
+        id: "gpt-4o-mini",
+        provider: "openai",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1", metadataKey: "openai" }),
+      })
       const error = yield* AI.generate(ai.request({ model, prompt: "Say hello." })).pipe(
         Effect.provide(
           dynamicResponse((input) =>
@@ -819,7 +828,7 @@ describe("RequestExecutor", () => {
 })
 
 describe("WebSocket channel execution", () => {
-  const model = configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses("gpt-4.1-mini")
+  const model = openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini")
   const request = ai.request({ model, prompt: "Say hello." })
   const frames = [
     JSON.stringify({ type: "response.output_item.added", item: { type: "message", id: "msg_1" } }),

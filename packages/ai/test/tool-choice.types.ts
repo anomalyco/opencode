@@ -1,10 +1,14 @@
 import { Effect, Schema } from "effect"
-import { ai, tool, ToolDefinition, type Tool } from "../src/effect.js"
+import { ai, LanguageModel, tool, ToolDefinition, type Tool } from "../src/effect.js"
 import { AI } from "../src/index.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
-import { Auth } from "../src/route.js"
+import { Auth } from "../src/route/auth.js"
 
-const model = OpenAIChat.route.with({ auth: Auth.bearer("fixture") }).model({ id: "gpt-4o-mini" })
+const model = LanguageModel.make({
+  id: "gpt-4o-mini",
+  provider: "openai",
+  api: OpenAIChat.api.with({ auth: Auth.bearer("fixture") }),
+})
 
 const weather = tool({
   name: "weather",

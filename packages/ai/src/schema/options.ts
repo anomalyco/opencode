@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { ModelID, ProviderID } from "./ids.js"
-import type { AnyRoute, CompactionOperations } from "../route/client.js"
+import type { Api } from "../api.js"
+import type { CompactionOperations } from "../route/client.js"
 import { isRecord } from "../utils/record.js"
 
 export const JsonSchema = Schema.Record(Schema.String, Schema.Unknown)
@@ -326,7 +327,10 @@ export class LanguageModel<
   declare protected readonly _ProviderOptions: Options
   readonly id: ModelID
   readonly provider: ProviderID
-  readonly route: AnyRoute<Compact>
+  /** The API the model is reached through, with its host's base URL, auth and metadata key. */
+  // Bodies are erased once an API is built.
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+  readonly api: Api.Http<string, Compact, any>
   readonly options?: RequestOptions
   readonly capabilities?: Capabilities
   readonly compatibility?: LanguageModelCompatibility
@@ -334,7 +338,7 @@ export class LanguageModel<
   constructor(input: LanguageModel.ConstructorInput<Compact>) {
     this.id = input.id
     this.provider = input.provider
-    this.route = input.route
+    this.api = input.api
     this.options = input.options
     this.capabilities = input.capabilities
     this.compatibility = input.compatibility
@@ -347,9 +351,9 @@ export class LanguageModel<
     return new LanguageModel<Options, Compact>({
       id: ModelID.make(input.id),
       provider: ProviderID.make(input.provider),
-      route: input.route,
-      // The route's options are a preset under the model's own.
-      options: mergeRequestOptions(input.route.options, input.options),
+      api: input.api,
+      // The API's options are a preset under the model's own.
+      options: mergeRequestOptions(apiOptions(input.api.options, input.id), input.options),
       capabilities: input.capabilities,
       compatibility:
         input.compatibility === undefined ? undefined : LanguageModelCompatibility.make(input.compatibility),
@@ -362,7 +366,7 @@ export class LanguageModel<
     return {
       id: model.id,
       provider: model.provider,
-      route: model.route,
+      api: model.api,
       options: model.options,
       capabilities: model.capabilities,
       compatibility: model.compatibility,
@@ -371,11 +375,12 @@ export class LanguageModel<
 
   static update<Options extends ProviderOptions, Compact extends CompactionOperations | undefined>(
     model: LanguageModel<Options>,
-    patch: Partial<LanguageModel.Input<Compact>> & { readonly route: AnyRoute<Compact> },
+    // oxlint-disable-next-line typescript-eslint/no-explicit-any
+    patch: Partial<LanguageModel.Input<Compact>> & { readonly api: Api.Http<string, Compact, any> },
   ): LanguageModel<Options, Compact>
   static update<Options extends ProviderOptions, Compact extends CompactionOperations | undefined>(
     model: LanguageModel<Options, Compact>,
-    patch: Partial<Omit<LanguageModel.Input, "route">> & { readonly route?: undefined },
+    patch: Partial<Omit<LanguageModel.Input, "api">> & { readonly api?: undefined },
   ): LanguageModel<Options, Compact>
   static update<Options extends ProviderOptions>(
     model: LanguageModel<Options>,
@@ -386,16 +391,20 @@ export class LanguageModel<
     return LanguageModel.make<Options>({
       ...LanguageModel.input(model),
       ...patch,
-      route: patch.route ?? model.route,
+      api: patch.api ?? model.api,
     })
   }
 }
+
+const apiOptions = (value: Api.Options | undefined, modelID: string) =>
+  typeof value === "function" ? value(modelID) : value
 
 export namespace LanguageModel {
   export type ConstructorInput<Compact extends CompactionOperations | undefined = CompactionOperations | undefined> = {
     readonly id: ModelID
     readonly provider: ProviderID
-    readonly route: AnyRoute<Compact>
+    // oxlint-disable-next-line typescript-eslint/no-explicit-any
+    readonly api: Api.Http<string, Compact, any>
     readonly options?: RequestOptions
     readonly capabilities?: Capabilities
     readonly compatibility?: LanguageModelCompatibility

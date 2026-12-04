@@ -5,7 +5,7 @@ import { MiniMax } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
 import { queuedPoll } from "./queued-recording.js"
 
-const minimax = MiniMax.configure({ apiKey: process.env.MINIMAX_API_KEY ?? "fixture" })
+const minimax = MiniMax.minimax({ apiKey: process.env.MINIMAX_API_KEY ?? "fixture" })
 
 const recorded = recordedTests({
   prefix: "minimax-video",
@@ -32,7 +32,7 @@ describe("MiniMax Video recorded", () => {
     "generates an H3 video",
     () =>
       Effect.gen(function* () {
-        const model = minimax.video("MiniMax-H3-Lite")
+        const model = minimax.model("MiniMax-H3-Lite", { api: "minimax-video" })
         // H3 needs resolution and duration, and a ratio when the prompt is the only input.
         const job = yield* ai.video.start({
           model,

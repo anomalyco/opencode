@@ -13,7 +13,7 @@ type Equal<A, B> = [A, B] extends [B, A] ? true : false
 type Assert<T extends true> = T
 
 const audio = Media.url("https://example.com/call.mp3")
-const deepgram = Deepgram.configure({ apiKey: "test" }).transcription("nova-3")
+const deepgram = Deepgram.deepgram({ apiKey: "test" }).model("nova-3", { api: "deepgram-transcription" })
 const widenTranscription = <Options extends TranscriptionOptions>(
   model: TranscriptionModel<Options>,
 ): TranscriptionModel => model
@@ -25,7 +25,10 @@ Transcription.generate({
   timestamps: "word",
   providerOptions: { keyterm: ["OpenCode"], diarize_model: "future-model", futureOption: true },
 })
-Transcription.start({ model: AssemblyAI.configure({ apiKey: "test" }).transcription("universal-3-5-pro"), audio })
+Transcription.start({
+  model: AssemblyAI.assemblyai({ apiKey: "test" }).model("universal-3-5-pro", { api: "assemblyai-transcription" }),
+  audio,
+})
 
 // @ts-expect-error Known provider options are inferred from the selected model.
 Transcription.generate({ model: deepgram, audio, providerOptions: { keyterm: "OpenCode" } })
@@ -33,11 +36,14 @@ Transcription.generate({ model: deepgram, audio, providerOptions: { keyterm: "Op
 Transcription.generate({ model: deepgram, audio, timestamps: "character" })
 // @ts-expect-error Audio is required.
 Transcription.request({ model: deepgram })
-// @ts-expect-error Speech models cannot be used for transcription requests.
-Transcription.request({ model: OpenAI.configure({ apiKey: "test" }).speech("gpt-4o-mini-tts"), audio })
+Transcription.request({
+  // @ts-expect-error Speech models cannot be used for transcription requests.
+  model: OpenAI.openai({ apiKey: "test" }).model("gpt-4o-mini-tts", { api: "openai-speech" }),
+  audio,
+})
 
 const streamed = Transcription.stream({
-  model: OpenAI.configure({ apiKey: "test" }).transcription("gpt-transcribe"),
+  model: OpenAI.openai({ apiKey: "test" }).model("gpt-transcribe", { api: "openai-transcription" }),
   audio,
 })
 type StreamEvent = Assert<Equal<StreamItem<typeof streamed>, TranscriptionEvent>>

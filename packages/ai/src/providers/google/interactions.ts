@@ -1,7 +1,7 @@
-import { configure } from "../google.js"
-import type { ProviderPackage } from "../../provider-package.js"
 import type { GoogleInteractions } from "../../protocols/google-interactions.js"
-import { toConfig } from "../settings.js"
+import type { ProviderPackage } from "../../provider-package.js"
+import { Provider } from "../../provider.js"
+import { google } from "../google.js"
 
 export type Settings = ProviderPackage.Settings &
   GoogleInteractions.ProviderOptionsInput & {
@@ -9,5 +9,7 @@ export type Settings = ProviderPackage.Settings &
     readonly baseURL?: string
   }
 
-export const model: ProviderPackage.Model<Settings, GoogleInteractions.ProviderOptionsInput> = (modelID, settings) =>
-  configure(toConfig(settings)).interactions(modelID)
+export const model: ProviderPackage.Model<Settings, GoogleInteractions.ProviderOptionsInput> = Provider.entrypoint(
+  google,
+  { api: "interactions" },
+)

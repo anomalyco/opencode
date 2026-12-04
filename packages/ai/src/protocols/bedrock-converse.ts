@@ -1,8 +1,7 @@
 import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
 import { Api } from "../api.js"
-import { Route } from "../route/client.js"
-import { Endpoint, type EndpointInput } from "../route/endpoint.js"
+import type { EndpointInput } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
 import {
   AIError,
@@ -23,7 +22,6 @@ import {
 import { BedrockEventStream } from "./bedrock-event-stream.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { JsonObject, optionalArray, ProviderShared } from "./shared.js"
-import { BedrockAuth } from "./utils/bedrock-auth.js"
 import { BedrockCache } from "./utils/bedrock-cache.js"
 import { warnDropped } from "./utils/cache.js"
 import { BedrockMedia } from "./utils/bedrock-media.js"
@@ -358,7 +356,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
   const documentNames = new Set<string>()
   // Mistral can reject replay IDs even when they satisfy Converse's broader ID syntax.
   const normalizeID = request.model.id.includes("mistral.") ? MistralToolID.normalizer(request) : (id: string) => id
-  const providerMetadataKey = request.model.route.providerMetadataKey ?? request.model.provider
+  const providerMetadataKey = request.model.api.metadataKey ?? request.model.provider
   const hoistImages = !keepToolImagesInline(request.model.id)
   // Bedrock expects parallel tool results before any images hoisted beside them.
   const pendingImages: BedrockMedia.ImageBlock[] = []
@@ -948,7 +946,7 @@ export const protocol = Protocol.make({
   stream: {
     event: BedrockEventStream.Frame.pipe(Schema.decodeTo(BedrockEvent)),
     initial: (request) => ({
-      providerMetadataKey: request.model.route.providerMetadataKey ?? request.model.provider,
+      providerMetadataKey: request.model.api.metadataKey ?? request.model.provider,
       tools: ToolStream.empty<number>(),
       finish: undefined,
       usage: undefined,
@@ -968,17 +966,7 @@ export const protocol = Protocol.make({
 const path = ({ body }: EndpointInput<BedrockConverseBody>) =>
   `/model/${encodeURIComponent(body.modelId)}/converse-stream`
 
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "bedrock",
-  providerMetadataKey: "bedrock",
-  protocol,
-  endpoint: Endpoint.path(path),
-  auth: BedrockAuth.auth,
-  framing,
-})
-
 /** The Bedrock Converse API, which any host binds with its own regional base URL and auth. */
-export const api = Api.http({ name: "converse", kind: "language", protocol, path, framing })
+export const api = Api.http({ name: "converse", kind: "language", protocol, path, framing, cachePolicy: "auto" })
 
 export * as BedrockConverse from "./bedrock-converse.js"

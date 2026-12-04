@@ -3,14 +3,14 @@ import { ConfigProvider, Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { AI, ai, LanguageModel, StreamEvent, Media, Message, SystemPart, ToolDefinition } from "../../src/effect.js"
 import { Mistral } from "../../src/providers/index.js"
-import { MistralChat } from "../../src/protocols/index.js"
+import { MistralChat } from "../../src/protocols/mistral-chat.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = Mistral.configure({ apiKey: "fixture" }).model("mistral-large-latest")
+const model = Mistral.mistral({ apiKey: "fixture" }).model("mistral-large-latest")
 const request = ai.request({ model, prompt: "Hello" })
 const chunk = (delta: object, finishReason: string | null = null, usage?: object) => ({
   choices: [{ delta, finish_reason: finishReason }],
@@ -21,18 +21,13 @@ describe("Mistral Chat", () => {
   test("exposes native provider and protocol identities", async () => {
     const entrypoint = await import("@opencode/ai/providers/mistral")
 
-    expect(Mistral.id).toBe("mistral")
+    expect(Mistral.mistral({ apiKey: "fixture" }).id).toBe("mistral")
     expect(MistralChat.protocol.id).toBe("mistral-chat")
-    expect(Mistral.route).toMatchObject({
-      id: "mistral-chat",
-      provider: "mistral",
-      providerMetadataKey: "mistral",
-      protocol: "mistral-chat",
-    })
-    expect(Mistral.route.endpoint).toMatchObject({
-      baseURL: "https://api.mistral.ai/v1",
-      path: "/chat/completions",
-    })
+    expect(model.provider).toBe("mistral")
+    expect(model.api.name).toBe("mistral-chat")
+    expect(model.api.metadataKey).toBe("mistral")
+    expect(model.api.protocol.id).toBe("mistral-chat")
+    expect(model.api.baseURL).toBe("https://api.mistral.ai/v1")
     expect(entrypoint.model).toBeFunction()
   })
 
@@ -731,7 +726,7 @@ describe("Mistral Chat", () => {
           baseURL: "https://mistral.test/v1",
           headers: { "x-app": "test" },
           body: { service_tier: "priority" },
-          providerOptions: { safePrompt: true },
+          safePrompt: true,
         }),
         prompt: "Hello",
       }),

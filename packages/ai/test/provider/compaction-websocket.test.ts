@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { Effect, Stream } from "effect"
 import { AI, ai, Message } from "../../src/effect.js"
-import { WebSocketTransport } from "../../src/route.js"
+import { WebSocketTransport } from "../../src/route/transport/index.js"
 import { OpenAI } from "../../src/providers.js"
 import { testEffect } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
@@ -35,7 +35,7 @@ testEffect(fixedResponse("unexpected HTTP fallback")).effect(
           }),
       })
       const request = ai.request({
-        model: OpenAI.configure({ apiKey: "test" }).responses("gpt-5.3-codex"),
+        model: OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"),
         prompt: "hello",
         providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
       })

@@ -1,15 +1,21 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { AI, ai, Message } from "../src/effect.js"
-import { Auth } from "../src/route.js"
+import { AI, ai, LanguageModel, Message } from "../src/effect.js"
+import { Auth } from "../src/route/auth.js"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
 import { it } from "./lib/effect.js"
 import { fixedResponse } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 
-const model = AnthropicMessages.route
-  .with({ endpoint: { baseURL: "https://api.anthropic.test/v1/" }, auth: Auth.header("x-api-key", "test") })
-  .model({ id: "claude-sonnet-4-5" })
+const model = LanguageModel.make({
+  id: "claude-sonnet-4-5",
+  provider: "anthropic",
+  api: AnthropicMessages.api.with({
+    baseURL: "https://api.anthropic.test/v1/",
+    auth: Auth.header("x-api-key", "test"),
+    metadataKey: "anthropic",
+  }),
+})
 
 const frames = [
   { type: "message_start", message: { usage: { input_tokens: 5 } } },

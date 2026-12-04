@@ -5,7 +5,7 @@ import { addUsage, nextRequest, pendingCalls } from "../src/loop.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { LLM } from "../src/llm.js"
 
-const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", route: OpenAIChat.route })
+const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
 
 const step = (...events: ReadonlyArray<StreamEvent>) =>
   LLMResponse.fromEvents([...events, StreamEvent.finish({ reason: "tool-calls" })])!

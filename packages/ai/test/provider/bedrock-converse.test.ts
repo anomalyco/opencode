@@ -8,7 +8,7 @@ import {
   AI,
   ai,
   CacheHint,
-  type LanguageModel,
+  LanguageModel,
   StreamEvent,
   Media,
   Message,
@@ -115,15 +115,15 @@ const noAmbientAWS = {
   AWS_EC2_METADATA_DISABLED: "true",
 }
 
-const captureHeaders = (target: LanguageModel) =>
+const captureRequest = (target: LanguageModel) =>
   Effect.gen(function* () {
-    const seen: Array<Headers> = []
+    const seen: Array<Request> = []
     yield* AI.generate({ ...baseRequest, model: target }).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.gen(function* () {
             const request = yield* HttpClientRequest.toWeb(input.request)
-            seen.push(request.headers)
+            seen.push(request)
             return input.respond(eventStreamBody(["messageStop", { stopReason: "end_turn" }]), {
               headers: { "content-type": "application/vnd.amazon.eventstream" },
             })
@@ -134,7 +134,9 @@ const captureHeaders = (target: LanguageModel) =>
     return seen[0]!
   })
 
-const model = AmazonBedrock.configure({
+const captureHeaders = (target: LanguageModel) => captureRequest(target).pipe(Effect.map((request) => request.headers))
+
+const model = AmazonBedrock.amazonBedrock({
   baseURL: "https://bedrock-runtime.test",
   apiKey: "test-bearer",
 }).model("anthropic.claude-sonnet-4-5-20250929-v1:0")
@@ -643,7 +645,7 @@ describe("Bedrock Converse route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: AmazonBedrock.configure({ baseURL: "https://bedrock-runtime.test", apiKey: "test-bearer" }).model(
+          model: AmazonBedrock.amazonBedrock({ baseURL: "https://bedrock-runtime.test", apiKey: "test-bearer" }).model(
             "global.openai.gpt-6-sol",
           ),
           messages: [
@@ -696,9 +698,10 @@ describe("Bedrock Converse route", () => {
       ]) {
         const prepared = yield* compileRequest(
           ai.request({
-            model: AmazonBedrock.configure({ baseURL: "https://bedrock-runtime.test", apiKey: "test-bearer" }).model(
-              id,
-            ),
+            model: AmazonBedrock.amazonBedrock({
+              baseURL: "https://bedrock-runtime.test",
+              apiKey: "test-bearer",
+            }).model(id),
             messages: [
               Message.assistant([ToolCallPart.make({ id: "tool_1", name: "read", input: {} })]),
               Message.tool({
@@ -728,9 +731,10 @@ describe("Bedrock Converse route", () => {
       Effect.gen(function* () {
         const prepared = yield* compileRequest(
           ai.request({
-            model: AmazonBedrock.configure({ baseURL: "https://bedrock-runtime.test", apiKey: "test-bearer" }).model(
-              id,
-            ),
+            model: AmazonBedrock.amazonBedrock({
+              baseURL: "https://bedrock-runtime.test",
+              apiKey: "test-bearer",
+            }).model(id),
             messages: [
               Message.assistant([ToolCallPart.make({ id: "tool_1", name: "read", input: {} })]),
               Message.tool({
@@ -766,7 +770,7 @@ describe("Bedrock Converse route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: AmazonBedrock.configure({ baseURL: "https://bedrock-runtime.test", apiKey: "test-bearer" }).model(
+          model: AmazonBedrock.amazonBedrock({ baseURL: "https://bedrock-runtime.test", apiKey: "test-bearer" }).model(
             "global.openai.gpt-6-sol",
           ),
           messages: [
@@ -1336,7 +1340,11 @@ describe("Bedrock Converse route", () => {
 
   it.effect("round-trips reassigned provider reasoning and usage metadata in its own namespace", () =>
     Effect.gen(function* () {
-      const compatible = model.route.with({ provider: "custom-bedrock" }).model({ id: model.id })
+      const compatible = LanguageModel.make({
+        id: model.id,
+        provider: "custom-bedrock",
+        api: model.api.with({ metadataKey: "custom-bedrock" }),
+      })
       const redactedData = "cmVkYWN0ZWQtdGhpbmtpbmc="
       const response = yield* generateResponse({ ...baseRequest, model: compatible }).pipe(
         Effect.provide(
@@ -1743,7 +1751,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("fails with an authentication error when the default chain cannot resolve credentials", () =>
     Effect.gen(function* () {
-      const unsignedModel = AmazonBedrock.configure({
+      const unsignedModel = AmazonBedrock.amazonBedrock({
         baseURL: "https://bedrock-runtime.test",
         profile: "opencode-test-missing-profile",
       }).model("anthropic.claude-3-5-sonnet-20240620-v1:0")
@@ -1759,7 +1767,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("signs with static credentials using the configured region for the SigV4 scope", () =>
     Effect.gen(function* () {
-      const signed = AmazonBedrock.configure({
+      const signed = AmazonBedrock.amazonBedrock({
         baseURL: "https://bedrock-runtime.test",
         region: "eu-west-1",
         credentials: {
@@ -1778,9 +1786,10 @@ describe("Bedrock Converse route", () => {
 
   it.effect("resolves SigV4 credentials through the AWS default chain on every request", () =>
     Effect.gen(function* () {
-      const chained = AmazonBedrock.configure({ baseURL: "https://bedrock-runtime.test", region: "us-west-2" }).model(
-        "anthropic.claude-3-5-sonnet-20240620-v1:0",
-      )
+      const chained = AmazonBedrock.amazonBedrock({
+        baseURL: "https://bedrock-runtime.test",
+        region: "us-west-2",
+      }).model("anthropic.claude-3-5-sonnet-20240620-v1:0")
       const headers = yield* captureHeaders(chained)
 
       expect(headers.get("authorization")).toContain("Credential=AKIACHAINEXAMPLE/")
@@ -1798,9 +1807,10 @@ describe("Bedrock Converse route", () => {
 
   it.effect("re-resolves rotated chain credentials on the next request without rebuilding the model", () =>
     Effect.gen(function* () {
-      const chained = AmazonBedrock.configure({ baseURL: "https://bedrock-runtime.test", region: "us-west-2" }).model(
-        "anthropic.claude-3-5-sonnet-20240620-v1:0",
-      )
+      const chained = AmazonBedrock.amazonBedrock({
+        baseURL: "https://bedrock-runtime.test",
+        region: "us-west-2",
+      }).model("anthropic.claude-3-5-sonnet-20240620-v1:0")
       const first = yield* captureHeaders(chained)
       const second = yield* captureHeaders(chained).pipe(
         withProcessEnv({ AWS_ACCESS_KEY_ID: "AKIAROTATEDEXAMPLE", AWS_SECRET_ACCESS_KEY: "rotated-secret" }),
@@ -1819,7 +1829,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("prefers AWS_BEARER_TOKEN_BEDROCK over the credential chain", () =>
     Effect.gen(function* () {
-      const bearer = AmazonBedrock.configure({ baseURL: "https://bedrock-runtime.test" }).model(
+      const bearer = AmazonBedrock.amazonBedrock({ baseURL: "https://bedrock-runtime.test" }).model(
         "anthropic.claude-3-5-sonnet-20240620-v1:0",
       )
       const headers = yield* captureHeaders(bearer)
@@ -1837,7 +1847,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("auth: sigv4 ignores an ambient bearer token from configure and settings", () =>
     Effect.gen(function* () {
-      const configured = AmazonBedrock.configure({ auth: "sigv4", baseURL: "https://bedrock-runtime.test" }).model(
+      const configured = AmazonBedrock.amazonBedrock({ auth: "sigv4", baseURL: "https://bedrock-runtime.test" }).model(
         "anthropic.claude-3-5-sonnet-20240620-v1:0",
       )
       const fromSettings = AmazonBedrock.model("anthropic.claude-3-5-sonnet-20240620-v1:0", {
@@ -1850,13 +1860,13 @@ describe("Bedrock Converse route", () => {
         expect(headers.get("authorization")).toContain("Credential=AKIACHAINEXAMPLE/")
         expect(headers.get("authorization")).toContain("/ap-southeast-2/bedrock/aws4_request")
       }
-      expect(() => AmazonBedrock.configure({ auth: "sigv4", apiKey: "k" })).toThrow(
-        expect.objectContaining({
-          _tag: "ProviderConfiguration",
-          provider: "amazon-bedrock",
-          message: "Amazon Bedrock SigV4 auth does not accept apiKey",
-        }),
-      )
+      const rejected = yield* AI.generate({
+        ...baseRequest,
+        model: AmazonBedrock.amazonBedrock({ auth: "sigv4", apiKey: "k" }).model(
+          "anthropic.claude-3-5-sonnet-20240620-v1:0",
+        ),
+      }).pipe(Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: "end_turn" }]))), Effect.flip)
+      expect(String(rejected.message)).toContain("Amazon Bedrock SigV4 auth does not accept apiKey")
     }).pipe(
       withProcessEnv({
         ...noAmbientAWS,
@@ -1870,13 +1880,12 @@ describe("Bedrock Converse route", () => {
 
   it.effect("derives the endpoint region from AWS_REGION then AWS_DEFAULT_REGION", () =>
     Effect.gen(function* () {
-      const fromRegion = AmazonBedrock.configure({ apiKey: "k" }).model("anthropic.claude-3-5-sonnet-20240620-v1:0")
-      expect(fromRegion.route.endpoint.baseURL).toBe("https://bedrock-runtime.eu-central-1.amazonaws.com")
+      const target = AmazonBedrock.amazonBedrock({ apiKey: "k" }).model("anthropic.claude-3-5-sonnet-20240620-v1:0")
+      const fromRegion = yield* captureRequest(target)
+      expect(new URL(fromRegion.url).origin).toBe("https://bedrock-runtime.eu-central-1.amazonaws.com")
 
-      const fromDefault = yield* Effect.sync(() =>
-        AmazonBedrock.configure({ apiKey: "k" }).model("anthropic.claude-3-5-sonnet-20240620-v1:0"),
-      ).pipe(withProcessEnv({ AWS_REGION: undefined }))
-      expect(fromDefault.route.endpoint.baseURL).toBe("https://bedrock-runtime.us-gov-west-1.amazonaws.com")
+      const fromDefault = yield* captureRequest(target).pipe(withProcessEnv({ AWS_REGION: undefined }))
+      expect(new URL(fromDefault.url).origin).toBe("https://bedrock-runtime.us-gov-west-1.amazonaws.com")
     }).pipe(withProcessEnv({ ...noAmbientAWS, AWS_REGION: "eu-central-1", AWS_DEFAULT_REGION: "us-gov-west-1" })),
   )
 
@@ -2423,7 +2432,7 @@ describe("Bedrock Converse route", () => {
 const RECORDING_REGION = process.env.BEDROCK_RECORDING_REGION ?? "us-east-1"
 
 const recordedModel = () =>
-  AmazonBedrock.configure({
+  AmazonBedrock.amazonBedrock({
     // Most newer Anthropic models on Bedrock require a cross-region inference
     // profile (`us.` prefix). Nova does not require an Anthropic use-case form
     // and is on-demand-throughput accessible by default for most accounts.

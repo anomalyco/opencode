@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, StreamEvent, Message } from "../src/effect.js"
+import { ai, LanguageModel, StreamEvent, Message } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
-import { Auth } from "../src/route.js"
+import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
 import { Anthropic, OpenAI } from "../src/providers.js"
 import { toDefinitions, tool } from "../src/tool.js"
@@ -21,9 +21,11 @@ type OpenAIChatBody = {
   }>
 }
 
-const model = OpenAIChat.route
-  .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-  .model({ id: "gpt-4o-mini" })
+const model = LanguageModel.make({
+  id: "gpt-4o-mini",
+  provider: "openai",
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
+})
 
 const Json = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(Json)
@@ -281,9 +283,9 @@ describe("schema on ai.stream and ai.loop", () => {
       const messages = [Message.user("Pick a city."), answer.message, Message.user("Why that one?")]
 
       for (const target of [
-        OpenAI.configure({ apiKey: "test" }).chat("gpt-4o-mini"),
-        OpenAI.configure({ apiKey: "test" }).responses("gpt-5"),
-        Anthropic.configure({ apiKey: "test" }).model("claude-sonnet-4-5"),
+        OpenAI.openai({ apiKey: "test" }).model("gpt-4o-mini", { api: "chat-completions" }),
+        OpenAI.openai({ apiKey: "test" }).model("gpt-5"),
+        Anthropic.anthropic({ apiKey: "test" }).model("claude-sonnet-4-5"),
       ]) {
         const body = encodeJson((yield* compileRequest(ai.request({ model: target, messages }))).body)
         expect(body).not.toContain("generate_object")

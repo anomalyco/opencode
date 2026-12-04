@@ -6,7 +6,7 @@ import { VercelAIGateway } from "../../src/providers/vercel-ai-gateway.js"
 import { recordedTests } from "../recorded-test.js"
 import { expectWeatherToolLoop, goldenWeatherToolLoopRequest, runWeatherToolLoop } from "../recorded-scenarios.js"
 
-const gateway = VercelAIGateway.configure({ apiKey: process.env.AI_GATEWAY_API_KEY ?? "fixture" })
+const gateway = VercelAIGateway.vercelAIGateway({ apiKey: process.env.AI_GATEWAY_API_KEY ?? "fixture" })
 const recorded = recordedTests({
   prefix: "vercel-native",
   provider: "vercel-ai-gateway",
@@ -16,43 +16,43 @@ const recorded = recordedTests({
 for (const item of [
   {
     name: "messages Claude",
-    model: gateway.messages("anthropic/claude-sonnet-5.5"),
+    model: gateway.model("anthropic/claude-sonnet-5.5", { api: "messages" }),
     options: { reasoningEffort: "low" },
     reasoning: false,
   },
   {
     name: "messages Gemini",
-    model: gateway.messages("google/gemini-3.8-flash"),
+    model: gateway.model("google/gemini-3.8-flash", { api: "messages" }),
     options: { reasoningEffort: "low" },
     reasoning: true,
   },
   {
     name: "responses GPT",
-    model: gateway.model("openai/gpt-6-luna"),
+    model: gateway.model("openai/gpt-6-luna", { api: "responses" }),
     options: { reasoningEffort: "low" },
     reasoning: false,
   },
   {
     name: "chat Muse",
-    model: gateway.model("meta/muse-spark-1.3"),
+    model: gateway.model("meta/muse-spark-1.3", { api: "chat-completions" }),
     options: { reasoningEffort: "low" },
     reasoning: false,
   },
   {
     name: "messages DeepSeek",
-    model: gateway.model("deepseek/deepseek-v4.1-flash"),
+    model: gateway.model("deepseek/deepseek-v4.1-flash", { api: "messages" }),
     options: { reasoningEffort: "high" },
     reasoning: true,
   },
   {
     name: "responses Grok",
-    model: gateway.model("spacexai/grok-4.7"),
+    model: gateway.model("spacexai/grok-4.7", { api: "responses" }),
     options: { reasoningEffort: "low" },
     reasoning: true,
   },
   {
     name: "chat Claude",
-    model: gateway.chat("anthropic/claude-sonnet-5.5"),
+    model: gateway.model("anthropic/claude-sonnet-5.5", { api: "chat-completions" }),
     options: { reasoningEffort: "low" },
     reasoning: false,
   },
@@ -87,7 +87,12 @@ recorded.effect(
     Effect.gen(function* () {
       const error = yield* AI.generate(
         ai.request({
-          model: VercelAIGateway.configure({ apiKey: "invalid-gateway-key" }).messages("anthropic/claude-sonnet-5.5"),
+          model: VercelAIGateway.vercelAIGateway({ apiKey: "invalid-gateway-key" }).model(
+            "anthropic/claude-sonnet-5.5",
+            {
+              api: "messages",
+            },
+          ),
           prompt: "Hello",
           maxTokens: 32,
         }),
@@ -103,7 +108,7 @@ recorded.effect(
   () =>
     Effect.gen(function* () {
       const request = ai.request({
-        model: gateway.messages("anthropic/claude-sonnet-5.5"),
+        model: gateway.model("anthropic/claude-sonnet-5.5", { api: "messages" }),
         system: [
           {
             type: "text",

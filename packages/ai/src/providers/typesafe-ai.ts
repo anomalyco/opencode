@@ -1,45 +1,16 @@
-import {
-  mergeTransport,
-  ProviderID,
-  type ModelID,
-  type ProviderOptions,
-  type TransportOptions,
-} from "../schema/index.js"
-import type { ProviderPackage } from "../provider-package.js"
-import { AuthOptions, type ProviderAuthOption } from "../route/auth-options.js"
 import { SystemOne } from "../protocols/system-one.js"
-import { toConfig } from "./settings.js"
-
-export const id = ProviderID.make("typesafe-ai")
-const baseURL = "https://api.typesafe.ai/v1"
-
-export type Config = TransportOptions &
-  ProviderAuthOption<"optional"> & {
-    readonly baseURL?: string
-  }
+import type { ProviderPackage } from "../provider-package.js"
+import { Provider } from "../provider.js"
 
 export type Settings = ProviderPackage.Settings & { readonly apiKey?: string | false }
 
-export const configure = (input: Config = {}) => {
-  const route = SystemOne.route.with({
-    provider: id,
-    providerMetadataKey: "typesafe",
-    endpoint: { baseURL: input.baseURL ?? baseURL },
-    auth: AuthOptions.bearer(input, "TYPESAFE_API_KEY"),
-    // Required for images; text-only requests are unchanged with it.
-    ...mergeTransport({ http: { headers: { "TypeSafe-Danger-Zone-Images": "true" } } }, input),
-  })
-  const decision = (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
-    route.model({ id: modelID, providerOptions })
-  return { id, decision, configure }
-}
-
-export const provider = configure()
-export const decision = provider.decision
-
-export const decisionModel = (modelID: string, settings?: Settings) => {
-  const input = toConfig(settings)
-  return configure(input).decision(modelID, input.providerOptions)
-}
+export const typesafeAI = Provider.make({
+  id: "typesafe-ai",
+  baseURL: "https://api.typesafe.ai/v1",
+  auth: Provider.apiKey("TYPESAFE_API_KEY"),
+  metadataKey: "typesafe",
+  // Required for images; text-only requests are unchanged with it.
+  apis: { decision: SystemOne.api.with({ headers: { "TypeSafe-Danger-Zone-Images": "true" } }) },
+})
 
 export * as TypeSafeAI from "./typesafe-ai.js"

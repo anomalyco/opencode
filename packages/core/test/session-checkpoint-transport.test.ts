@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { AI, ai, Message } from "@opencode/ai/effect"
 import { RequestExecutor } from "@opencode/ai/internal"
-import { configure } from "@opencode/ai/providers/openai"
+import { model as openai } from "@opencode/ai/providers/openai"
 import { SessionModelTransport } from "../src/session/model-transport"
 import { WebSocketConstructor } from "../src/effect/websocket-constructor"
 import { Session } from "@opencode/schema/session"
@@ -79,12 +79,12 @@ const fixture = (mode: "success" | "invalid" | "fallback") =>
       opens: () => server.state.opens,
       disconnect: () => disconnect?.(),
       request: ai.request({
-        model: configure({
+        model: openai("fixture", {
           apiKey: "fixture",
           baseURL: server.url.replace(/^ws/, "http").replace(/responses$/, ""),
-          http: { headers: { "chatgpt-account-id": "account", "x-codex-beta-features": "remote_compaction_v2" } },
-          providerOptions: { parallelToolCalls: true },
-        }).responses("fixture"),
+          headers: { "chatgpt-account-id": "account", "x-codex-beta-features": "remote_compaction_v2" },
+          parallelToolCalls: true,
+        }),
         prompt: "First",
         affinity: "session-key",
       }),

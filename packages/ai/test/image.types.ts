@@ -41,7 +41,7 @@ ai.image.generate({
   providerOptions: { imageSize: "2K", thinkingLevel: "HIGH", futureOption: true },
 })
 
-const googleProvider = Google.configure({ apiKey: "test" }).image("any-model-id")
+const googleProvider = Google.google({ apiKey: "test" }).model("any-model-id", { api: "google-images" })
 ai.image.generate({
   model: googleProvider,
   prompt: "A lighthouse",
@@ -60,8 +60,6 @@ ai.image.generate({
   resolution: "8K",
   providerOptions: { thinkingLevel: "FUTURE" },
 })
-// @ts-expect-error Image generation options are request-scoped, not provider configuration.
-Google.configure({ image: { providerOptions: { thinkingLevel: "HIGH" } } })
 // @ts-expect-error Known Google string options retain their value kind.
 ai.image.generate({ model: googleProvider, prompt: "A lighthouse", providerOptions: { thinkingLevel: 2 } })
 // @ts-expect-error Known Google numeric options retain their value kind.
@@ -71,9 +69,7 @@ ai.image.generate({ model: googleProvider, prompt: "A lighthouse", resolution: 2
 // @ts-expect-error Known Google boolean options retain their value kind.
 ai.image.generate({ model: googleProvider, prompt: "A lighthouse", providerOptions: { includeThoughts: "yes" } })
 
-const openai = OpenAI.image("gpt-image-2")
-// @ts-expect-error Image generation options are request-scoped, not provider configuration.
-OpenAI.configure({ image: { providerOptions: { quality: "medium" } } })
+const openai = OpenAI.openai().model("gpt-image-2", { api: "openai-images" })
 const futureOpenAIOptions: ImageModelOptions<typeof openai> = { quality: "future-quality" }
 void futureOpenAIOptions
 ai.image.generate({
@@ -112,11 +108,9 @@ OpenAI.imageGeneration({ partialImages: "2" })
 ai.image.generate({ model: google, prompt: "A lighthouse", providerOptions: { imageSize: "8K" } })
 
 // @ts-expect-error Language models cannot be used for image requests.
-ai.image.generate({ model: Anthropic.configure({ apiKey: "test" }).model("claude-sonnet-4-5"), prompt: "A lighthouse" })
+ai.image.generate({ model: Anthropic.anthropic({ apiKey: "test" }).model("claude-sonnet-4-5"), prompt: "A lighthouse" })
 
-const xai = XAI.configure({ apiKey: "test" }).image("any-model-id")
-// @ts-expect-error Image generation options are request-scoped, not provider configuration.
-XAI.configure({ image: { providerOptions: { responseFormat: "b64_json" } } })
+const xai = XAI.xai({ apiKey: "test" }).model("any-model-id", { api: "xai-images" })
 ai.image.generate({
   model: xai,
   prompt: "A lighthouse",
@@ -139,9 +133,7 @@ ai.image.generate({ model: xai, prompt: "A lighthouse", n: "2" })
 // @ts-expect-error Known xAI string options retain their value kind.
 ai.image.generate({ model: xai, prompt: "A lighthouse", providerOptions: { responseFormat: 2 } })
 
-const zai = ZAI.configure({ apiKey: "test" }).image("any-model-id")
-// @ts-expect-error Image generation options are request-scoped, not provider configuration.
-ZAI.configure({ image: { providerOptions: { quality: "hd" } } })
+const zai = ZAI.zai({ apiKey: "test" }).model("any-model-id", { api: "zai-images" })
 ai.image.generate({
   model: zai,
   prompt: "A lighthouse",
