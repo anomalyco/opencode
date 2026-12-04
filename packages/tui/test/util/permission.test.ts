@@ -29,7 +29,7 @@ test("renders observable doom_loop metadata from local tool input without relyin
       resources: ["shell:0123456789abcdef"],
       input: { command: "git status --short" },
       metadata: {
-        source: "opencode-doom-loop-detector",
+        source: "opencode.doom.loop",
         signal: "a",
         tool: "shell",
         count: 6,
@@ -52,7 +52,7 @@ test("renders observable doom_loop metadata from local tool input without relyin
         resources: ["read:0123456789abcdef:b"],
         input: { filePath: "/repo/src/index.ts" },
         metadata: {
-          source: "opencode-doom-loop-detector",
+          source: "opencode.doom.loop",
           signal: "b",
           tool: "read",
           count: 8,
@@ -76,7 +76,7 @@ test("renders observable doom_loop metadata from local tool input without relyin
       action: "doom_loop",
       resources: ["shell:0123456789abcdef:circuit"],
       metadata: {
-        source: "opencode-doom-loop-detector",
+        source: "opencode.doom.loop",
         signal: "circuit",
         tool: "shell",
         count: 12,
@@ -96,7 +96,7 @@ test("renders observable doom_loop metadata from local tool input without relyin
       action: "doom_loop",
       resources: ["shell:0123456789abcdef:guard"],
       metadata: {
-        source: "opencode-doom-loop-detector",
+        source: "opencode.doom.loop",
         signal: "guard",
         tool: "shell",
         count: 3,

@@ -534,7 +534,7 @@ describe("doom loop plugin", () => {
       }
       expect(h.asserted).toHaveLength(1)
       expect(h.asserted[0]?.metadata).toEqual({
-        source: "opencode-doom-loop-detector",
+        source: "opencode.doom.loop",
         signal: "a",
         tool: "shell",
         count: 6,
@@ -565,11 +565,16 @@ describe("doom loop plugin", () => {
       expect(h.synthetics[0]).toMatchObject({
         sessionID,
         description: "Doom-loop detector warning: signal a",
-        metadata: { source: "opencode-doom-loop-detector", signal: "a" },
+        metadata: { source: "opencode.doom.loop", signal: "a" },
         delivery: "steer",
         resume: false,
       })
-      expect(h.synthetics[0]?.text).toContain("automated warning from the opencode-doom-loop-detector plugin")
+      expect(h.synthetics[0]?.text).toContain("<system-update>")
+      expect(h.synthetics[0]?.text).toContain("</system-update>")
+      expect(h.synthetics[0]?.text).toContain("automated doom-loop warning from OpenCode")
+      expect(h.synthetics[0]?.text).toContain("Do not repeat or quote this block in your reply.")
+      expect(h.synthetics[0]?.text).not.toContain("<system-reminder>")
+      expect(h.synthetics[0]?.text).not.toContain("opencode-doom-loop-detector")
       expect(h.synthetics[0]?.text).toContain("byte-identical output 3 times")
       const delivered = h.logs.find((log) => log.message[0] === "doom loop synthetic warning delivered")
       expect(delivered?.level).toBe("Info")
@@ -602,7 +607,7 @@ describe("doom loop plugin", () => {
       expect(h.synthetics).toHaveLength(1)
       expect(h.synthetics[0]).toMatchObject({
         description: "Doom-loop detector warning: signal c",
-        metadata: { source: "opencode-doom-loop-detector", signal: "c" },
+        metadata: { source: "opencode.doom.loop", signal: "c" },
         delivery: "steer",
         resume: false,
       })
@@ -654,7 +659,7 @@ describe("doom loop plugin", () => {
       }
       expect(h.synthetics[0]).toMatchObject({
         description: "Doom-loop detector warning: signal d",
-        metadata: { source: "opencode-doom-loop-detector", signal: "d" },
+        metadata: { source: "opencode.doom.loop", signal: "d" },
         delivery: "steer",
         resume: false,
       })
