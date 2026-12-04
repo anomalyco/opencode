@@ -53,4 +53,11 @@ export default {
   "search.failed": "无法搜索文件",
   "search.timeout": "服务器响应超时",
   "search.offline": "无法访问此服务器",
+  "tab.activity": "智能体活动",
+  "open.app.windowsTerminal": "Windows 终端",
+  "preview.unavailable": "无法在浏览器面板中打开此工作区文件。请检查浏览器插件后重试。",
+  "preview.outside": "此 HTML 文件位于当前会话的工作区之外，无法在浏览器面板中打开。",
+  "comment.send": "发送批注",
+  "comment.steer": "用批注引导",
+  "comment.queue": "将批注加入队列",
 }
