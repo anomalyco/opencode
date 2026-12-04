@@ -964,6 +964,8 @@ describe("execute as a durable tool", () => {
         ),
       )
       await first.called
+      // A held response stays rooted by the script through a collection, unlike one it dropped.
+      Bun.gc(true)
       const suspended = await runExit(CodeModeTool.suspend(data.runID), store)
       expect(Exit.isFailure(suspended) && String(Exit.findErrorOption(suspended).pipe(Option.getOrThrow))).toContain(
         "body is still live",
