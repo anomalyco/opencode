@@ -36,7 +36,7 @@ async function harness() {
   }
 
   // Compiles the custom include with the template's flags and messages around one section body.
-  const compile = async (name: string, section: string) => {
+  const compile = async (name: string, section: string, unpackedSize = 1) => {
     const script = path.join(dir, `${name}.nsi`)
     const exe = path.join(dir, `${name}.exe`)
     await Bun.write(
@@ -63,7 +63,7 @@ LangString appCannotBeClosed \${LANG_ENGLISH} "cannot close"
 !define SHORTCUT_NAME "OpenCode Installer Test"
 !define APP_64 "${path.join(dir, "app.7z")}"
 !define APP_64_HASH "${payloadHash}"
-!define APP_64_UNPACKED_SIZE 1
+!define APP_64_UNPACKED_SIZE ${unpackedSize}
 !include "${config.nsis?.include}"
 Section
 ${section}
@@ -211,16 +211,67 @@ windows(
 )
 
 // The running app stages its downloaded update with --stage on every start until the update installs. A complete
-// copy of this payload is kept; anything else beside the install directory is replaced with a fresh one.
+// copy of this payload is kept, even when the disk is too full to unpack it again; anything else beside the install
+// directory is replaced with a fresh one.
+const staged = `update-${payloadHash.slice(0, 16)}`
+
 const stageCases = [
-  { name: "unpacks a payload that is not staged yet", staged: {}, expected: "new" },
+  {
+    name: "unpacks a payload that is not staged yet",
+    install: "app",
+    full: false,
+    staged: {},
+    code: 0,
+    expected: { [`app.${staged}`]: "new" },
+  },
   {
     name: "keeps the payload an earlier start staged",
-    staged: { [`update-${payloadHash.slice(0, 16)}`]: "kept" },
-    expected: "kept",
+    install: "app",
+    full: false,
+    staged: { [`app.${staged}`]: "kept" },
+    code: 0,
+    expected: { [`app.${staged}`]: "kept" },
   },
-  { name: "replaces an update staged from another payload", staged: { "update-FEDCBA9876543210": "other" }, expected: "new" },
-  { name: "replaces staging that never finished", staged: { staging: "partial" }, expected: "new" },
+  {
+    name: "replaces an update staged from another payload",
+    install: "app",
+    full: false,
+    staged: { "app.update-FEDCBA9876543210": "other" },
+    code: 0,
+    expected: { [`app.${staged}`]: "new" },
+  },
+  {
+    name: "replaces staging that never finished",
+    install: "app",
+    full: false,
+    staged: { "app.staging": "partial" },
+    code: 0,
+    expected: { [`app.${staged}`]: "new" },
+  },
+  {
+    name: "keeps the payload staged beside the directory a shared install moves to",
+    install: "@opencodedesktop",
+    full: false,
+    staged: { [`@opencodedesktop.${staged}`]: "old", [`ai.opencode.desktop.${staged}`]: "kept" },
+    code: 0,
+    expected: { [`ai.opencode.desktop.${staged}`]: "kept" },
+  },
+  {
+    name: "keeps the payload staged when the disk is too full to unpack it",
+    install: "app",
+    full: true,
+    staged: { [`app.${staged}`]: "kept" },
+    code: 0,
+    expected: { [`app.${staged}`]: "kept" },
+  },
+  {
+    name: "stages nothing when the disk is too full",
+    install: "app",
+    full: true,
+    staged: { "app.update-FEDCBA9876543210": "other" },
+    code: 2,
+    expected: { "app.update-FEDCBA9876543210": "other" },
+  },
 ]
 
 windows(
@@ -251,29 +302,33 @@ windows(
 
       expect(archive.code, archive.stderr).toBe(0)
 
-      const exe = await installer.compile(
-        "stage",
-        `  !define INSTALL_REGISTRY_KEY "${uninstallKey}"
+      const section = `  !define INSTALL_REGISTRY_KEY "${uninstallKey}"
   !insertmacro preInit
-  SetErrorLevel 3`,
-      )
+  SetErrorLevel 3`
+
+      const exe = await installer.compile("stage", section)
+      // Needs about 4 TB free, more than any test machine has.
+      const full = await installer.compile("stage-full", section, 2_147_483_647)
 
       for (const item of stageCases) {
         const root = path.join(installer.dir, item.name.replaceAll(" ", "-"))
-        const install = path.join(root, "app")
-        const staged = `${install}.update-${payloadHash.slice(0, 16)}`
+        const install = path.join(root, item.install)
         await Bun.write(path.join(install, "OpenCode.exe"), "old")
         await Promise.all(
-          Object.entries(item.staged).map(([suffix, content]) =>
-            Bun.write(path.join(`${install}.${suffix}`, "OpenCode.exe"), content),
+          Object.entries(item.staged).map(([name, content]) =>
+            Bun.write(path.join(root, name, "OpenCode.exe"), content),
           ),
         )
 
         await registry(["add", `HKCU\\${uninstallKey}`, "/v", "InstallLocation", "/d", install])
 
-        expect((await installer.run([exe, "--stage"])).code, item.name).toBe(0)
-        expect(await Bun.file(path.join(staged, "OpenCode.exe")).text(), item.name).toBe(item.expected)
-        expect((await readdir(root)).toSorted(), item.name).toEqual(["app", path.basename(staged)])
+        expect((await installer.run([item.full ? full : exe, "--stage"])).code, item.name).toBe(item.code)
+        expect((await readdir(root)).toSorted(), item.name).toEqual(
+          [item.install, ...Object.keys(item.expected)].toSorted(),
+        )
+
+        for (const [name, content] of Object.entries(item.expected))
+          expect(await Bun.file(path.join(root, name, "OpenCode.exe")).text(), item.name).toBe(content)
       }
     } finally {
       await installer.run(["reg.exe", "delete", `HKCU\\${uninstallKey}`, "/f"])
