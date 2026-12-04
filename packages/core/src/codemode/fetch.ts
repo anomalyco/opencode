@@ -167,6 +167,19 @@ export const extension = Extension.make({
   globals: {
     fetch: Host.fn((args) => fetch(args[0] as string | URL, (args[1] ?? {}) as Init), {
       type: "async",
+      // Only a GET or HEAD in flight is aborted and sent again when the run resumes; anything else is not retried,
+      // so a run with one in flight cannot be suspended.
+      idempotent: (args) => {
+        const [input, init] = args
+        const method =
+          isRecord(init) && typeof init.method === "string"
+            ? init.method
+            : input instanceof Request
+              ? input.method
+              : "GET"
+        const upper = method.toUpperCase()
+        return upper === "GET" || upper === "HEAD"
+      },
       takesFunctions: true,
     }),
   },
