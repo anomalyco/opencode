@@ -1,6 +1,13 @@
 export * as SessionStep from "./step.js"
 
-import { AI, AIError, ContentPolicyError, InvalidProviderOutputError, type ToolCall } from "@opencode/ai/effect"
+import {
+  AI,
+  AIError,
+  ContentPolicyError,
+  InvalidProviderOutputError,
+  type LLMRequest,
+  type ToolCall,
+} from "@opencode/ai/effect"
 import { Api } from "@opencode/ai/internal"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
@@ -31,6 +38,7 @@ export type Outcome = Data.TaggedEnum<{
   }
   RecoverFull: {}
   Compacted: {}
+  RequireSignature: {}
   OutputLimit: { readonly needsContinuation: boolean }
 }>
 export const Outcome = Data.taggedEnum<Outcome>()
@@ -60,6 +68,8 @@ interface Input {
   readonly endsTurnTool?: string
   /** The runner owns compaction policy; the attempt invokes it only before durable output. */
   readonly recoverOverflow: Effect.Effect<boolean>
+  /** Records that the route rejects empty thinking signatures, so the retry drops unsigned thinking. */
+  readonly recoverSignature?: Effect.Effect<boolean>
 }
 
 const TOOLS_INTERRUPTED = { type: "aborted", message: "Tool execution interrupted" } as const
@@ -232,6 +242,22 @@ export const make = Effect.gen(function* () {
           return Outcome.Compacted()
         }
 
+        if (
+          !publisher.record().outputStarted &&
+          streamFailure instanceof AIError &&
+          streamFailure.details.kind === "invalid-thinking-signature" &&
+          sendsEmptySignature(input.prepared.request) &&
+          input.recoverSignature !== undefined &&
+          (yield* restore(input.recoverSignature))
+        ) {
+          yield* Effect.logWarning("provider rejected thinking with an empty signature; requiring signatures", {
+            sessionID: input.sessionID,
+            provider: input.model.ref.providerID,
+            model: input.model.ref.id,
+          })
+          return Outcome.RequireSignature()
+        }
+
         const recorded = publisher.record()
         const contentFiltered =
           Exit.isSuccess(stream) && recorded.finish?.finish === "content-filter" ? recorded.failure : undefined
@@ -372,6 +398,22 @@ export const make = Effect.gen(function* () {
 
   return { attempt }
 })
+
+// Thinking the route streamed with an empty signature goes back the same way unless config requires signatures.
+const sendsEmptySignature = (request: LLMRequest) => {
+  const key = Api.record(request.model.api).metadataKey ?? request.model.provider
+  return (
+    request.model.compatibility?.requireSignature === undefined &&
+    request.messages.some(
+      (message) =>
+        message.role === "assistant" &&
+        message.content.some(
+          (part) =>
+            part.type === "reasoning" && part.text.trim() !== "" && part.providerMetadata?.[key]?.signature === "",
+        ),
+    )
+  )
+}
 
 const isInterruptedStream = (failure: AIError) => {
   if (failure.reason._tag === "InvalidProviderOutput") return failure.reason.classification === "incomplete-stream"

@@ -17,6 +17,7 @@ import { FileWrite } from "../file-write.js"
 import { Flag } from "../flag.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { InstructionDiscovery } from "../instruction-discovery.js"
+import { KV } from "../kv.js"
 import { Instructions } from "../instructions/index.js"
 import { AgentInstructions } from "../instructions/agent.js"
 import { InstructionBuiltIns } from "../instructions/builtins.js"
@@ -40,6 +41,7 @@ import { SessionModelRequest } from "./model-request.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
+import { ThinkingSignature } from "./thinking-signature.js"
 
 export interface Selection {
   readonly session: SessionSchema.Info
@@ -114,11 +116,15 @@ const layer = Layer.effect(
     const api = yield* CodeModeApi.Service
     const agentRunner = yield* CodeModeAgents.Service
     const websearch = yield* WebSearch.Service
+    const kv = yield* KV.Service
 
     const resolveModel = (
       session: SessionSchema.Info,
       request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
-    ) => models.resolve(session, model.available, request)
+    ) =>
+      models
+        .resolve(session, model.available, request)
+        .pipe(Effect.flatMap((resolved) => ThinkingSignature.apply(kv, resolved)))
 
     const selectTitle = Effect.fn("SessionContext.selectTitle")(function* (session: SessionSchema.Info) {
       const agent = yield* agents.get(Agent.ID.make("title"))
@@ -291,6 +297,7 @@ export const node = makeLocationNode({
     InstructionBuiltIns.node,
     InstructionDiscovery.node,
     InstructionEntry.node,
+    KV.node,
     Location.node,
     MachineInstructions.node,
     Environments.node,
