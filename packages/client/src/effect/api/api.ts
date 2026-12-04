@@ -2454,6 +2454,7 @@ export type ExperimentalPersistentPtyConnectTokenOperation<E = never> = (
 
 export type ExperimentalBlobListInput = {
   readonly sessionID?: Session.ID | undefined
+  readonly type?: BlobStore.Type | undefined
   readonly limit?: number | undefined
   readonly cursor?: BlobStore.ListCursor | undefined
 }

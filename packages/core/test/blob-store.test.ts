@@ -104,6 +104,30 @@ it.effect("stores each blob as a file named by its hash and pages through them",
   }),
 )
 
+it.effect("filters the list by type, and a cursor keeps the filter", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
+    yield* Effect.gen(function* () {
+      const blobs = yield* BlobStore.Service
+      const write = (mime: string) => blobs.write(Stream.make(Uint8Array.of(1, 2, 3)), { mime })
+      const older = yield* write("video/mp4")
+      yield* blobs.write(Stream.make(png))
+      yield* write("audio/mpeg")
+      const newer = yield* write("video/webm")
+      const plain = yield* write("text/plain")
+      // Prefixes match case-sensitively, as the type does.
+      const upper = yield* write("Video/MP4")
+      expect(upper.type).toBe("file")
+
+      const first = yield* blobs.list({ type: "video", limit: 1 })
+      expect(first.data.map((blob) => blob.id)).toEqual([newer.id])
+      const second = yield* blobs.list({ type: "image", cursor: first.cursor.next })
+      expect(second.data.map((blob) => blob.id)).toEqual([older.id])
+      expect((yield* blobs.list({ type: "file" })).data.map((blob) => blob.id)).toEqual([upper.id, plain.id])
+    }).pipe(Effect.provide(app(dir)))
+  }),
+)
+
 it.effect("blobs with the same bytes share one file until the last is removed", () =>
   Effect.gen(function* () {
     const dir = (yield* tmpdirScoped("opencode-blob-store-")).path

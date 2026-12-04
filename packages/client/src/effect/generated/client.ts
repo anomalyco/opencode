@@ -1676,7 +1676,12 @@ const EndpointExperimentalPersistentPtyConnectToken =
 const EndpointExperimentalBlobList = (raw: RawClient["server.experimental"]) => (input?: ExperimentalBlobListInput) =>
   preserveEffect<ExperimentalBlobListOutput>()(
     raw["blob.list"]({
-      query: { sessionID: input?.["sessionID"], limit: input?.["limit"], cursor: input?.["cursor"] },
+      query: {
+        sessionID: input?.["sessionID"],
+        type: input?.["type"],
+        limit: input?.["limit"],
+        cursor: input?.["cursor"],
+      },
     }).pipe(Effect.mapError(mapClientError)),
   )
 
