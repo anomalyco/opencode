@@ -680,7 +680,8 @@ export interface TextResponse {
 /** One call's folded output and the events it came from. Internal: `generate` returns a `TextResponse`. */
 export class LLMResponse extends Schema.Class<LLMResponse>("AI.Response")({
   message: AssistantMessage,
-  events: Schema.Array(StreamEvent),
+  // Events are already typed by the fold; parsing them again would read every tool-input-delta's lazy input.
+  events: Schema.Array(Schema.declare((u): u is StreamEvent => typeof u === "object" && u !== null)),
   usage: Schema.optional(Usage),
   finish: FinishDetails,
 }) {

@@ -19,20 +19,34 @@ import type { DispatchResult, PendingCall } from "./tool-runtime.js"
 
 /**
  * Client calls to answer before the next step. A call whose input was not valid JSON carries the error the model
- * gets back, so it can retry. A step is final when it calls `answerTool`, even alongside other tools, or when it hits
- * the output token limit, which may have cut its calls off.
+ * gets back, so it can retry. A step is final when it hits the output token limit, which may have cut its calls off,
+ * or when `answerTool` is its only client call. Called alongside other tools, `answerTool` gets an error asking the
+ * model to call it again once it has their results, so every call in the history has a result.
  */
 export const pendingCalls = (response: LLMResponse, answerTool?: string): ReadonlyArray<PendingCall> => {
   if (response.finish.reason === "length") return []
-  if (answerTool !== undefined && response.toolCalls.some((call) => call.name === answerTool)) return []
+  const calls = response.toolCalls.filter((call) => call.providerExecuted !== true)
+  const invalid = response.events.filter((event) => event.type === "tool-input-error")
+  if (
+    answerTool !== undefined &&
+    invalid.length === 0 &&
+    calls.length > 0 &&
+    calls.every((call) => call.name === answerTool)
+  )
+    return []
   return [
-    ...response.toolCalls.filter((call) => call.providerExecuted !== true).map((call) => ({ call })),
-    ...response.events
-      .filter((event) => event.type === "tool-input-error")
-      .map((event) => ({
-        call: invalidCall(event),
-        error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,
-      })),
+    ...calls.map((call) =>
+      call.name === answerTool
+        ? {
+            call,
+            error: `Not accepted: ${answerTool} was called alongside other tools. Call it again once you have their results.`,
+          }
+        : { call },
+    ),
+    ...invalid.map((event) => ({
+      call: invalidCall(event),
+      error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,
+    })),
   ]
 }
 
@@ -52,7 +66,9 @@ export const stepMessages = (
 ): ReadonlyArray<Message> => [
   withInvalidCalls(
     response.message,
-    calls.flatMap((item) => (item.error === undefined ? [] : [item.call])),
+    calls.flatMap((item) =>
+      item.error === undefined || response.toolCalls.some((call) => call.id === item.call.id) ? [] : [item.call],
+    ),
   ),
   ...calls.map((item, i) =>
     Message.tool({
