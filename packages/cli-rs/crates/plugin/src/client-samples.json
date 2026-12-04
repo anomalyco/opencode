@@ -140,6 +140,7 @@
 "experimental.automation.get":{"automationID":"s0"},
 "experimental.automation.pause":{"automationID":"s0"},
 "experimental.automation.resume":{"automationID":"s0"},
+"experimental.automation.run":{"automationID":"s0"},
 "experimental.automation.delete":{"automationID":"s0"},
 "experimental.artifacts.providers":{"location":{"directory":"s3"}},
 "experimental.artifacts.list":{"location":{"directory":"s3"},"sessionID":"s1","provider":"s1"},
@@ -154,6 +155,8 @@
 "experimental.machine.add":{"name":"s0","reach":[{"type":"url","url":"s2"}],"replace":true},
 "experimental.machine.remove":{"name":"s0"},
 "experimental.machine.update":{"name":"s0","version":"s0","mode":"drain"},
+"experimental.machine.file.read":{"path":"s0"},
+"experimental.machine.file.list":{"path":"s0"},
 "experimental.push.get":{},
 "experimental.push.device.register":{"deviceID":"s0","callbackURL":"s0","expiresAt":2,"publicKey":"s0","platform":"android","name":"s0","settings":{"default":"all"}},
 "experimental.push.device.remove":{"deviceID":"s0"},
@@ -194,5 +197,5 @@
 "experimental.flag.get":{"location":{"directory":"s3"}},
 "config.get":{"location":{"directory":"s3"}},
 "config.shells":{},
-"experimental.config.update":{"shell":"s1"}
+"experimental.config.update":{"shell":"s1","agents":{"title":{"model":"s3"}}}
 }

@@ -184,7 +184,7 @@ fn wait_and_take_back(tui: &Tui, session: SessionID) {
                     client.session_revert_commit(&SessionRevertCommitInput { session_id: session }).await
                 },
                 bind!(tui, |tui, _, result| match result {
-                    Ok(()) => crate::routes::session::actions::append_prompt(&tui, &target, prompt.clone()),
+                    Ok(()) => crate::routes::session::actions::append_prompt(&tui, &target, prompt.clone(), false),
                     Err(error) => interrupt_error(&tui, &error),
                 }),
             );
@@ -591,6 +591,14 @@ impl Inner {
     }
 
     pub(crate) fn reset(&self) {
+        if let (Some(tui), Some(session)) = (self.tui.upgrade(), &self.session) {
+            tui.prompt.drafts.forget(session);
+        }
+        if self.interrupt.replace(0) != 0
+            && let Some(tui) = self.tui.upgrade()
+        {
+            self.refresh(&tui);
+        }
         self.history.reset();
         *self.prompt.borrow_mut() = empty_prompt();
         self.parts.clear();

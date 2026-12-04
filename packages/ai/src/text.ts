@@ -1,0 +1,542 @@
+import { Effect, JsonSchema, Schema, Stream } from "effect"
+import type { StandardSchemaV1 } from "effect/StandardSchema"
+import { tryRequest } from "./media-model.js"
+import { AI } from "./ai.js"
+import {
+  canCompact,
+  unsupportedCompaction,
+  type CheckpointRequest,
+  type CompactionRequest,
+  type EndpointCompactOptions,
+  type StreamOptions,
+  type TriggerCompactOptions,
+} from "./route/client.js"
+import {
+  InvalidProviderOutputError,
+  InvalidRequestError,
+  mergeGeneration,
+  AIError,
+  StreamEvent,
+  AssistantMessage,
+  type LLMResponse,
+  type TextResponse,
+  ResponseFold,
+  Message,
+  LanguageModel,
+  SystemPart,
+  type BaseRequest,
+  type CachePolicy,
+  type CompactionCheckpointResponse,
+  type CompactionResponse,
+  type Finish,
+  ToolChoice,
+  Usage,
+  type LanguageModelProviderOptions,
+  type GenerationOptionsFields,
+  type LLMRequest,
+  type ToolEntryInput,
+  withPartial,
+  TextPart,
+} from "./schema/index.js"
+import { encodeJson } from "./utils/json.js"
+import { compiled, isTool, toEntry, tool, type ExecutableTool, type Tool, type ToolSchema } from "./tool.js"
+import { runTools } from "./tool-runtime.js"
+import { addUsage, nextRequest, pendingCalls, stepAssistant } from "./loop.js"
+import { foldTools } from "./tool-updates.js"
+
+/** Input accepted by `ai.request`, `ai.generate`, `ai.stream` and `ai.compact`. An `LLMRequest` is also a valid input. */
+export type LLMRequestInput<
+  Model extends LanguageModel = LanguageModel,
+  Tools extends RequestTools = RequestTools,
+  Choice extends ToolChoice.Input = ToolChoice.Input,
+> = TextRequestFields<Model, Tools, Choice> & PromptOrMessages
+
+/** What a request's `tools` takes. */
+export type RequestTools = ReadonlyArray<Tool | ToolEntryInput>
+
+/**
+ * What `loop`'s `tools` takes: tools it can run, which need `execute`, and wire entries such as hosted provider tools,
+ * which the provider runs. A plain wire definition is sent to the model but never run here; a call to it gets an error
+ * result.
+ */
+export type LoopTools = ReadonlyArray<ExecutableTool | ToolEntryInput>
+
+/**
+ * The names a request's `toolChoice` may force: the literal name of each `tool(...)`, or any string when a tool's name
+ * is not known statically (raw definitions, dynamic arrays).
+ */
+export type ToolNames<Tools> =
+  Tools extends ReadonlyArray<infer Entry> ? (Entry extends Tool<any, any, infer Name> ? Name : string) : string
+
+// A forced name typed as a literal must be one of `Tools`; a plain `string` name, such as a built request's, is
+// checked when the request is sent.
+type CheckedChoice<Choice, Tools> = Choice extends { readonly type: "tool"; readonly name: infer Name }
+  ? string extends Name
+    ? unknown
+    : Name extends ToolNames<Tools>
+      ? unknown
+      : { readonly name: ToolNames<Tools> }
+  : unknown
+
+/** Exactly one of `prompt`, a single user message, or `messages`, the full conversation. */
+export type PromptOrMessages =
+  | { readonly prompt: Message.UserContentInput; readonly messages?: never }
+  | { readonly messages: ReadonlyArray<Message | Message.Input>; readonly prompt?: never }
+
+interface TextRequestFields<
+  Model extends LanguageModel,
+  Tools extends RequestTools = RequestTools,
+  Choice extends ToolChoice.Input = ToolChoice.Input,
+> extends BaseRequest<Model, NoInfer<LanguageModelProviderOptions<Model>>>,
+    GenerationOptionsFields {
+  readonly system?: string | SystemPart | ReadonlyArray<SystemPart>
+  /**
+   * Sent in array order. Pass `tool(...)` values or wire entries such as hosted provider tools. The same as a
+   * `Message.tools({ add: tools })` leading the history.
+   */
+  readonly tools?: Tools
+  /** A mode, or `{ type: "tool", name }` to force one of `tools`. A string is always a mode. */
+  readonly toolChoice?: Choice & CheckedChoice<NoInfer<Choice>, NoInfer<Tools>>
+  readonly cache?: CachePolicy
+  /** Stable cache affinity for protocols that support provider-managed prompt caching. */
+  readonly affinity?: string
+  /** Emit a `raw` event with each provider frame before the events parsed from it. */
+  readonly includeRaw?: boolean
+}
+
+/**
+ * An Effect Schema or a Standard Schema (Zod, Valibot, ArkType) decodes and types `object`; a raw JSON Schema leaves it
+ * `unknown`. A Standard Schema must also implement Standard JSON Schema, as tool inputs must.
+ */
+export type OutputSchema = ToolSchema<any> | StandardSchemaV1 | JsonSchema.JsonSchema
+
+export type OutputType<S extends OutputSchema> = S extends Schema.Top
+  ? Schema.Schema.Type<S>
+  : S extends StandardSchemaV1
+    ? StandardSchemaV1.InferOutput<S>
+    : unknown
+
+export type ObjectResponse<T> = TextResponse & { readonly object: T }
+
+/** Stream events for a request with `schema`: the `finish` event carries the decoded `object`. */
+export type ObjectEvent<T> = Exclude<StreamEvent, Finish> | (Finish & { readonly object: T })
+
+/** Loop events for a request with `schema`: the loop's `finish` event carries the decoded `object`. */
+export type LoopObjectEvent<T> = Exclude<StreamEvent, Finish> | (Finish & { readonly object?: T })
+
+/**
+ * Run one model call and return its assistant `message`, `usage` and `finish`. With `schema`, the model must answer
+ * through a forced tool call decoded into `object`; in `message` that call becomes the JSON text of the answer, so the
+ * message can go straight into the history.
+ */
+export function generate<
+  const Model extends LanguageModel,
+  S extends OutputSchema,
+  Tools extends RequestTools = RequestTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(
+  input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
+  options?: StreamOptions,
+): Effect.Effect<ObjectResponse<OutputType<S>>, AIError, AI.Service>
+export function generate<
+  const Model extends LanguageModel,
+  Tools extends RequestTools = RequestTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(
+  input: LLMRequestInput<Model, Tools, Choice>,
+  options?: StreamOptions,
+): Effect.Effect<TextResponse, AIError, AI.Service>
+export function generate(input: Input, options?: StreamOptions) {
+  return prepare(input).pipe(
+    Effect.flatMap(({ request, output }) =>
+      AI.Service.use((ai) => ai.generate(request, options)).pipe(
+        Effect.flatMap((response) =>
+          output === undefined
+            ? Effect.succeed(response)
+            : decodeObject(output, response).pipe(
+                Effect.map((object) => ({ ...response, message: answerAsText(response.message), object })),
+              ),
+        ),
+      ),
+    ),
+  )
+}
+
+/** Run one model call and return the text of its answer. */
+export const text = <
+  const Model extends LanguageModel,
+  Tools extends RequestTools = RequestTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(
+  input: LLMRequestInput<Model, Tools, Choice>,
+  options?: StreamOptions,
+) => generate(input, options).pipe(Effect.map((response) => Message.text(response.message)))
+
+/** Run one model call that must answer with `schema`, and return the decoded value. */
+export const object = <
+  const Model extends LanguageModel,
+  S extends OutputSchema,
+  Tools extends RequestTools = RequestTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(
+  input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
+  options?: StreamOptions,
+) => generate(input, options).pipe(Effect.map((response) => response.object))
+
+/**
+ * Stream one model call. The `finish` event carries the assistant `message` and `usage`; with `schema`, also the
+ * decoded `object`.
+ */
+export function stream<
+  const Model extends LanguageModel,
+  S extends OutputSchema,
+  Tools extends RequestTools = RequestTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(
+  input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
+  options?: StreamOptions,
+): Stream.Stream<ObjectEvent<OutputType<S>>, AIError, AI.Service>
+export function stream<
+  const Model extends LanguageModel,
+  Tools extends RequestTools = RequestTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(
+  input: LLMRequestInput<Model, Tools, Choice>,
+  options?: StreamOptions,
+): Stream.Stream<StreamEvent, AIError, AI.Service>
+export function stream(input: Input, options?: StreamOptions) {
+  return Stream.unwrap(
+    prepare(input).pipe(
+      Effect.map(({ request, output }) =>
+        stepStream(request, undefined, options, (step) =>
+          Stream.fromEffect(finishStep(step, step.response.usage, output)),
+        ),
+      ),
+    ),
+  )
+}
+
+export type LLMLoopInput<
+  Model extends LanguageModel = LanguageModel,
+  Tools extends LoopTools = LoopTools,
+  Choice extends ToolChoice.Input = ToolChoice.Input,
+> = Omit<TextRequestFields<Model, Tools, Choice>, "tools"> &
+  PromptOrMessages & {
+    readonly tools: Tools
+    /**
+     * Called after each step that has tool calls, with every step's response; returning `true` ends the loop without
+     * running them.
+     */
+    readonly until?: (state: { readonly steps: ReadonlyArray<TextResponse> }) => boolean
+  }
+
+/**
+ * Stream model calls, running the model's tool calls between them, until a step has no client-executed tool calls,
+ * hits the output token limit, or `until` returns `true`. Tool calls whose input is not valid JSON get an error result
+ * so the model can retry. A forced `toolChoice` applies to the first step only. Each step is wrapped in `step-start` and `step-finish`, which carry its step index and usage; one `finish` ends
+ * the loop with the final step's reason and `message` and the usage summed across steps. With `schema`, the model ends
+ * by calling the hidden answer tool, decoded into `object` on the `finish`; other tools called in that step still run.
+ */
+export function loop<
+  const Model extends LanguageModel,
+  S extends OutputSchema,
+  Tools extends LoopTools = LoopTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(
+  input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S },
+  options?: StreamOptions,
+): Stream.Stream<LoopObjectEvent<OutputType<S>>, AIError, AI.Service>
+export function loop<
+  const Model extends LanguageModel,
+  Tools extends LoopTools = LoopTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(input: LLMLoopInput<Model, Tools, Choice>, options?: StreamOptions): Stream.Stream<StreamEvent, AIError, AI.Service>
+export function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, options?: StreamOptions) {
+  const { tools, until, ...rest } = input
+  return Stream.unwrap(
+    prepare({ ...rest, tools }).pipe(
+      // Untyped callers may omit `tools`.
+      Effect.map(({ request, output }) =>
+        driveLoop(
+          { tools: runnableTools(tools ?? [], input.messages ?? []), until, output, options },
+          request,
+          [],
+          undefined,
+        ),
+      ),
+    ),
+  )
+}
+
+// Tools that `Message.tools(...)` adds run like top-level ones; a later change with the same name replaces or removes them.
+const runnableTools = (tools: LoopTools, messages: ReadonlyArray<Message | Message.Input>) =>
+  messages
+    .reduce<ReadonlyArray<Tool | ToolEntryInput>>(
+      (current, message) =>
+        message.role === "system" && message.tools !== undefined
+          ? foldTools(
+              current,
+              message.tools.add ?? [],
+              (message.tools.remove ?? []).map((item) => (typeof item === "string" ? item : item.name)),
+            )
+          : current,
+      tools,
+    )
+    .filter(isTool)
+
+export { collect, type Collected, type CollectResult } from "./loop.js"
+
+interface Step {
+  readonly response: LLMResponse
+  readonly finish: Finish
+}
+
+/**
+ * Stream one model call. Its `finish` is held back: `after` gets the completed step and streams what follows it.
+ * With `index`, the step's events are wrapped in `step-start` and `step-finish` carrying it. `step-start` waits for
+ * the step's first event, so a call that fails before producing any has none.
+ */
+const stepStream = (
+  request: LLMRequest,
+  index: number | undefined,
+  options: StreamOptions | undefined,
+  after: (step: Step) => Stream.Stream<StreamEvent, AIError, AI.Service>,
+): Stream.Stream<StreamEvent, AIError, AI.Service> =>
+  Stream.suspend(() => {
+    let state = ResponseFold.empty()
+    let finish: Finish | undefined
+    let started = false
+    return Stream.unwrap(AI.Service.useSync((ai) => ai.stream(request, options))).pipe(
+      Stream.tap((event) =>
+        Effect.sync(() => {
+          state = ResponseFold.reduce(state, event)
+          if (event.type === "finish") finish = event
+        }),
+      ),
+      Stream.filter((event) => event.type !== "finish"),
+      Stream.mapArray((events) => {
+        if (index === undefined || started) return events
+        started = true
+        return [StreamEvent.stepStart({ index }), ...events]
+      }),
+      Stream.mapError((error) => withPartial(error, ResponseFold.partial(state))),
+      Stream.concat(
+        Stream.suspend(() => {
+          const response = ResponseFold.complete(state)
+          if (!response || !finish) return Stream.empty
+          const next = after({ response, finish })
+          if (index === undefined) return next
+          const stepFinish = StreamEvent.stepFinish({
+            ...ResponseFold.finish(finish),
+            index,
+            usage: finish.usage,
+            providerMetadata: finish.providerMetadata,
+          })
+          return Stream.concat(
+            Stream.fromIterable(started ? [stepFinish] : [StreamEvent.stepStart({ index }), stepFinish]),
+            next,
+          )
+        }),
+      ),
+    )
+  })
+
+/** The `finish` that ends a stream or loop: the final step's `message`, the given `usage`, and the decoded `object`. */
+const finishStep = (
+  step: Step,
+  usage: Usage | undefined,
+  output: Tool | undefined,
+): Effect.Effect<StreamEvent, AIError> => {
+  const event: Finish = { ...step.finish, usage, message: step.response.message }
+  if (output === undefined) return Effect.succeed(event)
+  return decodeObject(output, stepResult(step.response)).pipe(
+    Effect.map((object) => ({ ...event, message: answerAsText(step.response.message), object })),
+  )
+}
+
+interface LoopContext {
+  readonly tools: ReadonlyArray<Tool>
+  readonly until: LLMLoopInput["until"]
+  readonly output: Tool | undefined
+  readonly options: StreamOptions | undefined
+}
+
+const driveLoop = (
+  context: LoopContext,
+  request: LLMRequest,
+  steps: ReadonlyArray<TextResponse>,
+  usage: Usage | undefined,
+): Stream.Stream<StreamEvent, AIError, AI.Service> =>
+  stepStream(request, steps.length, context.options, (step) => {
+    const total = addUsage(usage, step.response.usage)
+    const calls = pendingCalls(step.response, context.output && OBJECT_TOOL)
+    const done = [...steps, stepResult(step.response)]
+    const output = context.output
+    // An answer alongside other calls ends the loop too, once every call in the step has its result. An answer with
+    // invalid JSON input has an error instead of a result, and the model retries it.
+    if (output !== undefined && calls.some((item) => item.call.name === OBJECT_TOOL && item.result !== undefined))
+      return Stream.unwrap(
+        decodeObject(output, stepResult(step.response)).pipe(
+          Effect.flatMap((object) =>
+            runTools(context.tools, calls).pipe(
+              Effect.map((results) => {
+                const finish: Finish = { ...step.finish, usage: total, message: stepAssistant(step.response, calls) }
+                return Stream.fromIterable([...results.flatMap((result) => result.events), { ...finish, object }])
+              }),
+            ),
+          ),
+        ),
+      )
+    if (calls.length === 0 || context.until?.({ steps: done }))
+      return Stream.fromEffect(finishStep(step, total, calls.length === 0 ? context.output : undefined))
+    return Stream.unwrap(
+      runTools(context.tools, calls).pipe(
+        Effect.map((results) =>
+          Stream.fromIterable(results.flatMap((result) => result.events)).pipe(
+            Stream.concat(
+              driveLoop(
+                context,
+                nextRequest(request, step.response, calls, results, context.output !== undefined),
+                done,
+                total,
+              ),
+            ),
+          ),
+        ),
+      ),
+    )
+  })
+
+const OBJECT_TOOL = "generate_object"
+
+type Input = LLMRequestInput & { readonly schema?: OutputSchema }
+
+// `schema` adds a hidden tool whose input is the answer. With other tools the model only has to call some tool.
+const prepare = (input: Input) => {
+  const { schema, ...rest } = input
+  return tryRequest(() => {
+    const description = "Return the structured result by calling this tool."
+    const output: Tool | undefined =
+      schema === undefined ? undefined : tool({ name: OBJECT_TOOL, description, input: schema })
+    const tools = rest.tools ?? []
+    const built = request(
+      output === undefined
+        ? rest
+        : {
+            ...rest,
+            tools: [...tools, output],
+            toolChoice: tools.length === 0 ? { type: "tool", name: OBJECT_TOOL } : { type: "required" },
+          },
+    )
+    const duplicate = built.tools.find(
+      (entry, index) => built.tools.findIndex((other) => other.name === entry.name) !== index,
+    )
+    if (duplicate) throw new Error(`Duplicate tool name: ${duplicate.name}`)
+    return { request: built, output }
+  })
+}
+
+const stepResult = (response: LLMResponse) => ResponseFold.result(response.message, response.usage, response.finish)
+
+// The answer tool's call becomes the JSON text a native JSON mode would have written, in the same place, so the
+// history holds the answer without a tool call that never gets a result.
+const answerAsText = (message: AssistantMessage) =>
+  new AssistantMessage({
+    ...message,
+    content: message.content.map((part) =>
+      part.type === "tool-call" && part.name === OBJECT_TOOL ? TextPart.make(encodeJson(part.input)) : part,
+    ),
+  })
+
+const decodeObject = (output: Tool, response: TextResponse) => {
+  const call = Message.toolCalls(response.message).find((part) => part.name === OBJECT_TOOL)
+  const invalid = (message: string, cause?: unknown) =>
+    new AIError({ reason: new InvalidProviderOutputError({ message, cause }), partial: response })
+  // A cut-off call arrives with truncated or empty input, so its decode error would hide the real cause.
+  if (response.finish.reason === "length")
+    return Effect.fail(invalid("output hit the token limit before the forced tool call completed"))
+  if (call)
+    return compiled(output)
+      .decode(call.input)
+      .pipe(Effect.mapError((error) => invalid(`schema decode failed: ${error.message}`, error)))
+  return Effect.fail(invalid(`model did not call the forced \`${OBJECT_TOOL}\` tool`))
+}
+
+/** Normalize text request input into a plain `LLMRequest`, with `prompt` turned into the one user message. */
+export const request = <
+  const Model extends LanguageModel,
+  Tools extends RequestTools = RequestTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(
+  input: LLMRequestInput<Model, Tools, Choice>,
+): LLMRequest<Model> => {
+  if ((input.prompt === undefined) === (input.messages === undefined))
+    throw new AIError({
+      reason: new InvalidRequestError({ message: "Pass exactly one of `prompt` or `messages`, not both or neither" }),
+    })
+  return {
+    model: input.model,
+    system: systemParts(input.system),
+    messages: input.prompt === undefined ? (input.messages ?? []).map(Message.make) : [Message.user(input.prompt)],
+    tools: input.tools?.map(toEntry) ?? [],
+    toolChoice: input.toolChoice === undefined ? undefined : toolChoice(input.toolChoice),
+    ...mergeGeneration(input),
+    providerOptions: input.providerOptions,
+    http: input.http,
+    cache: input.cache,
+    affinity: input.affinity,
+    includeRaw: input.includeRaw,
+  }
+}
+
+// A string is always a mode, so a tool named `auto` can only be forced with `{ type: "tool", name: "auto" }`.
+const toolChoice = (input: ToolChoice.Input): ToolChoice => {
+  if (typeof input !== "string") return input
+  if (input === "auto" || input === "none" || input === "required") return { type: input }
+  throw new AIError({
+    reason: new InvalidRequestError({
+      message: `Unknown tool choice mode "${input}"; force a tool with { type: "tool", name: "${input}" }`,
+    }),
+  })
+}
+
+const systemParts = (input: TextRequestFields<LanguageModel>["system"]): ReadonlyArray<SystemPart> => {
+  if (input === undefined) return []
+  if (typeof input === "string") return [SystemPart.make(input)]
+  return "type" in input ? [input] : [...input]
+}
+
+/** Compact a text request: a replacement window, or a checkpoint with `mechanism: "trigger"`. */
+export function compact(
+  input: CheckpointRequest,
+  options: TriggerCompactOptions,
+): Effect.Effect<CompactionCheckpointResponse, AIError, AI.Service>
+export function compact(
+  input: CompactionRequest,
+  options?: EndpointCompactOptions,
+): Effect.Effect<CompactionResponse, AIError, AI.Service>
+export function compact(
+  input: CheckpointRequest | CompactionRequest,
+  options?: EndpointCompactOptions | TriggerCompactOptions,
+) {
+  return tryRequest(() => request<LanguageModel>(input)).pipe(
+    Effect.flatMap((normalized) => compactRequest(normalized, options)),
+  )
+}
+
+/** Compact through `AI` for `options.mechanism`, failing typed when the request's route does not support it. */
+const compactRequest = (
+  request: LLMRequest,
+  options?: EndpointCompactOptions | TriggerCompactOptions,
+): Effect.Effect<CompactionResponse | CompactionCheckpointResponse, AIError, AI.Service> =>
+  Effect.gen(function* () {
+    const client = yield* AI.Service
+    if (options?.mechanism === "trigger" && canCompact(request, options)) return yield* client.compact(request, options)
+    if ((options?.mechanism === undefined || options.mechanism === "endpoint") && canCompact(request))
+      return yield* client.compact(request, options)
+    return yield* unsupportedCompaction(request.model, options?.mechanism)
+  })
+
+export { canCompact }
+
+export * as Text from "./text.js"

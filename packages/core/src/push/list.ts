@@ -80,25 +80,10 @@ const decodeStored = Schema.decodeUnknownOption(Stored)
 const decodeSettings = Schema.decodeUnknownOption(Push.Settings)
 const decodeBell = Schema.decodeUnknownOption(Push.Bell)
 
-/** The production and dev notification relays, the origins a phone's callback URL may be on by default. */
-export const relays = ["https://opencode-notify-relay.anomalyco.workers.dev", "https://notify.dev.opencode.ai"]
-
-export const Options = Schema.Struct({
-  /** More relay origins to allow, for phone apps that run their own relay. Never read from project config. */
-  relays: Schema.optional(Schema.Array(Schema.String)),
-})
-export type Options = typeof Options.Type
-
-// The token is base64url, the only characters the relay routes.
-const notifyPath = /^\/v2\/notify\/[A-Za-z0-9_-]+$/
-
-const validURL = (callbackURL: string, allowed: ReadonlyArray<string>) => {
+const validURL = (callbackURL: string) => {
   const url = URL.parse(callbackURL)
-  if (!url || url.href !== callbackURL) return false
-  if (url.protocol !== "https:") return false
-  if (url.username || url.password || url.search || url.hash) return false
-  if (!allowed.includes(url.origin)) return false
-  return notifyPath.test(url.pathname)
+  if (!url || url.protocol !== "https:") return false
+  return !url.username && !url.password
 }
 
 const liveBells = (bells: Record<string, Push.Bell>, now: number) => {
@@ -121,13 +106,12 @@ export const toDevice = (stored: Stored): Push.Device => ({
   time: { created: stored.createdAt, updated: stored.updatedAt },
 })
 
-const make = (options?: Options) =>
+const layer = Layer.effect(
+  Service,
   Effect.gen(function* () {
     const kv = yield* KV.Service
     const bus = yield* Bus.Service
     const lock = Semaphore.makeUnsafe(1)
-    // Compared as origins, so an entry written with a trailing slash still matches.
-    const allowed = [...relays, ...(options?.relays ?? []).flatMap((relay) => URL.parse(relay)?.origin ?? [])]
 
     const changed = bus.publish(Push.Event.Updated, {}, { global: true }).pipe(Effect.asVoid)
 
@@ -180,8 +164,8 @@ const make = (options?: Options) =>
 
     const register = Effect.fn("PushList.register")(function* (id: Push.DeviceID, input: Push.Register) {
       const now = yield* Clock.currentTimeMillis
-      if (!validURL(input.callbackURL, allowed))
-        return yield* new InvalidError({ reason: "callbackURL must be a /v2/notify/ URL on a notification relay" })
+      if (!validURL(input.callbackURL))
+        return yield* new InvalidError({ reason: "callbackURL must be an https URL with no username or password" })
       if (input.expiresAt <= now) return yield* new InvalidError({ reason: "expiresAt must be in the future" })
 
       const existing = Option.filter(yield* readDevice(id), (stored) => stored.expiresAt > now)
@@ -372,10 +356,7 @@ const make = (options?: Options) =>
       info: () => lock.withPermit(info()),
       targets: () => lock.withPermit(targets()),
     })
-  })
+  }),
+)
 
-export function configured(options?: Options) {
-  return makeGlobalNode({ service: Service, layer: Layer.effect(Service, make(options)), deps: [Bus.node, KV.node] })
-}
-
-export const node = configured()
+export const node = makeGlobalNode({ service: Service, layer, deps: [Bus.node, KV.node] })

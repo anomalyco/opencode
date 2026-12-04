@@ -6,14 +6,13 @@ import {
   AIError,
   type ContentPart,
   InvalidProviderOutputError,
-  isContextOverflow,
   type LLMRequest,
   Message,
   type ToolEntry,
   UnknownProviderError,
   type Usage,
 } from "@opencode/ai/effect"
-import type { StreamOptions } from "@opencode/ai/route"
+import type { StreamOptions } from "@opencode/ai/internal"
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
 import type { SessionError } from "@opencode/schema/session-error"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -366,7 +365,7 @@ export const layer = Layer.effect(
       const ceiling = calculateCeiling(context.model.limit, settings.buffer)
       const estimate = given ?? estimatePrompt(context)
       const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
-      const cycleStart = first?.type === "assistant" ? measuredPromptTokens(first) : 0
+      const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
       if (total(estimate) < ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2)) return
 
       const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
@@ -625,7 +624,7 @@ export const layer = Layer.effect(
             .compact(request, { mechanism: "endpoint", http: prepared.options.http })
             .pipe(Effect.flatMap((response) => toResult(response.replacement, response.usage)))
         }
-        return unsupported(`Native compaction is not supported for ${request.model.provider}/${request.model.route.id}`)
+        return unsupported(`Native compaction is not supported for ${request.model.provider}/${request.model.api.name}`)
       }
 
       return yield* deliver(trigger, prepared, budget, send)
@@ -702,14 +701,14 @@ export const layer = Layer.effect(
         const cause = attempt.failure
         if (!(cause instanceof AIError)) return yield* Effect.fail(cause)
         const error = toSessionError(cause)
-        const tooLarge = cause.reason._tag === "InvalidRequest" && cause.reason.classification === "payload-too-large"
+        const tooLarge = cause.details.kind === "payload-too-large"
 
         if (tooLarge && (request === prepared.request || request === shrink.history)) {
           asText = true
           continue
         }
 
-        if (tooLarge || isContextOverflow(cause)) {
+        if (tooLarge || cause.details.kind === "context-overflow") {
           const step = SHRINK_STEPS[rejections]
           if (step === undefined) return yield* Effect.fail<Failure>({ error })
           rejected ??= size ? total(size) : estimateRequest(request)
@@ -728,7 +727,7 @@ export const layer = Layer.effect(
           agent: context.agent.id,
           model: context.model.ref,
           hook: prepared.retry,
-          retry: SessionRunnerRetry.isRetryable(cause),
+          retry: cause.isRetryable,
         })
         if (!decision.retry) return yield* Effect.fail<Failure>({ error })
         yield* Effect.sleep(decision.delay)
@@ -930,12 +929,7 @@ export const layer = Layer.effect(
       Effect.gen(function* () {
         if (!usage) return
         record(usage)
-        yield* bus.publish(SessionEvent.UsageRecorded, {
-          sessionID,
-          source: "compaction",
-          cost: usage.cost,
-          tokens: usage.tokens,
-        })
+        yield* bus.publish(SessionEvent.UsageRecorded, { sessionID, source: "compaction", ...usage })
       })
 
     const publish = Effect.fnUntraced(function* (
@@ -946,7 +940,6 @@ export const layer = Layer.effect(
       const sessionID = context.session.id
       const reason = trigger.reason === "manual" ? "manual" : "auto"
       const usage = spent.get(sessionID)
-      const billed = usage ? { cost: usage.cost, tokens: usage.tokens } : undefined
 
       if ("error" in outcome) {
         yield* bus.publish(SessionEvent.Compaction.Failed, {
@@ -954,7 +947,7 @@ export const layer = Layer.effect(
           reason,
           inputID: trigger.reason === "manual" ? trigger.inputID : undefined,
           error: outcome.error,
-          ...billed,
+          ...usage,
         })
         return { status: "failed", error: outcome.error }
       }
@@ -977,7 +970,7 @@ export const layer = Layer.effect(
           model: context.model.ref,
           native: outcome.native,
           text: outcome.text,
-          ...billed,
+          ...usage,
         },
         { metadata },
       )
@@ -1036,9 +1029,6 @@ const tailLimit = (budget: number) => Math.floor(budget * PRECOMPUTED_TAIL_SHARE
 
 const promptTokens = (tokens: { input: number; cache: { read: number; write: number } }) =>
   tokens.input + tokens.cache.read + tokens.cache.write
-
-const measuredPromptTokens = (message: SessionMessage.Assistant) =>
-  message.contextTokens ?? (message.tokens ? promptTokens(message.tokens) : 0)
 
 const DURATION_UNITS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }
 
@@ -1202,7 +1192,7 @@ export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
 
   const tokens = anchor.tokens
   return {
-    measured: measuredPromptTokens(anchor) + tokens.output + tokens.reasoning,
+    measured: tokens.input + tokens.cache.read + tokens.cache.write + tokens.output + tokens.reasoning,
     estimated: unmeasured.reduce((sum, message) => sum + estimateMessage(message), 0),
   }
 }
@@ -1246,7 +1236,7 @@ const hasMeasuredPrompt = (message: SessionMessage.Info, model: SessionContext.L
   message.model.providerID === model.providerID &&
   !message.error &&
   message.tokens !== undefined &&
-  measuredPromptTokens(message) > 0
+  promptTokens(message.tokens) > 0
 
 /** The prompt size, only while the model, variant and agent that were measured still match; they shape the request. */
 const measuredPrompt = (context: SessionContext.Loaded) => {

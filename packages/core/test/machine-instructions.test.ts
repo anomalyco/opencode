@@ -30,7 +30,9 @@ const layer = (overrides: string, list: () => Machines.Info[], environment?: Env
   AppNodeBuilder.build(MachineInstructions.node, [
     flag(overrides),
     environment ? Environment.node.replace(Layer.succeed(Environment.Service, environment)) : localLocation,
-    Machines.node.replace(Layer.mock(Machines.Service, { list: () => Effect.succeed(list()) })),
+    Machines.node.replace(
+      Layer.mock(Machines.Service, { list: () => Effect.succeed(list()), caseInsensitive: () => undefined }),
+    ),
   ])
 
 const load = Effect.gen(function* () {
@@ -89,7 +91,7 @@ describe("MachineInstructions", () => {
       expect(bareInitialized.text).toBe(
         [
           "Other machines are available: box, pro.",
-          "Name one in a path, as in box:/work/file, for the read, write, edit and patch tools, and as the shell tool's workdir to run a command there. A machine path is absolute or starts with ~/ for that machine's home. grep and glob cannot search another machine; run a search command there with the shell tool instead. A machine may be offline; the tool says so when it is.",
+          "Name one in a path, as in box:/work/file, for the read, write, edit and patch tools, and as the shell tool's workdir to run a command there. Only these listed machines can be named in paths; use the shell tool (such as ssh) for any other host. A machine path is absolute or starts with ~/ for that machine's home. grep and glob cannot search another machine; run a search command there with the shell tool instead. A machine may be offline; the tool says so when it is.",
         ].join("\n"),
       )
     }),
@@ -110,7 +112,7 @@ describe("MachineInstructions", () => {
       expect(initialized.text).toBe(
         [
           "Other machines are available: box, pro.",
-          "Name one in a path, as in box:/work/file, for the read, write, edit and patch tools, and as the shell tool's workdir to run a command there. A machine path is absolute or starts with ~/ for that machine's home. grep and glob cannot search another machine; run a search command there with the shell tool instead. A machine may be offline; the tool says so when it is.",
+          "Name one in a path, as in box:/work/file, for the read, write, edit and patch tools, and as the shell tool's workdir to run a command there. Only these listed machines can be named in paths; use the shell tool (such as ssh) for any other host. A machine path is absolute or starts with ~/ for that machine's home. grep and glob cannot search another machine; run a search command there with the shell tool instead. A machine may be offline; the tool says so when it is.",
         ].join("\n"),
       )
     }).pipe(Effect.provide(layer("machines", () => [machine("pro"), machine("box")]))),
@@ -158,7 +160,7 @@ describe("MachineInstructions", () => {
         [
           "The available machines have changed. This list supersedes the previous available machines list.",
           "Other machines are available: gpu.",
-          "Name one in a path, as in gpu:/work/file, for the read, write, edit and patch tools, and as the shell tool's workdir to run a command there. A machine path is absolute or starts with ~/ for that machine's home. grep and glob cannot search another machine; run a search command there with the shell tool instead. A machine may be offline; the tool says so when it is.",
+          "Name one in a path, as in gpu:/work/file, for the read, write, edit and patch tools, and as the shell tool's workdir to run a command there. Only these listed machines can be named in paths; use the shell tool (such as ssh) for any other host. A machine path is absolute or starts with ~/ for that machine's home. grep and glob cannot search another machine; run a search command there with the shell tool instead. A machine may be offline; the tool says so when it is.",
           "These machines can't be used until someone acts on that machine or this server: pro.",
         ].join("\n"),
       )

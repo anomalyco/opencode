@@ -987,7 +987,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode verbunden",
   "provider.connect.console.noModels":
     "Ihr Konto ist verbunden, aber dieser Console-Arbeitsbereich hat keine verfügbaren Modelle. Prüfen Sie die Einrichtung in Console und aktualisieren Sie dann.",
-  "provider.connect.console.modelsLoading": "Ihre Modelle werden noch geladen. Aktualisieren Sie, um erneut zu prüfen.",
   "provider.connect.console.refresh": "Modelle aktualisieren",
   "provider.connect.console.openingBrowser": "Browser wird geöffnet",
   "provider.connect.remote.label": "auf {{server}}",
@@ -1415,8 +1414,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Jetzt wird {{account}} verwendet.",
   "settings.providers.account.removed.title": "{{account}} entfernt",
   "settings.providers.account.removed.description": "{{provider}} verwendet dieses Konto nicht mehr.",
-  "settings.providers.console.available.one": "{{count}} Anbieter verfügbar",
-  "settings.providers.console.available.other": "{{count}} Anbieter verfügbar",
   "settings.providers.tag.account": "Konto",
   "settings.models.enableAll": "Alle Modelle aktivieren",
   "settings.models.disableAll": "Alle Modelle deaktivieren",

@@ -977,8 +977,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode savienots",
   "provider.connect.console.noModels":
     "Jūsu konts ir savienots, bet šajā Console darbvietā nav pieejamu modeļu. Pārbaudiet tās iestatījumus pakalpojumā Console un pēc tam atsvaidziniet.",
-  "provider.connect.console.modelsLoading":
-    "Jūsu modeļi joprojām tiek ielādēti. Atsvaidziniet, lai pārbaudītu vēlreiz.",
   "provider.connect.console.refresh": "Atsvaidzināt modeļus",
   "provider.connect.console.openingBrowser": "Atver pārlūkprogrammu",
   "provider.connect.remote.label": "serverī {{server}}",
@@ -1406,9 +1404,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Tagad tiek izmantots {{account}}.",
   "settings.providers.account.removed.title": "{{account}} noņemts",
   "settings.providers.account.removed.description": "{{provider}} vairs neizmantos šo kontu.",
-  "settings.providers.console.available.zero": "Pieejami {{count}} nodrošinātāji",
-  "settings.providers.console.available.one": "Pieejams {{count}} nodrošinātājs",
-  "settings.providers.console.available.other": "Pieejami {{count}} nodrošinātāji",
   "settings.providers.tag.account": "Konts",
   "settings.models.enableAll": "Iespējot visus modeļus",
   "settings.models.disableAll": "Atspējot visus modeļus",

@@ -147,7 +147,10 @@ export class Asset {
     return { mime, base64, dataUrl: `data:${mime};base64,${base64}` }
   }
 
-  /** Decoded payload; downloads `url` sources through the request executor and caches the result. */
+  /**
+   * Decoded payload; downloads `url` sources through the request executor and caches the result. Effect API: from
+   * `@opencode/ai`, use `ai.bytes(asset)`.
+   */
   bytes(): Effect.Effect<Uint8Array, AIError, Service> {
     return Effect.suspend(() => {
       const source = this.source
@@ -165,13 +168,17 @@ export class Asset {
     })
   }
 
-  /** The payload as a byte stream; `url` sources stream from the network without being buffered or cached. */
+  /**
+   * The payload as a byte stream; `url` sources stream from the network without being buffered or cached. Effect API:
+   * from `@opencode/ai`, use `ai.chunks(asset)`.
+   */
   stream(): Stream.Stream<Uint8Array, AIError, Service> {
     const source = this.source
     if (source.type !== "url" || this.#bytes !== undefined) return Stream.fromEffect(this.bytes())
     return Stream.unwrap(downloadStream(source, this.headers, this.middleware))
   }
 
+  /** Effect API: from `@opencode/ai`, use `ai.base64(asset)`. */
   base64(): Effect.Effect<string, AIError, Service> {
     return Effect.suspend(() => {
       const source = this.source
@@ -181,6 +188,7 @@ export class Asset {
     })
   }
 
+  /** Effect API: from `@opencode/ai`, use `ai.dataUrl(asset)`. */
   dataUrl(): Effect.Effect<string, AIError, Service> {
     return this.base64().pipe(Effect.map((data) => `data:${this.mediaType};base64,${data}`))
   }
@@ -198,7 +206,10 @@ export class Asset {
     }
   }
 
-  /** Pull `url` sources into owned bytes before the URL expires. Inline sources return themselves. */
+  /**
+   * Pull `url` sources into owned bytes before the URL expires. Inline sources return themselves. Effect API: from
+   * `@opencode/ai`, use `ai.materialize(asset)`.
+   */
   materialize(): Effect.Effect<Asset, AIError, Service> {
     if (this.source.type === "bytes" || this.source.type === "base64") return Effect.succeed(this)
     return this.bytes().pipe(

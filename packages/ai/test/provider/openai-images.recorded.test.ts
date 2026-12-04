@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
 import { ai, ImageEvent, Media } from "../../src/effect.js"
-import { OpenAI } from "../../src/providers.js"
+import { OpenAI } from "../../src/providers/openai.js"
 import { dimensions } from "../lib/image.js"
 import { recordedTests } from "../recorded-test.js"
 
-const model = OpenAI.configure({
+const model = OpenAI.openai({
   apiKey: process.env.OPENAI_API_KEY ?? "fixture",
-}).image("gpt-image-1-mini")
+}).model("gpt-image-1-mini", { api: "openai-images" })
 
 const recorded = recordedTests({
   prefix: "openai-images",
@@ -82,7 +82,11 @@ describe("OpenAI Images recorded", () => {
       expect(image?.image.info).toEqual({ format: "jpeg", width: 1024, height: 1024 })
       expect(dimensions(yield* image!.image.bytes())).toEqual({ width: 1024, height: 1024 })
       const finish = events.find((event) => event.type === "finish")
-      expect(finish?.usage).toMatchObject({ type: "tokens" })
+      expect(finish?.usage).toMatchObject({
+        inputTokens: expect.any(Number),
+        outputTokens: expect.any(Number),
+        image: { output: { tokens: expect.any(Number) } },
+      })
       expect(finish?.providerMetadata).toEqual({
         openai: { outputFormat: "jpeg", size: "1024x1024", quality: "low", background: "opaque" },
       })

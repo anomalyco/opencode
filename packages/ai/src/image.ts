@@ -1,16 +1,9 @@
 import { Effect, Schema, Stream } from "effect"
-import { ProgressEvent, type AwaitOptions, type Reason, type Status } from "./generation.js"
+import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./generation.js"
 import { Media } from "./media.js"
 import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
-import {
-  AIError,
-  MediaUsage,
-  ProviderMetadata,
-  ProviderOptions,
-  type OpenString,
-  type BaseRequest,
-} from "./schema/index.js"
+import { AIError, ProviderMetadata, ProviderOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
 import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
@@ -106,22 +99,13 @@ export type ImageRequestInput<Model extends ImageModel = ImageModel> = Omit<
 // ---------------------------------------------------------------------------
 
 /** A submitted generation on a queued route. Store `id` with the model to read the job later, from any process. */
-export interface ImageJob {
-  /** The provider's job ID. */
-  readonly id: string
-}
+export type ImageJob = Job
 
-export interface ImageStatus {
-  readonly status: Status
-  /** Set when `status` is `error`. */
-  readonly reason?: Reason
-  /** 0..1, only when the provider reports progress. */
-  readonly progress?: number
-}
+export type ImageStatus = Status
 
 export class ImageResponse extends Schema.Class<ImageResponse>("Image.Response")({
   images: Schema.Array(Media.AssetSchema),
-  usage: Schema.optional(MediaUsage),
+  usage: Schema.optional(Usage),
   providerMetadata: Schema.optional(ProviderMetadata),
 }) {}
 
@@ -140,7 +124,7 @@ export const ImageOutputEvent = Schema.Struct({
 
 export const ImageFinishEvent = Schema.Struct({
   type: Schema.tag("finish"),
-  usage: Schema.optional(MediaUsage),
+  usage: Schema.optional(Usage),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "Image.Event.Finish" })
 

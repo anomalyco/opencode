@@ -2,7 +2,6 @@ import { describe, expect } from "bun:test"
 import { Effect, Ref, Schema, Stream } from "effect"
 import { HttpClientRequest } from "effect/http"
 import {
-  AI,
   ai,
   AIError,
   LanguageModel,
@@ -21,7 +20,7 @@ import * as OpenAICompatible from "../../src/providers/openai-compatible.js"
 import * as XAI from "../../src/providers/xai.js"
 import * as OpenAIChat from "../../src/protocols/openai-chat.js"
 import { ProviderShared } from "../../src/protocols/shared.js"
-import { Auth } from "../../src/route.js"
+import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse, systemError, truncatedStream } from "../lib/http.js"
@@ -33,9 +32,15 @@ const TargetJson = Schema.fromJsonString(Schema.Unknown)
 const encodeJson = Schema.encodeSync(TargetJson)
 const decodeJson = Schema.decodeUnknownSync(TargetJson)
 
-const model = OpenAIChat.route
-  .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-  .model({ id: "gpt-4o-mini" })
+const model = LanguageModel.make({
+  id: "gpt-4o-mini",
+  provider: "openai",
+  api: OpenAIChat.api.with({
+    baseURL: "https://api.openai.test/v1/",
+    auth: Auth.bearer("test"),
+    metadataKey: "openai",
+  }),
+})
 
 const request = ai.request({
   model,
@@ -109,7 +114,10 @@ describe("OpenAI Chat route", () => {
 
   it.effect("sends store only to OpenAI and Azure unless compatibility opts in", () =>
     Effect.gen(function* () {
-      const compatible = OpenAICompatible.configure({ baseURL: "https://api.compatible.test/v1", apiKey: "test" })
+      const compatible = OpenAICompatible.openaiCompatible({
+        baseURL: "https://api.compatible.test/v1",
+        apiKey: "test",
+      })
       const omitted = yield* compileRequest(
         ai.request({
           model: compatible.model("compatible-model"),
@@ -127,7 +135,7 @@ describe("OpenAI Chat route", () => {
       )
       const openaiHost = yield* compileRequest(
         ai.request({
-          model: OpenAICompatible.configure({ baseURL: "https://api.openai.com/v1", apiKey: "test" }).model(
+          model: OpenAICompatible.openaiCompatible({ baseURL: "https://api.openai.com/v1", apiKey: "test" }).model(
             "gpt-4o-mini",
           ),
           prompt: "Hello",
@@ -135,8 +143,9 @@ describe("OpenAI Chat route", () => {
       )
       const azure = yield* compileRequest(
         ai.request({
-          model: Azure.configure({ baseURL: "https://opencode-test.openai.azure.com/openai/", apiKey: "test" }).chat(
+          model: Azure.azure({ baseURL: "https://opencode-test.openai.azure.com/openai/", apiKey: "test" }).model(
             "gpt-4o-mini",
+            { api: "chat-completions" },
           ),
           prompt: "Hello",
         }),
@@ -323,7 +332,9 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).chat("gpt-4o-mini"),
+          model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4o-mini", {
+            api: "chat-completions",
+          }),
           prompt: "think",
           providerOptions: { reasoningEffort: "max" },
         }),
@@ -338,7 +349,9 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).chat("gpt-4o-mini"),
+          model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4o-mini", {
+            api: "chat-completions",
+          }),
           prompt: "think",
           providerOptions: { store: true, reasoningEffort: "max", topLogprobs: 25 },
         }),
@@ -353,7 +366,9 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).chat("gpt-5-nano"),
+          model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-5-nano", {
+            api: "chat-completions",
+          }),
           prompt: "Hello",
           tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
           providerOptions: {
@@ -407,9 +422,12 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: OpenAIChat.route
-            .with({ endpoint: { baseURL: "https://api.compatible.test/v1" }, auth: Auth.bearer("test") })
-            .model({ id: "compatible-model", capabilities: { cache: { affinity: true } } }),
+          model: LanguageModel.make({
+            id: "compatible-model",
+            provider: "openai",
+            api: OpenAIChat.api.with({ baseURL: "https://api.compatible.test/v1", auth: Auth.bearer("test") }),
+            capabilities: { cache: { affinity: true } },
+          }),
           prompt: "Hello",
           affinity: "session_123",
         }),
@@ -423,7 +441,7 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: OpenAICompatible.configure({ baseURL: "https://api.compatible.test/v1", apiKey: "test" }).model(
+          model: OpenAICompatible.openaiCompatible({ baseURL: "https://api.compatible.test/v1", apiKey: "test" }).model(
             "compatible-model",
           ),
           prompt: "Hello",
@@ -439,7 +457,7 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: OpenAICompatible.configure({
+          model: OpenAICompatible.openaiCompatible({
             baseURL: "https://api.compatible.test/v1",
             apiKey: "test",
           }).model("compatible-model"),
@@ -468,28 +486,32 @@ describe("OpenAI Chat route", () => {
   )
 
   it.effect("maps the xAI Chat prompt cache key to conversation affinity header only", () =>
-    AI.generate(
-      ai.request({
-        model: XAI.configure({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).chat("grok-4.5"),
-        prompt: "Hello",
-        affinity: "session_123",
-      }),
-    ).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-            expect(web.headers.get("x-grok-conv-id")).toBe("session_123")
-            const body = decodeJson(yield* Effect.promise(() => web.text()))
-            // Chat uses the header; prompt_cache_key is Responses-only.
-            expect(ProviderShared.isRecord(body) ? body.prompt_cache_key : undefined).toBeUndefined()
-            return input.respond(sseEvents(deltaChunk({}, "stop")), {
-              headers: { "content-type": "text/event-stream" },
-            })
+    ai
+      .generate(
+        ai.request({
+          model: XAI.xai({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).model("grok-4.5", {
+            api: "chat-completions",
           }),
+          prompt: "Hello",
+          affinity: "session_123",
+        }),
+      )
+      .pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+              expect(web.headers.get("x-grok-conv-id")).toBe("session_123")
+              const body = decodeJson(yield* Effect.promise(() => web.text()))
+              // Chat uses the header; prompt_cache_key is Responses-only.
+              expect(ProviderShared.isRecord(body) ? body.prompt_cache_key : undefined).toBeUndefined()
+              return input.respond(sseEvents(deltaChunk({}, "stop")), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
         ),
       ),
-    ),
   )
 
   it.effect("passes through custom OpenAI-compatible reasoning effort strings", () =>
@@ -507,82 +529,89 @@ describe("OpenAI Chat route", () => {
   )
 
   it.effect("adds native query params to the Chat Completions URL", () =>
-    AI.generate({
-      ...request,
-      model: LanguageModel.update(model, {
-        route: model.route.with({ endpoint: { query: { "api-version": "v1" } } }),
-      }),
-    }).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-            expect(web.url).toBe("https://api.openai.test/v1/chat/completions?api-version=v1")
-            return input.respond(sseEvents(deltaChunk({}, "stop")), {
-              headers: { "content-type": "text/event-stream" },
-            })
-          }),
+    ai
+      .generate({
+        ...request,
+        model: LanguageModel.update(model, {
+          api: model.api.with({ query: { "api-version": "v1" } }),
+        }),
+      })
+      .pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+              expect(web.url).toBe("https://api.openai.test/v1/chat/completions?api-version=v1")
+              return input.respond(sseEvents(deltaChunk({}, "stop")), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
         ),
       ),
-    ),
   )
 
   it.effect("uses Azure api-key header for static OpenAI Chat keys", () =>
-    AI.generate({
-      ...request,
-      model: Azure.configure({
-        baseURL: "https://opencode-test.openai.azure.com/openai/",
-        apiKey: "azure-key",
-        http: { headers: { authorization: "Bearer stale" } },
-      }).chat("gpt-4o-mini"),
-    }).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-            expect(web.url).toBe("https://opencode-test.openai.azure.com/openai/v1/chat/completions?api-version=v1")
-            expect(web.headers.get("api-key")).toBe("azure-key")
-            expect(web.headers.get("authorization")).toBeNull()
-            return input.respond(sseEvents(deltaChunk({}, "stop")), {
-              headers: { "content-type": "text/event-stream" },
-            })
-          }),
+    ai
+      .generate({
+        ...request,
+        model: Azure.azure({
+          baseURL: "https://opencode-test.openai.azure.com/openai/",
+          apiKey: "azure-key",
+          headers: { authorization: "Bearer stale" },
+        }).model("gpt-4o-mini", { api: "chat-completions" }),
+      })
+      .pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+              expect(web.url).toBe("https://opencode-test.openai.azure.com/openai/v1/chat/completions?api-version=v1")
+              expect(web.headers.get("api-key")).toBe("azure-key")
+              expect(web.headers.get("authorization")).toBeNull()
+              return input.respond(sseEvents(deltaChunk({}, "stop")), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
         ),
       ),
-    ),
   )
 
   it.effect("applies serializable HTTP overlays after payload lowering", () =>
-    AI.generate({
-      ...request,
-      model: model.route
-        .with({ auth: Auth.bearer("fresh-key"), http: { headers: { authorization: "Bearer stale" } } })
-        .model({ id: model.id }),
-      http: {
-        headers: { authorization: "Bearer request", "x-custom": "yes" },
-        body: { metadata: { source: "test" } },
-        query: { debug: "1" },
-      },
-    }).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-            expect(web.url).toBe("https://api.openai.test/v1/chat/completions?debug=1")
-            expect(web.headers.get("authorization")).toBe("Bearer fresh-key")
-            expect(web.headers.get("x-custom")).toBe("yes")
-            expect(decodeJson(input.text)).toMatchObject({
-              stream: true,
-              stream_options: { include_usage: true },
-              metadata: { source: "test" },
-            })
-            return input.respond(sseEvents(deltaChunk({}, "stop")), {
-              headers: { "content-type": "text/event-stream" },
-            })
-          }),
+    ai
+      .generate({
+        ...request,
+        model: LanguageModel.update(model, {
+          api: model.api.with({ auth: Auth.bearer("fresh-key") }),
+          options: { http: { headers: { authorization: "Bearer stale" } } },
+        }),
+        http: {
+          headers: { authorization: "Bearer request", "x-custom": "yes" },
+          body: { metadata: { source: "test" } },
+          query: { debug: "1" },
+        },
+      })
+      .pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+              expect(web.url).toBe("https://api.openai.test/v1/chat/completions?debug=1")
+              expect(web.headers.get("authorization")).toBe("Bearer fresh-key")
+              expect(web.headers.get("x-custom")).toBe("yes")
+              expect(decodeJson(input.text)).toMatchObject({
+                stream: true,
+                stream_options: { include_usage: true },
+                metadata: { source: "test" },
+              })
+              return input.respond(sseEvents(deltaChunk({}, "stop")), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
         ),
       ),
-    ),
   )
 
   it.effect("prepares assistant tool-call and tool-result messages", () =>
@@ -667,7 +696,9 @@ describe("OpenAI Chat route", () => {
       const id = `call_${"a".repeat(48)}`
       const models = [
         model,
-        Azure.configure({ baseURL: "https://opencode-test.openai.azure.com/openai/", apiKey: "test" }).chat("gpt-4o"),
+        Azure.azure({ baseURL: "https://opencode-test.openai.azure.com/openai/", apiKey: "test" }).model("gpt-4o", {
+          api: "chat-completions",
+        }),
       ]
 
       yield* Effect.forEach(models, (selected) =>
@@ -1354,16 +1385,18 @@ describe("OpenAI Chat route", () => {
 
   it.effect("reports the cost the endpoint billed", () =>
     Effect.gen(function* () {
-      const response = yield* AI.generate(request).pipe(
-        Effect.provide(
-          fixedResponse(
-            sseEvents(
-              deltaChunk({ content: "Hello" }, "stop"),
-              usageChunk({ prompt_tokens: 5, completion_tokens: 2, cost: 0, opencode: { allowance: 0.0042 } }),
+      const response = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                deltaChunk({ content: "Hello" }, "stop"),
+                usageChunk({ prompt_tokens: 5, completion_tokens: 2, cost: 0, opencode: { allowance: 0.0042 } }),
+              ),
             ),
           ),
-        ),
-      )
+        )
 
       expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 2, cost: 0 })
     }),
@@ -1372,7 +1405,7 @@ describe("OpenAI Chat route", () => {
   it.effect("reads top-level reasoning tokens whether or not completion tokens include them", () =>
     Effect.gen(function* () {
       const generate = (usage: object) =>
-        AI.generate(request).pipe(
+        ai.generate(request).pipe(
           Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hi" }, "stop"), usageChunk(usage)))),
           Effect.map((response) => response.usage),
         )
@@ -1390,7 +1423,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("converts the GitHub Copilot billing beside usage to USD", () =>
     Effect.gen(function* () {
-      const response = yield* AI.generate(request).pipe(
+      const response = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(deltaChunk({ content: "Hello" }, "stop"), {
@@ -1427,7 +1460,7 @@ describe("OpenAI Chat route", () => {
   it.effect("uses the configured provider metadata namespace for reasoning and usage", () =>
     Effect.gen(function* () {
       const selected = LanguageModel.update(model, {
-        route: { ...model.route, providerMetadataKey: "vendor" },
+        api: model.api.with({ metadataKey: "vendor" }),
       })
       const details = [{ type: "reasoning.text", text: "thinking", signature: "signed" }]
       const response = yield* generateResponse({ ...request, model: selected }).pipe(
@@ -1459,9 +1492,10 @@ describe("OpenAI Chat route", () => {
 
   it.effect("falls back to the selected provider for the metadata namespace", () =>
     Effect.gen(function* () {
-      const compatible = model.route.with({ provider: "deepseek" }).model({ id: "deepseek-chat" })
-      const selected = LanguageModel.update(compatible, {
-        route: { ...compatible.route, providerMetadataKey: undefined },
+      const selected = LanguageModel.make({
+        id: "deepseek-chat",
+        provider: "deepseek",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
       })
       const response = yield* generateResponse({ ...request, model: selected }).pipe(
         Effect.provide(
@@ -1918,7 +1952,7 @@ describe("OpenAI Chat route", () => {
       // Snapshot reasoning-end metadata as each event is published so the
       // assertion cannot pass through later mutation of a shared array.
       const publishedEndMetadata: unknown[] = []
-      const response = yield* AI.stream(request).pipe(
+      const response = yield* ai.stream(request).pipe(
         Stream.tap((event) =>
           Effect.sync(() => {
             if (event.type === "reasoning-end")
@@ -2327,10 +2361,12 @@ describe("OpenAI Chat route", () => {
         }),
         deltaChunk({}, "tool_calls"),
       )
-      const error = yield* AI.generate({
-        ...request,
-        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-      }).pipe(Effect.provide(fixedResponse(body)), Effect.flip)
+      const error = yield* ai
+        .generate({
+          ...request,
+          tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+        })
+        .pipe(Effect.provide(fixedResponse(body)), Effect.flip)
 
       expect(error.message).toContain("OpenAI Chat tool call delta is missing id or name")
       expect(error.reason._tag).toBe("InvalidProviderOutput")
@@ -2384,9 +2420,9 @@ describe("OpenAI Chat route", () => {
   it.effect("fails on malformed stream events", () =>
     Effect.gen(function* () {
       const body = sseEvents(deltaChunk({ content: 123 }))
-      const error = yield* AI.generate(request).pipe(Effect.provide(fixedResponse(body)), Effect.flip)
+      const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(body)), Effect.flip)
 
-      expect(error.message).toContain("Invalid openai/openai-chat stream event")
+      expect(error.message).toContain("Invalid openai/chat-completions stream event")
     }),
   )
 
@@ -2397,7 +2433,7 @@ describe("OpenAI Chat route", () => {
         systemError("ECONNRESET", "socket closed unexpectedly"),
       )
       const events = yield* Ref.make<ReadonlyArray<StreamEvent>>([])
-      const error = yield* AI.stream(request).pipe(
+      const error = yield* ai.stream(request).pipe(
         Stream.tap((event) => Ref.update(events, (current) => [...current, event])),
         Stream.runDrain,
         Effect.provide(layer),
@@ -2418,10 +2454,12 @@ describe("OpenAI Chat route", () => {
 
   it.effect("surfaces transport errors before the first stream frame", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(truncatedStream([], systemError("ECONNRESET", "socket closed before output"))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(truncatedStream([], systemError("ECONNRESET", "socket closed before output"))),
+          Effect.flip,
+        )
 
       expect(error.message).toBe("Connection lost while reading the response: ECONNRESET: socket closed before output")
       expect(error.reason).toMatchObject({
@@ -2435,7 +2473,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("fails HTTP provider errors before stream parsing", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
+      const error = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse('{"error":{"message":"Bad request","type":"invalid_request_error"}}', {
             status: 400,
@@ -2462,7 +2500,7 @@ describe("OpenAI Chat route", () => {
       )
 
       const events = Array.from(
-        yield* AI.stream(request).pipe(Stream.take(1), Stream.runCollect, Effect.provide(fixedResponse(body))),
+        yield* ai.stream(request).pipe(Stream.take(1), Stream.runCollect, Effect.provide(fixedResponse(body))),
       )
       expect(events.map((event) => event.type)).toEqual(["text-start"])
     }),

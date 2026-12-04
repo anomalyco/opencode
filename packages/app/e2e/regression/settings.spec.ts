@@ -1602,6 +1602,54 @@ test("a failed worktree check offers Retry, and the passing retry enables Delete
   await expect(settings.getByText("11 worktrees", { exact: true })).toBeVisible()
 })
 
+// Git reads a worktree through the project's checkout. Once it's gone, the worktree's status comes back empty, which
+// used to read as clean, so its uncommitted files were deleted without a warning.
+test("a worktree whose project folder is gone warns that git couldn't check it, then deletes it", async ({ page }) => {
+  const inventory: WorktreeDirectory[] = [
+    { directory },
+    ...sandboxes.map((item) => ({ directory: item, strategy: "git" })),
+  ]
+
+  const removals: { directory: string; force?: boolean }[] = []
+
+  const { settings } = await open(page, {
+    worktrees: () => inventory,
+    onWorktreeRemove: (body) => {
+      removals.push(body)
+      inventory.splice(
+        inventory.findIndex((item) => item.directory === body.directory),
+        1,
+      )
+    },
+  })
+
+  await page.route(/\/api\/fs\/list\?/, (route) =>
+    new URL(route.request().url()).searchParams.get("path") === directory
+      ? route.fulfill({
+          status: 404,
+          // SAFETY: the server's wire body for a missing directory, which the client decodes into its own error.
+          // oxlint-disable-next-line anti-slop-effect/no-manual-tagged-construction -- see SAFETY above
+          json: { _tag: "FileNotFoundError", path: directory, message: `Directory not found: ${directory}` },
+          headers: { "access-control-allow-origin": "*" },
+        })
+      : route.fallback(),
+  )
+
+  await settings.getByRole("tab", { name: "Worktrees", exact: true }).click()
+  await expect(settings.getByText("12 worktrees", { exact: true })).toBeVisible()
+  await settings.getByRole("button", { name: "Delete “workspace-1”?", exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: "Delete “workspace-1”?", exact: true })
+  await expect(
+    dialog.getByText(
+      "The project folder is missing, so git can't check this worktree for changes. Everything in it will be deleted.",
+      { exact: true },
+    ),
+  ).toBeVisible()
+  await dialog.getByRole("button", { name: "Delete worktree", exact: true }).click()
+  await expect(settings.getByText("11 worktrees", { exact: true })).toBeVisible()
+  expect(removals).toMatchObject([{ directory: sandboxes[0], force: true }])
+})
+
 test.describe("worktrees prefetch", () => {
   const other = project({ id: "proj_other", directory: "/repo/other", name: "Other project" })
 
@@ -2230,8 +2278,8 @@ test("providers: Back from a Console connection without models returns to its si
       state.authorized
         ? {
             all: [
-              { id: "opencode", integrationID: "opencode", name: "Anomaly / OpenCode", models: {} },
-              { id: "console-google", integrationID: "opencode", name: "Anomaly / Google", models: {} },
+              { id: "opencode", integrationID: "opencode", name: "xyz", models: {} },
+              { id: "console-google", integrationID: "opencode", name: "Foo", models: {} },
             ],
             connected: ["opencode", "console-google"],
             default: {},
@@ -2359,7 +2407,64 @@ test("providers: a disconnect that finds no stored credentials keeps the provide
   await expect(disconnect).toBeVisible()
 })
 
-test("providers: switching to a Zen API key does not wait for a Console workspace", async ({ page }) => {
+// Console sends a workspace without balance or invoicing its priced `opencode` models disabled, so only free ones list.
+for (const models of [
+  { paid: { id: "paid", name: "Paid Model", cost: { input: 3 }, limit: { context: 200_000 } } },
+  { free: { id: "free", name: "Free Model", cost: { input: 0 }, limit: { context: 200_000 } } },
+]) {
+  const name = Object.values(models)[0].name
+
+  test(`providers: a Console sign-in without Go or workspace connections lists ${name} at once`, async ({
+    page,
+    context,
+  }) => {
+    await context.route("https://auth.example.test/**", (route) => route.fulfill({ body: "Sign in" }))
+    const state = { authorized: false }
+
+    const { settings } = await open(page, {
+      // Only the workspace's own `opencode` provider, under a name that says nothing about the workspace.
+      provider: () =>
+        state.authorized
+          ? {
+              all: [
+                {
+                  id: "opencode",
+                  integrationID: "opencode",
+                  name: "xyz",
+                  models,
+                },
+              ],
+              connected: ["opencode"],
+              default: {},
+            }
+          : NO_PROVIDER,
+      integrations: consoleIntegrations,
+      onIntegrationOAuth: () => ({ url: "https://auth.example.test/device?user_code=ABCD-EFGH" }),
+      onIntegrationOAuthStatus: () => {
+        state.authorized = true
+
+        return "complete"
+      },
+    })
+
+    await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+    await settings
+      .locator(".settings-provider-row")
+      .filter({ has: page.locator(".settings-provider-name", { hasText: /^OpenCode$/ }) })
+      .getByRole("button", { name: "Connect", exact: true })
+      .click()
+    const dialog = connectDialog(page)
+    const popup = page.waitForEvent("popup")
+    await dialog.getByRole("button", { name: "Sign in with OpenCode", exact: true }).click()
+    await popup
+
+    // It used to wait 10 seconds for a workspace it recognized by name, then say the models were still loading.
+    await expect(page.getByRole("option", { name, exact: true })).toBeVisible({ timeout: 3_000 })
+    await expect(page.getByText("Your models are still loading", { exact: false })).toHaveCount(0)
+  })
+}
+
+test("providers: switching OpenCode accounts reads the catalog once", async ({ page }) => {
   const accounts = [
     { type: "credential", id: "cred_console", label: "Anomaly", method: "oauth" },
     { type: "credential", id: "cred_zen", label: "Zen key", method: "key" },
@@ -2372,8 +2477,8 @@ test("providers: switching to a Zen API key does not wait for a Console workspac
       state.active === "cred_console"
         ? {
             all: [
-              { id: "opencode", integrationID: "opencode", name: "Anomaly / OpenCode", models: {} },
-              { id: "console-google", integrationID: "opencode", name: "Anomaly / Google", models: {} },
+              { id: "opencode", integrationID: "opencode", name: "xyz", models: {} },
+              { id: "console-google", integrationID: "opencode", name: "Foo", models: {} },
             ],
             connected: ["opencode", "console-google"],
             default: {},
@@ -2415,7 +2520,7 @@ test("providers: switching to a Zen API key does not wait for a Console workspac
   })
   await page.getByRole("menuitemradio", { name: "Zen key", exact: true }).click()
   await expect(page.getByText("OpenCode account switched")).toBeVisible()
-  // One refresh after the switch; a Console workspace poll would keep reading the catalog.
+  // One refresh after the switch: the server's update events bring the new account's providers.
   expect(catalogReads).toHaveLength(1)
 })
 
@@ -2427,8 +2532,8 @@ test("providers: adding a Console account keeps the Console row in place", async
 
   const workspace = {
     all: [
-      { id: "opencode", integrationID: "opencode", name: "Anomaly / OpenCode", models: {} },
-      { id: "console-google", integrationID: "opencode", name: "Anomaly / Google", models: {} },
+      { id: "opencode", integrationID: "opencode", name: "xyz", models: {} },
+      { id: "console-google", integrationID: "opencode", name: "Foo", models: {} },
     ],
     connected: ["opencode", "console-google"],
     default: {},
@@ -2471,11 +2576,12 @@ test("providers: adding a Console account keeps the Console row in place", async
 
   await settings.getByRole("tab", { name: "Providers", exact: true }).click()
   const connected = settings.locator('[data-component="connected-providers-section"]')
-  const consoleRow = connected.locator(".settings-provider-console")
-  await expect(consoleRow.getByText("OpenCode", { exact: true })).toBeVisible()
+  // The connect dialog stays open over the list, so this reads the row's account actions without their role.
+  const accounts = connected.locator(".settings-provider-account-actions")
+  await expect(accounts).toHaveCount(1)
   await connected.evaluate((element) => {
     new MutationObserver(() => {
-      if (!element.querySelector(".settings-provider-console")) element.dataset.flashed = ""
+      if (element.textContent?.includes("No connected providers")) element.dataset.flashed = ""
     }).observe(element, { childList: true, subtree: true, characterData: true })
   })
 
@@ -2489,11 +2595,11 @@ test("providers: adding a Console account keeps the Console row in place", async
     page.getByRole("region", { name: /^Notifications/ }).getByText("OpenCode connected", { exact: true }),
   ).toBeVisible()
 
-  await expect(consoleRow.getByText("OpenCode", { exact: true })).toBeVisible()
+  await expect(accounts).toHaveCount(1)
   await expect(connected).not.toHaveAttribute("data-flashed")
 })
 
-test("providers: switching Console accounts keeps the list until the new workspace loads", async ({ page }) => {
+test("providers: switching Console accounts reads the catalog once and keeps the list", async ({ page }) => {
   const accounts = [
     { type: "credential", id: "cred_clara", label: "Clara", method: "oauth" },
     { type: "credential", id: "cred_anomaly", label: "Anomaly", method: "oauth" },
@@ -2501,7 +2607,6 @@ test("providers: switching Console accounts keeps the list until the new workspa
 
   // The server loads the new workspace's providers a few catalog reads after the switch.
   const state = { active: "cred_clara", pendingReads: 0 }
-  const workspace = () => accounts.find((account) => account.id === state.active)!.label
 
   const catalog = () => {
     if (state.pendingReads > 0) {
@@ -2516,8 +2621,8 @@ test("providers: switching Console accounts keeps the list until the new workspa
 
     return {
       all: [
-        { id: "opencode", integrationID: "opencode", name: `${workspace()} / OpenCode`, models: {} },
-        { id: "console-google", integrationID: "opencode", name: `${workspace()} / Google`, models: {} },
+        { id: "opencode", integrationID: "opencode", name: "xyz", models: {} },
+        { id: "console-google", integrationID: "opencode", name: "Foo", models: {} },
       ],
       connected: ["opencode", "console-google"],
       default: {},
@@ -2550,32 +2655,33 @@ test("providers: switching Console accounts keeps the list until the new workspa
     }).observe(element, { childList: true, subtree: true, characterData: true })
   })
 
+  const catalogReads: string[] = []
+
+  page.on("request", (request) => {
+    if (request.method() === "GET" && new URL(request.url()).pathname === "/api/provider")
+      catalogReads.push(request.url())
+  })
   await trigger.click()
   await page.getByRole("menuitemradio", { name: "Anomaly", exact: true }).click()
   await expect(page.getByText("OpenCode account switched")).toBeVisible()
   await expect(trigger).toHaveText("Anomaly")
   await expect(connected).not.toHaveAttribute("data-flashed")
+  // Like the TUI, the switch reads the catalog once; the server's update events bring the new workspace's providers.
+  expect(catalogReads).toHaveLength(1)
 })
 
-test("models: a Console provider picked on Providers opens its collapsed group, then the search types normally", async ({
-  page,
-}) => {
+test("models: a Console workspace's provider picked on Providers opens its collapsed section", async ({ page }) => {
   const model = (id: string, name: string) => ({ [id]: { id, name, limit: { context: 200_000 } } })
 
   const { settings } = await open(page, {
     provider: {
       all: [
-        {
-          id: "opencode",
-          integrationID: "opencode",
-          name: "Anomaly / OpenCode",
-          models: model("console-model", "Console Model"),
-        },
+        { id: "opencode", integrationID: "opencode", name: "xyz", models: model("console-model", "Console Model") },
         {
           id: "console-google",
           canonical: "google",
           integrationID: "opencode",
-          name: "Anomaly / Google",
+          name: "Foo",
           models: model("managed-gemini", "Managed Gemini"),
         },
       ],
@@ -2592,23 +2698,22 @@ test("models: a Console provider picked on Providers opens its collapsed group, 
     ],
   })
 
-  const group = settings
-    .locator('[data-component="settings-models-console"]')
-    .getByRole("button", { name: "OpenCode Anomaly", exact: true })
+  const section = settings.locator('[data-component="settings-models-provider"]').filter({ hasText: "Foo" })
+  const trigger = section.locator(".settings-models-group-trigger")
 
   await settings.getByRole("tab", { name: "Models", exact: true }).click()
-  await group.click()
-  await expect(group).toHaveAttribute("aria-expanded", "false")
+  await trigger.click()
+  await expect(trigger).toHaveAttribute("aria-expanded", "false")
 
   await settings.getByRole("tab", { name: "Providers", exact: true }).click()
   const connected = settings.locator('[data-component="connected-providers-section"]')
-  await connected.getByRole("button", { name: "2 providers available", exact: true }).click()
-  await connected.getByRole("button", { name: "Google", exact: true }).click()
+  // The workspace's own provider is listed by its name, and the OpenCode row manages the sign-in.
+  const row = connected.locator(".settings-provider-row").filter({ hasText: "Foo" })
+  await expect(row.getByRole("button", { name: "Disconnect", exact: true })).toHaveCount(0)
+  await row.getByRole("button", { name: "Models", exact: true }).click()
 
-  // The nested provider mounts only inside the expanded Console group, so the reveal opens the group first.
-  const google = settings.locator('[data-component="provider-model-group"][data-provider="console-google"]')
-  await expect(group).toHaveAttribute("aria-expanded", "true")
-  await expect(google.locator(".provider-model-group-trigger")).toBeFocused()
+  await expect(trigger).toHaveAttribute("aria-expanded", "true")
+  await expect(trigger).toBeFocused()
 
   const search = settings.getByRole("searchbox", { name: "Search models", exact: true })
   await search.pressSequentially("gemini")

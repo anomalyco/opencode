@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { AI } from "./ai.js"
 import type { Execute } from "./decision-client.js"
 import { Media } from "./media.js"
-import { tryRequest } from "./media-model.js"
+import { tryRequest, type builtRoute } from "./media-model.js"
 import {
   AIError,
   type BaseRequest,
@@ -11,6 +11,7 @@ import {
   ProviderID,
   ProviderMetadata,
   ProviderOptions,
+  Usage,
   type OpenString,
 } from "./schema/index.js"
 
@@ -123,7 +124,10 @@ export type ScoreAnswer = Schema.Schema.Type<typeof ScoreAnswer>
 
 /** Why a question has no answer; hosts may report reasons beyond these. */
 export type DecisionErrorReason = OpenString<"refusal">
-export const DecisionErrorReason: Schema.Codec<DecisionErrorReason> = Schema.Union([Schema.Literal("refusal"), Schema.String])
+export const DecisionErrorReason: Schema.Codec<DecisionErrorReason> = Schema.Union([
+  Schema.Literal("refusal"),
+  Schema.String,
+])
 
 /** This one question has no answer; the other answers still came back. */
 export const DecisionErrorAnswer = Schema.Struct({
@@ -171,7 +175,7 @@ export type DecisionAnswersFor<Questions extends DecisionQuestions> = {
 
 export type DecisionOptions = Record<string, unknown>
 
-/** What a decision model's route does; `DecisionRoute.make(...).model(...)` builds one from a protocol. */
+/** What a decision model's route does; `Api.bind` builds one from a decision API. */
 export interface DecisionModelRoute<Options extends DecisionOptions = DecisionOptions> {
   readonly id: string
   generate(request: DecisionRequest<DecisionModel<Options>>, execute: Execute): Effect.Effect<DecisionResponse, AIError>
@@ -200,7 +204,8 @@ export class DecisionModel<Options extends DecisionOptions = DecisionOptions> {
   declare protected readonly _Options: Options
   readonly id: ModelID
   readonly provider: ProviderID
-  readonly route: DecisionModelRoute<Options>
+  /** Its name; how it encodes requests and reaches its host stays internal. */
+  readonly route: DecisionModel.Route
   /** Deployment `http` settings, below each request's own. */
   readonly transport?: TransportOptions
   readonly compatibility?: DecisionModelCompatibility
@@ -210,7 +215,8 @@ export class DecisionModel<Options extends DecisionOptions = DecisionOptions> {
   constructor(input: DecisionModel.Input<Options>) {
     this.id = input.id
     this.provider = input.provider
-    this.route = input.route
+    // The full route is the view's runtime value; `routeOf` reads it back.
+    this.route = input.route as DecisionModel.Route
     this.transport = input.transport
     this.compatibility = input.compatibility
     this.providerOptions = input.providerOptions
@@ -226,10 +232,17 @@ export class DecisionModel<Options extends DecisionOptions = DecisionOptions> {
 }
 
 export namespace DecisionModel {
+  /** A decision model's route as public types show it. */
+  export interface Route {
+    readonly id: string
+    readonly [builtRoute]: true
+  }
+
   export interface Input<Options extends DecisionOptions = DecisionOptions> {
     readonly id: ModelID
     readonly provider: ProviderID
-    readonly route: DecisionModelRoute<Options>
+    /** A model copied from another passes the route it carries. */
+    readonly route: DecisionModelRoute<Options> | Route
     readonly transport?: TransportOptions
     readonly compatibility?: DecisionModelCompatibility
     readonly providerOptions?: ProviderOptions
@@ -277,18 +290,9 @@ export interface DecisionRequestInput<
   readonly questions: Questions
 }
 
-/** What decision hosts report; their raw usage stays in the response's `providerMetadata`. */
-export class DecisionUsage extends Schema.Class<DecisionUsage>("Decision.Usage")({
-  inputTokens: Schema.optional(Schema.Number),
-  outputTokens: Schema.optional(Schema.Number),
-  totalTokens: Schema.optional(Schema.Number),
-  /** USD the host says it charged for this request. */
-  cost: Schema.optional(Schema.Number),
-}) {}
-
 export class DecisionResponse extends Schema.Class<DecisionResponse>("Decision.Response")({
   answers: Schema.Array(DecisionAnswer),
-  usage: Schema.optional(DecisionUsage),
+  usage: Schema.optional(Usage),
   providerMetadata: Schema.optional(ProviderMetadata),
 }) {}
 

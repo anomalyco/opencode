@@ -464,6 +464,8 @@ fn the_picker_opens_on_running_subagents_before_a_running_shell() {
     harness.tui.keymap.dispatch("session.child.first", None);
     assert!(harness.wait(|harness| harness.app.text().contains("Scan")), "{}", harness.app.text());
     assert!(!harness.app.text().contains("make watch"));
+    harness.app.press("right");
+    assert!(harness.wait(|harness| harness.app.text().contains("make watch")), "{}", harness.app.text());
 }
 
 fn shell_started(harness: &Harness) {

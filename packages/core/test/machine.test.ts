@@ -129,13 +129,19 @@ describe("machine driver", () => {
 
   it.effect("fails at once with NotSent when there is no connection", () =>
     Effect.gen(function* () {
-      const environment = Machine.make(Environment.ID.make("gpu")).environment
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const environment = machine.environment
       const spawn = yield* environment.spawner.spawn(command).pipe(Effect.flip)
       expect(cause(spawn)).toBeInstanceOf(Machine.NotSent)
       expect(spawn.message).toContain("gpu is offline, command not sent")
       const read = yield* environment.files.read("/work/file").pipe(Effect.flip)
       expect(read).toBeInstanceOf(Environment.Failed)
       expect(read._tag === "Environment.Failed" && read.cause).toBeInstanceOf(Machine.NotSent)
+      expect(read._tag === "Environment.Failed" && read.transient).toBe(true)
+
+      machine.refuse({ type: "protocol-error" })
+      const refused = yield* environment.files.read("/work/file").pipe(Effect.flip)
+      expect(refused._tag === "Environment.Failed" && refused.transient).toBeUndefined()
     }),
   )
 
@@ -350,7 +356,7 @@ describe("machine driver", () => {
       ])
       yield* worker.cut
       yield* worker.restore
-      expect(machine.hello()?.processes).toEqual([])
+      expect((yield* machine.connected).processes).toEqual([])
     }),
   )
 
@@ -405,6 +411,8 @@ describe("machine driver", () => {
       expect(cause(lost)).toBeInstanceOf(Machine.ProcessLost)
       expect(lost.message).toContain("gpu's worker refused to resume the process: unknown process")
       expect(cause(yield* Stream.runDrain(handle.all).pipe(Effect.flip))).toBeInstanceOf(Machine.ProcessLost)
+      expect(count(worker.received, "kill")).toBe(1)
+      expect(count(worker.received, "release")).toBe(1)
     }),
   )
 
@@ -542,6 +550,121 @@ describe("machine driver", () => {
       const error = yield* Fiber.join(read).pipe(Effect.flip)
       expect(error).toBeInstanceOf(Environment.Failed)
       expect(error._tag === "Environment.Failed" && error.cause).toBeInstanceOf(Machine.Unknown)
+      expect(error._tag === "Environment.Failed" && error.transient).toBe(true)
+    }),
+  )
+
+  it.effect("fails spawnToFile clearly on workers without output-file and sends them no start", () =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const legacy = yield* makeWorker(machine, undefined, {
+        os: "linux",
+        home: "/home/worker",
+        capabilities: ["future-cap"],
+      })
+      yield* legacy.restore
+
+      const unsupported = yield* Effect.flip(
+        machine.environment.spawnToFile({
+          command: "/bin/sh",
+          args: ["-c", "echo hi"],
+          cwd: "/work",
+          env: {},
+          outputFile: "/tmp/out.log",
+        }),
+      )
+      expect(unsupported.message).toContain(
+        "gpu's worker does not support output-file; update opencode-worker on that machine",
+      )
+      expect(legacy.received).toEqual([])
+      expect(legacy.runs).toEqual([])
+      yield* legacy.cut
+
+      const capable = yield* makeWorker(machine, undefined, {
+        os: "linux",
+        home: "/home/worker",
+        capabilities: ["output-file", "future-cap"],
+      })
+      yield* capable.restore
+      const proc = yield* machine.environment.spawnToFile({
+        command: "/bin/sh",
+        args: ["-c", "echo hi"],
+        cwd: "/work",
+        env: { A: "1" },
+        outputFile: "/tmp/out.log",
+      })
+      expect(capable.runs[0]?.outputFile).toBe("/tmp/out.log")
+      yield* capable.runs[0]!.print("hi\n")
+      yield* capable.runs[0]!.exit(0)
+      expect(yield* proc.exit).toEqual({ code: 0, bytes: 3, lines: 1 })
+      expect(capable.emitted.filter((m) => m.type === "output")).toEqual([])
+      yield* capable.cut
+
+      yield* legacy.restore
+      const downgraded = yield* Effect.flip(
+        machine.environment.spawnToFile({
+          command: "/bin/sh",
+          args: ["-c", "echo again"],
+          cwd: "/work",
+          env: {},
+          outputFile: "/tmp/out2.log",
+        }),
+      )
+      expect(downgraded.message).toContain("output-file")
+      expect(legacy.received).toEqual([])
+    }),
+  )
+
+  it.effect("reattaches file-backed processes across reconnects while running and after offline exit", () =>
+    Effect.gen(function* () {
+      const { worker, environment } = yield* connected
+
+      const running = yield* environment.spawnToFile({
+        command: "/bin/sh",
+        args: ["-c", "build"],
+        cwd: "/work",
+        env: {},
+        outputFile: "/tmp/run-1.out",
+      })
+      const first = worker.runs[0]!
+      yield* first.print("a\n")
+      yield* worker.cut
+      yield* first.print("b\n")
+      yield* worker.restore
+      yield* first.exit(0)
+      expect(yield* running.exit).toEqual({ code: 0, bytes: 4, lines: 2 })
+      expect(worker.received.filter((m) => m.type === "attach" && m.id === first.id)).toEqual([
+        { type: "attach", id: first.id, from: 0 },
+      ])
+      expect(worker.received.filter((m) => m.type === "release" && m.id === first.id)).toEqual([
+        { type: "release", id: first.id },
+      ])
+
+      const offlineExit = yield* environment.spawnToFile({
+        command: "/bin/sh",
+        args: ["-c", "build-2"],
+        cwd: "/work",
+        env: {},
+        outputFile: "/tmp/run-2.out",
+      })
+      const second = worker.runs[1]!
+      yield* second.print("one\ntwo\n")
+      yield* worker.cut
+      yield* second.print("three\n")
+      yield* second.failOutput("No space left on device")
+      yield* second.print("ignored\n")
+      yield* second.exit(2)
+      yield* worker.restore
+      expect(yield* offlineExit.exit).toEqual({
+        code: 2,
+        bytes: 14,
+        lines: 3,
+        outputError: "No space left on device",
+      })
+      expect(worker.emitted.filter((m) => m.type === "output")).toEqual([])
+      expect(worker.received.filter((m) => m.type === "attach" && m.id === second.id)).toEqual([
+        { type: "attach", id: second.id, from: 0 },
+      ])
     }),
   )
 })
@@ -607,6 +730,30 @@ describe("machine update", () => {
     }),
   )
 
+  it.effect("keeps busy true without dipping when peer-accept settles into an active peer link", () =>
+    Effect.gen(function* () {
+      const link = yield* updating
+      const peerLink = Machine.PeerLink.make("peer-1")
+      const accept = yield* Effect.forkChild(
+        link.machine.peer({ type: "peer-accept", link: peerLink, key: "remote-key" }),
+        { startImmediately: true },
+      )
+      expect(link.busy).toEqual([false, true])
+      Queue.offerUnsafe(link.replies, { type: "peer", req: 1, ok: true })
+      yield* Fiber.join(accept)
+      expect(link.busy).toEqual([false, true])
+      expect(link.machine.links().has(peerLink)).toBe(true)
+
+      const close = yield* Effect.forkChild(link.machine.peer({ type: "peer-close", link: peerLink }), {
+        startImmediately: true,
+      })
+      Queue.offerUnsafe(link.replies, { type: "peer", req: 2, ok: true })
+      yield* Fiber.join(close)
+      expect(link.busy).toEqual([false, true, false])
+      expect(link.machine.links().has(peerLink)).toBe(false)
+    }),
+  )
+
   it.effect("fails with the reason a worker that refuses gives", () =>
     Effect.gen(function* () {
       const link = yield* updating
@@ -649,13 +796,22 @@ describe("machine update", () => {
         expect(ahead.sent).toEqual([{ type: "update", req: 1, version: Machine.WORKER_VERSION, mode: "force" }])
         Queue.offerUnsafe(ahead.replies, { type: "update", req: 1, ok: true, state: "downloading" })
         expect(yield* Fiber.join(rollback)).toEqual({ version: Machine.WORKER_VERSION, state: "downloading" })
-
-        const unversioned = yield* updatingWith(undefined)
-        const ask = yield* Effect.forkChild(unversioned.machine.update(), { startImmediately: true })
-        expect(unversioned.sent).toEqual([{ type: "update", req: 1, version: Machine.WORKER_VERSION, mode: "drain" }])
-        Queue.offerUnsafe(unversioned.replies, { type: "update", req: 1, ok: true, state: "up-to-date" })
-        expect(yield* Fiber.join(ask)).toEqual({ version: Machine.WORKER_VERSION, state: "up-to-date" })
       }),
+  )
+
+  it.effect("fails with unsupported UpdateFailed without sending an update when hello has no version", () =>
+    Effect.gen(function* () {
+      const unversioned = yield* updatingWith(undefined)
+      for (const options of [undefined, { version: "0.3.0", mode: "force" as const }]) {
+        const error = yield* unversioned.machine.update(options).pipe(Effect.flip)
+        expect(error).toBeInstanceOf(Machine.UpdateFailed)
+        expect(error).toMatchObject({ reason: "unsupported" })
+        expect(error.message).toContain("worker predates remote updates")
+      }
+      expect(unversioned.sent).toEqual([])
+      expect(unversioned.busy).toEqual([false])
+      expect(unversioned.machine.status()._tag).toBe("Connected")
+    }),
   )
 
   it.effect("fails after 30 seconds without an answer, and logs an answer that comes later", () =>
@@ -965,10 +1121,13 @@ describe("machine wire", () => {
       const windows = Machine.rules(decode({ ...hello(), os: "win32", home: "C:\\Users\\worker", shell: "pwsh" }))
       expect(windows.path).toBe(win32)
       expect(windows.shell).toBe("pwsh")
+      expect(windows.caseInsensitive).toBe(true)
+      expect(Machine.rules({ os: "darwin" }).caseInsensitive).toBe(true)
       const v3 = decode(hello())
       expect(Object.hasOwn(v3, "shell")).toBe(false)
       expect(Machine.rules(v3).path).toBe(posix)
       expect(Machine.rules(v3).shell).toBe("sh")
+      expect(Machine.rules(v3).caseInsensitive).toBe(false)
     }),
   )
 
@@ -977,21 +1136,25 @@ describe("machine wire", () => {
       const machine = Machine.make(Environment.ID.make("win"))
       // Taken before the worker first connects, as a session's working directory may hold it.
       const environment = machine.environment
-      expect([environment.path === posix, environment.shell]).toEqual([true, "sh"])
+      expect([environment.path === posix, environment.shell, environment.caseInsensitive]).toEqual([
+        true,
+        "sh",
+        undefined,
+      ])
       const serve = (served: Machine.Hello) =>
         Effect.forkChild(machine.connect({ hello: served, send: () => {}, messages: Stream.never }), {
           startImmediately: true,
         })
 
       const windows = yield* serve({ ...hello(), os: "win32", home: "C:\\Users\\worker", shell: "pwsh" })
-      expect([environment.path === win32, environment.shell]).toEqual([true, "pwsh"])
+      expect([environment.path === win32, environment.shell, environment.caseInsensitive]).toEqual([true, "pwsh", true])
       expect(yield* environment.home!).toBe("C:\\Users\\worker")
       yield* Fiber.interrupt(windows)
-      expect([environment.path === win32, environment.shell]).toEqual([true, "pwsh"])
+      expect([environment.path === win32, environment.shell, environment.caseInsensitive]).toEqual([true, "pwsh", true])
       expect(yield* environment.home!.pipe(Effect.flip)).toBeInstanceOf(Machine.NotSent)
 
       const linux = yield* serve(hello())
-      expect([environment.path === posix, environment.shell]).toEqual([true, "sh"])
+      expect([environment.path === posix, environment.shell, environment.caseInsensitive]).toEqual([true, "sh", false])
       yield* Fiber.interrupt(linux)
     }),
   )
@@ -1149,6 +1312,8 @@ describe("machine wire", () => {
           { type: "output", id, offset: -1, stream: "stdout", data: "aGk=" },
           { type: "exit", id, bytes: -1, code: 0 },
           { type: "exit", id, bytes: 0, code: 1.5 },
+          { type: "exit", id, bytes: 0, code: 0, lines: -1 },
+          { type: "exit", id, bytes: 0, code: 0, lines: 1.5 },
           { type: "fs", req: 1, ok: true, result: { type: "file", size: -1, mtimeMs: 0 } },
           { type: "fs", req: 1, ok: true, result: { type: "file", size: 1, mtimeMs: Number.NaN } },
         ]
@@ -1156,6 +1321,29 @@ describe("machine wire", () => {
           expect(() => Schema.decodeUnknownSync(Machine.FromWorker)(bad)).toThrow()
         }
       }),
+  )
+
+  it.effect("round-trips output-file wire fields byte for byte on protocol 3", () =>
+    Effect.sync(() => {
+      const toWorker = Schema.fromJsonString(Machine.ToWorker)
+      const fromWorker = Schema.fromJsonString(Machine.FromWorker)
+      const same = <T>(schema: Schema.Codec<T, string>, json: string) =>
+        expect(Schema.encodeSync(schema)(Schema.decodeUnknownSync(schema)(json))).toBe(json)
+
+      same(
+        toWorker,
+        '{"type":"start","id":"p1","argv":["/bin/sh","-c","make"],"cwd":"/work","env":{"CI":"1"},"stdin":false,"outputFile":"/tmp/sh_1.out"}',
+      )
+      for (const json of [
+        '{"type":"hello","protocol":3,"os":"linux","arch":"x64","home":"/home/worker","instance":"i1","processes":[],"version":"0.2.0","capabilities":["output-file","future-cap"]}',
+        '{"type":"exit","id":"p1","bytes":128,"code":0,"lines":4}',
+        '{"type":"exit","id":"p1","bytes":64,"code":1,"lines":2,"outputError":"No space left on device"}',
+        '{"type":"exit","id":"p1","bytes":10,"code":null,"signal":"SIGTERM","lines":1,"outputError":"disk full"}',
+      ])
+        same(fromWorker, json)
+
+      expect(Object.hasOwn(Schema.decodeUnknownSync(Machine.Hello)(hello()), "capabilities")).toBe(false)
+    }),
   )
 })
 

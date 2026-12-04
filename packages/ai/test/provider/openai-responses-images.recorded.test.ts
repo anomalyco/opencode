@@ -1,11 +1,11 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent, Message } from "../../src/effect.js"
-import { OpenAI } from "../../src/providers.js"
+import { OpenAI } from "../../src/providers/openai.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
-const openai = OpenAI.configure({
+const openai = OpenAI.openai({
   apiKey: process.env.OPENAI_API_KEY ?? "fixture",
 })
 
@@ -32,7 +32,7 @@ describe("OpenAI Responses image generation recorded", () => {
       ]
       const response = yield* generateResponse(
         ai.request({
-          model: openai.responses("gpt-5-mini"),
+          model: openai.model("gpt-5-mini"),
           messages: [initial],
           tools,
           toolChoice: { type: "tool", name: "image_generation" },
@@ -52,7 +52,7 @@ describe("OpenAI Responses image generation recorded", () => {
 
       const edited = yield* generateResponse(
         ai.request({
-          model: openai.responses("gpt-5-mini"),
+          model: openai.model("gpt-5-mini"),
           messages: [initial, response.message, Message.user("Now make the triangle blue.")],
           tools,
           toolChoice: { type: "tool", name: "image_generation" },

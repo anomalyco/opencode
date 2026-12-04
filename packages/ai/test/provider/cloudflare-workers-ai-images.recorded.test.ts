@@ -1,11 +1,11 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai } from "../../src/effect.js"
-import { CloudflareWorkersAI } from "../../src/providers.js"
+import { CloudflareWorkersAI } from "../../src/providers/cloudflare-workers-ai.js"
 import { dimensions } from "../lib/image.js"
 import { recordedTests } from "../recorded-test.js"
 
-const workers = CloudflareWorkersAI.configure({
+const workers = CloudflareWorkersAI.cloudflareWorkersAI({
   accountId: process.env.CLOUDFLARE_ACCOUNT_ID ?? "fixture-account",
   apiKey: process.env.CLOUDFLARE_API_KEY ?? "fixture",
 })
@@ -26,7 +26,7 @@ describe("Cloudflare Workers AI Images recorded", () => {
   recorded.effect("generates a raw binary image", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: workers.image("@cf/bytedance/stable-diffusion-xl-lightning"),
+        model: workers.model("@cf/bytedance/stable-diffusion-xl-lightning", { api: "cloudflare-workers-ai-images" }),
         prompt: "A red apple on a wooden table",
         aspect: "1:1",
         resolution: "0.25K",
@@ -44,7 +44,7 @@ describe("Cloudflare Workers AI Images recorded", () => {
     () =>
       Effect.gen(function* () {
         const response = yield* ai.image.generate({
-          model: workers.image("@cf/black-forest-labs/flux-2-klein-4b"),
+          model: workers.model("@cf/black-forest-labs/flux-2-klein-4b", { api: "cloudflare-workers-ai-images" }),
           prompt: "A red apple on a wooden table",
           providerOptions: { width: 64, height: 64, seed: 3, steps: 1 },
         })

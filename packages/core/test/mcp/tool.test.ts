@@ -122,6 +122,19 @@ describe("MCP tools", () => {
     }),
   )
 
+  it.live("mark read-only and idempotent tools as idempotent in Code Mode", () =>
+    Effect.gen(function* () {
+      const { tools } = yield* setup
+      const listed = yield* tools.list()
+      const codemode = (namespace: string, name: string) =>
+        listed.find((tool) => tool.options?.namespace === namespace && tool.name === name)?.options?.codemode
+      expect(codemode("fixture", "echo")).toEqual({ idempotent: true })
+      expect(codemode("fixture", "typed")).toEqual({ idempotent: true })
+      expect(codemode("fixture", "result")).toBe(true)
+      expect(codemode("direct", "echo")).toBe(false)
+    }),
+  )
+
   it.live("ask permission before calling, and call nothing when it is refused", () =>
     Effect.gen(function* () {
       const { server, call, run, asked, decision } = yield* setup

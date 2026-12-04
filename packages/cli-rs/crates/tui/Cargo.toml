@@ -27,6 +27,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
+unicode-segmentation.workspace = true
 unicode-width.workspace = true
 url.workspace = true
 rand.workspace = true

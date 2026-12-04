@@ -875,10 +875,32 @@ effect: (ctx) =>
   }),
 ```
 
+Ask the user for structured input with `form`. A form belongs to the session you create it in: `list` returns its pending forms, `get` includes the current state, and `reply` or `cancel` settles it once. Answers are checked against the form's fields, and `get`, `reply` and `cancel` only find forms that belong to `sessionID`.
+
+```ts
+effect: (ctx) =>
+  Effect.gen(function* () {
+    const created = yield* ctx.session.create({ title: "Deploy" }).pipe(Effect.orDie)
+    const form = yield* ctx.session.form
+      .create({
+        sessionID: created.id,
+        title: "Deploy target",
+        fields: [{ key: "region", type: "string", required: true }],
+      })
+      .pipe(Effect.orDie)
+    const pending = yield* ctx.session.form.list({ sessionID: created.id }).pipe(Effect.orDie)
+    const detail = yield* ctx.session.form.get({ sessionID: created.id, formID: form.id }).pipe(Effect.orDie)
+    yield* ctx.session.form
+      .reply({ sessionID: created.id, formID: form.id, answer: { region: "us-east-1" } })
+      .pipe(Effect.orDie)
+  }),
+```
+
 Schemas: [`Session.Info`](/api#schema-Session.Info), [`Model.Ref`](/api#schema-Model.Ref),
 [`Session.Inbox.User`](/api#schema-Session.Inbox.User),
 [`Session.Inbox.Synthetic`](/api#schema-Session.Inbox.Synthetic),
-[`InstructionEntry.Info`](/api#schema-InstructionEntry.Info).
+[`InstructionEntry.Info`](/api#schema-InstructionEntry.Info), [`Form.Info`](/api#schema-Form.Info),
+[`Form.Detail`](/api#schema-Form.Detail).
 
 ```ts
 type SessionDomain = Pick<
@@ -899,6 +921,7 @@ type SessionDomain = Pick<
   | "move"
   | "wait"
   | "context"
+  | "form"
   | "instructions"
 >
 ```

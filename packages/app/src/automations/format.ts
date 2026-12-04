@@ -97,7 +97,8 @@ function describeCron(cron: string, language: Language) {
 
   const step = minutes[1]! - minutes[0]!
 
-  if (minutes[0] === 0 && 60 % step === 0 && minutes.every((minute, index) => minute === index * step))
+  // Evenly spaced across the whole hour; `0,15,30 * * * *` skips :45 and keeps its cron text.
+  if (minutes.length * step === 60 && minutes.every((minute, index) => minute === index * step))
     return language.t("automations.trigger.minutes", { count: step })
 }
 

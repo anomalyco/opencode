@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import path from "path"
 import { AI, AIError, InvalidRequestError, LanguageModel } from "@opencode/ai/effect"
 import type { LLMRequest } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -102,7 +102,11 @@ const modelLayer = Layer.succeed(
     resolve: (_session, _available, request) =>
       Effect.succeed(
         SessionRunnerModel.resolved(
-          LanguageModel.make({ id: request.agent, provider: "test", route: OpenAIChat.route }),
+          LanguageModel.make({
+            id: request.agent,
+            provider: "test",
+            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
             cost: [],
@@ -234,6 +238,10 @@ describe("agent()", () => {
       // Only children with a schema see the tool.
       expect(requests.filter((request) => request.model.id === "build").flatMap(toolNames)).not.toContain(
         "structured_output",
+      )
+      // The registered plugin is what makes the parent get the guide.
+      expect(JSON.stringify(requests.find((request) => request.model.id === "build"))).toContain(
+        "llm() in Code Mode",
       )
       const [session] = (yield* h.sessions.list({ parentID: h.parent.id })).data
       expect(session?.title).toBe("bug hunt")
@@ -501,13 +509,13 @@ describe("llm()", () => {
   )
 })
 
-describe("agents.start() worker handles", () => {
+describe("agent.start() worker handles", () => {
   e2e.live("runs FIFO ask() turns with isolated per-turn schema, wait permission, and zero parent reports", () =>
     Effect.gen(function* () {
       const h = yield* harness()
       const result = yield* h.run(
         [
-          `const w = await agents.start({ agent: "reviewer", label: "multi-turn" })`,
+          `const w = await agent.start({ agent: "reviewer", label: "multi-turn" })`,
           `const schema = { type: "object", properties: { n: { type: "integer" } }, required: ["n"], additionalProperties: false }`,
           `const [first, second, third] = await Promise.all([w.ask("Turn 1", { schema }), w.ask("Turn 2"), w.ask("Turn 3", { schema })])`,
           `await w.close()`,
@@ -535,8 +543,16 @@ describe("agents.start() worker handles", () => {
       expect(text(child[3]!)).toContain("You ended without calling structured_output")
 
       const workerSession = yield* h.sessions.get(Session.ID.make(parsed.id))
-      expect(workerSession.permissions).toContainEqual({ action: "wait", resource: "*", effect: "allow" })
+      expect(workerSession.permissions).toContainEqual({ action: "structured_output", resource: "*", effect: "allow" })
       expect((yield* h.sessions.messages({ sessionID: h.parent.id })).filter((m) => m.type === "synthetic")).toEqual([])
+      const executePart = (yield* h.sessions.context(h.parent.id))
+        .flatMap((message) => (message.type === "assistant" ? message.content : []))
+        .find((item) => item.type === "tool" && item.id === "call-execute")
+      expect(
+        executePart?.type === "tool" && executePart.state.status === "completed" && executePart.state.metadata,
+      ).toMatchObject({
+        toolCalls: [{ tool: "agent.start", status: "completed", input: { label: "multi-turn", agent: "reviewer" } }],
+      })
     }),
   )
 
@@ -558,7 +574,7 @@ describe("agents.start() worker handles", () => {
       const parsed = JSON.parse(
         yield* h.run(
           [
-            `const w = await agents.start({ agent: "reviewer" })`,
+            `const w = await agent.start({ agent: "reviewer" })`,
             `const first = w.ask("Slow").then(() => "ok", (e) => e.message)`,
             `const second = w.ask("Queued").then(() => "ok", (e) => e.message)`,
             `await tools.wait_turn_started({})`,
@@ -638,7 +654,7 @@ describe("agents.start() worker handles", () => {
 
       const parsed = JSON.parse(
         yield* h.run(
-          `const w = await agents.start({ agent: "reviewer" })\nawait tools.seed_worker_work({ workerID: w.id })\nreturn { id: w.id, jobs: await w.jobs() }`,
+          `const w = await agent.start({ agent: "reviewer" })\nawait tools.seed_worker_work({ workerID: w.id })\nreturn { id: w.id, jobs: await w.jobs() }`,
           {
             reviewer: [
               Stream.fromEffect(Deferred.succeed(grandchildStarted, undefined).pipe(Effect.andThen(Effect.never))),
@@ -677,7 +693,7 @@ describe("agents.start() worker handles", () => {
     Effect.gen(function* () {
       const h = yield* harness()
       const workerID = Session.ID.make(
-        yield* h.run(`const w = await agents.start({ agent: "reviewer" })\nawait w.ask("hi")\nreturn w.id`, {
+        yield* h.run(`const w = await agent.start({ agent: "reviewer" })\nawait w.ask("hi")\nreturn w.id`, {
           reviewer: [TestLLM.text("hello", "w-reply")],
         }),
       )

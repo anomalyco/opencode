@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { EMPTY_NAVIGATION_GROUPS, navigationKey, type NavigationGroups } from "./contract"
+import { EMPTY_NAVIGATION_GROUPS, navigationKey, type NavigationGroups } from "./model"
 import { assignGroup, createGroup, moveSession, pruneGroups, recolorGroup, renameGroup, ungroup } from "./groups"
 
 const key = (id: string) => navigationKey("local", id)

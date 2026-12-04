@@ -22,9 +22,9 @@ for (const item of [
   { id: "anthropic-claude-haiku-4.5", name: "Haiku", maxTokens: 128, providerOptions: undefined },
   { id: "openai-gpt-5-nano", name: "GPT Nano", maxTokens: 1024, providerOptions: { reasoningEffort: "minimal" } },
 ] as const) {
-  const model = DigitalOcean.configure({
+  const model = DigitalOcean.digitalocean({
     apiKey: process.env.DIGITAL_OCEAN_OFFICIAL_API_KEY ?? "fixture",
-    providerOptions: item.providerOptions,
+    ...item.providerOptions,
   }).model(item.id)
 
   describe(`DigitalOcean ${item.name} recorded`, () => {

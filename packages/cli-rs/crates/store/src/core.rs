@@ -7,7 +7,7 @@ use opencode_api::generated::*;
 
 use crate::forms::{Form, FormRead};
 use crate::location::{Catalog, Loaded, Location};
-use crate::messages::{HeadPages, Page};
+use crate::messages::{HeadPages, Page, StreamPart};
 use crate::reads::ReadKey;
 use crate::sessions::{Outcome, SessionKey};
 use crate::state::{Error, State};
@@ -234,8 +234,7 @@ pub(crate) enum Effect {
 /// head read replays them.
 #[derive(Clone, Copy)]
 pub(crate) enum Delta<'a> {
-    Text { session: &'a str, message: &'a str, delta: &'a str },
-    Reasoning { session: &'a str, message: &'a str, delta: &'a str },
+    Fragment { session: &'a str, message: &'a str, part: StreamPart, delta: &'a str },
     ToolInput { session: &'a str, message: &'a str, tool: &'a str, delta: &'a str },
     Compaction { session: &'a str, text: &'a str },
 }
@@ -246,7 +245,8 @@ impl<'a> Delta<'a> {
         Some(match event {
             V2Event::SessionTextDelta(event) => {
                 let data = &event.data;
-                Delta::Text {
+                Delta::Fragment {
+                    part: StreamPart::Text(data.ordinal),
                     session: data.session_id.as_str(),
                     message: data.assistant_message_id.as_str(),
                     delta: &data.delta,
@@ -254,7 +254,8 @@ impl<'a> Delta<'a> {
             }
             V2Event::SessionReasoningDelta(event) => {
                 let data = &event.data;
-                Delta::Reasoning {
+                Delta::Fragment {
+                    part: StreamPart::Reasoning(data.ordinal),
                     session: data.session_id.as_str(),
                     message: data.assistant_message_id.as_str(),
                     delta: &data.delta,
@@ -477,6 +478,7 @@ impl State {
             V2Event::SessionToolInputStarted(event) => self.on_tool_input_started(event),
             V2Event::SessionToolInputEnded(event) => self.on_tool_input_ended(&event.data),
             V2Event::SessionToolCalled(event) => self.on_tool_called(event),
+            V2Event::SessionToolDurable(event) => self.on_tool_durable(&event.data),
             V2Event::SessionToolProgress(event) => self.on_tool_progress(&event.data),
             V2Event::SessionToolSuccess(event) => self.on_tool_success(event),
             V2Event::SessionToolFailed(event) => self.on_tool_failed(event),

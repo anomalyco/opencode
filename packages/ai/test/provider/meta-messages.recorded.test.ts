@@ -6,7 +6,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = Meta.configure({ apiKey: process.env.META_API_KEY ?? "fixture" }).messages("muse-spark-1.3")
+const model = Meta.meta({ apiKey: process.env.META_API_KEY ?? "fixture" }).model("muse-spark-1.3", { api: "messages" })
 const recorded = recordedTests({
   prefix: "meta-messages",
   provider: "meta",

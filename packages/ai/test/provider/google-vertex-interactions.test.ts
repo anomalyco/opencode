@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Redacted } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { AI, ai, Message, ToolCallPart } from "../../src/effect.js"
-import { GoogleVertexInteractions } from "../../src/providers.js"
+import { ai, LanguageModel, Message, ToolCallPart } from "../../src/effect.js"
+import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
@@ -15,11 +15,11 @@ describe("Google Vertex Interactions", () => {
     Effect.gen(function* () {
       const response = yield* generateResponse(
         ai.request({
-          model: GoogleVertexInteractions.configure({
+          model: GoogleVertex.googleVertex({
             accessToken: "vertex-token",
             location: "global",
             project: "vertex-project",
-          }).model("gemini-3.8-flash"),
+          }).model("gemini-3.8-flash", { api: "interactions" }),
           system: "Be concise.",
           prompt: "Say hello.",
           providerOptions: { serviceTier: "flex", thinkingLevel: "low" },
@@ -79,41 +79,49 @@ describe("Google Vertex Interactions", () => {
 
   it.effect("uses the project-free Express endpoint with API-key auth", () =>
     Effect.gen(function* () {
-      yield* AI.generate(
-        ai.request({
-          model: GoogleVertexInteractions.configure({ apiKey: "vertex-key" }).model("gemini-3.8-flash"),
-          prompt: "Say hello.",
-        }),
-      ).pipe(
-        Effect.provide(
-          dynamicResponse((input) =>
-            Effect.sync(() => {
-              expect(input.request.url).toBe(
-                "https://aiplatform.googleapis.com/v1beta1/locations/global/interactions?alt=sse",
-              )
-              expect(input.request.headers["x-goog-api-key"]).toBe("vertex-key")
-              expect(input.request.headers).not.toHaveProperty("authorization")
-              expect(input.request.headers).not.toHaveProperty("x-vertex-ai-llm-shared-request-type")
-              return input.respond(
-                sseEvents({ event_type: "interaction.completed", interaction: { status: "completed" } }),
-                { headers: { "content-type": "text/event-stream" } },
-              )
+      yield* ai
+        .generate(
+          ai.request({
+            model: GoogleVertex.googleVertex({ apiKey: "vertex-key" }).model("gemini-3.8-flash", {
+              api: "interactions",
             }),
+            prompt: "Say hello.",
+          }),
+        )
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
+              Effect.sync(() => {
+                expect(input.request.url).toBe(
+                  "https://aiplatform.googleapis.com/v1beta1/locations/global/interactions?alt=sse",
+                )
+                expect(input.request.headers["x-goog-api-key"]).toBe("vertex-key")
+                expect(input.request.headers).not.toHaveProperty("authorization")
+                expect(input.request.headers).not.toHaveProperty("x-vertex-ai-llm-shared-request-type")
+                return input.respond(
+                  sseEvents({ event_type: "interaction.completed", interaction: { status: "completed" } }),
+                  { headers: { "content-type": "text/event-stream" } },
+                )
+              }),
+            ),
           ),
-        ),
-      )
+        )
     }),
   )
 
   it.effect("resolves an auth override on every request and honors a custom base URL without a project", () =>
     Effect.gen(function* () {
       const tokens = ["first-token", "refreshed-token"]
-      const model = GoogleVertexInteractions.configure({
+      const base = GoogleVertex.googleVertex({
         baseURL: "https://vertex.test/v1beta1/locations/global",
-        auth: Auth.effect(Effect.sync(() => Redacted.make(tokens.shift() ?? "unexpected-token"))).bearer(),
-      }).model("gemini-3.8-flash")
+      }).model("gemini-3.8-flash", { api: "interactions" })
+      const model = LanguageModel.update(base, {
+        api: base.api.with({
+          auth: Auth.effect(Effect.sync(() => Redacted.make(tokens.shift() ?? "unexpected-token"))).bearer(),
+        }),
+      })
       const headers: string[] = []
-      yield* Effect.forEach(["First.", "Second."], (prompt) => AI.generate(ai.request({ model, prompt }))).pipe(
+      yield* Effect.forEach(["First.", "Second."], (prompt) => ai.generate(ai.request({ model, prompt }))).pipe(
         Effect.provide(
           dynamicResponse((input) =>
             Effect.sync(() => {
@@ -132,42 +140,50 @@ describe("Google Vertex Interactions", () => {
   )
 
   test("uses the jurisdictional host and lazily configures ADC", () => {
-    const model = GoogleVertexInteractions.configure({ project: "vertex-project", location: "eu" }).model(
-      "gemini-3.8-flash",
-    )
-    expect(model.route.endpoint.baseURL).toBe(
+    const model = GoogleVertex.googleVertex({ project: "vertex-project", location: "eu" }).model("gemini-3.8-flash", {
+      api: "interactions",
+    })
+    expect(model.api.baseURL).toBe(
       "https://aiplatform.eu.rep.googleapis.com/v1beta1/projects/vertex-project/locations/eu",
     )
     expect(model.provider).toBe("google-vertex")
-    expect(model.route.protocol).toBe("google-interactions")
+    expect(model.api.protocol.id).toBe("google-interactions")
   })
 
-  test("rejects conflicting credentials", () => {
-    expect(() =>
-      // @ts-expect-error Exercise invalid credentials from untyped callers.
-      GoogleVertexInteractions.configure({ apiKey: "key", accessToken: "token" }),
-    ).toThrow("Google Vertex apiKey cannot be combined with accessToken or auth")
-    expect(() =>
-      // @ts-expect-error Exercise invalid credentials from untyped callers.
-      GoogleVertexInteractions.configure({ apiKey: "key", auth: Auth.bearer("token") }),
-    ).toThrow("Google Vertex apiKey cannot be combined with accessToken or auth")
-    expect(() =>
-      // @ts-expect-error Exercise invalid credentials from untyped callers.
-      GoogleVertexInteractions.model("gemini-3.8-flash", { apiKey: "key", accessToken: "token" }),
-    ).toThrow("Google Vertex apiKey cannot be combined with accessToken or auth")
-  })
+  it.effect("rejects conflicting credentials", () =>
+    Effect.gen(function* () {
+      const models = [
+        // @ts-expect-error Exercise invalid credentials from untyped callers.
+        GoogleVertex.googleVertex({ apiKey: "key", accessToken: "token" }).model("gemini-3.8-flash", {
+          api: "interactions",
+        }),
+        // @ts-expect-error Exercise invalid credentials from untyped callers.
+        GoogleVertex.model("gemini-3.8-flash", { apiKey: "key", accessToken: "token" }),
+      ]
+      for (const model of models) {
+        const error = yield* compileRequest(ai.request({ model, prompt: "Hi" })).pipe(Effect.flip)
+        expect(error.message).toContain("Google Vertex apiKey cannot be combined with accessToken or auth")
+      }
+    }),
+  )
 
-  test("requires a project unless a custom base URL or API key is provided", () => {
-    expect(() => GoogleVertexInteractions.configure({ project: "", accessToken: "token" })).toThrow(
-      "Google Vertex requires a project when baseURL is not configured",
-    )
-  })
+  it.effect("requires a project unless a custom base URL or API key is provided", () =>
+    Effect.gen(function* () {
+      const model = GoogleVertex.googleVertex({ project: "", accessToken: "token" }).model("gemini-3.8-flash", {
+        api: "interactions",
+      })
+      const error = yield* compileRequest(ai.request({ model, prompt: "Hi" })).pipe(Effect.flip)
+      expect(error.message).toContain("Google Vertex requires a project when baseURL is not configured")
+    }),
+  )
 
   it.effect("ignores unknown stream events but rejects malformed known ones", () =>
     Effect.gen(function* () {
-      const model = GoogleVertexInteractions.configure({ apiKey: "vertex-key" }).model("gemini-3.8-flash")
+      const model = GoogleVertex.googleVertex({ apiKey: "vertex-key" }).model("gemini-3.8-flash", {
+        api: "interactions",
+      })
       const generate = (...events: ReadonlyArray<unknown>) =>
-        AI.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(fixedResponse(sseEvents(...events))))
+        ai.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(fixedResponse(sseEvents(...events))))
       const response = yield* generate(
         { event_type: "step.start", index: 0, step: { type: "model_output" } },
         { event_type: "interaction.heartbeat" },
@@ -187,7 +203,9 @@ describe("Google Vertex Interactions", () => {
 
   it.effect("classifies failed interactions by their reported errors", () =>
     Effect.gen(function* () {
-      const model = GoogleVertexInteractions.configure({ apiKey: "vertex-key" }).model("gemini-3.8-flash")
+      const model = GoogleVertex.googleVertex({ apiKey: "vertex-key" }).model("gemini-3.8-flash", {
+        api: "interactions",
+      })
       const cases = [
         {
           errors: [{ code: "permission_denied", message: "Access denied" }],
@@ -203,10 +221,9 @@ describe("Google Vertex Interactions", () => {
       ]
       for (const item of cases) {
         const event = { event_type: "interaction.completed", interaction: { status: "failed", errors: item.errors } }
-        const error = yield* AI.generate(ai.request({ model, prompt: "Hi" })).pipe(
-          Effect.provide(fixedResponse(sseEvents(event))),
-          Effect.flip,
-        )
+        const error = yield* ai
+          .generate(ai.request({ model, prompt: "Hi" }))
+          .pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
         expect([error.reason._tag, error.reason.message, error.reason.body]).toEqual([
           item.tag,
           item.message,
@@ -218,10 +235,10 @@ describe("Google Vertex Interactions", () => {
 
   it.effect("round-trips tool signatures under Vertex metadata without enabling storage", () =>
     Effect.gen(function* () {
-      const model = GoogleVertexInteractions.configure({
+      const model = GoogleVertex.googleVertex({
         accessToken: "vertex-token",
         project: "vertex-project",
-      }).model("gemini-3.8-flash")
+      }).model("gemini-3.8-flash", { api: "interactions" })
       const response = yield* generateResponse(ai.request({ model, prompt: "Check the weather." })).pipe(
         Effect.provide(
           fixedResponse(

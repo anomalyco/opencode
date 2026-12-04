@@ -1,15 +1,16 @@
 import { expect, test } from "bun:test"
-import { FREE_GROUP_KEY, pickerSections, signInAccounts, splitFreeModels } from "./picker-sections"
+import { accountSection, FREE_GROUP_KEY, pickerSections, signInAccounts, splitFreeModels } from "./picker-sections"
 
 const provider = (id: string, name: string, integrationID = id) => ({ id, name, integrationID })
 
-const root = provider("opencode", "NVIDIA / OpenCode", "opencode")
+// Names are opaque display values: nothing about the sections depends on them.
+const root = provider("opencode", "xyz", "opencode")
 
-const go = provider("opencode-go", "NVIDIA / OpenCode Go", "opencode")
+const go = provider("opencode-go", "Foo", "opencode")
 
-const google = provider("console-google", "NVIDIA / Google", "opencode")
+const google = provider("console-google", "Bar / Baz", "opencode")
 
-const anthropic = provider("anthropic", "Anthropic")
+const anthropic = provider("anthropic", "Qux")
 
 const model = (p: { id: string; name: string; integrationID: string }, id: string, input = 1) => ({
   id,
@@ -34,56 +35,41 @@ const groups = [
   { category: "console-google", items: [gemini] },
 ]
 
-const all = [kimi, pickle, opus, sonnet, gemini]
-
 const sections = (
   input: {
     groups?: typeof groups
-    favorites?: (typeof all)[number][]
-    recent?: (typeof all)[number][]
+    favorites?: (typeof pickle)[]
+    recent?: (typeof pickle)[]
     searching?: boolean
   } = {},
 ) =>
   pickerSections({
     groups: input.groups ?? groups,
-    all,
     favorites: input.favorites ?? [],
     recent: input.recent ?? [],
     searching: input.searching ?? false,
   })
 
-test("lists the workspace's providers together, OpenCode's own then Go's first, and the free models last", () => {
+test("lists every provider as its own section in the catalog's order, and the free models last", () => {
   const list = sections()
-  expect(list.map((section) => section.key)).toEqual(["opencode", "opencode-go", "console-google", "anthropic", "free"])
-  expect(list.map((section) => section.workspace)).toEqual(["lead", "sub", "sub", undefined, undefined])
-  expect(list[0].items).toEqual([opus])
+  expect(list.map((section) => section.key)).toEqual(["opencode-go", "opencode", "anthropic", "console-google", "free"])
+  expect(list[1].items).toEqual([opus])
   expect(list[4]).toEqual({ key: "free", list: "free", items: [pickle] })
-})
-
-test("the workspace's first listed provider heads its group when OpenCode has no paid models left", () => {
-  const list = pickerSections({ groups, all, favorites: [opus], recent: [], searching: false })
-  expect(list.map((section) => [section.key, section.workspace])).toEqual([
-    ["favorite", undefined],
-    ["opencode-go", "lead"],
-    ["console-google", "sub"],
-    ["anthropic", undefined],
-    ["free", undefined],
-  ])
 })
 
 test("a favorite free model leaves the Free group, which stays last while searching", () => {
   expect(sections({ favorites: [pickle] }).map((section) => section.key)).toEqual([
     "favorite",
-    "opencode",
     "opencode-go",
-    "console-google",
+    "opencode",
     "anthropic",
+    "console-google",
   ])
   expect(sections({ favorites: [pickle], searching: true }).map((section) => section.key)).toEqual([
-    "opencode",
     "opencode-go",
-    "console-google",
+    "opencode",
     "anthropic",
+    "console-google",
     "free",
   ])
 })
@@ -124,6 +110,20 @@ test("omits hidden models from Favorites and Recent when they are absent from vi
   })
 
   expect(allHidden.map((section) => section.key)).toEqual(["opencode-go", "anthropic"])
+})
+
+test("the account header goes on OpenCode's or Go's first section, whichever is still listed", () => {
+  expect(accountSection(sections())).toBe("opencode-go")
+  expect(accountSection(sections({ groups: groups.filter((group) => group.category !== "opencode-go") }))).toBe(
+    "opencode",
+  )
+  // All of OpenCode's paid models moved to Favorites and Go is not listed: no provider section can carry it.
+  expect(
+    accountSection(sections({ groups: groups.filter((group) => group.category !== "opencode-go"), favorites: [opus] })),
+  ).toBeUndefined()
+  expect(accountSection(sections({ groups: [{ category: "opencode-go", items: [kimi] }], searching: true }))).toBe(
+    "opencode-go",
+  )
 })
 
 test("the account menu lists only sign-in accounts, and none while an API key is active", () => {
