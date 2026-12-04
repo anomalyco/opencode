@@ -394,30 +394,27 @@ describe("schema on ai.stream and ai.loop", () => {
     }),
   )
 
-  scripted.effect("loop answers every call of a step that also calls the answer tool, then takes the next answer", () =>
+  scripted.effect("loop ends with the answer of a step that also calls other tools, after running them", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       yield* client.push(
         TestLLM.toolCalls(
           StreamEvent.toolCall({ id: "call-1", name: "echo", input: { value: "Paris" } }),
-          StreamEvent.toolCall({ id: "call-2", name: "generate_object", input: { city: "Rome" } }),
+          StreamEvent.toolCall({ id: "call-2", name: "generate_object", input: { city: "Paris" } }),
         ),
-        TestLLM.toolCall("call-3", "generate_object", { city: "Paris" }),
       )
 
       const result = yield* ai.collect(ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City }))
-      const requests = yield* client.requests()
 
+      expect(yield* client.requests()).toHaveLength(1)
       expect(result.object).toEqual({ city: "Paris" })
-      expect(requests).toHaveLength(2)
-      expect(requests[1].messages.map((message) => message.role)).toEqual(["user", "assistant", "tool", "tool"])
-      expect(Message.toolCalls(requests[1].messages[1]).map((call) => call.id)).toEqual(["call-1", "call-2"])
-      expect(requests[1].messages.slice(2).map((message) => message.content[0])).toEqual([
+      expect(result.messages.map((message) => message.role)).toEqual(["assistant", "tool", "tool"])
+      expect(Message.toolCalls(result.messages[0]).map((call) => call.id)).toEqual(["call-1", "call-2"])
+      expect(result.messages.slice(1).map((message) => message.content[0])).toEqual([
         expect.objectContaining({ id: "call-1", result: { type: "text", value: "Paris" } }),
-        expect.objectContaining({ id: "call-2", result: expect.objectContaining({ type: "error" }) }),
+        expect.objectContaining({ id: "call-2", result: { type: "text", value: "Received." } }),
       ])
-      expect(result.messages.slice(0, 3)).toEqual(requests[1].messages.slice(1))
-      expect(result.message.content).toEqual([{ type: "text", text: '{"city":"Paris"}' }])
+      expect(result.message).toBe(result.messages[0])
     }),
   )
 })

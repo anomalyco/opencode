@@ -39,21 +39,6 @@ describe("pendingCalls", () => {
     expect(pendingCalls(step(hosted, answer), "generate_object")).toEqual([])
     expect(pendingCalls(step(answer)).map((item) => item.call.id)).toEqual(["call-3"])
   })
-
-  test("runs the other calls of a step that also answers, and asks for the answer again", () => {
-    expect(pendingCalls(step(read, answer), "generate_object")).toEqual([
-      { call: read },
-      {
-        call: answer,
-        error:
-          "Not accepted: generate_object was called alongside other tools. Call it again once you have their results.",
-      },
-    ])
-    expect(pendingCalls(step(answer, invalid), "generate_object").map((item) => item.call.id)).toEqual([
-      "call-3",
-      "call-4",
-    ])
-  })
 })
 
 describe("nextRequest", () => {

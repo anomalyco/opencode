@@ -41,7 +41,7 @@ import {
 import { encodeJson } from "./utils/json.js"
 import { compiled, isTool, toEntry, tool, type ExecutableTool, type Tool, type ToolSchema } from "./tool.js"
 import { runTools } from "./tool-runtime.js"
-import { addUsage, nextRequest, pendingCalls } from "./loop.js"
+import { addUsage, nextRequest, pendingCalls, stepAssistant } from "./loop.js"
 import { foldTools } from "./tool-updates.js"
 
 /** Input accepted by `ai.request`, `ai.generate`, `ai.stream` and `ai.compact`. An `LLMRequest` is also a valid input. */
@@ -228,7 +228,7 @@ export type LLMLoopInput<
  * hits the output token limit, or `until` returns `true`. Tool calls whose input is not valid JSON get an error result
  * so the model can retry. A forced `toolChoice` applies to the first step only. Each step is wrapped in `step-start` and `step-finish`, which carry its step index and usage; one `finish` ends
  * the loop with the final step's reason and `message` and the usage summed across steps. With `schema`, the model ends
- * by calling the hidden answer tool, decoded into `object` on the `finish`.
+ * by calling the hidden answer tool, decoded into `object` on the `finish`; other tools called in that step still run.
  */
 export function loop<
   const Model extends LanguageModel,
@@ -364,6 +364,22 @@ const driveLoop = (
     const total = addUsage(usage, step.response.usage)
     const calls = pendingCalls(step.response, context.output && OBJECT_TOOL)
     const done = [...steps, stepResult(step.response)]
+    const output = context.output
+    // An answer alongside other calls ends the loop too, once every call in the step has its result. An answer with
+    // invalid JSON input has an error instead of a result, and the model retries it.
+    if (output !== undefined && calls.some((item) => item.call.name === OBJECT_TOOL && item.result !== undefined))
+      return Stream.unwrap(
+        decodeObject(output, stepResult(step.response)).pipe(
+          Effect.flatMap((object) =>
+            runTools(context.tools, calls).pipe(
+              Effect.map((results) => {
+                const finish: Finish = { ...step.finish, usage: total, message: stepAssistant(step.response, calls) }
+                return Stream.fromIterable([...results.flatMap((result) => result.events), { ...finish, object }])
+              }),
+            ),
+          ),
+        ),
+      )
     if (calls.length === 0 || context.until?.({ steps: done }))
       return Stream.fromEffect(finishStep(step, total, calls.length === 0 ? context.output : undefined))
     return Stream.unwrap(
