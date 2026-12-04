@@ -126,7 +126,7 @@ type Output = ReturnType<typeof ShellResult.output> & {
 
 const resultMessages = (output: Output, timeout?: number) => {
   const notice = output.status === "running" ? BACKGROUND_INSTRUCTION : ShellResult.notice(output, timeout)
-  return [...(output.output ? [output.output] : []), ...(notice ? [notice] : [])]
+  return [output.output || ShellResult.noOutput(output.exit), ...(notice ? [notice] : [])]
 }
 
 const toolResult = (output: Output, timeout?: number) => {

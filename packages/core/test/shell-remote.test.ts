@@ -1116,7 +1116,7 @@ describe("Shell worker-owned remote output files", () => {
         const empty = yield* shell.create({ command: "true", cwd: "/work", environment: machine.environment })
         expect(worker.runs[0]?.outputFile).toBe(`/home/worker/.cache/opencode/shell/${empty.id}.out`)
         yield* worker.runs[0]!.exit(0)
-        expect((yield* shell.result(empty)).capture).toEqual({ output: "(no output)", truncated: false })
+        expect((yield* shell.result(empty)).capture).toEqual({ output: "", truncated: false })
         expect(fsCalls(worker.received, "read")).toHaveLength(0)
 
         const small = yield* shell.create({ command: "echo hi", cwd: "/work", environment: machine.environment })
@@ -1578,7 +1578,7 @@ describe("Shell worker-owned remote output files", () => {
           truncated: false,
         })
         expect((yield* shell.result(silent)).capture).toEqual({
-          output: "(no output)",
+          output: "",
           truncated: false,
         })
       }).pipe(Effect.provide(shellLayer()))
