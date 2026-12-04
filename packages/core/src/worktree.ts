@@ -63,6 +63,11 @@ export class InvalidDirectoryError extends Schema.TaggedError<InvalidDirectoryEr
   { directory: AbsolutePath },
 ) {}
 
+export class DestinationTakenError extends Schema.TaggedError<DestinationTakenError>()(
+  "Worktree.DestinationTakenError",
+  { directory: AbsolutePath },
+) {}
+
 export class StrategyUnavailableError extends Schema.TaggedError<StrategyUnavailableError>()(
   "Worktree.StrategyUnavailableError",
   { strategy: StrategyID },
@@ -73,6 +78,7 @@ export type Error =
   | Project.NotFoundError
   | SourceDirectoryNotFoundError
   | DestinationExistsError
+  | DestinationTakenError
   | DirectoryUnavailableError
   | InvalidDirectoryError
   | StrategyUnavailableError
@@ -97,8 +103,15 @@ export interface Interface {
   // authorize the real destination before anything is written. Pass every create field that affects the
   // directory; a generated name cannot be predicted.
   readonly destination: (input: CreateInput, current?: WorktreeStrategies.Interface) => Effect.Effect<AbsolutePath, Error>
-  // The plugin bridge supplies its registry so canonical-project setup can use registrations made so far.
-  readonly create: (input: CreateInput, current?: WorktreeStrategies.Interface) => Effect.Effect<Info, Error>
+  // The plugin bridge supplies its registry so canonical-project setup can use registrations made so far. A
+  // directory authorized through `destination` can be pinned with `exact`: the create then uses that
+  // directory or fails with DestinationTakenError instead of falling back to a sibling that was never
+  // approved.
+  readonly create: (
+    input: CreateInput,
+    current?: WorktreeStrategies.Interface,
+    options?: { readonly exact?: AbsolutePath },
+  ) => Effect.Effect<Info, Error>
   readonly remove: (input: RemoveInput, current?: WorktreeStrategies.Interface) => Effect.Effect<void, Error>
   readonly refresh: (
     input: { projectID: Project.ID },
@@ -224,11 +237,25 @@ const layer = Layer.effect(
     // `create` falls back to `<name>-<n>` for a taken name and to a generated name when none is given, so
     // the base directory, the fallback, and the name are resolved together: a caller that authorizes
     // `destination` approves exactly the directory `create` writes.
-    const plan = Effect.fnUntraced(function* (input: CreateInput, current?: WorktreeStrategies.Interface) {
+    const plan = Effect.fnUntraced(function* (
+      input: CreateInput,
+      current?: WorktreeStrategies.Interface,
+      exact?: AbsolutePath,
+    ) {
       const row = yield* project(input.projectID)
       const settings = yield* load(row.worktree, current)
       const base = input.directory ?? settings.directory
-      return { row, settings, base, directory: yield* freeDirectory(base, input.name ?? Slug.create()) }
+      const name = input.name ?? Slug.create()
+      // An `exact` directory comes from `destination`: it approves the fallback this name resolves to,
+      // so writing anything else means another create won the directory in between.
+      if (exact !== undefined) {
+        const wanted = AbsolutePath.make(path.join(base, name))
+        if (exact !== wanted && !exact.startsWith(`${wanted}-`))
+          return yield* new DestinationTakenError({ directory: exact })
+        if (yield* fs.existsSafe(exact)) return yield* new DestinationTakenError({ directory: exact })
+        return { row, settings, base, directory: exact }
+      }
+      return { row, settings, base, directory: yield* freeDirectory(base, name) }
     })
 
     const destination = Effect.fn("Worktree.destination")(
@@ -238,8 +265,12 @@ const layer = Layer.effect(
       Effect.scoped,
     )
 
-    const create = Effect.fn("Worktree.create")(function* (input: CreateInput, current?: WorktreeStrategies.Interface) {
-      const planned = yield* plan(input, current)
+    const create = Effect.fn("Worktree.create")(function* (
+      input: CreateInput,
+      current?: WorktreeStrategies.Interface,
+      options?: { readonly exact?: AbsolutePath },
+    ) {
+      const planned = yield* plan(input, current, options?.exact)
       const selected = yield* getStrategy(planned.settings.selected, planned.settings.strategies)
       const sourceDirectory = yield* source(input.projectID, input.from ?? planned.row.worktree)
       yield* fs.makeDirectory(planned.base, { recursive: true }).pipe(Effect.orDie)

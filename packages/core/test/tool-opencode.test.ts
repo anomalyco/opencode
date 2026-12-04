@@ -314,6 +314,19 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
     expect(yield* worktrees.create(input, strategies)).toEqual({
       directory: AbsolutePath.make(path.join(base, "task")),
     })
+
+    // A directory approved through `destination` can be pinned into `create`: it is written as approved,
+    // and when a concurrent create takes it first the pinned create fails instead of writing an
+    // unapproved sibling.
+    const pinned = { projectID: location.project.id, name: "pinned", directory: base }
+    const exact = yield* worktrees.destination(pinned, strategies)
+    expect(yield* worktrees.create(pinned, strategies, { exact })).toEqual({ directory: exact })
+    const raced = { projectID: location.project.id, name: "raced", directory: base }
+    const stale = yield* worktrees.destination(raced, strategies)
+    yield* Effect.promise(() => fs.mkdir(stale))
+    expect(yield* worktrees.create(raced, strategies, { exact: stale }).pipe(Effect.flip)).toBeInstanceOf(
+      Worktree.DestinationTakenError,
+    )
   }),
 )
 

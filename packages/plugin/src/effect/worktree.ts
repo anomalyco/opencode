@@ -1,4 +1,5 @@
 import type { WorktreeApi } from "@opencode/client/effect/api"
+import type { AbsolutePath } from "@opencode/schema/schema"
 import type { Effect } from "effect"
 import type { WorktreeCreateInput, WorktreeEntry, WorktreeRemoveInput, WorktreeResult } from "../worktree.js"
 import type { Transform } from "./registration.js"
@@ -16,6 +17,13 @@ export interface WorktreeEditor {
 }
 
 export interface WorktreeDomain extends WorktreeApi<unknown> {
+  // Server-side callers can pin the directory `Worktree.destination` authorized: the create uses exactly
+  // that directory or fails with DestinationTakenError instead of falling back to an unapproved sibling.
+  // Not part of the HTTP API; remote plugins cannot pass it.
+  readonly create: (
+    input: Parameters<WorktreeApi<unknown>["create"]>[0],
+    options?: { readonly exact?: AbsolutePath },
+  ) => ReturnType<WorktreeApi<unknown>["create"]>
   readonly transform: Transform<WorktreeEditor>
   readonly reload: () => Effect.Effect<void>
 }

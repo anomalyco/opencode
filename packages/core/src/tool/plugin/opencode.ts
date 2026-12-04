@@ -197,11 +197,10 @@ export const Plugin = {
               Effect.gen(function* () {
                 // Creating a worktree writes a directory and registers it in .git/worktrees, so it requires
                 // the same approval as editing files. The name may already be taken, so approve the
-                // directory the create will actually use instead of the name that was asked for.
-                const destination = yield* worktrees.destination(
-                  { projectID: ctx.location.project.id, name: input.name },
-                  worktreeStrategies,
-                )
+                // directory the create will actually use instead of the name that was asked for, and pin it:
+                // a concurrent create taking it in between must not silently write an unapproved sibling.
+                const request = { projectID: ctx.location.project.id, name: input.name }
+                const destination = yield* worktrees.destination(request, worktreeStrategies)
                 const target = yield* access.resolve({ path: destination, kind: "directory" })
                 yield* permission.assert({
                   action: "edit",
@@ -209,7 +208,20 @@ export const Plugin = {
                   save: [FileAccess.always(target)],
                   ...Permission.invocation(context),
                 })
-                const output = yield* ctx.worktree.create({ projectID: ctx.location.project.id, name: input.name })
+                const output = yield* ctx.worktree
+                  .create(request, { exact: destination })
+                  .pipe(
+                    Effect.mapError(
+                      (error) =>
+                        new ToolFailure({
+                          message:
+                            error instanceof Worktree.DestinationTakenError
+                              ? `Unable to create worktree ${input.name}: ${error.directory} was taken by another create after approval. Retry the tool call to approve the next free directory.`
+                              : `Unable to create worktree ${input.name}`,
+                          error,
+                        }),
+                    ),
+                  )
                 return { output, content: `Created worktree in ${output.directory}.` }
               }).pipe(Effect.mapError(toolFailure(`Unable to create worktree ${input.name}`))),
           })
