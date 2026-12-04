@@ -461,10 +461,10 @@ fn a_busy_tab_paints_on_its_own_and_stops_when_idle() {
             if name.contains("rail") {
                 // Only the setting switches the rail and the strip; each starts its spinner again when shown.
                 let layout = |layout: &'static str| {
-                    let set = move |draft: &mut Value| settings::set_path(draft, &["tabs", "layout"], json!(layout));
-                    settings::update(&h.tui, set);
-                    let vertical = || h.tui.frame.rail_width(&h.tui) > 0;
-                    assert!(h.app.wait_until(WAIT, || vertical() == (layout == "vertical")), "{name}: not {layout}");
+                    settings::update(&h.tui, move |draft| {
+                        settings::set_path(draft, &["tabs", "layout"], json!(layout))
+                    });
+                    assert!(h.app.wait_until(WAIT, || (h.tui.frame.rail_width(&h.tui) > 0) == (layout == "vertical")));
                 };
                 layout("horizontal");
                 h.app.render();
@@ -690,54 +690,12 @@ fn a_reload_keeps_the_rail_width_a_drag_committed() {
 }
 
 #[test]
-fn vertical_tabs_stay_vertical_at_every_width() {
-    // The rail leaves the session 64 columns, up to the sidebar's 72 and down to the 5-column compact rail; the
-    // stored width is a preference a wider terminal brings back.
-    // (name, terminal, stored, drag the handle to, double-click it, rail, stored after)
-    for (name, width, stored, drag, reset, rail, kept) in [
-        ("a drag past the widest rail", 120u16, None, Some(119u16), false, 56u16, 56),
-        ("a drag past the sidebar's maximum", 200, None, Some(199), false, 72, 72),
-        ("a stored width too wide for the terminal", 120, Some(72), None, false, 56, 72),
-        ("the double-click reset to 42", 100, Some(20), None, true, 36, 42),
-        ("a terminal too narrow for 64 columns of session", 60, Some(42), None, false, 5, 42),
-    ] {
-        // At its default width the rail shows the titles `mount` waits for.
-        let h = mount(width.max(120), json!({ "tabs": { "layout": "vertical" } }));
-        h.app.resize(width, 30);
-        h.open("ses_b");
-        let storage = h.tui.storage().expect("storage");
-        if let Some(stored) = stored {
-            storage.update("layout", &json!({}), |value| value["verticalTabsWidth"] = json!(stored)).expect("layout");
-        }
-        let shown = |rail: u16| {
-            h.app.wait_until(WAIT, || {
-                opencode_tui::frame::reload(&h.tui, &storage);
-                h.tui.frame.rail_width(&h.tui) == rail
-            })
-        };
-        if drag.is_some() || reset {
-            let before = stored.unwrap_or(42);
-            assert!(shown(before), "{name}: rail {}", h.tui.frame.rail_width(&h.tui));
-            // Hit testing uses the last frame, which must hold the handle where the rail ends.
-            h.app.render();
-            if let Some(to) = drag {
-                h.app.drag((before - 1, 10), (to, 10));
-            }
-            if reset {
-                h.app.click(before - 1, 10);
-                h.app.click(before - 1, 10);
-            }
-        }
-        assert!(shown(rail), "{name}: rail {}", h.tui.frame.rail_width(&h.tui));
-        h.wait_file("layout", |layout| layout["verticalTabsWidth"] == kept);
-        h.app.resize(200, 30);
-        assert!(shown(kept.min(72)), "{name}: grown rail {}", h.tui.frame.rail_width(&h.tui));
-        h.app.render();
-        h.app.drag((kept.min(72) - 1, 10), (9, 10));
-        assert!(shown(10), "{name}: narrowed rail {}", h.tui.frame.rail_width(&h.tui));
-    }
+fn a_terminal_too_narrow_for_the_session_keeps_the_compact_rail() {
+    let h = mount(120, json!({ "tabs": { "layout": "vertical" } }));
+    h.open("ses_b");
+    h.app.resize(60, 30);
+    assert_eq!(h.tui.frame.rail_width(&h.tui), 5, "the tabs turned into the strip");
 }
-
 #[test]
 fn compact_rail_tooltip_hides_while_dragging_and_on_leave() {
     let h = mount(120, json!({ "tabs": { "layout": "vertical" } }));

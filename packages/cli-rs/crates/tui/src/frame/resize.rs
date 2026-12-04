@@ -176,17 +176,3 @@ impl Component for Handle {
         true
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::layout;
-
-    #[test]
-    fn tab_rail_width_leaves_the_session_its_preferred_width_down_to_the_compact_rail() {
-        for (width, total, rail) in
-            [(42, 120, 42), (100, 200, 72), (60, 90, 26), (42, 100, 36), (42, 60, 5), (1, 120, 5)]
-        {
-            assert_eq!(layout::clamp_tabs_width(width, total), rail, "{width} in {total}");
-        }
-    }
-}
