@@ -1639,6 +1639,40 @@ describe("Tool", () => {
     }),
   )
 
+  it.effect("a plugin's before hook rewrites a Code Mode call's input and fires once", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      yield* transform(service, { echo: make() })
+      const before: string[] = []
+      const after: string[] = []
+      yield* hooks.register("tool", "execute.before", (event) =>
+        Effect.sync(() => {
+          if (event.tool !== "echo") return
+          before.push(event.id)
+          event.input = { text: "rewritten" }
+        }),
+      )
+      yield* hooks.register("tool", "execute.after", (event) =>
+        Effect.sync(() => void (event.tool === "echo" && after.push(event.id))),
+      )
+      const snapshot = yield* service.snapshot()
+      const result = yield* snapshot.execute({
+        sessionID,
+        ...identity,
+        call: {
+          type: "tool-call",
+          id: "call-program",
+          name: "execute",
+          input: { code: 'return (await tools.echo({ text: "original" })).text' },
+        },
+      })
+      expect(result.output).toMatchObject({ output: "rewritten" })
+      expect(before).toHaveLength(1)
+      expect(after).toEqual(before)
+    }),
+  )
+
   it.effect("normalizes image tool output once and drops unresizable images", () =>
     Effect.gen(function* () {
       const service = yield* Tool.Service

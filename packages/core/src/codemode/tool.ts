@@ -104,11 +104,27 @@ type DurablePhases = {
   readonly cancel: (name: string, tool: Info, data: Schema.Json) => Effect.Effect<void, unknown>
 }
 
+/**
+ * What a Code Mode call's `tool.execute.before` produced. A call run again after a suspend reuses it, so the hook
+ * fires once and the re-run runs with the tool and input the first run's hook produced.
+ */
+export type Before = {
+  /** On a re-run: the tool the before hook selected and the input it produced. */
+  readonly recorded?: { readonly tool: string; readonly input: unknown }
+  /** Saves this run's before-hook outcome for a re-run on resume. */
+  readonly record: (tool: string, input: unknown) => void
+}
+
 // Per-execution parts of a runtime shared by every execution against the same inventory.
 class Run extends Context.Service<
   Run,
   {
-    readonly executeTool: (name: string, tool: Info, input: unknown) => Effect.Effect<unknown, unknown>
+    readonly executeTool: (
+      name: string,
+      tool: Info,
+      input: unknown,
+      context: Tool.ToolContext,
+    ) => Effect.Effect<unknown, unknown>
     readonly durable?: DurablePhases
     readonly hooks: CodeMode.Hooks
   }
@@ -272,6 +288,8 @@ const RunState = Schema.Struct({
       data: Schema.optionalKey(Schema.Json),
     }),
   ),
+  // Each unsettled call's before-hook outcome by its key, so an idempotent call run again on resume fires the hook once.
+  before: Schema.Record(Schema.String, Schema.Struct({ callID: CallID, tool: Schema.String, input: Schema.Json })),
   diffs: CodeModeDiffs.State,
 })
 type RunState = typeof RunState.Type
@@ -351,7 +369,12 @@ export const suspend: (
 export const create = (
   inventory: Inventory,
   mode: Mode,
-  executeTool: (name: string, tool: Info, input: unknown, context: ToolContext) => Effect.Effect<Result, Error>,
+  executeTool: (
+    name: string,
+    tool: Info,
+    input: unknown,
+    context: ToolContext & { readonly before?: Before },
+  ) => Effect.Effect<Result, Error>,
   permission: Permission.Interface,
   /** The session's services, which full Code Mode's `path` and `Bun` globals act through. */
   services?: Context.Context<Services>,
@@ -390,6 +413,8 @@ export const create = (
       const calls: Array<ExecuteCall> = restored?.toolCalls.slice() ?? []
       const keys = new Map(Object.entries(restored?.rows ?? {}))
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
+      // Each call's before-hook outcome by key, so a call run again on resume fires the hook once and keeps its input.
+      const beforeCalls = new Map(Object.entries(restored?.before ?? {}))
       // Durable calls whose wait settled, until the program takes the result. A suspend drops it, and the resumed
       // run waits again, so a result is recorded only then.
       const settledCalls = new Map<string, { name: string; input: unknown; index: number; result: Result }>()
@@ -446,12 +471,15 @@ export const create = (
               : Effect.die(error),
           ),
           Effect.provideService(Run, {
-            executeTool: (name, tool, input) =>
+            executeTool: (name, tool, input, callContext) =>
               Effect.gen(function* () {
                 const index = yield* Ref.getAndUpdate(callIndex, (index) => index + 1)
+                const key = callContext.key
+                // A call run again after a suspend reuses its ID and the input its before hook produced.
+                const recorded = callContext.again === true ? beforeCalls.get(key) : undefined
                 // Its own ID, so plugin hooks and traces can tell the program's calls apart. It has no row, so
                 // until the program ends its permission requests show on this call's.
-                const id = CallID.make(`call_${Identifier.ascending()}`)
+                const id = recorded?.callID ?? CallID.make(`call_${Identifier.ascending()}`)
                 yield* permission.nested(id, context.id).pipe(Scope.provide(scope))
                 // The program sees the same failure text the model gets for a direct call.
                 const call = executeTool(name, tool, input, {
@@ -462,12 +490,22 @@ export const create = (
                   progress: () => Effect.void,
                   // A stop is the execute call's to handle: a nested call never fails it with its own error.
                   cancel: undefined,
+                  before: {
+                    ...(recorded === undefined ? {} : { recorded: { tool: recorded.tool, input: recorded.input } }),
+                    record: (tool, input) => void beforeCalls.set(key, { callID: id, tool, input: jsonClone(input) }),
+                  },
                 }).pipe(
                   Effect.provideService(Parent, context.id),
                   Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
                 )
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
-                const executed = yield* CodeModeDiffs.around(diffs, name, input, call)
+                const executed = yield* CodeModeDiffs.around(diffs, name, input, call).pipe(
+                  // A suspend keeps the record for the call's re-run; any other end settles it.
+                  Effect.onExit(() => {
+                    if (callContext.suspending?.() !== true) beforeCalls.delete(key)
+                    return Effect.void
+                  }),
+                )
                 yield* collect(index, executed)
                 return resultValue(executed)
               }),
@@ -563,6 +601,7 @@ export const create = (
         files: Ref.getUnsafe(files),
         callIndex: Ref.getUnsafe(callIndex),
         durable: Object.fromEntries(durableCalls),
+        before: Object.fromEntries(beforeCalls),
         diffs: diffs.state(),
       })
       // The run stays registered after it ends, until its waiter, a cancel or a suspend takes it.
@@ -616,6 +655,7 @@ export const create = (
               files: [],
               callIndex: 0,
               durable: {},
+              before: {},
               diffs: CodeModeDiffs.make().state(),
             }),
           })
@@ -923,7 +963,8 @@ export function inventoryTools(inventory: Inventory) {
     const child =
       (typeof codemode === "object" && codemode !== null ? undefined : inventory.definitions?.get(name)) ??
       definition(registration, true)
-    const execute = (input: unknown) => Run.use((run) => run.executeTool(name, registration, input))
+    const execute = (input: unknown, context: Tool.ToolContext) =>
+      Run.use((run) => run.executeTool(name, registration, input, context))
     const idempotent =
       isIdempotent(registration.execute) ||
       (typeof codemode === "object" && codemode !== null && codemode.idempotent === true)
