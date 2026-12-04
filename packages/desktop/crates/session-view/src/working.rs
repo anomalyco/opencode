@@ -174,40 +174,58 @@ pub fn thinking<S: TimelineHost>(s: &S, session: &str) -> bool {
         return false;
     }
     let revert = s.session_revert(session);
-    s.with_transcript(session, |t| crate::turns::ends_in_thought(&t.messages[..t.visible_len(revert)])) == Some(true)
+    s.with_transcript(session, |t| crate::turns::ends_in_thought(&t.messages[..t.visible_len(revert)], &detail)) == Some(true)
 }
 
-/// Latest completed reasoning heading for the active live thinking turn, shown beside `Thinking`
-/// inside the unified status lane (`tail::status_row`).
-pub fn live_thought_heading<S: TimelineHost>(s: &S, session: &str) -> Option<(String, String)> {
-    let detail = s.timeline_detail();
-    if detail.placement(crate::detail::Category::Thinking) != crate::detail::Placement::Grouped {
-        return None;
-    }
-    let revert = s.session_revert(session);
-    s.with_transcript(session, |t| {
-        let vis = &t.messages[..t.visible_len(revert)];
-        for m in vis.iter().rev() {
-            match m {
-                opencode_kit::model::Message::Assistant(a) => {
-                    for part in a.parts.iter().rev() {
-                        if let opencode_kit::model::Part::Reasoning { text, .. } = part
-                            && let Some(h) = reasoning_heading(text)
-                        {
-                            return Some((format!("status-thought-{session}"), h));
-                        }
-                        if matches!(part, opencode_kit::model::Part::Text { text } if !text.trim().is_empty()) {
-                            return None;
-                        }
-                    }
+/// Trailing live reasoning parts of the active turn (`packages/session-ui/src/timeline-next/projection.ts`:
+/// `trailingThoughts`, `TimelineRow.Thinking`), owned by `TurnTail` when `Category::Thinking` is
+/// `Placement::Grouped` so clicking `Thinking <heading>` expands the live thoughts in place under
+/// the same disclosure key (`r-{msg}-{ordinal}`) they keep once settled.
+pub struct LiveThoughts<'a> {
+    pub key: String,
+    pub parts: Vec<crate::style::ThoughtPart<'a>>,
+    pub heading: Option<String>,
+    pub has_details: bool,
+}
+
+/// Collects the consecutive trailing reasoning parts at the end of `messages`, matching
+/// `turns::ends_in_thought` and official's `trailingThoughts`.
+pub fn live_thoughts<'a>(messages: &'a [opencode_kit::model::Message], detail: &crate::detail::Detail) -> Option<LiveThoughts<'a>> {
+    use opencode_kit::model::{Message, NoticeKind, Part};
+    let mut found: Vec<(&'a str, usize, &'a str, bool)> = Vec::new();
+    'walk: for m in messages.iter().rev() {
+        let a = match m {
+            Message::Assistant(a) => a,
+            Message::Notice(n) if n.kind == NoticeKind::Idle || crate::detail::notice_placement(n, detail) == crate::detail::Placement::Hidden => continue,
+            _ => break,
+        };
+        let mut ordinal = a.parts.iter().filter(|p| matches!(p, Part::Reasoning { .. })).count();
+        for part in a.parts.iter().rev() {
+            match part {
+                Part::Text { text } if text.trim().is_empty() => {}
+                Part::Reasoning { text, completed, .. } => {
+                    ordinal = ordinal.saturating_sub(1);
+                    found.push((&a.id, ordinal, text.as_str(), completed.is_none()));
                 }
-                opencode_kit::model::Message::Notice(n) if n.kind == opencode_kit::model::NoticeKind::Idle => continue,
-                _ => return None,
+                Part::Tool { name, input, status, metadata, .. }
+                    if crate::activity::rules::rule(name, input).hidden
+                        || (crate::activity::rules::stopped(status, metadata) && input.as_object().is_none_or(|o| o.is_empty())) => {}
+                _ => break 'walk,
             }
         }
-        None
-    })
-    .flatten()
+    }
+    if found.is_empty() {
+        return None;
+    }
+    found.reverse();
+    let (msg, idx, _, _) = found[0];
+    let parts: Vec<crate::style::ThoughtPart<'a>> = found
+        .into_iter()
+        .map(|(_, _, body, streaming)| crate::style::ThoughtPart { body, streaming })
+        .collect();
+    let has_details = parts.iter().any(|p| !p.body.trim().is_empty());
+    let heading = parts.iter().rev().find_map(|p| reasoning_heading(p.body));
+    Some(LiveThoughts { key: format!("r-{msg}-{idx}"), parts, heading, has_details })
 }
 
 impl Working {
@@ -291,9 +309,11 @@ pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
     let active_draining = active_sid.as_deref().zip(turn_info.as_ref().and_then(|(_, r, _)| r.as_deref()))
         .is_some_and(|(id, mid)| s.line_hold().is_draining(id, mid));
     let active_has_prose = turn_info.as_ref().is_some_and(|(_, _, p)| *p);
-    let raw = s.active_session_id().filter(|id| s.is_session_live(id)).map(|id| {
+    let separate_thinking = s.timeline_detail().placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
+    let raw = s.active_session_id().filter(|id| s.is_session_live(id)).and_then(|id| {
         let run = s.run_state(id);
-        (id, words_of(s, run))
+        // Where Thinking stands apart, `Block::Thought { live: true }` stands in for the status lane.
+        (!(separate_thinking && run.activity() == Some(LiveActivity::Thinking))).then(|| (id, words_of(s, run)))
     });
     let w = s.working_state();
     let (mut hold, mut held) = hold_step(&w.hold, HoldSeen { raw, shown: w.shown.as_ref().map(|(id, x)| (id.as_str(), *x)), now: clock });

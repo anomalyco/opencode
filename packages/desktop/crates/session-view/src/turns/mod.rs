@@ -223,12 +223,12 @@ pub fn live_thinking_shows(detail: &Detail) -> bool {
 /// Whether the turn `messages` end on ends in thoughts: its last part that shows is a thought,
 /// with only empty words, hidden calls or a run's end after it. A read of the last parts, not
 /// a fold of the turn, for the status line each poll asks about (`working::thinking`).
-pub fn ends_in_thought(messages: &[opencode_kit::model::Message]) -> bool {
+pub fn ends_in_thought(messages: &[opencode_kit::model::Message], detail: &Detail) -> bool {
     use opencode_kit::model::{Message, NoticeKind};
     for m in messages.iter().rev() {
         let a = match m {
             Message::Assistant(a) => a,
-            Message::Notice(n) if n.kind == NoticeKind::Idle => continue,
+            Message::Notice(n) if n.kind == NoticeKind::Idle || crate::detail::notice_placement(n, detail) == Placement::Hidden => continue,
             _ => return false,
         };
         for part in a.parts.iter().rev() {
@@ -481,17 +481,12 @@ pub fn fold_with_flags<'a>(
         }
     }
     // When Thinking stands apart (Separate), the trailing thoughts read as a live Thinking row.
-    // When Grouped (default), the unified status lane (`WordMorph`) rolls Working <-> Thinking
-    // with the live heading in one slot — never double-stacking a second row above Working.
-    let separate_live = live && detail.placement(Category::Thinking) == Placement::Separate;
-    let (tail, _kept) = if separate_live { take_tail(&mut out, &mut group, &mut at, &mut key) } else { (Vec::new(), None) };
-    if live && detail.placement(Category::Thinking) == Placement::Grouped && all_thoughts(&group) {
-        group.clear();
-        at.clear();
-        key = None;
-    }
+    // When Grouped (default), the unified status lane (`TurnTail`) owns and expands the trailing
+    // thoughts in place, so they never duplicate inside the activity group above it.
+    let live_thinking = live && live_thinking_shows(detail);
+    let (tail, _kept) = if live_thinking { take_tail(&mut out, &mut group, &mut at, &mut key) } else { (Vec::new(), None) };
     flush(&mut out, &mut group, &mut at, &mut key);
-    if !tail.is_empty() {
+    if !tail.is_empty() && detail.placement(Category::Thinking) == Placement::Separate {
         let key = thought_row_key(&tail);
         out.push(Block::Thought { key, steps: tail, live: true });
     }

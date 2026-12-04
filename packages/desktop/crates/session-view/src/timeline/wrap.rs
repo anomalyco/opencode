@@ -115,7 +115,13 @@ impl RowSpec {
         } else if matches!(self.content, RowContent::TurnTail { .. }) {
             // The running turn's tail glides on the actions spring: the lane's lead and the
             // footer's room grow and shrink inside the row rather than under the timeline.
-            row.fold_glide(crate::knobs::actions_tail(k))
+            // When its live thinking disclosure folds shut, clip and feather like any other fold.
+            let closing = s.expanded().touched().any(|(key, _)| key.starts_with("r-") && crate::disclosure::is_shutting(s, key));
+            if closing {
+                row.clip_soft(0.0).fold_glide(crate::disclosure::fold(k)).fold_feather(k.get(&crate::disclosure::FOLD_FEATHER))
+            } else {
+                row.fold_glide(crate::knobs::actions_tail(k))
+            }
         } else if let Some(closing) = self.prompt_fold(s) {
             // A long prompt or a clamped quote folding glides on the fold's own spring, so it
             // matches the disclosures beside it instead of the stack's slower arrival.

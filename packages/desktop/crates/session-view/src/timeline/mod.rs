@@ -341,7 +341,7 @@ impl RowSpec {
             RowContent::CompactionQueued(run) => crate::compaction::queued(s, p, *run),
             RowContent::TurnDivider(run) => crate::compaction::divider_of(s, p, text(opencode_i18n::t!("ui.message.interrupted")).key("label").font(UI).color(p.faint), *run),
             RowContent::TurnDiff { idle, from, files, pt } => crate::turn_diff::view(s, p, &t.session, t.messages[*idle].id(), from, files, *pt),
-            RowContent::TurnTail { run, reply, anchor, busy, tail } => turn_tail(s, p, t, run, *reply, *anchor, *busy, *tail),
+            RowContent::TurnTail { run, reply, anchor, busy, tail } => turn_tail(s, p, t, &self.key, run, *reply, *anchor, *busy, *tail, fade),
             RowContent::TurnFooter { reply, anchor, interrupted, sources } => settled_tail(s, p, t, *reply, *anchor, *interrupted, *sources, reply.is_some() && latest_copy == *reply),
             RowContent::UserImages { id, pt } => attachments::view(s, p, id).map_or_else(col, |a| col().w_full().child(a)).pt(*pt),
             RowContent::ToolImages { start, end, tools } => attachments::tool_images(s, p, &t.messages[*start..*end], tools),

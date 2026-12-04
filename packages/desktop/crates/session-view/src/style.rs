@@ -135,35 +135,51 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
     }
     let mut c = col().w_full().child(head);
     if (open || closing) && has_details {
-        let md = |part: &ThoughtPart| {
-            let style = markdown_style(p, p.muted, content_w() - 48.0).body_font(thought_font()).heading_font(1, THOUGHT).heading_font(2, THOUGHT).heading_font(3, THOUGHT).heading_font(4, THOUGHT);
-            // Finished thoughts skip per-paragraph word reveal; only a live streaming part fades
-            // in newly arriving tokens, while the whole expanded section fades in at once below.
-            let reveal = if part.streaming { fade } else { 0.0 };
-            markdown_styled::<S, (&[Range<usize>], rune_kit::Highlight)>(p, part.body, reveal, part.streaming, style, Vec::new(), Vec::new(), None, &[], None, None)
-        };
-        // One thought is its words; several stand a paragraph apart, an empty one left out unless
-        // the model is writing it (`thought.tsx:73-83`).
-        let body = match parts {
-            [one] => col().key("thought").w_full().child(md(one)),
-            _ => col().key("thought").w_full().gap(THOUGHT_RUN_GAP).children(
-                parts.iter().enumerate().filter(|(_, part)| part.streaming || !part.body.trim().is_empty()).map(|(i, part)| col().key(format!("part-{i}")).w_full().child(md(part))),
-            ),
-        };
-        // The whole expanded thought fades in as one section while its height folds open on the
-        // fold's spring (`disclosure::set`, 0.20 s): a 0.12 s fade lands under the height's edge
-        // rather than trailing it (#1858).
-        let fade_in = rune::Transition::asymmetric(rune::Transition::opacity(), rune::Transition::none())
-            .springs(rune::SpringPair::new(rune::Spring::new(0.12, 0.0), rune::Spring::NONE));
-        let section = nested_collapsible(p, NESTED_GAP, body, crate::disclosure::collapse::<S>(key.to_owned(), default_open, hold));
-        // Opening fades the whole section in as it folds open; shutting skips the fade, so nothing
-        // replays it. The section keeps one wrapper open and closing alike: only its height
-        // drops on the press frame (its words stay painted under the row's clip), never its
-        // place in the tree, which would remount it mid-shut.
-        let section = if closing { section } else { section.transition(fade_in).enter_in_instant() };
-        c = c.child(crate::disclosure::body_slot(section, closing));
+        c = c.child(reasoning_body::<S>(p, key, default_open, hold, parts, closing, fade));
     }
     c
+}
+
+/// Expanded reasoning Markdown hung from the interactive nested rail (`ThoughtRow`,
+/// `timeline-next/tools/thought.tsx:73-83`), shared by standalone/grouped `reasoning_at` and the
+/// unified live `Thinking` status lane in `timeline::tail`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reasoning_body<S: TimelineHost>(
+    p: &Pal,
+    key: &str,
+    default_open: bool,
+    hold: String,
+    parts: &[ThoughtPart],
+    closing: bool,
+    fade: f32,
+) -> El {
+    let md = |part: &ThoughtPart| {
+        let style = markdown_style(p, p.muted, content_w() - 48.0).body_font(thought_font()).heading_font(1, THOUGHT).heading_font(2, THOUGHT).heading_font(3, THOUGHT).heading_font(4, THOUGHT);
+        // Finished thoughts skip per-paragraph word reveal; only a live streaming part fades
+        // in newly arriving tokens, while the whole expanded section fades in at once below.
+        let reveal = if part.streaming { fade } else { 0.0 };
+        markdown_styled::<S, (&[Range<usize>], rune_kit::Highlight)>(p, part.body, reveal, part.streaming, style, Vec::new(), Vec::new(), None, &[], None, None)
+    };
+    // One thought is its words; several stand a paragraph apart, an empty one left out unless
+    // the model is writing it (`thought.tsx:73-83`).
+    let body = match parts {
+        [one] => col().key("thought").w_full().child(md(one)),
+        _ => col().key("thought").w_full().gap(THOUGHT_RUN_GAP).children(
+            parts.iter().enumerate().filter(|(_, part)| part.streaming || !part.body.trim().is_empty()).map(|(i, part)| col().key(format!("part-{i}")).w_full().child(md(part))),
+        ),
+    };
+    // The whole expanded thought fades in as one section while its height folds open on the
+    // fold's spring (`disclosure::set`, 0.20 s): a 0.12 s fade lands under the height's edge
+    // rather than trailing it (#1858).
+    let fade_in = rune::Transition::asymmetric(rune::Transition::opacity(), rune::Transition::none())
+        .springs(rune::SpringPair::new(rune::Spring::new(0.12, 0.0), rune::Spring::NONE));
+    let section = nested_collapsible(p, NESTED_GAP, body, crate::disclosure::collapse::<S>(key.to_owned(), default_open, hold));
+    // Opening fades the whole section in as it folds open; shutting skips the fade, so nothing
+    // replays it. The section keeps one wrapper open and closing alike: only its height
+    // drops on the press frame (its words stay painted under the row's clip), never its
+    // place in the tree, which would remount it mid-shut.
+    let section = if closing { section } else { section.transition(fade_in).enter_in_instant() };
+    crate::disclosure::body_slot(section, closing)
 }
 
 /// Per-markdown code-block wrapping state (`Settings › Timeline › Wrap code blocks` plus any
