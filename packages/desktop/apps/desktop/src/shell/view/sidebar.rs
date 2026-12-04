@@ -6,7 +6,6 @@ use super::*;
 use crate::layout_state::{PeekEvent, SidebarPeekState};
 use opencode_i18n::t;
 
-pub(crate) mod archived;
 mod auto_sections;
 pub(crate) mod customized;
 mod menu;
@@ -222,7 +221,7 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
         // Native gutters are measured after layout, outside Tracked state. A list must
         // rebuild once when its scrollbar appears/disappears, even if its rows are unchanged.
         ["tab-groups-scroll", "customize-scroll", "recent-scroll", "consolidated-scroll",
-            crate::tabs::sections::SCROLL_KEY, archived::SCROLL_KEY, "inbox-scroll", "inbox-working-rows"]
+            crate::tabs::sections::SCROLL_KEY, "inbox-scroll", "inbox-working-rows"]
             .map(|key| opencode_ui::scroller::gutter(key) > 0.0),
     )
 }
@@ -384,8 +383,6 @@ fn list(s: &App, p: &Pal) -> El {
         NavSurface::Sections => sections::list(s, p, None),
         NavSurface::NewNavSessions => crate::shell::navigation::list::view(s, p),
         NavSurface::NewNavTabs => crate::shell::navigation::tabs::vertical(s, p),
-        // Under the plain side tabs, a quiet Archived row opens the archived list in their place.
-        NavSurface::PlainTabs if archived::here(s) => archived::side_tabs(s, p),
         NavSurface::Narrow | NavSurface::PlainTabs => tab_strip(s, p, "tabs", TabOrientation::Vertical, None, None),
     }
 }

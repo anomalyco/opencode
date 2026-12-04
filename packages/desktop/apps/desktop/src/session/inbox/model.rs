@@ -212,11 +212,6 @@ impl App {
         self.sidebar_inbox.archives.get(crate::servers::runtime::active(self)).map_or(&[], |a| a.list.as_slice())
     }
 
-    /// Whether the last archived page for the active server hit `ARCHIVED_LIMIT`.
-    pub(crate) fn inbox_archived_has_more(&self) -> bool {
-        self.sidebar_inbox.archives.get(crate::servers::runtime::active(self)).is_some_and(|a| a.has_more)
-    }
-
     /// The groups the sidebar shows (`SidebarInbox`'s `sections`).
     pub fn inbox_sections(&self) -> Sections<'_> {
         let ui = self.kernel.slots.get(&crate::restore::RESTORE).inbox;
@@ -407,8 +402,6 @@ pub(crate) const ARCHIVED_LIMIT: usize = 50;
 #[derive(Default)]
 pub(crate) struct Archive {
     pub(crate) list: Vec<SessionInfo>,
-    /// True when the last server page hit `ARCHIVED_LIMIT`, so older archived sessions may exist.
-    pub(crate) has_more: bool,
     fetch: ArchivedFetch,
 }
 
@@ -597,7 +590,6 @@ fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         let archive = s.sidebar_inbox.archives.entry(here).or_default();
         return match archive.fetch.step(ArchivedEvent::Landed { result, now }) {
             Some(ArchivedEffect::Loaded { list, started_ms }) => {
-                archive.has_more = list.len() >= ARCHIVED_LIMIT;
                 // Keep sessions archived locally while the read ran ahead of the fresh server page.
                 let mut next: Vec<SessionInfo> = archive.list.drain(..).filter(|a| a.archived.is_some_and(|t| t >= started_ms) && !list.iter().any(|r| r.id == a.id)).collect();
                 next.extend(list);
@@ -627,11 +619,7 @@ fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     false
 }
 
-fn needs_archived(s: &App) -> bool {
-    s.tab_layout() == TabLayout::Inbox
-        || (s.settings.new_navigation_enabled() && s.settings.new_navigation.archived)
-        || crate::shell::view::sidebar::archived::here(s)
-}
+fn needs_archived(s: &App) -> bool { s.tab_layout() == TabLayout::Inbox || (s.settings.new_navigation_enabled() && s.settings.new_navigation.archived) }
 pub(crate) fn reset_archived(s: &mut App) {
     let here = crate::servers::runtime::active(s).clone();
     if let Some(a) = s.sidebar_inbox.archives.get_mut(&here) { a.fetch.step(ArchivedEvent::Reset); }
@@ -646,17 +634,6 @@ pub(crate) fn retry_failed_archived(s: &mut App) {
     }
 }
 
-/// Re-triggers `load_archived` when local unarchives drain a capped (`ARCHIVED_LIMIT`) page.
-pub(crate) fn refill_archived_if_drained(s: &mut App) {
-    let here = crate::servers::runtime::active(s).clone();
-    if let Some(a) = s.sidebar_inbox.archives.get_mut(&here)
-        && a.has_more
-        && a.list.iter().all(|x| crate::view::is_automation(&x.title))
-    {
-        a.has_more = false;
-        a.fetch.step(ArchivedEvent::Reset);
-    }
-}
 /// Snapshots this server's Inbox rows before leaving checkout, for multi-server Inbox rendering.
 pub fn snap(s: &mut App) {
     if s.tab_layout() != TabLayout::Inbox { return; }

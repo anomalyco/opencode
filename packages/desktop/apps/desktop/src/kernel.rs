@@ -140,7 +140,6 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::tabs::sections::SidebarSectionsFeature);
     b.with_feature(&crate::tabs::snooze::SnoozeFeature);
     b.with_feature(&crate::tabs::strip_motion::StripMotionFeature);
-    b.with_feature(&crate::shell::view::sidebar::archived::ArchivedRowFeature);
     b.with_feature(&crate::shell::navigation::NewNavigationFeature);
     b.with_feature(&crate::plugin_host::PluginHostFeature);
     b.register_overlay(

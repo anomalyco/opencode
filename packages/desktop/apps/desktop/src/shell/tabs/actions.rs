@@ -325,7 +325,6 @@ impl App {
     /// from the sidebar, reuses an already-active empty draft on the active server and prunes stale
     /// empty drafts so repeated "New session" clicks never accumulate hidden empty tabs.
     pub(crate) fn open_draft_tab(&mut self) -> String {
-        crate::shell::view::sidebar::archived::close(self);
         let dir = (*self.default_dir).clone();
         let here = crate::servers::runtime::active(self).clone();
         let id = if self.uses_drafts_section() {
@@ -371,7 +370,6 @@ impl App {
     /// Shows tab `key` (`tab_at`): a session tab opens its session, a draft tab its new-session
     /// page.
     pub fn select_tab(&mut self, key: &str, tx: &mut Tx) {
-        crate::shell::view::sidebar::archived::close(self);
         let Some(tab) = self.tab(key).cloned() else { return self.open(key, tx) };
         let changing = self.current_tab().as_deref() != Some(tab.uid().as_str());
         if changing && (tab.is_draft() || tab.server != *crate::servers::runtime::active(self)) {

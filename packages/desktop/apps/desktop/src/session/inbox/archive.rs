@@ -107,6 +107,5 @@ impl App {
             None => if let Some(info) = filed { self.sessions.insert(0, SessionInfo { archived: None, ..info }); },
         }
         self.invalidate_home_project_sessions(&here);
-        crate::inbox_model::refill_archived_if_drained(self);
     }
 }
