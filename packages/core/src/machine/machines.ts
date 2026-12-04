@@ -451,14 +451,6 @@ const layer = Layer.effect(
             instances.delete(id)
             machine.close(new NotFound({ machine: id }))
             yield* inviteLocks.withLock(id)(kv.remove(inviteKey(id)))
-            yield* scan(FORWARD_PREFIX, (entry) =>
-              Effect.gen(function* () {
-                const forward = decodeForward(entry.value)
-                if (Option.isSome(forward) && (forward.value.from === id || forward.value.to === id))
-                  yield* kv.remove(entry.key)
-                return Option.none()
-              }),
-            )
             return true
           }).pipe(Effect.uninterruptible),
         )
