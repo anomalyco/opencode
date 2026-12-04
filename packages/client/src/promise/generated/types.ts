@@ -393,6 +393,8 @@ export type MachineVersion = string
 
 export type MachineUpdateState = "downloading" | "draining" | "restarting" | "up-to-date"
 
+export type MachineFileEntry = { path: string; type: "file" | "directory" }
+
 export type PushSettings = { paused: boolean; until?: number }
 
 export type PushDeviceID = string
@@ -5168,6 +5170,14 @@ export type ExperimentalMachineUpdateInput = {
 }
 
 export type ExperimentalMachineUpdateOutput = { data: MachineUpdateResult }["data"]
+
+export type ExperimentalMachineFileReadInput = { readonly path: string }
+
+export type ExperimentalMachineFileReadOutput = globalThis.Uint8Array
+
+export type ExperimentalMachineFileListInput = { readonly path: string }
+
+export type ExperimentalMachineFileListOutput = { data: Array<MachineFileEntry> }["data"]
 
 export type ExperimentalPushGetOutput = { data: PushInfo }["data"]
 

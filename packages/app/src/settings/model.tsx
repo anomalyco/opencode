@@ -425,11 +425,6 @@ export function resolveNavigation(stored: Settings["navigation"]): NavigationSet
   }
 }
 
-/** Only local and dev builds offer the question dock that answers from the composer. */
-export function questionComposerAvailable(channel: ImportMetaEnv["VITE_OPENCODE_CHANNEL"]) {
-  return channel === "local" || channel === "dev"
-}
-
 /** Projects moved to Consolidated where this build offers it (local/dev desktop), and to Customize elsewhere. */
 export function resolveSidebarOrganize(
   value: Settings["general"]["sidebarOrganize"] | undefined,
@@ -447,8 +442,6 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
     const [store, setStore, , ready] = persisted({ key: "settings.v3", sync: true }, settingsPersistence, defaultSettings)
 
     const prototypes = recentSessionsAvailable(usePlatform().platform, import.meta.env.VITE_OPENCODE_CHANNEL)
-
-    const questionComposer = questionComposerAvailable(import.meta.env.VITE_OPENCODE_CHANNEL)
 
     // Fixture builds offer it too, so e2e can switch it on. It stays off until switched on.
     const navigationAvailable =
@@ -570,12 +563,7 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setSharedSidePanel(value: boolean) {
           setStore("general", "sharedSidePanel", value)
         },
-        questionComposerAvailable: questionComposer,
-        // Test fixtures keep the classic dock unless a test opts in.
-        questionComposer: withFallback(
-          () => (questionComposer ? store.general?.questionComposer : false),
-          questionComposer && import.meta.env.VITE_OPENCODE_TEST_FIXTURES !== "1",
-        ),
+        questionComposer: withFallback(() => store.general?.questionComposer, true),
         setQuestionComposer(value: boolean) {
           setStore("general", "questionComposer", value)
         },
