@@ -2556,6 +2556,7 @@ test("the inbox index asks the server for unarchived sessions only", async ({ pa
       tabs: [],
     },
   })
+
   // Archived sessions updated more recently would otherwise fill the page and push unarchived ones out of Recent.
   const index = page.waitForRequest((request) => {
     const url = new URL(request.url())
@@ -2568,6 +2569,7 @@ test("the inbox index asks the server for unarchived sessions only", async ({ pa
       url.searchParams.get("archived") !== "true"
     )
   })
+
   await page.goto("/")
 
   expect(new URL((await index).url()).searchParams.get("archived")).toBe("false")
