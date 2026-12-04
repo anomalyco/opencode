@@ -647,6 +647,12 @@ pub fn collect_input(s: &App) -> ViewInput {
         .map(|e| NavServer { key: e.key(), name: crate::servers::registry::label(&e.conn) })
         .collect();
     let projects: Vec<NavProject> = s.projects.iter().map(|p| NavProject { server: here.clone(), id: p.id.clone(), name: p.name.clone() }).collect();
+    let mut running_by_parent: HashMap<&str, usize> = HashMap::with_capacity(s.running.len());
+    for rid in &s.running {
+        if let Some(p) = s.session(rid).and_then(|i| i.parent.as_deref()) {
+            *running_by_parent.entry(p).or_default() += 1;
+        }
+    }
     // Chain the separately loaded archived roots (`inbox_archived()`) so New Navigation's
     // "Show archived" section stays populated with `archived=false` on `SESSION_INDEX_PATH`.
     let sessions: Vec<NavSession> = s
@@ -666,11 +672,7 @@ pub fn collect_input(s: &App) -> ViewInput {
             let worktree = project
                 .filter(|p| p.directory != info.directory)
                 .map(|_| opencode_kit::path::basename(&info.directory).to_owned());
-            let running_children = s
-                .sessions
-                .iter()
-                .filter(|c| c.parent.as_deref() == Some(info.id.as_str()) && s.running.contains(&c.id))
-                .count();
+            let running_children = running_by_parent.get(info.id.as_str()).copied().unwrap_or(0);
             NavSession {
                 key,
                 uid,

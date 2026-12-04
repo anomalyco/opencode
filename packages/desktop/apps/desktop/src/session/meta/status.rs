@@ -84,6 +84,8 @@ enum ReadEffect {
 /// Which sessions' pending requests this connection has read (`sync.run`'s done keys), the
 /// tabs waiting out their delay or retry backoff, and SSE arrival epochs so a delayed GET
 /// snapshot never deletes a request that arrived over SSE while the GET was in flight.
+type StatusPollStamp = ([u64; 9], [u32; 9], u8, bool);
+
 #[derive(Default)]
 pub struct RequestReads {
     sessions: HashMap<ReadKey, SessionRead>,
@@ -95,6 +97,8 @@ pub struct RequestReads {
     reset_epoch: u64,
     /// `request_id -> epoch` when `permission.asked` / `form.created` arrived over SSE.
     sse_seen: HashMap<String, u64>,
+    /// Per-window short-circuit stamp for [`poll`] so multi-window `App` instances never alias.
+    poll_stamp: std::cell::Cell<Option<StatusPollStamp>>,
 }
 
 impl RequestReads {
@@ -224,6 +228,7 @@ impl RequestReads {
             }
             ReadEvent::Reset => {
                 self.sessions.clear();
+                self.poll_stamp.set(None);
                 self.reset_epoch = self.next_epoch();
                 Vec::new()
             }
@@ -342,16 +347,11 @@ impl App {
     /// (`inbox-model.ts:278-287`, `UP-115`).
     pub(crate) fn inbox_request_ids(&self) -> Vec<String> {
         let mut ids = Vec::new();
-        for root in self.sessions.iter().filter(|i| i.parent.is_none()) {
-            let live = self.has_live_family(&root.id);
-            let mut family: Vec<String> = self
-                .request_candidates()
-                .filter(|sid| self.root_of(sid) == root.id)
-                .map(str::to_owned)
-                .collect();
-            if live || !family.is_empty() {
-                ids.push(root.id.clone());
-                ids.append(&mut family);
+        for sid in self.request_candidates() {
+            let root = self.root_of(sid);
+            if self.session(root).is_some_and(|i| i.parent.is_none()) {
+                ids.push(root.to_owned());
+                ids.push(sid.to_owned());
             }
         }
         ids.sort();
@@ -438,6 +438,41 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if !matches!(*s.source, Source::Live { requests: Some(_), .. }) {
         return false;
     }
+    let layout = s.tab_layout();
+    let rr = rune::Tracked::untracked(&s.request_reads);
+    if !rr.has_timers() {
+        let layout_tag = u8::from(layout == TabLayout::Inbox);
+        let stamp: StatusPollStamp = (
+            [
+                rune::Tracked::version(&s.sessions),
+                rune::Tracked::version(&s.running),
+                rune::Tracked::version(&s.requests),
+                rune::Tracked::version(&s.pending),
+                rune::Tracked::version(&s.tabs),
+                rune::Tracked::version(&s.route),
+                rune::Tracked::version(&s.source),
+                rune::Tracked::version(&s.request_reads),
+                rune::Tracked::version(&s.queue.starts),
+            ],
+            [
+                rune::Tracked::id(&s.sessions),
+                rune::Tracked::id(&s.running),
+                rune::Tracked::id(&s.requests),
+                rune::Tracked::id(&s.pending),
+                rune::Tracked::id(&s.tabs),
+                rune::Tracked::id(&s.route),
+                rune::Tracked::id(&s.source),
+                rune::Tracked::id(&s.request_reads),
+                rune::Tracked::id(&s.queue.starts),
+            ],
+            layout_tag,
+            s.settings_open(),
+        );
+        if rr.poll_stamp.get() == Some(stamp) {
+            return false;
+        }
+        rr.poll_stamp.set(Some(stamp));
+    }
     // Keep the open session's running and request-holding family synced once `Active` or
     // `Sessions` arrives after open/reconnect (`session/requests/model.ts:65-81`, `UP-115`).
     let active_open = match &*s.route {
@@ -456,7 +491,6 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             s.read_global_forms(Some(&dir));
         }
     }
-    let layout = s.tab_layout();
     // The tab strip (top or side tabs): every session in an inactive tab's family that is running
     // or holds cached requests (`tab-strip.tsx:516-528`, `UP-115`).
     let shown = match &*s.route {

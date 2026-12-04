@@ -28,6 +28,26 @@ impl SubagentsHost for App {
         self.kernel.slots.get_mut(&SHELLS)
     }
 
+    fn host_cache_id(&self) -> (u32, u32, u32) {
+        (
+            self.kernel.slots.cell_id(&SHELLS),
+            rune::Tracked::id(&self.running),
+            rune::Tracked::id(&self.sessions),
+        )
+    }
+
+    fn shells_version(&self) -> Option<u64> {
+        Some(self.kernel.slots.version(&SHELLS))
+    }
+
+    fn running_sessions_version(&self) -> Option<u64> {
+        Some(rune::Tracked::version(&self.running))
+    }
+
+    fn session_infos_version(&self) -> Option<u64> {
+        Some(rune::Tracked::version(&self.sessions))
+    }
+
     fn session_info(&self, id: &str) -> Option<&SessionInfo> {
         self.session(id)
     }

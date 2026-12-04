@@ -296,6 +296,21 @@ pub fn update(host: &mut dyn SessionMenuHost, kind: Kind, server: &ServerKey, id
     }
 }
 
+/// Monotonic preference generation for in-process view caches.
+pub fn current_generation() -> u64 {
+    PREFS.with_borrow(|state| state.generation().unwrap_or(0))
+}
+
+/// Fast O(1) check whether any session currently carries a `hiddenUntilReply` mark.
+pub fn has_hidden_until_reply() -> bool {
+    PREFS.with_borrow(|state| match state {
+        State::Waiting => false,
+        State::Booted { prefs, .. } | State::BootedDirty { prefs, .. } | State::Ready { prefs, .. } => {
+            !prefs.hidden_until_reply.is_empty()
+        }
+    })
+}
+
 /// Timestamp (ms) at which `(server, id)` was hidden until reply, if any (`opencode#67795`).
 pub fn hidden_at(server: &ServerKey, id: &str) -> Option<i64> {
     PREFS.with_borrow(|state| state.hidden_at(&session_key(server.as_str(), id)))

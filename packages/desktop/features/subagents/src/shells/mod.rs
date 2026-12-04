@@ -160,6 +160,9 @@ impl Shells {
 /// current turn holds (by shell id, or by command before the call names one). A foreground
 /// running `execute` script also covers the running shells it started (`requests/background.ts`).
 pub fn running_for<'a>(host: &'a dyn SubagentsHost, id: &str) -> Vec<&'a Shell> {
+    if !host.shells().running.iter().any(|sh| sh.session == id) {
+        return Vec::new();
+    }
     let reply = host.transcript(id).and_then(|t| t.open_reply());
     let running = || {
         reply.into_iter().flat_map(|a| a.parts.iter()).filter_map(|p| match p {
@@ -220,9 +223,32 @@ pub fn held(host: &dyn SubagentsHost) -> bool {
     activity::held(&host.shells().activity, &work(host))
 }
 
+/// Reuses already-computed capsule slices for the active session without building `Work` twice.
+pub(crate) fn held_for(
+    host: &dyn SubagentsHost,
+    subagents: &[crate::Running],
+    scripts: &[jobs::Script],
+    shells: &[&Shell],
+) -> bool {
+    if host.shells().activity.shown().is_none() {
+        return false;
+    }
+    let w = Work {
+        enabled: host.background_activity_enabled(),
+        subagents: subagents.iter().map(|r| r.session.clone()).collect(),
+        scripts: scripts.iter().map(|s| s.id.clone()).collect(),
+        shells: shells.iter().map(|sh| sh.id.clone()).collect(),
+    };
+    activity::held(&host.shells().activity, &w)
+}
+
 /// Tells the list's machine `event` and runs what it asks for.
 pub fn dispatch(host: &mut dyn SubagentsHost, event: Event) {
     let work = work(host);
+    dispatch_with_work(host, event, work);
+}
+
+fn dispatch_with_work(host: &mut dyn SubagentsHost, event: Event, work: Work) {
     let effects = {
         let shells = host.shells_mut();
         shells.work = work.clone();
@@ -442,8 +468,9 @@ pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
             }
         }
     }
-    if work(host) != host.shells().work {
-        dispatch(host, Event::WorkSynced);
+    let current_work = work(host);
+    if current_work != host.shells().work {
+        dispatch_with_work(host, Event::WorkSynced, current_work);
     }
     let shown = followed(host);
     if !shown.is_empty() || host.shells().follow.shows_any() {

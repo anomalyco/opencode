@@ -98,6 +98,102 @@ pub fn owned_by<'a>(host: &'a dyn SubagentsHost, session: &'a str) -> impl Itera
     running(host).filter(move |j| ancestors(host, j.owner()).take(32).any(|a| a == session))
 }
 
+const SCRIPT_CACHE_KEPT: usize = 8;
+
+#[derive(Clone)]
+struct CachedScriptCall {
+    mi: usize,
+    job_id: String,
+    label: Option<String>,
+}
+
+struct ScriptCallSession {
+    version: u64,
+    first_id: Option<String>,
+    len: usize,
+    calls: Vec<CachedScriptCall>,
+    last_used: u64,
+}
+
+thread_local! {
+    static SCRIPT_CALLS: std::cell::RefCell<std::collections::HashMap<((u32, u32, u32), String, String), ScriptCallSession>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static SCRIPT_LRU_TICK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn scan_script_calls(messages: &[Message], from: usize, out: &mut Vec<CachedScriptCall>) {
+    for (offset, m) in messages[from..].iter().enumerate() {
+        let Message::Assistant(a) = m else { continue };
+        let mi = from + offset;
+        for p in &a.parts {
+            if let Part::Tool { name, status: ToolStatus::Completed, input, metadata, .. } = p
+                && name == "execute"
+                && let Some(job) = metadata["jobID"].as_str()
+            {
+                out.push(CachedScriptCall {
+                    mi,
+                    job_id: job.to_owned(),
+                    label: first_line(input["code"].as_str()),
+                });
+            }
+        }
+    }
+}
+
+fn script_calls_for(host: &dyn SubagentsHost, id: &str) -> Vec<CachedScriptCall> {
+    let Some(t) = host.transcript(id) else { return Vec::new() };
+    let Some(version) = host.transcript_version(id) else {
+        let mut out = Vec::new();
+        scan_script_calls(&t.messages, 0, &mut out);
+        return out;
+    };
+    let tick = SCRIPT_LRU_TICK.get().wrapping_add(1);
+    SCRIPT_LRU_TICK.set(tick);
+    let scope_key = (host.host_cache_id(), host.server_scope().to_owned(), id.to_owned());
+    SCRIPT_CALLS.with_borrow_mut(|map| {
+        if !map.contains_key(&scope_key)
+            && map.len() >= SCRIPT_CACHE_KEPT
+            && let Some(oldest) = map.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
+        }
+        let first_id = t.messages.first().map(Message::id);
+        if let Some(entry) = map.get_mut(&scope_key) {
+            entry.last_used = tick;
+            if entry.version == version && entry.len == t.messages.len() && entry.first_id.as_deref() == first_id {
+                return entry.calls.clone();
+            }
+            match host.transcript_changed_from(id, entry.version) {
+                Some(usize::MAX) if entry.len == t.messages.len() && entry.first_id.as_deref() == first_id => {
+                    entry.version = version;
+                    return entry.calls.clone();
+                }
+                Some(from) if from > 0 && from <= t.messages.len() && entry.first_id.as_deref() == first_id => {
+                    entry.calls.retain(|c| c.mi < from);
+                    scan_script_calls(&t.messages, from, &mut entry.calls);
+                    entry.version = version;
+                    entry.len = t.messages.len();
+                    return entry.calls.clone();
+                }
+                _ => {}
+            }
+        }
+        let mut calls = Vec::new();
+        scan_script_calls(&t.messages, 0, &mut calls);
+        map.insert(
+            scope_key,
+            ScriptCallSession {
+                version,
+                first_id: first_id.map(str::to_owned),
+                len: t.messages.len(),
+                calls: calls.clone(),
+                last_used: tick,
+            },
+        );
+        calls
+    })
+}
+
 /// The open session's own Code Mode scripts running in the background, oldest first
 /// (`requests/background.ts`'s `scripts`). Each completed `execute` call carrying `metadata.jobID`
 /// names the job by the first non-blank line of `input.code`.
@@ -106,17 +202,10 @@ pub fn scripts(host: &dyn SubagentsHost, id: &str) -> Vec<Script> {
     if running.is_empty() {
         return Vec::new();
     }
-    let mut named: BTreeMap<&str, Option<String>> = BTreeMap::new();
-    for m in host.transcript(id).map_or(&[][..], |t| &t.messages[..]) {
-        let Message::Assistant(a) = m else { continue };
-        for p in &a.parts {
-            if let Part::Tool { name, status: ToolStatus::Completed, input, metadata, .. } = p
-                && name == "execute"
-                && let Some(job) = metadata["jobID"].as_str()
-            {
-                named.insert(job, first_line(input["code"].as_str()));
-            }
-        }
+    let calls = script_calls_for(host, id);
+    let mut named: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+    for c in &calls {
+        named.insert(c.job_id.as_str(), c.label.as_deref());
     }
     // Every script runs as a job, so one still in the foreground only counts once its `execute`
     // call has ended with the job's id (opencode#65303).
@@ -125,7 +214,7 @@ pub fn scripts(host: &dyn SubagentsHost, id: &str) -> Vec<Script> {
         .filter(|j| named.contains_key(j.id.as_str()))
         .map(|j| Script {
             id: j.id.clone(),
-            label: named.get(j.id.as_str()).cloned().flatten().unwrap_or_else(|| j.id.clone()),
+            label: named.get(j.id.as_str()).copied().flatten().map_or_else(|| j.id.clone(), str::to_owned),
             started: j.time.started,
         })
         .collect();

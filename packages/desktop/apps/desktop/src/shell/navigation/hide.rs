@@ -16,7 +16,7 @@ pub fn is_hidden_until_reply(session: &NavSession, hidden_at: Option<i64>) -> bo
 
 /// Clears `hiddenUntilReply` for sessions that have replied and marks them unread unless selected.
 pub fn prune_replied(s: &mut App) -> bool {
-    if !s.settings.new_navigation_enabled() {
+    if !s.settings.new_navigation_enabled() || !crate::session_menu::preferences::has_hidden_until_reply() {
         return false;
     }
     let input = collect_input(s);

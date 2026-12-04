@@ -14,7 +14,7 @@ use super::customize;
 use super::groups::{self, nav_key};
 use super::view_model::{
     DraftRow, Filters, HiddenMark, Row, Section, SectionHeading, SectionKind, SessionRow, Status, StatusBucket,
-    collect_input, more_step, project,
+    more_step,
 };
 use crate::session_menu::{Spot, Target};
 use crate::tabs::pins::{self, PinRef};
@@ -40,15 +40,13 @@ static EYE_OFF: rune::Icon = rune::Icon {
 
 /// Visible row UIDs in exact rendered top-to-bottom order (for `App::nav_order`).
 pub fn visible_uids(s: &App) -> Vec<String> {
-    let input = collect_input(s);
-    project(&input, &s.settings.new_navigation).order
+    super::cached_view(s).1.order.clone()
 }
 
 /// Full Sessions-mode sidebar body: action buttons, Customize bar, scrollable sections, and
 /// optional Running-at-bottom shelf.
 pub fn view(s: &App, p: &Pal) -> El {
-    let input = collect_input(s);
-    let list_view = project(&input, &s.settings.new_navigation);
+    let (input, list_view) = super::cached_view(s);
     let settings = &s.settings.new_navigation;
     let layout = settings.shown_layout();
     let multi_server = input.servers.len() > 1;
@@ -90,7 +88,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         .center_y()
         .justify_between()
         .child(text(t!("navigation.setting.mode.sessions")).font(SECTION_HEAD).color(p.faint))
-        .child(customize::button(s, p, input.projects, input.servers));
+        .child(customize::button(s, p, input.projects.clone(), input.servers.clone()));
 
     let mut shelf_section: Option<&Section> = None;
     let mut body = col().key("nav-sessions-body").w_full().gap(10.0).pb(8.0);

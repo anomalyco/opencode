@@ -9,13 +9,16 @@
 #![forbid(unsafe_code)]
 
 pub mod activity;
+mod cache;
 pub mod jobs;
 pub mod reply;
 pub mod shells;
 
+pub use cache::running_subagents;
+
 use std::collections::HashSet;
 
-use opencode_kit::model::{self, Message, Part, SessionInfo, Transcript};
+use opencode_kit::model::{SessionInfo, Transcript};
 use rune::{Edge, Effect, El, KeyEvent, Reveal, SpringPair, Transition, Tx, col, row, text};
 use rune_knobs::{Knob, Knobs};
 use session_view::focus::FocusExt;
@@ -86,6 +89,23 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     /// [`Self::transcripts_version`], when only a streamed reply's writes came between; `None`
     /// when anything else may have changed it.
     fn transcript_changed_from(&self, _session: &str, _since: u64) -> Option<usize> {
+        None
+    }
+    /// Unique `(shells_cell, running_cell, sessions_cell)` identity disambiguating thread-local
+    /// caches across multiple host windows sharing `ServerData`.
+    fn host_cache_id(&self) -> (u32, u32, u32) {
+        (0, 0, 0)
+    }
+    /// Monotonic version of `shells()` when tracked by the host.
+    fn shells_version(&self) -> Option<u64> {
+        None
+    }
+    /// Monotonic version of `running_sessions()` when tracked by the host.
+    fn running_sessions_version(&self) -> Option<u64> {
+        None
+    }
+    /// Monotonic version of `sessions()` when tracked by the host.
+    fn session_infos_version(&self) -> Option<u64> {
         None
     }
     /// Set of currently running session IDs.
@@ -188,50 +208,6 @@ pub(crate) fn panel_clock(host: &dyn SubagentsHost) -> i64 {
     host.activity_clock_sec() * 1000
 }
 
-/// The sessions running below `id`, and idle descendants whose tree still runs a background job,
-/// oldest first, named and dated by their latest call in `id`'s transcript when there is one
-/// (`requests/background.ts`'s `subagents`, anomalyco/opencode#64790, #64951).
-pub fn running_subagents(host: &dyn SubagentsHost, id: &str) -> Vec<Running> {
-    let mut below: Vec<&str> = host.running_sessions().iter().map(String::as_str).collect();
-    below.extend(jobs::running(host).flat_map(|j| ancestors(host, j.owner()).take(32)));
-    below.sort_unstable();
-    below.dedup();
-    below.retain(|r| *r != id && descends(host, r, id));
-    if below.is_empty() {
-        return Vec::new();
-    }
-    let mut calls: Vec<(&str, &str, &str, Option<i64>)> = Vec::new();
-    for m in host.transcript(id).map_or(&[][..], |t| &t.messages[..]) {
-        let Message::Assistant(a) = m else { continue };
-        for p in &a.parts {
-            if let Part::Tool { name, title, input, metadata, .. } = p
-                && matches!(name.as_str(), "task" | "subagent")
-                && let Some(child) = model::subagent_session(input, metadata)
-            {
-                let agent = input["agent"].as_str().or(input["subagent_type"].as_str()).unwrap_or("");
-                calls.push((child, title, agent, model::tool_ran(metadata)));
-            }
-        }
-    }
-    let mut out: Vec<Running> = below
-        .into_iter()
-        .map(|r| {
-            let info = host.session_info(r);
-            let call = calls.iter().rev().find(|c| c.0 == r);
-            let agent = call.map(|c| c.2).filter(|a| !a.is_empty()).or(info.map(|i| i.agent.as_str())).unwrap_or("");
-            let label = call
-                .map(|c| c.1.to_owned())
-                .filter(|l| !l.is_empty())
-                .or(info.map(|i| i.title.clone()))
-                .unwrap_or_else(|| r.to_owned());
-            let started = if info.is_some_and(|i| i.created > 0) { host.run_started(r, call.and_then(|c| c.3)) } else { 0 };
-            Running { session: r.to_owned(), agent: agent.to_owned(), label, started }
-        })
-        .collect();
-    out.sort_by(|a, b| (a.started, &a.session).cmp(&(b.started, &b.session)));
-    out
-}
-
 /// Closes the activity menu and opens a subagent's session from its parent's timeline.
 pub fn open_child(host: &mut dyn SubagentsHost, parent: &str, child: &str, title: &str, agent: &str, tx: &mut Tx) {
     shells::set_open(host, false);
@@ -294,11 +270,15 @@ pub fn capsule<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Optio
 /// The capsule's counts: running subagents, background scripts, and background shells with the
 /// one its list shows.
 pub fn counts(host: &dyn SubagentsHost, id: &str) -> (usize, usize, usize) {
-    (
-        running_subagents(host, id).len(),
-        jobs::scripts(host, id).len(),
-        shells::running_for(host, id).len() + usize::from(shells::held(host)),
-    )
+    let subs = running_subagents(host, id);
+    let scr = jobs::scripts(host, id);
+    let sh = shells::running_for(host, id);
+    let extra = if host.active_session_id() == Some(id) {
+        usize::from(shells::held_for(host, &subs, &scr, &sh))
+    } else {
+        usize::from(shells::held(host))
+    };
+    (subs.len(), scr.len(), sh.len() + extra)
 }
 
 struct CapsuleStyle<'a> {
