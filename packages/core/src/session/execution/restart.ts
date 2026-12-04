@@ -366,6 +366,8 @@ export const layer = (options?: Options) =>
         readonly executed: boolean
         readonly running: boolean
         readonly runID: string
+        /** The input the call ran with, which its after hook reports when a resumed run settles. */
+        readonly input: Record<string, unknown>
       }
 
       // One execute call, running or (after a resume) completed with its job's ID.
@@ -381,9 +383,11 @@ export const layer = (options?: Options) =>
                 executed: part.executed === true,
                 running: true,
                 runID: data.runID,
+                input: part.state.input,
               }
         }
-        const jobID = part.state.status === "completed" ? part.state.metadata?.jobID : undefined
+        if (part.state.status !== "completed") return undefined
+        const jobID = part.state.metadata?.jobID
         return typeof jobID === "string"
           ? {
               messageID,
@@ -391,6 +395,7 @@ export const layer = (options?: Options) =>
               executed: part.executed === true,
               running: false,
               runID: jobID,
+              input: part.state.input,
             }
           : undefined
       }
@@ -445,17 +450,38 @@ export const layer = (options?: Options) =>
             messageID: call.messageID,
             callID: Tool.CallID.make(call.callID),
             runID: call.runID,
+            input: call.input,
           })
-          return Option.map(waiting, (execute) => ({ execute, output: output.value }))
+          return Option.map(waiting, (execute) => ({
+            // The job outlives this call's instance selection, so it holds the Location's lease itself.
+            execute: instances
+              .provide(session)(execute)
+              .pipe(Effect.mapError((error) => new Tool.Error({ message: error.message }))),
+            output: output.value,
+          }))
         }).pipe(instances.provide(session), Effect.option, Effect.map(Option.flatten))
       })
 
-      // Drops a saved run the sweep refuses to resume, through the session's own tool snapshot.
-      const discardCodeModeRun = Effect.fnUntraced(function* (session: SessionSchema.Info, runID: string) {
+      // Discards a saved run the sweep refuses to resume, through the execute tool's cancel phase, which stops the work
+      // its calls had running before removing its snapshot.
+      const discardCodeModeRun = Effect.fnUntraced(function* (
+        session: SessionSchema.Info,
+        runID: string,
+        call?: CodeModeCall,
+      ) {
         yield* Effect.gen(function* () {
           const context = yield* SessionContext.Service
           const selection = yield* context.select(session.id)
-          if (selection.tools.discard) yield* selection.tools.discard(runID)
+          if (selection.tools.discard === undefined) return
+          yield* selection.tools.discard({
+            sessionID: session.id,
+            agent: selection.agent.id,
+            // The cancel runs under the call's own ID when its part is known; otherwise under a fresh ID, since the
+            // saved run records its own call inside the snapshot.
+            messageID: call?.messageID ?? SessionMessage.ID.create(),
+            callID: Tool.CallID.make(call?.callID ?? runID),
+            runID,
+          })
         }).pipe(
           instances.provide(session),
           Effect.catchCause((cause) =>
@@ -486,22 +512,24 @@ export const layer = (options?: Options) =>
         const session = yield* store.get(recovery.sessionID)
         if (!session) return yield* recoverToolJob(background, recovery)
         // Only a caller cancellation persists a cancelled row; a handoff leaves the row running (or writes none) so
-        // its snapshot can be resumed. Drop any snapshot a cancel left behind so no later sweep resumes the call.
-        if (background.status === "cancelled") {
-          yield* discardCodeModeRun(session, background.id)
-          return yield* recoverToolJob(background, recovery)
-        }
-        if (background.status !== "running") return yield* recoverToolJob(background, recovery)
+        // its snapshot can be resumed. Any row that isn't running, or a call that can't be found or resumed, is
+        // reported interrupted and its snapshot discarded through the execute cancel.
         const messages = yield* SessionHistory.load(db, recovery.sessionID, "latest").pipe(
           Effect.orElseSucceed(() => [] as ReadonlyArray<SessionMessage.Info>),
         )
-        const call =
+        const found =
           codeModeCalls(messages)
             .filter((item) => item.runID === background.id)
             .at(-1) ?? (yield* codeModeCallForRun(recovery.sessionID, background.id))
-        if (call === undefined) return yield* recoverToolJob(background, recovery)
-        const resumed = yield* resumeCodeModeCall(session, call)
-        if (Option.isNone(resumed)) return yield* recoverToolJob(background, recovery)
+        if (background.status !== "running" || found === undefined) {
+          yield* discardCodeModeRun(session, background.id, found)
+          return yield* recoverToolJob(background, recovery)
+        }
+        const resumed = yield* resumeCodeModeCall(session, found)
+        if (Option.isNone(resumed)) {
+          yield* discardCodeModeRun(session, background.id, found)
+          return yield* recoverToolJob(background, recovery)
+        }
         yield* CodeModeJob.resume({
           jobs,
           notices,
@@ -509,8 +537,9 @@ export const layer = (options?: Options) =>
           scope,
           background,
           sessionID: recovery.sessionID,
+          worker: CodeModeAgents.isWorkerSession(session),
           execute: resumed.value.execute,
-          started: backgrounded(recovery.sessionID, call, background.id),
+          started: backgrounded(recovery.sessionID, found, background.id),
         })
       })
 
@@ -540,30 +569,45 @@ export const layer = (options?: Options) =>
           Effect.option,
           Effect.map((value) => Option.isSome(value) && value.value),
         )
-        if (!enabled) return
         yield* Effect.forEach(
           calls,
           (call) =>
             Effect.gen(function* () {
               if (yield* jobs.get(call.runID)) return
+              // The flag off is a restart that doesn't resume Code Mode; discard the saved run so a later wait can't
+              // pick it up. No notice: without the flag, restart behaviour is today's.
+              if (!enabled) return yield* discardCodeModeRun(session, call.runID, call)
               const resumed = yield* resumeCodeModeCall(session, call)
               if (Option.isNone(resumed)) {
-                // The run ID keys the notice, so a crash before the part settles cannot post it twice on the next boot.
-                yield* notices
+                // Every snapshot this boot can't resume is discarded through the execute cancel.
+                yield* discardCodeModeRun(session, call.runID, call)
+                // The run ID keys the notice, so a later boot reuses the same ID and the notice is admitted once.
+                const delivered = yield* notices
                   .synthetic({
-                    id: SessionMessage.ID.make(`msg_${call.runID}`),
+                    id: CodeModeJob.noticeID(call.runID),
                     sessionID,
                     ...CodeModeJob.notice({ id: call.runID, status: "running" }),
                   })
                   .pipe(
-                    Effect.catchTag("Session.NotFoundError", () => Effect.void),
-                    // A previous boot already admitted this notice.
-                    Effect.catchTag("Session.SyntheticConflictError", () => Effect.void),
-                    Effect.catch((error) =>
-                      Effect.logWarning("failed to deliver a Code Mode interruption notice", { sessionID, error }),
+                    Effect.as(true),
+                    // A deleted session has nobody left to tell.
+                    Effect.catchTag("Session.NotFoundError", () => Effect.succeed(true)),
+                    // Another item owns the ID. This boot cannot tell the session, so the part is settled to stop it
+                    // repeating on the next one.
+                    Effect.catchTag("Session.SyntheticConflictError", () => Effect.succeed(true)),
+                    Effect.catchCause((cause) =>
+                      Cause.hasInterruptsOnly(cause)
+                        ? Effect.failCause(cause)
+                        : Effect.logWarning("failed to deliver a Code Mode interruption notice", {
+                            sessionID,
+                            runID: call.runID,
+                            cause,
+                          }).pipe(Effect.as(false)),
                     ),
                   )
-                // Nothing will wait on the call again, so settle its part instead of leaving it running.
+                // Settle the part only once the notice is delivered or cannot be; a failed notice leaves the running
+                // part for the next boot to retry.
+                if (!delivered) return
                 yield* bus.publish(SessionEvent.Tool.Failed, {
                   sessionID,
                   assistantMessageID: call.messageID,
@@ -585,6 +629,7 @@ export const layer = (options?: Options) =>
                   status: "running",
                 },
                 sessionID,
+                worker: CodeModeAgents.isWorkerSession(session),
                 execute: resumed.value.execute,
                 started: backgrounded(sessionID, call, call.runID),
               })

@@ -8,7 +8,7 @@ import { Job } from "../job.js"
 import { CodeModeAgents } from "./agents.js"
 import { BackgroundResult } from "../session/background-result.js"
 import type { Session } from "../session.js"
-import type { SessionMessage } from "../session/message.js"
+import { SessionMessage } from "../session/message.js"
 import type { SessionSchema } from "../session/schema.js"
 import type { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
@@ -25,6 +25,12 @@ export function notice(job: Pick<Job.Info, "id" | "status" | "output" | "error">
 
 /** What a script that moved to the background reports on its call, before its result arrives as a notice. */
 export const backgrounded = (id: string) => `Script ${id} is still running; its result will arrive in this session.`
+
+/**
+ * The notice ID for a run that no restart can resume: the run's own ascending ID behind `msg_`, so it sorts with the
+ * session's messages and a later boot reuses it. A job's run ID is `cm_` or `cmr_` + `Identifier.ascending()`.
+ */
+export const noticeID = (runID: string) => SessionMessage.ID.make(`msg_${runID.replace(/^cmr?_/, "")}`)
 
 const BLOCK_TIMEOUT = "2 minutes"
 
@@ -138,7 +144,8 @@ const deliver = (input: {
 /**
  * Resumes a suspended execute call after a restart as the job that was running it. The job keeps its ID and outbox row,
  * so its result arrives as the script's normal background notice. `started` marks the call as moved to the background
- * before any result can be delivered.
+ * before any result can be delivered. `worker` comes from the session's persisted marker, since no worker is open yet
+ * at boot.
  */
 export const resume = Effect.fnUntraced(function* (input: {
   readonly jobs: Job.Interface
@@ -147,6 +154,7 @@ export const resume = Effect.fnUntraced(function* (input: {
   readonly scope: Scope.Scope
   readonly background: Job.Background
   readonly sessionID: SessionSchema.ID
+  readonly worker: boolean
   readonly execute: Effect.Effect<Tool.NormalizedResult, Tool.Error>
   readonly started: Effect.Effect<void>
 }) {
@@ -168,7 +176,7 @@ export const resume = Effect.fnUntraced(function* (input: {
     output: input.output,
     sessionID: input.sessionID,
     notificationID: input.background.notificationID,
-    worker: CodeModeAgents.isOpenWorker(input.sessionID),
+    worker: input.worker,
     result,
     scope: input.scope,
   })

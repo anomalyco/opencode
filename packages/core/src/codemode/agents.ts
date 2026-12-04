@@ -72,6 +72,18 @@ export function isClosedWorker(sessionID: string, metadata: Readonly<Record<stri
   return sessionMarker(sessionID, metadata)?.closed === true
 }
 
+/**
+ * Whether a session is a Code Mode child, from the marker a restart persisted. At boot no worker is open yet, so a
+ * notice for one must not be sent with `resume: true` on the strength of the in-process handles.
+ */
+export function isWorkerSession(session: {
+  readonly id: string
+  readonly parentID?: string
+  readonly metadata?: Readonly<Record<string, unknown>>
+}): boolean {
+  return session.parentID !== undefined && sessionMarker(session.id, session.metadata) !== undefined
+}
+
 export function markStopping(sessionID: string) {
   stoppingCounts.set(sessionID, (stoppingCounts.get(sessionID) ?? 0) + 1)
 }

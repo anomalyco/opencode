@@ -151,8 +151,17 @@ export interface NormalizedResult extends Tool.Result {
 export interface Snapshot {
   readonly definitions: ReadonlyArray<ToolDefinition>
   readonly codeModeCatalog?: CodeModeCatalog.Inventory
-  /** Drops a saved Code Mode run a restarted server will not resume, so no later wait can find it. */
-  readonly discard?: (runID: string) => Effect.Effect<void>
+  /**
+   * Discards a saved Code Mode run a restarted server will not resume, through the execute tool's cancel phase: the
+   * work its calls had running is stopped and its snapshot removed.
+   */
+  readonly discard?: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly agent: Agent.ID
+    readonly messageID: SessionMessage.ID
+    readonly callID: Tool.CallID
+    readonly runID: string
+  }) => Effect.Effect<void>
   readonly execute: (input: {
     readonly sessionID: SessionSchema.ID
     readonly agent: Agent.ID
@@ -179,6 +188,8 @@ export interface Snapshot {
     readonly messageID: SessionMessage.ID
     readonly callID: Tool.CallID
     readonly runID: string
+    /** The execute call's input, which its after hook reports when the resumed run settles. */
+    readonly input?: unknown
   }) => Effect.Effect<Option.Option<Effect.Effect<NormalizedResult, Tool.Error>>>
 }
 
@@ -711,7 +722,25 @@ const layer = Layer.effect(
                 .map(([name]) => data.definitions.get(name)!),
               ...(codemode ? [codemode.definition] : []),
             ],
-            discard: (runID) => snapshots.remove(runID),
+            discard: (input) => {
+              if (codemode === undefined) return Effect.void
+              const phases = Tool.durablePhases(codemode.tool.execute)
+              if (phases === undefined) return Effect.void
+              const call: Call = {
+                sessionID: input.sessionID,
+                agent: input.agent,
+                messageID: input.messageID,
+                id: input.callID,
+                progress: () => Effect.void,
+              }
+              return CodeModeTool.discard({
+                store: snapshots,
+                runID: input.runID,
+                sessionID: input.sessionID,
+                context: { ...call, tool: calls(reachable, call) },
+                cancel: phases.cancel,
+              })
+            },
             execute: Effect.fnUntraced(function* (input: Parameters<Snapshot["execute"]>[0]) {
               const call: Call = {
                 sessionID: input.sessionID,
@@ -768,25 +797,9 @@ const layer = Layer.effect(
               : {
                   resume: (input: Parameters<NonNullable<Snapshot["resume"]>>[0]) =>
                     Effect.gen(function* () {
-                      const saved = yield* snapshots.read(input.runID)
-                      if (Option.isNone(saved)) return Option.none()
-                      const app = yield* Effect.serviceOption(App.Service)
-                      const version = Option.isSome(app) ? app.value.version : "unknown"
-                      if (
-                        saved.value.header.sessionID !== input.sessionID ||
-                        saved.value.header.fingerprint !== version
-                      ) {
-                        yield* Effect.logDebug("Code Mode snapshot cannot be resumed by this server", {
-                          runID: input.runID,
-                          sessionID: input.sessionID,
-                          snapshotSessionID: saved.value.header.sessionID,
-                          snapshotVersion: saved.value.header.fingerprint,
-                          version,
-                        })
-                        return Option.none()
-                      }
                       const phases = Tool.durablePhases(codemode.tool.execute)
                       if (phases === undefined) return Option.none()
+                      const app = yield* Effect.serviceOption(App.Service)
                       const call: Call = {
                         sessionID: input.sessionID,
                         agent: input.agent,
@@ -795,8 +808,31 @@ const layer = Layer.effect(
                         progress: () => Effect.void,
                       }
                       const context: Tool.Context = { ...call, tool: calls(reachable, call) }
+                      // The same check the wait makes, so a snapshot this build can't resume is discarded here
+                      // instead of starting a job that can only report the script lost.
+                      const saved = yield* CodeModeTool.read({
+                        store: snapshots,
+                        runID: input.runID,
+                        sessionID: input.sessionID,
+                        version: Option.isSome(app) ? app.value.version : "unknown",
+                        context,
+                        cancel: phases.cancel,
+                      })
+                      if (Option.isNone(saved)) return Option.none()
                       const waiting = Effect.suspend(() => phases.wait({ runID: input.runID }, context)).pipe(
-                        Effect.flatMap((result) => settle(codemode.tool, result)),
+                        Effect.flatMap((result) =>
+                          Effect.gen(function* () {
+                            // The outer execute's after hook runs once, when the resumed script settles.
+                            const settled = yield* settle(codemode.tool, result)
+                            return yield* complete(
+                              codemode.tool,
+                              "execute",
+                              input.input,
+                              context,
+                              Result.succeed(settled),
+                            )
+                          }),
+                        ),
                         Effect.provideService(CodeModeSnapshots.Service, snapshots),
                       )
                       // The job that runs this wait is outside the session's services, so hand it the version this
