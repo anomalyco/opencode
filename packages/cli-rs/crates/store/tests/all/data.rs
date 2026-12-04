@@ -923,6 +923,42 @@ async fn change_tracking_reports_sessions_messages_and_parts_by_revision() {
     assert_eq!(data.revision(), third);
 }
 
+#[tokio::test(flavor = "local")]
+async fn empty_parts_read_midstream_wait_for_their_full_text() {
+    for kind in ["text", "reasoning"] {
+        let row = json!({
+            "id": "msg_a", "type": "assistant", "agent": "build", "model": { "id": "m", "providerID": "p" },
+            "time": { "created": 1 }, "content": [{ "type": kind, "text": "" }],
+        });
+        let data = data(
+            handler(move |_: Req| {
+                let page = json!({ "data": [row], "cursor": {} });
+                async move { ok(page) }
+            }),
+            Options::default(),
+        );
+        let send = |name, ordinal, extra: Value| {
+            let mut fields = json!({ "sessionID": SESSION, "assistantMessageID": "msg_a", "ordinal": ordinal });
+            fields.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            emit(&data, durable(&format!("session.{kind}.{name}"), "evt", 1, fields));
+        };
+        let text = || message(&data, SESSION, "msg_a")["content"].as_array().unwrap().last().unwrap()["text"].clone();
+        send("started", 0, json!({}));
+        data.message_sync(&id(SESSION)).await.unwrap();
+        send("delta", 0, json!({ "delta": "lo" }));
+        assert_eq!(text(), "", "{kind}: missing prefix");
+        send("ended", 0, json!({ "text": "Hello" }));
+        assert_eq!(text(), "Hello");
+        send("started", 1, json!({}));
+        send("delta", 1, json!({ "delta": "Hi" }));
+        assert_eq!(text(), "Hi");
+        data.message_invalidate(&id(SESSION));
+        data.message_sync(&id(SESSION)).await.unwrap();
+        send("delta", 1, json!({ "delta": "lo" }));
+        assert_eq!(text(), "", "{kind}: reloaded");
+    }
+}
+
 /// A part start applied again (a replay over a snapshot that already holds it) adds no second part, while a start
 /// with the next ordinal or another call ID does (O5).
 #[tokio::test(flavor = "local")]
