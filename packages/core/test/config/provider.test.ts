@@ -776,9 +776,9 @@ describe("ConfigProviderPlugin.Plugin", () => {
         Model.VariantID.make("none"),
         Model.VariantID.make("xhigh"),
       ])
-      expect(required(yield* models.get(providerID, Model.ID.make("vmc/routed"))).modelID).toBe(
-        Model.ID.make("vmc/routed-v2"),
-      )
+      const routed = required(yield* models.get(providerID, Model.ID.make("vmc/routed")))
+      expect(routed.modelID).toBe(Model.ID.make("vmc/routed-v2"))
+      expect(routed.name).toBe("vmc/routed")
       expect(required(yield* models.get(providerID, baseID)).name).toBe("GPT Example")
     }),
   )

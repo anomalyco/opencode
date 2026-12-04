@@ -181,10 +181,15 @@ function baseModel(source: ProviderRecord | undefined, id: string, config: Model
   return source?.models.get(config.base ?? config.modelID ?? id) ?? source?.models.get(id)
 }
 
-/** Resets a model to its base. A `base` alias takes the base's metadata but keeps requesting its own ID. */
+/**
+ * Resets a model to its base. A `base` alias takes the base's metadata but keeps its own identity: it requests its
+ * own ID and, unless config names it, lists under that ID instead of duplicating the base model's name.
+ */
 function inheritBase(model: Types.DeepMutable<Model.Info>, base: Model.Info, id: string, config: ModelConfig) {
   Object.assign(model, structuredClone(base))
-  if (config.base !== undefined) model.modelID = Model.ID.make(id)
+  if (config.base === undefined) return
+  model.modelID = Model.ID.make(id)
+  model.name = id
 }
 
 /** Applies one configured provider, first copying its source when `canonical` points it at another provider. */
