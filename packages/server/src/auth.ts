@@ -14,6 +14,7 @@ export type Info = {
 }
 
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
+export const FILE_TICKET_TTL_SECONDS = 60 * 60
 
 export class Config extends Context.Service<Config, Info>()("@opencode/ServerAuthConfig") {
   static configLayer(input: Pick<Info, "password">) {
@@ -45,11 +46,34 @@ export function issueSession(config: Info, now = Date.now()) {
 
 export function verifySession(token: string, config: Info, now = Date.now()) {
   if (Option.isNone(config.password)) return false
+  const password = config.password.value
+  return verify(token, now, (expires) => sign(password, expires))
+}
+
+// File tickets stand in for credentials on media URLs, which cannot carry a header. Each is signed with its own key
+// over its expiry and the exact machine path, so it reads that one file, can't pass as a session or the reverse, and
+// is revoked with the password like a session. `expires` is in milliseconds, as the API reports times.
+export function issueFileTicket(config: Info, path: string, now = Date.now()) {
+  if (Option.isNone(config.password)) return
+  const expires = String(Math.floor(now / 1000) + FILE_TICKET_TTL_SECONDS)
+  return {
+    ticket: `${expires}.${sign(config.password.value, `${expires}\n${path}`, FILE_TICKET_KEY)}`,
+    expires: Number(expires) * 1000,
+  }
+}
+
+export function verifyFileTicket(ticket: string, path: string, config: Info, now = Date.now()) {
+  if (Option.isNone(config.password)) return false
+  const password = config.password.value
+  return verify(ticket, now, (expires) => sign(password, `${expires}\n${path}`, FILE_TICKET_KEY))
+}
+
+function verify(token: string, now: number, mac: (expires: string) => string) {
   const parts = token.split(".")
   if (parts.length !== 2) return false
   const expires = Number(parts[0])
   if (!Number.isSafeInteger(expires) || expires * 1000 <= now) return false
-  const expected = Buffer.from(sign(config.password.value, parts[0]))
+  const expected = Buffer.from(mac(parts[0]))
   const actual = Buffer.from(parts[1])
   return actual.length === expected.length && timingSafeEqual(actual, expected)
 }
@@ -60,7 +84,10 @@ export function sessionCookieName(host: string | undefined) {
   return port ? `opencode_session_${port}` : "opencode_session"
 }
 
-function sign(password: string, payload: string) {
-  const key = createHmac("sha256", password).update("opencode-session-v1").digest()
+const SESSION_KEY = "opencode-session-v1"
+const FILE_TICKET_KEY = "opencode-machine-file-v1"
+
+function sign(password: string, payload: string, label = SESSION_KEY) {
+  const key = createHmac("sha256", password).update(label).digest()
   return createHmac("sha256", key).update(payload).digest("base64url")
 }

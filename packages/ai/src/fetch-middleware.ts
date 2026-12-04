@@ -36,7 +36,7 @@ export const fromFetch =
 
 // A forwarded request whose body is still the one it was handed keeps the original body; a replaced body is read into
 // bytes so the executor can send it more than once.
-const fromWebRequest = async (request: Request, body: HttpBody.HttpBody | undefined) => {
+export const fromWebRequest = async (request: Request, body: HttpBody.HttpBody | undefined) => {
   const converted = HttpClientRequest.fromWeb(request)
   if (body !== undefined) return HttpClientRequest.setBody(converted, body)
   if (converted.body._tag === "Empty") return converted
@@ -50,7 +50,7 @@ const fromWebRequest = async (request: Request, body: HttpBody.HttpBody | undefi
 // A null-body status can't be given a body, even an empty one.
 const NULL_BODY = new Set([204, 205, 304])
 
-const toWebResponse = (response: HttpClientResponse.HttpClientResponse, context: Context.Context<never>) =>
+export const toWebResponse = (response: HttpClientResponse.HttpClientResponse, context: Context.Context<never>) =>
   Option.getOrElse(
     HttpClientResponse.toWeb(response),
     () =>

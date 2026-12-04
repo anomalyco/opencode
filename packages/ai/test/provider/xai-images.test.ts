@@ -2,8 +2,10 @@ import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Headers, HttpClientRequest } from "effect/http"
 import { AI, ai } from "../../src/effect.js"
-import { XAI } from "../../src/providers.js"
-import { Auth } from "../../src/route.js"
+import { Api } from "../../src/api.js"
+import { XAIImages } from "../../src/protocols/xai-images.js"
+import { XAI } from "../../src/providers/xai.js"
+import { Auth } from "../../src/route/auth.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 
@@ -11,16 +13,17 @@ describe("xAI Images", () => {
   it.effect("generates through the OpenAI-compatible Images API", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: XAI.configure({
+        model: XAI.xai({
           apiKey: "test",
           baseURL: "https://api.xai.test/v1",
-          http: { headers: { "x-default": "yes" }, body: { configured: true } },
-        }).image("grok-imagine-image"),
+          headers: { "x-default": "yes" },
+          body: { configured: true },
+        }).model("grok-imagine-image", { api: "xai-images" }),
         prompt: "A robot tending a rooftop garden",
         n: 2,
         aspect: "16:9",
         resolution: "4K",
-        providerOptions: {
+        native: {
           aspect_ratio: "4:3",
           responseFormat: "url",
           response_format: "b64_json",
@@ -78,12 +81,15 @@ describe("xAI Images", () => {
   it.effect("supports request-level custom auth", () =>
     ai.image
       .generate({
-        model: XAI.configure({
-          baseURL: "https://api.xai.test/v1",
-          auth: Auth.custom((input) =>
-            Effect.succeed(Headers.set(input.headers, "x-custom-auth", new URL(input.url).hostname)),
-          ),
-        }).image("grok-imagine-image"),
+        model: Api.bind(
+          XAIImages.api.with({
+            baseURL: "https://api.xai.test/v1",
+            auth: Auth.custom((input) =>
+              Effect.succeed(Headers.set(input.headers, "x-custom-auth", new URL(input.url).hostname)),
+            ),
+          }),
+          "xai",
+        ).model({ id: "grok-imagine-image" }),
         prompt: "A robot tending a rooftop garden",
       })
       .pipe(

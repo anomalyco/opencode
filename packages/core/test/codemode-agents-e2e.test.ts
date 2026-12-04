@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import path from "path"
 import { AI, AIError, InvalidRequestError, LanguageModel } from "@opencode/ai/effect"
 import type { LLMRequest } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -102,7 +102,11 @@ const modelLayer = Layer.succeed(
     resolve: (_session, _available, request) =>
       Effect.succeed(
         SessionRunnerModel.resolved(
-          LanguageModel.make({ id: request.agent, provider: "test", route: OpenAIChat.route }),
+          LanguageModel.make({
+            id: request.agent,
+            provider: "test",
+            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
             cost: [],
@@ -234,6 +238,10 @@ describe("agent()", () => {
       // Only children with a schema see the tool.
       expect(requests.filter((request) => request.model.id === "build").flatMap(toolNames)).not.toContain(
         "structured_output",
+      )
+      // The registered plugin is what makes the parent get the guide.
+      expect(JSON.stringify(requests.find((request) => request.model.id === "build"))).toContain(
+        "llm() in Code Mode",
       )
       const [session] = (yield* h.sessions.list({ parentID: h.parent.id })).data
       expect(session?.title).toBe("bug hunt")

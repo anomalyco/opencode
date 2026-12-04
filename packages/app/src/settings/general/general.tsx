@@ -284,9 +284,9 @@ export const SettingsGeneral: Component = () => {
 
   const smoothScrolling = createOptimisticSetting({
     source: () => (linux() && "getSmoothScrollingEnabled" in platform) || undefined,
-    initial: false,
+    initial: true,
     initialMeta: undefined,
-    load: async () => ({ value: (await platform.getSmoothScrollingEnabled?.()) ?? false, meta: undefined }),
+    load: async () => ({ value: (await platform.getSmoothScrollingEnabled?.()) ?? true, meta: undefined }),
     write: (checked) => platform.setSmoothScrollingEnabled?.(checked),
   })
 
@@ -336,7 +336,9 @@ export const SettingsGeneral: Component = () => {
           </div>
         </SettingsRow>
 
-        <QuestionSubmitKeySetting />
+        <Show when={!settings.general.questionComposer()}>
+          <QuestionSubmitKeySetting />
+        </Show>
 
         <Show when={desktop()}>
           <SettingsRow

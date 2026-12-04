@@ -1,19 +1,18 @@
-import { Context, Effect, Layer, Stream } from "effect"
+import { Context, Effect, Layer } from "effect"
 import { DecisionClient } from "./decision-client.js"
 import { EmbeddingClient } from "./embedding-client.js"
-import { ImageClient } from "./image-client.js"
+import type { ImageEvent, ImageRequest, ImageResponse } from "./image.js"
 import { MediaClient } from "./media-client.js"
-import { textOperations, type StreamOptions, type TextOperations } from "./route/client.js"
+import { textOperations, type TextOperations } from "./route/client.js"
 import { RequestExecutor } from "./route/executor.js"
-import type { AIError, StreamEvent, LLMRequest, TextResponse } from "./schema/index.js"
 import type { SpeechEvent, SpeechRequest, SpeechResponse } from "./speech.js"
 import type { TranscriptionEvent, TranscriptionRequest, TranscriptionResponse } from "./transcription.js"
-import { VideoClient } from "./video-client.js"
+import type { VideoEvent, VideoRequest, VideoResponse } from "./video.js"
 
 /** Every operation: text (`stream`, `generate`, `compact`) at the top, media grouped by modality. */
 export interface Interface extends TextOperations {
-  readonly image: ImageClient.Interface
-  readonly video: VideoClient.Interface
+  readonly image: MediaClient.Interface<ImageRequest, ImageEvent, ImageResponse>
+  readonly video: MediaClient.Interface<VideoRequest, VideoEvent, VideoResponse>
   readonly speech: MediaClient.Interface<SpeechRequest, SpeechEvent, SpeechResponse>
   readonly transcription: MediaClient.Interface<TranscriptionRequest, TranscriptionEvent, TranscriptionResponse>
   readonly decision: DecisionClient.Interface
@@ -30,8 +29,20 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer
     const executor = yield* RequestExecutor.Service
     return Service.of({
       ...textOperations(executor),
-      image: ImageClient.make(executor.execute),
-      video: VideoClient.make(executor.execute),
+      image: MediaClient.operations<ImageRequest, ImageEvent, ImageResponse>(executor.execute, {
+        modality: "image",
+        responseEvents: (response) => [
+          ...response.images.map((image, index) => ({ type: "image" as const, index, image })),
+          { type: "finish" as const, usage: response.usage, providerMetadata: response.providerMetadata },
+        ],
+      }),
+      video: MediaClient.operations<VideoRequest, VideoEvent, VideoResponse>(executor.execute, {
+        modality: "video",
+        responseEvents: (response) => [
+          ...response.videos.map((video, index) => ({ type: "video" as const, index, video })),
+          { type: "finish" as const, usage: response.usage, providerMetadata: response.providerMetadata },
+        ],
+      }),
       speech: MediaClient.operations<SpeechRequest, SpeechEvent, SpeechResponse>(executor.execute, {
         modality: "speech",
         responseEvents: (response) => [
@@ -65,13 +76,5 @@ export const layerWith = <E, R>(executor: Layer.Layer<RequestExecutor.Service, E
 export const fetchLayer = layerWith(RequestExecutor.fetchLayer)
 
 export type Services = Layer.Success<typeof fetchLayer>
-
-/** Stream a prepared `LLMRequest` through the `AI` service. */
-export const stream = (request: LLMRequest, options?: StreamOptions): Stream.Stream<StreamEvent, AIError, Service> =>
-  Stream.unwrap(Service.useSync((ai) => ai.stream(request, options)))
-
-/** Generate a prepared `LLMRequest` through the `AI` service. */
-export const generate = (request: LLMRequest, options?: StreamOptions): Effect.Effect<TextResponse, AIError, Service> =>
-  Service.use((ai) => ai.generate(request, options))
 
 export * as AI from "./ai.js"

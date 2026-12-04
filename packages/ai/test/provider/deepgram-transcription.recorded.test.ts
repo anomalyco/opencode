@@ -1,11 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { Transcription } from "../../src/experimental.js"
-import { Deepgram } from "../../src/providers.js"
+import { Transcription } from "../../src/transcription.js"
+import { Deepgram } from "../../src/providers/deepgram.js"
 import { recordedTests } from "../recorded-test.js"
 import { TRANSCRIPT, audio, audioRecording, dialog } from "./transcription-recording.js"
 
-const model = Deepgram.configure({ apiKey: process.env.DEEPGRAM_API_KEY ?? "fixture" }).transcription("nova-3")
+const model = Deepgram.deepgram({ apiKey: process.env.DEEPGRAM_API_KEY ?? "fixture" }).model("nova-3", {
+  api: "deepgram-transcription",
+})
 
 const recorded = recordedTests({
   prefix: "deepgram-transcription",
@@ -28,7 +30,7 @@ describe("Deepgram Transcription recorded", () => {
         { text: response.text, startSeconds: expect.any(Number), endSeconds: expect.any(Number), speaker: "0" },
       ])
       expect(response.language).toBe("en")
-      expect(response.usage).toEqual({ type: "seconds", seconds: response.durationSeconds })
+      expect(response.usage).toEqual({ audio: { input: { seconds: response.durationSeconds } } })
 
       const events = Array.from(yield* Stream.runCollect(Transcription.stream(request)))
       expect(events.map((event) => event.type)).toEqual(["finish"])

@@ -186,7 +186,7 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
       enabled: item.ctx.sdk.connection.status() === "connected",
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         item.ctx.sdk.api.session
-          .list({ limit: INDEX_LIMIT, order: "desc", parentID: null }, { signal })
+          .list({ limit: INDEX_LIMIT, order: "desc", parentID: null, archived: false }, { signal })
           .then((response) => parseHomeSessionIndex(response.data)),
       retry: false,
       staleTime: 30_000,

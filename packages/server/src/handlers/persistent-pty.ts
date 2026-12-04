@@ -60,6 +60,9 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("machine.add", (ctx) => machine.add(ctx.payload))
       .handle("machine.remove", (ctx) => machine.remove(ctx.params.name))
       .handle("machine.update", (ctx) => machine.update(ctx.params.name, ctx.payload))
+      .handle("machine.file.ticket", (ctx) => machine.fileTicket(ctx.query.path))
+      .handleRaw("machine.file.read", (ctx) => machine.fileRead(ctx.query.path, ctx.request, ctx.query.ticket))
+      .handle("machine.file.list", (ctx) => machine.fileList(ctx.query.path))
       .handle("push.get", () => push.get())
       .handle("push.device.register", (ctx) => push.register(ctx.params.deviceID, ctx.payload))
       .handle("push.device.remove", (ctx) => push.remove(ctx.params.deviceID))
@@ -88,6 +91,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("automation.get", (ctx) => automation.get(ctx.params.automationID))
       .handle("automation.pause", (ctx) => automation.pause(ctx.params.automationID))
       .handle("automation.resume", (ctx) => automation.resume(ctx.params.automationID))
+      .handle("automation.run", (ctx) => automation.run(ctx.params.automationID))
       .handle("automation.delete", (ctx) => automation.remove(ctx.params.automationID))
       .handle(
         "persistentPty.read",

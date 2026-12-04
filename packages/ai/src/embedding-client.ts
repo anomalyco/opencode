@@ -1,5 +1,6 @@
 import { Effect } from "effect"
 import type { EmbeddingModel, EmbeddingOptions, EmbeddingRequest, EmbeddingResponse } from "./embedding.js"
+import { routeOf } from "./media-model.js"
 import type { RequestExecutor } from "./route/executor.js"
 import { AIError, InvalidProviderOutputError } from "./schema/index.js"
 
@@ -13,7 +14,7 @@ export interface Interface {
 
 export const make = (execute: Execute): Interface => ({
   generate: Effect.fnUntraced(function* (request) {
-    const route = request.model.route
+    const route = routeOf(request.model)
     const response = yield* route.generate(request, execute)
     if (response.embeddings.length === request.values.length) return response
     return yield* new AIError({

@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
 import {
   AIError,
@@ -166,7 +167,7 @@ const MARKER = "__ENCRYPTED_REASONING__"
 // ---------------------------------------------------------------------------
 
 const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.providerOptions ?? {})
+  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   const body = yield* OpenAIChat.fromRequest(request, {
     cacheControl: cacheControl(),
     assistant: (source, message) => {
@@ -351,6 +352,16 @@ export const protocol = Protocol.make({
     terminal: (event) => event === "[DONE]",
     onHalt,
   },
+})
+
+/** Venice's Chat Completions dialect. */
+export const api = Api.http({
+  name: "chat-completions",
+  kind: "language",
+  protocol,
+  path: OpenAIChat.PATH,
+  framing: OpenAIChat.framing,
+  capabilities,
 })
 
 export * as VeniceChat from "./venice-chat.js"

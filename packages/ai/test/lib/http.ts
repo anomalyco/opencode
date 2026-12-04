@@ -1,8 +1,8 @@
-import { Effect, Fiber, Layer, Ref } from "effect"
+import { Effect, Fiber, Layer, Option, Ref } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AI } from "../../src/effect.js"
-import { RequestExecutor } from "../../src/route.js"
+import { RequestExecutor } from "../../src/route/executor.js"
 import type { Service as RequestExecutorService } from "../../src/route/executor.js"
 
 export type HandlerInput = {
@@ -62,6 +62,25 @@ export const handlerLayer = (handler: Handler): Layer.Layer<HttpClient.HttpClien
         })
       }),
     ),
+  )
+
+/** A `fetch` that answers through `handler`, for Promise clients built with `AI.make({ fetch })`. */
+export const handlerFetch = (handler: Handler): typeof globalThis.fetch =>
+  Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const web = new Request(input, init)
+      const text = await web.clone().text()
+      const request = HttpClientRequest.fromWeb(web)
+      const response = await Effect.runPromise(
+        handler({
+          request,
+          text,
+          respond: (body, init) => HttpClientResponse.fromWeb(request, new Response(body, init)),
+        }),
+      )
+      return Option.getOrThrow(HttpClientResponse.toWeb(response))
+    },
+    { preconnect: globalThis.fetch.preconnect },
   )
 
 export type RuntimeEnv = RequestExecutorService | AI.Service

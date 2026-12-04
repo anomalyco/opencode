@@ -999,7 +999,6 @@ export const dict = {
   "provider.connect.console.connected": "เชื่อมต่อ OpenCode แล้ว",
   "provider.connect.console.noModels":
     "เชื่อมต่อบัญชีของคุณแล้ว แต่พื้นที่ทำงาน Console นี้ไม่มีโมเดลที่พร้อมใช้งาน ตรวจสอบการตั้งค่าใน Console แล้วรีเฟรช",
-  "provider.connect.console.modelsLoading": "โมเดลของคุณยังโหลดอยู่ รีเฟรชเพื่อตรวจสอบอีกครั้ง",
   "provider.connect.console.refresh": "รีเฟรชโมเดล",
   "provider.connect.console.openingBrowser": "กำลังเปิดเบราว์เซอร์",
   "provider.connect.remote.label": "บน {{server}}",
@@ -1405,8 +1404,6 @@ export const dict = {
   "settings.providers.account.switched.description": "ขณะนี้ใช้ {{account}}",
   "settings.providers.account.removed.title": "ลบ {{account}} แล้ว",
   "settings.providers.account.removed.description": "{{provider}} จะไม่ใช้บัญชีนี้อีกต่อไป",
-  "settings.providers.console.available.one": "มีผู้ให้บริการ {{count}} ราย",
-  "settings.providers.console.available.other": "มีผู้ให้บริการ {{count}} ราย",
   "settings.providers.tag.account": "บัญชี",
   "settings.models.enableAll": "เปิดใช้งานโมเดลทั้งหมด",
   "settings.models.disableAll": "ปิดใช้งานโมเดลทั้งหมด",

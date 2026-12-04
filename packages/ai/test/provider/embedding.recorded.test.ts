@@ -1,7 +1,10 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Media, type EmbeddingModel, type EmbeddingOptions } from "../../src/effect.js"
-import { Cohere, Google, GoogleVertex, OpenAI } from "../../src/providers.js"
+import { Cohere } from "../../src/providers/cohere.js"
+import { Google } from "../../src/providers/google.js"
+import { GoogleVertex } from "../../src/providers/google-vertex.js"
+import { OpenAI } from "../../src/providers/openai.js"
 import { recordedTests } from "../recorded-test.js"
 
 const values = ["The invoice was charged twice.", "Refund the duplicate payment."]
@@ -36,23 +39,29 @@ const vertex = recordedTests({
   requires: ["GOOGLE_VERTEX_API_KEY"],
 })
 
-const vertexProvider = GoogleVertex.configure({ apiKey: process.env.GOOGLE_VERTEX_API_KEY ?? "fixture" })
+const vertexProvider = GoogleVertex.googleVertex({ apiKey: process.env.GOOGLE_VERTEX_API_KEY ?? "fixture" })
 
-const googleProvider = Google.configure({ apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "fixture" })
+const googleProvider = Google.google({ apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "fixture" })
 
 describe("Embedding recorded", () => {
   openai.effect("embeds text with requested dimensions", () =>
     assertEmbedding(
-      OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).embedding("text-embedding-3-small"),
+      OpenAI.openai({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).model("text-embedding-3-small", {
+        api: "openai-embeddings",
+      }),
     ),
   )
 
   cohere.effect("embeds text through the compatibility API", () =>
-    assertEmbedding(Cohere.configure({ apiKey: process.env.COHERE_API_KEY ?? "fixture" }).embedding("embed-v4.0")),
+    assertEmbedding(
+      Cohere.cohere({ apiKey: process.env.COHERE_API_KEY ?? "fixture" }).model("embed-v4.0", {
+        api: "openai-embeddings",
+      }),
+    ),
   )
 
   google.effect("embeds text through batchEmbedContents", () =>
-    assertEmbedding(googleProvider.embedding("gemini-embedding-2")),
+    assertEmbedding(googleProvider.model("gemini-embedding-2", { api: "google-embed-content" })),
   )
 
   google.effect("embeds an image and text into one vector each", () =>
@@ -64,19 +73,20 @@ describe("Embedding recorded", () => {
         "image/jpeg",
       )
       const response = yield* ai.embedding.generate({
-        model: googleProvider.embedding("gemini-embedding-2"),
+        model: googleProvider.model("gemini-embedding-2", { api: "google-embed-content" }),
         values: [image, "A small square image."],
         dimensions: 128,
       })
       expect(response.embeddings).toHaveLength(2)
       for (const vector of response.embeddings) expect(vector).toHaveLength(128)
       expect(response.usage?.inputTokens).toBeGreaterThan(258)
+      expect(response.usage?.image).toEqual({ input: { tokens: 258 } })
     }),
   )
 
   google.effect("maps inputType to a task type for gemini-embedding-001", () =>
     Effect.gen(function* () {
-      const model = googleProvider.embedding("gemini-embedding-001")
+      const model = googleProvider.model("gemini-embedding-001", { api: "google-embed-content" })
       const query = yield* ai.embedding.generate({ model, values: [values[0]], dimensions: 64, inputType: "query" })
       const document = yield* ai.embedding.generate({
         model,
@@ -91,10 +101,12 @@ describe("Embedding recorded", () => {
 })
 
 describe("Google Vertex embedding recorded", () => {
-  vertex.effect("embeds text through :predict", () => assertEmbedding(vertexProvider.embedding("text-embedding-005")))
+  vertex.effect("embeds text through :predict", () =>
+    assertEmbedding(vertexProvider.model("text-embedding-005", { api: "google-vertex-predict-embeddings" })),
+  )
 
   vertex.effect("embeds gemini-embedding-001 one text per :predict request", () =>
-    assertEmbedding(vertexProvider.embedding("gemini-embedding-001")),
+    assertEmbedding(vertexProvider.model("gemini-embedding-001", { api: "google-vertex-predict-embeddings" })),
   )
 })
 

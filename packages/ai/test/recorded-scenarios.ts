@@ -5,7 +5,7 @@ import {
   type AssistantMessage,
   type FinishReason,
   type LanguageModel,
-  type LLM,
+  type LLMRequestInput,
   StreamEvent,
   type LLMRequest,
   Media,
@@ -156,9 +156,9 @@ type AssistantStep = {
   readonly system?: string
   readonly maxTokens?: number
   readonly finish?: FinishReason
-  readonly tools?: LLM.LLMRequestInput["tools"]
-  readonly toolChoice?: LLM.LLMRequestInput["toolChoice"]
-  readonly providerOptions?: LLMRequest["providerOptions"]
+  readonly tools?: LLMRequestInput["tools"]
+  readonly toolChoice?: LLMRequestInput["toolChoice"]
+  readonly native?: LLMRequest["native"]
   readonly assert?: (response: LLMResponse) => void
 }
 type ConversationStep = UserStep | AssistantStep
@@ -177,12 +177,12 @@ const assistant = {
   ): ConversationStep => ({ type: "assistant", toolCall: { name, input }, finish: "tool-calls", ...options }),
   expectEncryptedReasoningText: (
     text: AssistantTextExpectation,
-    options?: Omit<AssistantStep, "type" | "text" | "reasoning" | "toolCall" | "providerOptions">,
+    options?: Omit<AssistantStep, "type" | "text" | "reasoning" | "toolCall" | "native">,
   ): ConversationStep => ({
     type: "assistant",
     text,
     reasoning: "openai-encrypted",
-    providerOptions: encryptedReasoningOptions,
+    native: encryptedReasoningOptions,
     ...options,
   }),
 }
@@ -240,7 +240,7 @@ const runGeneratedConversation = (context: GoldenScenarioContext, steps: Readonl
           messages,
           tools: step.tools,
           toolChoice: step.toolChoice,
-          providerOptions: step.providerOptions,
+          native: step.native,
           ...generation(context, step.maxTokens ?? context.maxTokens ?? 80),
         }),
       )
@@ -258,7 +258,7 @@ const runTextScenario = (context: GoldenScenarioContext) =>
     assistant.expectText(/^Hello!?$/, {
       system: "You are concise.",
       maxTokens: context.maxTokens ?? 40,
-      providerOptions: context.model.route.id === "gemini" ? { thinkingConfig: { thinkingBudget: 0 } } : undefined,
+      native: context.model.api.name === "generate-content" ? { thinkingConfig: { thinkingBudget: 0 } } : undefined,
     }),
   ])
 
@@ -340,7 +340,7 @@ const runReasoningScenario = (context: GoldenScenarioContext) =>
     user("Think briefly, then reply exactly with: Hello!"),
     assistant.expectText(/^Hello!?$/, {
       system: "Show concise reasoning when the provider supports visible reasoning summaries.",
-      providerOptions: { reasoningEffort: "low", reasoningSummary: "auto" },
+      native: { reasoningEffort: "low", reasoningSummary: "auto" },
       maxTokens: context.maxTokens ?? 120,
       assert: (response) => expect(response.usage?.reasoningTokens ?? 0).toBeGreaterThan(0),
     }),
@@ -354,7 +354,7 @@ const runReasoningContinuationScenario = (context: GoldenScenarioContext) =>
       maxTokens: context.maxTokens ?? 120,
     }),
     user("Now reply exactly with: Done."),
-    assistant.expectText(/^Done\.?$/, { maxTokens: 40, providerOptions: encryptedReasoningOptions }),
+    assistant.expectText(/^Done\.?$/, { maxTokens: 40, native: encryptedReasoningOptions }),
   ])
 
 const runToolLoopScenario = (context: GoldenScenarioContext) =>

@@ -95,7 +95,8 @@ pub fn idle_memory(sources: &Sources) -> Result<u64, String> {
     let built = Built::new(sources)?;
     let mut registered = opencode_plugin_abi::Registered::new(&built.manifest.id, None);
     let limit = crate::contain::Limits::default().overrun;
-    let plugin = bind::setup(&built.compiled, &mut registered.setup(), limit, MEMORY, None)?;
+    let plugin =
+        vm::measuring_idle_heap(|| bind::setup(&built.compiled, &mut registered.setup(), limit, MEMORY, None))?;
     let vm = plugin.vm.borrow();
     let vm = vm.as_ref().ok_or("the plugin has ended")?;
     vm.heap_bytes().ok_or_else(|| "the activation did not measure its heap".to_owned())

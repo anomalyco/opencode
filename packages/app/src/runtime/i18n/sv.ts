@@ -960,7 +960,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode anslutet",
   "provider.connect.console.noModels":
     "Ditt konto är anslutet, men den här Console-arbetsytan har inga tillgängliga modeller. Kontrollera konfigurationen i Console och uppdatera sedan.",
-  "provider.connect.console.modelsLoading": "Dina modeller läses fortfarande in. Uppdatera för att kontrollera igen.",
   "provider.connect.console.refresh": "Uppdatera modeller",
   "provider.connect.console.openingBrowser": "Öppnar webbläsaren",
   "provider.connect.remote.label": "på {{server}}",
@@ -1378,8 +1377,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Använder nu {{account}}.",
   "settings.providers.account.removed.title": "{{account}} har tagits bort",
   "settings.providers.account.removed.description": "{{provider}} kommer inte längre att använda det här kontot.",
-  "settings.providers.console.available.one": "{{count}} leverantör tillgänglig",
-  "settings.providers.console.available.other": "{{count}} leverantörer tillgängliga",
   "settings.providers.tag.account": "Konto",
   "settings.models.enableAll": "Aktivera alla modeller",
   "settings.models.disableAll": "Inaktivera alla modeller",

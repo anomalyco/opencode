@@ -2,7 +2,7 @@ import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { type LLMResponse } from "../../src/schema/index.js"
-import { ZAI } from "../../src/providers.js"
+import { ZAI } from "../../src/providers/zai.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
@@ -27,7 +27,7 @@ for (const effort of [undefined, "low", "high", "max"] as const) {
     () =>
       Effect.gen(function* () {
         const request = ai.request({
-          model: ZAI.configure({ apiKey, providerOptions: { reasoningEffort: effort } }).model("glm-5.3"),
+          model: ZAI.zai({ apiKey, reasoningEffort: effort }).model("glm-5.3"),
           prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
           maxTokens: 4096,
         })
@@ -50,10 +50,11 @@ recorded.effect.with(
   () =>
     Effect.gen(function* () {
       const request = ai.request({
-        model: ZAI.configure({
+        model: ZAI.zai({
           apiKey,
-          providerOptions: { reasoningEffort: "high", thinking: { type: "enabled", clear_thinking: false } },
-        }).chat("glm-5.3"),
+          reasoningEffort: "high",
+          thinking: { type: "enabled", clear_thinking: false },
+        }).model("glm-5.3", { api: "chat-completions" }),
         prompt:
           "We have a budget of 38000 dollars for 219 trips costing 173 dollars each. Calculate whether that is affordable. If it is, use get_weather to look up the current weather in Paris. After receiving the result, report the weather in one short sentence.",
         tools: [weather],
