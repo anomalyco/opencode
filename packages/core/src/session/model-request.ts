@@ -18,7 +18,7 @@ import {
   UserMessage,
   TextPart,
 } from "@opencode/ai/effect"
-import { Api, ProviderShared, type StreamOptions } from "@opencode/ai/internal"
+import { Api, cacheHistory, ProviderShared, type StreamOptions } from "@opencode/ai/internal"
 import type {
   SessionCompaction,
   SessionContext,
@@ -326,9 +326,8 @@ export const layer = Layer.effect(
       // Messages a hook adds after the last one it was given are sent with this request only. Message cache breakpoints
       // stay before them; otherwise every request caches a prefix the next one no longer starts with.
       const history = shaped.messages.findLastIndex((message) => passed.has(message)) + 1
-      const local = history > 0 && history < shaped.messages.length
       const affinity = SessionAffinity.get(session)
-      const base = ai.request({
+      const drafted = ai.request({
         model: model.model,
         http: {
           headers: {
@@ -345,10 +344,7 @@ export const layer = Layer.effect(
         },
         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
-        cache:
-          model.cache?.ttl === undefined && !local
-            ? undefined
-            : { ttl: model.cache?.ttl, history: local ? history : undefined },
+        cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system: shaped.system,
         // Strip the stored metadata hooks could read, so it never reaches the provider.
         messages: boundImages(
@@ -366,6 +362,7 @@ export const layer = Layer.effect(
         ...generation,
         native: Object.keys(native).length === 0 ? undefined : native,
       })
+      const base = history > 0 && history < shaped.messages.length ? cacheHistory(drafted, history) : drafted
 
       const baseURL = ProviderShared.baseURL(base.model)
       const modelHook = yield* hooks.trigger("session", "model.request", {

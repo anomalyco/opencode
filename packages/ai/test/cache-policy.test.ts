@@ -16,7 +16,7 @@ import { ZAICodingPlan } from "../src/providers/zai-coding-plan.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
 import * as Gemini from "../src/protocols/gemini.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
-import { applyCachePolicy } from "../src/cache-policy.js"
+import { applyCachePolicy, cacheHistory } from "../src/cache-policy.js"
 import { it } from "./lib/effect.js"
 
 const anthropicModel = LanguageModel.make({
@@ -627,25 +627,38 @@ describe("applyCachePolicy", () => {
     }),
   )
 
-  it.effect("history keeps message breakpoints on the messages later requests repeat", () =>
+  it.effect("cacheHistory keeps the conversation breakpoint on the messages later requests repeat", () =>
     Effect.gen(function* () {
       const marked = (messages: ReadonlyArray<Message>) =>
         Effect.gen(function* () {
-          const body = (yield* compileRequest(
-            ai.request({ model: anthropicModel, messages, cache: { history: messages.length - 1 } }),
-          )).body as { messages: Array<{ content: Array<{ text?: string; cache_control?: unknown }> }> }
+          const request = ai.request({ model: anthropicModel, messages })
+          const body = (yield* compileRequest(cacheHistory(request, messages.length - 1))).body as {
+            messages: Array<{ content: Array<{ text?: string; cache_control?: unknown }> }>
+          }
           return body.messages.flatMap((message) =>
             message.content.flatMap((part) => (part.cache_control ? [part.text] : [])),
           )
         })
 
       expect(
-        yield* marked([Message.user("u1"), Message.assistant("a1"), Message.user("u2"), Message.user("only this one")]),
+        yield* marked([Message.user("u1"), Message.assistant("a1"), Message.user("u2"), Message.user("only")]),
       ).toEqual(["u2"])
       // Anthropic sends a system update that user content follows after that content, so it can't end the prefix.
       expect(
         yield* marked([Message.user("u1"), Message.assistant("a1"), Message.system("update"), Message.user("only")]),
       ).toEqual(["a1"])
+      // Compiling strips effort markers on routes without them, which must not move the breakpoint.
+      expect(
+        yield* marked([
+          Message.user("u1"),
+          Message.effort({ effort: "low", previous: "high" }),
+          Message.assistant("a1"),
+          Message.user("only"),
+        ]),
+      ).toEqual(["a1"])
+      // Routes without automatic message breakpoints get none.
+      const openai = ai.request({ model: openaiModel, messages: [Message.user("u1"), Message.user("only")] })
+      expect(cacheHistory(openai, 1)).toBe(openai)
     }),
   )
   test("skips non-cacheable parts when placing message breakpoints", () => {
