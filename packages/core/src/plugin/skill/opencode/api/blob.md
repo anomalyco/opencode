@@ -2,12 +2,13 @@
 
 ## GET /api/experimental/blob (experimental)
 
-List stored blobs newest first, one session's or every blob. Use cursor.next or cursor.previous to move through the pages.
+List stored blobs newest first, one session's or every blob, or those whose mime type starts with a prefix. Use cursor.next or cursor.previous to move through the pages.
 
 Parameters:
 - `sessionID?: string` Only blobs made in this session.
+- `mime?: string` Only blobs whose mime type starts with this, matched case-sensitively: video/ for every video, image/png for PNGs.
 - `limit?: string` Maximum number of blobs to return. Defaults to 50.
-- `cursor?: string` Opaque cursor from a previous page's cursor.next or cursor.previous. It carries that page's filter, so sessionID is ignored.
+- `cursor?: string` Opaque cursor from a previous page's cursor.next or cursor.previous. It carries that page's filter, so sessionID and mime are ignored.
 
 Returns: `Blob.ListResponse`
 

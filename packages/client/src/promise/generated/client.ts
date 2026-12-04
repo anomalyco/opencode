@@ -1623,7 +1623,12 @@ export function make(options: ClientOptions) {
             {
               method: "GET",
               path: `/api/experimental/blob`,
-              query: { sessionID: input?.["sessionID"], limit: input?.["limit"], cursor: input?.["cursor"] },
+              query: {
+                sessionID: input?.["sessionID"],
+                mime: input?.["mime"],
+                limit: input?.["limit"],
+                cursor: input?.["cursor"],
+              },
               successStatus: 200,
               declaredStatuses: [400, 401],
               empty: false,
