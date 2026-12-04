@@ -161,3 +161,181 @@ pub(super) fn ghost_button(p: &Pal, key: &str, label: &str, small: bool) -> El {
         .child(text(label.to_owned()).font(BUTTON).color(p.muted));
     if small { b.ml(23.0).self_start().h(24.0) } else { b.w_full().h(28.0) }
 }
+
+/// Single-line and two-line heights plus vertical gap for virtualized Recent / Consolidated rows.
+pub(super) const RECENT_ROW_H: f32 = 28.0;
+pub(super) const RECENT_TWO_LINE_H: f32 = 45.0;
+pub(super) const RECENT_ROW_GAP: f32 = 3.0;
+
+/// One row of a virtualized Recent or Consolidated List section.
+pub(super) enum RecentLine<H> {
+    Header { key: String, data: H },
+    Session { id: String, pos: usize, size: usize, shortcut: Option<usize> },
+    More,
+}
+
+impl<H> RecentLine<H> {
+    pub(super) fn key(&self) -> String {
+        match self {
+            RecentLine::Header { key, .. } => format!("rg-head-{key}"),
+            RecentLine::Session { id, .. } => format!("rg-row-{id}"),
+            RecentLine::More => "rg-more".to_owned(),
+        }
+    }
+}
+
+pub(super) fn recent_space_above<H>(lines: &[RecentLine<H>], i: usize) -> f32 {
+    let Some(prev) = i.checked_sub(1).map(|j| &lines[j]) else { return 0.0 };
+    match (prev, &lines[i]) {
+        (_, RecentLine::Header { .. } | RecentLine::More) => 10.0,
+        (RecentLine::Header { .. }, RecentLine::Session { .. }) => 8.0,
+        (RecentLine::Session { .. }, RecentLine::Session { .. }) => RECENT_ROW_GAP,
+        (RecentLine::More, _) => 0.0,
+    }
+}
+
+pub(super) fn recent_lines_version<H>(lines: &[RecentLine<H>]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    lines.len().hash(&mut h);
+    for line in lines {
+        match line {
+            RecentLine::Header { key, .. } => {
+                0u8.hash(&mut h);
+                key.hash(&mut h);
+            }
+            RecentLine::Session { id, .. } => {
+                1u8.hash(&mut h);
+                id.hash(&mut h);
+            }
+            RecentLine::More => 2u8.hash(&mut h),
+        }
+    }
+    h.finish()
+}
+
+/// Inputs for [`recent_tab_row`]: one virtualized session row in Recent or Consolidated List.
+pub(super) struct RecentTabRow<'a> {
+    pub info: &'a SessionInfo,
+    pub pos: usize,
+    pub size: usize,
+    pub shortcut: Option<usize>,
+    pub active: bool,
+    pub marked: bool,
+    pub muted: bool,
+    pub raw_mark: Option<rune_kit::shell::TabItemStatus>,
+    pub mark: Option<rune_kit::shell::TabItemStatus>,
+    pub subtitle: Option<String>,
+    pub editor: Option<El>,
+    pub hide_avatar: bool,
+    pub show_hints: bool,
+}
+
+/// One virtualized Recent / Consolidated List session row, matching vertical `TabStrip`
+/// (`tab_strip/tab.rs`: 28 pt single-line, 45 pt with metadata subtitle, `px(8)`, 16 pt avatar,
+/// fading title, and 20 pt trailing status/muted slot).
+pub(super) fn recent_tab_row(
+    s: &App,
+    p: &Pal,
+    row_data: RecentTabRow<'_>,
+    on_menu: impl Fn(&mut App, rune::PointerPress, &mut Tx) + 'static,
+) -> El {
+    use rune_kit::shell::TabItemStatus;
+    let id = &row_data.info.id;
+    let title = crate::tabs::tab_title(&row_data.info.title);
+    let editing = row_data.editor.is_some();
+    let two_line = row_data.subtitle.is_some();
+    let h = if two_line { RECENT_TWO_LINE_H } else { RECENT_ROW_H };
+    let avatar = if row_data.hide_avatar {
+        el().size(16.0, 16.0)
+    } else {
+        crate::icons::tab_badge(s, p, s.project_for_session(row_data.info), &row_data.info.title, row_data.shortcut, row_data.show_hints)
+    };
+    let lead = row().key("avatar").size(16.0, 16.0).center().a11y_hidden().child(avatar);
+    let font = TextStyle { weight: UI_MED.weight, tracking: 0.0, ..UI };
+    let ink = if row_data.active || editing { p.text } else { p.faint };
+    let title_el = match row_data.editor {
+        Some(field) => row().key("title").grow(1.0).shrink().min_w(0.0).mr(4.0).child(field),
+        None if row_data.mark.is_some() => row()
+            .key("title")
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .mr(24.0)
+            .dir(rune::Direction::Auto)
+            .clip_fade_linear(0.0, 0.0, 16.0, 0.0)
+            .child(text(title.clone()).key("label").font(font).color(ink).grow(1.0).shrink().truncate_fade_width(0.0).a11y_hidden()),
+        None => row()
+            .key("title")
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .child(text(title.clone()).key("label").font(font).color(ink).grow(1.0).shrink().dir(rune::Direction::Auto).truncate_fade_width(16.0 / font.size).a11y_hidden()),
+    };
+    let mut r = row()
+        .key(format!("t-{id}"))
+        .label(title)
+        .focusable(!editing)
+        .focus_selected(row_data.active)
+        .position_in_set(row_data.pos, row_data.size)
+        .w_full()
+        .h(h)
+        .px(8.0)
+        .gap(if two_line { 6.0 } else { 8.0 })
+        .center_y()
+        .radius(6.0)
+        .focus_inset(p)
+        .hover_group_focus()
+        .hover_motion(INSTANT, INSTANT)
+        .fill(if row_data.active || editing { p.pressed } else if row_data.marked { p.hover } else { Color::TRANSPARENT });
+    if !row_data.active && !editing && !row_data.marked {
+        r = r.hover(p.hover);
+    }
+    if let Some(sub) = row_data.subtitle {
+        let sub_el = text(sub).key("subtitle").font(UI).color(p.muted).truncate_fade_width(16.0 / UI.size).a11y_hidden();
+        let line1 = row().key("line1").w_full().gap(6.0).center_y().child(lead).child(title_el);
+        let line2 = row().key("line2").w_full().pl(22.0).pr(if row_data.mark.is_some() { 24.0 } else { 0.0 }).child(sub_el);
+        r = r.child(col().key("lines").grow(1.0).shrink().min_w(0.0).child(line1).child(line2));
+    } else {
+        r = r.child(lead).child(title_el);
+    }
+    if !editing && let Some(st) = row_data.mark {
+        let glyph = match st {
+            TabItemStatus::Busy => session_view::style::tab_busy_glyph(crate::palette::kit(p), 14.0),
+            TabItemStatus::Attention => el().size(7.0, 7.0).radius(3.5).fill(p.warning),
+            TabItemStatus::Failed => el().size(7.0, 7.0).radius(3.5).fill(p.danger),
+            TabItemStatus::Unread => el().size(7.0, 7.0).radius(3.5).fill(p.bg_accent),
+        };
+        r = r.child(row().key("status").pin(None, Some((h - 20.0) * 0.5), Some(4.0), None).size(20.0, 20.0).center().a11y_hidden().child(glyph));
+    }
+    if !editing {
+        let (open_id, hover_id) = (id.clone(), id.clone());
+        r = r
+            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                s.open(&open_id, tx);
+                tx.scroll_into_view_in("recent-scroll", format!("rg-row-{open_id}"));
+            })
+            .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
+                tx.live_only();
+                if inside {
+                    s.prefetch_session(&hover_id);
+                }
+            })
+            .non_closable_tab::<App>()
+            .on_secondary_press(on_menu);
+    }
+    r = if row_data.muted {
+        super::pins::marked_slot(r, super::pins::muted_mark(p), row_data.raw_mark)
+    } else {
+        let words = crate::view::tab_strip::tab_words();
+        match row_data.mark {
+            Some(TabItemStatus::Busy) => r.description_static(words.busy),
+            Some(TabItemStatus::Attention) => r.description_static(words.attention),
+            Some(TabItemStatus::Unread) => r.description_static(words.unread),
+            Some(TabItemStatus::Failed) => r.description_static(words.failed),
+            None => r.description_static(""),
+        }
+    };
+    // After the handlers, which would make it a button.
+    r.role("tab")
+}
