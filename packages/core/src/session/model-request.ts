@@ -151,11 +151,11 @@ const mimeToModality = (mime: string) => {
 
 // xAI rejects any other image type (e.g. GIF) with invalid_image, and the stored image would fail every later turn.
 const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
-// The catalog can claim video for a model whose protocol cannot send it, and the newest video stays in the history,
-// so a video these protocols reject would fail every later turn.
+// The catalog can claim video for a model whose API cannot send it, and the newest video stays in the history, so a
+// video these APIs reject would fail every later turn: Mistral and Cohere chat, and Bedrock's Converse.
 const NO_VIDEO_APIS = new Set(["mistral-chat", "cohere-chat", "converse"])
 
-/** The model a request goes to, for media its provider or protocol rejects whatever the catalog says. */
+/** The model a request goes to, for media its provider or API rejects whatever the catalog says. */
 type Target = { readonly provider: string; readonly api: { readonly name: string } }
 
 const unsupportedMedia = (
