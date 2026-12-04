@@ -261,6 +261,7 @@ describe("public exports", () => {
       "video",
       "id",
       "apis",
+      "models",
     ])
     expect(() =>
       // @ts-expect-error the name is another kind's API.

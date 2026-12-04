@@ -319,6 +319,28 @@ export const mergeCapabilities = (...layers: ReadonlyArray<Capabilities | undefi
   )
 }
 
+/** A model's token limits. */
+export interface Limits {
+  readonly context?: number
+  readonly input?: number
+  readonly output?: number
+}
+
+/** Per-token prices in USD per million tokens. `above`: they apply once the context passes that many tokens. */
+export interface Price {
+  readonly input: number
+  readonly output: number
+  readonly cacheRead?: number
+  readonly cacheWrite?: number
+  readonly above?: number
+}
+
+/** What a model takes and returns: `text`, a media kind such as `image`, or a MIME type such as `image/png`. */
+export interface Modalities {
+  readonly input: ReadonlyArray<string>
+  readonly output: ReadonlyArray<string>
+}
+
 export class LanguageModel<
   Options extends NativeOptions = NativeOptions,
   Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
@@ -331,6 +353,10 @@ export class LanguageModel<
   readonly options?: RequestOptions
   readonly capabilities?: Capabilities
   readonly compatibility?: LanguageModelCompatibility
+  readonly limits?: Limits
+  /** The base prices, then the prices above each context size, in order. */
+  readonly cost?: ReadonlyArray<Price>
+  readonly modalities?: Modalities
 
   constructor(input: LanguageModel.ConstructorInput<Compact>) {
     this.id = input.id
@@ -339,6 +365,9 @@ export class LanguageModel<
     this.options = input.options
     this.capabilities = input.capabilities
     this.compatibility = input.compatibility
+    this.limits = input.limits
+    this.cost = input.cost
+    this.modalities = input.modalities
   }
 
   static make<
@@ -354,6 +383,9 @@ export class LanguageModel<
       capabilities: input.capabilities,
       compatibility:
         input.compatibility === undefined ? undefined : LanguageModelCompatibility.make(input.compatibility),
+      limits: input.limits,
+      cost: input.cost,
+      modalities: input.modalities,
     })
   }
 
@@ -367,6 +399,9 @@ export class LanguageModel<
       options: model.options,
       capabilities: model.capabilities,
       compatibility: model.compatibility,
+      limits: model.limits,
+      cost: model.cost,
+      modalities: model.modalities,
     }
   }
 
@@ -403,6 +438,9 @@ export namespace LanguageModel {
     readonly options?: RequestOptions
     readonly capabilities?: Capabilities
     readonly compatibility?: LanguageModelCompatibility
+    readonly limits?: Limits
+    readonly cost?: ReadonlyArray<Price>
+    readonly modalities?: Modalities
   }
 
   export type Input<Compact extends CompactionOperations | undefined = CompactionOperations | undefined> = Omit<

@@ -392,8 +392,9 @@ await ai.write(asset, "./report.pdf") // also ai.bytes(asset), ai.base64(asset),
 
 ## OpenCode
 
-`opencode()` is OpenCode's pay-as-you-go API, authenticated with `OPENCODE_API_KEY`. Models default to Chat
-Completions; name another API with `{ api }`. Each API reaches its own OpenCode endpoint with the auth header it expects.
+`opencode()` is OpenCode's pay-as-you-go API, authenticated with `OPENCODE_API_KEY`. A [bundled](#bundled-models) model
+uses the API models.dev recommends for it; any other model defaults to Chat Completions. Name another API with `{ api }`.
+Each API reaches its own OpenCode endpoint with the auth header it expects.
 
 ```ts
 import { opencode } from "@opencode/ai/providers"
@@ -401,6 +402,7 @@ import { opencode } from "@opencode/ai/providers"
 const provider = opencode({ apiKey: process.env.OPENCODE_API_KEY })
 
 provider.model("kimi-k3") // chat-completions
+provider.model("claude-opus-5-5") // messages, from its bundled entry
 provider.model("claude-opus-4-7", { api: "messages" })
 provider.model("gpt-5.5", { api: "responses" })
 provider.model("gemini-3.5-flash", { api: "generate-content" }) // or "interactions"
@@ -1949,6 +1951,29 @@ Additional provider entrypoints include:
 - `@opencode/ai/providers/fireworks`
 - `@opencode/ai/providers/cloudflare-ai-gateway`
 - `@opencode/ai/providers/cloudflare-workers-ai`
+
+### Bundled models
+
+`openai`, `anthropic` and `opencode` bundle their [models.dev](https://models.dev) chat models. `model(id)` with a
+bundled ID builds the model as models.dev defines it: on the API it recommends, with its capabilities, compatibility,
+`limits`, `cost` (USD per million tokens, then the prices above each context size) and `modalities`. IDs
+autocomplete, any string is accepted, and `provider.models` lists the bundled IDs. Unknown IDs build as before.
+
+A second argument defines the model instead, and the bundled entry for the ID is not read: what the definition leaves
+out stays unknown, and nothing is merged in. `{ api }` alone is such a definition, so it builds the model as before.
+Connection settings (`apiKey`, `baseURL`, ...) are provider settings, not a definition, so they keep the bundled entry.
+Package paths (`@opencode/ai/providers/<P>`'s `model`) never read it: hosts that load them bring their own catalog.
+
+```ts
+import { opencode } from "@opencode/ai/providers"
+
+const bundled = opencode().model("claude-opus-5-5") // messages, limits.context 1000000
+const proxied = opencode({ baseURL: "https://proxy.example.com/v1" }).model("claude-opus-5-5") // still bundled
+const defined = opencode().model("claude-opus-5-5", { api: "messages", limits: { context: 200_000 } }) // only this
+const fresh = opencode().model("claude-opus-6", { api: "messages" }) // not bundled yet
+```
+
+`bun script/catalog.ts [path-or-url]` regenerates `src/providers/catalog/*.json` from models.dev's v2 catalog.
 
 ## Provider options & HTTP overlays
 
