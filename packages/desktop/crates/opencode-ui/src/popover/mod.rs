@@ -263,6 +263,17 @@ pub fn option<S: 'static>(p: &Pal, look: Look, o: Opt, hover: impl Fn(&mut S) + 
 /// [`option`] whose `hover` gets the change's [`Tx`]: a menu that moves focus to the row the
 /// pointer lights, as Kobalte's menu items take focus on hover.
 pub fn option_tx<S: 'static>(p: &Pal, look: Look, o: Opt, hover: impl Fn(&mut S, &mut Tx) + 'static, pick: impl Fn(&mut S, &mut Tx) + 'static) -> El {
+    option_hover_tx(p, look, o, move |s: &mut S, inside: bool, tx: &mut Tx| {
+        if inside {
+            hover(s, tx);
+        } else {
+            tx.live_only();
+        }
+    }, pick)
+}
+
+/// [`option_tx`] that also notifies `hover` with `false` when the pointer leaves the row.
+pub(crate) fn option_hover_tx<S: 'static>(p: &Pal, look: Look, o: Opt, hover: impl Fn(&mut S, bool, &mut Tx) + 'static, pick: impl Fn(&mut S, &mut Tx) + 'static) -> El {
     let slides = o.slides;
     let r = row()
         .key(o.key)
@@ -289,8 +300,8 @@ pub fn option_tx<S: 'static>(p: &Pal, look: Look, o: Opt, hover: impl Fn(&mut S,
                 if inside {
                     tx.instant();
                     if slides { slide::jump(); }
-                    hover(s, tx);
                 }
+                hover(s, inside, tx);
             })
             .on_press_tx(pick)
     };

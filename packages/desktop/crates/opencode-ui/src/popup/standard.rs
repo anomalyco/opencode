@@ -9,7 +9,7 @@ use crate::palette::Pal;
 
 use super::keys::key;
 use super::menu::{Entry, Menu, row_key};
-use super::state::{choose, choose_sub, focus_lit, hover, hover_sub, moved, open_sub};
+use super::state::{choose, choose_sub, hover_row, moved, open_sub};
 use super::view::takes_focus;
 use super::{PopupHost, SubOpen};
 
@@ -34,14 +34,16 @@ static CHEVRON: Icon = Icon {
 /// The menu, row `active` lit, and the row whose submenu `sub` is open.
 pub(super) fn root<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<usize>, sub: Option<SubOpen>, hair: f32) -> El {
     let rows = menu.entries.iter().enumerate().map(|(n, entry)| {
-        let lit = active == Some(n) || sub.is_some_and(|o| o.at == n);
+        // `packages/ui/src/navigation/menu/menu.css`: an expanded trigger stays lit only when no
+        // other item in the menu is highlighted.
+        let lit = active == Some(n) || (active.is_none() && sub.is_some_and(|o| o.at == n));
         match entry {
             Entry::Item(i) => item(p, &row_key(&i.id), &i.title, i.shortcut.as_deref(), i.enabled, lit)
-                .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| enter(s, inside, 0, tx, |s, tx| hover(s, n, tx)))
+                .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| hover_row(s, 0, n, inside, tx))
                 .on_press_tx(move |s: &mut S, tx: &mut Tx| choose(s, n, tx)),
             Entry::Sub(sub) if sub.enabled => item(p, &row_key(&sub.id), &sub.title, None, true, lit)
                 .child(icon(&CHEVRON, 16.0).key("chevron").color(p.standard.icon).mirror_in_rtl())
-                .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| enter(s, inside, 0, tx, |s, tx| hover(s, n, tx)))
+                .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| hover_row(s, 0, n, inside, tx))
                 .on_press_tx(move |s: &mut S, tx: &mut Tx| open_sub(s, n, false, tx)),
             Entry::Sub(sub) => item(p, &row_key(&sub.id), &sub.title, None, false, false)
                 .child(icon(&CHEVRON, 16.0).key("chevron").color(p.standard.icon).mirror_in_rtl()),
@@ -64,7 +66,7 @@ pub(super) fn root<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<
 pub(super) fn sub<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<usize>, hair: f32) -> El {
     let rows = menu.entries.iter().enumerate().map(|(m, entry)| match entry {
         Entry::Item(i) => item(p, &row_key(&i.id), &i.title, i.shortcut.as_deref(), i.enabled, active == Some(m))
-            .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| enter(s, inside, 1, tx, |s, tx| hover_sub(s, m, tx)))
+            .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| hover_row(s, 1, m, inside, tx))
             .on_press_tx(move |s: &mut S, tx: &mut Tx| choose_sub(s, m, tx)),
         Entry::Separator => rule(p, m, hair),
         Entry::Group(title) => heading(p, m, title),
@@ -86,16 +88,6 @@ fn row_w(entry: &Entry) -> f32 {
             Entry::Sub(sub) => w(&sub.title, LABEL) + GAP + 16.0,
             Entry::Separator => 0.0,
         }
-}
-
-/// The pointer entering a row of the menu `level` deep lights it at once (`on_hover`'s commit
-/// would spring the fill), and focus moves onto it without a ring.
-fn enter<S: PopupHost + 'static>(s: &mut S, inside: bool, level: usize, tx: &mut Tx, f: impl FnOnce(&mut S, &mut Tx)) {
-    if inside {
-        tx.instant();
-        f(s, tx);
-        focus_lit(s, level, false, tx);
-    }
 }
 
 fn surface<S: 'static>(p: &Pal, key: &str, menu: &Menu, hair: f32) -> El {

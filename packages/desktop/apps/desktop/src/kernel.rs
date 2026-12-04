@@ -319,8 +319,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         false
     });
     b.schedule(stage::INGEST_HYDRATE, "popup.poll", |s, _, tx| {
-        crate::popup::poll(s, tx);
-        false
+        crate::popup::poll(s, tx)
     });
 
     // The servers the window isn't checked out on: their launches, replies and streams.

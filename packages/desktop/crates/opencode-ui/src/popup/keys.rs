@@ -42,6 +42,7 @@ pub fn key<S: PopupHost + 'static>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> boo
             if let Some(shown) = s.popup_mut().shown.as_mut() {
                 shown.subs.truncate(level - 1);
             }
+            s.popup().submenu.set(super::submenu::State::Steady);
             tx.instant();
             focus_lit(s, level - 1, true, tx);
             return true;
@@ -80,6 +81,7 @@ pub fn key<S: PopupHost + 'static>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> boo
         // The keys leave a submenu the pointer opened as they move off its row.
         if shown.subs.get(level).is_some_and(|o| o.at != next) {
             shown.subs.truncate(level);
+            s.popup().submenu.set(super::submenu::State::Steady);
         }
     }
     if let Some(id) = id {

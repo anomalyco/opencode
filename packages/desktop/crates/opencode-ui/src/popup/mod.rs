@@ -245,7 +245,8 @@ pub struct Popup<S> {
     /// Kept out of the view's state: a move alone redraws nothing.
     pub(super) pointer: std::cell::Cell<[[f32; 2]; 2]>,
     /// Whether an open submenu outlives the pointer crossing its menu ([submenu]).
-    pub(super) submenu: submenu::State,
+    /// Kept out of the view's state: pointer aims and row leaves alone redraw nothing.
+    pub(super) submenu: std::cell::Cell<submenu::State>,
 }
 
 impl<S> Default for Popup<S> {
@@ -265,7 +266,7 @@ impl<S> Popup<S> {
             rows: RefCell::new(Vec::new()),
             targets: RefCell::new(Vec::new()),
             pointer: std::cell::Cell::new([[0.0; 2]; 2]),
-            submenu: submenu::State::Steady,
+            submenu: std::cell::Cell::new(submenu::State::Steady),
         }
     }
 
