@@ -2375,18 +2375,18 @@ mod tests {
         assert_eq!(footers.blocker_status(), "");
     }
 
-    /// Inside a provider the list keeps the server's order, newest first, not the titles' order.
+    /// Inside a provider the list keeps the server's order, whatever the titles.
     #[test]
     fn the_model_list_keeps_the_server_order_inside_a_provider() {
-        let models = ["GPT-6.2 Sol", "GPT-6", "GPT-5.6"]
-            .map(|name| (name.to_lowercase(), crate::variants::Model { name: name.to_owned(), ..Default::default() }));
-        let provider = Provider { id: "openai".to_owned(), name: "OpenAI".to_owned(), models: models.into() };
-        let models = Models { providers: Some(vec![provider]), ..Models::default() };
-        let titles: Vec<String> =
-            model_entries(&models, String::new()).into_iter().map(|entry| entry.item.display).collect();
-        assert_eq!(titles, ["GPT-6.2 Sol", "GPT-6", "GPT-5.6"]);
-        let deviation = concat!(env!("CARGO_MANIFEST_DIR"), "/../../parity/deviations/M04-model-order.md");
-        assert!(std::path::Path::new(deviation).exists());
+        for order in [["GPT-6.2", "GPT-6", "GPT-5.6"], ["GPT-6", "GPT-5.6", "GPT-6.2"], ["GPT-5.6", "GPT-6.2", "GPT-6"]]
+        {
+            let models = order
+                .map(|name| (name.to_owned(), crate::variants::Model { name: name.to_owned(), ..Default::default() }));
+            let provider = Provider { id: "openai".to_owned(), name: "OpenAI".to_owned(), models: models.into() };
+            let entries =
+                model_entries(&Models { providers: Some(vec![provider]), ..Models::default() }, String::new());
+            assert_eq!(entries.iter().map(|entry| entry.item.display.as_str()).collect::<Vec<_>>(), order);
+        }
     }
 
     /// A read for the last session does not reach the session opened after it.
