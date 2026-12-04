@@ -495,6 +495,76 @@ describe("Git capture", () => {
     }),
   )
 
+  it.live("keeps a force-tracked ignored file when only its stat changes", () =>
+    Effect.gen(function* () {
+      const root = yield* tmpdirScoped()
+      const project = path.join(root.path, "project")
+      const file = path.join(project, "ignored.txt")
+      const literal = path.join(project, "ignored-[1].txt")
+      const tracked = path.join(project, "tracked.txt")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(project)
+        await initRepo(project)
+        await Bun.write(path.join(project, ".gitignore"), "ignored*\n")
+        await Bun.write(file, "one\n")
+        await Bun.write(literal, "keep\n")
+        await Bun.write(tracked, "a\n")
+        await $`git add .gitignore tracked.txt && git --literal-pathspecs add -f -- ignored.txt ${"ignored-[1].txt"} && git commit -q -m initial`
+          .cwd(project)
+          .quiet()
+      })
+      const git = yield* Git.Service
+      const source = yield* git.repo.discover(AbsolutePath.make(project))
+      if (!source) throw new Error("Repository not found")
+      const repository = yield* git.repo.create({
+        worktree: source.worktree,
+        gitDirectory: AbsolutePath.make(path.join(root.path, "storage")),
+        seed: source,
+      })
+      const capture = () => git.tree.capture({ repository, scopes: [RelativePath.make(".")], ignores: source })
+      const touch = (target: string, offsetMs: number) =>
+        Effect.promise(async () => {
+          const info = await fs.stat(target)
+          await fs.utimes(target, info.atime, new Date(info.mtimeMs + offsetMs))
+        })
+      const before = yield* capture()
+
+      yield* touch(file, 10_000)
+      yield* touch(literal, 10_000)
+      expect(yield* capture()).toBe(before)
+      expect(
+        yield* Effect.promise(() =>
+          $`git --git-dir ${repository.gitDirectory} --work-tree ${repository.worktree} diff-files --name-only`
+            .cwd(project)
+            .text(),
+        ),
+      ).toBe("")
+
+      yield* touch(literal, 20_000)
+      yield* Effect.promise(async () => {
+        await Bun.write(file, "two\n")
+        await Bun.write(tracked, "b\n")
+      })
+      const after = yield* capture()
+      expect(
+        (yield* git.tree.diff({ repository, from: before, to: after })).map((item) => [item.file, item.status]),
+      ).toEqual([
+        ["ignored.txt", "deleted"],
+        ["tracked.txt", "modified"],
+      ])
+      yield* git.tree.restore({
+        repository,
+        files: new Map([
+          [RelativePath.make("ignored.txt"), before],
+          [RelativePath.make("tracked.txt"), before],
+        ]),
+      })
+      expect(yield* read(file)).toBe("one\n")
+      expect(yield* read(literal)).toBe("keep\n")
+      expect(yield* read(tracked)).toBe("a\n")
+    }),
+  )
+
   it.live("queued captures share one capture that still sees changes made before the call", () =>
     Effect.gen(function* () {
       const { root, project, repository, service, capture } = yield* captureSetup

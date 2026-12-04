@@ -575,12 +575,23 @@ const layer = Layer.effect(
       const added = candidates.filter((item) => !excluded.has(item) && !skip.has(item))
       // Untracked paths are not in the index, so only tracked paths that are now ignored need removing.
       const removed = input.changes.tracked.filter((item) => excluded.has(item))
-      // update-index takes literal paths, so large lists avoid add's quadratic pathspec matching.
-      if (removed.length)
-        yield* repositoryOperation("refresh", input.repository, ["update-index", "--force-remove", "-z", "--stdin"], {
-          stdin: removed.join("\0") + "\0",
-          index: input.index,
-        })
+      if (removed.length) {
+        // diff-files includes stat-only changes; diff refreshes those entries and lists only actual changes.
+        const changed = (yield* Effect.forEach(pathGroups(removed), (paths) =>
+          repositoryOperation(
+            "refresh",
+            input.repository,
+            ["--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", "--", ...paths],
+            { index: input.index },
+          ),
+        )).flatMap((result) => nuls(result.text))
+        // update-index takes literal paths, so large lists avoid add's quadratic pathspec matching.
+        if (changed.length)
+          yield* repositoryOperation("refresh", input.repository, ["update-index", "--force-remove", "-z", "--stdin"], {
+            stdin: changed.join("\0") + "\0",
+            index: input.index,
+          })
+      }
       // update-index drops a tracked file replaced by an embedded repository; a second line for the same path,
       // in the same call, records its gitlink. For a path that already is a gitlink the repeat is a no-op.
       const embedded = (yield* Effect.forEach(
