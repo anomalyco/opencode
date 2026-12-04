@@ -2,26 +2,26 @@
   "generated_at": "2026-12-05",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "87afee06f4800f6b0eb59b0b4e6a6702df388375",
+  "upstream_head": "d9c34f24e78a2ceb8b437ad4ab46057bcc740921",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "b04a9cefee",
-  "post_1114_commit_count": 1321,
-  "post_1114_in_ledger": 461,
-  "post_1114_skipped": 860,
+  "rune_desktop_head": "67d2da237e",
+  "post_1114_commit_count": 1329,
+  "post_1114_in_ledger": 462,
+  "post_1114_skipped": 867,
   "post_1114_skipped_breakdown": {
-    "test-only": 57,
-    "ci-bench-deps": 45,
+    "test-only": 58,
+    "ci-bench-deps": 47,
     "docs-site-data": 129,
-    "tui-only": 46,
-    "cli-acp-only": 51,
-    "server-core-ai-codemode-internal": 532
+    "tui-only": 47,
+    "cli-acp-only": 52,
+    "server-core-ai-codemode-internal": 534
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 482,
+  "total_ledger_rows": 483,
   "status_counts": {
     "have it": 359,
-    "not applicable": 121,
+    "not applicable": 122,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -12572,6 +12572,34 @@
       "depends_on": "UP-449 (#68150)",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-462",
+      "window": "post-1120",
+      "pr": 68341,
+      "sha": "da20b4ea55",
+      "title": "feat(tui): render inline and display Markdown math",
+      "merged": "2026-12-04",
+      "packages": [
+        "tui",
+        "latex",
+        "plugin"
+      ],
+      "main_files": [
+        "packages/latex/src/inline.ts",
+        "packages/latex/src/layout.ts",
+        "packages/latex/src/plugin.ts",
+        "packages/plugin/src/tui/context.ts",
+        "packages/tui/src/ui/inline-math.ts"
+      ],
+      "summary": "Adds inline and display terminal Unicode/ASCII LaTeX math rendering to packages/latex and wires it into the TUI markdown renderer and @opencode/plugin TUI context.",
+      "size": "M",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "TUI terminal Unicode/ASCII math plugin (packages/latex + packages/tui + packages/plugin/src/tui) only; Rune desktop already renders inline and display LaTeX math natively via rune-kit::math.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
