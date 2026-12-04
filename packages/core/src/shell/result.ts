@@ -12,8 +12,8 @@ export type Result = {
 
 type Output = { output: string; truncated: boolean; exit?: number; signal?: string; timeout?: boolean; killed?: string }
 
-/** What the model reads for a command that printed nothing. The output itself stays empty. */
-export const NO_OUTPUT = "(no output)"
+/** What the model reads for a command that printed nothing; the output itself stays empty. A failed exit has its own notice. */
+export const noOutput = (exit?: number) => (exit === 0 ? "(no output, exit code 0)" : "(no output)")
 
 const missing = "Shell command output is no longer available."
 export const unavailable: Shell.Output = {
@@ -111,7 +111,7 @@ export function userNotification(result: Result) {
     shellID: result.info.id,
     command: result.info.command,
     state: result.info.status === "killed" ? "cancelled" : "completed",
-    text: [captured.output || NO_OUTPUT, status].filter((item) => item !== undefined && item !== "").join("\n\n"),
+    text: [captured.output || noOutput(captured.exit), status].filter((item) => item !== undefined && item !== "").join("\n\n"),
     output: captured,
   })
   return { ...message, text: `The following shell command was executed by the user:\n${message.text}` }
