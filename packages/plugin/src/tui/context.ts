@@ -542,6 +542,15 @@ export interface UI {
       set(variant: string | undefined): boolean
     }
   }
+  /** The visible prompt on the home or session screen. Experimental. */
+  readonly prompt: {
+    /** Text of the visible prompt, the shell command in shell mode, or undefined when none is visible. Reactive when read in a Solid computation. */
+    text(): string | undefined
+    /** Inserts plain text at the cursor as typing would, keeping any selection and never submitting. Returns false when no prompt is visible or it is disabled. */
+    insert(text: string): boolean
+    /** Moves focus to the visible prompt. Returns false when none is visible or it is disabled. */
+    focus(): boolean
+  }
   /** Claims a place in the slot tree; see SlotClaim. */
   readonly slot: (claim: SlotClaim) => () => void
 }
