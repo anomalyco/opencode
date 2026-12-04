@@ -21,10 +21,13 @@ import { DoomLoopFold } from "./doom-loop/fold.js"
 // session no hook is touching.
 
 const DEFAULT_MAX_TRACKED_SESSIONS = 64
+const DEFAULT_MAX_TRACKED_INBOX = 1_024
 
 type Tracked =
   | SessionEvent.Deleted
   | SessionEvent.InboxEnqueued
+  | SessionEvent.InboxDelivered
+  | SessionEvent.InboxCancelled
   | SessionEvent.Step.Ended
   | SessionEvent.Compaction.Ended
   | SessionEvent.Execution.Succeeded
@@ -71,14 +74,16 @@ const failureLogFields = (error: unknown, cause: Cause.Cause<unknown>) =>
   error === undefined ? { cause: Cause.pretty(cause) } : { error: typedErrorTag(error) }
 
 // Factory-injected cap: tests construct a plugin with a small cap instead of mutating shared state.
-export function makePlugin(options?: { maxTrackedSessions?: number }) {
+export function makePlugin(options?: { maxTrackedSessions?: number; maxTrackedInbox?: number }) {
   const cap = options?.maxTrackedSessions ?? DEFAULT_MAX_TRACKED_SESSIONS
+  const inboxCap = options?.maxTrackedInbox ?? DEFAULT_MAX_TRACKED_INBOX
 
   return define({
     id: "opencode.doom.loop",
     effect: Effect.fn(function* (ctx) {
     const scope = yield* Scope.Scope
     const sessions = new Map<Session.ID, Promise<Entry>>()
+    const pendingInbox = new Map<string, { sessionID: Session.ID; isUser: boolean }>()
 
     const folded = (sessionID: Session.ID): Promise<Entry> =>
       Effect.runPromise(
@@ -342,6 +347,8 @@ export function makePlugin(options?: { maxTrackedSessions?: number }) {
         (event): event is Tracked =>
           event.type === "session.deleted" ||
           event.type === "session.inbox.enqueued" ||
+          event.type === "session.inbox.delivered" ||
+          event.type === "session.inbox.cancelled" ||
           event.type === "session.step.ended" ||
           event.type === "session.compaction.ended" ||
           event.type === "session.execution.succeeded" ||
@@ -353,13 +360,50 @@ export function makePlugin(options?: { maxTrackedSessions?: number }) {
           const sessionID = event.data.sessionID
           if (event.type === "session.deleted") {
             sessions.delete(sessionID)
+            for (const [id, item] of pendingInbox) {
+              if (item.sessionID === sessionID) pendingInbox.delete(id)
+            }
             yield* ctx.storage.remove(circuitKey(sessionID)).pipe(Effect.ignore)
             return
           }
           if (event.type === "session.inbox.enqueued") {
-            // Only real user messages re-arm the breaker; our own synthetic injections must not.
-            // The persisted key clears even when this process never folded the session.
-            if (event.data.item.type !== "user") return
+            // Record item provenance on admission without resetting yet: a queued prompt admitted
+            // mid-turn stays parked while the current turn continues (and may be cancelled before
+            // promotion). Per-turn counters and the breaker reset when the prompt is delivered.
+            pendingInbox.delete(event.data.inboxID)
+            pendingInbox.set(event.data.inboxID, { sessionID, isUser: event.data.item.type === "user" })
+            while (pendingInbox.size > inboxCap) {
+              const oldest = pendingInbox.keys().next().value
+              if (oldest === undefined) break
+              pendingInbox.delete(oldest)
+            }
+            return
+          }
+          if (event.type === "session.inbox.cancelled") {
+            pendingInbox.delete(event.data.inboxID)
+            return
+          }
+          if (event.type === "session.inbox.delivered") {
+            // Only real user messages re-arm the breaker and reset per-turn counters; synthetic
+            // reminders must not. If an item was admitted before a restart (or evicted past
+            // inboxCap), inspect the message synchronously projected by InboxDelivered.
+            const known = pendingInbox.get(event.data.inboxID)
+            pendingInbox.delete(event.data.inboxID)
+            const isUser =
+              known !== undefined && known.sessionID === sessionID
+                ? known.isUser
+                : yield* ctx.session.context({ sessionID }).pipe(
+                    Effect.map((messages) =>
+                      messages.some((message) => message.id === event.data.inboxID && message.type === "user"),
+                    ),
+                    Effect.catchCause((cause) =>
+                      Effect.logWarning("doom loop inbox delivery context read failed; skipping user reset", {
+                        sessionID,
+                        cause: Cause.pretty(cause),
+                      }).pipe(Effect.as(false)),
+                    ),
+                  )
+            if (!isUser) return
             yield* ctx.storage.remove(circuitKey(sessionID)).pipe(Effect.ignore)
             mutate(sessionID, DoomLoopDetector.userMessage)
             return

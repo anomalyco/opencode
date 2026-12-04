@@ -36,6 +36,8 @@ type SyntheticInput = Parameters<ReturnType<typeof host>["session"]["synthetic"]
 type Published =
   | SessionEvent.Deleted
   | SessionEvent.InboxEnqueued
+  | SessionEvent.InboxDelivered
+  | SessionEvent.InboxCancelled
   | SessionEvent.Step.Ended
   | SessionEvent.Compaction.Ended
   | SessionEvent.Execution.Succeeded
@@ -69,6 +71,7 @@ interface HarnessOptions {
   readonly storage?: Map<string, Schema.Json>
   /** Factory-injected session cap (no global seam). */
   readonly maxTrackedSessions?: number
+  readonly maxTrackedInbox?: number
   readonly syntheticFails?: boolean
   readonly storageFails?: boolean
 }
@@ -99,7 +102,10 @@ const run = Effect.fnUntraced(function* (options?: HarnessOptions) {
   let interrupts = 0
   const queue = yield* Queue.unbounded<Published>()
   yield* observe(
-    DoomLoopPlugin.makePlugin({ maxTrackedSessions: options?.maxTrackedSessions }).effect(
+    DoomLoopPlugin.makePlugin({
+      maxTrackedSessions: options?.maxTrackedSessions,
+      maxTrackedInbox: options?.maxTrackedInbox,
+    }).effect(
       host({
         location,
         permission: {
@@ -227,12 +233,28 @@ const errorEvent = (tool: string, input: unknown, messageID: string, error: Tool
 
 const durable = { aggregateID: sessionID, seq: Event.Seq.make(0), version: Event.Version.make(1) }
 
-const inboxEnqueued = (item: SessionInbox.Item): SessionEvent.InboxEnqueued => ({
+const inboxEnqueued = (item: SessionInbox.Item, id = "msg_inb_doom"): SessionEvent.InboxEnqueued => ({
   id: Event.ID.create(),
   created: 0,
   durable,
   type: "session.inbox.enqueued",
-  data: { inboxID: SessionMessage.ID.make("msg_inb_doom"), sessionID, item },
+  data: { inboxID: SessionMessage.ID.make(id), sessionID, item },
+})
+
+const inboxDelivered = (id = "msg_inb_doom"): SessionEvent.InboxDelivered => ({
+  id: Event.ID.create(),
+  created: 0,
+  durable,
+  type: "session.inbox.delivered",
+  data: { inboxID: SessionMessage.ID.make(id), sessionID },
+})
+
+const inboxCancelled = (id = "msg_inb_doom"): SessionEvent.InboxCancelled => ({
+  id: Event.ID.create(),
+  created: 0,
+  durable,
+  type: "session.inbox.cancelled",
+  data: { inboxID: SessionMessage.ID.make(id), sessionID },
 })
 
 const stepEnded = (files?: string[]): SessionEvent.Step.Ended => ({
@@ -850,11 +872,18 @@ describe("doom loop plugin", () => {
           return findToolError(exit)?.message.includes("Stop making tool calls entirely") === true
         })
       expect(yield* circuits()).toBe(true)
-      // A synthetic inbox item (our own injection channel) must not re-arm the breaker.
-      yield* h.publish(inboxEnqueued({ type: "synthetic", payload: { text: "keep going" }, delivery: "steer" }))
+      // A synthetic inbox item (our own injection channel) must not re-arm the breaker, even when delivered.
+      yield* h.publish(
+        inboxEnqueued({ type: "synthetic", payload: { text: "keep going" }, delivery: "steer" }, "msg_inb_syn"),
+      )
+      yield* h.publish(inboxDelivered("msg_inb_syn"))
       expect(yield* circuits()).toBe(true)
-      // A real user message clears bStreak and re-arms the breaker.
-      yield* h.publish(inboxEnqueued({ type: "user", payload: { text: "stop that" }, delivery: "queue" }))
+      // Enqueueing a queued user prompt mid-turn must NOT re-arm while parked; promotion (`delivered`) does.
+      yield* h.publish(
+        inboxEnqueued({ type: "user", payload: { text: "stop that" }, delivery: "queue" }, "msg_inb_user"),
+      )
+      expect(yield* circuits()).toBe(true)
+      yield* h.publish(inboxDelivered("msg_inb_user"))
       const exit = yield* Effect.exit(h.before(beforeEvent("shell", input, "ev_live")))
       expect(Exit.isSuccess(exit)).toBe(true)
     }),
@@ -1205,11 +1234,114 @@ describe("doom loop plugin", () => {
       const blocked = yield* Effect.exit(h2.before(beforeEvent("shell", input, "rs_15")))
       expect(findToolError(blocked)?.message).toContain("Stop making tool calls entirely")
       yield* settle(() => h2.interrupts() === 1)
-      // A real user message re-arms the breaker in both the state and the durable key.
-      yield* h2.publish(inboxEnqueued({ type: "user", payload: { text: "stop that" }, delivery: "queue" }))
+      // A real user message re-arms the breaker in both the state and the durable key upon delivery.
+      yield* h2.publish(inboxEnqueued({ type: "user", payload: { text: "stop that" }, delivery: "queue" }, "msg_inb_rs"))
+      expect(storage.has(`circuit:${sessionID}`)).toBe(true)
+      yield* h2.publish(inboxDelivered("msg_inb_rs"))
       yield* settle(() => !storage.has(`circuit:${sessionID}`))
       const exit = yield* Effect.exit(h2.before(beforeEvent("shell", input, "rs_16")))
       expect(Exit.isSuccess(exit)).toBe(true)
+    }),
+  )
+
+  it.effect("keeps active-turn loop counters intact while a queued user prompt is parked or cancelled, resetting only on delivery", () =>
+    Effect.gen(function* () {
+      const h = yield* run()
+      const input = { pattern: "TODO", path: "src" }
+      const out = "src/a.ts:1:TODO\nsrc/b.ts:2:TODO\nsrc/c.ts:3:TODO"
+      for (let i = 1; i <= 5; i++) {
+        yield* emit(h, "grep", input, `qd_${i}`, text(out))
+      }
+      // User submits a queued message while Turn 1 is still executing, then cancels it: Turn 1's A streak stays 5.
+      yield* h.publish(
+        inboxEnqueued({ type: "user", payload: { text: "wait" }, delivery: "queue" }, "msg_inb_cancelled"),
+      )
+      yield* h.publish(inboxCancelled("msg_inb_cancelled"))
+      // User submits another queued message that stays parked in the inbox while Turn 1 continues.
+      yield* h.publish(
+        inboxEnqueued({ type: "user", payload: { text: "do something else next" }, delivery: "queue" }, "msg_inb_parked"),
+      )
+      yield* emit(h, "grep", input, "qd_6", text(out))
+      // Call 7 on Turn 1 must STILL be challenged by Signal A because msg_inb_parked has not been delivered yet.
+      const challenged = yield* Effect.exit(h.before(beforeEvent("grep", input, "qd_7")))
+      expect(Exit.isSuccess(challenged)).toBe(true)
+      expect(h.asserted).toHaveLength(1)
+      expect(h.asserted[0]?.metadata).toMatchObject({ signal: "a", count: 6 })
+      // Turn 2 begins and promotes msg_inb_parked: A resets cleanly so the next call is unchallenged.
+      yield* h.publish(inboxDelivered("msg_inb_parked"))
+      const fresh = yield* Effect.exit(h.before(beforeEvent("grep", input, "qd_8")))
+      expect(Exit.isSuccess(fresh)).toBe(true)
+      expect(h.asserted).toHaveLength(1)
+    }),
+  )
+
+  it.effect("resolves pre-restart or evicted inbox deliveries from projected session context and fails safe on context errors", () =>
+    Effect.gen(function* () {
+      const userProjected = SessionMessage.User.make({
+        id: SessionMessage.ID.make("msg_inb_pre_restart_user"),
+        type: "user",
+        text: "resume after restart",
+        time: { created: foldedAt },
+      })
+      const syntheticProjected = SessionMessage.Synthetic.make({
+        id: SessionMessage.ID.make("msg_inb_pre_restart_syn"),
+        type: "synthetic",
+        text: "automated reminder",
+        time: { created: foldedAt },
+      })
+      const storage = new Map<string, Schema.Json>([[`circuit:${sessionID}`, true]])
+      const h = yield* run({
+        storage,
+        maxTrackedInbox: 1,
+        history: [userProjected, syntheticProjected],
+      })
+      const input = { command: "probe" }
+      const blocked = yield* Effect.exit(h.before(beforeEvent("shell", input, "pr_1")))
+      expect(findToolError(blocked)?.message).toContain("Stop making tool calls entirely")
+      // Delivering a pre-restart synthetic message (never seen in pendingInbox) must NOT re-arm the breaker.
+      yield* h.publish(inboxDelivered("msg_inb_pre_restart_syn"))
+      expect(storage.has(`circuit:${sessionID}`)).toBe(true)
+      // Delivering a pre-restart user message resolves `type === "user"` from session.context and re-arms.
+      yield* h.publish(inboxDelivered("msg_inb_pre_restart_user"))
+      yield* settle(() => !storage.has(`circuit:${sessionID}`))
+      expect(Exit.isSuccess(yield* Effect.exit(h.before(beforeEvent("shell", input, "pr_2"))))).toBe(true)
+
+      // Eviction past maxTrackedInbox=1 falls back to session.context without losing the user reset.
+      const evictedUser = SessionMessage.User.make({
+        id: SessionMessage.ID.make("msg_inb_evicted_user"),
+        type: "user",
+        text: "evicted but projected",
+        time: { created: foldedAt },
+      })
+      const hEvict = yield* run({ maxTrackedInbox: 1, history: [evictedUser] })
+      const grepInput = { pattern: "TODO", path: "src" }
+      const grepOut = "src/a.ts:1:TODO\nsrc/b.ts:2:TODO\nsrc/c.ts:3:TODO"
+      for (let i = 1; i <= 6; i++) {
+        yield* emit(hEvict, "grep", grepInput, `evc_${i}`, text(grepOut))
+      }
+      yield* hEvict.publish(
+        inboxEnqueued({ type: "user", payload: { text: "first" }, delivery: "queue" }, "msg_inb_evicted_user"),
+      )
+      // Enqueue a second item with cap=1 to evict msg_inb_evicted_user from pendingInbox.
+      yield* hEvict.publish(
+        inboxEnqueued({ type: "synthetic", payload: { text: "second" }, delivery: "steer" }, "msg_inb_newer_syn"),
+      )
+      yield* hEvict.publish(inboxDelivered("msg_inb_evicted_user"))
+      expect(Exit.isSuccess(yield* Effect.exit(hEvict.before(beforeEvent("grep", grepInput, "evc_7"))))).toBe(true)
+      expect(hEvict.asserted).toHaveLength(0)
+
+      // If session.context fails on an unknown inboxID, log a warning and skip the reset safely.
+      const storageFail = new Map<string, Schema.Json>([[`circuit:${sessionID}`, true]])
+      const hFail = yield* run({ storage: storageFail, contextFails: true })
+      yield* hFail.publish(inboxDelivered("msg_inb_unknown_ctx_fail"))
+      expect(storageFail.has(`circuit:${sessionID}`)).toBe(true)
+      yield* settle(() =>
+        hFail.logs.some(
+          (entry) =>
+            entry.level === "Warn" &&
+            entry.message[0] === "doom loop inbox delivery context read failed; skipping user reset",
+        ),
+      )
     }),
   )
 
