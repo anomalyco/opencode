@@ -213,6 +213,7 @@ export function make(input: {
   const ormolu = executable("ormolu", [".hs"], ["-i", "$FILE"], findExecutable)
   const cljfmt = executable("cljfmt", [".clj", ".cljs", ".cljc", ".edn"], ["fix", "--quiet", "$FILE"], findExecutable)
   const dfmt = executable("dfmt", [".d"], ["-i", "$FILE"], findExecutable)
+  const buf = executable("buf", [".proto"], ["format", "-w", "$FILE"], findExecutable)
 
   return [
     gofmt,
@@ -241,6 +242,7 @@ export function make(input: {
     ormolu,
     cljfmt,
     dfmt,
+    buf,
   ] satisfies Info[]
 }
 
