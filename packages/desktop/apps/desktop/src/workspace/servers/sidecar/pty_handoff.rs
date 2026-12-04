@@ -13,6 +13,10 @@ use serde_json::Value;
 
 use super::service::{Info, auth_header, normalize_origin};
 
+/// The handoff saves running Code Mode scripts before it answers, so allow a little longer than a
+/// regular request (`packages/client/src/pty-handoff.ts`).
+const HANDOFF_TIMEOUT: Duration = Duration::from_secs(3);
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Source {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -126,7 +130,7 @@ fn publish(file: &Path, info: &Info, handoff: Option<Handoff>) {
     }
 }
 
-/// `PtyHandoff.prepare` (`packages/client/src/pty-handoff.ts:19-46`).
+/// `PtyHandoff.prepare` (`packages/client/src/pty-handoff.ts:22-50`).
 pub(super) fn prepare(file: &Path, info: &Info, timeout: Duration) {
     if let Some(existing) = read(file)
         && existing.expires_at > now_ms()
@@ -134,7 +138,7 @@ pub(super) fn prepare(file: &Path, info: &Info, timeout: Duration) {
     {
         return;
     }
-    let handoff = match post_pty(info, "/api/experimental/persistent-pty/handoff", timeout).and_then(|v| parse_handoff(&v)) {
+    let handoff = match post_pty(info, "/api/experimental/persistent-pty/handoff", timeout.max(HANDOFF_TIMEOUT)).and_then(|v| parse_handoff(&v)) {
         Ok(h) => Some(h),
         Err(_) => {
             if let Some(concurrent) = read(file)
