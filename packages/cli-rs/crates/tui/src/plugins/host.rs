@@ -1139,6 +1139,7 @@ pub fn tell_plugins(tui: &Tui) {
         }
         *tui.plugins.told.borrow_mut() = entries;
         tui.plugins.tell_plugins();
+        super::automations::tell(&tui);
     }));
 }
 
@@ -1187,6 +1188,7 @@ fn builtins(external: Vec<Builtin>) -> Vec<Builtin> {
         crate::plugins::notifications::plugin().into(),
         super::manager::plugin().into(),
         super::stats::plugin().into(),
+        super::automations::plugin().into(),
     ];
     builtins.extend(external);
     builtins.push(super::diffs::plugin().into());
@@ -1227,6 +1229,7 @@ pub fn install(tui: &Rc<Tui>) {
     tui.plugins.monitor().set_frames(move || weak.upgrade().map_or(0, |tui| tui.app.frame_number()));
     tui.plugins.activate(&host(tui));
     tell_plugins(tui);
+    tui.settings.on_change(super::automations::tell);
     // Notify plugin keymap readers when pending keys, layers, or focus change.
     let keymap = tui.keymap.keymap().on_state(bind!(tui, |tui| local_changed(&tui)));
     tui.layers.borrow_mut().push(keymap);

@@ -1,0 +1,383 @@
+//! Words for the automations list: a schedule in plain words, a time relative to now, the note at the right of a row,
+//! and the rows' order. Each function takes "now" and the time zone, so none reads a clock.
+
+use std::cmp::Ordering;
+
+use opencode_api::generated::{AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTrigger};
+use opencode_api::js::locale_compare;
+use opencode_util::time::{self, DateTime, Zone};
+
+const MINUTE: f64 = 60_000.0;
+const HOUR: f64 = 60.0 * MINUTE;
+const DAY: f64 = 24.0 * HOUR;
+const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/// The schedule in words: "Weekdays at 9:00 AM", "Every 15 minutes", "Once, Dec 2, 10:00 AM", "push from github".
+/// A cron expression with no plain form shows as written after "Cron".
+pub fn schedule(automation: &AutomationInfo, zone: Zone) -> String {
+    match &automation.trigger {
+        AutomationTrigger::At(at) => {
+            // The due time, else the trigger's own (an instant, or a wall clock in the automation's zone), else when it
+            // ran: "in 10 minutes" says nothing once it is due.
+            let instant = automation.next_due_at.map(|at| at as i64).or_else(|| time::parse_rfc3339(at.at.trim()));
+            let when = instant
+                .and_then(|instant| zone.at(instant))
+                .or_else(|| time::parse(at.at.trim(), "%Y-%m-%dT%H:%M"))
+                .or_else(|| automation.last_run_at.and_then(|ran| zone.at(ran as i64)));
+            match (when, at.at.trim()) {
+                (Some(when), _) => format!("Once, {}", date_time(&when)),
+                (None, "") => "Once".to_owned(),
+                (None, text) => format!("Once, {text}"),
+            }
+        }
+        AutomationTrigger::Every(every) => interval(every.every.as_str()),
+        AutomationTrigger::Cron(cron) => cron_words(&cron.cron).unwrap_or_else(|| format!("Cron {}", cron.cron.trim())),
+        AutomationTrigger::Event(event) => format!("{} from {}", event.event, event.server),
+        AutomationTrigger::Unknown(_) => match automation.trigger.tag() {
+            "" => "Unknown schedule".to_owned(),
+            tag => format!("On {tag}"),
+        },
+    }
+}
+
+/// `at` against `now`, both in milliseconds: "in 12m", "in 14h", "3m ago", "just now", and the date a week or more
+/// away.
+fn relative(at: f64, now: f64, zone: Zone) -> String {
+    let delta = at - now;
+    let far = || zone.at(at as i64).map(|when| when.month_day()).unwrap_or_default();
+    if delta > 0.0 {
+        return match delta {
+            delta if delta < HOUR => format!("in {}m", (delta / MINUTE).ceil()),
+            delta if delta < DAY => format!("in {}h", (delta / HOUR).floor()),
+            delta if delta < 7.0 * DAY => format!("in {}d", (delta / DAY).floor()),
+            _ => far(),
+        };
+    }
+    match -delta {
+        ago if ago < MINUTE => "just now".to_owned(),
+        ago if ago < HOUR => format!("{}m ago", (ago / MINUTE).floor()),
+        ago if ago < DAY => format!("{}h ago", (ago / HOUR).floor()),
+        ago if ago < 7.0 * DAY => format!("{}d ago", (ago / DAY).floor()),
+        _ => far(),
+    }
+}
+
+/// What a note at the right of a row says about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Muted,
+    Warning,
+    Error,
+}
+
+/// A row's note: its problem when the last run failed, else when it runs next, or how it ended.
+pub fn note(automation: &AutomationInfo, now: f64, zone: Zone) -> Option<(String, Tone)> {
+    let failed = automation.last_outcome == Some(AutomationOutcome::Failed);
+    let last = automation.last_run_at.map(|at| relative(at, now, zone));
+    match automation.status {
+        AutomationStatus::Paused if failed => Some(("paused after a failure".to_owned(), Tone::Warning)),
+        AutomationStatus::Paused => None,
+        AutomationStatus::Active if failed => {
+            Some((last.map_or_else(|| "failed".to_owned(), |last| format!("failed {last}")), Tone::Error))
+        }
+        AutomationStatus::Active if matches!(automation.trigger, AutomationTrigger::Event(_)) => {
+            Some(("live".to_owned(), Tone::Muted))
+        }
+        AutomationStatus::Active => automation
+            .next_due_at
+            .map(|next| (if next <= now { "due now".to_owned() } else { relative(next, now, zone) }, Tone::Muted)),
+        AutomationStatus::Done => {
+            last.map(|last| (format!("{} {last}", if failed { "failed" } else { "ended" }), Tone::Muted))
+        }
+        AutomationStatus::Unknown(_) => None,
+    }
+}
+
+/// Whether the row needs the user: its last run failed and it can still run.
+fn problem(automation: &AutomationInfo) -> bool {
+    automation.last_outcome == Some(AutomationOutcome::Failed) && automation.status != AutomationStatus::Done
+}
+
+/// The section a row is listed under, and the section's place; a status this client does not know is listed last.
+pub fn section(status: &AutomationStatus) -> (u8, &'static str) {
+    match status {
+        AutomationStatus::Active => (0, "Active"),
+        AutomationStatus::Paused => (1, "Paused"),
+        AutomationStatus::Done => (2, "Done"),
+        AutomationStatus::Unknown(_) => (3, "Other"),
+    }
+}
+
+/// Active, then paused, then done; inside each, the rows with a problem first, then by next run, soonest first and
+/// none last, then by name.
+pub fn order(a: &AutomationInfo, b: &AutomationInfo) -> Ordering {
+    let next = |automation: &AutomationInfo| automation.next_due_at.unwrap_or(f64::INFINITY);
+    section(&a.status)
+        .0
+        .cmp(&section(&b.status).0)
+        .then_with(|| problem(b).cmp(&problem(a)))
+        .then_with(|| next(a).total_cmp(&next(b)))
+        .then_with(|| locale_compare(&a.name, &b.name))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+/// "Dec 2, 10:00 AM".
+fn date_time(when: &DateTime) -> String {
+    format!("{}, {}", when.month_day(), when.short_time())
+}
+
+/// "Every 15 minutes", "Every hour"; a duration it cannot read shows as written.
+fn interval(every: &str) -> String {
+    let every = every.trim();
+    let mut words = every.split_whitespace();
+    let (Some(count), Some(unit), None) = (words.next(), words.next(), words.next()) else {
+        return format!("Every {every}");
+    };
+    let unit = match unit.to_ascii_lowercase().trim_end_matches('s') {
+        "nano" | "nanosecond" => "nanosecond",
+        "micro" | "microsecond" => "microsecond",
+        "milli" | "millisecond" => "millisecond",
+        "second" => "second",
+        "minute" => "minute",
+        "hour" => "hour",
+        "day" => "day",
+        "week" => "week",
+        _ => return format!("Every {every}"),
+    };
+    match count.parse::<f64>() {
+        Ok(1.0) => format!("Every {unit}"),
+        Ok(count) if count.is_finite() && count > 0.0 => format!("Every {count} {unit}s"),
+        _ => format!("Every {every}"),
+    }
+}
+
+/// A five-field cron expression in words, when it has a plain form.
+fn cron_words(cron: &str) -> Option<String> {
+    let fields: Vec<&str> = cron.split_whitespace().collect();
+    let [minute, hour, day, month, weekday] = fields[..] else { return None };
+    let every = |field: &str| field == "*";
+    let step =
+        |field: &str| field.strip_prefix("*/").and_then(|step| step.parse::<u32>().ok()).filter(|step| *step > 0);
+    let number = |field: &str, max: u32| field.parse::<u32>().ok().filter(|value| *value <= max);
+    if !every(month) {
+        return None;
+    }
+    match (number(minute, 59), number(hour, 23)) {
+        (None, None) if every(day) && every(weekday) && every(hour) => match (every(minute), step(minute)) {
+            (true, _) => Some("Every minute".to_owned()),
+            (false, Some(1)) => Some("Every minute".to_owned()),
+            (false, Some(step)) => Some(format!("Every {step} minutes")),
+            (false, None) => None,
+        },
+        (Some(minute), None) if every(day) && every(weekday) => match (every(hour), step(hour)) {
+            (true, _) => Some(format!("Every hour at :{minute:02}")),
+            (false, Some(1)) => Some(format!("Every hour at :{minute:02}")),
+            (false, Some(step)) => Some(format!("Every {step} hours at :{minute:02}")),
+            (false, None) => None,
+        },
+        (Some(minute), Some(hour)) => {
+            let at = DateTime { hour, minute, ..DateTime::default() }.short_time();
+            match (every(day), every(weekday)) {
+                (true, true) => Some(format!("Every day at {at}")),
+                (true, false) => Some(format!("{} at {at}", days(weekday)?)),
+                (false, true) => Some(format!("Monthly on day {} at {at}", number(day, 31).filter(|day| *day > 0)?)),
+                (false, false) => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The days of a cron weekday field in words: "Weekdays", "Weekends", "Mondays", "Mon, Wed, Fri".
+fn days(field: &str) -> Option<String> {
+    let day = |text: &str| -> Option<usize> {
+        let index = match text.parse::<usize>() {
+            Ok(number) if number <= 7 => number % 7,
+            Ok(_) => return None,
+            Err(_) => WEEKDAYS.iter().position(|name| name.eq_ignore_ascii_case(text))?,
+        };
+        Some(index)
+    };
+    let mut set = [false; 7];
+    for part in field.split(',') {
+        match part.split_once('-') {
+            Some((from, to)) => {
+                let from = day(from)?;
+                // `5-0` and `5-7` both end on Sunday.
+                let to = day(to).map(|to| if to == 0 && from > 0 { 7 } else { to })?;
+                if from > to {
+                    return None;
+                }
+                (from..=to).for_each(|index| set[index % 7] = true);
+            }
+            None => set[day(part)?] = true,
+        }
+    }
+    let chosen: Vec<usize> = (0..7).filter(|index| set[*index]).collect();
+    Some(match chosen[..] {
+        [1, 2, 3, 4, 5] => "Weekdays".to_owned(),
+        [0, 6] => "Weekends".to_owned(),
+        [0, 1, 2, 3, 4, 5, 6] => "Every day".to_owned(),
+        [one] => format!("{}s", ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][one]),
+        _ => chosen.iter().map(|index| WEEKDAYS[*index]).collect::<Vec<_>>().join(", "),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opencode_api::generated::{
+        AutomationAction, AutomationActionShell, AutomationDuration, AutomationID, AutomationTriggerAt,
+        AutomationTriggerCron, AutomationTriggerEvent, AutomationTriggerEvery, BlobImageTime, ProjectID,
+    };
+    use opencode_util::rng::SplitMix64;
+
+    const NOW: f64 = 1_764_669_600_000.0;
+    const STATUSES: [AutomationStatus; 3] =
+        [AutomationStatus::Active, AutomationStatus::Paused, AutomationStatus::Done];
+
+    fn pick<'a, T>(rng: &mut SplitMix64, items: &'a [T]) -> &'a T {
+        &items[rng.below(items.len() as u64) as usize]
+    }
+
+    /// A cron expression with a plain form, from each shape [`cron_words`] words.
+    fn plain_cron(rng: &mut SplitMix64) -> String {
+        let (minute, hour) = (rng.below(60), rng.below(24));
+        let weekday = pick(rng, &["1-5", "MON-FRI", "0,6", "6,0", "1", "fri", "1,3,5", "0-6", "7"]).to_string();
+        match rng.below(6) {
+            0 => format!("*/{} * * * *", rng.below(59) + 1),
+            1 => format!("{minute} * * * *"),
+            2 => format!("{minute} */{} * * *", rng.below(23) + 1),
+            3 => format!("{minute} {hour} * * *"),
+            4 => format!("{minute} {hour} * * {weekday}"),
+            _ => format!("{minute} {hour} {} * *", rng.below(31) + 1),
+        }
+    }
+
+    fn trigger(rng: &mut SplitMix64) -> AutomationTrigger {
+        let text = |rng: &mut SplitMix64| {
+            pick(
+                rng,
+                &[
+                    "",
+                    " ",
+                    "x",
+                    "in 10 minutes",
+                    "2026-12-02T10:00",
+                    "2026-12-02T10:00:00Z",
+                    "5 0 * * *",
+                    "0 9 1-7 * 1",
+                    "1 fortnight",
+                    "1.5 hours",
+                ],
+            )
+            .to_string()
+        };
+        match rng.below(5) {
+            0 => AutomationTrigger::At(AutomationTriggerAt { at: text(rng), ..Default::default() }),
+            1 => {
+                let every = format!(
+                    "{} {}",
+                    rng.below(100),
+                    pick(rng, &["minute", "minutes", "Hours", "day", "weeks", "millis"])
+                );
+                AutomationTrigger::Every(AutomationTriggerEvery {
+                    every: AutomationDuration(if rng.below(4) == 0 { text(rng) } else { every }),
+                    ..Default::default()
+                })
+            }
+            2 => {
+                let cron = if rng.below(2) == 0 { plain_cron(rng) } else { text(rng) };
+                AutomationTrigger::Cron(AutomationTriggerCron { cron, ..Default::default() })
+            }
+            3 => AutomationTrigger::Event(AutomationTriggerEvent {
+                server: "github".into(),
+                event: "push".into(),
+                ..Default::default()
+            }),
+            _ => AutomationTrigger::Unknown(serde_json::json!({ "type": pick(rng, &["", "webhook"]) })),
+        }
+    }
+
+    fn automation(rng: &mut SplitMix64, id: u64) -> AutomationInfo {
+        let time =
+            |rng: &mut SplitMix64| (rng.below(3) > 0).then(|| NOW + (rng.below(40 * DAY as u64) as f64 - 20.0 * DAY));
+        AutomationInfo {
+            id: AutomationID(format!("aut_{id}")),
+            name: pick(rng, &["a", "b", "PR digest", "backup"]).to_string(),
+            project_id: ProjectID::default(),
+            session_id: None,
+            directory: "/project".into(),
+            trigger: trigger(rng),
+            tz: "UTC".into(),
+            action: AutomationAction::Shell(AutomationActionShell { command: "true".into(), ..Default::default() }),
+            expires: None,
+            status: pick(rng, &STATUSES).clone(),
+            next_due_at: time(rng),
+            run_count: 0,
+            last_run_at: time(rng),
+            last_outcome: (rng.below(2) == 0).then(|| {
+                pick(rng, &[AutomationOutcome::Failed, AutomationOutcome::Fired, AutomationOutcome::Late]).clone()
+            }),
+            last_output: None,
+            state: None,
+            time: BlobImageTime::default(),
+        }
+    }
+
+    #[test]
+    fn every_schedule_has_words_and_a_plain_cron_never_shows_raw() {
+        let mut rng = SplitMix64(11);
+        for id in 0..4000 {
+            let row = automation(&mut rng, id);
+            let words = schedule(&row, Zone::Fixed(rng.below(50_400) as i32 - 25_200));
+            assert!(!words.trim().is_empty(), "{:?}", row.trigger);
+            let cron = plain_cron(&mut rng);
+            let words = cron_words(&cron).unwrap_or_else(|| panic!("{cron:?} has no words"));
+            assert!(!words.contains(&cron) && !words.contains('*'), "{cron:?} -> {words:?}");
+        }
+    }
+
+    #[test]
+    fn relative_says_in_before_and_ago_after_within_a_week() {
+        let mut rng = SplitMix64(5);
+        for _ in 0..4000 {
+            let delta = rng.below(16 * DAY as u64) as f64 - 8.0 * DAY;
+            let text = relative(NOW + delta, NOW, time::UTC);
+            match delta {
+                delta if delta >= 7.0 * DAY || delta <= -7.0 * DAY => {
+                    assert!(time::MONTHS.iter().any(|month| text.starts_with(month)), "{delta}: {text}")
+                }
+                delta if delta > 0.0 => {
+                    assert!(text.starts_with("in ") && !text.starts_with("in 0"), "{delta}: {text}")
+                }
+                delta if delta > -MINUTE => assert_eq!(text, "just now"),
+                delta => assert!(text.ends_with(" ago") && !text.starts_with('0'), "{delta}: {text}"),
+            }
+        }
+    }
+
+    #[test]
+    fn order_groups_sections_then_problems_then_next_run_whatever_the_input_order() {
+        let mut rng = SplitMix64(3);
+        for _ in 0..500 {
+            let mut rows: Vec<AutomationInfo> = (0..rng.below(12)).map(|id| automation(&mut rng, id)).collect();
+            rows.sort_by(order);
+            let mut shuffled = rows.clone();
+            (1..shuffled.len()).rev().for_each(|at| shuffled.swap(at, rng.below(at as u64 + 1) as usize));
+            shuffled.sort_by(order);
+            assert_eq!(rows, shuffled);
+            for pair in rows.windows(2) {
+                let (a, b) = (&pair[0], &pair[1]);
+                let (sa, sb) = (section(&a.status).0, section(&b.status).0);
+                assert!(sa <= sb);
+                if sa == sb {
+                    assert!(problem(a) || !problem(b), "a problem row after one without");
+                    if problem(a) == problem(b) {
+                        assert!(a.next_due_at.unwrap_or(f64::INFINITY) <= b.next_due_at.unwrap_or(f64::INFINITY));
+                    }
+                }
+            }
+        }
+    }
+}

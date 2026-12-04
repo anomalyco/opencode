@@ -1,4 +1,5 @@
 pub mod approve;
+pub mod automations;
 pub mod btw;
 pub mod diffs;
 pub mod fallback;
