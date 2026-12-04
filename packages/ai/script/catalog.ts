@@ -57,7 +57,7 @@ function definition(model: Json, api: Json) {
       maxTokensField: api.compatibility?.max_tokens_field,
     }),
     limits: defined({ context: model.limit?.context, input: model.limit?.input, output: model.limit?.output }),
-    cost: cost(model.cost?.text),
+    cost: camel(model.cost),
     modalities: model.modalities,
   })
 }
@@ -107,35 +107,17 @@ function capabilities(model: Json, api: Json) {
   })
 }
 
-// Per-token text prices in USD per million tokens: the base, then one entry per context size that changes them.
-function cost(text: Json | undefined) {
-  const perToken = (side: Json | undefined) => side && (side.unit === undefined || side.unit === "token")
-  if (!perToken(text?.input) || !perToken(text?.output)) return undefined
-  const prices = (input: Json, output: Json) =>
-    defined({
-      input: input.price,
-      output: output.price,
-      cacheRead: input.cache?.read,
-      cacheWrite: typeof input.cache?.write === "object" ? Object.values(input.cache.write)[0] : input.cache?.write,
-    })
-  const base = prices(text!.input, text!.output)
-  const above = new Map<number, Json>()
-  for (const [side, overrides] of [
-    ["input", text!.input.overrides],
-    ["output", text!.output.overrides],
-  ] as const)
-    for (const override of overrides ?? []) {
-      const context = Object.keys(override.when).length === 1 ? override.when.context : undefined
-      const size = context?.gt ?? context?.gte
-      if (size === undefined) continue
-      const current = above.get(size) ?? { ...base, above: size }
-      const next =
-        side === "input"
-          ? prices({ ...text!.input, ...override }, { price: current.output })
-          : { output: override.price }
-      above.set(size, { ...current, ...defined(next) })
-    }
-  return [base, ...above.values()]
+// models.dev's cost as it is, with keys in camelCase like every other field. Cache lifetimes ("5m") and condition values
+// are data, and have no underscores to convert.
+function camel(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(camel)
+  if (typeof value !== "object" || value === null) return value
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key.replace(/_([a-z])/g, (_, char) => char.toUpperCase()),
+      camel(item),
+    ]),
+  )
 }
 
 function nonEmpty<A>(list: ReadonlyArray<A> | undefined) {

@@ -6,13 +6,13 @@ import type { ProviderPackage } from "./provider-package.js"
 import { Auth } from "./route/auth.js"
 import {
   type Capabilities,
+  type Cost,
   LanguageModel,
   type LanguageModelCompatibility,
   type Limits,
   mergeCapabilities,
   mergeRequestOptions,
   type Modalities,
-  type Price,
   ProviderConfigurationError,
   ProviderID,
   type NativeOptions,
@@ -63,7 +63,7 @@ export interface Definition<Name extends string = string> {
   readonly capabilities?: Capabilities
   readonly compatibility?: LanguageModelCompatibility.Input
   readonly limits?: Limits
-  readonly cost?: ReadonlyArray<Price>
+  readonly cost?: Cost
   readonly modalities?: Modalities
 }
 

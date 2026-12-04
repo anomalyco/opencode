@@ -326,13 +326,99 @@ export interface Limits {
   readonly output?: number
 }
 
-/** Per-token prices in USD per million tokens. `above`: they apply once the context passes that many tokens. */
-export interface Price {
-  readonly input: number
-  readonly output: number
-  readonly cacheRead?: number
-  readonly cacheWrite?: number
-  readonly above?: number
+/**
+ * What a model costs: models.dev v2 `cost` in camelCase. Prices are USD per million units of `unit` (tokens when
+ * unset). An override replaces the prices it sets while its `when` holds; a multiplier scales them.
+ */
+export interface Cost {
+  readonly text?: ModalityCost
+  readonly image?: ModalityCost
+  readonly audio?: ModalityCost
+  readonly video?: ModalityCost
+  readonly webSearch?: {
+    readonly price: number
+    readonly overrides?: ReadonlyArray<Override<{ readonly price?: number }>>
+  }
+  readonly multipliers?: ReadonlyArray<{ readonly when: CostWhen; readonly factor: CostFactor }>
+}
+
+export interface ModalityCost {
+  readonly input?: InputPrices & Priced<InputPrices>
+  readonly output?: OutputPrices & Priced<OutputPrices>
+}
+
+interface InputPrices {
+  readonly price: number
+  readonly cache?: CachePrices & { readonly explicit?: CachePrices }
+}
+
+interface OutputPrices {
+  readonly price: number
+  readonly reasoning?: number
+}
+
+/** A cache write price, or one per cache lifetime. */
+interface CachePrices {
+  readonly read?: number
+  readonly write?: number | { readonly [ttl: string]: number }
+  readonly storage?: number
+}
+
+interface Priced<Prices> {
+  readonly unit?: OpenString<"token" | "character" | "image" | "megapixel" | "second" | "minute">
+  readonly overrides?: ReadonlyArray<Override<Partial<Prices>>>
+}
+
+type Override<Prices> = { readonly when: CostWhen } & Prices
+
+/** A factor for every price, or one per modality or price. */
+export type CostFactor = number | { readonly [key: string]: CostFactor }
+
+type CostValue = string | number | boolean
+
+export type CostCondition =
+  | { readonly equals: CostValue }
+  | { readonly in: ReadonlyArray<CostValue> }
+  | { readonly gt: number | string }
+  | { readonly gte: number | string }
+  | { readonly lt: number | string }
+  | { readonly lte: number | string }
+  | { readonly minItems: number }
+
+/** When a price applies: every listed condition holds, and `all`, `any` and `not` combine more. */
+export type CostWhen = {
+  readonly [Key in
+    | "context"
+    | "duration"
+    | "megapixels"
+    | "inputImages"
+    | "serviceTier"
+    | "region"
+    | "date"
+    | "utcDays"
+    | "utcHours"
+    | "holiday"
+    | "thinking"
+    | "resolution"
+    | "quality"
+    | "aspectRatio"
+    | "generateAudio"
+    | "mode"
+    | "inputVideo"
+    | "fps"
+    | "steps"
+    | "searchContextSize"
+    | "speakerLabels"
+    | "keytermsPrompt"
+    | "domain"
+    | "websocket"
+    | "style"
+    | "voiceControl"
+    | "batch"]?: CostCondition
+} & {
+  readonly all?: ReadonlyArray<CostWhen>
+  readonly any?: ReadonlyArray<CostWhen>
+  readonly not?: CostWhen
 }
 
 /** What a model takes and returns: `text`, a media kind such as `image`, or a MIME type such as `image/png`. */
@@ -354,8 +440,7 @@ export class LanguageModel<
   readonly capabilities?: Capabilities
   readonly compatibility?: LanguageModelCompatibility
   readonly limits?: Limits
-  /** The base prices, then the prices above each context size, in order. */
-  readonly cost?: ReadonlyArray<Price>
+  readonly cost?: Cost
   readonly modalities?: Modalities
 
   constructor(input: LanguageModel.ConstructorInput<Compact>) {
@@ -439,7 +524,7 @@ export namespace LanguageModel {
     readonly capabilities?: Capabilities
     readonly compatibility?: LanguageModelCompatibility
     readonly limits?: Limits
-    readonly cost?: ReadonlyArray<Price>
+    readonly cost?: Cost
     readonly modalities?: Modalities
   }
 

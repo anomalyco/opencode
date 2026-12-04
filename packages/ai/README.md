@@ -1956,7 +1956,7 @@ Additional provider entrypoints include:
 
 `openai`, `anthropic` and `opencode` bundle their [models.dev](https://models.dev) chat models. `model(id)` with a
 bundled ID builds the model as models.dev defines it: on the API it recommends, with its capabilities, compatibility,
-`limits`, `cost` (USD per million tokens, then the prices above each context size) and `modalities`. IDs
+`limits`, `cost` (models.dev's v2 pricing, keys in camelCase) and `modalities`. IDs
 autocomplete, any string is accepted, and `provider.models` lists the bundled IDs. Unknown IDs build as before.
 
 A second argument defines the model instead, and the bundled entry for the ID is not read: what the definition leaves
