@@ -260,6 +260,10 @@ pub(super) fn discover(file: &Path, required_version: Option<&str>) -> Option<En
 }
 
 const STDERR_LIMIT: usize = 8 * 1024;
+/// A process the server started can inherit its stderr and keep the pipe open after the server
+/// exits, so EOF may never arrive. Wait up to this long after a failed exit for the reader thread
+/// to drain already-buffered output, then stop waiting (`stderrDrain`, `opencode#68281`).
+const STDERR_DRAIN: Duration = Duration::from_millis(100);
 
 /// Ensures an exited or released child process is reaped on Unix so detached `opencode-cli`
 /// contenders never accumulate as `<defunct>` zombies of the desktop process.
@@ -282,8 +286,9 @@ struct Contender {
     child: Option<Child>,
     pid: u32,
     stderr: Arc<Mutex<Vec<u8>>>,
+    stderr_eof: Arc<AtomicBool>,
     released: Arc<AtomicBool>,
-    exited: Option<ExitStatus>,
+    exited: Option<(ExitStatus, Instant)>,
 }
 
 impl Contender {
@@ -295,12 +300,14 @@ impl Contender {
             .map_err(|e| format!("Failed to start server: {e}"))?;
         let pid = child.id();
         let stderr = Arc::new(Mutex::new(Vec::new()));
+        let stderr_eof = Arc::new(AtomicBool::new(child.stderr.is_none()));
         let released = Arc::new(AtomicBool::new(false));
         if let Some(mut pipe) = child.stderr.take() {
             let buf = stderr.clone();
+            let eof = stderr_eof.clone();
             let flag = released.clone();
             // Drain stderr until EOF even after release so the detached server never hits SIGPIPE.
-            std::thread::Builder::new()
+            let spawned = std::thread::Builder::new()
                 .name("opencode-svc-stderr".into())
                 .spawn(move || {
                     let mut chunk = [0u8; 2048];
@@ -326,24 +333,33 @@ impl Contender {
                             }
                         }
                     }
-                })
-                .ok();
+                    eof.store(true, Ordering::Release);
+                });
+            if spawned.is_err() {
+                stderr_eof.store(true, Ordering::Release);
+            }
         }
-        Ok(Self { child: Some(child), pid, stderr, released, exited: None })
+        Ok(Self { child: Some(child), pid, stderr, stderr_eof, released, exited: None })
     }
 
     fn poll_exited(&mut self) -> Option<ExitStatus> {
-        if let Some(status) = self.exited {
-            return Some(status);
-        }
-        let child = self.child.as_mut()?;
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                self.exited = Some(status);
+        let (status, at) = match self.exited {
+            Some(pair) => pair,
+            None => {
+                let child = self.child.as_mut()?;
+                let Ok(Some(status)) = child.try_wait() else { return None };
+                let pair = (status, Instant::now());
+                self.exited = Some(pair);
                 self.child = None;
-                Some(status)
+                pair
             }
-            _ => None,
+        };
+        // Wait up to STDERR_DRAIN on a failed exit so buffered stderr lands even if a descendant
+        // keeps the pipe open (`packages/client/src/service-contender.ts:45-52`, `opencode#68281`).
+        if status.success() || self.stderr_eof.load(Ordering::Acquire) || at.elapsed() >= STDERR_DRAIN {
+            Some(status)
+        } else {
+            None
         }
     }
 
