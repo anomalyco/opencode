@@ -55,6 +55,13 @@ export type LLMRequestInput<
 export type RequestTools = ReadonlyArray<Tool | ToolEntryInput>
 
 /**
+ * What `loop`'s `tools` takes: tools it can run, which need `execute`, and wire entries such as hosted provider tools,
+ * which the provider runs. A plain wire definition is sent to the model but never run here; a call to it gets an error
+ * result.
+ */
+export type LoopTools = ReadonlyArray<ExecutableTool | ToolEntryInput>
+
+/**
  * The names a request's `toolChoice` may force: the literal name of each `tool(...)`, or any string when a tool's name
  * is not known statically (raw definitions, dynamic arrays).
  */
@@ -211,7 +218,7 @@ export function stream(input: Input, options?: StreamOptions) {
 
 export type LLMLoopInput<
   Model extends LanguageModel = LanguageModel,
-  Tools extends ReadonlyArray<ExecutableTool> = ReadonlyArray<ExecutableTool>,
+  Tools extends LoopTools = LoopTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
 > = Omit<TextRequestFields<Model, Tools, Choice>, "tools"> &
   PromptOrMessages & {
@@ -233,7 +240,7 @@ export type LLMLoopInput<
 export function loop<
   const Model extends LanguageModel,
   S extends OutputSchema,
-  Tools extends ReadonlyArray<ExecutableTool> = ReadonlyArray<ExecutableTool>,
+  Tools extends LoopTools = LoopTools,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
 >(
   input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S },
@@ -241,7 +248,7 @@ export function loop<
 ): Stream.Stream<LoopObjectEvent<OutputType<S>>, AIError, AI.Service>
 export function loop<
   const Model extends LanguageModel,
-  Tools extends ReadonlyArray<ExecutableTool> = ReadonlyArray<ExecutableTool>,
+  Tools extends LoopTools = LoopTools,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
 >(input: LLMLoopInput<Model, Tools, Choice>, options?: StreamOptions): Stream.Stream<StreamEvent, AIError, AI.Service>
 export function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, options?: StreamOptions) {
@@ -262,7 +269,7 @@ export function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, o
 }
 
 // Tools that `Message.tools(...)` adds run like top-level ones; a later change with the same name replaces or removes them.
-const runnableTools = (tools: ReadonlyArray<Tool>, messages: ReadonlyArray<Message | Message.Input>) =>
+const runnableTools = (tools: LoopTools, messages: ReadonlyArray<Message | Message.Input>) =>
   messages
     .reduce<ReadonlyArray<Tool | ToolEntryInput>>(
       (current, message) =>
