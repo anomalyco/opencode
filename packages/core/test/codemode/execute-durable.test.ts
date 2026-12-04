@@ -225,6 +225,48 @@ describe("execute as a durable tool", () => {
     )
   })
 
+  test("a cancelled suspended run cancels the work its in-flight durable calls started", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    const { phases } = executeTool(tool, { durable: shell.durable })
+    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 11 })" }, context), store))
+    await shell.waited()
+    await run(CodeModeTool.suspend(data.runID), store)
+    expect(shell.cancelled).toEqual([])
+    await run(phases.cancel(data), store)
+    expect(shell.cancelled).toEqual([{ id: 11 }])
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+  })
+
+  test("a wait that finds a snapshot it can't use cancels the work its calls started", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    const { phases } = executeTool(tool, { durable: shell.durable })
+    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 12 })" }, context), store))
+    await shell.waited()
+    await run(CodeModeTool.suspend(data.runID), store, "1.0.0")
+    const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store, "2.0.0")
+    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
+    expect(shell.cancelled).toEqual([{ id: 12 }])
+  })
+
+  test("a resume that fails as lost cancels the work its calls started", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    const { phases } = executeTool(tool, { durable: shell.durable })
+    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 13 })" }, context), store))
+    await shell.waited()
+    await run(CodeModeTool.suspend(data.runID), store)
+    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
+    await run(store.write(data.runID, saved.header, new Uint8Array([1, 2, 3])), store)
+    const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store)
+    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
+    expect(shell.cancelled).toEqual([{ id: 13 }])
+  })
+
   test("a missing snapshot or one from another build is lost", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()

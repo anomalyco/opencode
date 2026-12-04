@@ -11,7 +11,10 @@ import type {
   Namespace as ToolNamespace,
   Result,
 } from "@opencode/schema/tool"
+import { Agent } from "@opencode/schema/agent"
 import { Identifier } from "@opencode/schema/identifier"
+import { Session } from "@opencode/schema/session"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { TextBoundary } from "@opencode/util/text-boundary"
 import {
   CallID,
@@ -263,6 +266,11 @@ const RunState = Schema.Struct({
   callIndex: Schema.Number,
   // The output-file index and input of each durable call, taken when it started.
   durable: Schema.Record(Schema.String, Schema.Struct({ index: Schema.Number, input: Schema.Json })),
+  // The tool and the data its start returned for each durable call still running, so a run no process can resume
+  // stops that work instead of leaving it going.
+  work: Schema.Record(Schema.String, Schema.Struct({ name: Schema.String, data: Schema.Json })),
+  // The execute call's own ID and names, which its saved work is cancelled under in another process.
+  origin: Schema.Struct({ id: Schema.String, agent: Schema.String, messageID: Schema.String }),
   diffs: CodeModeDiffs.State,
 })
 type RunState = typeof RunState.Type
@@ -353,6 +361,23 @@ export const create = (
   /** The registry's runner for durable tools; without it, calling one fails. */
   durable?: Durable,
 ) => {
+  // Stops the inner durable work a saved run still had in flight, as its own abort would: through the registry runner,
+  // so the tool's cancel runs with the call's ID and span. A failure is dropped, since the run is gone either way.
+  const cancelSaved = (state: RunState, context: ToolContext) =>
+    durable === undefined
+      ? Effect.void
+      : Effect.forEach(
+          Object.values(state.work),
+          (call) => {
+            const tool = inventory.tools.get(call.name)
+            if (tool === undefined) return Effect.void
+            return durable
+              .cancel(call.name, tool, call.data, { ...context, codemode: true })
+              .pipe(Effect.provideService(Parent, context.id), Effect.ignoreCause)
+          },
+          { discard: true },
+        )
+
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
   const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
     Effect.gen(function* () {
@@ -364,6 +389,8 @@ export const create = (
       const calls: Array<ExecuteCall> = restored?.toolCalls.slice() ?? []
       const keys = new Map(Object.entries(restored?.rows ?? {}))
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
+      // The durable data of each call still running, which a run no process can resume cancels.
+      const durableWork = new Map(Object.entries(restored?.work ?? {}))
       // Durable calls whose wait settled, until the program takes the result. A suspend drops it, and the resumed
       // run waits again, so a result is recorded only then.
       const settledCalls = new Map<string, { name: string; input: unknown; index: number; result: Result }>()
@@ -410,9 +437,14 @@ export const create = (
       }
       const settled = Effect.gen(function* () {
         const executed = yield* run.run().pipe(
-          // Only a resume fails: the saved state can't be continued in this runtime.
+          // Only a resume fails: the saved state can't be continued in this runtime, so its inner work is stopped.
           Effect.catch((error) =>
-            error instanceof CodeMode.SnapshotError ? Effect.fail(lost(runID)) : Effect.die(error),
+            error instanceof CodeMode.SnapshotError
+              ? Effect.andThen(
+                  restored === undefined ? Effect.void : cancelSaved(restored, context),
+                  Effect.fail(lost(runID)),
+                )
+              : Effect.die(error),
           ),
           Effect.provideService(Run, {
             executeTool: (name, tool, input) =>
@@ -444,13 +476,20 @@ export const create = (
               durable === undefined
                 ? undefined
                 : {
-                    // The call's output-file index and input are taken when it starts, and saved with a suspended run.
+                    // The call's output-file index and input are taken when it starts, and saved with a suspended run,
+                    // along with the data its start returned, which a run that can't be resumed needs to cancel it.
                     start: (name, tool, input, key) =>
                       Effect.gen(function* () {
                         const index = yield* Ref.getAndUpdate(callIndex, (index) => index + 1)
                         durableCalls.set(key, { index, input: jsonClone(input) })
                         return yield* durable.start(name, tool, input, durableContext).pipe(
-                          Effect.tapError(() => Effect.sync(() => durableCalls.delete(key))),
+                          Effect.tap((data) => Effect.sync(() => durableWork.set(key, { name, data }))),
+                          Effect.tapError(() =>
+                            Effect.sync(() => {
+                              durableCalls.delete(key)
+                              durableWork.delete(key)
+                            }),
+                          ),
                           Effect.provideService(Parent, context.id),
                           Effect.mapError(
                             (error) => new ToolFailure({ message: toSessionError(error).message, error }),
@@ -477,8 +516,11 @@ export const create = (
               Effect.gen(function* () {
                 const settled = settledCalls.get(call.key)
                 settledCalls.delete(call.key)
-                // A suspend interrupts the wait, and the saved run still needs the call's entry.
-                if (result.status !== "interrupted") durableCalls.delete(call.key)
+                // A suspend interrupts the wait, and the saved run still needs the call's entry and data.
+                if (result.status !== "interrupted") {
+                  durableCalls.delete(call.key)
+                  durableWork.delete(call.key)
+                }
                 if (settled === undefined || result.status !== "success") return
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
                 yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
@@ -529,6 +571,8 @@ export const create = (
         files: Ref.getUnsafe(files),
         callIndex: Ref.getUnsafe(callIndex),
         durable: Object.fromEntries(durableCalls),
+        work: Object.fromEntries(durableWork),
+        origin: { id: context.id, agent: context.agent, messageID: context.messageID },
         diffs: diffs.state(),
       })
       // The run stays registered after it ends, until its waiter, a cancel or a suspend takes it.
@@ -582,6 +626,8 @@ export const create = (
               files: [],
               callIndex: 0,
               durable: {},
+              work: {},
+              origin: { id: context.id, agent: context.agent, messageID: context.messageID },
               diffs: CodeModeDiffs.make().state(),
             }),
           })
@@ -609,13 +655,20 @@ export const create = (
         if (Option.isNone(saved)) return yield* lost(runID)
         const version = yield* fingerprint
         const header = saved.value.header
-        const state =
-          header.fingerprint === version && header.runID === runID && header.sessionID === context.sessionID
-            ? decodeRunState(header.state)
-            : Option.none()
-        // The snapshot is spent once resumed, and useless if it can't be; a later suspend saves a new one.
+        const state = decodeRunState(header.state)
+        // The snapshot is spent once resumed, and useless if it can't be; a later suspend saves a new one. Its inner
+        // work has nothing left to wait on it here, so it is stopped rather than left running.
+        if (
+          Option.isNone(state) ||
+          header.fingerprint !== version ||
+          header.runID !== runID ||
+          header.sessionID !== context.sessionID
+        ) {
+          if (Option.isSome(state)) yield* cancelSaved(state.value, context)
+          yield* store.value.remove(runID)
+          return yield* lost(runID)
+        }
         yield* store.value.remove(runID)
-        if (Option.isNone(state)) return yield* lost(runID)
         return yield* join(
           runID,
           yield* launch(
@@ -645,7 +698,26 @@ export const create = (
           forget(data.runID, local)
         }
         const store = yield* Effect.serviceOption(CodeModeSnapshots.Service)
-        if (Option.isSome(store)) yield* store.value.remove(data.runID)
+        if (Option.isNone(store)) return
+        const saved = yield* store.value.read(data.runID)
+        // A snapshot left here belongs to a run no longer in this process: stop the work its calls still had running.
+        if (Option.isSome(saved)) {
+          const state = decodeRunState(saved.value.header.state)
+          if (Option.isSome(state)) {
+            yield* cancelSaved(state.value, {
+              sessionID: Session.ID.make(saved.value.header.sessionID),
+              agent: Agent.ID.make(state.value.origin.agent),
+              messageID: SessionMessage.ID.make(state.value.origin.messageID),
+              id: CallID.make(state.value.origin.id),
+              progress: () => Effect.void,
+              // The work is cancelled outside its call, so nothing can make nested calls for it.
+              tool: {
+                call: (name) => Effect.die(new globalThis.Error(`The saved Code Mode run cannot call "${name}".`)),
+              },
+            })
+          }
+        }
+        yield* store.value.remove(data.runID)
       }),
   })
 
