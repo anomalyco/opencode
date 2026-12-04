@@ -1,7 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent } from "../../src/effect.js"
-import { isRetryable } from "../../src/provider-error.js"
 import { VercelAIGateway } from "../../src/providers/vercel-ai-gateway.js"
 import { recordedTests } from "../recorded-test.js"
 import { expectWeatherToolLoop, goldenWeatherToolLoopRequest, runWeatherToolLoop } from "../recorded-scenarios.js"
@@ -100,7 +99,7 @@ recorded.effect(
         )
         .pipe(Effect.flip)
       expect(error.reason.http?.status).toBe(401)
-      expect(isRetryable(error)).toBe(false)
+      expect(error.isRetryable).toBe(false)
     }),
   30_000,
 )

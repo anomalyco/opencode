@@ -1,4 +1,3 @@
-export { isContextOverflow, isRetryable } from "./provider-error.js"
 export {
   ModelID,
   ProviderID,
@@ -88,6 +87,8 @@ export {
 } from "./schema/index.js"
 export type {
   BaseRequest,
+  AIErrorDetails,
+  AIErrorKind,
   Capabilities,
   ContentPartInput,
   GenerationOptionsFields,

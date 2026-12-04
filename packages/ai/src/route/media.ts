@@ -6,7 +6,6 @@ import type { Interface } from "./executor-service.js"
 import { RequestExecutor } from "./executor.js"
 import { MediaProtocol } from "./media-protocol.js"
 import { Generation } from "../generation.js"
-import { isRetryable } from "../provider-error.js"
 import {
   AIError,
   AIErrorReason,
@@ -188,7 +187,7 @@ export const queued = <Request extends MediaRequest, Response, Token>(
     // re-reading it would spin until the caller's deadline.
     const get = (path: string) =>
       transport.call("GET", path, exchange, execute).pipe(
-        Effect.retry({ schedule: READ_RETRY, while: isRetryable }),
+        Effect.retry({ schedule: READ_RETRY, while: (error) => error.isRetryable }),
         Effect.map((sent) => sent.response),
       )
     const poll = <A>(operation: {

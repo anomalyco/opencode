@@ -4,7 +4,6 @@ import * as TestClock from "effect/testing/TestClock"
 import {
   ai,
   AIError,
-  isRetryable,
   StreamEvent,
   Media,
   Message,
@@ -1864,7 +1863,7 @@ describe("Gemini route", () => {
           reason: { _tag: "InvalidProviderOutput", body: JSON.stringify(event), http: { status: 200 } },
           message: `Gemini stopped with ${raw}`,
         })
-        expect(isRetryable(error)).toBe(
+        expect(error.isRetryable).toBe(
           raw === "MALFORMED_RESPONSE" || raw === "MALFORMED_FUNCTION_CALL" || raw === "UNEXPECTED_TOOL_CALL",
         )
       }

@@ -3,7 +3,6 @@ import type { LanguageModelV3, LanguageModelV3StreamPart } from "@ai-sdk/provide
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { AISDK } from "@opencode/core/aisdk"
 import { ModelRetry } from "@opencode/core/model-retry"
-import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
@@ -14,7 +13,6 @@ import {
   CompactionPart,
   HttpContext,
   InvalidRequestError,
-  isContextOverflow,
   Media,
   Message,
   ProviderID,
@@ -871,7 +869,7 @@ it.effect("fails with a retryable transport error when response headers time out
       operation: "request",
       message: "Response headers timed out",
     })
-    expect(SessionRunnerRetry.isRetryable(error)).toBeTrue()
+    expect(error.isRetryable).toBeTrue()
   }),
 )
 
@@ -1039,7 +1037,7 @@ it.effect("preserves existing AI errors and their retry semantics unchanged", ()
     expect(error.reason).toBe(failure.reason)
     expect(error.reason).toBeInstanceOf(RateLimitError)
     expect(error.cause).toBe(error.reason)
-    expect(SessionRunnerRetry.isRetryable(error)).toBeTrue()
+    expect(error.isRetryable).toBeTrue()
   }),
 )
 
@@ -1114,7 +1112,7 @@ it.effect("classifies data-only AI SDK provider codes", () =>
     const error = yield* streamFailure(cause)
     expect(error.reason).toMatchObject({ _tag: "RateLimit" })
     expect(error.reason.http?.status).toBe(400)
-    expect(SessionRunnerRetry.isRetryable(error)).toBeTrue()
+    expect(error.isRetryable).toBeTrue()
     expect(error.reason.body).toBe(JSON.stringify(data))
     expect(error.reason.cause).toBe(cause)
     expect(error.reason.body).not.toContain("private prompt")
@@ -1135,7 +1133,7 @@ Object.entries({
       })
       const error = yield* streamFailure(cause)
       expect(error.reason).toMatchObject({ _tag: "Authentication" })
-      expect(SessionRunnerRetry.isRetryable(error)).toBeFalse()
+      expect(error.isRetryable).toBeFalse()
       expect(error.reason.body).toBe(responseBody)
       expect(error.reason.cause).toBe(cause)
     }),
@@ -1151,7 +1149,7 @@ it.effect("detects context overflow from data-only AI SDK errors", () =>
       }),
     )
     expect(error.reason).toMatchObject({ _tag: "InvalidRequest", classification: "context-overflow" })
-    expect(isContextOverflow(error)).toBeTrue()
+    expect(error.details.kind === "context-overflow").toBeTrue()
   }),
 )
 
@@ -1169,7 +1167,7 @@ it.effect("retries status-less AI SDK transport failures", () =>
       operation: "request",
     })
     expect(error.reason).not.toHaveProperty("code")
-    expect(SessionRunnerRetry.isRetryable(error)).toBeTrue()
+    expect(error.isRetryable).toBeTrue()
     expect(error.reason).toBeInstanceOf(TransportError)
     expect(error.reason).toBeInstanceOf(Error)
     expect(error.cause).toBe(error.reason)
@@ -1195,7 +1193,7 @@ it.effect("classifies native fetch failures as request transport errors", () =>
     })
     expect(error.message).toBe("connect ECONNREFUSED 127.0.0.1:443")
     expect(error.reason.cause).toBe(cause)
-    expect(SessionRunnerRetry.isRetryable(error)).toBeTrue()
+    expect(error.isRetryable).toBeTrue()
   }),
 )
 
@@ -1226,7 +1224,7 @@ it.effect("classifies mid-stream socket drops as read transport errors", () =>
       operation: "read",
       code: "UND_ERR_SOCKET",
     })
-    expect(SessionRunnerRetry.isRetryable(error)).toBeTrue()
+    expect(error.isRetryable).toBeTrue()
   }),
 )
 
@@ -1234,7 +1232,7 @@ it.effect("classifies the SSE chunk timeout as a read transport error", () =>
   Effect.gen(function* () {
     const error = yield* streamFailure(new Error("SSE read timed out"), true)
     expect(error.reason).toMatchObject({ _tag: "Transport", transport: "http", operation: "read" })
-    expect(SessionRunnerRetry.isRetryable(error)).toBeTrue()
+    expect(error.isRetryable).toBeTrue()
   }),
 )
 

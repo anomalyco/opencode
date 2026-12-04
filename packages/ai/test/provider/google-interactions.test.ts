@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Stream } from "effect"
-import { ai, isRetryable, LanguageModel, Media, Message, MediaPart, ToolDefinition } from "../../src/effect.js"
+import { ai, LanguageModel, Media, Message, MediaPart, ToolDefinition } from "../../src/effect.js"
 import { GoogleInteractions } from "../../src/protocols/google-interactions.js"
 import { Google } from "../../src/providers/google.js"
 import { Auth } from "../../src/route/auth.js"
@@ -137,7 +137,7 @@ describe("Google Interactions", () => {
         classification: "incomplete-stream",
       })
       expect(error.partial && Message.text(error.partial.message)).toBe("Partial")
-      expect(isRetryable(error)).toBe(true)
+      expect(error.isRetryable).toBe(true)
     }),
   )
 
@@ -194,7 +194,7 @@ describe("Google Interactions", () => {
           body: JSON.stringify(completedEvent),
         })
         expect(fromCompleted.partial && Message.reasoning(fromCompleted.partial.message)).toBe("Planning tool call")
-        expect(isRetryable(fromCompleted)).toBe(true)
+        expect(fromCompleted.isRetryable).toBe(true)
 
         const streamEvent = { event_type: "error", error: { code, message: `Stream error: ${code}` } }
         const fromError = yield* generate(streamEvent).pipe(Effect.flip)
@@ -205,7 +205,7 @@ describe("Google Interactions", () => {
           classification: "incomplete-stream",
           body: JSON.stringify(streamEvent),
         })
-        expect(isRetryable(fromError)).toBe(true)
+        expect(fromError.isRetryable).toBe(true)
       }
     }),
   )
@@ -226,7 +226,7 @@ describe("Google Interactions", () => {
         })
         if (fromCompleted.reason._tag === "InvalidProviderOutput")
           expect(fromCompleted.reason.classification).toBeUndefined()
-        expect(isRetryable(fromCompleted)).toBe(false)
+        expect(fromCompleted.isRetryable).toBe(false)
 
         const streamEvent = { event_type: "error", error: { code, message: `Stream rejected: ${code}` } }
         const fromError = yield* generate(streamEvent).pipe(Effect.flip)
@@ -237,7 +237,7 @@ describe("Google Interactions", () => {
           body: JSON.stringify(streamEvent),
         })
         if (fromError.reason._tag === "InvalidProviderOutput") expect(fromError.reason.classification).toBeUndefined()
-        expect(isRetryable(fromError)).toBe(false)
+        expect(fromError.isRetryable).toBe(false)
       }
     }),
   )
@@ -290,7 +290,7 @@ describe("Google Interactions", () => {
           message: `Blocked: ${code}`,
           body: JSON.stringify(completedEvent),
         })
-        expect(isRetryable(fromCompleted)).toBe(false)
+        expect(fromCompleted.isRetryable).toBe(false)
 
         const streamEvent = { event_type: "error", error: { code, message: `Stream blocked: ${code}` } }
         const fromError = yield* generate(streamEvent).pipe(Effect.flip)
@@ -299,7 +299,7 @@ describe("Google Interactions", () => {
           message: `Stream blocked: ${code}`,
           body: JSON.stringify(streamEvent),
         })
-        expect(isRetryable(fromError)).toBe(false)
+        expect(fromError.isRetryable).toBe(false)
       }
     }),
   )
@@ -749,7 +749,7 @@ describe("Google Interactions response continuation", () => {
       expect(server.bodies).toHaveLength(1)
       expect(error.partial && Message.text(error.partial.message)).toBe("One, two")
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
-      expect(isRetryable(error)).toBe(true)
+      expect(error.isRetryable).toBe(true)
     }),
   )
 
@@ -857,7 +857,7 @@ describe("Google Interactions response continuation", () => {
         classification: "incomplete-stream",
         message: expect.stringContaining("last connection reset"),
       })
-      expect(isRetryable(error)).toBe(true)
+      expect(error.isRetryable).toBe(true)
     }),
   )
 
@@ -903,7 +903,7 @@ describe("Google Interactions response continuation", () => {
 
       expect(server.bodies.map((body) => body.continuation_token)).toEqual([undefined, "next-hop"])
       expect(error.reason).toMatchObject({ _tag: "RateLimit", http: { status: 429 } })
-      expect(isRetryable(error)).toBe(true)
+      expect(error.isRetryable).toBe(true)
     }),
   )
 })
