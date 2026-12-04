@@ -42,7 +42,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { eq } from "drizzle-orm"
 import { JobTable } from "@opencode/core/job/sql"
-import { SessionPartTable, SessionTable } from "@opencode/core/session/sql"
+import { SessionInboxTable, SessionPartTable, SessionTable } from "@opencode/core/session/sql"
 import { fakeDaemon } from "./fixture/persistent-pty-daemon"
 import { recordingEnvironmentLayer } from "./fixture/environment"
 import { tempGlobalLayer } from "./fixture/global"
@@ -1273,6 +1273,73 @@ describe("Code Mode scripts across a graceful restart", () => {
       expect(tool.cancels).toEqual([{ token: "work-1" }])
       // The notice settles the running part too, so no later sweep reports the same run again.
       expect((yield* toolParts(sessions, session.id)).filter((part) => part.state.status === "running")).toEqual([])
+    }),
+  )
+
+  // An idle session has no claim left to resume, so its Code Mode interruption notice is the only thing that can
+  // wake it; otherwise it waits in the inbox until the user sends another prompt.
+  it.live("wakes an idle session when a running codemode job's snapshot is missing", () =>
+    Effect.gen(function* () {
+      const built = yield* world
+      const gate = yield* Deferred.make<void>()
+      const { tool, session, calls, store } = yield* bootScript(built, gate)
+      const runID = calls[0]!.runID
+      yield* store.remove(runID)
+      // The turn ended before the crash, so no claim is left for the restart sweep to resume.
+      yield* built.db
+        .update(SessionTable)
+        .set({ time_suspended: null })
+        .where(eq(SessionTable.id, session.id))
+        .run()
+        .pipe(Effect.orDie)
+      yield* insertRecoveryRow(built.db, session.id, runID)
+      const { app, sessions } = yield* bootNext(built, session, tool)
+      yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
+
+      yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length > 0))
+      yield* waitNoJobRow(built.db, runID)
+      const notices = yield* codeModeNotices(sessions, session.id)
+      expect(notices).toHaveLength(1)
+      expect(notices[0]).toMatchObject({
+        text: expect.stringContaining("Interrupted by server restart."),
+        metadata: { jobID: runID, state: "cancelled" },
+      })
+    }),
+  )
+
+  // A worker is never revived by a recovery notice: its owner may still be waiting for it, and its result belongs to
+  // that owner's turn.
+  it.live("does not wake a worker session for a codemode job that cannot resume", () =>
+    Effect.gen(function* () {
+      const built = yield* world
+      const gate = yield* Deferred.make<void>()
+      const { tool, session, calls, store } = yield* bootScript(built, gate, undefined, undefined, true)
+      const runID = calls[0]!.runID
+      // A live handle keeps recovery from classifying the worker as a dead tree, so its job is recovered normally.
+      CodeModeAgents.openWorker(session.id)
+      yield* Effect.addFinalizer(() => Effect.sync(() => CodeModeAgents.releaseWorker(session.id)))
+      yield* store.remove(runID)
+      yield* built.db
+        .update(SessionTable)
+        .set({ time_suspended: null })
+        .where(eq(SessionTable.id, session.id))
+        .run()
+        .pipe(Effect.orDie)
+      yield* insertRecoveryRow(built.db, session.id, runID)
+      const { app, sessions } = yield* bootNext(built, session, tool)
+      yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
+      // Joins a drain if the notice started one; a worker keeps its notice until its own turn takes it.
+      yield* sessions.wait(session.id)
+
+      expect(yield* codeModeNotices(sessions, session.id)).toHaveLength(0)
+      // The notice is still admitted for the worker's own turn to pick up.
+      const admitted = yield* built.db
+        .select({ id: SessionInboxTable.id })
+        .from(SessionInboxTable)
+        .where(eq(SessionInboxTable.session_id, session.id))
+        .all()
+        .pipe(Effect.orDie)
+      expect(admitted).toHaveLength(1)
     }),
   )
 
