@@ -135,7 +135,9 @@ export const baseTranscript = (input: {
   }
 }
 
-const mimeToModality = (mime: string) => {
+// MIME types are case-insensitive, and MCP servers can report them in any case.
+const mimeToModality = (input: string) => {
+  const mime = input.toLowerCase()
   if (mime.startsWith("image/")) return "image"
   if (mime.startsWith("audio/")) return "audio"
   if (mime.startsWith("video/")) return "video"

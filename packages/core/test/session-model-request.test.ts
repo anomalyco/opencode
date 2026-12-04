@@ -59,6 +59,40 @@ describe("SessionModelRequest.unsupportedParts", () => {
     })
   })
 
+  test("matches MIME types case-insensitively", () => {
+    const messages = unsupportedParts(
+      [
+        Message.user([{ type: "media", media: Media.base64("JVBERg==", "Application/PDF"), filename: "document.pdf" }]),
+        Message.tool(
+          ToolResultPart.make({
+            id: "call_1",
+            name: "chart",
+            result: {
+              type: "content",
+              value: [{ type: "file", uri: "data:IMAGE/PNG;base64,aGVsbG8=", mime: "IMAGE/PNG", name: "chart.png" }],
+            },
+          }),
+        ),
+      ],
+      capabilities(["text"]),
+    )
+
+    expect(messages[0]?.content).toEqual([
+      TextPart.make('ERROR: Cannot read "document.pdf" (this model does not support pdf input). Inform the user.'),
+    ])
+    expect(messages[1]?.content[0]).toMatchObject({
+      result: {
+        type: "content",
+        value: [
+          {
+            type: "text",
+            text: 'ERROR: Cannot read "chart.png" (this model does not support image input). Inform the user.',
+          },
+        ],
+      },
+    })
+  })
+
   test("replaces images xAI cannot decode and keeps png, jpeg and webp", () => {
     const image = (mime: string, name: string) => ({
       type: "media" as const,
