@@ -224,6 +224,17 @@ const watch = (runID: string | undefined, response: Response, signal: AbortSigna
   return watched
 }
 
+/** Whether any run still watches a response whose body can deliver data, whether or not the script still holds it. */
+export const hasWatchedResponse = () => {
+  for (const tracked of liveResponses.values()) {
+    for (const ref of tracked) {
+      const response = ref.deref()
+      if (response !== undefined && liveBody(response)) return true
+    }
+  }
+  return false
+}
+
 /** Whether a run holds a fetch response whose body can still deliver data, which a snapshot cannot keep. */
 export const holdsLiveResponse = (runID: string) => {
   const tracked = liveResponses.get(runID)

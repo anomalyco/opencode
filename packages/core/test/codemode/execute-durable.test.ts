@@ -1018,7 +1018,7 @@ describe("execute as a durable tool", () => {
       },
     })
     const first = slow()
-    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner, true)
     try {
       const url = `http://127.0.0.1:${server.port}/`
       const data = startData(
@@ -1033,11 +1033,11 @@ describe("execute as a durable tool", () => {
         ),
       )
       await first.called
-      // The script no longer holds the response; its unread body may still be alive in the host.
-      Bun.gc(true)
-      expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+      // The script no longer holds the response; a handoff must not let its host body block the save.
+      expect(await run(CodeModeTool.suspendAll, store)).toBe(true)
+      expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
       const resumed = await run(
-        executeTool(registration("slow", idempotent(unreached)), first.runner).phases.wait(data, context),
+        executeTool(registration("slow", idempotent(unreached)), first.runner, true).phases.wait(data, context),
         store,
       )
       expect(resumed.output.output).toBe("1")
