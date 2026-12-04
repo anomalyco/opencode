@@ -1399,6 +1399,10 @@ async function addCustomProvider(
   const baseURL = typeof answer.baseURL === "string" ? answer.baseURL.trim() : ""
   const apiKey = typeof answer.apiKey === "string" ? answer.apiKey.trim() : ""
   if (!id || !baseURL) return
+  if ((data.location.provider.list(location) ?? []).some((provider) => provider.id === id)) {
+    toast.show({ variant: "error", message: `Provider ${id} already exists` })
+    return
+  }
 
   await client.api.experimental.config
     .update({

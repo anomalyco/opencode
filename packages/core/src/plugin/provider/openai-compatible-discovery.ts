@@ -42,7 +42,9 @@ export const Plugin = define<Scope.Scope | HttpClient.HttpClient | Config.Servic
         Effect.flatMap(HttpClientResponse.schemaBodyJson(ModelsResponse)),
         Effect.timeout(REQUEST_TIMEOUT),
       )
-      const models = response.data.map((model) => model.id).filter((id) => id.length > 0).toSorted((a, b) => a.localeCompare(b))
+      const models = [...new Set(response.data.flatMap((model) => (model.id.length > 0 ? [model.id] : [])))].toSorted((a, b) =>
+        a.localeCompare(b),
+      )
       const previous = loaded.get(providerID)?.models ?? []
       loaded.set(providerID, { models, stale: previous.filter((id) => !models.includes(id)) })
     })
