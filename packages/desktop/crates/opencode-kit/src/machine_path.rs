@@ -1,8 +1,10 @@
-//! Machine paths: a file on one of the computers paired with the server, as the agent names it,
-//! `<machine>:<absolute path>` (`lnx:/home/kit/out.mp4`, `win:C:\Users\kit\a.png`, `mac:~/a.png`).
-//! Mirrors the server's `EnvironmentPath.parse`: the machine's name is `[a-z][a-z0-9-]{1,62}`, so a
-//! drive (`C:`) is never one, and not `local`; the rest starts at a root (`/`, `~`, a drive or
-//! `\`) and isn't URL-like (`//`).
+//! Machine paths: a file on one of the computers paired with the server, or in one of its
+//! workspaces, as the agent names it, `<machine>:<absolute path>` (`lnx:/home/kit/out.mp4`,
+//! `win:C:\Users\kit\a.png`, `mac:~/a.png`, `wrk_01JQ:/workspace/a.txt`).
+//! Mirrors `parseMachinePath` (`packages/util/src/path.ts`): the machine's name is
+//! `[a-z][a-z0-9-]{1,62}`, so a drive (`C:`) is never one, and not `local`, or a workspace's
+//! `wrk_[A-Za-z0-9_-]+`; the rest starts at a root as the server roots them (`/`, `~`, `~/`, and
+//! on a machine also a drive or `~\`) and never with two slashes (`//`, `\\`: URL-like or UNC).
 
 /// A machine path split at its machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +21,11 @@ pub fn parse(value: &str) -> Option<MachinePath<'_>> {
     let named = (2..=63).contains(&b.len())
         && b[0].is_ascii_lowercase()
         && b[1..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-');
-    (named && machine != "local" && !path.starts_with("//") && rooted(path)).then_some(MachinePath { machine, path })
+    let workspace = machine
+        .strip_prefix("wrk_")
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'));
+    let unc = path.as_bytes().get(..2).is_some_and(|s| s.iter().all(|c| matches!(c, b'/' | b'\\')));
+    ((workspace || named && machine != "local") && !unc && rooted(path, workspace)).then_some(MachinePath { machine, path })
 }
 
 /// Whether `value` is a machine path.
@@ -35,9 +41,9 @@ pub fn canonical(value: &str) -> Option<String> {
     Some(format!("{}:{path}", p.machine))
 }
 
-/// `/`, `\`, `~` (`~/`, `~\`) or a drive (`C:\`, `C:/`).
-fn rooted(path: &str) -> bool {
-    path.starts_with(['/', '\\']) || path == "~" || path.starts_with("~/") || path.starts_with("~\\") || drive(path)
+/// `/` or `~` (`~/`), and on a machine also `~\` or a drive (`C:\`, `C:/`).
+fn rooted(path: &str, workspace: bool) -> bool {
+    path.starts_with('/') || path == "~" || path.starts_with("~/") || !workspace && (path.starts_with("~\\") || drive(path))
 }
 
 fn drive(path: &str) -> bool {
