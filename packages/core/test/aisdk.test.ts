@@ -427,10 +427,9 @@ it.effect("closes the open AI SDK reasoning part when the next one starts", () =
 
     const resolved = yield* aisdk.model(model("@ai-sdk/gateway"))
     const events = Array.from(
-      yield* AI.stream(ai.request({ model: resolved, prompt: "Think" })).pipe(
-        Stream.runCollect,
-        Effect.provide(client),
-      ),
+      yield* ai
+        .stream(ai.request({ model: resolved, prompt: "Think" }))
+        .pipe(Stream.runCollect, Effect.provide(client)),
     )
 
     expect(events.filter((event) => event.type.startsWith("reasoning-"))).toEqual([
@@ -472,10 +471,9 @@ it.effect("normalizes repeated, reopened, and overlapping AI SDK fragment bounda
 
     const resolved = yield* aisdk.model(model("@ai-sdk/gateway"))
     const events = Array.from(
-      yield* AI.stream(ai.request({ model: resolved, prompt: "Think" })).pipe(
-        Stream.runCollect,
-        Effect.provide(client),
-      ),
+      yield* ai
+        .stream(ai.request({ model: resolved, prompt: "Think" }))
+        .pipe(Stream.runCollect, Effect.provide(client)),
     )
 
     expect(
@@ -691,7 +689,7 @@ it.effect("does not treat SSE comment heartbeats as model progress", () =>
         fetch: customFetch,
       }),
     )
-    const result = yield* AI.generate(ai.request({ model: resolved, prompt: "Hello" })).pipe(
+    const result = yield* ai.generate(ai.request({ model: resolved, prompt: "Hello" })).pipe(
       Effect.provide(client),
       Effect.result,
       Effect.ensuring(
@@ -751,7 +749,7 @@ testEffect(Layer.empty).effect("sends AI SDK requests through the embedder's fet
       const resolved = yield* aisdk.model(
         model("@ai-sdk/openai-compatible", { apiKey: "test", baseURL: "https://example.test/v1" }),
       )
-      return yield* AI.generate(ai.request({ model: resolved, prompt: "Hello" })).pipe(Effect.provide(client))
+      return yield* ai.generate(ai.request({ model: resolved, prompt: "Hello" })).pipe(Effect.provide(client))
     }).pipe(
       Effect.provide(
         AppNodeBuilder.build(AISDK.node, [LayerNodePlatform.httpFetch.replace(LayerNodePlatform.fetchLayer(embedder))]),
@@ -780,23 +778,25 @@ it.effect("routes AI SDK requests and responses through HTTP hook middleware", (
       ),
     )
     const seen: string[] = []
-    const events = yield* AI.stream(ai.request({ model: resolved, prompt: "Hello" }), {
-      http: (request, handler) =>
-        Effect.gen(function* () {
-          // Read the body twice the way session hooks do, to prove it is not a single-use stream.
-          const first = yield* HttpClientRequest.toWeb(request)
-          const second = yield* HttpClientRequest.toWeb(request)
-          seen.push(`${request.method} ${request.url}`)
-          seen.push(yield* Effect.promise(() => first.text()))
-          seen.push(yield* Effect.promise(() => second.text()))
-          const upstream = yield* handler(HttpClientRequest.setHeader(request, "x-hook", "applied"))
-          seen.push(`status ${upstream.status}`)
-          return HttpClientResponse.fromWeb(
-            upstream.request,
-            new Response(chatChunk("rewritten"), { headers: { "content-type": "text/event-stream" } }),
-          )
-        }),
-    }).pipe(Stream.runCollect, Effect.provide(client))
+    const events = yield* ai
+      .stream(ai.request({ model: resolved, prompt: "Hello" }), {
+        http: (request, handler) =>
+          Effect.gen(function* () {
+            // Read the body twice the way session hooks do, to prove it is not a single-use stream.
+            const first = yield* HttpClientRequest.toWeb(request)
+            const second = yield* HttpClientRequest.toWeb(request)
+            seen.push(`${request.method} ${request.url}`)
+            seen.push(yield* Effect.promise(() => first.text()))
+            seen.push(yield* Effect.promise(() => second.text()))
+            const upstream = yield* handler(HttpClientRequest.setHeader(request, "x-hook", "applied"))
+            seen.push(`status ${upstream.status}`)
+            return HttpClientResponse.fromWeb(
+              upstream.request,
+              new Response(chatChunk("rewritten"), { headers: { "content-type": "text/event-stream" } }),
+            )
+          }),
+      })
+      .pipe(Stream.runCollect, Effect.provide(client))
 
     expect(sent).toHaveLength(1)
     expect(sent[0]?.url).toBe("https://example.test/v1/chat/completions")
@@ -824,10 +824,9 @@ it.effect("sends AI SDK requests directly when no HTTP hook middleware is attach
         { preconnect: fetch.preconnect },
       ),
     )
-    const events = yield* AI.stream(ai.request({ model: resolved, prompt: "Hello" })).pipe(
-      Stream.runCollect,
-      Effect.provide(client),
-    )
+    const events = yield* ai
+      .stream(ai.request({ model: resolved, prompt: "Hello" }))
+      .pipe(Stream.runCollect, Effect.provide(client))
     expect(bodies).toHaveLength(1)
     expect(typeof bodies[0]).toBe("string")
     expect(
@@ -863,10 +862,9 @@ it.effect("fails with a retryable transport error when response headers time out
         fetch: customFetch,
       }),
     )
-    const error = yield* AI.generate(ai.request({ model: resolved, prompt: "Hello" })).pipe(
-      Effect.provide(client),
-      Effect.flip,
-    )
+    const error = yield* ai
+      .generate(ai.request({ model: resolved, prompt: "Hello" }))
+      .pipe(Effect.provide(client), Effect.flip)
 
     expect(error.reason).toMatchObject({
       _tag: "Transport",
@@ -896,10 +894,9 @@ it.effect("emits malformed AI SDK tool input without executing it", () =>
 
     const resolved = yield* aisdk.model(model("test-ai-sdk"))
     const events = Array.from(
-      yield* AI.stream(ai.request({ model: resolved, prompt: "Lookup" })).pipe(
-        Stream.runCollect,
-        Effect.provide(client),
-      ),
+      yield* ai
+        .stream(ai.request({ model: resolved, prompt: "Lookup" }))
+        .pipe(Stream.runCollect, Effect.provide(client)),
     )
 
     expect(events.find((event) => event.type === "tool-input-error")).toMatchObject({
@@ -936,10 +933,9 @@ it.effect("keeps malformed provider-executed AI SDK input terminal", () =>
     })
 
     const resolved = yield* aisdk.model(model("hosted-test-ai-sdk"))
-    const error = yield* AI.generate(ai.request({ model: resolved, prompt: "Search" })).pipe(
-      Effect.provide(client),
-      Effect.flip,
-    )
+    const error = yield* ai
+      .generate(ai.request({ model: resolved, prompt: "Search" }))
+      .pipe(Effect.provide(client), Effect.flip)
 
     expect(error).toBeInstanceOf(AIError)
     expect(error.message).toContain("Invalid JSON input for aisdk tool call web_search")
@@ -964,10 +960,9 @@ const streamFailure = (failure: unknown, streamed = false) =>
       }
     })
     const resolved = yield* aisdk.model(model("test-ai-sdk"))
-    return yield* AI.generate(ai.request({ model: resolved, prompt: "Hello" })).pipe(
-      Effect.provide(client),
-      Effect.flip,
-    )
+    return yield* ai
+      .generate(ai.request({ model: resolved, prompt: "Hello" }))
+      .pipe(Effect.provide(client), Effect.flip)
   })
 
 it.effect("preserves non-empty AI SDK error messages", () =>

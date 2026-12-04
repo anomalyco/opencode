@@ -2,14 +2,13 @@ import { describe, expect, test } from "bun:test"
 import { mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { AIError, Media, Message } from "../src/effect.js"
 import { SpeechEvent } from "../src/experimental.js"
-import { RequestExecutor } from "../src/route/executor.js"
-import { AI } from "../src/index.js"
+import { AI, type RunOptions, tool, ai } from "../src/index.js"
 import { AssemblyAI, OpenAI, XAI } from "../src/providers.js"
-import { handlerLayer, json } from "./lib/http.js"
+import { handlerFetch, json } from "./lib/http.js"
 import { finishChunk, toolCallChunk } from "./lib/openai-chunks.js"
 import { sseEvents } from "./lib/sse.js"
 
@@ -33,110 +32,104 @@ const chatBody = sseEvents(
  * chat completions that send one text delta and never finish.
  */
 const executor = (seen: Array<string>) =>
-  RequestExecutor.layer.pipe(
-    Layer.provide(
-      handlerLayer((input) =>
-        Effect.gen(function* () {
-          const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-          seen.push(web.url)
-          if (web.url.endsWith("/images/generations"))
-            return JSON.parse(input.text).stream === true
-              ? input.respond(
-                  sseEvents(
-                    {
-                      type: "image_generation.partial_image",
-                      b64_json: "AQ==",
-                      partial_image_index: 0,
-                      output_format: "png",
-                    },
-                    { type: "image_generation.completed", b64_json: "AQID", output_format: "png" },
-                  ),
-                  { headers: { "content-type": "text/event-stream" } },
-                )
-              : input.respond(JSON.stringify({ data: [{ b64_json: "AQID" }], output_format: "png" }), {
-                  headers: { "content-type": "application/json" },
-                })
-          if (web.url.startsWith("https://slow.test"))
-            return input.respond(
-              new ReadableStream({
-                start: (controller) =>
-                  controller.enqueue(
-                    new TextEncoder().encode(
-                      `data: ${JSON.stringify({ choices: [{ delta: { content: "Hello" } }] })}\n\n`,
-                    ),
-                  ),
-              }),
+  handlerFetch((input) =>
+    Effect.gen(function* () {
+      const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+      seen.push(web.url)
+      if (web.url.endsWith("/images/generations"))
+        return JSON.parse(input.text).stream === true
+          ? input.respond(
+              sseEvents(
+                {
+                  type: "image_generation.partial_image",
+                  b64_json: "AQ==",
+                  partial_image_index: 0,
+                  output_format: "png",
+                },
+                { type: "image_generation.completed", b64_json: "AQID", output_format: "png" },
+              ),
               { headers: { "content-type": "text/event-stream" } },
             )
-          if (web.url.endsWith("/chat/completions"))
-            return input.respond(chatBody, { headers: { "content-type": "text/event-stream" } })
-          if (web.url.endsWith("/audio/speech"))
-            return JSON.parse(input.text).stream_format === "sse"
-              ? input.respond(
-                  sseEvents(
-                    { type: "speech.audio.delta", audio: "AQI=" },
-                    { type: "speech.audio.delta", audio: "Aw==" },
-                    { type: "speech.audio.done", usage: { input_tokens: 4, output_tokens: 8, total_tokens: 12 } },
-                  ),
-                  { headers: { "content-type": "text/event-stream" } },
-                )
-              : input.respond(Uint8Array.from([1, 2, 3]), { headers: { "content-type": "audio/pcm" } })
-          if (web.url.endsWith("/audio/transcriptions"))
-            return input.text.includes('name="stream"')
-              ? input.respond(
-                  sseEvents(
-                    { type: "transcript.text.delta", delta: "Hello" },
-                    { type: "transcript.text.delta", delta: " there." },
-                    { type: "transcript.text.done", text: "Hello there." },
-                  ),
-                  { headers: { "content-type": "text/event-stream" } },
-                )
-              : input.respond(JSON.stringify({ text: "Hello there." }), {
-                  headers: { "content-type": "application/json" },
-                })
-          if (web.url.endsWith("/v2/transcript"))
-            return input.respond(JSON.stringify({ id: "tr_1", status: "queued" }), {
+          : input.respond(JSON.stringify({ data: [{ b64_json: "AQID" }], output_format: "png" }), {
               headers: { "content-type": "application/json" },
             })
-          if (web.url.endsWith("/v2/transcript/tr_1")) {
-            const polls = seen.filter((url) => url.endsWith("/v2/transcript/tr_1")).length
-            return input.respond(
-              JSON.stringify(
-                polls === 1
-                  ? { id: "tr_1", status: "processing" }
-                  : { id: "tr_1", status: "completed", text: "Hello there." },
+      if (web.url.startsWith("https://slow.test"))
+        return input.respond(
+          new ReadableStream({
+            start: (controller) =>
+              controller.enqueue(
+                new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "Hello" } }] })}\n\n`),
               ),
-              { headers: { "content-type": "application/json" } },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      if (web.url.endsWith("/chat/completions"))
+        return input.respond(chatBody, { headers: { "content-type": "text/event-stream" } })
+      if (web.url.endsWith("/audio/speech"))
+        return JSON.parse(input.text).stream_format === "sse"
+          ? input.respond(
+              sseEvents(
+                { type: "speech.audio.delta", audio: "AQI=" },
+                { type: "speech.audio.delta", audio: "Aw==" },
+                { type: "speech.audio.done", usage: { input_tokens: 4, output_tokens: 8, total_tokens: 12 } },
+              ),
+              { headers: { "content-type": "text/event-stream" } },
             )
-          }
-          if (web.url.endsWith("/videos/generations"))
-            return input.respond(JSON.stringify({ request_id: "req_1" }), {
+          : input.respond(Uint8Array.from([1, 2, 3]), { headers: { "content-type": "audio/pcm" } })
+      if (web.url.endsWith("/audio/transcriptions"))
+        return input.text.includes('name="stream"')
+          ? input.respond(
+              sseEvents(
+                { type: "transcript.text.delta", delta: "Hello" },
+                { type: "transcript.text.delta", delta: " there." },
+                { type: "transcript.text.done", text: "Hello there." },
+              ),
+              { headers: { "content-type": "text/event-stream" } },
+            )
+          : input.respond(JSON.stringify({ text: "Hello there." }), {
               headers: { "content-type": "application/json" },
             })
-          if (web.url.endsWith("/videos/req_1")) {
-            const polls = seen.filter((url) => url.endsWith("/videos/req_1")).length
-            return input.respond(
-              JSON.stringify(
-                polls === 1
-                  ? { status: "pending", progress: 50 }
-                  : { status: "done", video: { url: "https://vidgen.x.ai/out.mp4" } },
-              ),
-              { headers: { "content-type": "application/json" } },
-            )
-          }
-          return input.respond(JSON.stringify({ error: { message: "not found" } }), {
-            status: 404,
-            headers: { "content-type": "application/json" },
-          })
-        }),
-      ),
-    ),
+      if (web.url.endsWith("/v2/transcript"))
+        return input.respond(JSON.stringify({ id: "tr_1", status: "queued" }), {
+          headers: { "content-type": "application/json" },
+        })
+      if (web.url.endsWith("/v2/transcript/tr_1")) {
+        const polls = seen.filter((url) => url.endsWith("/v2/transcript/tr_1")).length
+        return input.respond(
+          JSON.stringify(
+            polls === 1
+              ? { id: "tr_1", status: "processing" }
+              : { id: "tr_1", status: "completed", text: "Hello there." },
+          ),
+          { headers: { "content-type": "application/json" } },
+        )
+      }
+      if (web.url.endsWith("/videos/generations"))
+        return input.respond(JSON.stringify({ request_id: "req_1" }), {
+          headers: { "content-type": "application/json" },
+        })
+      if (web.url.endsWith("/videos/req_1")) {
+        const polls = seen.filter((url) => url.endsWith("/videos/req_1")).length
+        return input.respond(
+          JSON.stringify(
+            polls === 1
+              ? { status: "pending", progress: 50 }
+              : { status: "done", video: { url: "https://vidgen.x.ai/out.mp4" } },
+          ),
+          { headers: { "content-type": "application/json" } },
+        )
+      }
+      return input.respond(JSON.stringify({ error: { message: "not found" } }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      })
+    }),
   )
 
 describe("AI promise client", () => {
   test("generates text, images, and streams over one managed runtime, and queues images", async () => {
     const seen: Array<string> = []
-    const ai = AI.make({ layer: executor(seen) })
+    const ai = AI.make({ fetch: executor(seen) })
 
     const request = ai.request({
       model: openai.model("gpt-4o-mini", { api: "chat-completions" }),
@@ -157,7 +150,7 @@ describe("AI promise client", () => {
     })
     expect(image.images[0]).toBeInstanceOf(Media.Asset)
     expect(image.images[0].mediaType).toBe("image/png")
-    expect(await ai.run(image.images[0].bytes())).toEqual(Uint8Array.from([1, 2, 3]))
+    expect(await ai.bytes(image.images[0])).toEqual(Uint8Array.from([1, 2, 3]))
     const requested = await ai.image.generate(
       ai.image.request({ model: openai.model("gpt-image-2", { api: "openai-images" }), prompt: "A lighthouse" }),
     )
@@ -201,7 +194,7 @@ describe("AI promise client", () => {
 
   test("starts video jobs and reads their status and result by token over the same runtime", async () => {
     const seen: Array<string> = []
-    const ai = AI.make({ layer: executor(seen) })
+    const ai = AI.make({ fetch: executor(seen) })
     const model = xai.model("grok-imagine-video-1.5", { api: "xai-video" })
 
     const job = await ai.video.start({ model, prompt: "A kite" })
@@ -229,7 +222,7 @@ describe("AI promise client", () => {
 
   test("rejects image job calls on an inline route without a request", async () => {
     const seen: Array<string> = []
-    const ai = AI.make({ layer: executor(seen) })
+    const ai = AI.make({ fetch: executor(seen) })
     const model = openai.model("gpt-image-2", { api: "openai-images" })
     const reasons = await Promise.all(
       [
@@ -252,8 +245,8 @@ describe("AI promise client", () => {
 
   test("forwards per-call options to generate, stream, and loop, and checks compaction support", async () => {
     const seen: Array<string> = []
-    const ai = AI.make({ layer: executor([]) })
-    const options: AI.RunOptions = {
+    const ai = AI.make({ fetch: executor([]) })
+    const options: RunOptions = {
       middleware: async (request, next) => {
         seen.push(request.url)
         return next(request)
@@ -274,7 +267,7 @@ describe("AI promise client", () => {
   })
 
   test("exposes a generation's snapshot and terminal state", async () => {
-    const ai = AI.make({ layer: executor([]) })
+    const ai = AI.make({ fetch: executor([]) })
     const generation = await ai.experimental.transcription.start({ model: assemblyai, audio })
     expect(generation.snapshot).toEqual({ id: "tr_1", status: "running" })
     expect(generation.terminal).toBe(false)
@@ -285,7 +278,7 @@ describe("AI promise client", () => {
   })
 
   test("observes a started generation's events and fetches its result", async () => {
-    const ai = AI.make({ layer: executor([]) })
+    const ai = AI.make({ fetch: executor([]) })
     const generation = await ai.experimental.transcription.start({ model: assemblyai, audio })
 
     const events: Array<string> = []
@@ -297,7 +290,7 @@ describe("AI promise client", () => {
   })
 
   test("reads, writes, and decodes assets without leaving promises", async () => {
-    const ai = AI.make({ layer: executor([]) })
+    const ai = AI.make({ fetch: executor([]) })
     const dir = await mkdtemp(join(tmpdir(), "ai-promise-"))
     try {
       const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
@@ -322,7 +315,7 @@ describe("AI promise client", () => {
   })
 
   test("generates, streams, and starts transcriptions over the same runtime", async () => {
-    const ai = AI.make({ layer: executor([]) })
+    const ai = AI.make({ fetch: executor([]) })
     const audio = Media.url("https://audio.test/hello.mp3")
     const bytes = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33]), "audio/mpeg")
 
@@ -353,23 +346,23 @@ describe("AI promise client", () => {
   })
 
   test("generates and streams speech over the same runtime", async () => {
-    const ai = AI.make({ layer: executor([]) })
+    const ai = AI.make({ fetch: executor([]) })
     const model = openai.model("gpt-4o-mini-tts", { api: "openai-speech" })
 
     const response = await ai.experimental.speech.generate({ model, text: "Hello", voice: "coral", format: "pcm" })
-    expect(await ai.run(response.audio.bytes())).toEqual(Uint8Array.from([1, 2, 3]))
+    expect(await ai.bytes(response.audio)).toEqual(Uint8Array.from([1, 2, 3]))
 
     const events: Array<SpeechEvent> = []
     for await (const event of ai.experimental.speech.stream({ model, text: "Hello", voice: "coral" }))
       events.push(event)
     expect(events.map((event) => event.type)).toEqual(["audio-delta", "audio-delta", "finish"])
     const finish = events.find((event) => event.type === "finish")
-    expect(await ai.run(finish!.audio.bytes())).toEqual(Uint8Array.from([1, 2, 3]))
+    expect(await ai.bytes(finish!.audio)).toEqual(Uint8Array.from([1, 2, 3]))
     await ai.dispose()
   })
 
   test("rethrows AIError unchanged and honors abort signals", async () => {
-    const ai = AI.make({ layer: executor([]) })
+    const ai = AI.make({ fetch: executor([]) })
 
     const failure = await ai
       .generate(ai.request({ model: openai.model("gpt-5"), prompt: "Hello" }))
@@ -403,7 +396,7 @@ describe("AI promise client", () => {
   })
 
   test("aborted calls reject and aborted streams throw with the signal's reason", async () => {
-    const ai = AI.make({ layer: executor([]) })
+    const ai = AI.make({ fetch: executor([]) })
     const slow = OpenAI.openai({ apiKey: "test", baseURL: "https://slow.test/v1" }).model("gpt-4o-mini", {
       api: "chat-completions",
     })
@@ -411,7 +404,9 @@ describe("AI promise client", () => {
     aborted.abort()
     const reason = new Error("mine")
 
-    const rejected = await ai.run(Effect.never, { signal: aborted.signal }).catch((error: unknown) => error)
+    const rejected = await ai
+      .generate({ model: slow, prompt: "Hello" }, { signal: aborted.signal })
+      .catch((error: unknown) => error)
     expect(rejected).toBe(aborted.signal.reason)
     expect(rejected).toMatchObject({ name: "AbortError" })
 
@@ -461,7 +456,7 @@ describe("AI promise client", () => {
   })
 
   test("breaking out of an abortable stream cleans up without throwing", async () => {
-    const ai = AI.make({ layer: executor([]) })
+    const ai = AI.make({ fetch: executor([]) })
     const slow = OpenAI.openai({ apiKey: "test", baseURL: "https://slow.test/v1" }).model("gpt-4o-mini", {
       api: "chat-completions",
     })
@@ -480,28 +475,24 @@ describe("AI promise client", () => {
   test("loops with async tools and sends rejections back to the model as error results", async () => {
     const bodies: Array<string> = []
     const ai = AI.make({
-      layer: RequestExecutor.layer.pipe(
-        Layer.provide(
-          handlerLayer((input) => {
-            bodies.push(input.text)
-            return Effect.succeed(
-              input.respond(
-                bodies.length === 1
-                  ? sseEvents(
-                      toolCallChunk("call-1", "read_file", JSON.stringify({ path: "a.txt" })),
-                      toolCallChunk("call-2", "read_file", JSON.stringify({ path: "missing.txt" }), 1),
-                      toolCallChunk("call-3", "read_file", JSON.stringify({ path: "empty.txt" }), 2),
-                      finishChunk("tool_calls"),
-                    )
-                  : chatBody,
-                { headers: { "content-type": "text/event-stream" } },
-              ),
-            )
-          }),
-        ),
-      ),
+      fetch: handlerFetch((input) => {
+        bodies.push(input.text)
+        return Effect.succeed(
+          input.respond(
+            bodies.length === 1
+              ? sseEvents(
+                  toolCallChunk("call-1", "read_file", JSON.stringify({ path: "a.txt" })),
+                  toolCallChunk("call-2", "read_file", JSON.stringify({ path: "missing.txt" }), 1),
+                  toolCallChunk("call-3", "read_file", JSON.stringify({ path: "empty.txt" }), 2),
+                  finishChunk("tool_calls"),
+                )
+              : chatBody,
+            { headers: { "content-type": "text/event-stream" } },
+          ),
+        )
+      }),
     })
-    const read_file = AI.tool({
+    const read_file = tool({
       name: "read_file",
       description: "Read a file.",
       input: Schema.Struct({ path: Schema.String }),
@@ -539,25 +530,21 @@ describe("AI promise client", () => {
 
   test("collects a stream and a loop into their final results", async () => {
     const ai = AI.make({
-      layer: RequestExecutor.layer.pipe(
-        Layer.provide(
-          handlerLayer((input) =>
-            Effect.succeed(
-              input.respond(
-                JSON.parse(input.text).messages.some((message: { role: string }) => message.role === "tool")
-                  ? chatBody
-                  : sseEvents(
-                      toolCallChunk("call-1", "read_file", JSON.stringify({ path: "a.txt" })),
-                      finishChunk("tool_calls"),
-                    ),
-                { headers: { "content-type": "text/event-stream" } },
-              ),
-            ),
+      fetch: handlerFetch((input) =>
+        Effect.succeed(
+          input.respond(
+            JSON.parse(input.text).messages.some((message: { role: string }) => message.role === "tool")
+              ? chatBody
+              : sseEvents(
+                  toolCallChunk("call-1", "read_file", JSON.stringify({ path: "a.txt" })),
+                  finishChunk("tool_calls"),
+                ),
+            { headers: { "content-type": "text/event-stream" } },
           ),
         ),
       ),
     })
-    const read_file = AI.tool({
+    const read_file = tool({
       name: "read_file",
       description: "Read a file.",
       input: Schema.Struct({ path: Schema.String }),
@@ -580,18 +567,14 @@ describe("AI promise client", () => {
 
   test("generates a decoded object", async () => {
     const ai = AI.make({
-      layer: RequestExecutor.layer.pipe(
-        Layer.provide(
-          handlerLayer((input) =>
-            Effect.succeed(
-              input.respond(
-                sseEvents(
-                  toolCallChunk("call-1", "generate_object", JSON.stringify({ city: "Paris" })),
-                  finishChunk("tool_calls"),
-                ),
-                { headers: { "content-type": "text/event-stream" } },
-              ),
+      fetch: handlerFetch((input) =>
+        Effect.succeed(
+          input.respond(
+            sseEvents(
+              toolCallChunk("call-1", "generate_object", JSON.stringify({ city: "Paris" })),
+              finishChunk("tool_calls"),
             ),
+            { headers: { "content-type": "text/event-stream" } },
           ),
         ),
       ),
@@ -611,26 +594,22 @@ describe("AI promise client", () => {
     const checkpoint = { type: "compaction", id: "cmp_1", encrypted_content: "opaque" }
     const paths: Array<string> = []
     const ai = AI.make({
-      layer: RequestExecutor.layer.pipe(
-        Layer.provide(
-          handlerLayer((input) =>
-            Effect.gen(function* () {
-              const path = new URL((yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)).url).pathname
-              paths.push(path)
-              if (path === "/v1/responses/compact")
-                return json(input, {
-                  object: "response.compaction",
-                  output: [checkpoint],
-                  usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 },
-                })
-              expect(JSON.parse(input.text).input.at(-1)).toEqual({ type: "compaction_trigger" })
-              return input.respond(
-                sseEvents({ type: "response.completed", response: { id: "resp_1", output: [checkpoint] } }),
-                { headers: { "content-type": "text/event-stream" } },
-              )
-            }),
-          ),
-        ),
+      fetch: handlerFetch((input) =>
+        Effect.gen(function* () {
+          const path = new URL((yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)).url).pathname
+          paths.push(path)
+          if (path === "/v1/responses/compact")
+            return json(input, {
+              object: "response.compaction",
+              output: [checkpoint],
+              usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 },
+            })
+          expect(JSON.parse(input.text).input.at(-1)).toEqual({ type: "compaction_trigger" })
+          return input.respond(
+            sseEvents({ type: "response.completed", response: { id: "resp_1", output: [checkpoint] } }),
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        }),
       ),
     })
     const request = ai.request({ model: openai.model("gpt-5"), prompt: "Hello" })
@@ -654,9 +633,9 @@ describe("AI promise client", () => {
   })
 
   test("the default client is created lazily", () => {
-    expect(typeof AI.ai.generate).toBe("function")
-    expect(typeof AI.ai.image.generate).toBe("function")
-    expect(typeof AI.ai.video.start).toBe("function")
-    expect(typeof AI.ai.experimental.speech.generate).toBe("function")
+    expect(typeof ai.generate).toBe("function")
+    expect(typeof ai.image.generate).toBe("function")
+    expect(typeof ai.video.start).toBe("function")
+    expect(typeof ai.experimental.speech.generate).toBe("function")
   })
 })

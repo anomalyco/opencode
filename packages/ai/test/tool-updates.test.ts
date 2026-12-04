@@ -12,7 +12,7 @@ import {
   type LLMRequest,
 } from "../src/effect.js"
 import { toDefinitions } from "../src/tool.js"
-import { AI } from "../src/index.js"
+import { PromiseAPI } from "./lib/promise-api.js"
 import { Gemini } from "../src/protocols/gemini.js"
 import { TestLLM } from "../src/testing.js"
 import { Auth } from "../src/route/auth.js"
@@ -307,7 +307,7 @@ describe("ai.loop", () => {
         ),
         TestLLM.text("Done.", "text-1"),
       )
-      const removeMe = AI.tool({
+      const removeMe = PromiseAPI.tool({
         name: "remove_me",
         description: "Removed before the model calls it.",
         input: Schema.Struct({}),

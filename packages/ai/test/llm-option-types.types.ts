@@ -10,7 +10,7 @@ import {
   type RequestOptions,
 } from "../src/effect.js"
 import type { Service } from "../src/ai.js"
-import { AI } from "../src/index.js"
+import { PromiseAPI } from "./lib/promise-api.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 
 interface ExampleOptions {
@@ -109,17 +109,17 @@ void (true satisfies GenerateDynamicObjectValue)
 void (true satisfies StreamObjectValue)
 void (true satisfies LoopObjectValue)
 
-void AI.ai
+void PromiseAPI.ai
   .generate({ model, prompt: "Hello", schema: Schema.Struct({ answer: Schema.String }) })
   .then((response) => response.object.answer satisfies string)
-void AI.ai.generate({ model, prompt: "Hello", providerOptions: { mode: "fast" } })
-void AI.ai.stream({ model, prompt: "Hello", providerOptions: { mode: "thorough" } })
-void AI.ai.generate(AI.ai.request({ model, prompt: "Hello" }))
-void AI.ai.stream(AI.ai.request({ model, prompt: "Hello" }))
+void PromiseAPI.ai.generate({ model, prompt: "Hello", providerOptions: { mode: "fast" } })
+void PromiseAPI.ai.stream({ model, prompt: "Hello", providerOptions: { mode: "thorough" } })
+void PromiseAPI.ai.generate(PromiseAPI.ai.request({ model, prompt: "Hello" }))
+void PromiseAPI.ai.stream(PromiseAPI.ai.request({ model, prompt: "Hello" }))
 // @ts-expect-error Promise direct input keeps the selected model's provider option types.
-void AI.ai.generate({ model, prompt: "Hello", providerOptions: { mode: "slow" } })
+void PromiseAPI.ai.generate({ model, prompt: "Hello", providerOptions: { mode: "slow" } })
 // @ts-expect-error Promise stream input keeps the selected model's provider option types.
-void AI.ai.stream({ model, prompt: "Hello", providerOptions: { mode: "slow" } })
+void PromiseAPI.ai.stream({ model, prompt: "Hello", providerOptions: { mode: "slow" } })
 
 ai.request({ model, system: "Be brief.", prompt: "Hello" })
 ai.request({ model, system: "Be brief.", messages: [] })
@@ -136,12 +136,12 @@ ai.loop({ model, tools: [] })
 // @ts-expect-error Effect structured output takes `prompt` or `messages`, not both.
 ai.generate({ model, prompt: "Hello", messages: [], schema: Schema.String })
 // @ts-expect-error Promise generate needs `prompt` or `messages`.
-void AI.ai.generate({ model })
+void PromiseAPI.ai.generate({ model })
 // @ts-expect-error Promise stream takes `prompt` or `messages`, not both.
-AI.ai.stream({ model, prompt: "Hello", messages: [] })
+PromiseAPI.ai.stream({ model, prompt: "Hello", messages: [] })
 // @ts-expect-error Promise loop takes `prompt` or `messages`, not both.
-AI.ai.loop({ model, prompt: "Hello", messages: [], tools: [] })
-AI.ai.loop({ model, messages: [], tools: [] })
+PromiseAPI.ai.loop({ model, prompt: "Hello", messages: [], tools: [] })
+PromiseAPI.ai.loop({ model, messages: [], tools: [] })
 // Per-request HTTP settings sit under `http`.
 ai.request({ model, prompt: "Hello", http: { headers: { "x-trace": "1" }, timeout: 30_000, fetch: globalThis.fetch } })
 ai.request({ model, prompt: "Hello", http: { timeout: { total: false, headers: 1_000, chunk: 2_000 } } })

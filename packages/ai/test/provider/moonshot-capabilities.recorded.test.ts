@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { AI, ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { Moonshot } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
@@ -38,7 +38,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
       { tags: ["tool", "tool-choice", api === "responses" ? "error" : "usage"] },
       () =>
         Effect.gen(function* () {
-          const generate = AI.generate(
+          const generate = ai.generate(
             ai.request({
               model,
               prompt: "Use get_weather to look up the current weather in Paris.",

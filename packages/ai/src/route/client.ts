@@ -12,7 +12,7 @@ import { sanitizeSurrogates } from "../utils/sanitize.js"
 import * as ProviderShared from "../protocols/shared.js"
 import { ToolSchemaProjection } from "../protocols/utils/tool-schema.js"
 import type { ProviderOptions } from "../schema/index.js"
-import type { LLMRequestInput } from "../llm.js"
+import type { LLMRequestInput } from "../text.js"
 import {
   AIError,
   CompactionResponse,

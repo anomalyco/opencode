@@ -24,15 +24,17 @@ const model = XAI.xai({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).model(
 const channelDriver = (request: ReturnType<typeof ai.request>) =>
   Effect.gen(function* () {
     let driver: WebSocketChannelDriver | undefined
-    yield* AI.generate(request, {
-      webSocket: {
-        execute: (exchange) =>
-          Effect.sync(() => {
-            driver = exchange.driver
-            return { frames: exchange.fallback(), complete: Effect.void }
-          }),
-      },
-    }).pipe(Effect.provide(fixedResponse(sseEvents({ type: "response.completed", response: { id: "http" } }))))
+    yield* ai
+      .generate(request, {
+        webSocket: {
+          execute: (exchange) =>
+            Effect.sync(() => {
+              driver = exchange.driver
+              return { frames: exchange.fallback(), complete: Effect.void }
+            }),
+        },
+      })
+      .pipe(Effect.provide(fixedResponse(sseEvents({ type: "response.completed", response: { id: "http" } }))))
     if (!driver) throw new Error("Expected a WebSocket channel driver")
     return driver
   })
@@ -240,19 +242,21 @@ describe("xAI Responses route", () => {
         open: () =>
           Effect.succeed({ sendText: () => Effect.void, messages: Stream.make(envelope), close: Effect.void }),
       })
-      const error = yield* AI.generate(ai.request({ model, prompt: "Hello" }), { webSocket }).pipe(
-        Effect.provide(
-          AI.layer.pipe(
-            Layer.provide(
-              Layer.succeed(
-                RequestExecutor.Service,
-                RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
+      const error = yield* ai
+        .generate(ai.request({ model, prompt: "Hello" }), { webSocket })
+        .pipe(
+          Effect.provide(
+            AI.layer.pipe(
+              Layer.provide(
+                Layer.succeed(
+                  RequestExecutor.Service,
+                  RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
+                ),
               ),
             ),
           ),
-        ),
-        Effect.flip,
-      )
+          Effect.flip,
+        )
 
       expect(error.reason._tag).toBe("ProviderInternal")
       expect(error.message).toContain("Argument not supported: instructions and previous_response_id together")

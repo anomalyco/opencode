@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { AI, ai } from "../../src/effect.js"
+import { ai } from "../../src/effect.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { Azure, Meta, OpenAI, XAI } from "../../src/providers/index.js"
 import { WebSocketTransport } from "../../src/route/transport/index.js"
@@ -100,10 +100,9 @@ for (const model of [
         open: () => Effect.succeed({ sendText: () => Effect.void, messages: Stream.make(raw), close: Effect.void }),
       })
       for (const options of [{ webSocket }, {}]) {
-        const error = yield* AI.generate(ai.request({ model, prompt: "Hello" }), options).pipe(
-          Effect.provide(fixedResponse(sseEvents(raw))),
-          Effect.flip,
-        )
+        const error = yield* ai
+          .generate(ai.request({ model, prompt: "Hello" }), options)
+          .pipe(Effect.provide(fixedResponse(sseEvents(raw))), Effect.flip)
         expect(error.reason._tag).toBe("UnknownProvider")
         expect(error.message).toBe("Gateway rejected the request")
         expect(error.reason.body).toBe(raw)
@@ -130,10 +129,9 @@ it.effect("retains classification and original error bodies through Meta and gen
         baseURL: "https://responses.example.test/v1",
       }).model("example-model"),
     ]) {
-      const error = yield* AI.generate(ai.request({ model, prompt: "Hello" })).pipe(
-        Effect.provide(fixedResponse(sseEvents(raw.replaceAll("\n", "\ndata: ")))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(ai.request({ model, prompt: "Hello" }))
+        .pipe(Effect.provide(fixedResponse(sseEvents(raw.replaceAll("\n", "\ndata: ")))), Effect.flip)
       expect(error.reason._tag).toBe("ProviderInternal")
       expect(error.message).toBe("server_shutting_down: Server is shutting down. Please retry your request.")
       expect(error.reason.body).toBe(raw)

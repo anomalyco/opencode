@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { AI, ai } from "../../src/effect.js"
+import { ai } from "../../src/effect.js"
 import { Azure } from "../../src/providers.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
@@ -9,7 +9,7 @@ import { dynamicResponse } from "../lib/http.js"
 const send = (model: Parameters<typeof ai.request>[0]["model"]) =>
   Effect.gen(function* () {
     const seen: Array<Request> = []
-    yield* AI.generate(ai.request({ model, prompt: "Hi" })).pipe(
+    yield* ai.generate(ai.request({ model, prompt: "Hi" })).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.gen(function* () {

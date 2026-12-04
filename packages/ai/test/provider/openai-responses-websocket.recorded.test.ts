@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
 import { Socket } from "effect/socket"
-import { AI, ai, Message, ToolRuntime } from "../../src/effect.js"
+import { ai, Message, ToolRuntime } from "../../src/effect.js"
 import {
   WebSocketTransport,
   type ChannelCheckpoint,
@@ -197,7 +197,7 @@ describe("OpenAI Responses WebSocket recorded", () => {
         messages: [...request.messages, first.message, Message.user("Reply exactly: Recovered.")],
       }
       yield* channel.reconnect(true)
-      const rejected = yield* AI.generate(continuation, { webSocket: channel.executor }).pipe(Effect.flip)
+      const rejected = yield* ai.generate(continuation, { webSocket: channel.executor }).pipe(Effect.flip)
       const recovered = yield* generateResponse(continuation, { webSocket: channel.executor })
 
       expect(rejected).toMatchObject({

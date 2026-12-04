@@ -93,7 +93,7 @@ describe("TestLLM first-class client", () => {
       yield* gate.release
       expect(yield* Fiber.join(fiber)).toBe(compacted)
       const next = { ...request, messages: compacted.replacement }
-      expect(Message.text((yield* AI.generate(next)).message)).toBe("continued")
+      expect(Message.text((yield* ai.generate(next)).message)).toBe("continued")
       yield* client.serve((observed) => {
         expect(observed).toEqual(next)
         return compacted
@@ -134,19 +134,19 @@ describe("TestLLM first-class client", () => {
         return TestLLM.text(request.affinity ?? "default", "served")
       })
 
-      expect(Message.text((yield* AI.generate(request)).message)).toBe("first")
-      expect(Message.text((yield* AI.generate(request)).message)).toBe("second")
+      expect(Message.text((yield* ai.generate(request)).message)).toBe("first")
+      expect(Message.text((yield* ai.generate(request)).message)).toBe("second")
       expect(served).toEqual([])
       const selected = { ...request, affinity: "selected" }
-      expect(Message.text((yield* AI.generate(selected)).message)).toBe("selected")
-      expect(Message.text((yield* AI.generate(request)).message)).toBe("default")
+      expect(Message.text((yield* ai.generate(selected)).message)).toBe("selected")
+      expect(Message.text((yield* ai.generate(request)).message)).toBe("default")
       expect(served).toEqual([selected, request])
 
       yield* llm.push(TestLLM.text("queued again", "queued"))
       yield* llm.always(TestLLM.text("constant", "constant"))
-      expect(Message.text((yield* AI.generate(request)).message)).toBe("queued again")
-      expect(Message.text((yield* AI.generate(request)).message)).toBe("constant")
-      expect(Message.text((yield* AI.generate(request)).message)).toBe("constant")
+      expect(Message.text((yield* ai.generate(request)).message)).toBe("queued again")
+      expect(Message.text((yield* ai.generate(request)).message)).toBe("constant")
+      expect(Message.text((yield* ai.generate(request)).message)).toBe("constant")
       expect(served).toEqual([selected, request])
     }),
   )
@@ -221,7 +221,7 @@ describe("TestLLM first-class client", () => {
       const llm = yield* TestLLM.Test
       expect(yield* llm.requests()).toEqual([])
       yield* llm.push(TestLLM.text("one", "answer"))
-      expect(Message.text((yield* AI.generate(request)).message)).toBe("one")
+      expect(Message.text((yield* ai.generate(request)).message)).toBe("one")
       return yield* llm.requests()
     }).pipe(Effect.provide(layer))
     return Effect.gen(function* () {
@@ -379,7 +379,7 @@ describe("TestAI", () => {
     Effect.gen(function* () {
       const events = yield* ai.stream(request).pipe(Stream.runCollect)
       expect(events.map((event) => event.type)).toContain("text-delta")
-      expect(defect(yield* Effect.exit(AI.generate(request)))).toContain("AI.generate is not implemented in this test")
+      expect(defect(yield* Effect.exit(ai.generate(request)))).toContain("AI.generate is not implemented in this test")
       expect(
         defect(
           yield* Effect.exit(

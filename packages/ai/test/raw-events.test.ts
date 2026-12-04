@@ -1,10 +1,11 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { AI, ai, LanguageModel, Message } from "../src/effect.js"
+import { ai, LanguageModel, Message } from "../src/effect.js"
 import { Auth } from "../src/route/auth.js"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
 import { it } from "./lib/effect.js"
 import { fixedResponse } from "./lib/http.js"
+import { protocolStream } from "./lib/response.js"
 import { sseEvents } from "./lib/sse.js"
 
 const model = LanguageModel.make({
@@ -34,13 +35,13 @@ describe("raw provider events", () => {
   it.effect("stream emits every frame before its own events only when requested", () =>
     Effect.gen(function* () {
       const raw = Array.from(
-        yield* AI.stream(ai.request({ model, prompt: "Hi", includeRaw: true })).pipe(
+        yield* protocolStream(ai.request({ model, prompt: "Hi", includeRaw: true })).pipe(
           Stream.runCollect,
           Effect.provide(layer),
         ),
       )
       const plain = Array.from(
-        yield* AI.stream(ai.request({ model, prompt: "Hi" })).pipe(Stream.runCollect, Effect.provide(layer)),
+        yield* protocolStream(ai.request({ model, prompt: "Hi" })).pipe(Stream.runCollect, Effect.provide(layer)),
       )
 
       expect(raw.filter((event) => event.type === "raw").map((event) => event.data)).toEqual(frames)
@@ -67,10 +68,10 @@ describe("raw provider events", () => {
 
   it.effect("generate ignores raw events", () =>
     Effect.gen(function* () {
-      const withRaw = yield* AI.generate(ai.request({ model, prompt: "Hi", includeRaw: true })).pipe(
-        Effect.provide(layer),
-      )
-      const plain = yield* AI.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(layer))
+      const withRaw = yield* ai
+        .generate(ai.request({ model, prompt: "Hi", includeRaw: true }))
+        .pipe(Effect.provide(layer))
+      const plain = yield* ai.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(layer))
 
       expect(withRaw).toEqual(plain)
       expect(Message.text(withRaw.message)).toBe("Hello")

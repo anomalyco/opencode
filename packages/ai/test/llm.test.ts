@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, CacheHint, GenerationOptions, type LLM, StreamEvent, ToolEntry, ToolNamespace } from "../src/effect.js"
+import {
+  ai,
+  CacheHint,
+  GenerationOptions,
+  type LLMRequestInput,
+  StreamEvent,
+  ToolEntry,
+  ToolNamespace,
+} from "../src/effect.js"
 import { OpenAI } from "../src/providers.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
@@ -203,7 +211,7 @@ describe("llm constructors", () => {
 
   test("reads tool choice strings only as modes", () => {
     const model = LanguageModel.make({ id: "fake-model", provider: "fake", api: chatApi })
-    const choose = (toolChoice: LLM.LLMRequestInput["toolChoice"]) =>
+    const choose = (toolChoice: LLMRequestInput["toolChoice"]) =>
       ai.request({ model, prompt: "Use tools if needed.", toolChoice }).toolChoice
 
     expect(choose("auto")).toEqual({ type: "auto" })

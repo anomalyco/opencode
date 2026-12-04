@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Content } from "@opencode/schema/tool"
 import { Effect, Schema, Stream } from "effect"
-import { AI, ai, LanguageModel, StreamEvent, ToolCallPart, ToolOutput } from "../src/effect.js"
+import { ai, LanguageModel, StreamEvent, ToolCallPart, ToolOutput } from "../src/effect.js"
 import { LLMResponse } from "../src/schema/index.js"
 import { Auth } from "../src/route/auth.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
@@ -559,10 +559,9 @@ describe("AI tools", () => {
       ])
 
       const events = Array.from(
-        yield* AI.stream({ ...baseRequest, tools: toDefinitions([schema_only_weather]) }).pipe(
-          Stream.runCollect,
-          Effect.provide(layer),
-        ),
+        yield* ai
+          .stream({ ...baseRequest, tools: toDefinitions([schema_only_weather]) })
+          .pipe(Stream.runCollect, Effect.provide(layer)),
       )
 
       expect(events.find((event) => event.type === "tool-call")).toMatchObject({ type: "tool-call", id: "call_1" })

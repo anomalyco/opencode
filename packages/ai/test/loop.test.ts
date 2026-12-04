@@ -4,14 +4,15 @@ import {
   ai,
   AIError,
   LanguageModel,
-  type LLM,
+  type LLMLoopInput,
+  type LLMRequestInput,
   StreamEvent,
   ProviderInternalError,
   tool,
   ToolFailure,
   Message,
 } from "../src/effect.js"
-import { AI } from "../src/index.js"
+import { PromiseAPI } from "./lib/promise-api.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { TestLLM } from "../src/testing.js"
 import { testEffect } from "./lib/effect.js"
@@ -28,7 +29,7 @@ const read_file = tool({
     path === "missing.txt" ? new ToolFailure({ message: `No such file: ${path}` }) : Effect.succeed("hello"),
 })
 
-const collect = (until?: LLM.LLMLoopInput["until"]) =>
+const collect = (until?: LLMLoopInput["until"]) =>
   ai.loop({ model, prompt: "Read the file.", tools: [read_file], until }).pipe(
     Stream.runCollect,
     Effect.map((events) => Array.from(events)),
@@ -134,7 +135,7 @@ describe("ai.loop", () => {
         ),
         TestLLM.text("Done.", "text-1"),
       )
-      const add = AI.tool({
+      const add = PromiseAPI.tool({
         name: "add",
         description: "Add two numbers.",
         input: Schema.Struct({ a: Schema.Number, b: Schema.Number }),
@@ -321,7 +322,7 @@ describe("ai.loop", () => {
   it.effect("fails untyped input that has neither or both of prompt and messages", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
-      const untyped = (input: object) => input as LLM.LLMRequestInput
+      const untyped = (input: object) => input as LLMRequestInput
       const message = "Pass exactly one of `prompt` or `messages`, not both or neither"
       const neither = yield* ai.generate(untyped({ model })).pipe(Effect.flip)
       const both = yield* ai
