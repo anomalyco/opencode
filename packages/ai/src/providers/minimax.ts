@@ -5,7 +5,6 @@ import { MiniMaxVideo, type MiniMaxVideoOptions } from "../protocols/minimax-vid
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/index.js"
@@ -30,13 +29,6 @@ export type ResponsesOptionsInput = {
 }
 
 export type ProviderOptionsInput = MessagesOptionsInput | ChatOptionsInput | ResponsesOptionsInput
-
-export type Settings<Options = MessagesOptionsInput> = ProviderPackage.Settings &
-  Options & {
-    readonly apiKey?: string | false
-    /** Overrides the selected API's base URL, including its version prefix. */
-    readonly baseURL?: string
-  }
 
 export type { MiniMaxImageOptions, MiniMaxVideoOptions }
 
@@ -69,7 +61,7 @@ const chatProtocol = Protocol.make({
 })
 
 /** `baseURL` replaces every API's; video paths carry their own `/v2`, so video drops the version it carries. */
-export const minimax = ({ baseURL, ...settings }: Settings<Readonly<Record<string, unknown>>> = {}) =>
+export const minimax = ({ baseURL, ...settings }: Provider.Settings<MessagesOptionsInput> = {}) =>
   Provider.make({
     id: "minimax",
     baseURL: baseURL ?? "https://api.minimax.io/v1",
@@ -93,8 +85,8 @@ export const minimax = ({ baseURL, ...settings }: Settings<Readonly<Record<strin
     },
   })(settings)
 
-export const model: ProviderPackage.Model<Settings<MessagesOptionsInput>, MessagesOptionsInput> = Provider.entrypoint(
-  minimax,
-)
+export type Settings = Provider.SettingsOf<typeof minimax>
+
+export const model = Provider.entrypoint(minimax)
 
 export * as MiniMax from "./minimax.js"

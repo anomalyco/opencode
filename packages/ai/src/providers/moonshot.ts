@@ -3,7 +3,6 @@ import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/index.js"
@@ -30,13 +29,6 @@ export type ResponsesOptionsInput = {
   readonly reasoningEffort?: ReasoningEffort
   readonly safetyIdentifier?: string
 }
-
-export type Settings<Options = ChatOptionsInput> = ProviderPackage.Settings &
-  Options & {
-    readonly apiKey?: string | false
-    /** Overrides the selected API's base URL, including its version prefix. */
-    readonly baseURL?: string
-  }
 
 const ChatOptions = Schema.Struct({
   reasoningEffort: Schema.optional(Schema.String),
@@ -83,6 +75,8 @@ export const moonshot = Provider.make({
   },
 })
 
-export const model: ProviderPackage.Model<Settings, ChatOptionsInput> = Provider.entrypoint(moonshot)
+export type Settings = Provider.SettingsOf<typeof moonshot>
+
+export const model = Provider.entrypoint(moonshot)
 
 export * as Moonshot from "./moonshot.js"

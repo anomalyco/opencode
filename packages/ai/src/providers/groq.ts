@@ -2,7 +2,6 @@ import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { ProviderShared } from "../protocols/shared.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
 import type { LLMRequest } from "../schema/index.js"
@@ -15,12 +14,6 @@ export type ProviderOptions = Pick<OpenAIProviderOptionsInput, "reasoningEffort"
   readonly serviceTier?: "on_demand" | "flex" | "auto" | "performance" | (string & {})
   readonly user?: string
 }
-
-export type Settings = ProviderPackage.Settings &
-  ProviderOptions & {
-    readonly apiKey?: string | false
-    readonly baseURL?: string
-  }
 
 const Options = Schema.Struct({
   includeReasoning: Schema.optional(Schema.Boolean),
@@ -70,6 +63,8 @@ export const groq = Provider.make({
   apis: { language: api },
 })
 
-export const model: ProviderPackage.Model<Settings, ProviderOptions> = Provider.entrypoint(groq)
+export type Settings = Provider.SettingsOf<typeof groq>
+
+export const model = Provider.entrypoint(groq)
 
 export * as Groq from "./groq.js"

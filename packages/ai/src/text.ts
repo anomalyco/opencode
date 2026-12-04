@@ -1,4 +1,5 @@
 import { Effect, JsonSchema, Schema, Stream } from "effect"
+import type { StandardSchemaV1 } from "effect/StandardSchema"
 import { tryRequest } from "./media-model.js"
 import { AI } from "./ai.js"
 import {
@@ -96,10 +97,17 @@ interface TextRequestFields<
   readonly includeRaw?: boolean
 }
 
-/** An Effect Schema decodes and types `object`; a raw JSON Schema leaves it `unknown`. */
-export type OutputSchema = ToolSchema<any> | JsonSchema.JsonSchema
+/**
+ * An Effect Schema or a Standard Schema (Zod, Valibot, ArkType) decodes and types `object`; a raw JSON Schema leaves it
+ * `unknown`. A Standard Schema must also implement Standard JSON Schema, as tool inputs must.
+ */
+export type OutputSchema = ToolSchema<any> | StandardSchemaV1 | JsonSchema.JsonSchema
 
-export type OutputType<S extends OutputSchema> = S extends Schema.Top ? Schema.Schema.Type<S> : unknown
+export type OutputType<S extends OutputSchema> = S extends Schema.Top
+  ? Schema.Schema.Type<S>
+  : S extends StandardSchemaV1
+    ? StandardSchemaV1.InferOutput<S>
+    : unknown
 
 export type ObjectResponse<T> = TextResponse & { readonly object: T }
 

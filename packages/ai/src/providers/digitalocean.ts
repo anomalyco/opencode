@@ -4,14 +4,10 @@ import { OpenAIImages } from "../protocols/openai-images.js"
 import { OpenResponses } from "../protocols/open-responses.js"
 import { SystemOne } from "../protocols/system-one.js"
 import { cacheControl } from "../protocols/utils/cache.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
 import type { OpenAIProviderOptionsInput } from "./openai-options.js"
 import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
-
-export type Settings<Options = OpenAIProviderOptionsInput> = ProviderPackage.Settings &
-  Options & { readonly apiKey?: string | false }
 
 const protocol = Protocol.make({
   id: "digitalocean-chat",
@@ -41,6 +37,8 @@ export const digitalocean = Provider.make({
   },
 })
 
-export const model: ProviderPackage.Model<Settings, OpenAIProviderOptionsInput> = Provider.entrypoint(digitalocean)
+export type Settings = Provider.SettingsOf<typeof digitalocean>
+
+export const model = Provider.entrypoint(digitalocean)
 
 export * as DigitalOcean from "./digitalocean.js"

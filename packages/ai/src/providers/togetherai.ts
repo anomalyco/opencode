@@ -1,13 +1,6 @@
 import { OpenAIChat } from "../protocols/openai-chat.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import type { OpenAIProviderOptionsInput } from "./openai-options.js"
-
-export type Settings = ProviderPackage.Settings &
-  OpenAIProviderOptionsInput & {
-    readonly apiKey?: string | false
-    readonly baseURL?: string
-  }
 
 export const togetherai = Provider.make({
   id: "togetherai",
@@ -21,6 +14,8 @@ export const togetherai = Provider.make({
   },
 })
 
-export const model: ProviderPackage.Model<Settings, OpenAIProviderOptionsInput> = Provider.entrypoint(togetherai)
+export type Settings = Provider.SettingsOf<typeof togetherai>
+
+export const model = Provider.entrypoint(togetherai)
 
 export * as TogetherAI from "./togetherai.js"

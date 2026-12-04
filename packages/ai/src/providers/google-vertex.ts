@@ -15,7 +15,6 @@ import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
 import { GoogleADC } from "../protocols/utils/google-adc.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Auth, MissingCredentialError } from "../route/auth.js"
 import { Protocol } from "../route/protocol.js"
@@ -43,18 +42,8 @@ export interface Location {
   readonly project?: string
 }
 
-/** Gemini, Interactions, images and embeddings take project credentials or an Express Mode API key. */
-export type Settings<Options = GeminiProviderOptionsInput> = ProviderPackage.Settings &
-  Options &
-  Location &
-  (
-    | { readonly accessToken?: string; readonly apiKey?: never }
-    | { readonly accessToken?: never; readonly apiKey?: string }
-  )
-
 /** Chat, Responses, Anthropic Messages and Mistral take project credentials only. */
-export type OAuthSettings<Options> = ProviderPackage.Settings &
-  Options &
+export type OAuthSettings<Options> = Provider.Settings<Options> &
   Location & {
     readonly accessToken?: string
     readonly apiKey?: never
@@ -192,7 +181,14 @@ const mistral = {
  * `GOOGLE_VERTEX_API_KEY` when neither credentials nor a project or location are configured; every other API uses an
  * `accessToken` or Application Default Credentials. The environment is read when a request is sent.
  */
-export const googleVertex = (input: Partial<Settings<Readonly<Record<string, unknown>>>> = {}) => {
+export const googleVertex = (
+  input: Provider.Settings<GeminiProviderOptionsInput> &
+    Location &
+    // Gemini, Interactions, images and embeddings take project credentials or an Express Mode API key.
+    (| { readonly accessToken?: string; readonly apiKey?: never }
+      | { readonly accessToken?: never; readonly apiKey?: string }
+    ) = {},
+) => {
   const { accessToken, apiKey, baseURL, location, project, ...settings } = input
   const invalid =
     apiKey !== undefined && accessToken !== undefined
@@ -321,6 +317,8 @@ export const googleVertex = (input: Partial<Settings<Readonly<Record<string, unk
   })(settings)
 }
 
-export const model: ProviderPackage.Model<Settings, GeminiProviderOptionsInput> = Provider.entrypoint(googleVertex)
+export type Settings = Provider.SettingsOf<typeof googleVertex>
+
+export const model = Provider.entrypoint(googleVertex)
 
 export * as GoogleVertex from "./google-vertex.js"

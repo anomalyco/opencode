@@ -1,6 +1,5 @@
 import { Effect } from "effect"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Auth } from "../route/auth.js"
 import { ProviderConfigurationError, ProviderID } from "../schema/index.js"
@@ -9,17 +8,13 @@ export type AnthropicOptionsInput = AnthropicMessages.OptionsInput
 export type AnthropicProviderOptionsInput = AnthropicMessages.ProviderOptionsInput
 export type AnthropicThinkingInput = AnthropicMessages.ThinkingInput
 
-export type Settings = ProviderPackage.Settings &
-  AnthropicMessages.ProviderOptionsInput &
-  (
-    | { readonly apiKey?: string | false; readonly authToken?: never }
-    | { readonly apiKey?: never; readonly authToken?: string }
-  ) & {
-    readonly baseURL?: string
-  }
-
 /** Anthropic, authenticated by an `x-api-key` (`ANTHROPIC_API_KEY`) or a bearer `authToken`. */
-export const anthropic = ({ authToken, baseURL, ...settings }: Settings = {}) =>
+export const anthropic = ({
+  authToken,
+  baseURL,
+  ...settings
+}: Provider.Settings<AnthropicMessages.ProviderOptionsInput> &
+  ({ readonly authToken?: never } | { readonly apiKey?: never; readonly authToken?: string }) = {}) =>
   Provider.make({
     id: "anthropic",
     baseURL:
@@ -36,7 +31,8 @@ export const anthropic = ({ authToken, baseURL, ...settings }: Settings = {}) =>
     apis: { language: AnthropicMessages.api.with<AnthropicMessages.ProviderOptionsInput>({}) },
   })(settings)
 
-export const model: ProviderPackage.Model<Settings, AnthropicMessages.ProviderOptionsInput> =
-  Provider.entrypoint(anthropic)
+export type Settings = Provider.SettingsOf<typeof anthropic>
+
+export const model = Provider.entrypoint(anthropic)
 
 export * as Anthropic from "./anthropic.js"

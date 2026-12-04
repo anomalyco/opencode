@@ -1,13 +1,6 @@
 import { OpenAIChat } from "../protocols/openai-chat.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import type { OpenAIProviderOptionsInput } from "./openai-options.js"
-
-export type Settings = ProviderPackage.Settings &
-  OpenAIProviderOptionsInput & {
-    readonly apiKey?: string | false
-    readonly baseURL?: string
-  }
 
 export const deepseek = Provider.make({
   id: "deepseek",
@@ -18,6 +11,8 @@ export const deepseek = Provider.make({
   },
 })
 
-export const model: ProviderPackage.Model<Settings, OpenAIProviderOptionsInput> = Provider.entrypoint(deepseek)
+export type Settings = Provider.SettingsOf<typeof deepseek>
+
+export const model = Provider.entrypoint(deepseek)
 
 export * as DeepSeek from "./deepseek.js"

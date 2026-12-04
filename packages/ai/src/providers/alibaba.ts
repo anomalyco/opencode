@@ -4,7 +4,6 @@ import { AlibabaImages } from "../protocols/alibaba-images.js"
 import { AlibabaMessages } from "../protocols/alibaba-messages.js"
 import { AlibabaResponses } from "../protocols/alibaba-responses.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { ProviderConfigurationError, ProviderID, ToolDefinition } from "../schema/index.js"
 
@@ -21,19 +20,7 @@ export type MessagesOptionsInput = AlibabaMessages.OptionsInput
 export type ResponsesOptionsInput = AlibabaResponses.OptionsInput
 export type { AlibabaImageOptions } from "../protocols/alibaba-images.js"
 
-type Location = AtLeastOne<{
-  readonly region: Region
-  /** Overrides the selected API's complete base URL, including its version prefix. */
-  readonly baseURL: string
-}> & { readonly workspaceID?: string }
-
 type AtLeastOne<T> = { [K in keyof T]: Required<Pick<T, K>> & Partial<Omit<T, K>> }[keyof T]
-
-export type Settings<Options = ChatOptionsInput> = Location &
-  ProviderPackage.Settings &
-  Options & {
-    readonly apiKey?: string | false
-  }
 
 const hosts = new Map<string, string>([
   ["ap-southeast-1", "dashscope-intl.aliyuncs.com"],
@@ -51,7 +38,12 @@ export const alibaba = ({
   workspaceID,
   baseURL,
   ...settings
-}: Partial<Settings<Readonly<Record<string, unknown>>>> = {}) => {
+}: Provider.Settings<ChatOptionsInput> &
+  AtLeastOne<{
+    readonly region: Region
+    /** Overrides the selected API's complete base URL, including its version prefix. */
+    readonly baseURL: string
+  }> & { readonly workspaceID?: string }) => {
   const host =
     region === undefined
       ? undefined
@@ -86,7 +78,9 @@ export const alibaba = ({
   })(settings)
 }
 
-export const model: ProviderPackage.Model<Settings, ChatOptionsInput> = Provider.entrypoint(alibaba)
+export type Settings = Provider.SettingsOf<typeof alibaba>
+
+export const model = Provider.entrypoint(alibaba)
 
 export const webSearch = () => hostedTool("web_search", "Search the web with Alibaba's hosted search tool.")
 export const webExtractor = () => hostedTool("web_extractor", "Extract web page content with Alibaba's hosted tool.")

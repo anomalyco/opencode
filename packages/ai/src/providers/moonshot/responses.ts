@@ -1,9 +1,6 @@
-import type { ProviderPackage } from "../../provider-package.js"
 import { Provider } from "../../provider.js"
-import { moonshot, type ResponsesOptionsInput, type Settings as MoonshotSettings } from "../moonshot.js"
+import { moonshot } from "../moonshot.js"
 
-export type Settings = MoonshotSettings<ResponsesOptionsInput>
+export type Settings = Provider.SettingsOf<typeof moonshot, "responses">
 
-export const model: ProviderPackage.Model<Settings, ResponsesOptionsInput> = Provider.entrypoint(moonshot, {
-  api: "responses",
-})
+export const model = Provider.entrypoint(moonshot, { api: "responses" })

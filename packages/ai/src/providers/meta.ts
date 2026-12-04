@@ -3,7 +3,6 @@ import { MetaImages } from "../protocols/meta-images.js"
 import { MetaMessages } from "../protocols/meta-messages.js"
 import { MetaResponses } from "../protocols/meta-responses.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { ToolDefinition, type OpenString } from "../schema/index.js"
 import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
@@ -68,12 +67,6 @@ export const imageGeneration = (options: ImageGenerationOptions = {}) =>
     },
   })
 
-export type Settings = ProviderPackage.Settings &
-  ProviderOptionsInput & {
-    readonly apiKey?: string | false
-    readonly baseURL?: string
-  }
-
 export const meta = Provider.make({
   id: "meta",
   baseURL: "https://api.meta.ai/v1",
@@ -93,6 +86,8 @@ export const meta = Provider.make({
   },
 })
 
-export const model: ProviderPackage.Model<Settings, OpenResponsesProviderOptionsInput> = Provider.entrypoint(meta)
+export type Settings = Provider.SettingsOf<typeof meta>
+
+export const model = Provider.entrypoint(meta)
 
 export * as Meta from "./meta.js"

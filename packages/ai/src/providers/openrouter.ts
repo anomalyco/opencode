@@ -8,7 +8,6 @@ import { OpenRouterVideo } from "../protocols/openrouter-video.js"
 import { isRecord, JsonObject, lenient, ProviderShared } from "../protocols/shared.js"
 import { SystemOne } from "../protocols/system-one.js"
 import { cacheControl } from "../protocols/utils/cache.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/index.js"
@@ -89,12 +88,6 @@ export interface OpenRouterEmbeddingOptions {
   readonly provider?: OpenRouterProviderRouting
   readonly user?: string
 }
-
-export type Settings<Options = OpenRouterProviderOptionsInput> = ProviderPackage.Settings &
-  Options & {
-    readonly apiKey?: string | false
-    readonly baseURL?: string
-  }
 
 const SharedOptions = Schema.Struct({
   models: lenient(Schema.Array(Schema.String)),
@@ -246,6 +239,8 @@ export const openrouter = Provider.make({
   },
 })
 
-export const model: ProviderPackage.Model<Settings, OpenRouterProviderOptionsInput> = Provider.entrypoint(openrouter)
+export type Settings = Provider.SettingsOf<typeof openrouter>
+
+export const model = Provider.entrypoint(openrouter)
 
 export * as OpenRouter from "./openrouter.js"
