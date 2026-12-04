@@ -5,7 +5,6 @@ import { Effect, Schema } from "effect"
 import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import type { JobList } from "../../job/list.js"
-import { Session } from "../../session.js"
 
 export const name = "cancel"
 
@@ -20,14 +19,16 @@ const description = [
   "A cancelled job sends no <background-result>; this call's result is the last word on it.",
 ].join(" ")
 
-type Outcome = "cancelled" | "finished" | "missing"
+type Outcome = "cancelled" | "finished" | "subagent" | "missing"
 
 const line = (id: string, outcome: Outcome) =>
   outcome === "cancelled"
     ? `Cancelled ${id}.`
     : outcome === "finished"
       ? `${id} had already finished.`
-      : `No running background work with id ${id}.`
+      : outcome === "subagent"
+        ? `${id} is a subagent, which cancel doesn't stop yet.`
+        : `No running background work with id ${id}.`
 
 export const Plugin = {
   id: "opencode.tool.cancel",
@@ -35,15 +36,14 @@ export const Plugin = {
     const jobs = yield* Job.Service
     const flags = yield* Flag.Service
 
-    // Only the caller's own running work; another session's jobs read as missing.
+    // Only the caller's own running work; another session's jobs read as missing. Subagents report through their own
+    // outbox and can start more work while they stop, so stopping one needs its whole tree; it's left for later.
     const cancel = Effect.fnUntraced(function* (job: JobList.Item | undefined) {
       if (!job) return "missing" as const
+      if (job.kind === "subagent") return "subagent" as const
       const info = yield* jobs.cancel(job.id, { quiet: true })
-      // It finished, or started reporting, after the list was read, so its <background-result> still follows.
-      if (info?.status !== "cancelled") return "finished" as const
-      // A subagent's own commands and scripts stop with it.
-      if (job.kind === "subagent") yield* jobs.cancelSession(Session.ID.make(job.childSessionID))
-      return "cancelled" as const
+      // It finished, started reporting or was cancelled by someone else first, so its <background-result> still follows.
+      return info?.quiet ? ("cancelled" as const) : ("finished" as const)
     })
 
     yield* ctx.tool

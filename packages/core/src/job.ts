@@ -563,6 +563,7 @@ export const make = Effect.gen(function* () {
 
   // "caller" saves a cancelled outbox row for its notice, "quiet" leaves no row and no entry because the caller
   // reports the cancel itself, and "teardown" (cancelSession) only stops the work.
+  // Uninterruptible: once the entry says cancelled, the rest must run, or waiters hang and the work keeps going.
   const cancelInternal = Effect.fnUntraced(function* (id: string, mode: "caller" | "quiet" | "teardown") {
     const quiet = mode === "quiet"
     const completed_at = yield* Clock.currentTimeMillis
@@ -601,7 +602,8 @@ export const make = Effect.gen(function* () {
         ]
       }),
     )
-    if (result.cancel) yield* result.cancel
+    // A failing hook must not keep the job from settling.
+    if (result.cancel) yield* Effect.ignoreCause(result.cancel)
     if (result.info && result.done) yield* Deferred.succeed(result.done, result.info)
     if (result.done) yield* updated(result.listed)
     if (result.scope) yield* Scope.close(result.scope, Exit.void)
@@ -617,7 +619,7 @@ export const make = Effect.gen(function* () {
       })
     }
     return result.info
-  })
+  }, Effect.uninterruptible)
 
   const cancel: Interface["cancel"] = Effect.fn("Job.cancel")((id, options) =>
     cancelInternal(id, options?.quiet ? "quiet" : "caller"),
@@ -733,13 +735,7 @@ export const make = Effect.gen(function* () {
       return yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [SubagentReportState, Map<string, Active>] => {
         const job = jobs.get(id)
         // A generation reports at most once, even when an earlier attempt only observed a cancel.
-        if (
-          !job?.isBackgrounded ||
-          job.reported ||
-          job.info.quiet ||
-          !job.info.notificationID ||
-          job.recovery?.kind !== "subagent"
-        ) {
+        if (!job?.isBackgrounded || job.reported || !job.info.notificationID || job.recovery?.kind !== "subagent") {
           return [{ mode: "none" }, jobs]
         }
         const live = job.info.status === "running" && !job.settling
