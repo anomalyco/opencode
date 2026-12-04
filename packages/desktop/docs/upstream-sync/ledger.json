@@ -2,26 +2,26 @@
   "generated_at": "2026-12-04",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "cc092e9de75de3e86014d42b18c87006d8d3e150",
+  "upstream_head": "7873546dcac181a9ee107dd9c588742babb2256e",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "d564b6ccb5",
-  "post_1114_commit_count": 1243,
-  "post_1114_in_ledger": 441,
-  "post_1114_skipped": 802,
+  "rune_desktop_head": "17d8d97a75",
+  "post_1114_commit_count": 1247,
+  "post_1114_in_ledger": 442,
+  "post_1114_skipped": 805,
   "post_1114_skipped_breakdown": {
     "test-only": 53,
     "ci-bench-deps": 43,
     "docs-site-data": 128,
     "tui-only": 44,
     "cli-acp-only": 41,
-    "server-core-ai-codemode-internal": 493
+    "server-core-ai-codemode-internal": 496
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 462,
+  "total_ledger_rows": 463,
   "status_counts": {
     "have it": 343,
-    "not applicable": 117,
+    "not applicable": 118,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -11995,6 +11995,30 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-442",
+      "window": "post-1120",
+      "pr": 68148,
+      "sha": "0e6b1d8fbc",
+      "title": "fix(desktop): enable smooth scrolling by default on linux",
+      "merged": "2026-12-04",
+      "packages": [
+        "app",
+        "desktop"
+      ],
+      "main_files": [
+        "packages/app/src/settings/general/general.tsx",
+        "packages/desktop/src/main/native/smooth-scrolling.ts"
+      ],
+      "summary": "Changes Electron's Linux-only smooth scrolling setting (UP-253) default from false to true so Chromium smooth scrolling stays enabled unless turned off.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "[verified-hunks] Electron/Chromium Linux command-line switch workaround (follow-up to UP-253 #66622); Rune is a native GPU desktop app without Chromium's disable-smooth-scrolling switch.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
