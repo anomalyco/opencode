@@ -15,7 +15,6 @@ use crate::popover::{self as pop, MENU, cycle};
 
 /// Console integration id (`CONSOLE_INTEGRATION` in `dialog-machine.ts`).
 pub const CONSOLE_INTEGRATION: &str = "opencode";
-const WORKSPACE_SUFFIX: &str = " / OpenCode";
 const ACCOUNT_MAX_W: f32 = 220.0;
 
 /// Whether a model picker section heads the Console workspace's OpenCode group (`Lead`) or
@@ -36,6 +35,7 @@ pub struct WorkspaceAccount {
 /// Data the host supplies for the OpenCode group's header in the model picker.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceHeaderInfo {
+    /// The active Console connection's label, shown when it isn't an OAuth sign-in.
     pub workspace: String,
     /// OAuth sign-in accounts, the active one first; empty when an API key is active or none exist.
     pub accounts: Vec<WorkspaceAccount>,
@@ -45,48 +45,28 @@ pub struct WorkspaceHeaderInfo {
     pub go_usage: Option<GoUsage>,
 }
 
-/// Console workspace providers detected from `/api/provider` (`consoleProviderGroup`, `console.ts`).
+/// The OpenCode integration's providers (`opencode`, `opencode-go` and the workspace's own).
 #[derive(Clone, Debug)]
 pub struct ConsoleGroup {
-    pub workspace: String,
-    pub prefix: String,
     pub provider_ids: HashSet<String>,
 }
 
 impl ConsoleGroup {
-    /// Strips `"{workspace} / "` from a Console provider name (`consoleProviderName`, `console.ts:30`).
-    pub fn short_name<'a>(&self, name: &'a str) -> &'a str {
-        name.strip_prefix(&self.prefix).unwrap_or(name)
-    }
-
     pub fn has_go(&self) -> bool {
         self.provider_ids.contains("opencode-go")
     }
 }
 
-/// Detects the signed-in Console workspace group from `Pickers::providers` and
-/// `Pickers::provider_integrations` (`consoleProviderGroup`, `providers/catalog/console.ts:7-22`).
+/// Finds the OpenCode integration's providers by id in `Pickers::provider_integrations`. A
+/// provider's name is Console's display value (`<workspace> / OpenCode` today): it is shown as
+/// sent and never read to decide anything.
 pub fn console_provider_group(pk: &Pickers) -> Option<ConsoleGroup> {
     let is_console = |id: &str| pk.provider_integrations.get(id).map(String::as_str) == Some(CONSOLE_INTEGRATION);
-    let root_name = pk.providers.get(CONSOLE_INTEGRATION)?;
-    if !is_console(CONSOLE_INTEGRATION) {
+    if !pk.providers.contains_key(CONSOLE_INTEGRATION) || !is_console(CONSOLE_INTEGRATION) {
         return None;
     }
-    let workspace = root_name.strip_suffix(WORKSPACE_SUFFIX)?.trim();
-    if workspace.is_empty() {
-        return None;
-    }
-    let prefix = format!("{workspace} / ");
-    let provider_ids: HashSet<String> = pk
-        .providers
-        .iter()
-        .filter(|(id, name)| is_console(id) && name.starts_with(&prefix))
-        .map(|(id, _)| id.clone())
-        .collect();
-    if provider_ids.is_empty() {
-        return None;
-    }
-    Some(ConsoleGroup { workspace: workspace.to_owned(), prefix, provider_ids })
+    let provider_ids = pk.providers.keys().filter(|id| is_console(id)).cloned().collect();
+    Some(ConsoleGroup { provider_ids })
 }
 
 /// Rank of a Console workspace provider within the OpenCode group (`picker-sections.ts:47-54`):
@@ -261,8 +241,7 @@ pub(super) fn lead_header<S: PickerHost>(
         .h(18.0)
         .gap(6.0)
         .center_y()
-        .child(text(heading.to_owned()).font(pop::HEADER).color(p.faint).shrink().truncate())
-        .children(item.workspace_badge.as_deref().map(|ws| pop::badge(p, ws)));
+        .child(text(heading.to_owned()).font(pop::HEADER).color(p.faint).shrink().truncate());
     col().key("model-dialog-header-label").w_full().gap(6.0).child(top_line).child(sub_line)
 }
 
@@ -434,31 +413,12 @@ fn activate_lit_menu_item<S: PickerHost>(s: &mut S, tx: &mut Tx) -> bool {
     }
 }
 
-/// Plain single-line header with an optional workspace disambiguation badge (`select-dialog.tsx:1318`).
-pub(super) fn badged_header(p: &Pal, heading: &str, workspace: &str) -> El {
-    row()
-        .key("model-dialog-header-line")
-        .w_full()
-        .h(20.0)
-        .gap(6.0)
-        .center_y()
-        .child(text(heading.to_owned()).font(pop::HEADER).color(p.faint).shrink().truncate())
-        .child(pop::badge(p, workspace))
-}
-
-/// Reorders provider groups so Console workspace providers sit together at the first one's
-/// position, ordered `opencode`, `opencode-go`, then the workspace's other providers, tagging
-/// `workspace` (`Lead` / `Sub`), stripping `"{workspace} / "` from headings, and setting
-/// `workspace_badge` when a managed provider is also connected directly (`picker-sections.ts`,
-/// `select-dialog.tsx:530-558`, `opencode#66848`).
+/// Reorders provider groups so the OpenCode integration's providers sit together at the first
+/// one's position, ordered `opencode`, `opencode-go`, then the workspace's other providers, and
+/// tags `workspace` (`Lead` / `Sub`) (`picker-sections.ts`, `opencode#66848`). Headings stay
+/// each provider's name as sent, as the TUI's (`packages/tui/src/component/dialog-model.tsx`).
 pub(super) fn apply_workspace_grouping(pk: &Pickers, items: Vec<Item>) -> Vec<Item> {
     let Some(group) = console_provider_group(pk) else { return items };
-    let canonical = |id: &str| id.strip_prefix("console-").unwrap_or(id).to_owned();
-    let direct: HashSet<String> = items
-        .iter()
-        .filter(|it| !it.group.is_empty() && it.group != super::FAVORITES && it.group != super::RECENT && it.group != super::FREE && !group.provider_ids.contains(&it.group))
-        .map(|it| canonical(&it.group))
-        .collect();
     let mut order: Vec<String> = Vec::new();
     let mut by_group: std::collections::HashMap<String, Vec<Item>> = std::collections::HashMap::new();
     for it in items {
@@ -479,16 +439,9 @@ pub(super) fn apply_workspace_grouping(pk: &Pickers, items: Vec<Item>) -> Vec<It
             managed_groups.sort_by_key(|k| workspace_provider_rank(k));
             for (idx, mg) in managed_groups.into_iter().enumerate() {
                 let role = if idx == 0 { WorkspaceRole::Lead } else { WorkspaceRole::Sub };
-                let badge = direct.contains(&canonical(&mg)).then(|| group.workspace.clone());
                 if let Some(mut rows) = by_group.remove(&mg) {
                     for row in &mut rows {
                         row.workspace = Some(role);
-                        row.workspace_badge = badge.clone();
-                        if mg == "opencode-go" && role == WorkspaceRole::Sub {
-                            row.heading = opencode_i18n::t!("dialog.model.group.go").to_owned();
-                        } else {
-                            row.heading = group.short_name(&row.heading).to_owned();
-                        }
                     }
                     out.extend(rows);
                 }

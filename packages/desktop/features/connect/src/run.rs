@@ -617,14 +617,15 @@ fn sign_in_model(host: &dyn ConnectHost, provider: &str) -> Option<crate::dialog
     Some(crate::dialog::ModelChoice { key: model.key, variant })
 }
 
-/// A signed-in Console workspace lists its own providers beside the free `opencode` one, or names
-/// the `opencode` one for itself (`<workspace> / OpenCode`) when it adds none (`consoleCatalogLoaded`
-/// in `packages/app/src/providers/catalog/console.ts`).
+/// A signed-in Console workspace lists its own providers beside `opencode`, or paid `opencode`
+/// models when it adds none (the server lists only the free ones without a key). Provider names
+/// are Console's display values and are never read here.
 fn console_loaded(host: &dyn ConnectHost) -> bool {
-    catalog::provider_infos(host, crate::connect_dir(host)).unwrap_or_default().iter().any(|p| {
-        p.integration.as_deref() == Some(CONSOLE)
-            && (p.id != CONSOLE || p.name.strip_suffix(" / OpenCode").is_some_and(|workspace| !workspace.trim().is_empty()))
-    })
+    let workspace_provider = catalog::provider_infos(host, crate::connect_dir(host))
+        .unwrap_or_default()
+        .iter()
+        .any(|p| p.integration.as_deref() == Some(CONSOLE) && p.id != CONSOLE);
+    workspace_provider || crate::connection_models(host, CONSOLE).iter().any(|m| m.provider == CONSOLE && !m.free)
 }
 
 fn account_label(host: &dyn ConnectHost, provider: &str, account: &str) -> String {

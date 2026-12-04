@@ -390,7 +390,7 @@ fn console_row<H: SettingsHost + PopupHost + 'static>(
             .pb(10.0)
             .child(el().w_full().h(0.5).mb(6.0).fill(p.border));
         for prov in &cg.providers {
-            let label = prov.name.strip_prefix(&cg.prefix).unwrap_or(&prov.name).to_owned();
+            let label = prov.name.clone();
             let pid = prov.id.clone();
             list = list.child(
                 row()

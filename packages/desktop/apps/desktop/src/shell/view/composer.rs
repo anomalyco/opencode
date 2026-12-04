@@ -389,8 +389,8 @@ fn toolbar_items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     let provider = s.composer_ext.pickers.provider_label(&model);
     // What the model's button measures to: the provider, its slash's 6 pt either side, the name.
     let model_label = match &provider {
-        Some(provider) => format!("{provider} / {model_name}"),
-        None => model_name.clone(),
+        Some(provider) => (format!("{provider} / {model_name}"), true),
+        None => (model_name.clone(), false),
     };
     let mic = crate::dictation::toolbar(s, p);
     let dictating = crate::dictation::is_active(s);
@@ -403,7 +403,7 @@ fn toolbar_items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     let speed = s.speed_shown().then(|| model::capitalize(&s.picker_current(Kind::Speed)));
     let badge = session_view::pickers::view::model_trigger_badge(s, &model.key());
     let badge_text = badge.as_ref().map(|(l, _)| l.as_str());
-    let fold_with = |effort: Option<&str>| folds(s, scope, agent.as_deref(), &model_label, badge_text, [effort, speed.as_deref()], mic.is_some(), dictating);
+    let fold_with = |effort: Option<&str>| folds(s, scope, agent.as_deref(), (&model_label.0, model_label.1), badge_text, [effort, speed.as_deref()], mic.is_some(), dictating);
     let fold = fold_with(s.has_effort().then_some(effort.as_str()).filter(|_| !default_effort));
     let effort_shows = s.has_effort() && fold.effort && (!default_effort || fold_with(Some(effort.as_str())) == fold);
     let agent = agent.and_then(|name| match fold.agent {
@@ -452,7 +452,8 @@ fn folds(
     s: &App,
     scope: &str,
     agent: Option<&str>,
-    model: &str,
+    // The model's label and whether a provider and its slash lead it.
+    model: (&str, bool),
     badge: Option<&str>,
     // The effort's and the speed's labels, which fold together.
     after: [Option<&str>; 2],
@@ -481,7 +482,7 @@ fn folds(
         }
         // The slash takes its 6 pt either side, a little more than the spaces measured.
         let badge_w = badge.map_or(0.0, |b| 4.0 + 8.0 + narrow::text_w(b, session_view::pickers::view::TRIGGER_BADGE));
-        let whole = label(model, t.chevrons) + if model.contains(" / ") { 4.0 } else { 0.0 } + badge_w;
+        let whole = label(model.0, t.chevrons) + if model.1 { 4.0 } else { 0.0 } + badge_w;
         items.push(if t.model_whole { whole } else { whole.min(narrow::MODEL_FLOOR) });
         if t.effort {
             items.extend(after.iter().flatten().map(|name| label(name, t.chevrons)));

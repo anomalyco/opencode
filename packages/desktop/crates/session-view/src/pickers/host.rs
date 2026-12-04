@@ -540,18 +540,11 @@ fn group_by_provider<'a>(models: Vec<&'a Model>) -> Vec<(String, Vec<&'a Model>)
 /// With no search, each provider's shown models go by name and the providers in Desktop's
 /// order (`select-dialog.tsx:85-98`, `:496`): its popular ones first, then the rest by name.
 fn model_items(pk: &Pickers) -> Vec<Item> {
-    // Rows are grouped by the provider's id; the header says its name.
-    let console = super::workspace::console_provider_group(pk);
-    let note_name = |m: &Model| -> String {
-        match &console {
-            Some(g) if g.provider_ids.contains(&m.provider) => g.short_name(&m.group).to_owned(),
-            _ => m.group.clone(),
-        }
-    };
+    // Rows are grouped by the provider's id; the header says its name as sent.
     let item = |m: &Model, group: &str, heading: &str, note: bool| Item {
         key: m.key.clone(), label: m.name.clone(), group: group.to_owned(), heading: heading.to_owned(),
-        note: if note { note_name(m) } else { String::new() }, free: m.free, latest: m.latest,
-        workspace: None, workspace_badge: None,
+        note: if note { m.group.clone() } else { String::new() }, free: m.free, latest: m.latest,
+        workspace: None,
     };
     let searching = !pk.search.text.trim().is_empty();
     let (favorites, recent, raw_groups) = if searching {

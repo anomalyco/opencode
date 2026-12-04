@@ -104,24 +104,20 @@ impl PickerHost for App {
             Route::Session { id, .. } => self.session(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty()),
             _ => Some(self.draft_dir()).filter(|d| !d.is_empty()),
         };
-        let accounts = self
-            .integrations(dir)
-            .and_then(|list| list.iter().find(|i| i.id == CONSOLE_INTEGRATION))
-            .map(|i| {
-                let creds = i.accounts();
-                if creds.first().is_some_and(|c| c.method == "oauth") {
-                    creds
-                        .into_iter()
-                        .filter(|c| c.method == "oauth")
-                        .map(|c| WorkspaceAccount { id: c.id.clone(), label: c.label.clone() })
-                        .collect()
-                } else {
-                    Vec::new()
-                }
-            })
-            .unwrap_or_default();
+        let creds = self.integrations(dir)?.iter().find(|i| i.id == CONSOLE_INTEGRATION)?.accounts();
+        let active = creds.first()?;
+        let workspace = active.label.clone();
+        let accounts = if active.method == "oauth" {
+            creds
+                .iter()
+                .filter(|c| c.method == "oauth")
+                .map(|c| WorkspaceAccount { id: c.id.clone(), label: c.label.clone() })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Some(WorkspaceHeaderInfo {
-            workspace: group.workspace.clone(),
+            workspace,
             accounts,
             has_go: group.has_go(),
             go_usage: self.plugins.go_usage(),

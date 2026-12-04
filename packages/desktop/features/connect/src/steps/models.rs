@@ -14,7 +14,7 @@ use rune::{El, Key, KeyEvent, Span, Transition, Tx, col, el, rich, row, text};
 
 use super::connection_groups;
 use crate::catalog::ProviderInfo;
-use crate::dialog::{CONSOLE, Event};
+use crate::dialog::Event;
 use crate::{ConnectHost, Open};
 
 /// search-list-empty height matching DialogSelectModel (120 pt).
@@ -70,21 +70,9 @@ fn highlight_span(label: &str, query: &str) -> Option<std::ops::Range<usize>> {
     (label.is_char_boundary(pos) && label.is_char_boundary(end)).then_some(pos..end)
 }
 
-/// Drops a common Console workspace prefix ("Workspace / Provider" -> "Provider") when all
-/// Console groups share one, matching consoleProviderName.
-fn workspace_prefix(groups: &[(ProviderInfo, Vec<Model>)]) -> Option<String> {
-    if groups.len() < 2 {
-        return None;
-    }
-    let first = groups[0].0.name.split_once(" / ")?.0;
-    let prefix = format!("{first} / ");
-    groups.iter().all(|(p, _)| p.name.starts_with(&prefix)).then_some(prefix)
-}
-
-fn filtered_rows(host: &dyn ConnectHost, id: &str) -> (usize, Option<String>, Vec<ModelRow>) {
+fn filtered_rows(host: &dyn ConnectHost, id: &str) -> (usize, Vec<ModelRow>) {
     let groups = connection_groups(host, id);
     let group_count = groups.len();
-    let prefix = (id == CONSOLE).then(|| workspace_prefix(&groups)).flatten();
     let query = host.connect().dialog().map_or("", |o| o.search.text.as_str());
     let mut rows = Vec::new();
     for (provider, models) in groups {
@@ -94,7 +82,7 @@ fn filtered_rows(host: &dyn ConnectHost, id: &str) -> (usize, Option<String>, Ve
             }
         }
     }
-    (group_count, prefix, rows)
+    (group_count, rows)
 }
 
 /// Up / Down / Enter keyboard navigation in the connected models search list.
@@ -102,7 +90,7 @@ pub fn models_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> boo
     let Some(id) = host.connect().dialog().and_then(|o| o.dialog.provider.as_ref()).map(|p| p.id.clone()) else {
         return false;
     };
-    let (_, _, rows) = filtered_rows(host, &id);
+    let (_, rows) = filtered_rows(host, &id);
     let keys: Vec<String> = rows.into_iter().map(|r| r.model.key).collect();
     let Some(open) = host.connect_mut().dialog_mut() else { return false };
     match ev.key {
@@ -139,7 +127,7 @@ pub fn models_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> boo
 /// Renders the searchable ConnectedModelPicker inside connect-dialog (no DialogHeader, matching
 /// connected-models.tsx + dialog.tsx:130-145).
 pub fn view<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, id: &str, provider_name: &str, remote: Option<El>) -> El {
-    let (group_count, prefix, rows) = filtered_rows(s, id);
+    let (group_count, rows) = filtered_rows(s, id);
     let query = open.search.text.as_str();
     let active_key = open
         .active
@@ -162,11 +150,8 @@ pub fn view<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, id: &str, pro
     let mut last_group = "";
     for r in &rows {
         if multi && r.provider.id != last_group {
-            let heading = match &prefix {
-                Some(pre) => r.provider.name.strip_prefix(pre).unwrap_or(&r.provider.name),
-                None => &r.provider.name,
-            };
-            list.header(p, format!("connect-model-group-{}", r.provider.id), heading);
+            // The provider's name is Console's display value: shown as sent, never parsed.
+            list.header(p, format!("connect-model-group-{}", r.provider.id), &r.provider.name);
             last_group = &r.provider.id;
         }
         let lit = active_key == Some(r.model.key.as_str());

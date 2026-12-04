@@ -34,10 +34,11 @@ pub enum Reveal {
     Scroll { provider: String },
 }
 
-/// Console workspace providers detected from the connected catalog (`providers/catalog/console.ts`).
+/// A signed-in OpenCode connection's providers, found by integration id. Provider names are
+/// Console's display values: shown as sent, never read to decide anything.
 pub(super) struct ConsoleGroup {
+    /// The active Console connection's label.
     pub workspace: String,
-    pub prefix: String,
     pub root_id: String,
     pub ids: HashSet<String>,
     pub providers: Vec<ProviderRow>,
@@ -46,27 +47,11 @@ pub(super) struct ConsoleGroup {
 pub(super) fn console_group(s: &dyn SettingsHost) -> Option<ConsoleGroup> {
     let providers = s.provider_rows(None);
     let root = providers.iter().find(|p| p.id == "opencode" && p.integration.as_deref() == Some("opencode"))?;
-    let workspace = root.name.strip_suffix(" / OpenCode")?.trim();
-    if workspace.is_empty() {
-        return None;
-    }
-    let prefix = format!("{workspace} / ");
-    let grouped: Vec<ProviderRow> = providers
-        .iter()
-        .filter(|p| p.integration.as_deref() == Some("opencode") && p.name.starts_with(&prefix))
-        .cloned()
-        .collect();
-    if grouped.is_empty() {
-        return None;
-    }
+    let integrations = s.integrations(None)?;
+    let workspace = integrations.iter().find(|i| i.id == "opencode")?.accounts().first()?.label.clone();
+    let grouped: Vec<ProviderRow> = providers.iter().filter(|p| p.integration.as_deref() == Some("opencode")).cloned().collect();
     let ids = grouped.iter().map(|p| p.id.clone()).collect();
-    Some(ConsoleGroup {
-        workspace: workspace.to_owned(),
-        prefix,
-        root_id: root.id.clone(),
-        ids,
-        providers: grouped,
-    })
+    Some(ConsoleGroup { workspace, root_id: root.id.clone(), ids, providers: grouped })
 }
 
 /// Switches to Settings › Models, clears its filter, expands the path to `provider`, and scrolls
@@ -419,7 +404,7 @@ fn console_section<H: SettingsHost + PopupHost + 'static>(
         let count = nested.len();
         for (idx, (provider, models)) in nested.iter().enumerate() {
             let expanded = searching || !s.settings_pages().collapsed.get(s).contains(*provider);
-            let card = console_provider_card(s, p, cg, provider, models, expanded, searching);
+            let card = console_provider_card(s, p, provider, models, expanded, searching);
             let card = if expanded && idx + 1 < count { card.mb(4.0) } else { card };
             cards = cards.child(card);
         }
@@ -442,14 +427,12 @@ fn console_section<H: SettingsHost + PopupHost + 'static>(
 fn console_provider_card<H: SettingsHost + PopupHost + 'static>(
     s: &H,
     p: &Pal,
-    cg: &ConsoleGroup,
     provider: &str,
     models: &[&Model],
     open: bool,
     searching: bool,
 ) -> El {
-    let raw_name = models.first().map_or_else(|| provider.to_owned(), |m| m.group.clone());
-    let name = raw_name.strip_prefix(&cg.prefix).unwrap_or(&raw_name).to_owned();
+    let name = models.first().map_or_else(|| provider.to_owned(), |m| m.group.clone());
     let fold = provider.to_owned();
     let anchor = format!("settings-models-group-menu-{provider}");
     let menu_open = s.popup().open_at(&anchor);

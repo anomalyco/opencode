@@ -126,8 +126,6 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
                 let first_row_key = Some(format!("option-{}", item.key));
                 let h = workspace::lead_header_height(item);
                 list.custom_header(p, key, workspace::lead_header(s, p, info, item, first_row_key), h);
-            } else if let Some(ws) = item.workspace_badge.as_deref() {
-                list.custom_header(p, key, workspace::badged_header(p, heading, ws), pop::HEADER_H);
             } else {
                 list.header(p, key, heading);
             }
