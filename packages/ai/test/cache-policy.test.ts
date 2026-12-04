@@ -627,6 +627,27 @@ describe("applyCachePolicy", () => {
     }),
   )
 
+  it.effect("history keeps message breakpoints on the messages later requests repeat", () =>
+    Effect.gen(function* () {
+      const marked = (messages: ReadonlyArray<Message>) =>
+        Effect.gen(function* () {
+          const body = (yield* compileRequest(
+            ai.request({ model: anthropicModel, messages, cache: { history: messages.length - 1 } }),
+          )).body as { messages: Array<{ content: Array<{ text?: string; cache_control?: unknown }> }> }
+          return body.messages.flatMap((message) =>
+            message.content.flatMap((part) => (part.cache_control ? [part.text] : [])),
+          )
+        })
+
+      expect(
+        yield* marked([Message.user("u1"), Message.assistant("a1"), Message.user("u2"), Message.user("only this one")]),
+      ).toEqual(["u2"])
+      // Anthropic sends a system update that user content follows after that content, so it can't end the prefix.
+      expect(
+        yield* marked([Message.user("u1"), Message.assistant("a1"), Message.system("update"), Message.user("only")]),
+      ).toEqual(["a1"])
+    }),
+  )
   test("skips non-cacheable parts when placing message breakpoints", () => {
     const compaction = CompactionPart.make({ provider: ProviderID.make("anthropic"), text: "summary" })
     const toolCall = ToolCallPart.make({ id: "tc_1", name: "lookup", input: {} })

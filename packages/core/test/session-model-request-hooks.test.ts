@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
-import { LanguageModel, ToolDefinition } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { LanguageModel, Message, ToolDefinition } from "@opencode/ai/effect"
+import { AnthropicMessages, OpenAIChat } from "@opencode/ai/internal/protocols"
+import { compileRequest } from "@opencode/ai/testing"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
@@ -239,6 +240,40 @@ describe("SessionModelRequest HTTP hooks", () => {
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 
+  it.effect("keeps the conversation cache breakpoint before messages a context hook appends", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.messages.push(Message.user("It is 12:00"))
+        }),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model: SessionRunnerModel.resolved(
+          LanguageModel.make({
+            id: "claude-sonnet-4-5",
+            provider: "anthropic",
+            api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }),
+          }),
+          { capabilities: model.capabilities, cost: [], limit: model.limit },
+        ),
+        system: [],
+        messages: [Message.user("First"), Message.assistant("Answer")],
+      })
+
+      // The next request no longer sends the appended message, so a breakpoint on it caches a prefix nothing reads.
+      const body = (yield* compileRequest(prepared.request)).body as {
+        messages: ReadonlyArray<{ content: ReadonlyArray<{ type: string; text?: string; cache_control?: unknown }> }>
+      }
+      expect(
+        body.messages.flatMap((message) => message.content.flatMap((part) => (part.cache_control ? [part.text] : []))),
+      ).toEqual(["Answer"])
+      expect(body.messages.at(-1)?.content).toEqual([{ type: "text", text: "It is 12:00" }])
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
   it.effect("offers the WebSocket executor alongside HTTP hooks and routes the WebSocket hooks", () =>
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service

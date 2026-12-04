@@ -449,7 +449,9 @@ export class CacheHint extends Schema.Class<CacheHint>("AI.CacheHint")({
 // omitted key keeps the automatic placement, so `{ tools: false }` is
 // `"auto"` without the tools breakpoint and `{ ttl }` is `"auto"` with that
 // lifetime. Routes without inline markers send `ttl` as a request-level cache
-// option where one exists.
+// option where one exists. `history` counts the leading messages that later
+// requests repeat; message breakpoints stay within them, so messages sent with
+// this request only never end a cached prefix that nothing reads again.
 export const CachePolicyObject = Schema.Struct({
   tools: Schema.optional(Schema.Boolean),
   system: Schema.optional(Schema.Boolean),
@@ -461,6 +463,7 @@ export const CachePolicyObject = Schema.Struct({
       Schema.Struct({ tail: Schema.Natural }),
     ]),
   ),
+  history: Schema.optional(Schema.Natural),
   ttl: Schema.optional(CacheTTL),
 })
 export type CachePolicyObject = Schema.Schema.Type<typeof CachePolicyObject>

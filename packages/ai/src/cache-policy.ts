@@ -47,6 +47,7 @@ const resolve = (auto: CachePolicyObject, policy: CachePolicy | undefined): Cach
     tools: policy.tools ?? auto.tools,
     system: policy.system ?? auto.system,
     messages: policy.messages ?? auto.messages,
+    history: policy.history,
   }
 }
 
@@ -102,8 +103,8 @@ const markSystemBoundaries = (system: LLMRequest["system"], hint: CacheHint, bud
   return changed ? next : system
 }
 
-const lastIndexOfRole = (messages: ReadonlyArray<Message>, role: Message["role"]): number =>
-  messages.findLastIndex((m) => m.role === role)
+const lastIndexOfRole = (messages: ReadonlyArray<Message>, role: Message["role"], end: number): number =>
+  messages.findLastIndex((m, i) => i < end && m.role === role)
 
 type CacheablePart = Exclude<ContentPart, { readonly type: "compaction" | "effort" }>
 
@@ -157,21 +158,29 @@ const markMessages = (
   strategy: Exclude<CachePolicyObject["messages"], false | undefined>,
   hint: CacheHint,
   budget: Budget,
+  end: number,
 ): ReadonlyArray<Message> => {
-  if (messages.length === 0) return messages
+  if (end === 0) return messages
   if (strategy === "latest-user-message")
-    return markMessageAt(messages, lastIndexOfRole(messages, "user"), hint, budget)
+    return markMessageAt(messages, lastIndexOfRole(messages, "user", end), hint, budget)
   if (strategy === "latest-assistant")
-    return markMessageAt(messages, lastIndexOfRole(messages, "assistant"), hint, budget)
-  let start = messages.length
+    return markMessageAt(messages, lastIndexOfRole(messages, "assistant", end), hint, budget)
+  let start = end
   let remaining = strategy.tail
   while (remaining > 0 && start > 0) {
     start -= 1
     if (!isMarker(messages[start]!)) remaining -= 1
   }
   let next = messages
-  for (let i = start; i < messages.length; i++) if (!isMarker(messages[i]!)) next = markMessageAt(next, i, hint, budget)
+  for (let i = start; i < end; i++) if (!isMarker(messages[i]!)) next = markMessageAt(next, i, hint, budget)
   return next
+}
+
+// Messages from `history` on are sent with this request only. Anthropic sends a system update that user content
+// follows after that content, so system updates right before them don't end the repeated prefix either.
+const historyEnd = (messages: ReadonlyArray<Message>, history: number | undefined) => {
+  if (history === undefined || history >= messages.length) return messages.length
+  return messages.findLastIndex((message, i) => i < history && message.role !== "system") + 1
 }
 
 const isMarker = (message: Message) => effortUpdate(message) !== undefined || toolsUpdate(message) !== undefined
@@ -197,7 +206,9 @@ export const applyCachePolicy = (request: LLMRequest): LLMRequest => {
   const budget = { remaining: Math.max(0, BREAKPOINT_CAP - countHints(request)) }
   const tools = policy.tools ? markLastTool(request.tools, hint, budget) : request.tools
   const system = policy.system ? markSystemBoundaries(request.system, hint, budget) : request.system
-  const messages = policy.messages ? markMessages(request.messages, policy.messages, hint, budget) : request.messages
+  const messages = policy.messages
+    ? markMessages(request.messages, policy.messages, hint, budget, historyEnd(request.messages, policy.history))
+    : request.messages
 
   if (tools === request.tools && system === request.system && messages === request.messages) return request
   return { ...request, tools, system, messages }
