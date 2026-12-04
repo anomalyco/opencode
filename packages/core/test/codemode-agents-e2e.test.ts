@@ -484,7 +484,7 @@ describe("agent()", () => {
       const h = yield* harness({ full: true })
       // Holds the child's script inside a fetch, so its execute call stays running until the stop aborts it.
       const server = yield* Effect.acquireRelease(
-        Effect.sync(() => Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) })),
+        Effect.sync(() => Bun.serve({ port: 0, fetch: () => new Promise<globalThis.Response>(() => {}) })),
         (server) => Effect.sync(() => void server.stop(true)),
       )
       const code = `return await (await fetch(${JSON.stringify(server.url.href)})).text()`
@@ -518,7 +518,7 @@ describe("agent()", () => {
           yield* h.jobs.cancelSession(sessionID)
           yield* h.execution.interrupt(sessionID)
           yield* h.jobs.cancelSession(sessionID)
-          const children = yield* h.sessions.list({ parentID: sessionID, limit: 1000 })
+          const children = yield* h.sessions.list({ parentID: sessionID, limit: 1000 }).pipe(Effect.orDie)
           yield* Effect.forEach(children.data, (item) => stop(item.id), { discard: true })
         })
       yield* stop(h.parent.id).pipe(Effect.timeout("5 seconds"))

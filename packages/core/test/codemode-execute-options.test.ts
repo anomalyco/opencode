@@ -155,9 +155,8 @@ describe("execute timeout and background", () => {
       expect(cancelled.map((job) => job.status)).toEqual(["cancelled"])
       // A stop closes the job's scope, which interrupts its run before it reports a result. The blocked call must
       // treat the cancelled job as an interruption, not wait for a result that will never arrive.
-      const exit = yield* Fiber.await(fiber).pipe(Effect.timeoutOption("2 seconds"))
-      expect(Option.isSome(exit)).toBe(true)
-      expect(Exit.isFailure(exit.value) && Exit.hasInterrupts(exit.value)).toBe(true)
+      const exit = Option.getOrThrow(yield* Fiber.await(fiber).pipe(Effect.timeoutOption("2 seconds")))
+      expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true)
     }),
   )
 
