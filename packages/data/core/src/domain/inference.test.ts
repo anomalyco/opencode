@@ -115,7 +115,6 @@ describe("inference stat normalization", () => {
       ["opencode-go/union-alpha", "union-alpha"],
       ["opencode/union-alpha", "union-alpha"],
       ["tinsel-alpha-free", "tinsel-alpha"],
-      ["opencode-go/tinsel-alpha-free", "tinsel-alpha"],
       ["opencode/tinsel-alpha-free", "tinsel-alpha"],
     ].forEach(([model, stealth]) => {
       expect(statModel(model, "")).toBe(stealth)
@@ -372,7 +371,6 @@ describe("inference stat normalization", () => {
       )
       expect(query).toContain("= 'opencode-go/union-alpha' THEN 'union-alpha'")
       expect(query).toContain("= 'opencode/union-alpha' THEN 'union-alpha'")
-      expect(query).toContain("= 'opencode-go/tinsel-alpha' THEN 'tinsel-alpha'")
       expect(query).toContain("= 'opencode/tinsel-alpha' THEN 'tinsel-alpha'")
       expect(query).toContain("= 'hungerg' THEN 'step-5'")
       expect(query).toContain("= 'deepseek-flash' THEN 'deepseek-v4.1-flash'")

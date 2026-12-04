@@ -49,7 +49,6 @@ export const MODEL_NAME_ALIASES: Record<string, string> = {
   "opencode/hungerg": "step-5",
   "opencode-go/hy4-flash": "hy4-flash",
   "opencode/hy4-flash": "hy4-flash",
-  "opencode-go/tinsel-alpha": "tinsel-alpha",
   "opencode/tinsel-alpha": "tinsel-alpha",
   "opencode-go/union-alpha": "union-alpha",
   "opencode/union-alpha": "union-alpha",
