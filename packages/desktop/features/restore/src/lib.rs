@@ -180,7 +180,10 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
     if let Some(open) = sidebar["opened"].as_bool() {
         host.set_sidebar_open(open);
     }
-    if let Some(w) = sidebar["width"].as_f64() {
+    // The vertical tabs sidebar's width lives in `layout.tabsSidebarWidth`, kept apart from
+    // legacy `layout.sidebar.width` so stale values from the old sidebar are not reused
+    // (`packages/app/src/shell/state/layout.tsx`, `opencode#68275`).
+    if let Some(w) = layout_v["tabsSidebarWidth"].as_f64().filter(|w| w.is_finite()) {
         host.set_sidebar_width((w as f32).clamp(SIDEBAR_MIN, SIDEBAR_MAX));
     }
     host.restore_side_json(doc.side.as_ref().unwrap_or(&Value::Null));

@@ -71,11 +71,12 @@ fn window_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 6] {
     ]
 }
 
-/// Every window's rows this one shares (Desktop's global `layout` sidebar, `sidebar.inbox`,
-/// `sidebar.organize`, `sidebar.view`, `sidebar.recent`).
-fn global_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 5] {
+/// Every window's rows this one shares (Desktop's global `layout` sidebar & `tabsSidebarWidth`,
+/// `sidebar.inbox`, `sidebar.organize`, `sidebar.view`, `sidebar.recent`).
+fn global_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 6] {
     [
-        ("layout.sidebar", json!({ "opened": host.sidebar_open(), "width": host.sidebar_width() })),
+        ("layout.sidebar", json!({ "opened": host.sidebar_open() })),
+        ("layout.tabsSidebarWidth", json!(host.sidebar_width())),
         ("sidebar.inbox", host.restore().inbox.to_json_with_cutoffs(host.restore().inbox_server_cutoffs.as_ref())),
         ("sidebar.organize", organize_json_of(host)),
         ("sidebar.view", host.sidebar_view_json()),
@@ -225,6 +226,18 @@ pub fn poll_restore(host: &mut dyn RestoreHost) {
             continue;
         }
         match key.split_once('.') {
+            Some(("layout", "sidebar")) => {
+                // Keep legacy `layout.sidebar.width` untouched; vertical tabs width lives in `tabsSidebarWidth`.
+                let opened = value["opened"].as_bool().unwrap_or(false);
+                host.storage_update_json(GLOBAL, "layout", &mut |m| {
+                    let entry = m.entry("sidebar").or_insert_with(|| json!({}));
+                    if let Some(obj) = entry.as_object_mut() {
+                        obj.insert("opened".to_owned(), json!(opened));
+                    } else {
+                        *entry = json!({ "opened": opened });
+                    }
+                });
+            }
             Some(("layout", sub)) => {
                 let mut slot = Some((sub.to_owned(), value.clone()));
                 host.storage_update_json(GLOBAL, "layout", &mut |m| {
