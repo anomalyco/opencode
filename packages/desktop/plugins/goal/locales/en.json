@@ -9,5 +9,7 @@
   "pause": "Pause",
   "resume": "Resume",
   "clear": "Clear",
-  "dismiss": "Dismiss"
+  "dismiss": "Dismiss",
+  "clearCommand": "Clear goal",
+  "clearDescription": "Dismiss or clear the current session's goal"
 }

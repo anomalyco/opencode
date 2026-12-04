@@ -335,14 +335,25 @@ pub fn popover_view(app: &App, p: &Pal) -> Vec<El> {
         .on_secondary_press(|s: &mut App, _: rune::PointerPress, tx: &mut Tx| requests::close_popover(s, tx));
     let scrim = if crate::popup::PRESS_ON_DOWN { scrim.press_on_down() } else { scrim };
     if let Overlay::PillMenu { anchor, .. } = &app.plugins.overlay {
+        let menu_sid = match data {
+            Data::Map(m) => match m.get("sessionId") {
+                Some(Data::String(s)) => Some(s.as_str()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if menu_sid.is_some() && menu_sid != app.active_session_id() {
+            return Vec::new();
+        }
         let pill = half.contribs.borrow().composer_pills.iter().find(|c| c.spec.id == *id).map(|c| (c.key, c.f("renderMenu").cloned(), c.f("show").cloned()));
         let Some((key, Some(menu), show)) = pill else { return Vec::new() };
         let script = app.plugins.list[i].adopted_script();
         let view: Option<opencode_plugin_spec::ComposerPillView> = script.and_then(|s| cx::enter(app, || s.eval_fn(show.as_ref()?, std::slice::from_ref(data)).ok())).and_then(|d| d.decode().ok());
+        let Some(view) = view else { return Vec::new() };
         let content = render(app, p, i, &format!("pill:{id}"), &menu, data.clone());
         // The host keeps only the frame: everything inside, any heading included, is the
         // plugin's, and the view's title (else its label) names it (`plugin-pills.tsx`).
-        let name = view.map(|v| v.title.unwrap_or(v.label)).unwrap_or_default();
+        let name = view.title.unwrap_or(view.label);
         let card = col()
             .key(format!("plugin-pill-popover-{key}"))
             .role("dialog")

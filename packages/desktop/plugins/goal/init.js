@@ -92,7 +92,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 const body = { name: "goal", text: effect.action };
                 guard(
                     machine.COMMAND_TIMEOUT,
-                    () => Server.RequestAsync("POST", `/api/session/${key}/command`, body),
+                    () => Server.RequestAsync("POST", `/api/session/${Server.EncodeUri(key)}/command`, body),
                     (res) => ({
                         type: "command.settled",
                         key,
@@ -235,13 +235,43 @@ module.exports = plugin.defineWindow((ctx) => {
                     children.push(
                         ui.col({ key: "goal-why", w: "full" }, [
                             ui.text(I18n.T(look.status), STATUS, { key: "goal-status", color: look.color }),
-                            ui.text(reason, BODY, { key: "goal-reason", selectable: true }),
+                            // Bound the reason vertically like the objective so long reviewer verdicts
+                            // never push the Dismiss / Clear action row out of the popover.
+                            ui.col({ key: "goal-reason-scroll", w: "full", maxH: 160, scrollY: true }, [
+                                ui.text(reason, BODY, { key: "goal-reason", selectable: true }),
+                            ]),
                         ])
                     );
                 }
                 children.push(ui.row({ key: "goal-actions", w: "full", gap: 8, wrap: true, pt: 4 }, actions));
                 return ui.col({ key: "goal-panel", w: "full", gap: 8, pt: 4, px: INSET - 4, pb: 8 }, children);
             });
+        },
+    });
+
+    ctx.AddCommand({
+        id: "clear",
+        title: I18n.T("clearCommand"),
+        description: I18n.T("clearDescription"),
+        keywords: "goal clear dismiss reached remove",
+        section: "session",
+        requiresSession: true,
+        hidden: () => {
+            const session = Sessions.Routed();
+            return session == null || machine.goal(state, session.id) == null;
+        },
+        enabled: () => {
+            const session = Sessions.Routed();
+            return session != null && machine.goal(state, session.id) != null && !machine.busy(state, session.id);
+        },
+        run: () => {
+            const session = Sessions.Routed();
+            if (session == null || machine.goal(state, session.id) == null) {
+                return false;
+            }
+            Popover.Close();
+            dispatch({ type: "command", key: session.id, action: "clear" });
+            return null;
         },
     });
 });

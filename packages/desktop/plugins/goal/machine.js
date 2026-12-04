@@ -159,7 +159,25 @@ machine.step = function (state, event) {
         return [{ type: "toast-error", message: null }];
     }
     if (event.error != null) {
-        return [{ type: "toast-error", message: event.error }];
+        const effects = [{ type: "toast-error", message: event.error }];
+        // Resync the routed session's goal if a command failed (for example after a missed event
+        // left a stale pill on screen while the server already cleared or changed the goal).
+        if (state.target != null && state.target.key === event.key) {
+            const cached = machine.goal(state, event.key);
+            const attempt = next(state);
+            state.sessions[event.key] = { kind: "loading", attempt, retries: 0, cached };
+            effects.push({ type: "fetch", attempt, session: event.key, directory: state.target.directory });
+        }
+        return effects;
+    }
+    if (c.action === "clear") {
+        // The server confirmed `/goal clear` deleted the session's goal; clear local state right
+        // away so the pill never stays stuck if `rpc.opencode.goal.changed` is missed or delayed.
+        if (state.target != null && state.target.key === event.key) {
+            state.sessions[event.key] = { kind: "live", goal: null };
+        } else {
+            delete state.sessions[event.key];
+        }
     }
     return [];
 };
