@@ -2,25 +2,25 @@
   "generated_at": "2026-12-04",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "3dad49dbcaa90c57ed5c1f1df497c8a5e4b4d3a8",
+  "upstream_head": "7ac5520537497ee052b5930540b5c068fb48f6b4",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "630916ecc7",
-  "post_1114_commit_count": 1248,
-  "post_1114_in_ledger": 443,
-  "post_1114_skipped": 805,
+  "rune_desktop_head": "0720bc415c",
+  "post_1114_commit_count": 1260,
+  "post_1114_in_ledger": 445,
+  "post_1114_skipped": 815,
   "post_1114_skipped_breakdown": {
-    "test-only": 53,
+    "test-only": 55,
     "ci-bench-deps": 43,
     "docs-site-data": 128,
     "tui-only": 44,
-    "cli-acp-only": 41,
-    "server-core-ai-codemode-internal": 496
+    "cli-acp-only": 42,
+    "server-core-ai-codemode-internal": 503
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 464,
+  "total_ledger_rows": 466,
   "status_counts": {
-    "have it": 343,
+    "have it": 345,
     "not applicable": 119,
     "differs on purpose": 1,
     "partly": 1,
@@ -12045,6 +12045,79 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-444",
+      "window": "post-1120",
+      "pr": 68152,
+      "sha": "8036fccf0b",
+      "title": "fix(session-ui): space subagent reports evenly between tool groups",
+      "merged": "2026-12-03",
+      "packages": [
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/session-ui/src/timeline/projection.ts",
+        "packages/session-ui/src/timeline/session-timeline-row.tsx",
+        "packages/session-ui/src/timeline-next/lab/session-replay.ts"
+      ],
+      "summary": "Adds spaceUnderReports in the legacy timeline projection so AssistantPart rows after synthetic report notices take content spacing and updates ungrouped synthetic notice padding to pt-4, plus adds a reportsBetweenTools replay scenario in timeline-next lab.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/session-view/src/timeline/rhythm.rs",
+        "crates/session-view/src/timeline/span.rs",
+        "crates/session-view/src/turns/mod.rs",
+        "crates/opencode-runtime/src/detail.rs",
+        "crates/session-view/src/turn_errors.rs"
+      ],
+      "status_evidence": "[verified-hunks] Holds by construction in Rune's New Timeline rhythm (official only patched legacy packages/session-ui/src/timeline/ plus a lab replay scenario with zero production timeline-next changes): subagent reports fold into Block::Subagent (turns/mod.rs:318-321) or Notice/PendingNotice with Edges { who: Agent, item: Line, top: 6.0, bottom: 6.0, assistant_part: true } (rhythm.rs:179,214,219-220), giving symmetric M (20.0 pt) gaps above and below Block::Group/Block::Calls (including at page start and before grouped script-led groups), separate script notices get symmetric L (32.0 pt) via Who::Event (rhythm.rs:216), and dividers return None from edges_of (rhythm.rs:213) keeping their own room.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-445",
+      "window": "post-1120",
+      "pr": 68180,
+      "sha": "19c015467a",
+      "title": "fix(app): stop reading the Console workspace from provider names",
+      "merged": "2026-12-04",
+      "packages": [
+        "app",
+        "tui",
+        "cli-rs"
+      ],
+      "main_files": [
+        "packages/app/src/composer/model-label.ts",
+        "packages/app/src/providers/catalog/console.ts",
+        "packages/app/src/providers/catalog/console-settle.ts",
+        "packages/app/src/providers/connect/controller.ts",
+        "packages/app/src/providers/connect/dialog-machine.ts",
+        "packages/app/src/providers/models/picker-sections.ts",
+        "packages/app/src/providers/models/select-dialog.tsx",
+        "packages/app/src/settings/providers/providers.tsx"
+      ],
+      "summary": "Stops parsing Console workspace prefixes and suffixes out of provider display names across model picker, connect dialog, composer labels, and Settings, displaying provider names verbatim as sent by the server.",
+      "size": "L",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/session/composer/pickers/mod.rs",
+        "apps/desktop/src/shell/view/composer.rs",
+        "crates/session-view/src/pickers/dialog.rs",
+        "crates/session-view/src/pickers/host.rs",
+        "crates/session-view/src/pickers/mod.rs",
+        "crates/session-view/src/pickers/workspace.rs",
+        "features/connect/src/run.rs",
+        "features/connect/src/steps/models.rs",
+        "features/settings/src/pages/models.rs",
+        "features/settings/src/pages/providers.rs"
+      ],
+      "status_evidence": "PR #2385 (dev 0720bc415c) removes all \" / OpenCode\" suffix and \"<workspace> / \" prefix parsing across pickers, connect dialog, composer chip folding, and Settings Models/Providers, identifying OpenCode-integration providers by integration ID only and reading the workspace label from /integration credentials.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "unmerged PR #2386 (unfunded Console sign-in credential check)"
     }
   ],
   "browser_security_review": {
