@@ -440,6 +440,25 @@ describe("schema on ai.stream and ai.loop", () => {
     }),
   )
 
+  scripted.effect("loop retries an answer whose input is not valid JSON", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(
+        TestLLM.toolCalls(StreamEvent.toolInputError({ id: "call-1", name: "generate_object", raw: '{"city": "Par' })),
+        TestLLM.toolCall("call-2", "generate_object", { city: "Paris" }),
+      )
+
+      const result = yield* ai.collect(ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City }))
+      const requests = yield* client.requests()
+
+      expect(requests).toHaveLength(2)
+      expect(requests[1].messages[2].content[0]).toEqual(
+        expect.objectContaining({ id: "call-1", result: expect.objectContaining({ type: "error" }) }),
+      )
+      expect(result.object).toEqual({ city: "Paris" })
+    }),
+  )
+
   scripted.effect("loop fails without running a step's other calls when its answer does not decode", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test

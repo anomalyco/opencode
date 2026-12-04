@@ -365,8 +365,9 @@ const driveLoop = (
     const calls = pendingCalls(step.response, context.output && OBJECT_TOOL)
     const done = [...steps, stepResult(step.response)]
     const output = context.output
-    // An answer alongside other calls ends the loop too, once every call in the step has its result.
-    if (output !== undefined && calls.some((item) => item.call.name === OBJECT_TOOL))
+    // An answer alongside other calls ends the loop too, once every call in the step has its result. An answer with
+    // invalid JSON input has an error instead of a result, and the model retries it.
+    if (output !== undefined && calls.some((item) => item.call.name === OBJECT_TOOL && item.result !== undefined))
       return Stream.unwrap(
         decodeObject(output, stepResult(step.response)).pipe(
           Effect.flatMap((object) =>
