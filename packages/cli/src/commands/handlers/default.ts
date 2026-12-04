@@ -38,7 +38,7 @@ export default Runtime.handler(Commands, (input) =>
     const preflight = UpdatePreflight.make()
     yield* Effect.addFinalizer(() => Effect.promise(() => preflight.close()))
     const serviceStarts = yield* Queue.unbounded<{
-      readonly reason: "missing" | "version-mismatch"
+      readonly reason: "missing" | "version-mismatch" | "session-stale"
       readonly previousVersion?: string
     }>()
     yield* Queue.take(serviceStarts).pipe(
@@ -56,7 +56,9 @@ export default Runtime.handler(Commands, (input) =>
         process.stderr.write(
           reason === "version-mismatch"
             ? "Restarting background server (version mismatch)...\n"
-            : "Starting background server...\n",
+            : reason === "session-stale"
+              ? "Restarting background server (macOS login session changed)...\n"
+              : "Starting background server...\n",
         )
       },
     }).pipe(

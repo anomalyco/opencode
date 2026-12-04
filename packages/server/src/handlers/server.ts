@@ -8,6 +8,7 @@ import { Api } from "../api"
 import { ServerAuth } from "../auth"
 import { ServerInfo } from "../server-info"
 import { ServerPairing } from "../pairing"
+import { SessionBootstrap } from "../session-bootstrap"
 
 export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handlers) =>
   Effect.gen(function* () {
@@ -22,6 +23,7 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
             version: info.app.version ?? "unknown",
             pid: process.pid ?? 0,
             hostname: hostname() || undefined,
+            bootstrap: yield* Effect.promise(() => SessionBootstrap.health()),
             urls: info.urls(),
             paths: info.paths,
             capabilities: { persistentPty: PersistentPty.available },

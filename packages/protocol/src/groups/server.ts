@@ -8,6 +8,11 @@ export const ServerInfo = Schema.Struct({
   pid: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   // The machine's name, absent where the runtime has none (e.g. workerd).
   hostname: Schema.optional(Schema.String),
+  // Whether this process can still reach the login session's system services.
+  // A macOS background server can outlive a logout, and every process it spawns
+  // then inherits a dead Mach bootstrap, losing DNS and directory services.
+  // Clients replace such a server instead of reusing it.
+  bootstrap: Schema.optional(Schema.Boolean),
   urls: Schema.Array(Schema.String),
   paths: Schema.Struct({
     tmp: Schema.String,
