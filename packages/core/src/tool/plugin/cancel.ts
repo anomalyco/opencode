@@ -46,7 +46,9 @@ export const Plugin = {
                 Effect.gen(function* () {
                   const job = running.get(id)
                   if (!job) return `No running background work with id ${id}.`
-                  yield* jobs.cancel(id, { quiet: true })
+                  const info = yield* jobs.cancel(id, { quiet: true })
+                  // It finished, or started reporting, after the list was read: its <background-result> still follows.
+                  if (info?.status !== "cancelled" || !info.quiet) return `${id} had already finished.`
                   // A subagent's own commands and scripts stop with it.
                   if (job.kind === "subagent") yield* jobs.cancelSession(Session.ID.make(job.childSessionID))
                   return `Cancelled ${id}.`
