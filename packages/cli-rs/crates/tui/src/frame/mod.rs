@@ -9,6 +9,7 @@ use opencode_local::cli_config::TabsLayout;
 use opencode_local::serial::Serial;
 use opencode_local::storage::Storage;
 use opencode_plugin::{SlotInput, SlotMount, slot};
+use opencode_ui::toast::{ToastOptions, Variant};
 
 use crate::panel::{Host, Presentation};
 use crate::prelude::*;
@@ -32,6 +33,8 @@ pub struct Frame {
     layout: RefCell<Value>,
     session: RefCell<Option<Weak<SessionState>>>,
     markers: Cell<bool>,
+    /// The layer of [`TOGGLE_TABS`], whose title says what it will do.
+    rail_command: RefCell<Option<Disposer>>,
 }
 
 impl Frame {
@@ -82,6 +85,7 @@ impl Frame {
             layout: RefCell::new(json!({})),
             session: RefCell::default(),
             markers: Cell::new(false),
+            rail_command: RefCell::default(),
         }
     }
 
@@ -95,7 +99,7 @@ impl Frame {
 
     /// The vertical rail's width while it shows (`verticalTabsWidth` in `SessionFrame`), else 0.
     pub fn rail_width(&self, tui: &Tui) -> u16 {
-        if visible(tui) && vertical(tui) { self.tabs_resize.size(tui) } else { 0 }
+        if visible(tui) && vertical(tui) && !rail_hidden(tui) { self.tabs_resize.size(tui) } else { 0 }
     }
 
     fn session(&self) -> Option<Rc<SessionState>> {
@@ -120,7 +124,7 @@ fn tabs_rules() -> Rules {
         default: Box::new(|_| SESSION_SIDEBAR_WIDTH),
         clamp: Box::new(|tui, width| layout::clamp_tabs_width(width, i64::from(tui.app.size().0))),
         from_mouse: Box::new(|_, x| i64::from(x) + 1),
-        commit: Box::new(|tui, width| save_layout(&tui.frame.tabs_resize, tui, "verticalTabsWidth", width)),
+        commit: Box::new(|tui, width| save_width(&tui.frame.tabs_resize, tui, "verticalTabsWidth", width)),
     }
 }
 
@@ -129,7 +133,7 @@ fn pane_rules() -> Rules {
         default: Box::new(|tui| (tui.panels.width() / 2).max(1) as u16),
         clamp: Box::new(|tui, width| layout::clamp_pane_width(width, tui.panels.width())),
         from_mouse: Box::new(|tui, x| i64::from(tui.app.size().0) - i64::from(x) - 1),
-        commit: Box::new(|tui, width| save_layout(&tui.frame.pane_resize, tui, "paneWidth", width)),
+        commit: Box::new(|tui, width| save_width(&tui.frame.pane_resize, tui, "paneWidth", width)),
     }
 }
 
@@ -148,6 +152,7 @@ pub fn install(tui: &Rc<Tui>, shell: &View) {
     }));
     tui.app.on_resize(bind!(tui, |tui, _, _, _| refresh(&tui)));
     install_commands(tui);
+    install_rail_command(tui);
     refresh(tui);
 }
 
@@ -188,22 +193,30 @@ pub fn reload(tui: &Tui, storage: &Storage) {
     let width = |key: &str| value.get(key).and_then(Value::as_u64).map(|width| width as u16);
     tui.frame.tabs_resize.set_value(width("verticalTabsWidth"));
     tui.frame.pane_resize.set_value(width("paneWidth").or_else(|| width("terminalWidth")));
+    let hidden = rail_hidden(tui);
     *tui.frame.layout.borrow_mut() = value;
+    if rail_hidden(tui) != hidden {
+        install_rail_command(tui);
+    }
     refresh(tui);
 }
 
-/// Writes one `layout` width under the storage lock, on one worker thread so the writes land in order. The worker
-/// then tells the pane which committed the width that its write completed.
-fn save_layout(resize: &Rc<PaneResize>, tui: &Tui, key: &'static str, width: u16) {
-    tui.frame.layout.borrow_mut()[key] = json!(width);
+/// Writes one `layout` width; the worker then tells the pane which committed the width that its write completed.
+fn save_width(resize: &Rc<PaneResize>, tui: &Tui, key: &'static str, width: u16) {
+    let commit = tui.storage().and_then(|_| resize.writing());
+    save_layout(tui, key, json!(width), commit);
+}
+
+/// Writes one `layout` value under the storage lock, on one worker thread so the writes land in order.
+fn save_layout(tui: &Tui, key: &'static str, value: Value, commit: Option<u64>) {
+    tui.frame.layout.borrow_mut()[key] = value.clone();
     let Some(storage) = tui.storage() else { return };
-    let commit = resize.writing();
     let proxy = tui.app.proxy();
     static WRITER: OnceLock<Serial> = OnceLock::new();
     WRITER.get_or_init(|| Serial::new("layout")).run(move || {
-        let result = storage.update("layout", &json!({}), |value| {
-            if let Some(object) = value.as_object_mut() {
-                object.insert(key.to_owned(), json!(width));
+        let result = storage.update("layout", &json!({}), |stored| {
+            if let Some(object) = stored.as_object_mut() {
+                object.insert(key.to_owned(), value);
             }
         });
         if let Err(error) = result {
@@ -234,14 +247,68 @@ fn vertical(tui: &Tui) -> bool {
     tui.config().tabs.layout == TabsLayout::Vertical
 }
 
+/// Shows or hides the vertical tabs (`quiet-chrome`).
+pub(crate) const TOGGLE_TABS: &str = "session.tabs.toggle";
+/// The `layout` key that hides the vertical tabs.
+const TABS_HIDDEN: &str = "tabsHidden";
+/// The `layout` key set once a hide has said how to bring the tabs back.
+const TABS_HINTED: &str = "tabsHiddenHinted";
+
+/// Whether the vertical tabs are hidden: `quiet-chrome` is on and the layout says so. The tabs stay on and open.
+pub(crate) fn rail_hidden(tui: &Tui) -> bool {
+    vertical(tui) && tui.settings.experiment("quiet-chrome") && tui.frame.layout.borrow()[TABS_HIDDEN] == json!(true)
+}
+
+/// Hides the vertical tabs, or shows them again. The first hide says how to bring them back.
+pub(crate) fn toggle_rail(tui: &Tui) {
+    let hide = !rail_hidden(tui);
+    save_layout(tui, TABS_HIDDEN, json!(hide), None);
+    if hide && tui.frame.layout.borrow()[TABS_HINTED] != json!(true) {
+        save_layout(tui, TABS_HINTED, json!(true), None);
+        let message = match tui.keymap.shortcut(TOGGLE_TABS) {
+            Some(key) => format!("Tabs hidden · {key}"),
+            None => "Tabs hidden".to_owned(),
+        };
+        let show = bind!(tui.weak(), |tui| if rail_hidden(&tui) {
+            toggle_rail(&tui)
+        });
+        tui.toasts.show(ToastOptions::new(Variant::Info, message).action("Show tabs", show));
+    }
+    // The command that ran is in the layer this replaces.
+    tui.app.defer(bind!(tui.weak(), |tui, _| install_rail_command(&tui)));
+    refresh(tui);
+}
+
+/// Registers [`TOGGLE_TABS`] titled with what it will do, in place of the last.
+fn install_rail_command(tui: &Tui) {
+    let weak = tui.weak();
+    let enabled = Condition::when(bind!(weak, |tui| tui.settings.experiment("quiet-chrome")
+        && vertical(&tui)
+        && available(&tui)));
+    let command = TuiCommand::new(
+        TOGGLE_TABS,
+        bind!(weak, |tui, _: Option<&str>, _: Option<&opentui::input::KeyEvent>| { toggle_rail(&tui) }),
+    )
+    .bind(Bind::Key("<leader>v".to_owned()))
+    .title(if rail_hidden(tui) { "Show tabs" } else { "Hide tabs" })
+    .group("Session")
+    .enabled(enabled.clone())
+    .palette_when(enabled);
+    match tui.keymap.layer(KeymapLayer::global(vec![command])) {
+        Ok(layer) => *tui.frame.rail_command.borrow_mut() = Some(layer),
+        Err(error) => log::error!("tabs keymap layer: {error}"),
+    }
+}
+
 /// Lays the frame out again after the tabs, the route, the panel, or the terminal size changed.
 pub fn refresh(tui: &Tui) {
     let frame = &tui.frame;
     let width = i64::from(tui.app.size().0);
     let vertical = vertical(tui);
+    let hidden = rail_hidden(tui);
     let rail_width = frame.tabs_resize.size(tui);
     // The split is measured even while a full-screen panel hides the tabs.
-    tui.panels.set_width(width - if available(tui) && vertical { i64::from(rail_width) } else { 0 });
+    tui.panels.set_width(width - if available(tui) && vertical && !hidden { i64::from(rail_width) } else { 0 });
     if let Some(panel) = tui.panels.current()
         && !matches!(&*tui.route(), Route::Session { id } if id.0 == panel.session)
     {
@@ -249,10 +316,11 @@ pub fn refresh(tui: &Tui) {
         return;
     }
     let visible = visible(tui);
+    let docked = visible && vertical && !hidden;
     frame.strip.visible(visible && !vertical);
-    frame.rail.visible(visible && vertical);
+    frame.rail.visible(docked);
     frame.rail.width(rail_width);
-    frame.rail_handle.visible(visible && vertical);
+    frame.rail_handle.visible(docked);
     frame.rail_handle.position(Edge::Left, rail_width.saturating_sub(1));
     if let Some(session) = frame.session() {
         session.layout(tui);
@@ -260,7 +328,7 @@ pub fn refresh(tui: &Tui) {
     if !visible || vertical {
         strip::forget(&frame.strip);
     }
-    if !visible || !vertical {
+    if !docked {
         rail::forget(&tui.app, &frame.rail, &frame.rail_tooltip);
     } else {
         rail::sync_tooltip(tui);

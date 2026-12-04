@@ -87,3 +87,16 @@ experiment, and with it off the Rust client draws what TypeScript draws. Delete 
 - Rust, quiet: below 60 columns the cost goes, then the tokens once they do not fit; the ring and a percent near
   full stay (`fitted`).
 - Reason: the ring is the cheapest sign of how full the context is, and a click on it still opens the rest.
+
+## The vertical tabs can hide
+
+- TypeScript: the vertical rail shows whenever tabs are on and one is open (`packages/tui/src/app.tsx:1492`); only
+  turning tabs off or the horizontal strip removes it.
+- Rust, quiet: `session.tabs.toggle`, on `<leader>v` and in the palette as "Hide tabs" or "Show tabs", hides the
+  rail (`crates/tui/src/frame/mod.rs`, `toggle_rail`). Hidden, it takes no column; the tabs stay on and open, and
+  the tab keys still switch sessions. `tabsHidden` in the TUI's `layout` storage keeps the state across sessions
+  and restarts, not `cli.json`. The first hide ever shows a toast that names the key, with a "Show tabs" action
+  (`tabsHiddenHinted`). The key is the command's own default; the generated key table, which mirrors
+  TypeScript's, does not list it, so `keybinds` cannot rebind it yet.
+- Reason: the rail is navigation most turns do not need on screen, and hiding it is a layout choice, not a
+  setting.

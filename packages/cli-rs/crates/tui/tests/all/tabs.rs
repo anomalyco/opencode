@@ -114,6 +114,23 @@ fn cwd() -> String {
 }
 
 #[test]
+fn hidden_tabs_take_no_column_and_stay_open() {
+    let h = mount(120, json!({ "tabs": { "layout": "vertical" }, "experimental": { "quiet-chrome": true } }));
+    h.open("ses_b");
+    let shown = (h.tui.frame.rail_width(&h.tui), h.ids());
+    assert!(shown.0 > 0);
+    // Toggling twice restores the layout, from either state; the tabs stay open throughout.
+    for toggle in 1..=4 {
+        h.tui.keymap.dispatch("session.tabs.toggle", None);
+        let width = h.tui.frame.rail_width(&h.tui);
+        assert_eq!((width, h.ids()), if toggle % 2 == 1 { (0, shown.1.clone()) } else { shown.clone() });
+    }
+    h.tui.keymap.dispatch("session.tabs.toggle", None);
+    h.wait_file("layout", |layout| layout["tabsHidden"] == true);
+    h.tui.keymap.dispatch("session.tab.next", None);
+    h.wait_tabs(&["ses_a", "ses_b"], Some("ses_a"));
+}
+#[test]
 fn tabs_open_close_and_persist_in_the_cwd_scope() {
     let h = mount(100, json!({ "animations": false }));
     h.open("ses_b");
