@@ -66,6 +66,19 @@ impl Pipe {
         });
     }
 
+    /// Waits until a round of [`Pipe::settle`] crosses nothing but its ping and the answer, with no dropped command left
+    /// to retire: what the app sent before was answered, and what the JS host sent of its own came before that answer.
+    /// A settle alone returns on the first answer that finds nothing waiting, though its last turns may have sent more
+    /// (a mount's input, an adoption, a snapshot) whose answers and follow-ups are still on their way (flakes-z).
+    pub fn quiet(&self) {
+        self.until("nothing but a ping crossed the pipe", || {
+            let before = opencode_plugin::pipe::crossed();
+            self.settle();
+            let after = opencode_plugin::pipe::crossed();
+            (after.sent - before.sent, after.received - before.received) == (1, 1) && !self.scripts().retiring()
+        });
+    }
+
     /// Waits until plugin `id` is active.
     pub fn active(&self, id: &str) {
         let entries = || {

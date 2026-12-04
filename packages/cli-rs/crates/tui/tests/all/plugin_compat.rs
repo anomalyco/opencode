@@ -740,9 +740,11 @@ fn a_page_whose_commands_have_no_id_draws_and_settles() {
     let (pipe, log) = probe(config);
     let tui = &pipe.harness.tui;
     tui.keymap.dispatch("v2probe.inline", None);
-    pipe.retired();
+    // A settle's last turns send the page's mount and input, and the pushes after them, with no ping after them: the
+    // baseline waits for a round that crosses nothing else (flakes-z: what the JS host wrote after an answer crossed
+    // during a 400 ms sleep).
+    pipe.quiet();
     let quiet = opencode_plugin::pipe::crossed();
-    std::thread::sleep(Duration::from_millis(400));
     for _ in 0..5 {
         pipe.harness.app.advance(Duration::from_millis(16));
     }
