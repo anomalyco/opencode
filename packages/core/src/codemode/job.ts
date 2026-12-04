@@ -8,6 +8,8 @@ import { Job } from "../job.js"
 import { CodeModeAgents } from "./agents.js"
 import { BackgroundResult } from "../session/background-result.js"
 import type { Session } from "../session.js"
+import type { SessionMessage } from "../session/message.js"
+import type { SessionSchema } from "../session/schema.js"
 import type { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
 
@@ -20,6 +22,9 @@ export function notice(job: Pick<Job.Info, "id" | "status" | "output" | "error">
     metadata: { source: "codemode", jobID: job.id, state },
   }
 }
+
+/** What a script that moved to the background reports on its call, before its result arrives as a notice. */
+export const backgrounded = (id: string) => `Script ${id} is still running; its result will arrive in this session.`
 
 const BLOCK_TIMEOUT = "2 minutes"
 
@@ -39,6 +44,123 @@ type Run = (context: Tool.Context, execute: Execute, options?: Options) => Retur
 /** Only a session drain can hand off work and report its result. */
 export const Current = Context.Reference<Run | undefined>("@opencode/CodeModeJob", { defaultValue: () => undefined })
 
+const truncate = Effect.fnUntraced(function* (output: ToolOutput.Interface, text: string) {
+  const bounded = yield* output.truncate({ content: [{ type: "text", text }] })
+  return bounded.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+})
+
+// Runs an execute call and turns its exit into the job's output, bounding what the step itself would.
+const finish = (
+  id: string,
+  execute: Effect.Effect<Tool.NormalizedResult, Tool.Error>,
+  output: ToolOutput.Interface,
+  result: Deferred.Deferred<Tool.NormalizedResult, Tool.Error>,
+) =>
+  Effect.gen(function* () {
+    const exit = yield* execute.pipe(Effect.provideService(Job.BlockingParent, id), Effect.interruptible, Effect.exit)
+    // With one text part, bounding the result gives the same text as bounding the body, so the full output
+    // is saved once and the step's own truncation keeps the bounded result.
+    const single =
+      Exit.isSuccess(exit) &&
+      exit.value.metadata?.truncated === undefined &&
+      exit.value.content.filter((part) => part.type === "text").length === 1
+    const bounded = single ? Exit.succeed(yield* output.truncate(exit.value)) : exit
+    yield* Deferred.done(result, bounded)
+    if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause)
+    const text = Exit.isFailure(bounded)
+      ? Cause.pretty(bounded.cause)
+      : bounded.value.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+    const body = single ? text : yield* truncate(output, text)
+    if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(body))
+    return body
+  })
+
+// Waits for a background job to settle and tells the session how its script ended.
+const deliver = (input: {
+  readonly id: string
+  readonly jobs: Job.Interface
+  readonly synthetic: Session.Interface["synthetic"]
+  readonly output: ToolOutput.Interface
+  readonly sessionID: SessionSchema.ID
+  readonly notificationID: SessionMessage.ID
+  readonly worker: boolean
+  readonly result: Deferred.Deferred<Tool.NormalizedResult, Tool.Error>
+  readonly scope: Scope.Scope
+}) =>
+  Effect.gen(function* () {
+    const { info } = yield* input.jobs.wait({ id: input.id })
+    // Session removal or worker teardown cancels the job and removes its outbox row.
+    if (!info || info.status === "cancelled") return
+    if (CodeModeAgents.isStopping(input.sessionID) || (input.worker && !CodeModeAgents.isOpenWorker(input.sessionID))) {
+      yield* input.jobs.completeBackground(input.notificationID)
+      return
+    }
+    // Synthetic messages carry text. Keep the script's file results accessible without putting base64 in its inbox.
+    const exit = yield* Deferred.await(input.result).pipe(Effect.exit)
+    const files = Exit.isSuccess(exit) ? exit.value.content.filter((part) => part.type === "file") : []
+    const paths = yield* Effect.forEach(files, (file) => {
+      const prefix = `data:${file.mime};base64,`
+      if (!file.uri.startsWith(prefix)) return Effect.succeed(file.uri)
+      const ext = extension(file.mime)
+      return input.output
+        .save(Buffer.from(file.uri.slice(prefix.length), "base64"), ext ? `.${ext}` : "")
+        .pipe(Effect.catchDefect(() => Effect.succeed(`Could not save ${file.mime} attachment.`)))
+    })
+    const message = notice(
+      paths.length
+        ? { ...info, output: yield* truncate(input.output, [info.output ?? info.error, ...paths].join("\n")) }
+        : info,
+    )
+    yield* input
+      .synthetic({
+        id: input.notificationID,
+        sessionID: input.sessionID,
+        ...message,
+        ...(input.worker ? { resume: false } : {}),
+      })
+      .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+    yield* input.jobs.completeBackground(input.notificationID)
+  }).pipe(Effect.interruptible, Effect.forkIn(input.scope, { startImmediately: true }), Effect.asVoid)
+
+/**
+ * Resumes a suspended execute call after a restart as the job that was running it. The job keeps its ID and outbox row,
+ * so its result arrives as the script's normal background notice. `started` marks the call as moved to the background
+ * before any result can be delivered.
+ */
+export const resume = Effect.fnUntraced(function* (input: {
+  readonly jobs: Job.Interface
+  readonly notices: Pick<Session.Interface, "synthetic">
+  readonly output: ToolOutput.Interface
+  readonly scope: Scope.Scope
+  readonly background: Job.Background
+  readonly sessionID: SessionSchema.ID
+  readonly execute: Effect.Effect<Tool.NormalizedResult, Tool.Error>
+  readonly started: Effect.Effect<void>
+}) {
+  const result = yield* Deferred.make<Tool.NormalizedResult, Tool.Error>()
+  yield* input.jobs.start({
+    id: input.background.id,
+    type: "codemode",
+    title: "Code Mode script",
+    recovery: input.background.recovery,
+    notificationID: input.background.notificationID,
+    background: true,
+    run: finish(input.background.id, input.execute, input.output, result),
+  })
+  yield* input.started
+  yield* deliver({
+    id: input.background.id,
+    jobs: input.jobs,
+    synthetic: input.notices.synthetic,
+    output: input.output,
+    sessionID: input.sessionID,
+    notificationID: input.background.notificationID,
+    worker: CodeModeAgents.isOpenWorker(input.sessionID),
+    result,
+    scope: input.scope,
+  })
+})
+
 export const make = Effect.fnUntraced(function* (
   jobs: Job.Interface,
   synthetic: Session.Interface["synthetic"],
@@ -51,10 +173,6 @@ export const make = Effect.fnUntraced(function* (
   })
   if (Option.isNone(services)) return
   const { flags, output } = services.value
-  const truncate = Effect.fnUntraced(function* (text: string) {
-    const bounded = yield* output.truncate({ content: [{ type: "text", text }] })
-    return bounded.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
-  })
 
   return Effect.fn("CodeModeJob.execute")(function* (context: Tool.Context, execute: Execute, options?: Options) {
     if (!(yield* flags.enabled("full_codemode"))) return yield* execute(context)
@@ -72,8 +190,9 @@ export const make = Effect.fnUntraced(function* (
           type: "codemode",
           title: "Code Mode script",
           recovery: { kind: "codemode", sessionID, jobID: id },
-          run: Effect.gen(function* () {
-            const exit = yield* execute({
+          run: finish(
+            id,
+            execute({
               ...context,
               progress: (update) =>
                 progress.withPermit(
@@ -82,23 +201,10 @@ export const make = Effect.fnUntraced(function* (
                     Effect.flatMap((done) => (done ? Effect.void : context.progress({ ...update, background: true }))),
                   ),
                 ),
-            }).pipe(Effect.provideService(Job.BlockingParent, id), Effect.interruptible, Effect.exit)
-            // With one text part, bounding the result gives the same text as bounding the body, so the full output
-            // is saved once and the step's own truncation keeps the bounded result.
-            const single =
-              Exit.isSuccess(exit) &&
-              exit.value.metadata?.truncated === undefined &&
-              exit.value.content.filter((part) => part.type === "text").length === 1
-            const bounded = single ? Exit.succeed(yield* output.truncate(exit.value)) : exit
-            yield* Deferred.done(result, bounded)
-            if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause)
-            const text = Exit.isFailure(bounded)
-              ? Cause.pretty(bounded.cause)
-              : bounded.value.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
-            const body = single ? text : yield* truncate(text)
-            if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(body))
-            return body
-          }),
+            }),
+            output,
+            result,
+          ),
         })
         const blocked = options?.background
           ? Option.none()
@@ -114,38 +220,19 @@ export const make = Effect.fnUntraced(function* (
         if (Option.isSome(blocked) && blocked.value?.type === "finished") return yield* Deferred.await(result)
         const job = yield* jobs.background(id)
         if (!job?.notificationID) return yield* Effect.interrupt
-        const notificationID = job.notificationID
         // Drain the last progress publication before the tool row becomes terminal.
         yield* progress.withPermit(Deferred.succeed(detached, undefined))
-        yield* Effect.gen(function* () {
-          const { info } = yield* jobs.wait({ id })
-          // Session removal or worker teardown cancels the job and removes its outbox row.
-          if (!info || info.status === "cancelled") return
-          if (CodeModeAgents.isStopping(sessionID) || (worker && !CodeModeAgents.isOpenWorker(sessionID))) {
-            yield* jobs.completeBackground(notificationID)
-            return
-          }
-          // Synthetic messages carry text. Keep the script's file results accessible without putting base64 in its inbox.
-          const exit = yield* Deferred.await(result).pipe(Effect.exit)
-          const files = Exit.isSuccess(exit) ? exit.value.content.filter((part) => part.type === "file") : []
-          const paths = yield* Effect.forEach(files, (file) => {
-            const prefix = `data:${file.mime};base64,`
-            if (!file.uri.startsWith(prefix)) return Effect.succeed(file.uri)
-            const ext = extension(file.mime)
-            return output
-              .save(Buffer.from(file.uri.slice(prefix.length), "base64"), ext ? `.${ext}` : "")
-              .pipe(Effect.catchDefect(() => Effect.succeed(`Could not save ${file.mime} attachment.`)))
-          })
-          const message = notice(
-            paths.length
-              ? { ...info, output: yield* truncate([info.output ?? info.error, ...paths].join("\n")) }
-              : info,
-          )
-          yield* synthetic({ id: notificationID, sessionID, ...message, ...(worker ? { resume: false } : {}) }).pipe(
-            Effect.catchTag("Session.NotFoundError", () => Effect.void),
-          )
-          yield* jobs.completeBackground(notificationID)
-        }).pipe(Effect.interruptible, Effect.forkIn(scope))
+        yield* deliver({
+          id,
+          jobs,
+          synthetic,
+          output,
+          sessionID,
+          notificationID: job.notificationID,
+          worker,
+          result,
+          scope,
+        })
         const text = options?.background
           ? `Script ${id} started in the background. Its result will arrive as a <background-result> message, even after you end your turn.`
           : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`

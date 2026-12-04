@@ -30,6 +30,7 @@ import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
 import { FileMutation } from "../file-mutation.js"
 import { FileWrite } from "../file-write.js"
+import { Job } from "../job.js"
 import { Location } from "../location.js"
 import { Permission } from "../permission.js"
 import { PositiveInt } from "../schema.js"
@@ -648,7 +649,8 @@ export const create = (
   const phases: DurableExecute<CodeMode.Input, typeof ExecuteOutput, RunData> = durableExecute({
     start: ({ code }: CodeMode.Input, context) =>
       Effect.gen(function* () {
-        const runID = `cmr_${Identifier.ascending()}`
+        // Inside a Code Mode job the run is the job, so a handoff's snapshot is found again by the job's ID.
+        const runID = (yield* Job.BlockingParent) ?? `cmr_${Identifier.ascending()}`
         const program = prepare(code)
         if (!program.ok) {
           const output = formatResult({ ok: false, error: program.error, toolCalls: [] }, [])

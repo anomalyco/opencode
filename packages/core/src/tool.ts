@@ -32,6 +32,7 @@ import { isRecord } from "@opencode/util/record"
 import { Cause, Context, Effect, Exit, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Agent } from "./agent.js"
+import { App } from "./app.js"
 import { Bus } from "./bus.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
 import { CodeModeJob } from "./codemode/job.js"
@@ -166,6 +167,17 @@ export interface Snapshot {
     /** Surviving request definitions, keyed by the names advertised after session context hooks. */
     readonly definitions?: ReadonlyMap<string, ToolDefinition>
   }) => Effect.Effect<NormalizedResult, Tool.Error>
+  /**
+   * A restarted server resumes the execute call saved on its running part. None when no snapshot this build can resume
+   * is saved for `runID`. The returned effect waits for the script and settles it like a direct call.
+   */
+  readonly resume?: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly agent: Agent.ID
+    readonly messageID: SessionMessage.ID
+    readonly callID: Tool.CallID
+    readonly runID: string
+  }) => Effect.Effect<Option.Option<Effect.Effect<NormalizedResult, Tool.Error>>>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Tool") {}
@@ -748,6 +760,38 @@ const layer = Layer.effect(
                 message: `No tool named "${name}" is currently available. Please use a tool from the available tool list.`,
               })
             }),
+            ...(codemode === undefined
+              ? {}
+              : {
+                  resume: (input: Parameters<NonNullable<Snapshot["resume"]>>[0]) =>
+                    Effect.gen(function* () {
+                      const saved = yield* snapshots.read(input.runID)
+                      if (Option.isNone(saved)) return Option.none()
+                      const app = yield* Effect.serviceOption(App.Service)
+                      const version = Option.isSome(app) ? app.value.version : "unknown"
+                      if (
+                        saved.value.header.sessionID !== input.sessionID ||
+                        saved.value.header.fingerprint !== version
+                      )
+                        return Option.none()
+                      const phases = Tool.durablePhases(codemode.tool.execute)
+                      if (phases === undefined) return Option.none()
+                      const call: Call = {
+                        sessionID: input.sessionID,
+                        agent: input.agent,
+                        messageID: input.messageID,
+                        id: input.callID,
+                        progress: () => Effect.void,
+                      }
+                      const context: Tool.Context = { ...call, tool: calls(reachable, call) }
+                      return Option.some(
+                        Effect.suspend(() => phases.wait({ runID: input.runID }, context)).pipe(
+                          Effect.flatMap((result) => settle(codemode.tool, result)),
+                          Effect.provideService(CodeModeSnapshots.Service, snapshots),
+                        ),
+                      )
+                    }),
+                }),
           }
         }),
       ),
