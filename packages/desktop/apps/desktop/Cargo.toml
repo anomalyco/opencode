@@ -155,6 +155,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Network
 win-install = { path = "../../crates/win-install", features = ["resources"] }
 # The built-in plugins' `locales/*.json`, read into one table each at build time.
 serde_json.workspace = true
+# Precompiles built-in plugin JS modules to `.psbc` bytecode at build time (zero-GUI feature set).
+rune-psychoscript = { workspace = true, default-features = false }
 
 [lints]
 workspace = true

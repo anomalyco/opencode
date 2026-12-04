@@ -21,21 +21,27 @@ use crate::plugin_host::{Catalogs, Origin, Tier, console, cx, services};
 /// so a window half only reuses bytecode matching the exact same embedded table or disk snapshot.
 #[derive(Clone)]
 enum OriginKey {
-    Embedded(&'static [(&'static str, &'static str)]),
+    Embedded {
+        files: &'static [(&'static str, &'static str)],
+        psbc: &'static [(&'static str, &'static [u8])],
+    },
     Dir(Arc<[(String, String)]>),
 }
 
 impl OriginKey {
     fn from_origin(origin: &Origin) -> Self {
         match origin {
-            Origin::Embedded(files, _) => Self::Embedded(files),
+            Origin::Embedded { files, psbc, .. } => Self::Embedded { files, psbc },
             Origin::Dir { files, .. } => Self::Dir(files.clone()),
         }
     }
 
     fn matches(&self, origin: &Origin) -> bool {
         match (self, origin) {
-            (Self::Embedded(a), Origin::Embedded(b, _)) => std::ptr::eq(*a, *b),
+            (
+                Self::Embedded { files: a, psbc: ap },
+                Origin::Embedded { files: b, psbc: bp, .. },
+            ) => std::ptr::eq(*a, *b) && std::ptr::eq(*ap, *bp),
             (Self::Dir(a), Origin::Dir { files: b, .. }) => Arc::ptr_eq(a, b),
             _ => false,
         }

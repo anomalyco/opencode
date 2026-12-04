@@ -92,7 +92,11 @@ fn write_disk_builtins_stub(out: &std::path::Path) {
 #[allow(dead_code)]
 pub type BuiltinFile = (&'static str, &'static str);
 #[allow(dead_code)]
-pub static BUILTINS: &[(&str, &[BuiltinFile], &[u8])] = &[];
+pub type BuiltinPsbc = (&'static str, &'static [u8]);
+#[allow(dead_code)]
+pub type BuiltinRecord = (&'static str, &'static [BuiltinFile], &'static [BuiltinPsbc], &'static [u8]);
+#[allow(dead_code)]
+pub static BUILTINS: &[BuiltinRecord] = &[];
 #[allow(dead_code)]
 pub static CONTRIBUTIONS: &[(&str, &[&str])] = &[];
 #[allow(dead_code)]
@@ -111,13 +115,18 @@ pub static TSCONFIG: &str = \"\";
 }
 
 /// The built-in Psychoscript JS plugins (every `plugins/<id>/` with a `plugin.toml`), embedded
-/// file by file as `js_builtins.rs`: the fallback when no folder on disk has them.
+/// file by file as `js_builtins.rs`: the fallback when no folder on disk has them. Every script
+/// module is also precompiled to portable `.psbc` bytecode here so launch decodes bytecode
+/// directly instead of lexing, parsing, and compiling JS on startup.
 fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
     use std::fmt::Write as _;
     let root = manifest_dir.join("../../plugins");
     println!("cargo:rerun-if-changed={}", root.display());
+    let psbc_root = out.join("plugins_psbc");
     let mut consts = String::new();
-    let mut code = String::from("pub type BuiltinFile = (&'static str, &'static str);\npub static BUILTINS: &[(&str, &[BuiltinFile], &[u8])] = &[\n");
+    let mut code = String::from(
+        "pub type BuiltinFile = (&'static str, &'static str);\npub type BuiltinPsbc = (&'static str, &'static [u8]);\npub type BuiltinRecord = (&'static str, &'static [BuiltinFile], &'static [BuiltinPsbc], &'static [u8]);\npub static BUILTINS: &[BuiltinRecord] = &[\n",
+    );
     // What each plugin contributes (`ctx.AddSlot`, `ctx.AddPanel`, ...), read from its source, so the host
     // knows which plugins a first screen shows before starting any (`plugin_host::first_screen`).
     let mut contributions = String::from("pub static CONTRIBUTIONS: &[(&str, &[&str])] = &[\n");
@@ -134,6 +143,14 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
     let mut hashes = String::from("pub static HASHES: &[(&str, &str)] = &[\n");
     let mut dirs: Vec<_> = std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()).collect();
     dirs.sort();
+
+    struct PluginBundle {
+        id: String,
+        files: Vec<(String, std::path::PathBuf)>,
+        scripts: Vec<(String, String)>,
+        catalog: std::path::PathBuf,
+    }
+    let mut bundles: Vec<PluginBundle> = Vec::new();
     for dir in dirs {
         let toml = dir.join("plugin.toml");
         if !toml.is_file() {
@@ -148,21 +165,21 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
         // matches as long as this plugin's own files are the same.
         let hash = files.iter().flat_map(|(rel, path)| [rel.as_bytes().to_vec(), vec![0], std::fs::read(path).unwrap_or_default(), vec![0]]).flatten().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
         writeln!(hashes, "    ({id:?}, {:?}),", format!("{hash:016x}")).ok();
-        writeln!(code, "    ({id:?}, &[").ok();
         // Its `locales/*.json` become one table (`plugin_host::catalogs`), read in place: a start parses
         // no JSON, and only the interface language's and English's strings are ever touched.
         let locales: Vec<(String, std::path::PathBuf)> = files.iter().filter_map(|(rel, path)| Some((rel.strip_prefix("locales/")?.strip_suffix(".json")?.to_owned(), path.clone()))).collect();
         files.retain(|(rel, _)| !(rel.starts_with("locales/") && rel.ends_with(".json")));
         let catalog = out.join(format!("catalog-{id}.bin"));
-        std::fs::write(&catalog, catalog_table(&locales)).ok();
+        write_if_changed(&catalog, &catalog_table(&locales));
         for (_, path) in &locales {
             println!("cargo:rerun-if-changed={}", path.display());
         }
-        let js_sources: Vec<String> = files
+        let scripts: Vec<(String, String)> = files
             .iter()
             .filter(|(rel, _)| is_script(rel))
-            .filter_map(|(_, path)| std::fs::read_to_string(path).ok())
+            .filter_map(|(rel, path)| Some((rel.clone(), std::fs::read_to_string(path).ok()?)))
             .collect();
+        let js_sources: Vec<&str> = scripts.iter().map(|(_, src)| src.as_str()).collect();
         let mut kinds: Vec<String> = js_sources
             .iter()
             .flat_map(|src| src.split("ctx.Add").skip(1).filter_map(|rest| rest.split_once('(').map(|(name, _)| name.to_owned())).collect::<Vec<_>>())
@@ -178,13 +195,48 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
         if let Some(langs) = code_languages(&js_sources) {
             writeln!(languages, "    ({id:?}, &{langs:?}),").ok();
         }
-        for (rel, path) in files {
+        bundles.push(PluginBundle { id, files, scripts, catalog });
+    }
+
+    // Precompile every built-in script module in parallel across host cores into `.psbc`.
+    let jobs: Vec<(usize, &str, &str, &str)> = bundles
+        .iter()
+        .enumerate()
+        .flat_map(|(idx, b)| b.scripts.iter().map(move |(rel, src)| (idx, b.id.as_str(), rel.as_str(), src.as_str())))
+        .collect();
+    let compiled = precompile_jobs(&jobs);
+    let mut psbc_by_plugin: Vec<Vec<(&str, std::path::PathBuf)>> = vec![Vec::new(); bundles.len()];
+    for ((plugin_idx, id, rel, _), result) in jobs.iter().zip(compiled) {
+        let bytes = result.unwrap_or_else(|msg| panic!("failed to precompile built-in plugin {id}/{rel}: {msg}"));
+        let mut psbc_path = psbc_root.join(id);
+        let mut parts = rel.split('/').peekable();
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                psbc_path.push(format!("{part}.psbc"));
+            } else {
+                psbc_path.push(part);
+            }
+        }
+        if let Some(parent) = psbc_path.parent() {
+            std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("create {}: {e}", parent.display()));
+        }
+        write_if_changed(&psbc_path, &bytes);
+        psbc_by_plugin[*plugin_idx].push((*rel, psbc_path));
+    }
+
+    for (bundle, psbc_files) in bundles.iter().zip(psbc_by_plugin) {
+        writeln!(code, "    ({:?}, &[", bundle.id).ok();
+        for (rel, path) in &bundle.files {
             println!("cargo:rerun-if-changed={}", path.display());
             let name = format!("FILE_{}", consts.lines().count());
             writeln!(consts, "const {name}: &str = include_str!({:?});", path.display().to_string()).ok();
             writeln!(code, "        ({rel:?}, {name}),").ok();
         }
-        writeln!(code, "    ], include_bytes!({:?})),", catalog.display().to_string()).ok();
+        code.push_str("    ], &[\n");
+        for (rel, psbc_path) in psbc_files {
+            writeln!(code, "        ({rel:?}, include_bytes!({:?})),", psbc_path.display().to_string()).ok();
+        }
+        writeln!(code, "    ], include_bytes!({:?})),", bundle.catalog.display().to_string()).ok();
     }
     code.push_str("];\n");
     contributions.push_str("];\n");
@@ -195,11 +247,67 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
     let tsconfig = root.join("tsconfig.json");
     println!("cargo:rerun-if-changed={}", tsconfig.display());
     writeln!(code, "#[allow(dead_code)]\npub static TSCONFIG: &str = include_str!({:?});", tsconfig.display().to_string()).ok();
-    std::fs::write(out.join("js_builtins.rs"), code).ok();
+    write_if_changed(&out.join("js_builtins.rs"), code.as_bytes());
+
+    fn write_if_changed(path: &std::path::Path, bytes: &[u8]) {
+        if std::fs::read(path).ok().as_deref() != Some(bytes)
+            && let Err(e) = std::fs::write(path, bytes)
+        {
+            panic!("write {}: {e}", path.display());
+        }
+    }
+
+    fn precompile_jobs(jobs: &[(usize, &str, &str, &str)]) -> Vec<Result<Vec<u8>, String>> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        if jobs.is_empty() {
+            return Vec::new();
+        }
+        // Always run on 8 MiB worker threads (never the build script's 1 MiB Windows main stack).
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, jobs.len());
+        let next = AtomicUsize::new(0);
+        let run = || -> Vec<(usize, Result<Vec<u8>, String>)> {
+            let mut local = Vec::new();
+            loop {
+                let idx = next.fetch_add(1, Ordering::Relaxed);
+                if idx >= jobs.len() {
+                    break;
+                }
+                let (_, _, rel, src) = jobs[idx];
+                let res = rune_psychoscript::precompile_module(rel, src).map_err(|e| e.message);
+                local.push((idx, res));
+            }
+            local
+        };
+        let mut results: Vec<Option<Result<Vec<u8>, String>>> = (0..jobs.len()).map(|_| None).collect();
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let h = std::thread::Builder::new()
+                    .name("psbc-precompile".to_owned())
+                    .stack_size(8 * 1024 * 1024)
+                    .spawn_scoped(scope, run)
+                    .unwrap_or_else(|e| panic!("spawn psbc-precompile worker: {e}"));
+                handles.push(h);
+            }
+            for h in handles {
+                let part = h.join().unwrap_or_else(|_| panic!("psbc-precompile worker panicked"));
+                for (idx, res) in part {
+                    results[idx] = Some(res);
+                }
+            }
+        });
+        results
+            .into_iter()
+            .map(|slot| slot.unwrap_or_else(|| panic!("every precompile job must complete")))
+            .collect()
+    }
 
     /// Every language of the plugin's `ctx.AddCodeBlock` calls; None when one of them doesn't give
     /// its `languages` as a JS array of plain strings.
-    fn code_languages(sources: &[String]) -> Option<Vec<String>> {
+    fn code_languages(sources: &[&str]) -> Option<Vec<String>> {
         let mut out = Vec::new();
         for src in sources {
             for call in src.split("ctx.AddCodeBlock(").skip(1) {
