@@ -206,6 +206,38 @@
     {
       "text": "win://./pipe/x",
       "valid": false
+    },
+    {
+      "text": "gpu:~x",
+      "valid": false
+    },
+    {
+      "text": "gpu:\\x",
+      "valid": false
+    },
+    {
+      "text": "win:\\Users\\a.txt",
+      "valid": false
+    },
+    {
+      "text": "wrk_x:C:\\a.txt",
+      "valid": false
+    },
+    {
+      "text": "wrk_x:C:/a.txt",
+      "valid": false
+    },
+    {
+      "text": "wrk_x:\\a.txt",
+      "valid": false
+    },
+    {
+      "text": "wrk_x:~\\a.txt",
+      "valid": false
+    },
+    {
+      "text": "wrk_x:~x",
+      "valid": false
     }
   ]
 }

@@ -87,9 +87,14 @@ export function parseMachinePath(text: string) {
   if (colon <= 1) return
   const machine = text.slice(0, colon)
   const path = text.slice(colon + 1)
-  if (machine === "local" || !(MACHINE_NAME.test(machine) || WORKSPACE_ID.test(machine)) || /^[\\/]{2}/.test(path))
+  if (machine === "local" || /^[\\/]{2}/.test(path)) return
+  // As the server roots them: a workspace takes `/`, `~` and `~/`; a machine also a drive and `~\`, on Windows.
+  if (
+    WORKSPACE_ID.test(machine)
+      ? !/^(?:\/|~(?:$|\/))/.test(path)
+      : !MACHINE_NAME.test(machine) || !/^(?:\/|~(?:$|[\\/])|[A-Za-z]:[\\/])/.test(path)
+  )
     return
-  if (!/^(?:\/|~|[A-Za-z]:[\\/]|\\)/.test(path)) return
   return { machine, path }
 }
 
