@@ -336,7 +336,9 @@ export const SettingsGeneral: Component = () => {
           </div>
         </SettingsRow>
 
-        <QuestionSubmitKeySetting />
+        <Show when={!settings.general.questionComposer()}>
+          <QuestionSubmitKeySetting />
+        </Show>
 
         <Show when={desktop()}>
           <SettingsRow
