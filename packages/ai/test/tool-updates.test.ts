@@ -65,7 +65,7 @@ const openai = (id: string, list?: ReadonlyArray<ToolUpdate>) =>
       baseURL: "https://api.openai.test/v1/",
       auth: Auth.bearer("test"),
       metadataKey: "openai",
-      options: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
+      options: { native: { store: false, include: ["reasoning.encrypted_content"] } },
     }),
     capabilities: list === undefined ? undefined : updates(list),
   })
@@ -855,7 +855,7 @@ describe("OpenAI Responses tool updates", () => {
           model: astra,
           tools: [read, edit],
           messages: conversation,
-          providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 9000 }] },
+          native: { contextManagement: [{ type: "compaction", compactThreshold: 9000 }] },
         }),
       )
 

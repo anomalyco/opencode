@@ -13,7 +13,8 @@ export type Header = {
 export type Saved = { readonly header: Header; readonly bytes: Uint8Array }
 
 export interface SweepOptions {
-  readonly keep: (runID: string) => boolean
+  /** Evaluated once, and only when the sweep has a file it might delete. */
+  readonly keep: Effect.Effect<ReadonlySet<string>>
   /** Snapshots last modified longer ago than this are deleted. Defaults to seven days. */
   readonly maxAge?: Duration.Input
 }
@@ -60,8 +61,10 @@ export const memory = (): Interface => {
     read: (runID) => Effect.sync(() => Option.fromNullishOr(saved.get(runID))),
     remove: (runID) => Effect.sync(() => void saved.delete(runID)),
     sweep: (options) =>
-      Effect.sync(() => {
-        for (const runID of saved.keys()) if (!options.keep(runID)) saved.delete(runID)
+      Effect.gen(function* () {
+        if (saved.size === 0) return
+        const keep = yield* options.keep
+        for (const runID of saved.keys()) if (!keep.has(runID)) saved.delete(runID)
       }),
   }
 }

@@ -73,7 +73,7 @@ describe("MiniMax provider", () => {
         ai.request({
           model: minimax.model("MiniMax-M3"),
           prompt: "Hello",
-          providerOptions: { thinking: { type: "adaptive" } },
+          native: { thinking: { type: "adaptive" } },
         }),
       )
       expect(messages.body.thinking).toEqual({ type: "adaptive" })
@@ -83,7 +83,7 @@ describe("MiniMax provider", () => {
           model: minimax.model("MiniMax-M3", { api: "chat-completions" }),
           prompt: "Hello",
           maxTokens: 128,
-          providerOptions: { thinking: { type: "disabled" }, reasoningSplit: false },
+          native: { thinking: { type: "disabled" }, reasoningSplit: false },
         }),
       )
       expect(chat.body).toMatchObject({
@@ -97,7 +97,7 @@ describe("MiniMax provider", () => {
         ai.request({
           model: minimax.model("MiniMax-M3", { api: "responses" }),
           prompt: "Hello",
-          providerOptions: { reasoningEffort: "minimal" },
+          native: { reasoningEffort: "minimal" },
         }),
       )
       expect(responses.body.reasoning).toEqual({ effort: "minimal" })

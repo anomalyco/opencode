@@ -10,7 +10,7 @@ import {
   ModelID,
   ProviderID,
   ProviderMetadata,
-  ProviderOptions,
+  NativeOptions,
   Usage,
 } from "./schema/index.js"
 
@@ -54,8 +54,8 @@ export class EmbeddingModel<Options extends EmbeddingOptions = EmbeddingOptions>
   readonly route: EmbeddingModel.Route
   /** Deployment `http` settings, below each request's own. */
   readonly transport?: TransportOptions
-  /** Defaults under each request's `providerOptions`, such as options a provider package reads from its settings. */
-  readonly providerOptions?: ProviderOptions
+  /** Defaults under each request's `native`, such as options a provider package reads from its settings. */
+  readonly native?: NativeOptions
 
   constructor(input: EmbeddingModel.Input<Options>) {
     this.id = input.id
@@ -63,7 +63,7 @@ export class EmbeddingModel<Options extends EmbeddingOptions = EmbeddingOptions>
     // The full route is the view's runtime value; `routeOf` reads it back.
     this.route = input.route as EmbeddingModel.Route
     this.transport = input.transport
-    this.providerOptions = input.providerOptions
+    this.native = input.native
   }
 
   static make<Options extends EmbeddingOptions = EmbeddingOptions>(input: EmbeddingModel.MakeInput<Options>) {
@@ -88,7 +88,7 @@ export namespace EmbeddingModel {
     /** A model copied from another passes the route it carries. */
     readonly route: EmbeddingModelRoute<Options> | Route
     readonly transport?: TransportOptions
-    readonly providerOptions?: ProviderOptions
+    readonly native?: NativeOptions
   }
 
   export interface MakeInput<Options extends EmbeddingOptions = EmbeddingOptions>
@@ -116,7 +116,7 @@ const EmbeddingRequestSchema = Schema.Struct({
   ),
   dimensions: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   inputType: Schema.optional(Schema.Literals(["query", "document"])),
-  providerOptions: Schema.optional(ProviderOptions),
+  native: Schema.optional(NativeOptions),
 })
 
 /** A normalized embedding request, the plain object `ai.embedding.request(...)` returns. */

@@ -25,7 +25,7 @@ for (const mode of ["adaptive", "enabled"] as const) {
           model,
           prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
           maxTokens: 2048,
-          providerOptions: {
+          native: {
             thinking:
               mode === "adaptive"
                 ? { type: "adaptive", display: "omitted" }
@@ -78,7 +78,7 @@ recorded.effect.with(
         ],
         toolChoice: "auto",
         maxTokens: 1024,
-        providerOptions: { effort: "low" },
+        native: { effort: "low" },
       })
       const compiled = yield* compileRequest(request)
       expect(compiled.body.tool_choice).toEqual({ type: "auto" })

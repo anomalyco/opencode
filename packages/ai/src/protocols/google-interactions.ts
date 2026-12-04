@@ -47,7 +47,7 @@ const Options = Schema.Struct({
   safetySettings: lenient(Schema.Array(GeminiGenerateContent.SafetySetting)),
 })
 export type OptionsInput = typeof Options.Encoded
-export type ProviderOptionsInput = OptionsInput
+export type NativeOptionsInput = OptionsInput
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
 
 // =============================================================================
@@ -463,7 +463,7 @@ const lowerToolResult = Effect.fnUntraced(function* (part: ToolResultPart) {
 })
 
 const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* decodeOptions(request.providerOptions ?? {})
+  const options = yield* decodeOptions(request.native ?? {})
   const definitions = ProviderShared.flattenTools(request.tools)
   if (definitions.some((tool) => tool.native !== undefined))
     return yield* ProviderShared.invalidRequest("Google Interactions hosted tools are not supported")

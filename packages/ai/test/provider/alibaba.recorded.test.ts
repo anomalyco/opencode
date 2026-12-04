@@ -40,7 +40,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
             const request = ai.request({
               model: alibaba.model("qwen3.8-max", { api: apiNames[api] }),
               prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
-              providerOptions: api === "messages" ? { effort } : { reasoningEffort: effort },
+              native: api === "messages" ? { effort } : { reasoningEffort: effort },
               maxTokens: 4096,
             })
             const compiled = yield* compileRequest(request)
@@ -70,7 +70,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
         Effect.gen(function* () {
           const request = ai.request({
             model: alibaba.model("qwen3.8-max", { api: apiNames[api] }),
-            providerOptions:
+            native:
               api === "messages"
                 ? { effort: "medium" }
                 : api === "chat"

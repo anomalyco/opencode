@@ -10,7 +10,7 @@ import {
   UnsupportedOperationError,
   Usage,
   mergeJsonRecords,
-  type ProviderOptions,
+  type NativeOptions,
 } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
 import { JsonObject, knownString, lenient, ProviderShared } from "./shared.js"
@@ -26,7 +26,7 @@ const Options = Schema.Struct({
   mediaResolution: Schema.optional(knownString<"low" | "medium" | "high" | "ultra_high">()),
 })
 /** Known fields map to their wire names; anything else is sent as given. */
-export type OptionsInput = ProviderOptions & typeof Options.Encoded
+export type OptionsInput = NativeOptions & typeof Options.Encoded
 
 const NativeUsage = Schema.StructWithRest(
   Schema.Struct({
@@ -47,8 +47,8 @@ const Response = Schema.Struct({
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
 
 const fromRequest = Effect.fn("GoogleDecisions.fromRequest")(function* (request: DecisionRequest) {
-  const options = yield* decodeOptions(request.providerOptions ?? {})
-  const { mediaResolution: _, ...native } = request.providerOptions ?? {}
+  const options = yield* decodeOptions(request.native ?? {})
+  const { mediaResolution: _, ...native } = request.native ?? {}
   return {
     ...mergeJsonRecords(native, request.http?.body),
     model: request.model.id,

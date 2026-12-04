@@ -68,7 +68,7 @@ export type Resolved = Omit<Options, "allowedTools"> & {
 const decodeOptions = Schema.decodeUnknownSync(Options)
 
 export const resolve = (request: LLMRequest): Resolved => {
-  const input = decodeOptions(request.providerOptions ?? {})
+  const input = decodeOptions(request.native ?? {})
   return {
     ...input,
     include: input.include?.length ? input.include : undefined,

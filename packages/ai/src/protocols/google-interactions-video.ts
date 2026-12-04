@@ -159,7 +159,7 @@ const fromRequest = Effect.fn("GoogleInteractionsVideo.fromRequest")(function* (
           : undefined,
         generation_config: videoTask === undefined ? undefined : { video_config: { task: videoTask } },
       },
-      request.providerOptions,
+      request.native,
       request.http?.body,
     ) ?? {},
   )

@@ -24,7 +24,7 @@ describe("Alibaba Images", () => {
         prompt: "Put the clock from image 1 into image 2",
         images: [Media.url("https://example.test/clock.png"), Media.bytes(new Uint8Array([1, 2, 3]), "image/png")],
         n: 2,
-        providerOptions: {
+        native: {
           size: "1024*768",
           seed: 7,
           negativePrompt: "blurry",
@@ -151,7 +151,7 @@ describe("Alibaba Images", () => {
         _tag: "UnsupportedOperation",
         operation: "media.resolution",
         message:
-          "Alibaba Images can't render 1:1 at 4K; the closest size it takes is 2048x2048 (1:1). Change aspect or resolution, or set the size in providerOptions",
+          "Alibaba Images can't render 1:1 at 4K; the closest size it takes is 2048x2048 (1:1). Change aspect or resolution, or set the size in native",
       })
     }),
   )

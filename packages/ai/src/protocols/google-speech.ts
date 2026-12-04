@@ -82,7 +82,7 @@ const fromRequest = Effect.fn("GoogleSpeech.fromRequest")(function* (request: Me
               languageCode: request.language,
             },
           },
-          request.providerOptions,
+          request.native,
         ),
       },
       request.http?.body,

@@ -40,7 +40,7 @@ for (const api of ["responses", "chat"] as const) {
               model: meta.model(modelID, { api: api === "responses" ? "responses" : "chat-completions" }),
               prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
               maxTokens: 1024,
-              providerOptions: {
+              native: {
                 reasoningEffort: effort,
                 ...(api === "responses" && effort === "high" ? { reasoningSummary: "auto" } : {}),
               },
@@ -92,7 +92,7 @@ for (const api of ["responses", "chat"] as const) {
               "Look up the current weather in Paris using lookup_weather before answering. After receiving the result, report Paris's weather in one short sentence.",
             tools: [weather],
             toolChoice: "auto",
-            providerOptions: { reasoningEffort: "low" },
+            native: { reasoningEffort: "low" },
             maxTokens: 1024,
           })
           const compiled = yield* compileRequest(request)

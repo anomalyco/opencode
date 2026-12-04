@@ -114,7 +114,7 @@ const MistralOptions = Schema.Struct({
   promptMode: Schema.optional(Schema.Literal("reasoning")),
   promptCacheKey: Schema.optional(Schema.String),
 })
-export type ProviderOptionsInput = typeof MistralOptions.Type & { readonly [key: string]: unknown }
+export type NativeOptionsInput = typeof MistralOptions.Type & { readonly [key: string]: unknown }
 
 export const MistralBody = Schema.Struct({
   model: Schema.String,
@@ -369,9 +369,7 @@ const lowerTool = (tool: ToolDefinition): MistralTool => ({
 
 /** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
 export const fromRequest = Effect.fn("MistralChat.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(MistralOptions))(
-    request.providerOptions ?? {},
-  )
+  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(MistralOptions))(request.native ?? {})
   if (options.reasoningEffort !== undefined && options.promptMode !== undefined)
     return yield* ProviderShared.invalidRequest(
       "Mistral Chat reasoningEffort and promptMode provider options are mutually exclusive",

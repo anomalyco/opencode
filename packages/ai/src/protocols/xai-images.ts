@@ -81,7 +81,7 @@ const fromRequest = Effect.fn("XAIImages.fromRequest")(function* (request: Reque
         aspect_ratio: request.aspect,
         resolution: resolution(request),
       },
-      nativeOptions(request.providerOptions),
+      nativeOptions(request.native),
       request.http?.body,
     ) ?? {},
   )

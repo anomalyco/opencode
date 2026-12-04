@@ -65,21 +65,21 @@ ai.decision.generate({
   model: custom,
   input: { text: "hello" },
   questions: [{ name: "ok", type: "predicate", instructions: "OK?" }],
-  providerOptions: { temperature: 0.5 },
+  native: { temperature: 0.5 },
 })
 ;({
   model: custom,
   input: { text: "hello" },
   questions: [{ name: "ok", type: "predicate", instructions: "OK?" }],
   // @ts-expect-error Selected decision models retain their provider option types.
-  providerOptions: { temperature: "high" },
+  native: { temperature: "high" },
 }) satisfies DecisionRequestInput<typeof custom>
 
 ai.decision.generate({
   model: OpenAI.openai().model("gpt-6-luna", { api: "openai-decisions" }),
   input: { text: "hello" },
   questions: [{ name: "ok", type: "predicate", instructions: "OK?" }],
-  providerOptions: { promptCacheKey: "support-v1", safetyIdentifier: "user-1" },
+  native: { promptCacheKey: "support-v1", safetyIdentifier: "user-1" },
 })
 const openai = OpenAI.openai().model("gpt-6-luna", { api: "openai-decisions" })
 ;({
@@ -87,14 +87,14 @@ const openai = OpenAI.openai().model("gpt-6-luna", { api: "openai-decisions" })
   input: { text: "hello" },
   questions: [{ name: "ok", type: "predicate", instructions: "OK?" }],
   // @ts-expect-error OpenAI safety identifiers are strings.
-  providerOptions: { safetyIdentifier: 1 },
+  native: { safetyIdentifier: 1 },
 }) satisfies DecisionRequestInput<typeof openai>
 
 ai.decision.generate({
   model: OpenRouter.openrouter().model("typesafe/jev-1.13", { api: "system-one" }),
   input: { text: "hello" },
   questions: [{ name: "ok", type: "predicate", instructions: "OK?" }],
-  providerOptions: { provider: { zdr: true }, session_id: "session-1", user: "user-1" },
+  native: { provider: { zdr: true }, session_id: "session-1", user: "user-1" },
 })
 const openrouter = OpenRouter.openrouter().model("typesafe/jev-1.13", { api: "system-one" })
 ;({
@@ -102,14 +102,14 @@ const openrouter = OpenRouter.openrouter().model("typesafe/jev-1.13", { api: "sy
   input: { text: "hello" },
   questions: [{ name: "ok", type: "predicate", instructions: "OK?" }],
   // @ts-expect-error OpenRouter session IDs are strings.
-  providerOptions: { session_id: 1 },
+  native: { session_id: 1 },
 }) satisfies DecisionRequestInput<typeof openrouter>
 
 ai.decision.generate({
   model: Baseten.baseten().model("decision-models/baseten-elephant-9b-latest", { api: "baseten-system-one" }),
   input: { text: "hello" },
   questions: [{ name: "ok", type: "predicate", instructions: "OK?" }],
-  providerOptions: { max_len: 512 },
+  native: { max_len: 512 },
 })
 const baseten = Baseten.baseten().model("decision-models/baseten-elephant-9b-latest", { api: "baseten-system-one" })
 ;({
@@ -117,5 +117,5 @@ const baseten = Baseten.baseten().model("decision-models/baseten-elephant-9b-lat
   input: { text: "hello" },
   questions: [{ name: "ok", type: "predicate", instructions: "OK?" }],
   // @ts-expect-error Baseten max_len is a number.
-  providerOptions: { max_len: "512" },
+  native: { max_len: "512" },
 }) satisfies DecisionRequestInput<typeof baseten>

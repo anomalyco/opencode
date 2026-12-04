@@ -305,7 +305,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
           prompt:
             "First calculate 37 * 43. Then call get_weather for Paris. After receiving the tool result, state both the product and the weather.",
           tools: [weatherTool],
-          providerOptions: {
+          native: {
             thinking: { type: "adaptive", display: "summarized" },
             effort: "medium",
           },
@@ -361,7 +361,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
         const request = ai.request({
           model: mantleMessages("anthropic.claude-haiku-4-5"),
           messages: [Message.user("What is 19 multiplied by 23?"), Message.system("Reply with only the integer.")],
-          providerOptions: {
+          native: {
             thinking: { type: "enabled", budgetTokens: 1024 },
           },
           maxTokens: 2048,
@@ -387,7 +387,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
         const firstRequest = ai.request({
           model,
           prompt: "Compute 37 * 43 step by step, then reply with only the integer.",
-          providerOptions: {
+          native: {
             thinking: { type: "adaptive", display: "summarized" },
             effort: "high",
           },
@@ -413,7 +413,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
             Message.effort({ effort: "low", previous: "high" }),
             Message.user("Add 9 to that result. Reply with only the integer."),
           ],
-          providerOptions: {
+          native: {
             thinking: { type: "adaptive", display: "summarized" },
             effort: "low",
           },
@@ -445,7 +445,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
             Message.effort({ effort: "low", previous: "high" }),
             Message.user("Add 8 to that result. Reply with only the integer."),
           ],
-          providerOptions: {
+          native: {
             thinking: { type: "adaptive", display: "summarized" },
             effort: "low",
           },

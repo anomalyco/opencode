@@ -6,6 +6,7 @@ import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
+import { ServerHandoff } from "../../codemode/handoff-signal.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
@@ -65,6 +66,7 @@ const layer = Layer.effect(
     const steps = yield* SessionStep.make
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
+    const handoff = yield* ServerHandoff.Service
     const signatures = yield* ThinkingSignature.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
@@ -318,6 +320,8 @@ const layer = Layer.effect(
             interruption,
             stopReason,
             handoffPrepared: pty.handoffPrepared,
+            // Flag off sees exactly the daemon ticket, as on dev.
+            codeModeHandoffPrepared: () => flags.current().full_codemode.enabled && handoff.active(),
             sessionID,
             assistantMessageID,
             agent: loaded.agent.id,
@@ -510,6 +514,7 @@ export const node = makeLocationNode({
     ThinkingSignature.node,
     Snapshot.node,
     PersistentPty.node,
+    ServerHandoff.node,
     ToolOutput.node,
     Database.node,
   ],

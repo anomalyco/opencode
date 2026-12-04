@@ -86,7 +86,7 @@ for (const recovery of ["reconnect", "http-fallback", "ambiguous-send"] as const
           const first = ai.request({
             model: openai({ apiKey: "fixture", baseURL: server.url.toString() }).model("fixture"),
             prompt: "first",
-            providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
+            native: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
           })
           const compacted = yield* ai.generate(first, options)
           const second = { ...first, messages: [...first.messages, compacted.message, Message.user("second")] }

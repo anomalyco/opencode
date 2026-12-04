@@ -6,7 +6,7 @@ const model = AmazonBedrock.amazonBedrock().model("us.anthropic.claude-sonnet-4-
 ai.request({
   model,
   prompt: "Hello",
-  providerOptions: {
+  native: {
     effort: "future-effort",
     serviceTier: "future-tier",
     thinking: { type: "adaptive", display: "future-display" },
@@ -22,12 +22,12 @@ ai.request({
   model,
   prompt: "Hello",
   // @ts-expect-error Bedrock thinking modes are a fixed union.
-  providerOptions: { thinking: { type: "automatic" } },
+  native: { thinking: { type: "automatic" } },
 })
 
 ai.request({
   model,
   prompt: "Hello",
   // @ts-expect-error Converse request metadata values are strings.
-  providerOptions: { requestMetadata: { attempt: 1 } },
+  native: { requestMetadata: { attempt: 1 } },
 })

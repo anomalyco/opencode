@@ -14,7 +14,7 @@ import {
   type LLMRequest,
   type MediaPart,
   type ProviderMetadata,
-  type ProviderOptions,
+  type NativeOptions,
   type TextPart,
   type ToolCallPart,
   type ToolDefinition,
@@ -45,8 +45,8 @@ const omitsFunctionCallIds = (modelID: string) => {
 }
 
 /** Caller-facing provider options; unknown keys are accepted and ignored. */
-export type OptionsInput = ProviderOptions & typeof Options.Encoded
-export type ProviderOptionsInput = OptionsInput
+export type OptionsInput = NativeOptions & typeof Options.Encoded
+export type NativeOptionsInput = OptionsInput
 
 // =============================================================================
 // Request Body Schema
@@ -420,7 +420,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
 const fromRequest = Effect.fn("Gemini.fromRequest")(function* (request: LLMRequest) {
   const definitions = ProviderShared.flattenTools(request.tools)
   const hasTools = definitions.length > 0
-  const options = yield* decodeOptions(request.providerOptions ?? {})
+  const options = yield* decodeOptions(request.native ?? {})
   const generationConfig = {
     maxOutputTokens: request.maxTokens,
     temperature: request.temperature,

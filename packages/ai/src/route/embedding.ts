@@ -11,7 +11,7 @@ import {
   mergeTransport,
   ProviderID,
   type AIError,
-  type ProviderOptions,
+  type NativeOptions,
   type TransportOptions,
   type Usage,
 } from "../schema/index.js"
@@ -61,7 +61,7 @@ export interface Route extends TransportOptions {
   readonly maxValues?: number
   readonly model: <Options extends EmbeddingOptions = EmbeddingOptions>(input: {
     readonly id: string
-    readonly providerOptions?: ProviderOptions
+    readonly native?: NativeOptions
   }) => EmbeddingModel<Options>
 }
 
@@ -86,10 +86,7 @@ export const make = (input: MakeInput): Route => {
   }
   return {
     ...route,
-    model: <Options extends EmbeddingOptions>(model: {
-      readonly id: string
-      readonly providerOptions?: ProviderOptions
-    }) => {
+    model: <Options extends EmbeddingOptions>(model: { readonly id: string; readonly native?: NativeOptions }) => {
       const modelRoute: EmbeddingModelRoute<Options> = {
         id: route.id,
         generate: split(route.maxValues, transport(route).generate),
@@ -98,7 +95,7 @@ export const make = (input: MakeInput): Route => {
         id: model.id,
         provider,
         transport: mergeTransport(route),
-        providerOptions: model.providerOptions,
+        native: model.native,
         route: modelRoute,
       })
     },

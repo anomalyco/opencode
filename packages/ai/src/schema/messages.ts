@@ -7,7 +7,7 @@ import {
   type CachePolicy,
   JsonSchema,
   type LanguageModel,
-  type LanguageModelProviderOptions,
+  type LanguageModelNativeOptions,
   ProviderMetadata,
   ReasoningEffort,
   type GenerationOptionsFields,
@@ -542,7 +542,7 @@ export const ToolChoice: Schema.Codec<ToolChoice> = toolChoiceSchema
  * `{ ...request, messages: [...request.messages, next] }`, or pass the edited object back to `ai.request`.
  */
 export interface LLMRequest<Model extends LanguageModel = LanguageModel>
-  extends BaseRequest<Model, LanguageModelProviderOptions<Model>>,
+  extends BaseRequest<Model, LanguageModelNativeOptions<Model>>,
     GenerationOptionsFields {
   readonly system: ReadonlyArray<SystemPart>
   readonly messages: ReadonlyArray<Message>

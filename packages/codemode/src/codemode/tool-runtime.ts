@@ -660,8 +660,8 @@ export const globals = <R>(
   const root = prepared.root
 
   // Counts a call against `maxToolCalls`. An idempotent call run again on resume was counted when it first ran.
-  const admit = (name: string, key: string, again: boolean): void => {
-    if (again && state.calls.some((call) => call.key === key)) return
+  const admit = (name: string, key: string, idempotent: boolean): void => {
+    if (idempotent && state.calls.some((call) => call.key === key)) return
     if (state.maxToolCalls !== null && state.calls.length >= state.maxToolCalls) {
       throw toolRuntimeError(
         "ToolCallLimitExceeded",
@@ -723,15 +723,17 @@ export const globals = <R>(
     run: ExecuteFn<unknown, unknown, R>,
     args: ReadonlyArray<unknown>,
     call: Host.Call,
-    again: boolean,
+    idempotent: boolean,
   ) =>
     diagnosed(
       Effect.suspend(() => {
         const key = call.key
+        // An idempotent call the run admitted before a suspend is the same call running again.
+        const again = idempotent && state.calls.some((candidate) => candidate.key === key)
         let input: unknown
         try {
           input = decode(name, tool, args)
-          admit(name, key, again)
+          admit(name, key, idempotent)
         } catch (error) {
           return Effect.fail(error)
         }
@@ -739,7 +741,10 @@ export const globals = <R>(
           { name, input, key },
           beforeOnce(runState, key, hooks["tool.before"]),
           hooks["tool.after"],
-          Effect.flatMap(failure(Effect.suspend(() => run(input, { key }))), (raw) => output(name, tool, raw)),
+          Effect.flatMap(
+            failure(Effect.suspend(() => run(input, { key, again, suspending: call.suspending, idempotent }))),
+            (raw) => output(name, tool, raw),
+          ),
           call.suspending,
         )
       }),

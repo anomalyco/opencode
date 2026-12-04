@@ -122,7 +122,7 @@ describe("OpenAI Chat route", () => {
         ai.request({
           model: compatible.model("compatible-model"),
           prompt: "Hello",
-          providerOptions: { store: true },
+          native: { store: true },
         }),
       )
       const optedIn = yield* compileRequest(
@@ -336,7 +336,7 @@ describe("OpenAI Chat route", () => {
             api: "chat-completions",
           }),
           prompt: "think",
-          providerOptions: { reasoningEffort: "max" },
+          native: { reasoningEffort: "max" },
         }),
       )
 
@@ -353,7 +353,7 @@ describe("OpenAI Chat route", () => {
             api: "chat-completions",
           }),
           prompt: "think",
-          providerOptions: { store: true, reasoningEffort: "max", topLogprobs: 25 },
+          native: { store: true, reasoningEffort: "max", topLogprobs: 25 },
         }),
       )
 
@@ -371,7 +371,7 @@ describe("OpenAI Chat route", () => {
           }),
           prompt: "Hello",
           tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-          providerOptions: {
+          native: {
             store: true,
             serviceTier: "flex",
             textVerbosity: "low",
@@ -520,7 +520,7 @@ describe("OpenAI Chat route", () => {
         ai.request({
           model,
           prompt: "think",
-          providerOptions: { reasoningEffort: "experimental" },
+          native: { reasoningEffort: "experimental" },
         }),
       )
 

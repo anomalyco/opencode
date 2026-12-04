@@ -314,7 +314,7 @@ describe("Transcription", () => {
         model: deepgram,
         audio: Media.url("https://a.test/call.mp3", { mediaType: "audio/mpeg" }),
         language: "en",
-        providerOptions: { keyterm: ["OpenCode", "Effect"] },
+        native: { keyterm: ["OpenCode", "Effect"] },
       }).pipe(
         Effect.provide(
           layer((input) =>
@@ -504,13 +504,13 @@ describe("Transcription", () => {
       const errors = yield* Effect.all(
         [
           Transcription.generate({ model: elevenlabs, audio, prompt: "OpenCode" }),
-          Transcription.generate({ model: elevenlabs, audio, providerOptions: { webhook: true } }),
+          Transcription.generate({ model: elevenlabs, audio, native: { webhook: true } }),
           Transcription.generate({ model: elevenlabs, audio, http: { body: { use_multi_channel: true } } }),
           Transcription.generate({
             model: elevenlabs,
             audio,
             diarize: true,
-            providerOptions: { timestamps_granularity: "none" },
+            native: { timestamps_granularity: "none" },
           }),
           Transcription.generate({
             model: elevenlabs,
@@ -546,7 +546,7 @@ describe("Transcription", () => {
         audio: Media.url("https://a.test/call.mp3"),
         language: "en",
         speakers: 2,
-        providerOptions: { keyterms: ["OpenCode", "Scribe"], tag_audio_events: true, diarize: false },
+        native: { keyterms: ["OpenCode", "Scribe"], tag_audio_events: true, diarize: false },
       }).pipe(
         Effect.provide(
           layer((input) =>

@@ -2,7 +2,7 @@ import { CloudflareRunDecisions } from "../protocols/cloudflare-run-decisions.js
 import { CloudflareWorkersAIImages } from "../protocols/cloudflare-workers-ai-images.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { Provider } from "../provider.js"
-import type { OpenAIProviderOptionsInput } from "./openai-options.js"
+import type { OpenAINativeOptionsInput } from "./openai-options.js"
 import { CloudflareShared } from "./cloudflare-shared.js"
 
 const ID = "cloudflare-workers-ai"
@@ -18,7 +18,7 @@ export const cloudflareWorkersAI = ({
   accountId,
   baseURL,
   ...settings
-}: Provider.Settings<OpenAIProviderOptionsInput> &
+}: Provider.Settings<OpenAINativeOptionsInput> &
   AtLeastOne<{ readonly accountId: string; readonly baseURL: string }>) => {
   const location = { accountId, baseURL }
   const run = CloudflareShared.runBaseURL(location, ID, "CloudflareWorkersAI")
@@ -27,7 +27,7 @@ export const cloudflareWorkersAI = ({
     baseURL: CloudflareShared.baseURL(location, ID, "CloudflareWorkersAI"),
     auth,
     apis: {
-      language: OpenAIChat.api.with<OpenAIProviderOptionsInput>({}),
+      language: OpenAIChat.api.with<OpenAINativeOptionsInput>({}),
       image: CloudflareWorkersAIImages.api.with({ baseURL: run }),
       decision: CloudflareRunDecisions.api.with({ baseURL: run }),
     },

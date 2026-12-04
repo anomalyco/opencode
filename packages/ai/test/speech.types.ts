@@ -17,7 +17,7 @@ Speech.generate({
   text: "Hello",
   voice: "JBFqnCBsd6RMkjVDRZzb",
   format: "future-format",
-  providerOptions: { outputFormat: "future_format", voice_settings: { stability: 0.4 }, futureOption: true },
+  native: { outputFormat: "future_format", voice_settings: { stability: 0.4 }, futureOption: true },
 })
 Speech.stream({
   model: OpenAI.openai({ apiKey: "test" }).model("gpt-4o-mini-tts", { api: "openai-speech" }),
@@ -26,7 +26,7 @@ Speech.stream({
 })
 
 // @ts-expect-error Known provider options are inferred from the selected model.
-Speech.generate({ model: elevenlabs, text: "Hello", providerOptions: { voice_settings: { stability: "high" } } })
+Speech.generate({ model: elevenlabs, text: "Hello", native: { voice_settings: { stability: "high" } } })
 // @ts-expect-error Voices are provider-native strings or `{ id }` objects.
 Speech.generate({ model: elevenlabs, text: "Hello", voice: { name: "George" } })
 Speech.request({

@@ -46,7 +46,7 @@ for (const item of [
             "Look up conversion rate for code ZEBRA. Then multiply that rate by 17 and add 9. You must use lookup_rate before answering.",
           tools: [lookup],
           maxTokens: 4096,
-          providerOptions: "effort" in item ? { reasoningEffort: item.effort } : undefined,
+          native: "effort" in item ? { reasoningEffort: item.effort } : undefined,
         })
         const first = yield* generateResponse(request)
         expect(first.toolCalls).toMatchObject([{ name: "lookup_rate", input: { code: "ZEBRA" } }])
@@ -140,7 +140,7 @@ recorded.effect.with(
         prompt:
           "Look up private rates for both ZEBRA and MOOSE using two calls to lookup_rate. Then add the rates and multiply by 7. Use parallel calls if possible.",
         tools: [lookup],
-        providerOptions: { reasoningEffort: "high", parallelToolCalls: true },
+        native: { reasoningEffort: "high", parallelToolCalls: true },
         maxTokens: 4096,
       })
       const first = yield* generateResponse(request)
@@ -212,7 +212,7 @@ recorded.effect.with(
         ai.request({
           model: Venice.venice({ apiKey }).model("qwen3-6-27b", { api: "chat-completions" }),
           prompt: "What is 23 multiplied by 17 plus 9? Reply with just the number.",
-          providerOptions: { reasoning: { enabled: false } },
+          native: { reasoning: { enabled: false } },
           maxTokens: 4096,
         }),
       )

@@ -175,9 +175,9 @@ const fromRequest = Effect.fn("SeedanceVideo.fromRequest")(function* (request: R
     ...(request.start === undefined ? [] : [yield* item(request.start, provider, "image_url", "first_frame")]),
     ...(request.end === undefined ? [] : [yield* item(request.end, provider, "image_url", "last_frame")]),
     ...(yield* Effect.forEach(request.references ?? [], (asset) => reference(asset, provider))),
-    ...(request.providerOptions?.draft_task === undefined
+    ...(request.native?.draft_task === undefined
       ? []
-      : [{ type: "draft_task", draft_task: request.providerOptions.draft_task }]),
+      : [{ type: "draft_task", draft_task: request.native.draft_task }]),
   ]
   return MediaProtocol.json(
     mergeJsonRecords(
@@ -189,7 +189,7 @@ const fromRequest = Effect.fn("SeedanceVideo.fromRequest")(function* (request: R
         resolution: request.resolution,
         generate_audio: request.sound,
       },
-      nativeOptions(request.providerOptions),
+      nativeOptions(request.native),
       request.http?.body,
     ) ?? {},
   )

@@ -21,7 +21,7 @@ export type ResponsesOptionsInput = {
   readonly reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | (string & {})
 }
 
-export type ProviderOptionsInput = MessagesOptionsInput | ChatOptionsInput | ResponsesOptionsInput
+export type NativeOptionsInput = MessagesOptionsInput | ChatOptionsInput | ResponsesOptionsInput
 
 export type { MiniMaxImageOptions, MiniMaxVideoOptions }
 
@@ -43,9 +43,7 @@ const chatProtocol = Protocol.make({
       reasoning_split: Schema.Boolean,
     }),
     from: Effect.fn("MiniMax.chatFromRequest")(function* (request: LLMRequest) {
-      const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(
-        request.providerOptions ?? {},
-      )
+      const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})
       return {
         ...(yield* OpenAIChat.protocol.body.from(request)),
         thinking: options.thinking,

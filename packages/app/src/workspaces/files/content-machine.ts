@@ -4,7 +4,7 @@ import type { FileState } from "./types"
 
 // One normalized path's content lifecycle in the provider's directory. An unloaded or evicted file has no entry.
 // `rerun` records a change reported while a read was in flight: that read's result is outdated, so one more read runs
-// when it settles. `stale` records a failed refresh, so the next plain load reads again. A read has no deadline of its
+// when it settles. `stale` records a failed refresh or content whose URL expired, so the next plain load reads again. A read has no deadline of its
 // own: the transport gives up on a server that sends no response, which arrives here as `load.failed`, and a large file
 // may download for as long as it needs.
 export type FileEntryState =
@@ -44,6 +44,8 @@ export type FileContentEvent =
       readonly opened: boolean
     }
   | { readonly type: "load.failed"; readonly path: string; readonly attempt: number; readonly error: string }
+  // A streamed file's URL is about to stop working, such as a machine file's ticket expiring.
+  | { readonly type: "content.expired"; readonly path: string; readonly content: FileContent }
   | { readonly type: "cache.evicted"; readonly paths: readonly string[] }
   | { readonly type: "scope.changed"; readonly directory: string }
   | { readonly type: "disposed" }
@@ -86,6 +88,8 @@ export function transitionFileContent(state: FileContentState, event: FileConten
   }
 
   if (event.type === "cache.evicted") return evict(state, event.paths)
+
+  if (event.type === "content.expired") return expire(state, event)
 
   if (event.type === "load.requested") return request(state, event)
 
@@ -197,6 +201,15 @@ function start(
     ...effects,
     { type: "read", directory: state.directory, path, attempt },
   ])
+}
+
+// Content whose URL expired stays shown; the next plain load reads it again. Content since reread is left alone.
+function expire(state: ActiveState, event: Extract<FileContentEvent, { type: "content.expired" }>) {
+  const entry = state.files[event.path]
+
+  if (entry?.status !== "ready" || entry.stale || entry.content !== event.content) return unchanged(state)
+
+  return changed(put(state, event.path, { ...entry, stale: true }))
 }
 
 function put(state: ActiveState, path: string, entry: FileEntryState): ActiveState {

@@ -50,7 +50,7 @@ describe("Google Interactions recorded", () => {
           model,
           prompt: "Reply with exactly one word: hello",
           maxTokens: 2048,
-          providerOptions: { thinkingLevel: "low" },
+          native: { thinkingLevel: "low" },
         }),
       )
 
@@ -74,7 +74,7 @@ describe("Google Interactions recorded", () => {
             prompt:
               "Find the smallest positive integer that leaves remainder 1 modulo 7, 2 modulo 9, and 3 modulo 11. Explain briefly.",
             maxTokens: 4096,
-            providerOptions: { thinkingLevel: "high", thinkingSummaries: "auto" },
+            native: { thinkingLevel: "high", thinkingSummaries: "auto" },
           }),
         )
 
@@ -104,7 +104,7 @@ describe("Google Interactions recorded", () => {
           tools: [weatherTool],
           toolChoice: { type: "tool", name: weatherTool.name },
           maxTokens: 2048,
-          providerOptions: { thinkingLevel: "low", thinkingSummaries: "auto" },
+          native: { thinkingLevel: "low", thinkingSummaries: "auto" },
         })
         const first = yield* generateResponse(request)
 
@@ -123,7 +123,7 @@ describe("Google Interactions recorded", () => {
             tools: [weatherTool],
             toolChoice: "none",
             maxTokens: 2048,
-            providerOptions: { thinkingLevel: "low", thinkingSummaries: "auto" },
+            native: { thinkingLevel: "low", thinkingSummaries: "auto" },
             messages: [
               ...request.messages,
               first.message,
@@ -151,7 +151,7 @@ describe("Google Interactions recorded", () => {
           tools: [weatherTool],
           toolChoice: "required",
           maxTokens: 2048,
-          providerOptions: { thinkingLevel: "low", store: true },
+          native: { thinkingLevel: "low", store: true },
         })
         const first = yield* generateResponse(request)
         const metadata = yield* Schema.decodeUnknownEffect(InteractionMetadata)(
@@ -177,7 +177,7 @@ describe("Google Interactions recorded", () => {
               tools: [weatherTool],
               toolChoice: "none",
               maxTokens: 2048,
-              providerOptions: { thinkingLevel: "low", previousInteractionId: metadata.interactionId, store: false },
+              native: { thinkingLevel: "low", previousInteractionId: metadata.interactionId, store: false },
               messages: [
                 Message.tool({ id: call.id, name: call.name, result: { temperature: 22, condition: "sunny" } }),
               ],
@@ -197,7 +197,7 @@ describe("Google Interactions recorded", () => {
     () =>
       Effect.gen(function* () {
         const system = "Use the weather tools for weather questions. Answer concisely after receiving a result."
-        const options = { maxTokens: 2048, providerOptions: { thinkingLevel: "low" } } as const
+        const options = { maxTokens: 2048, native: { thinkingLevel: "low" } } as const
         const request = ai.request({
           model: updating,
           system,

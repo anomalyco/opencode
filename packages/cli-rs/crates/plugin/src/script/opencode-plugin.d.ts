@@ -2383,6 +2383,11 @@ declare module "opencode:plugin" {
     type: "file" | "directory"
   }
 
+  export type MachineFileTicket = {
+    url: string
+    expires?: number | null
+  }
+
   export type MachineInfo = {
     id: string
     status: MachineStatus
@@ -4709,6 +4714,7 @@ declare module "opencode:plugin" {
         }) => Promise<BlobInfo>
         list: (input?: {
           sessionID?: string
+          mime?: string
           limit?: number
           cursor?: string
         }) => Promise<BlobListResponse>
@@ -4831,7 +4837,11 @@ declare module "opencode:plugin" {
           }) => Promise<MachineFileEntry[]>
           read: (input: {
             path: string
+            ticket?: string
           }) => Promise<string>
+          ticket: (input: {
+            path: string
+          }) => Promise<MachineFileTicket>
         }
         list: (input?: {}) => Promise<MachineInfo[]>
         remove: (input: {

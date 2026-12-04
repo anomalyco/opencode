@@ -29,7 +29,7 @@ recorded.effect.with(
         model: meta.model(modelID, { api: "meta-images" }),
         prompt: "A flat black square centered on a plain white background. No text.",
         n: 1,
-        providerOptions: { ...controls, size: "256x256" },
+        native: { ...controls, size: "256x256" },
       })
       expect(response.images).toHaveLength(1)
       expect(response.images[0].mediaType).toBe("image/webp")
@@ -56,7 +56,7 @@ recorded.effect.with(
           ),
         ],
         n: 1,
-        providerOptions: { ...controls, size: "256x256", outputFormat: "png" },
+        native: { ...controls, size: "256x256", outputFormat: "png" },
       })
       expect(response.images[0].mediaType).toBe("image/png")
       expect(Array.from((yield* response.images[0].bytes()).slice(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10])

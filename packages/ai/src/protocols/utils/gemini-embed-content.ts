@@ -29,7 +29,7 @@ export const content = (
 export const config = (request: EmbeddingRequest) => ({
   ...(request.inputType === undefined ? {} : { taskType: TASK_TYPES[request.inputType] }),
   ...(request.dimensions === undefined ? {} : { outputDimensionality: request.dimensions }),
-  ...request.providerOptions,
+  ...request.native,
 })
 
 export const usage = (metadata: Schema.Schema.Type<typeof UsageMetadata> | undefined) =>

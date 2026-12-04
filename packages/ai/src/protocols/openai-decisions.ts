@@ -3,7 +3,7 @@ import { DecisionResponse, type DecisionAnswer, type DecisionPart, type Decision
 import { Api } from "../api.js"
 import { DecisionRoute } from "../route/decision.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, mergeJsonRecords, type ProviderOptions } from "../schema/index.js"
+import { AIError, UnsupportedOperationError, mergeJsonRecords, type NativeOptions } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
 import { OpenResponses } from "./open-responses.js"
 import { ProviderShared } from "./shared.js"
@@ -21,7 +21,7 @@ const Options = Schema.Struct({
   safetyIdentifier: Schema.optional(Schema.String),
 })
 /** Known fields map to their wire names; anything else is sent as given. */
-export type OptionsInput = ProviderOptions & typeof Options.Encoded
+export type OptionsInput = NativeOptions & typeof Options.Encoded
 
 const Probability = Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }))
 const ChoiceValue = Schema.Union([Schema.String, Schema.Boolean])
@@ -52,8 +52,8 @@ const Response = Schema.Struct({
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
 
 const fromRequest = Effect.fn("OpenAIDecisions.fromRequest")(function* (request: DecisionRequest) {
-  const options = yield* decodeOptions(request.providerOptions ?? {})
-  const { promptCacheKey: _, promptCacheOptions: __, safetyIdentifier: ___, ...native } = request.providerOptions ?? {}
+  const options = yield* decodeOptions(request.native ?? {})
+  const { promptCacheKey: _, promptCacheOptions: __, safetyIdentifier: ___, ...native } = request.native ?? {}
   return {
     ...mergeJsonRecords(
       {

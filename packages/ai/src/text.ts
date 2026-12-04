@@ -31,7 +31,7 @@ import {
   type Finish,
   ToolChoice,
   Usage,
-  type LanguageModelProviderOptions,
+  type LanguageModelNativeOptions,
   type GenerationOptionsFields,
   type LLMRequest,
   type ToolEntryInput,
@@ -87,7 +87,7 @@ interface TextRequestFields<
   Model extends LanguageModel,
   Tools extends RequestTools = RequestTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
-> extends BaseRequest<Model, NoInfer<LanguageModelProviderOptions<Model>>>,
+> extends BaseRequest<Model, NoInfer<LanguageModelNativeOptions<Model>>>,
     GenerationOptionsFields {
   readonly system?: string | SystemPart | ReadonlyArray<SystemPart>
   /**
@@ -481,7 +481,7 @@ export const request = <
     tools: input.tools?.map(toEntry) ?? [],
     toolChoice: input.toolChoice === undefined ? undefined : toolChoice(input.toolChoice),
     ...mergeGeneration(input),
-    providerOptions: input.providerOptions,
+    native: input.native,
     http: input.http,
     cache: input.cache,
     affinity: input.affinity,

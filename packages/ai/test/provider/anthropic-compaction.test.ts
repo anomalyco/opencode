@@ -215,7 +215,7 @@ for (const model of [
             model,
             prompt: "hello",
             http: { headers: { "anthropic-beta": "existing-beta" } },
-            providerOptions: {
+            native: {
               contextManagement: {
                 edits: [
                   {
@@ -239,7 +239,7 @@ for (const model of [
           const message = Schema.decodeSync(codec)(Schema.encodeSync(codec)(first.message))
           yield* ai.generate({
             ...request,
-            providerOptions: {},
+            native: {},
             messages: [...request.messages, message, Message.user("continue")],
           })
         }),

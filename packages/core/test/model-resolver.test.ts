@@ -634,7 +634,7 @@ describe("ModelResolver", () => {
         service_tier: "priority",
         temperature: 0.2,
       })
-      expect(resolved.options?.providerOptions).toEqual({
+      expect(resolved.options?.native).toEqual({
         store: false,
         reasoningEffort: "xhigh",
         reasoningSummary: "auto",
@@ -729,7 +729,7 @@ describe("ModelResolver", () => {
       expect(resolved.options?.http?.body).toEqual({
         custom_extension: { enabled: true },
       })
-      expect(resolved.options?.providerOptions).toEqual({
+      expect(resolved.options?.native).toEqual({
         thinking: { type: "enabled", budgetTokens: 12000 },
       })
     }),
@@ -1415,32 +1415,32 @@ describe("ModelResolver", () => {
       )
 
       expect(google.api.name).toBe("generate-content")
-      expect(google.options?.providerOptions).toEqual({ thinkingConfig: { thinkingBudget: 1_024 } })
+      expect(google.options?.native).toEqual({ thinkingConfig: { thinkingBudget: 1_024 } })
       expect(openrouter.api.name).toBe("chat-completions")
-      expect(openrouter.options?.providerOptions).toEqual({ reasoning: { effort: "high" } })
+      expect(openrouter.options?.native).toEqual({ reasoning: { effort: "high" } })
       expect(cerebras.api.name).toBe("chat-completions")
-      expect(cerebras.options?.providerOptions).toEqual({ reasoningEffort: "high" })
+      expect(cerebras.options?.native).toEqual({ reasoningEffort: "high" })
       expect(String(cerebras.provider)).toBe("test-provider")
       expect(deepinfra.api.name).toBe("chat-completions")
       expect(Api.record(deepinfra.api).baseURL).toBe("https://deepinfra.example/provider-root/openai")
-      expect(deepinfra.options?.providerOptions).toEqual({ reasoningEffort: "none" })
+      expect(deepinfra.options?.native).toEqual({ reasoningEffort: "none" })
       expect(String(deepinfra.provider)).toBe("test-provider")
       expect(togetherai.api.name).toBe("chat-completions")
-      expect(togetherai.options?.providerOptions).toEqual({ reasoningEffort: "high" })
+      expect(togetherai.options?.native).toEqual({ reasoningEffort: "high" })
       expect(String(togetherai.provider)).toBe("test-provider")
       expect(groq.api.name).toBe("chat-completions")
       expect(Api.record(groq.api).protocol.id).toBe("groq-chat")
-      expect(groq.options?.providerOptions).toEqual({ reasoningEffort: "high", parallelToolCalls: false })
+      expect(groq.options?.native).toEqual({ reasoningEffort: "high", parallelToolCalls: false })
       expect(String(groq.provider)).toBe("test-provider")
       expect(mistral.api.name).toBe("mistral-chat")
-      expect(mistral.options?.providerOptions).toEqual({
+      expect(mistral.options?.native).toEqual({
         safePrompt: true,
         promptCacheKey: "session-123",
         reasoningEffort: "high",
       })
       expect(String(mistral.provider)).toBe("test-provider")
       expect(xai.api.name).toBe("responses")
-      expect(xai.options?.providerOptions).toEqual({
+      expect(xai.options?.native).toEqual({
         reasoningEffort: "high",
         store: false,
         include: ["reasoning.encrypted_content"],

@@ -340,7 +340,7 @@ describe("OpenRouter", () => {
             cache: "none",
             prompt: "Hello",
             ...(maxTokens === undefined ? {} : { maxTokens }),
-            providerOptions: { reasoning: value },
+            native: { reasoning: value },
           }),
         ).pipe(Effect.map((prepared) => prepared.body.reasoning))
 
