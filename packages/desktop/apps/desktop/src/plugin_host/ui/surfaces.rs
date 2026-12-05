@@ -227,9 +227,9 @@ fn take<S: Clone>(list: &[Contrib<S>], f: &str) -> Vec<(&'static str, S, Option<
 // ---- Slots, titlebar, composer -----------------------------------------------------------------
 
 pub use super::slots::{
-    draft_composer_after_slots, has_slot, home_main_slots, message_footer_slots, message_footer_version,
-    message_menu_slots, new_tab_slot, sidebar_header_slots, sidebar_section_slots, slot, slot_with,
-    window_overlay_slots,
+    WindowSlotRender, draft_composer_after_slots, has_running_slot, has_slot, home_main_slots,
+    message_footer_slots, message_footer_version, message_menu_slots, new_tab_slot,
+    sidebar_header_slots, sidebar_section_slots, slot_with, window_overlay_slots, window_slot,
 };
 
 /// Titlebar items: each plugin's `show()` answer as a [`titlebar_pill`](super::titlebar_pill),

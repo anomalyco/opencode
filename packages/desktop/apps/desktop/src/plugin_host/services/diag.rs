@@ -146,6 +146,7 @@ pub fn get(app: &App, name: &str) -> Data {
     match name {
         "sources.enabled" => word(if on(k.get(&SOURCES_ENABLED)) { "on" } else { "off" }),
         "sources.icons" => word(if on(k.get(&SOURCES_ICONS)) { "site" } else { "letters" }),
+        "perf.seed" => crate::shell::perf::seed_view_data(app),
         _ if !debug_build() => Data::Nil,
         "speed" => Data::Number(f64::from(k.get(&crate::knobs::SPEED))),
         "slow" => Data::Bool(on(k.get(&crate::knobs::SLOW))),

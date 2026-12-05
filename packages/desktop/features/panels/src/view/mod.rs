@@ -118,7 +118,6 @@ pub fn side_region<H: PanelsHost + 'static>(
         bottom_reserve.to_bits(),
         crate::width::active_compact_in_pane(host, SessionPane::Side),
         host.plugin_surfaces_version(),
-        host.plugin_panel_version(),
         host.plugin_tooltip_version(),
         host.composer_focused(),
         main.map(f32::to_bits),

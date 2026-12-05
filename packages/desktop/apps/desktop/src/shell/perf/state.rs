@@ -94,7 +94,7 @@ pub(super) enum PerfState {
         retained: Option<Rc<PerfSnapshot>>,
         counters: Counters,
     },
-    /// Actively displayed in a visible, non-narrow session window.
+    /// Actively displayed in a visible global window slot (`window.bottom` or `window.right`).
     Visible {
         capture_lease: CaptureLease,
         settle: SettlePhase,

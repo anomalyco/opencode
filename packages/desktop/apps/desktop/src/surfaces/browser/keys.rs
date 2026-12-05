@@ -16,6 +16,7 @@ pub fn claims_app_shortcut(ev: &KeyEvent) -> bool {
     }
     let mod_only = if cfg!(target_os = "macos") { ev.mods.cmd && !ev.mods.ctrl } else { ev.mods.ctrl && !ev.mods.cmd };
     match ev.key {
+        Key::Function(3) if mod_only && ev.mods.shift && !ev.mods.alt => true,
         Key::Function(3) if !cfg!(target_os = "macos") && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => true,
         Key::Function(5) if !cfg!(target_os = "macos") && !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift => true,
         Key::Tab if ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => true,

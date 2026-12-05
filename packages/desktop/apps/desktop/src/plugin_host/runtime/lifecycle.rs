@@ -24,6 +24,10 @@ pub fn drive(app: &mut App, i: usize, event: LifeEvent) {
             LifeEffect::Report(e) => console::push(&app.plugins.list[i].manifest.id, LogLevel::Error, &e),
         }
     }
+    let plugin = &app.plugins.list[i];
+    if plugin.tier == crate::plugin_host::Tier::Bundled && plugin.manifest.id == "perf" && !matches!(plugin.life, Life::Running(_)) {
+        crate::shell::perf::on_close(app);
+    }
     bump();
 }
 

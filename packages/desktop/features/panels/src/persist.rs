@@ -6,8 +6,48 @@ use std::hash::{Hash, Hasher};
 
 use serde_json::{Value, json};
 
+use crate::SessionPane;
 use crate::state::{SessionSideState, SideState, Visibility};
-use crate::tabs::{ClosedSideTab, SessionTabState};
+use crate::tabs::{ClosedSideTab, SessionTabState, session_tab_pane};
+
+const LEGACY_PERF_KEY: &str = "perf:main";
+
+/// Removes legacy `perf:main` entries saved when `plugins/perf` lived in session panels so
+/// upgrading users never see a stale tab key or an empty New tab side pane.
+fn scrub_legacy_perf(tab_state: &mut SessionTabState, visibility: &mut Visibility) {
+    let tabs = &mut tab_state.tabs;
+    let had_perf_in_side = tabs
+        .all
+        .iter()
+        .any(|k| k == LEGACY_PERF_KEY && session_tab_pane(tabs, k) != SessionPane::Bottom);
+    tabs.all.retain(|k| k != LEGACY_PERF_KEY);
+    tabs.panes.remove(LEGACY_PERF_KEY);
+    if tabs.active.as_deref() == Some(LEGACY_PERF_KEY) {
+        tabs.active = tabs.all.first().cloned();
+    }
+    let stale_panes: Vec<SessionPane> = tabs
+        .selected
+        .iter()
+        .filter(|(_, k)| k.as_str() == LEGACY_PERF_KEY)
+        .map(|(&pane, _)| pane)
+        .collect();
+    for pane in stale_panes {
+        match tabs.all.iter().find(|k| session_tab_pane(tabs, k) == pane).cloned() {
+            Some(next) => {
+                tabs.selected.insert(pane, next);
+            }
+            None => {
+                tabs.selected.remove(&pane);
+            }
+        }
+    }
+    if tab_state.preview.as_deref() == Some(LEGACY_PERF_KEY) {
+        tab_state.preview = None;
+    }
+    if had_perf_in_side && !tabs.all.iter().any(|k| session_tab_pane(tabs, k) != SessionPane::Bottom) {
+        *visibility = Visibility::Unseen;
+    }
+}
 
 impl SessionSideState {
     pub fn to_json(&self) -> Value {
@@ -25,18 +65,21 @@ impl SessionSideState {
 
     pub fn from_json(v: &Value) -> Self {
         let finite = |key: &str| v[key].as_f64().map(|n| n as f32).filter(|n| n.is_finite());
+        let mut visibility = if v["open"].as_bool().unwrap_or(false) { Visibility::Shown } else { Visibility::Unseen };
+        let mut tab_state = SessionTabState::from_json(&v["tabState"]);
+        scrub_legacy_perf(&mut tab_state, &mut visibility);
         Self {
-            visibility: if v["open"].as_bool().unwrap_or(false) { Visibility::Shown } else { Visibility::Unseen },
+            visibility,
             bottom_open: v["bottomOpen"].as_bool().unwrap_or(true),
-            tab_state: SessionTabState::from_json(&v["tabState"]),
+            tab_state,
             closed: v["closed"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(ClosedSideTab::from_json)
-                // Scrub legacy `perf:main` entries saved before `plugins/perf` opted out of
-                // Recently closed (`closedTab: () => null`), so hidden diagnostics never linger.
-                .filter(|c| c.key != "perf:main")
+                // Scrub legacy `perf:main` entries saved before `plugins/perf` moved to global
+                // window slots, so hidden diagnostics never linger.
+                .filter(|c| c.key != LEGACY_PERF_KEY)
                 .collect(),
             session_width: finite("sessionWidth"),
             split_ratio: finite("splitRatio"),

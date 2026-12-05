@@ -309,11 +309,11 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.register_slot(&crate::shell::perf::PERF);
     b.add_visibility("perf.visibility", |s, shown, _tx| {
         if !shown {
-            crate::shell::perf::on_hide(s);
+            crate::shell::perf::on_visibility_hidden(s);
         }
     });
     b.add_close("perf.closing", |s| {
-        crate::shell::perf::on_hide(s);
+        crate::shell::perf::on_close(s);
     });
     b.add_visibility("status_toast.visibility", |s, shown, tx| {
         crate::status_toast::visibility(s, shown, tx);

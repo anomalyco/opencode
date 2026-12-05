@@ -386,36 +386,6 @@ pub fn dialog_shows(app: &App) -> bool {
         || app.kernel.slots.get(&crate::projects::REMOTE_PICKER).is_open()
 }
 
-/// Whether a plugin server cover currently obscures the routed session or draft tab, without
-/// invoking JS or building an `El`.
-pub fn has_cover(app: &App) -> bool {
-    let server = match &*app.route {
-        crate::Route::Session { server, .. } => server.clone(),
-        crate::Route::Draft(id) => {
-            let Some(tab) = app.tabs.iter().find(|t| t.id == *id) else { return false };
-            tab.server.clone()
-        }
-        crate::Route::Home | crate::Route::Automations => return false,
-    };
-    let Some(c) = all(app)
-        .into_iter()
-        .find(|c| !c.by_address() && c.key == server.as_str() && c.rec.state != ServerState::Ready)
-    else {
-        return false;
-    };
-    let Some((plugin, _)) = c.key.split_once(':') else { return false };
-    app.plugins.running().any(|(_, pl)| {
-        pl.manifest.id == plugin
-            && pl
-                .half
-                .contribs
-                .borrow()
-                .server_sources
-                .iter()
-                .any(|s| s.spec.id == c.rec.source && s.f("cover").is_some())
-    })
-}
-
 /// The plugin cover over the routed session or draft tab (`PluginServerCover`): drawn by the
 /// window half of the plugin whose server the tab is on while that server isn't ready and its
 /// source has a `cover`. None otherwise; the tab stays mounted under it.

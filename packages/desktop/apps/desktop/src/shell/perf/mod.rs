@@ -6,8 +6,10 @@
 //! - Stored per-window in [`PERF`] (`opencode_kernel::StateSlots`), never in a thread-local
 //!   singleton, so multi-window freeze/clear/input stay completely isolated.
 //! - Managed by a single explicit [`PerfState`] state machine (`step(&mut PerfState, Event) -> Vec<Effect>`).
-//! - Collection gates strictly on whether `perf:main` is actually displayed in a visible,
-//!   non-narrow session window without a fixture stage, New tab view, or server cover.
+//! - Collection gates strictly on whether the built-in `perf` plugin returned a non-null element
+//!   in this window's `window.bottom` or `window.right` slot inside a visible window without a
+//!   fixture stage (works across Home, Draft, Automations, inline Settings, popped-out Settings,
+//!   and Sessions, including narrow windows when explicitly toggled on).
 //! - Publication is capped at `<= 4 Hz` (`250 ms`) piggybacked on already-running turns, with at
 //!   most one non-rearming idle-settle wake so `App::on_rest` runs undisturbed at 10 s.
 //! - Pure idle/rest activity transitions do NOT bump `window.revision`, so JS never regenerates
@@ -20,25 +22,59 @@ pub mod scenes;
 pub mod snapshot;
 mod state;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use opencode_kernel::Slot;
 use rune::time::Instant;
 use rune::{FrameGate, FrameObservation, Tx};
 use rune_perf_monitor::{CacheCounts, Capture, Control, MonitorConfig, WindowMonitor};
+use rune_psychoscript::Data;
 
 use crate::App;
-use crate::panels::state::shown_new_tab;
-use crate::panels::tabs::{session_pane_tab, session_tab_pane};
-use crate::panels::{SessionPane, bottom_open, side_open};
 
 use self::process::ProcessLease;
 use self::snapshot::{PerfProcess, PerfSnapshot, project_window};
 use self::state::{CaptureLease, Effect, Event, PerfState, PublishedView, step};
 
-/// Built-in performance panel key in `SessionTabs`.
-pub const PANEL_KEY: &str = "perf:main";
+/// Which global window slot (if any) currently displays the live bundled `perf` monitor in this
+/// window, committed once per view after resolving both `window.bottom` and `window.right`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SlotDisplay {
+    #[default]
+    Hidden,
+    Bottom,
+    Right,
+}
+
+impl SlotDisplay {
+    #[inline]
+    pub const fn is_visible(self) -> bool {
+        !matches!(self, Self::Hidden)
+    }
+}
+
+/// Deterministic edge selection for headless `--snap` scenes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SeedEdge {
+    Bottom,
+    Right,
+}
+
+/// Deterministic stage breakdown mode for headless `--snap` scenes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SeedStageMode {
+    Avg,
+    Spike,
+}
+
+/// Headless `--snap` display override installed strictly by `scenes.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SeedView {
+    pub edge: SeedEdge,
+    pub compact: bool,
+    pub stage_mode: SeedStageMode,
+}
 
 /// Per-window slot holding this window's isolated performance monitor state.
 pub static PERF: Slot<WindowPerf> = Slot::new();
@@ -128,10 +164,15 @@ impl Default for WindowHandle {
 pub struct WindowPerf {
     handle: WindowHandle,
     state: PerfState,
+    /// Which global edge slot this window has open (retained across minimize/hide so Home rest
+    /// preserves the user's open monitor state while sampling and `ProcessLease` remain paused).
+    slot_open: Cell<SlotDisplay>,
     /// Owned strictly by the effect executor in lockstep with `CaptureLease::Live`.
     lease: Option<ProcessLease>,
     /// Consumed by the next [`poll`] when `lifecycle::poll` settled exclusively `perf` SVG images.
     self_image_only: bool,
+    /// Non-`None` strictly inside deterministic headless `--snap` scenes.
+    seed_view: Option<SeedView>,
 }
 
 impl WindowPerf {
@@ -175,16 +216,54 @@ pub fn install(app: &mut App, handle: WindowHandle) {
     slot.handle = handle;
 }
 
-/// Immediately drops `ProcessLease` and sets `FrameGate = false` when the window hides, minimizes,
-/// or closes (macOS `⌘W` hide, minimize, window close).
-pub fn on_hide(app: &mut App) {
-    let Some(slot) = app.kernel.slots.try_get_mut(&PERF) else {
-        return;
-    };
+fn pause_capture(slot: &mut WindowPerf) {
     let fx = step(&mut slot.state, Event::Hide);
     slot.self_image_only = false;
     slot.handle.core.borrow_mut().self_draw = SelfDraw::Normal;
     slot.execute_basic_effects(fx, rune::time::now());
+}
+
+/// Immediately drops `ProcessLease` and sets `FrameGate = false` when the window hides or
+/// minimizes (macOS `⌘W` hide, minimize), **without** clearing `slot_open` so an open monitor
+/// survives a 10 s Home `App::on_rest` while minimized and resumes automatically on restore.
+pub fn on_visibility_hidden(app: &mut App) {
+    let Some(slot) = app.kernel.slots.try_get_mut(&PERF) else {
+        return;
+    };
+    if matches!(slot.state, PerfState::Seeded { .. }) {
+        return;
+    }
+    pause_capture(slot);
+}
+
+/// Immediately clears `slot_open`, drops `ProcessLease`, and sets `FrameGate = false` when the
+/// window closes or when the bundled `perf` plugin stops, reloads, sleeps, disables, or errors.
+pub fn on_close(app: &mut App) {
+    let Some(slot) = app.kernel.slots.try_get_mut(&PERF) else {
+        return;
+    };
+    if matches!(slot.state, PerfState::Seeded { .. }) {
+        return;
+    }
+    slot.slot_open.set(SlotDisplay::Hidden);
+    pause_capture(slot);
+}
+
+/// Commits this window's resolved [`SlotDisplay`] after rendering both `window.bottom` and
+/// `window.right` (or `SlotDisplay::Hidden` on fixture stages). Nudges `app.waker` strictly on
+/// `Hidden <-> Bottom|Right` visibility transitions so [`poll`] flips `FrameGate` and acquires or
+/// drops `ProcessLease` immediately even on an idle Home or Settings screen. Edge flips
+/// (`Bottom <-> Right`) remain continuously displayed so `ProcessHistory` stays intact.
+pub fn note_slot_display(app: &App, next: SlotDisplay) {
+    let Some(slot) = app.kernel.slots.try_untracked(&PERF) else {
+        return;
+    };
+    let prev = slot.slot_open.replace(next);
+    if prev.is_visible() != next.is_visible()
+        && let Some(wake) = &*app.waker
+    {
+        wake();
+    }
 }
 
 /// Notes that `plugin_host::runtime::lifecycle::poll` changed solely because `perf`'s own SVG
@@ -196,57 +275,27 @@ pub fn note_self_image_decode(app: &mut App) {
     slot.self_image_only = true;
 }
 
-/// Returns the pane currently displaying `perf:main` when it is **actually displayed** in `app`'s
-/// window right now, or `None` otherwise.
-///
-/// `None` on Home, Automations, Draft, Settings, fixture stage, server cover, narrow breakpoint,
-/// minimized/hidden window, New Tab cover, inactive sibling tab, collapsed Bottom dock, shut Side
-/// region, or unloaded plugin. Remains `Some` across focus loss so a visible second window keeps
-/// updating.
-fn displayed_pane(app: &App) -> Option<SessionPane> {
-    if !crate::plugin_host::services::app_meta::window_visible(app) {
-        return None;
+/// Returns whether the bundled `perf` monitor is currently toggled open in `app`'s window,
+/// even while the window is minimized/hidden (used by `dormant::busy` so 10 s Home rest does not
+/// put an open monitor's VM to sleep while minimized).
+pub fn is_slot_open(app: &App) -> bool {
+    if app.fixture_run.stage.is_some() || !app.plugins.is_builtin_plugin("perf") {
+        return false;
     }
-    if app.fixture_run.stage.is_some()
-        || app.narrow()
-        || app.settings_open()
-        || app.active_session_id().is_none()
-    {
-        return None;
-    }
-    if !app.plugins.is_builtin_plugin("perf") {
-        return None;
-    }
-    let sid = app.panel_session_id()?;
-    let side = app.kernel.slots.get(&crate::panels::SIDE);
-    let st = side.sessions.get(sid)?;
-    let tabs = &st.tab_state.tabs;
-    if !tabs.all.iter().any(|k| k == PANEL_KEY) {
-        return None;
-    }
-    let pane = session_tab_pane(tabs, PANEL_KEY);
-    let pane_visible = match pane {
-        SessionPane::Bottom => bottom_open(app),
-        SessionPane::Side | SessionPane::Split => side_open(app),
-    };
-    if !pane_visible {
-        return None;
-    }
-    if session_pane_tab(tabs, pane) != Some(PANEL_KEY) {
-        return None;
-    }
-    if shown_new_tab(app, sid, pane, Some(PANEL_KEY)).is_some() {
-        return None;
-    }
-    if crate::plugin_host::has_server_cover(app) {
-        return None;
-    }
-    Some(pane)
+    app.kernel
+        .slots
+        .try_untracked(&PERF)
+        .is_some_and(|slot| slot.slot_open.get().is_visible())
 }
 
-/// Returns whether `perf:main` is **actually displayed** in `app`'s window right now.
-pub fn is_panel_displayed(app: &App) -> bool {
-    displayed_pane(app).is_some()
+/// Returns whether the live bundled `perf` monitor is actively displayed in a visible global
+/// window slot (`window.bottom` or `window.right`) of `app`'s window.
+///
+/// Remains `true` across window blur so a visible second window keeps updating, and across Home,
+/// Draft, Automations, inline Settings, popped-out Settings, Sessions, and narrow windows once
+/// toggled on. Stops immediately on hide/minimize/close, fixture stage, hide action, or plugin stop.
+pub fn is_slot_displayed(app: &App) -> bool {
+    crate::plugin_host::services::app_meta::window_visible(app) && is_slot_open(app)
 }
 
 /// Applies a validated `Diagnostics.PerfControl` command to `app`'s window monitor only.
@@ -302,7 +351,7 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
     let clock = *app.clock;
     let hits = app.plugins.hits.get();
     let renders = app.plugins.renders.get();
-    let displayed = is_panel_displayed(app);
+    let displayed = is_slot_displayed(app);
 
     // Fast zero-touch exit when never initialized and panel is not shown.
     if !displayed {
@@ -517,29 +566,34 @@ pub fn dep_version(app: &App) -> u64 {
     }
 }
 
-/// Scoped dependency revision for `features/panels`'s `side-region` cache boundary.
-/// Returns `0` unless `perf:main` is currently displayed in `Side` or `Split` (or seeded), so
-/// docking `perf:main` in `Bottom` or hiding it never invalidates `side-region`.
-pub fn side_dep_version(app: &App) -> u64 {
-    let Some(slot) = app.kernel.slots.try_untracked(&PERF) else {
-        return 0;
+/// Returns the deterministic headless `--snap` view override, or `Data::Nil` during live runs.
+pub fn seed_view_data(app: &App) -> Data {
+    let Some(seed) = app.kernel.slots.try_untracked(&PERF).and_then(|s| s.seed_view) else {
+        return Data::Nil;
     };
-    match &slot.state {
-        PerfState::Seeded { pub_rev, .. } => (*pub_rev).max(1),
-        PerfState::Visible { counters, .. } => {
-            if matches!(displayed_pane(app), Some(SessionPane::Side | SessionPane::Split)) {
-                counters.pub_rev
-            } else {
-                0
-            }
-        }
-        PerfState::Hidden { .. } => 0,
-    }
+    let edge = match seed.edge {
+        SeedEdge::Bottom => "bottom",
+        SeedEdge::Right => "right",
+    };
+    let stage_mode = match seed.stage_mode {
+        SeedStageMode::Avg => "avg",
+        SeedStageMode::Spike => "spike",
+    };
+    crate::plugin_host::services::map([
+        ("edge", Data::String(edge.to_owned())),
+        ("compact", Data::Bool(seed.compact)),
+        ("stageMode", Data::String(stage_mode.to_owned())),
+    ])
 }
 
-/// Installs a deterministic frozen snapshot (used strictly by `--snap` scenes).
-pub(crate) fn install_seeded(app: &mut App, snap: PerfSnapshot) {
+/// Installs a deterministic frozen snapshot and slot view state (used strictly by `--snap` scenes).
+pub(crate) fn install_seeded(app: &mut App, snap: PerfSnapshot, seed_view: SeedView) {
     let slot = app.kernel.slots.get_or_default(&PERF);
+    slot.seed_view = Some(seed_view);
+    slot.slot_open.set(match seed_view.edge {
+        SeedEdge::Bottom => SlotDisplay::Bottom,
+        SeedEdge::Right => SlotDisplay::Right,
+    });
     let fx = step(&mut slot.state, Event::InstallSeeded(Rc::new(snap)));
     slot.execute_basic_effects(fx, rune::time::now());
 }

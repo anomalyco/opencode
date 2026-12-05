@@ -45,9 +45,13 @@ pub fn bottom_reserve_height(host: &dyn PanelsHost, reg: Option<&ResolvedRegion>
     0.0
 }
 
-/// The tallest a drag takes the bottom pane: 70% of the window (`window.innerHeight * 0.7`).
+/// The tallest a drag takes the bottom pane: 70% of the main area above `window.bottom`.
 fn bottom_pane_max<H: PanelsHost + 'static>(host: &H, cx: &Cx<H>) -> f32 {
-    (cx.layout_size("zoom").map_or(820.0 / host.zoom(), |[_, h]| h) * 0.7).round()
+    let h = cx
+        .layout_size("window-main")
+        .or_else(|| cx.layout_size("zoom"))
+        .map_or(820.0 / host.zoom(), |[_, h]| h);
+    (h * 0.7).round()
 }
 
 /// The bottom pane across the session screen, while any tab is in it.

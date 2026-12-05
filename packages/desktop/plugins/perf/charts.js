@@ -6,20 +6,23 @@
 // - Zero `<text>` inside `<svg>`; every label and tick is rendered with crisp native `ui.text`.
 // - Clean solid `surface-1` chart beds with a whisper-subtle above-budget zone and crisp solid
 //   `5.0 ms` threshold hairline (no dot-matrix / dashed-line moiré).
-// - Subtle top-sheen gradient on bars (`0.10 -> 0` dark / `0.24 -> 0` light).
+// - Auto-expanding Y-axis ceiling: locked at `8 ms` when `maxSeen <= 8.0`, stepping cleanly across
+//   `16 -> 24 -> 32 -> 48 -> 64 ms` when spikes exceed `8 ms` (preserving red 2 px caps > `ceil`).
 // - Strict vermilion restraint: ONLY (1) bar segment physically above `5.0 ms` (`workMs > 5.0`,
-//   never `>= 5.0`, plus a 2px ceiling cap tick for `workMs > 8.0`), and (2) the single #1 verified
-//   breach culprit arc on the hollow F3 ring when `verdict === "breach"`.
+//   never `>= 5.0`, plus a 2 px ceiling cap tick for `workMs > ceil`), and (2) the single #1
+//   verified breach culprit arc on the hollow F3 ring when `verdict === "breach"`.
 // - Bounded handle lifetime: <= 1 displayed + <= 1 decoding handle per visible chart slot.
 
 const PLOT_CAP = 180;
 const BUDGET_MS = 5.0;
 const CEIL_MS = 8.0;
+const CEIL_RUNGS = Object.freeze([8, 16, 24, 32, 48, 64]);
 
-// Pure neutral `oc-2` achromatic stage ramps (zero cool blue-slate bias).
+// 6-step pure neutral `oc-2` achromatic stage ramps (zero cool blue-slate bias):
+// index 0 (Encode/Other) -> index 5 (Runtime).
 const STAGE_RAMPS = Object.freeze({
-    dark: Object.freeze(["#3a3a3a", "#525252", "#6e6e6e", "#9a9a9a", "#dcdcdc"]),
-    light: Object.freeze(["#d2d2d2", "#b0b0b0", "#848484", "#545454", "#242424"]),
+    dark: Object.freeze(["#2f2f2f", "#434343", "#5a5a5a", "#787878", "#a4a4a4", "#dcdcdc"]),
+    light: Object.freeze(["#dcdcdc", "#c2c2c2", "#a0a0a0", "#767676", "#4c4c4c", "#242424"]),
 });
 
 function palette(dark) {
@@ -34,7 +37,7 @@ function palette(dark) {
               p995Line: "#e8e8e8",
               trayBg: "#242424",
               overZone: "rgba(255,255,255,0.028)",
-              budget: "rgba(255,255,255,0.20)",
+              budget: "rgba(255,255,255,0.22)",
               allocBar: "rgba(255,255,255,0.36)",
               ramGradTop: "0.14",
               heapLine: "rgba(255,255,255,0.26)",
@@ -52,7 +55,7 @@ function palette(dark) {
               p995Line: "#161616",
               trayBg: "#fafafa",
               overZone: "rgba(0,0,0,0.025)",
-              budget: "rgba(0,0,0,0.18)",
+              budget: "rgba(0,0,0,0.20)",
               allocBar: "rgba(0,0,0,0.30)",
               ramGradTop: "0.12",
               heapLine: "rgba(0,0,0,0.24)",
@@ -70,7 +73,7 @@ function f2(n) {
     return (Math.round(n * 100) / 100).toString();
 }
 
-// Buckets SVG dimensions to multiples of `step` (default 8 px) so dragging dividers never thrashes
+// Buckets SVG dimensions to multiples of `step` (default 8 px) so resizing never thrashes
 // the GPU/SVG raster cache.
 function bucketDim(value, step, min) {
     const s = step || 8;
@@ -80,10 +83,6 @@ function bucketDim(value, step, min) {
 }
 
 // Double-buffered handle cache: keeps <= 1 displayed + <= 1 decoding image per chart slot.
-// - Promotes an already-`"loaded"` `entry.pending` before superseding with a newer key so rapid
-//   live updates never starve on an old frame.
-// - Treats `Images.State(id) == null` as `"failed"` (never hangs forever in decoding).
-// - Reads `Images.State` during render so off-thread decodes schedule redraws automatically.
 function createCache(Images) {
     const slots = Object.create(null);
 
@@ -213,14 +212,42 @@ function quantValue(bin) {
     return bin.lowerMs;
 }
 
-// Full 0-8 ms frame oscilloscope SVG (clean solid tray bed, subtle above-budget zone, crisp solid
-// 5.0 ms hairline, subtle top-sheen gradient on bars, strict vermilion strictly > 5.0 ms + 2px cap).
-function buildFrameHistogramSvg(frames, budgetMs, width, height, dark) {
+// Auto-expanding Y-axis ceiling: stays locked at `8 ms` when `maxSeen <= 8.0`; otherwise steps to
+// the smallest rung in `[16, 24, 32, 48, 64]` covering `maxSeen * 1.08`.
+function computeFrameCeil(frames, budgetMs, latestP995Bin) {
+    const budget = budgetMs > 0 ? budgetMs : BUDGET_MS;
+    const baseCeil = Math.max(CEIL_MS, budget * 1.6);
+    let maxSeen = 0;
+    const list = Array.isArray(frames) ? frames : [];
+    const n = Math.min(list.length, PLOT_CAP);
+    for (let i = 0; i < n; i++) {
+        const pt = list[list.length - n + i];
+        const ms = pt && typeof pt.workMs === "number" && isFinite(pt.workMs) ? pt.workMs : 0;
+        if (ms > maxSeen) maxSeen = ms;
+        const q = quantValue(pt && pt.rollingP995);
+        if (q !== null && q > maxSeen) maxSeen = q;
+    }
+    const lp = quantValue(latestP995Bin);
+    if (lp !== null && lp > maxSeen) maxSeen = lp;
+    if (maxSeen <= baseCeil) return baseCeil;
+    const target = maxSeen * 1.08;
+    for (let i = 0; i < CEIL_RUNGS.length; i++) {
+        if (CEIL_RUNGS[i] >= target && CEIL_RUNGS[i] >= baseCeil) return CEIL_RUNGS[i];
+    }
+    return CEIL_RUNGS[CEIL_RUNGS.length - 1];
+}
+
+// Frame oscilloscope SVG with auto-expanded ceiling (`ceilMs`), solid `5.0 ms` budget hairline,
+// subtle top-sheen gradient on bars, and strict vermilion strictly > `budgetMs` (+ 2 px cap > `ceil`).
+function buildFrameHistogramSvg(frames, budgetMs, width, height, dark, ceilMs) {
     const w = Math.max(80, Math.round(width));
     const h = Math.max(36, Math.round(height));
     const pal = palette(dark);
     const budget = budgetMs > 0 ? budgetMs : BUDGET_MS;
-    const ceil = Math.max(CEIL_MS, budget * 1.6);
+    const ceil =
+        typeof ceilMs === "number" && isFinite(ceilMs) && ceilMs >= budget
+            ? ceilMs
+            : Math.max(CEIL_MS, budget * 1.6);
 
     const padTop = 3;
     const padBot = 1;
@@ -290,7 +317,6 @@ function buildFrameHistogramSvg(frames, budgetMs, width, height, dark) {
         }
     }
 
-    // Batched bar paths by semantic fill (calm gradient, >5ms vermilion tip, >8ms ceiling tick).
     if (calmParts.length > 0) {
         out.push(`<path d="${calmParts.join("")}" fill="url(#bgc)"/>`);
     }
@@ -361,13 +387,16 @@ function buildAllocLaneSvg(frames, width, height, dark) {
     return out.join("");
 }
 
-// Horizontal 0-8 ms seismograph tape (`Bottom · Tape`, inside recessed surface-1 tray).
-function buildHorizontalTapeSvg(frames, budgetMs, width, height, dark) {
+// Horizontal seismograph tape (`Bottom · Tape`, inside recessed surface-1 tray).
+function buildHorizontalTapeSvg(frames, budgetMs, width, height, dark, ceilMs) {
     const w = Math.max(64, Math.round(width));
     const h = Math.max(16, Math.round(height));
     const pal = palette(dark);
     const budget = budgetMs > 0 ? budgetMs : BUDGET_MS;
-    const ceil = Math.max(CEIL_MS, budget * 1.6);
+    const ceil =
+        typeof ceilMs === "number" && isFinite(ceilMs) && ceilMs >= budget
+            ? ceilMs
+            : Math.max(CEIL_MS, budget * 1.6);
 
     const padTop = 2;
     const padBot = 1;
@@ -431,13 +460,16 @@ function buildHorizontalTapeSvg(frames, budgetMs, width, height, dark) {
     return out.join("");
 }
 
-// Vertical 0-8 ms seismograph wall tape (`Right · Tape`, bars grow left -> right, newest at bottom).
-function buildVerticalTapeSvg(frames, budgetMs, width, height, dark) {
+// Vertical seismograph wall tape (`Right · Tape`, bars grow left -> right, newest at bottom).
+function buildVerticalTapeSvg(frames, budgetMs, width, height, dark, ceilMs) {
     const w = Math.max(20, Math.round(width));
     const h = Math.max(64, Math.round(height));
     const pal = palette(dark);
     const budget = budgetMs > 0 ? budgetMs : BUDGET_MS;
-    const ceil = Math.max(CEIL_MS, budget * 1.6);
+    const ceil =
+        typeof ceilMs === "number" && isFinite(ceilMs) && ceilMs >= budget
+            ? ceilMs
+            : Math.max(CEIL_MS, budget * 1.6);
 
     const padLeft = 1;
     const padRight = 2.5;
@@ -553,19 +585,20 @@ function buildStageRingSvg(slices, size, strokeWidth, dark, culpritKey) {
     return out.join("");
 }
 
-// `opencode-console` area line sparkline for Process Memory:
-// - `1.5 px` crisp `text-chrome` polyline + `.12 -> 0` vertical linear-gradient wash
-// - `0.75 px` `3,4` dashed `Peak` line
-// - Subtle `0.9 px` dashed `Heap` trace (when non-mini)
-// - `r="2.6"` endpoint dot (`r="1.6"` when mini)
-// - `0.75 px` `2,2` vertical dashed `Rest` seam ONLY at the exact `lastRestReclaimAtMs` timestamp!
+// `opencode-console` area line sparkline for Process Memory (strictly apples-to-apples pairing!):
+// - On macOS (`footprintBytes != null`): plots `footprintBytes` paired ONLY with `footprintPeakBytes`.
+// - On Windows/Linux (`footprintBytes == null`): plots `residentBytes` paired ONLY with `residentPeakBytes`.
 function buildMemorySparkSvg(samples, restReclaimAtMs, width, height, dark, mini) {
     const w = Math.max(24, Math.round(width));
     const h = Math.max(12, Math.round(height));
     const pal = palette(dark);
     const list = Array.isArray(samples) ? samples : [];
 
-    const rssPts = [];
+    const latest = list.length > 0 ? list[list.length - 1] : null;
+    const useFootprint =
+        latest != null && typeof latest.footprintBytes === "number" && isFinite(latest.footprintBytes);
+
+    const primaryPts = [];
     const heapPts = [];
     let peakVal = null;
     let lo = Infinity;
@@ -579,23 +612,25 @@ function buildMemorySparkSvg(samples, restReclaimAtMs, width, height, dark, mini
         const at = typeof s.atMs === "number" && isFinite(s.atMs) ? s.atMs : i * 1000;
         if (at < tMin) tMin = at;
         if (at > tMax) tMax = at;
-        const rss =
-            typeof s.residentBytes === "number" && isFinite(s.residentBytes)
-                ? s.residentBytes
-                : typeof s.footprintBytes === "number" && isFinite(s.footprintBytes)
-                  ? s.footprintBytes
-                  : null;
-        if (rss !== null) {
-            rssPts.push({ i, at, v: rss });
-            if (rss < lo) lo = rss;
-            if (rss > hi) hi = rss;
+        const val = useFootprint
+            ? typeof s.footprintBytes === "number" && isFinite(s.footprintBytes)
+                ? s.footprintBytes
+                : null
+            : typeof s.residentBytes === "number" && isFinite(s.residentBytes)
+              ? s.residentBytes
+              : null;
+        if (val !== null) {
+            primaryPts.push({ i, at, v: val });
+            if (val < lo) lo = val;
+            if (val > hi) hi = val;
         }
-        const pk =
-            typeof s.residentPeakBytes === "number" && isFinite(s.residentPeakBytes)
-                ? s.residentPeakBytes
-                : typeof s.footprintPeakBytes === "number" && isFinite(s.footprintPeakBytes)
-                  ? s.footprintPeakBytes
-                  : null;
+        const pk = useFootprint
+            ? typeof s.footprintPeakBytes === "number" && isFinite(s.footprintPeakBytes)
+                ? s.footprintPeakBytes
+                : null
+            : typeof s.residentPeakBytes === "number" && isFinite(s.residentPeakBytes)
+              ? s.residentPeakBytes
+              : null;
         if (pk !== null && (peakVal === null || pk > peakVal)) {
             peakVal = pk;
         }
@@ -610,8 +645,8 @@ function buildMemorySparkSvg(samples, restReclaimAtMs, width, height, dark, mini
         }
     }
 
-    if (!mini && peakVal !== null) {
-        if (peakVal > hi) hi = peakVal;
+    if (!mini && peakVal !== null && peakVal > hi) {
+        hi = peakVal;
     }
 
     const gradId = mini ? "mgm" : "mgf";
@@ -626,7 +661,7 @@ function buildMemorySparkSvg(samples, restReclaimAtMs, width, height, dark, mini
         `<rect x="0" y="0" width="${w}" height="${h}" fill="${pal.trayBg}"/>`,
     ];
 
-    if (rssPts.length >= 2 && isFinite(lo) && isFinite(hi)) {
+    if (primaryPts.length >= 2 && isFinite(lo) && isFinite(hi)) {
         const padX = mini ? 2 : 4;
         const padTop = mini ? 2.5 : 5;
         const padBot = mini ? 2 : 3;
@@ -644,7 +679,6 @@ function buildMemorySparkSvg(samples, restReclaimAtMs, width, height, dark, mini
         const yOf = (v) => padTop + plotH * (1 - (v - minV) / Math.max(1, maxV - minV));
         const yBot = padTop + plotH;
 
-        // Peak reference hairline (`0.75 px` `3,4` dashed).
         if (!mini && peakVal !== null) {
             const yp = yOf(peakVal);
             out.push(
@@ -652,7 +686,6 @@ function buildMemorySparkSvg(samples, restReclaimAtMs, width, height, dark, mini
             );
         }
 
-        // Exact vertical dashed `Rest` seam ONLY when `lastRestReclaimAtMs` falls in [tMin, tMax].
         if (
             !mini &&
             typeof restReclaimAtMs === "number" &&
@@ -667,7 +700,7 @@ function buildMemorySparkSvg(samples, restReclaimAtMs, width, height, dark, mini
             );
         }
 
-        const coords = rssPts.map((pt) => [xOf(pt), yOf(pt.v)]);
+        const coords = primaryPts.map((pt) => [xOf(pt), yOf(pt.v)]);
         const linePts = coords.map((c) => `${f1(c[0])},${f1(c[1])}`);
         const firstX = coords[0][0];
         const last = coords[coords.length - 1];
@@ -700,8 +733,10 @@ function buildMemorySparkSvg(samples, restReclaimAtMs, width, height, dark, mini
 module.exports = {
     BUDGET_MS,
     CEIL_MS,
+    CEIL_RUNGS,
     STAGE_RAMPS,
     bucketDim,
+    computeFrameCeil,
     createCache,
     buildFrameHistogramSvg,
     buildAllocLaneSvg,

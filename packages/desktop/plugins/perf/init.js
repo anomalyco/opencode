@@ -1,127 +1,147 @@
-// Built-in Performance monitor plugin (`plugins/perf/`):
-// - Hidden from every launcher, + menu, New Tab option stack, mobile drawer, and Recently closed.
-// - Exactly ONE command (`perf.toggle`, `Toggle Performance`, `mod+shift+f3`) and ONE panel (`perf:main`).
-// - Remembers the last docked pane (`bottom` vs `side`, defaulting to `bottom`) across toggle cycles
-//   without letting another window that never rendered the panel overwrite the saved preference.
-// - Never starts telemetry from `onFocus` or outside display: host gates strictly on real visibility.
+// Built-in global Performance monitor plugin (`plugins/perf/`):
+// - Renders into global window slots (`window.bottom` and `window.right`), available across Home,
+//   Draft, Automations, inline Settings, popped-out Settings windows, and every Session.
+// - ALWAYS starts closed in every window and on every launch (`visible = false`); wakes strictly
+//   when the user invokes `perf.toggle` (`Ctrl/Cmd+Shift+F3`) or in deterministic `--snap` scenes.
+// - Plain per-window JS closure state (NOT `Store.Memory`, which is shared across windows!) keeps
+//   multi-window visibility, edge, compact, and Avg/Spike toggles completely isolated.
+// - Inactive edge slot returns `null` immediately BEFORE calling `Diagnostics.Perf()` or touching
+//   the SVG handle cache. Releases handles on hide/dispose (never during an edge flip).
 
 const plugin = require("@opencode/plugin");
 const charts = require("./charts");
 const view = require("./view");
 
-function normalizePane(pane) {
-    if (pane === "side" || pane === "split") return "side";
-    return "bottom";
+function normalizeEdge(raw) {
+    if (raw === "right" || raw === "side" || raw === "split") return "right";
+    if (raw === "bottom") return "bottom";
+    return null;
 }
 
 module.exports = plugin.defineWindow((ctx) => {
     const Diagnostics = ctx.GetService("Diagnostics");
+    const I18n = ctx.GetService("I18n");
     const Images = ctx.GetService("Images");
-    const Layout = ctx.GetService("Layout");
     const Store = ctx.GetService("Store");
     const System = ctx.GetService("System");
     const Theme = ctx.GetService("Theme");
     const Toast = ctx.GetService("Toast");
 
-    const lastPaneStore = Store.Value("lastPane", "bottom");
+    const edgeStore = Store.Value("edge", "");
     const compactStore = Store.Value("compact", true);
-    const stageMode = Store.Memory("stageMode", "avg");
+    // Legacy preference from `dev-538/539` session panels: migrated one-way (`side|split -> right`).
+    const lastPaneStore = Store.Value("lastPane", "bottom");
     const cache = charts.createCache(Images);
 
-    // Stay `null` until this window actually renders the panel so another window never clobbers
-    // a saved `"side"` dock or compact preference when closing or toggling.
-    let lastSeenPane = null;
-    let lastSeenCompact = null;
-    let sawCompactActive = false;
+    // Per-window isolated UI state (plain closure variables, never shared `Store.Memory`).
+    let visible = false;
+    let stageMode = "avg";
+    let edge = "bottom";
+    let compact = true;
+    let seedApplied = false;
 
-    function persistPrefsIfChanged() {
-        if (lastSeenPane !== null) {
-            const storedPane = normalizePane(lastPaneStore.Get());
-            if (lastSeenPane !== storedPane) {
-                lastPaneStore.Set(lastSeenPane);
-            }
+    function resolveInitialEdge() {
+        const saved = normalizeEdge(edgeStore.Get());
+        if (saved !== null) return saved;
+        const legacy = normalizeEdge(lastPaneStore.Get());
+        if (legacy === "right") {
+            edgeStore.Set("right");
+            return "right";
         }
-        // Only persist observed `compact = false` when this window actually promoted out of compact
-        // (e.g. via divider drag), never from an ineligible Split / multi-tab Side render.
-        if (lastSeenCompact === true) {
-            if (compactStore.Get() !== true) compactStore.Set(true);
-        } else if (lastSeenCompact === false && sawCompactActive && lastSeenPane === "bottom") {
-            if (compactStore.Get() !== false) compactStore.Set(false);
-        }
+        return "bottom";
+    }
+
+    function applySeedIfAny() {
+        if (seedApplied) return;
+        seedApplied = true;
+        const seed = Diagnostics.Get("perf.seed");
+        if (!seed || typeof seed !== "object") return;
+        edge = normalizeEdge(seed.edge) || "bottom";
+        compact = seed.compact === true;
+        stageMode = seed.stageMode === "spike" ? "spike" : "avg";
+        visible = true;
+    }
+
+    function hide() {
+        visible = false;
+        cache.releaseAll();
     }
 
     const env = {
         Diagnostics,
+        I18n,
         Images,
-        Layout,
         System,
         Theme,
         Toast,
-        stageMode,
         cache,
-        notePane(pane, compact) {
-            if (pane === "bottom" || pane === "side" || pane === "split") {
-                lastSeenPane = normalizePane(pane);
-            }
-            if (typeof compact === "boolean") {
-                if (compact) sawCompactActive = true;
-                lastSeenCompact = compact;
+        getStageMode() {
+            return stageMode;
+        },
+        setStageMode(next) {
+            stageMode = next === "spike" ? "spike" : "avg";
+        },
+        setEdge(next) {
+            const target = next === "right" ? "right" : "bottom";
+            if (edge !== target) {
+                edge = target;
+                edgeStore.Set(target);
             }
         },
-        setCompact(compact) {
-            const next = !!compact;
-            if (!next) {
-                compactStore.Set(false);
-                sawCompactActive = false;
-                lastSeenCompact = false;
-            } else if (lastSeenPane === "bottom") {
-                compactStore.Set(true);
-            }
-            if (typeof Layout.SetPanelCompact === "function") {
-                Layout.SetPanelCompact("main", next);
+        setCompact(next) {
+            const flag = !!next;
+            if (compact !== flag) {
+                compact = flag;
+                compactStore.Set(flag);
             }
         },
+        hide,
     };
 
-    ctx.AddPanel({
-        id: "main",
-        title: "Performance",
-        description: "Live frame timing, stage breakdown, cache hit rates, and process memory",
-        icon: "activity",
-        pane: "bottom",
-        launcher: false,
-        closedTab: () => null,
-        render: (v, props) => view.renderPane(env, v, props),
-        onClose: () => {
-            persistPrefsIfChanged();
-            lastSeenPane = null;
-            lastSeenCompact = null;
-            sawCompactActive = false;
-            cache.releaseAll();
-        },
+    function renderEdge(slotEdge, v, props) {
+        applySeedIfAny();
+        // Inactive edge (or hidden monitor) MUST return `null` before reading `Diagnostics.Perf()`
+        // or touching `cache`, avoiding wasted snapshot decoding and preserving handles on flip.
+        if (!visible || edge !== slotEdge) {
+            return null;
+        }
+        return view.renderSlot(env, v, props, slotEdge, compact);
+    }
+
+    ctx.AddSlot({
+        id: "bottom",
+        at: "window.bottom",
+        order: 90,
+        render: (v, props) => renderEdge("bottom", v, props),
+    });
+
+    ctx.AddSlot({
+        id: "right",
+        at: "window.right",
+        order: 90,
+        render: (v, props) => renderEdge("right", v, props),
     });
 
     ctx.AddCommand({
         id: "toggle",
         title: "Toggle Performance",
-        description: "Show or hide the live Performance monitor pane",
+        description: "Show or hide the live Performance monitor",
         keywords: "perf performance telemetry frame p99 memory fps cache",
         section: "general",
         bind: "mod+shift+f3",
-        requiresSession: true,
+        requiresSession: false,
         run: () => {
-            persistPrefsIfChanged();
-            const wasClosed = Layout.PanelState("main") === "closed";
-            const target = normalizePane(lastPaneStore.Get());
-            Layout.TogglePanel("main", { pane: target });
-            if (wasClosed && compactStore.Get() !== false && typeof Layout.SetPanelCompact === "function") {
-                Layout.SetPanelCompact("main", true);
+            if (visible) {
+                hide();
+            } else {
+                edge = resolveInitialEdge();
+                compact = compactStore.Get() !== false;
+                visible = true;
             }
         },
     });
 
     ctx.Disposing.Connect(() => {
-        persistPrefsIfChanged();
         cache.releaseAll();
     });
 });

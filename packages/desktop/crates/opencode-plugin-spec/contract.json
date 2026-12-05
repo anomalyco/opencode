@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.16",
+  "contract": "1.17",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -132,7 +132,8 @@
       { "value": "help", "doc": "Help." }
     ] },
     { "name": "SlotName", "rust": true, "doc": "A fixed place in the app's shell that a slot fills.", "values": [
-      { "value": "window.bottom", "doc": "A full-width strip under the window content, above toasts." },
+      { "value": "window.bottom", "doc": "A full-width strip under the window content, above toasts. Receives `{ server?, directory?, sessionId?, width?, height? }`." },
+      { "value": "window.right", "since": "1.17", "doc": "A full-height column at the logical trailing edge of the window content (left edge in RTL), clear of native titlebar/caption chrome and above window.bottom. Receives `{ server?, directory?, sessionId?, width?, height? }`." },
       { "value": "session.header", "doc": "The end of the session header, before the usage numbers." },
       { "value": "session.location.menu", "doc": "Rows in the session's project and location menu." },
       { "value": "session.panel.end", "doc": "The actions after the side panel's tabs." },
@@ -2024,7 +2025,8 @@
       { "name": "compact", "type": "boolean?", "doc": "`session.header`: the title needs the room, so draw the compact form." },
       { "name": "shown", "type": "boolean?", "doc": "`session.location.menu`: the menu is open." },
       { "name": "pane", "type": "string?", "doc": "New tab slots: the pane (`side`, `split`, or `bottom`)." },
-      { "name": "width", "type": "number?", "doc": "New tab slots: the pane's available width in points." },
+      { "name": "width", "type": "number?", "doc": "New tab, `window.bottom`, and `window.right` slots: the available width in points." },
+      { "name": "height", "type": "number?", "since": "1.17", "doc": "`window.bottom` and `window.right` slots: the available height in points." },
       { "name": "focusToken", "type": "integer?", "doc": "New tab slots: incremented when the user explicitly asked for this New tab, so its first field takes focus once." },
       { "name": "server", "type": "string?", "since": "1.14", "doc": "Home, draft, sidebar, and overlay slots: the active server key." },
       { "name": "messageId", "type": "string?", "since": "1.14", "doc": "`session.message.footer` and `session.message.menu`: the message id." },
@@ -2867,7 +2869,7 @@
       { "name": "Get", "kind": "method", "sig": "(name: string) -> any", "doc": "A developer setting: an experiment (`sources.enabled` `\"on\"` or `\"off\"`, `sources.icons` `\"site\"` or `\"letters\"`), the animation clock (`speed` a number, `slow` a boolean), the tuning panel (`knobs` a boolean), or memory diagnostics (`memoryLog` `\"off\"`, `\"on\"`, or `\"env\"` when the environment turned them on for this launch), and the layout tools: `direction` (`\"ltr\"` or `\"rtl\"`, the window's layout direction) and `forceFocus` (a boolean: every control draws its keyboard focus ring). Read in a render, it redraws as the setting changes." },
       { "name": "Set", "kind": "method", "sig": "(name: string, value: any) -> ()", "doc": "Changes a setting `Get` reads (`memoryLog` takes a boolean and keeps it across launches; `direction` overrides the language's direction for this launch, and setting the language's own direction drops the override), or opens a developer tool: `components` the components lab." },
       { "name": "HeapSnapshotAsync", "kind": "method", "sig": "() -> SaveResult", "yields": true, "doc": "Captures heap snapshots in a new folder in the downloads folder: the app's own server's snapshot, where the memory is per process (`memory.json`), and `manifest.json`, written last. `path` is the folder; `error` says why nothing was captured, or which snapshot failed. Every build offers it." },
-      { "name": "Perf", "kind": "method", "sig": "() -> PerfSnapshot?", "since": "1.16", "doc": "Reads the current window's last published snapshot, with a separate process-memory view. Collection is gated by the host on whether the built-in performance panel is actually displayed in a visible, non-narrow session window; calling Perf() never starts collection or samples the OS on its own. An app half or missing window returns null. A valid window with no samples returns empty history, not null." },
+      { "name": "Perf", "kind": "method", "sig": "() -> PerfSnapshot?", "since": "1.16", "doc": "Reads the current window's last published snapshot, with a separate process-memory view. Collection is gated by the host on whether the built-in performance monitor is currently displayed in a visible window's `window.bottom` or `window.right` slot across any route or popped-out Settings window; calling Perf() never starts collection or samples the OS on its own. An app half or missing window returns null. A valid window with no samples returns empty history, not null." },
       { "name": "PerfControl", "kind": "method", "sig": "(action: PerfAction, arg: PerfCapture?) -> PerfControlResult", "since": "1.16", "doc": "For this window only; restricted to built-in plugins (non-built-in plugins receive noWindow). capture requires live, armed or frozen; clear takes no argument and preserves capture mode; extra trailing arguments return invalidArgument. Returns queued for an accepted request (not a completed mutation); invalidAction, invalidArgument or noWindow enqueue nothing. Does not open a panel, start a hidden sampler, reset process history, or change another window." }
     ] },
     { "name": "Power", "halves": ["window", "app"], "doc": "Display sleep.", "members": [

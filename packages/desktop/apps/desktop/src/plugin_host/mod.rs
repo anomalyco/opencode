@@ -58,15 +58,15 @@ pub use runtime::boot::{boot_builtin, doze_owed, ensure_plugin_running, first_fr
 pub use runtime::lifecycle::{dispose_window, drive, fire_named, poll, reload, step_trust, toggle};
 pub use servers::{
     ServerRec, all as contributed_servers, authenticating as server_authenticating, changed as servers_changed,
-    connect as connect_server, cover as server_cover, has_cover as has_server_cover, row as server_row, stage as servers_stage,
+    connect as connect_server, cover as server_cover, row as server_row, stage as servers_stage,
 };
 pub use sources::{Origin, Tier};
 pub use surfaces::{
-    dialog_card, dialog_view_in, draft_composer_after_slots, file_viewer, has_live_settings_section, has_slot,
+    WindowSlotRender, dialog_card, dialog_view_in, draft_composer_after_slots, file_viewer, has_live_settings_section, has_running_slot, has_slot,
     home_main_slots, message_footer_slots, message_footer_version, message_menu_slots, pill_views, popover_view,
     settings_page, settings_page_actions, settings_page_icon, settings_page_ids, settings_page_key,
-    settings_page_title, settings_pages, sidebar_header_slots, sidebar_items, sidebar_section_slots, slot, slot_with, titlebar_items,
-    window_overlay_slots,
+    settings_page_title, settings_pages, sidebar_header_slots, sidebar_items, sidebar_section_slots, slot_with, titlebar_items,
+    window_overlay_slots, window_slot,
 };
 pub use trust::dialog as trust_dialog;
 pub use ui::view::settings_section;

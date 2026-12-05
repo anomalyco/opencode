@@ -1,4 +1,4 @@
-//! Plugin shell slots rendered into Desktop chrome: `window.bottom`, `window.overlay`,
+//! Plugin shell slots rendered into Desktop chrome: `window.bottom`, `window.right`, `window.overlay`,
 //! `session.header`, `session.location.menu`, `session.panel.*`, `home.main`,
 //! `new-session.composer.after`, `session.message.footer`, `session.message.menu`,
 //! `sidebar.section`, and `sidebar.header`. Every slot goes through
@@ -14,6 +14,7 @@ use rune_psychoscript::{Data, JsFn};
 use super::surfaces::{each, render_opt, render_opt_hashed, want_asleep};
 use crate::App;
 use crate::palette::Pal;
+use crate::plugin_host::Tier;
 use crate::plugin_host::services::map;
 use crate::route::Route;
 
@@ -22,6 +23,80 @@ pub fn has_slot(app: &App, at: SlotName) -> bool {
     app.plugins
         .listed()
         .any(|(_, p)| p.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at))
+}
+
+/// True when at least one currently running plugin contributes a slot at `at`.
+/// Used by shell views so unmounted/dormant edge slots read zero layout sizes on window resize.
+pub fn has_running_slot(app: &App, at: SlotName) -> bool {
+    app.plugins
+        .running()
+        .any(|(_, p)| p.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at))
+}
+
+/// Output of rendering a global window edge slot (`window.bottom` or `window.right`).
+pub struct WindowSlotRender {
+    pub elements: Vec<El>,
+    /// True strictly when the live bundled `"perf"` plugin returned a non-null element on this
+    /// pass (including memo hits), distinguishing it from other edge-slot contributors (`debug`).
+    pub perf_rendered: bool,
+}
+
+/// Renders a window-level edge slot (`window.bottom` or `window.right`) with a session-independent
+/// surface key (`slot:{name}:{spec.id}`, matching `window.overlay`), while still forwarding the
+/// active `sessionId` and `directory` so session-aware bars (`plugins/debug`) refresh on switch.
+pub fn window_slot(
+    app: &App,
+    p: &Pal,
+    at: SlotName,
+    session_id: Option<&str>,
+    dims: Option<[f32; 2]>,
+) -> WindowSlotRender {
+    let name = at.as_str();
+    let found = find_slots(app, name);
+    // Avoid allocating `active_context` / `Data::Map` when every contributor is dormant (`f == None`).
+    if !found.iter().any(|(_, (_, f))| f.is_some()) {
+        return WindowSlotRender { elements: Vec::new(), perf_rendered: false };
+    }
+    let (server, active_dir) = active_context(app);
+    let sid = session_id.filter(|s| !s.is_empty());
+    let dir = sid.and_then(|id| app.session(id).map(|s| s.directory.clone())).or(active_dir);
+    let mut props = map([
+        ("server", opt_str(Some(server))),
+        ("directory", opt_str(dir.as_deref())),
+        ("sessionId", opt_str(sid)),
+    ]);
+    // Preserve `1.x` `window.bottom` slot props (`active`, `compact`, `shown`) for existing plugins.
+    if at == SlotName::WindowBottom
+        && let Data::Map(m) = &mut props
+    {
+        m.insert("active".into(), Data::Bool(true));
+        m.insert("compact".into(), Data::Bool(false));
+        m.insert("shown".into(), Data::Bool(true));
+    }
+    if let (Some([w, h]), Data::Map(m)) = (dims, &mut props) {
+        if w.is_finite() && w > 0.0 {
+            m.insert("width".into(), Data::Number(f64::from(w)));
+        }
+        if h.is_finite() && h > 0.0 {
+            m.insert("height".into(), Data::Number(f64::from(h)));
+        }
+    }
+    let mut perf_rendered = false;
+    let mut all = found
+        .into_iter()
+        .filter_map(|(i, (spec, f))| {
+            let key = format!("slot:{name}:{}", spec.id);
+            let built = render_opt_hashed(app, p, i, &key, &f?, props.clone(), None)?;
+            let plugin = &app.plugins.list[i];
+            if plugin.tier == Tier::Bundled && plugin.manifest.id == "perf" {
+                perf_rendered = true;
+            }
+            Some((spec.order.unwrap_or(0), built))
+        })
+        .collect::<Vec<_>>();
+    all.sort_by_key(|(order, _)| *order);
+    let elements = all.into_iter().map(|(_, built)| built).collect();
+    WindowSlotRender { elements, perf_rendered }
 }
 
 /// Scoped memo version for `session.message.footer` rows: `0` when no plugin registers that slot
@@ -102,14 +177,8 @@ fn active_context(app: &App) -> (&str, Option<String>) {
     }
 }
 
-/// What plugins put in shell slot `name` (`window.bottom`, `session.header`) for session
-/// `session`.
-pub fn slot(app: &App, p: &Pal, name: &str, session: &str) -> Vec<El> {
-    slot_with(app, p, name, session, true, false)
-}
-
-/// [`slot`] as the session header draws it: `active` for the routed session, `compact` in a
-/// narrow header. In `order`.
+/// What plugins put in session shell slot `name` (e.g. `session.header`): `active` for the
+/// routed session, `compact` in a narrow header. In `order`.
 pub fn slot_with(app: &App, p: &Pal, name: &str, session: &str, active: bool, compact: bool) -> Vec<El> {
     let directory = app.session(session).map_or("", |s| s.directory.as_str()).to_owned();
     let found = find_slots(app, name);

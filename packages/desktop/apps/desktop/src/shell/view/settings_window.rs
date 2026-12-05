@@ -56,8 +56,16 @@ pub(super) fn shell(s: &App, cx: &mut Cx<App>) -> El {
                 .child(label)
         }
     });
-    let settings_sz = cx.layout_size("panel").map_or((0.0, 0.0), |[w, h]| (w, h));
+    let bar_h = if !custom_titlebar {
+        0.0
+    } else if mac {
+        MAC_TITLEBAR_H / zoom
+    } else {
+        titlebar_height(zoom) / zoom
+    };
     let top_inset = if custom_titlebar { 0.0 } else { 8.0 };
+    let (bottom, right) = super::resolve_window_slots(s, p, cx, None, top_inset, 0.0, bar_h);
+    let settings_sz = cx.layout_size("panel").map_or((0.0, 0.0), |[w, h]| (w, h));
     let panel = col()
         .key("panel")
         .role("main")
@@ -70,23 +78,46 @@ pub(super) fn shell(s: &App, cx: &mut Cx<App>) -> El {
         .elevate(p.raised)
         .clip_soft(0.0)
         .child(crate::settings::page(s, p, settings_sz));
-    col()
-        .key("window-column")
+    // Same unconditional tree shape as `shell()`: toggling `window.right` or `window.bottom`
+    // never moves `window-main` under a new element path or resets scroll positions.
+    // `window-main` MUST omit `.w_full()` inside the flex row so `plugin-window-right` fits.
+    let body = row()
+        .key("window-body")
         .w_full()
-        .h_full()
-        .fill(p.bg_deep)
-        .children(titlebar)
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
         .child(
             col()
                 .key("window-main")
-                .w_full()
                 .grow(1.0)
                 .shrink()
-                .min_h(0.0)
+                .min_w(0.0)
+                .h_full()
                 .pl(8.0)
                 .pt(top_inset)
                 .pr(8.0)
                 .pb(8.0)
                 .child(panel),
         )
+        .children((!right.elements.is_empty()).then(|| {
+            row()
+                .key("plugin-window-right")
+                .h_full()
+                .pt(top_inset)
+                .children(right.elements)
+        }));
+    col()
+        .key("window-column")
+        .w_full()
+        .h_full()
+        .fill(p.bg_deep)
+        .children(titlebar)
+        .child(body)
+        .children((!bottom.elements.is_empty()).then(|| {
+            col()
+                .key("plugin-window-bottom")
+                .w_full()
+                .children(bottom.elements)
+        }))
 }
