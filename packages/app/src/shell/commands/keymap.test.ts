@@ -25,8 +25,12 @@ function setup(options: CommandOption[], input?: { custom?: string[]; blocked?: 
   return app
 }
 
-function press(target: HTMLElement, init: KeyboardEventInit) {
+function press(target: HTMLElement, init: KeyboardEventInit, capsLock = false) {
   const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })
+
+  // happy-dom does not carry modifierCapsLock, so simulate the browser's modifier state directly.
+  if (capsLock) Object.defineProperty(event, "getModifierState", { value: (key: string) => key === "CapsLock" })
+
   target.dispatchEvent(event)
 
   return event
@@ -216,4 +220,52 @@ test.each([
   press(document.body, row.init)
 
   expect(ran).toEqual(["run"])
+})
+
+// Firefox on Windows with Caps Lock on reports Ctrl+A as key "A" with shiftKey, and Ctrl+Shift+A as key "a" without it;
+// Chromium reports shiftKey correctly but still flips letter case. Neither should change which shortcut fires.
+test.each([
+  {
+    name: "Caps Lock off, Ctrl+A",
+    capsLock: false,
+    keybind: "select.all",
+    init: { key: "a", code: "KeyA", ctrlKey: true },
+  },
+  {
+    name: "Caps Lock off, Ctrl+Shift+A",
+    capsLock: false,
+    keybind: "auto.accept",
+    init: { key: "A", code: "KeyA", ctrlKey: true, shiftKey: true },
+  },
+  {
+    name: "Caps Lock on, Ctrl+A (Firefox)",
+    capsLock: true,
+    keybind: "select.all",
+    init: { key: "A", code: "KeyA", ctrlKey: true, shiftKey: true },
+  },
+  {
+    name: "Caps Lock on, Ctrl+Shift+A (Firefox)",
+    capsLock: true,
+    keybind: "auto.accept",
+    init: { key: "a", code: "KeyA", ctrlKey: true, shiftKey: false },
+  },
+  {
+    name: "Caps Lock on, Ctrl+A (Chromium)",
+    capsLock: true,
+    keybind: "select.all",
+    init: { key: "A", code: "KeyA", ctrlKey: true, shiftKey: false },
+  },
+  {
+    name: "Caps Lock on, Ctrl+Shift+A (Chromium)",
+    capsLock: true,
+    keybind: "auto.accept",
+    init: { key: "a", code: "KeyA", ctrlKey: true, shiftKey: true },
+  },
+])("Caps Lock does not change which shortcut a letter triggers: $name", (row) => {
+  const ran: string[] = []
+  setup([command("select.all", "mod+a", ran), command("auto.accept", "mod+shift+a", ran)])
+
+  press(editor(), row.init, row.capsLock)
+
+  expect(ran).toEqual([row.keybind])
 })

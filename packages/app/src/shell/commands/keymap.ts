@@ -44,7 +44,7 @@ export function createAppKeymap(input: { blocked: () => boolean; editable: (targ
     const stroke = {
       name,
       ctrl: original.ctrlKey,
-      shift: original.shiftKey,
+      shift: shiftFromKeyboardEvent(original),
       meta: original.altKey,
       super: original.metaKey,
     }
@@ -174,6 +174,21 @@ export function keyFromKeyboardEvent(event: KeyboardEvent) {
   if (!event.code.startsWith("Key") || event.code.length !== 4) return key
 
   return event.code.slice(3).toLowerCase()
+}
+
+/**
+ * Whether a key press means Shift. Firefox on Windows inverts `shiftKey` for letters when Caps Lock is on
+ * (`Ctrl+A` arrives as `key: "A"` with `shiftKey: true`, and `Ctrl+Shift+A` as `key: "a"` with `shiftKey: false`),
+ * while Chromium leaves it correct. So keep `shiftKey` when Caps Lock is off; when it is on for a letter, trust
+ * key case instead, since Caps Lock and Shift both flip a letter's case. Other keys are unaffected.
+ */
+function shiftFromKeyboardEvent(event: Pick<KeyboardEvent, "key" | "shiftKey" | "getModifierState">) {
+  const key = event.key
+  const letter = key.length === 1 && key.toLowerCase() !== key.toUpperCase()
+
+  if (!letter || !event.getModifierState("CapsLock")) return event.shiftKey
+
+  return key.toLowerCase() === key
 }
 
 const MODIFIER_PARTS = new Set(["ctrl", "control", "shift", "alt", "option", "super", "hyper"])
