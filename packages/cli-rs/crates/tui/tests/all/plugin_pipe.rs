@@ -155,6 +155,18 @@ fn mount_server(root: opencode_util::temp::TempDir, config: Config, server: supp
     Pipe { harness, root }
 }
 
+/// Saves `text` to `path` at once, as an editor that writes a new file and renames it into place. A walk of a running
+/// plugin's directory then reads the old file or the new one, never one truncated and half written: that would load a
+/// build nobody saved, then the saved one (flakes-z). The new file is written in the temporary directory every test's
+/// tree is under, so the rename stays on one file system and no walk sees the file before it.
+pub fn save(path: &Path, text: impl AsRef<[u8]>) {
+    static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let saves = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let next = std::env::temp_dir().join(format!(".save-{}-{saves}", std::process::id()));
+    std::fs::write(&next, text).unwrap();
+    std::fs::rename(&next, path).unwrap();
+}
+
 /// Copies the plugin directory `from` to `to`, its hidden files left out.
 pub fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -1100,7 +1112,7 @@ fn a_changed_module_reloads_and_the_running_one_stays_meanwhile() {
         "setup(api: any) {",
         &format!("setup(api: any) {{\n    require(\"node:fs\").writeFileSync({:?}, \"\")", mark.to_string_lossy()),
     );
-    std::fs::write(&file, source).unwrap();
+    save(&file, source);
     let begun = Instant::now();
     let mut reloaded = false;
     while begun.elapsed() < Duration::from_secs(10) && !reloaded {
@@ -1214,7 +1226,7 @@ impl Project {
         let file = self.dir.join("tui.ts");
         let source = std::fs::read_to_string(&file).unwrap();
         let source = source.split("\n// build").next().unwrap().to_owned();
-        std::fs::write(&file, format!("{source}\n// build {build}\n")).unwrap();
+        save(&file, format!("{source}\n// build {build}\n"));
         opencode_tui::plugins::host::reconcile(&self.pipe.harness.tui);
         self.settle();
     }
@@ -1678,23 +1690,19 @@ fn a_reload_is_fresh_and_a_candidate_never_answers_for_the_running_one() {
         pipe.settle();
     };
     assert_eq!(say(), vec!["v1".to_owned()]);
-    std::fs::write(dir.join("label.ts"), "export function label() {\n  return \"v2\"\n}\n").unwrap();
+    save(&dir.join("label.ts"), "export function label() {\n  return \"v2\"\n}\n");
     reload();
     assert_eq!(say(), vec!["v2".to_owned()], "an edit of the helper alone did not run");
     let source = std::fs::read_to_string(dir.join("tui.ts")).unwrap();
-    std::fs::write(
-        dir.join("tui.ts"),
-        source.replace("setup(api: any) {", "setup(api: any) {\n    throw new Error(\"no\")"),
-    )
-    .unwrap();
+    save(&dir.join("tui.ts"), source.replace("setup(api: any) {", "setup(api: any) {\n    throw new Error(\"no\")"));
     reload();
     assert_eq!(say(), vec!["v2".to_owned()], "a failed replacement took the running one down");
     let slow = source.replace(
         "setup(api: any) {",
         "async setup(api: any) {\n    await new Promise((done) => setTimeout(done, 400))",
     );
-    std::fs::write(dir.join("label.ts"), "export function label() {\n  return \"v3\"\n}\n").unwrap();
-    std::fs::write(dir.join("tui.ts"), slow).unwrap();
+    save(&dir.join("label.ts"), "export function label() {\n  return \"v3\"\n}\n");
+    save(&dir.join("tui.ts"), slow);
     opencode_tui::plugins::host::reconcile(&pipe.harness.tui);
     pipe.harness.tui.keymap.dispatch("reloader.say", None);
     quietly(&pipe, "the command was answered", || pipe.harness.tui.toasts.current().is_some());
@@ -2022,7 +2030,7 @@ fn a_new_version_that_ends_the_js_host_starts_it_once() {
     let started = pipe::crossed().started;
     let file = pipe.root.path().join("config/plugins/reloader/tui.ts");
     let source = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, format!("process.exit(7)\n{source}")).unwrap();
+    save(&file, format!("process.exit(7)\n{source}"));
     opencode_tui::plugins::host::reconcile(&pipe.harness.tui);
     quietly(&pipe, "the reloader failed", || failed(&pipe, "example.reloader").is_some());
     pipe.settle();
@@ -2059,7 +2067,7 @@ export default {{ id: "example.saved", setup(api) {{
     // Two saves while the JS host reads nothing: each walk answers a new build, so two loads wait, one behind the
     // other. Both would import the same files, whose first line ends the host.
     for build in 0..2 {
-        std::fs::write(plugin.join("tui.ts"), format!("process.exit({build})\n{module}")).unwrap();
+        save(&plugin.join("tui.ts"), format!("process.exit({build})\n{module}"));
         let sent = pipe::crossed().sent;
         opencode_tui::plugins::host::reconcile(&h.tui);
         walked(h, &scripts);
@@ -3162,12 +3170,8 @@ fn new_build_registers_and_fetches(early: bool, notices: usize, manifest_first: 
     if early {
         scripts.hold_answers(true);
     }
-    // A walk of the plugin's directory may still run as the build is saved. One that read the module truncated and
-    // half written would load a build nobody saved, then the saved one, where the row lets one load through (flakes-z).
-    // Written whole beside the directory, the module replaces the old one at once.
-    let saved = log.with_file_name("tui.ts.next");
-    std::fs::write(&saved, module("two")).unwrap();
-    std::fs::rename(&saved, plugin.join("tui.ts")).unwrap();
+    // A walk of the plugin's directory may still run as the build is saved, and the row lets one load through.
+    save(&plugin.join("tui.ts"), module("two"));
     opencode_tui::plugins::host::reconcile(&h.tui);
     if early {
         // The loader sets the build up once it read what the load described: that goes on, what follows is held.

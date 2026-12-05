@@ -12,7 +12,7 @@ use opencode_tui::{Deps, Route};
 use opentui::input::{MouseButton, MouseEventKind};
 use serde_json::{Value, json};
 
-use crate::plugin_pipe::{Pipe, config, copy, open, still};
+use crate::plugin_pipe::{Pipe, config, copy, open, save, still};
 use crate::support;
 
 const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../plugin/examples/pipe");
@@ -1212,7 +1212,7 @@ fn a_late_rejection_of_a_reloaded_plugin_fails_nothing() {
     let file = pipe.root.path().join("config/plugins/v2probe/tui.tsx");
     let source = std::fs::read_to_string(&file).unwrap();
     let before = generation(&pipe);
-    std::fs::write(&file, format!("{source}\n// reloaded\n")).unwrap();
+    save(&file, format!("{source}\n// reloaded\n"));
     opencode_tui::plugins::host::reconcile(tui);
     // The new build loads and takes over; the old activation's late rejection comes as it ends.
     reloaded(&pipe, before);
@@ -1311,7 +1311,7 @@ fn a_save_after_approval_runs_nothing_unapproved() {
     });
     let file = dir.join("tui.tsx");
     let source = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, source.replace("const MODULE = true", "const MODULE = \"saved\"")).unwrap();
+    save(&file, source.replace("const MODULE = true", "const MODULE = \"saved\""));
     pipe.settle();
     opencode_tui::plugins::host::reconcile(tui);
     pipe.settle();
@@ -1334,7 +1334,7 @@ fn a_save_before_the_approved_copy_runs_nothing() {
     assert_eq!(crate::plugin_pipe::decide(&pipe.harness, &target, &shown, Decision::Approved), Ok(true));
     let file = dir.join("tui.tsx");
     let source = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, source.replace("const MODULE = true", "const MODULE = \"saved\"")).unwrap();
+    save(&file, source.replace("const MODULE = true", "const MODULE = \"saved\""));
     pipe.scripts().pause_stages(false);
     pipe.harness.wait("the saved build is held", || {
         pipe.settle();
