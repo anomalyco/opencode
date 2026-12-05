@@ -4,7 +4,7 @@ import type { Locale } from "~/lib/language"
 import openapi from "../../../../../packages/protocol/openapi.json"
 import { latestDocs } from "../config"
 import { DocsLayout, type DocsAssets } from "../layouts/DocsLayout"
-import type { DocsSection } from "../lib/navigation"
+import { apiReferenceSlug, type DocsSection } from "../lib/navigation"
 import { formatOpenApiValue, openApiSchemaLabel, type OpenApiOperation, type OpenApiSchema } from "../lib/openapi"
 
 const methods = ["get", "post", "put", "patch", "delete", "options", "head"] as const
@@ -53,9 +53,9 @@ export function OpenApiReference(props: {
   return (
     <DocsLayout
       set={latestDocs}
-      title="API"
-      description="OpenCode HTTP API reference and OpenAPI specification."
-      currentSlug="api"
+      title="Server API"
+      description="OpenCode server HTTP API reference and OpenAPI specification."
+      currentSlug={apiReferenceSlug}
       headings={[
         ...groups.map((group) => ({ depth: 2, slug: group.id, text: group.title })),
         { depth: 2, slug: "schemas", text: "Schemas" },
