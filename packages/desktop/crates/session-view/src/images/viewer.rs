@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use rune::{Cx, El, Image, Key, KeyEvent, Spring, SpringPair, SurfaceFit, Transition, Tx, el};
@@ -59,8 +60,8 @@ pub struct Viewing {
     pub(crate) natural: Option<[u32; 2]>,
     /// What the open image's right-click menu acts on.
     pub(crate) dragged: Dragged,
-    /// The gallery it was opened from, which ← and → step through.
-    pub(crate) strip: Option<Strip>,
+    /// The gallery or agent reply images it was opened from, which ← and → step through.
+    pub(crate) strip: Option<GalleryStrip>,
 }
 
 /// A gallery's files, keyed as [`super::gallery`] keys them, and which of them is open.
@@ -79,6 +80,41 @@ impl Strip {
     /// The open image's shared-element id.
     fn id(&self) -> String {
         super::gallery_id(&self.key, self.at)
+    }
+}
+
+/// One picture in a lightbox strip: either an attachment (tool result or prompt) or a reply's
+/// markdown image (`opencode#68452`).
+#[derive(Clone)]
+pub(crate) enum GalleryItem {
+    Attachment { id: String, file: Attachment },
+    Markdown { id: String, name: String, directory: Option<String>, src: String },
+}
+
+impl GalleryItem {
+    fn id(&self) -> &str {
+        match self {
+            Self::Attachment { id, .. } | Self::Markdown { id, .. } => id,
+        }
+    }
+}
+
+/// Ordered pictures stepped through by ← and → while the viewer is open, stopping at either end.
+#[derive(Clone)]
+pub(crate) struct GalleryStrip {
+    pub(crate) items: Arc<[GalleryItem]>,
+    pub(crate) at: usize,
+}
+
+impl GalleryStrip {
+    pub(crate) fn from_strip(strip: &Strip) -> Self {
+        let items: Arc<[GalleryItem]> = strip
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, file)| GalleryItem::Attachment { id: super::gallery_id(&strip.key, i), file: file.clone() })
+            .collect();
+        Self { items, at: strip.at }
     }
 }
 
@@ -119,6 +155,7 @@ pub fn opens<S: TimelineHost>(s: &S, thumb: El, held: El, strip: Strip, image: I
     let (name, dragged) = (f.name.clone(), Dragged::File(f.clone()));
     let thumb = super::menu::on_image::<S>(draggable::<S>(thumb, dragged.clone()), dragged.clone(), message);
     thumb.matched(id.clone()).token_motion(flight(s)).on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        let gallery = reply_strip(s, &id).unwrap_or_else(|| GalleryStrip::from_strip(&strip));
         let store = s.media_store();
         let f = &strip.files[strip.at];
         let full = store.image_full(f).unwrap_or_else(|| image.clone());
@@ -131,7 +168,7 @@ pub fn opens<S: TimelineHost>(s: &S, thumb: El, held: El, strip: Strip, image: I
                 resolution: Resolution::new(full, image.clone()),
                 natural,
                 dragged: dragged.clone(),
-                strip: Some(strip.clone()),
+                strip: Some(gallery),
             },
             tx,
         );
@@ -141,33 +178,223 @@ pub fn opens<S: TimelineHost>(s: &S, thumb: El, held: El, strip: Strip, image: I
 /// Opens the viewer on the `index`th of `files`, the gallery keyed `key`, as pressing its
 /// thumbnail does (the storybook's images stories). False while its image isn't loaded.
 pub fn view_image<S: TimelineHost>(s: &mut S, key: &str, files: &[Attachment], index: usize, tx: &mut Tx) -> bool {
-    let Some(v) = viewing(s, Strip::new(key, files.into(), index)) else { return false };
+    let strip = Strip::new(key, files.into(), index);
+    let id = strip.id();
+    let gallery = reply_strip(s, &id).unwrap_or_else(|| GalleryStrip::from_strip(&strip));
+    let Some(v) = viewing(s, gallery) else { return false };
     open(s, v, tx);
     true
 }
 
-/// The viewer on the strip's open image, when it's loaded.
-fn viewing<S: TimelineHost>(s: &S, strip: Strip) -> Option<Viewing> {
-    let f = strip.files.get(strip.at)?;
-    let store = s.media_store();
-    let fallback = store.image(f).filter(|img| img.error().is_none())?;
-    let full = store.image_full(f).unwrap_or_else(|| fallback.clone());
-    let natural = store.natural_size(f);
-    Some(Viewing { id: strip.id(), name: f.name.clone(), resolution: Resolution::new(full, fallback), natural, dragged: Dragged::File(f.clone()), strip: Some(strip) })
+/// Collects all previewable images (markdown images and tool-result galleries) in the agent reply
+/// that owns `target_id`, in timeline display order (`showImagePreview` / `replyItems`,
+/// `packages/session-ui/src/components/image-preview.tsx`, `opencode#68452`).
+/// Returns `None` when `target_id` is not part of an assistant reply (such as a user prompt's
+/// attachments) or when the reply has fewer than 2 images.
+pub(crate) fn reply_strip<S: TimelineHost>(s: &S, target_id: &str) -> Option<GalleryStrip> {
+    let session = s.active_session_id()?;
+    let directory = s.session_directory(session).map(str::to_owned);
+    let script_diffs = s.full_codemode(session);
+    s.with_transcript(session, |t| {
+        let proj = crate::timeline::rows(s, t);
+        let mut reply_items: Vec<GalleryItem> = Vec::new();
+        let mut found: Option<usize> = None;
+        for row in proj.iter() {
+            match &row.content {
+                crate::timeline::RowContent::User { .. }
+                | crate::timeline::RowContent::UserImages { .. }
+                | crate::timeline::RowContent::Pending { .. }
+                | crate::timeline::RowContent::Compaction { .. }
+                | crate::timeline::RowContent::CompactionQueued(_) => {
+                    if let Some(at) = found {
+                        return (reply_items.len() >= 2).then(|| GalleryStrip { items: reply_items.into(), at });
+                    }
+                    reply_items.clear();
+                }
+                crate::timeline::RowContent::TurnText { message, part, .. } => {
+                    if let Some(opencode_kit::model::Message::Assistant(a)) = t.messages.get(*message)
+                        && let Some(opencode_kit::model::Part::Text { text: body }) = a.parts.get(*part)
+                    {
+                        let body = s
+                            .line_hold()
+                            .paced(&t.session, &a.id, *part)
+                            .filter(|&n| body.is_char_boundary(n))
+                            .map_or(body.as_str(), |n| &body[..n]);
+                        let chips = crate::session_chips::chips(s, body);
+                        let src = chips.as_deref().unwrap_or(body);
+                        if !src.contains("![") {
+                            continue;
+                        }
+                        let before = reply_items.len();
+                        markdown_images(&row.key, directory.as_deref(), src, &mut reply_items);
+                        if found.is_none() {
+                            found = reply_items[before..].iter().position(|it| it.id() == target_id).map(|i| before + i);
+                        }
+                    }
+                }
+                crate::timeline::RowContent::ToolImages { start, end, tools } => {
+                    let (end, _) = proj.turn_bounds(*start, *end, false);
+                    let slice = t.messages.get(*start..end.min(t.messages.len())).unwrap_or(&[]);
+                    let key = tools.first().map_or_else(|| "tool-images".to_owned(), |id| format!("tool-images-{id}"));
+                    let mut idx = 0usize;
+                    for tool_id in tools {
+                        if let Some(files) = find_tool_files(slice, tool_id) {
+                            for f in files.iter().filter(|f| super::shows(std::slice::from_ref(f))) {
+                                let id = super::gallery_id(&key, idx);
+                                if found.is_none() && id == target_id {
+                                    found = Some(reply_items.len());
+                                }
+                                reply_items.push(GalleryItem::Attachment { id, file: f.clone() });
+                                idx += 1;
+                            }
+                        }
+                    }
+                }
+                crate::timeline::RowContent::Turn {
+                    start,
+                    end,
+                    kind: crate::timeline::TurnRowKind::Calls { kind: crate::turns::Calls::One, .. },
+                    group,
+                    ..
+                } => {
+                    let (end, _) = proj.turn_bounds(*start, *end, false);
+                    if let Some(first_loc) = group.as_ref().and_then(|at| at.first()) {
+                        let slice_end = (*start + first_loc.entry as usize + 1).min(end).min(t.messages.len());
+                        if let Some(slice) = t.messages.get(*start..slice_end)
+                            && let Some(step) = first_loc.step(slice, script_diffs)
+                            && let Some(tool) = step.tool_ref()
+                        {
+                            let key = format!("step-images-{}", tool.id);
+                            for (idx, f) in tool.files.iter().filter(|f| super::shows(std::slice::from_ref(f))).enumerate() {
+                                let id = super::gallery_id(&key, idx);
+                                if found.is_none() && id == target_id {
+                                    found = Some(reply_items.len());
+                                }
+                                reply_items.push(GalleryItem::Attachment { id, file: f.clone() });
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        found.and_then(|at| (reply_items.len() >= 2).then(|| GalleryStrip { items: reply_items.into(), at }))
+    })
+    .flatten()
 }
 
-/// ← and →: the gallery's previous or next picture, fitted, stopping at either end (Desktop's
-/// preview shows one image and has no stepping, `image-preview.tsx`). The viewer takes every
-/// bare arrow, so none moves the timeline's focus behind it.
+fn find_tool_files<'a>(messages: &'a [opencode_kit::model::Message], tool_id: &str) -> Option<&'a [Attachment]> {
+    messages.iter().find_map(|m| {
+        let step = match m {
+            opencode_kit::model::Message::Assistant(a) => Some(a),
+            opencode_kit::model::Message::Note { step, .. } => Some(&**step),
+            _ => None,
+        };
+        step?.parts.iter().find_map(|part| match part {
+            opencode_kit::model::Part::Tool { id, files, .. } if id == tool_id => Some(files.as_slice()),
+            _ => None,
+        })
+    })
+}
+
+fn markdown_images(scope: &str, directory: Option<&str>, body: &str, out: &mut Vec<GalleryItem>) {
+    let mut opts = pulldown_cmark::Options::empty();
+    opts.insert(pulldown_cmark::Options::ENABLE_TABLES);
+    opts.insert(pulldown_cmark::Options::ENABLE_STRIKETHROUGH);
+    opts.insert(pulldown_cmark::Options::ENABLE_TASKLISTS);
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut active: Vec<(String, String)> = Vec::new();
+    for event in pulldown_cmark::Parser::new_ext(body, opts) {
+        match event {
+            pulldown_cmark::Event::Start(pulldown_cmark::Tag::Image { dest_url, .. }) => {
+                active.push((dest_url.into_string(), String::new()));
+            }
+            pulldown_cmark::Event::Text(t) | pulldown_cmark::Event::Code(t) => {
+                if let Some((_, alt)) = active.last_mut() {
+                    alt.push_str(&t);
+                }
+            }
+            pulldown_cmark::Event::SoftBreak | pulldown_cmark::Event::HardBreak => {
+                if let Some((_, alt)) = active.last_mut() {
+                    alt.push(' ');
+                }
+            }
+            pulldown_cmark::Event::End(pulldown_cmark::TagEnd::Image) => {
+                if let Some((src, alt)) = active.pop() {
+                    let place = format!("{scope}:{src}:{alt}");
+                    let nth = {
+                        let n = seen.entry(place.clone()).or_insert(0);
+                        *n += 1;
+                        *n - 1
+                    };
+                    let id = format!("md-image:{place}:{nth}");
+                    let name = if alt.is_empty() {
+                        opencode_i18n::t!("ui.imagePreview.alt").to_owned()
+                    } else {
+                        alt
+                    };
+                    out.push(GalleryItem::Markdown { id, name, directory: directory.map(str::to_owned), src });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The viewer on the strip's open image, when it's loaded.
+fn viewing<S: TimelineHost>(s: &S, strip: GalleryStrip) -> Option<Viewing> {
+    match strip.items.get(strip.at)?.clone() {
+        GalleryItem::Attachment { id, file } => {
+            let store = s.media_store();
+            let fallback = store.image(&file).filter(|img| img.error().is_none())?;
+            let full = store.image_full(&file).unwrap_or_else(|| fallback.clone());
+            let natural = store.natural_size(&file);
+            Some(Viewing {
+                id,
+                name: file.name.clone(),
+                resolution: Resolution::new(full, fallback),
+                natural,
+                dragged: Dragged::File(file),
+                strip: Some(strip),
+            })
+        }
+        GalleryItem::Markdown { id, name, directory, src } => {
+            let md = &s.media_store().markdown;
+            let fallback = md.image(directory.as_deref(), &src).filter(|img| img.error().is_none())?;
+            let full = md.image_full(directory.as_deref(), &src).unwrap_or_else(|| fallback.clone());
+            let natural = md.natural_size(directory.as_deref(), &src);
+            Some(Viewing {
+                id,
+                name,
+                resolution: Resolution::new(full, fallback),
+                natural,
+                dragged: Dragged::Markdown { directory, src },
+                strip: Some(strip),
+            })
+        }
+    }
+}
+
+/// ← and →: the reply's or gallery's previous or next picture, fitted, stopping at either end
+/// (`packages/ui/src/components/image-preview.tsx`, `opencode#68452`). Zoomed in, the arrows
+/// leave the current image alone. The viewer takes every bare arrow, so none moves the timeline's
+/// focus behind it.
 fn arrow<S: TimelineHost>(s: &mut S, ev: &KeyEvent, _: &mut Tx) -> bool {
     let m = ev.mods;
-    if m.cmd || m.ctrl || m.alt || m.logo || !matches!(ev.key, Key::Left | Key::Right) {
+    if m.cmd || m.ctrl || m.alt || m.logo || m.shift || !matches!(ev.key, Key::Left | Key::Right) {
         return false;
+    }
+    if s.media_store().zoom.owns_escape() {
+        return true;
     }
     let Some(strip) = s.media_store().viewing.as_ref().and_then(|v| v.strip.clone()) else { return true };
     // The nearest loaded picture that way: a file that isn't one, or failed, is passed over.
-    let at = |j| viewing(s, Strip { at: j, ..strip.clone() });
-    let next = if ev.key == Key::Left { (0..strip.at).rev().find_map(at) } else { (strip.at + 1..strip.files.len()).find_map(at) };
+    let at = |j| viewing(s, GalleryStrip { at: j, ..strip.clone() });
+    let next = if ev.key == Key::Left {
+        (0..strip.at).rev().find_map(at)
+    } else {
+        (strip.at + 1..strip.items.len()).find_map(at)
+    };
     if let Some(v) = next {
         show(s, v);
     }

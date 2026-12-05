@@ -648,6 +648,7 @@ pub fn markdown_pictures<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: ma
                     .focus_default(&pal)
                     .cursor(rune::Cursor::ZoomIn)
                     .on_press_tx(move |s: &mut S, tx: &mut rune::Tx| {
+                        let strip = viewer::reply_strip(s, &id);
                         let md = &s.media_store().markdown;
                         let full = md.image_full(dir.as_deref(), &src).unwrap_or_else(|| fallback.clone());
                         let natural = md.natural_size(dir.as_deref(), &src);
@@ -659,7 +660,7 @@ pub fn markdown_pictures<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: ma
                                 resolution: viewer::Resolution::new(full, fallback.clone()),
                                 natural,
                                 dragged: dragged.clone(),
-                                strip: None,
+                                strip,
                             },
                             tx,
                         );
