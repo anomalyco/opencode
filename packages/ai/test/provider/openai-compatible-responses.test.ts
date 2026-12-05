@@ -64,7 +64,7 @@ describe("Open Responses-compatible route", () => {
         provider: "example",
       }).model("example-model")
       const prepared = yield* compileRequest(
-        ai.request({ model, prompt: "Say hello.", providerOptions: { store: true, include: [] } }),
+        ai.request({ model, prompt: "Say hello.", native: { store: true, include: [] } }),
       )
 
       expect(prepared.body.store).toBe(true)

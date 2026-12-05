@@ -58,6 +58,10 @@ export type CallResult =
   | { readonly status: "failure"; readonly error: unknown }
   | { readonly status: "interrupted" }
 
+/** An interrupt is a call being stopped; anything else is a failure. */
+const causeResult = (cause: Cause.Cause<unknown>): CallResult =>
+  Cause.hasInterruptsOnly(cause) ? { status: "interrupted" } : { status: "failure", error: Cause.squash(cause) }
+
 /** Hooks around every call the program makes into the host. A failing `before` denies the call. */
 export type Hooks<R = never> = {
   readonly "tool.before"?: ((call: ToolInvocation) => Effect.Effect<void, unknown, R>) | undefined
@@ -82,8 +86,7 @@ export const hooked = <Call, A, R>(
       : Effect.onExit(run, (exit) => {
           if (detaching?.()) return Effect.void
           if (Exit.isSuccess(exit)) return after(call, { status: "success", value: exit.value })
-          if (Cause.hasInterruptsOnly(exit.cause)) return after(call, { status: "interrupted" })
-          return after(call, { status: "failure", error: Cause.squash(exit.cause) })
+          return after(call, causeResult(exit.cause))
         })
   return before === undefined ? observed : Effect.andThen(before(call), observed)
 }
@@ -660,8 +663,8 @@ export const globals = <R>(
   const root = prepared.root
 
   // Counts a call against `maxToolCalls`. An idempotent call run again on resume was counted when it first ran.
-  const admit = (name: string, key: string, again: boolean): void => {
-    if (again && state.calls.some((call) => call.key === key)) return
+  const admit = (name: string, key: string, idempotent: boolean): void => {
+    if (idempotent && state.calls.some((call) => call.key === key)) return
     if (state.maxToolCalls !== null && state.calls.length >= state.maxToolCalls) {
       throw toolRuntimeError(
         "ToolCallLimitExceeded",
@@ -723,15 +726,17 @@ export const globals = <R>(
     run: ExecuteFn<unknown, unknown, R>,
     args: ReadonlyArray<unknown>,
     call: Host.Call,
-    again: boolean,
+    idempotent: boolean,
   ) =>
     diagnosed(
       Effect.suspend(() => {
         const key = call.key
+        // An idempotent call the run admitted before a suspend is the same call running again.
+        const again = idempotent && state.calls.some((candidate) => candidate.key === key)
         let input: unknown
         try {
           input = decode(name, tool, args)
-          admit(name, key, again)
+          admit(name, key, idempotent)
         } catch (error) {
           return Effect.fail(error)
         }
@@ -739,7 +744,10 @@ export const globals = <R>(
           { name, input, key },
           beforeOnce(runState, key, hooks["tool.before"]),
           hooks["tool.after"],
-          Effect.flatMap(failure(Effect.suspend(() => run(input, { key }))), (raw) => output(name, tool, raw)),
+          Effect.flatMap(
+            failure(Effect.suspend(() => run(input, { key, again, suspending: call.suspending, idempotent }))),
+            (raw) => output(name, tool, raw),
+          ),
           call.suspending,
         )
       }),
@@ -779,8 +787,7 @@ export const globals = <R>(
                 ? started
                 : Effect.onError(started, (cause) => {
                     invocations.delete(key)
-                    if (Cause.hasInterruptsOnly(cause)) return after(invocation, { status: "interrupted" })
-                    return after(invocation, { status: "failure", error: Cause.squash(cause) })
+                    return after(invocation, causeResult(cause))
                   })
             return yield* before === undefined ? observed : Effect.andThen(before(invocation), observed)
           }),
@@ -818,8 +825,7 @@ export const globals = <R>(
               if (call.suspending()) return Effect.void
               invocations.delete(key)
               if (Exit.isSuccess(exit)) return after(invocation, { status: "success", value: exit.value })
-              if (Cause.hasInterruptsOnly(exit.cause)) return after(invocation, { status: "interrupted" })
-              return after(invocation, { status: "failure", error: Cause.squash(exit.cause) })
+              return after(invocation, causeResult(exit.cause))
             }),
           ),
         )

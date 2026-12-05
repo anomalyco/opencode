@@ -3,13 +3,13 @@ import { OpenAIEmbeddings, type OptionsInput as OpenAIEmbeddingOptions } from ".
 import { OpenAIImages } from "../protocols/openai-images.js"
 import { SystemOne } from "../protocols/system-one.js"
 import { Provider } from "../provider.js"
-import type { OpenAIProviderOptionsInput } from "./openai-options.js"
+import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
 /** A host that serves the OpenAI API at `baseURL`. */
 export const openaiCompatible = ({
   provider,
   ...settings
-}: Provider.Settings<OpenAIProviderOptionsInput> & {
+}: Provider.Settings<OpenAINativeOptionsInput> & {
   readonly baseURL: string
   /** The provider models report and `providerMetadata` is keyed by. */
   readonly provider?: string
@@ -20,7 +20,7 @@ export const openaiCompatible = ({
     requireBaseURL: true,
     auth: Provider.apiKey([]),
     apis: {
-      language: OpenAICompatibleChat.api.with<OpenAIProviderOptionsInput>({}),
+      language: OpenAICompatibleChat.api.with<OpenAINativeOptionsInput>({}),
       image: OpenAIImages.api,
       embedding: OpenAIEmbeddings.api.with<OpenAIEmbeddingOptions>({}),
       // Compatible hosts follow llama.cpp's System One API, which takes inline media in root `images` (alias of `files`).

@@ -17,12 +17,26 @@ type Size = Box<dyn Fn(&Tui) -> u16>;
 type Clamp = Box<dyn Fn(&Tui, i64) -> u16>;
 type FromMouse = Box<dyn Fn(&Tui, u16) -> i64>;
 type Commit = Box<dyn Fn(&Tui, u16)>;
+type Hidden = Box<dyn Fn(&Tui) -> Option<bool>>;
+type End = Box<dyn Fn(&Tui, bool)>;
 
 pub struct Rules {
     pub default: Size,
     pub clamp: Clamp,
     pub from_mouse: FromMouse,
     pub commit: Commit,
+    /// A pane a drag can hide and show, when it can.
+    pub collapse: Option<Collapse>,
+}
+
+/// How a drag hides and shows a pane: past `below` columns from its edge the pane hides, live, and the release keeps
+/// what shows.
+pub struct Collapse {
+    pub below: i64,
+    /// Whether the pane is hidden now; `None` while it cannot hide.
+    pub hidden: Hidden,
+    /// The press ended with the pane hidden, or shown.
+    pub end: End,
 }
 
 pub struct PaneResize {
@@ -36,6 +50,8 @@ pub struct PaneResize {
     /// The commit whose write is outstanding, and the size it holds: a reload that reads the layout file before
     /// that write lands must not undo the drag, while one after it takes whatever the file holds.
     committed: Cell<Option<(u64, u16)>>,
+    /// While a press of a pane that can hide lasts: whether it was hidden at the press, and is now.
+    collapsed: Cell<Option<(bool, bool)>>,
 }
 
 impl PaneResize {
@@ -48,6 +64,7 @@ impl PaneResize {
             moved: Cell::new(false),
             last_click: Cell::new(None),
             committed: Cell::new(None),
+            collapsed: Cell::new(None),
         })
     }
 
@@ -88,6 +105,11 @@ impl PaneResize {
         self.resizing.get()
     }
 
+    /// Whether a drag under way hides the pane; `None` outside one.
+    pub fn collapsed(&self) -> Option<bool> {
+        self.collapsed.get().map(|(_, now)| now)
+    }
+
     /// Stores `next` as the preferred size, which `size` clamps to the room there is.
     fn commit(&self, tui: &Tui, next: u16) {
         self.preferred.set(Some(next));
@@ -100,7 +122,12 @@ impl PaneResize {
     }
 
     fn down(&self, tui: &Tui, now: Instant) {
-        if self.last_click.take().is_some_and(|click| now.duration_since(click) < DOUBLE_CLICK) {
+        let hidden = self.rules.collapse.as_ref().and_then(|collapse| (collapse.hidden)(tui));
+        self.collapsed.set(hidden.map(|hidden| (hidden, hidden)));
+        if !hidden.unwrap_or(false)
+            && self.last_click.take().is_some_and(|click| now.duration_since(click) < DOUBLE_CLICK)
+        {
+            self.collapsed.set(None);
             self.resizing.set(false);
             self.commit(tui, (self.rules.default)(tui));
             return;
@@ -115,19 +142,51 @@ impl PaneResize {
         }
         self.moved.set(true);
         self.last_click.set(None);
-        self.preferred.set(Some((self.rules.clamp)(tui, (self.rules.from_mouse)(tui, x))));
+        let wanted = (self.rules.from_mouse)(tui, x);
+        if let (Some(collapse), Some((start, _))) = (&self.rules.collapse, self.collapsed.get()) {
+            let hide = wanted < collapse.below;
+            self.collapsed.set(Some((start, hide)));
+            if hide {
+                return;
+            }
+        }
+        self.preferred.set(Some((self.rules.clamp)(tui, wanted)));
     }
 
     fn finish(&self, tui: &Tui, x: u16, now: Instant) {
+        let collapsed = self.collapsed.take();
         if !self.resizing.replace(false) {
             return;
         }
-        if !self.moved.get() {
-            // A click keeps the preference: committing the size shown would store it clamped to this terminal.
-            self.last_click.set(Some(now));
-            return;
+        let end = |hidden: bool| {
+            if let Some(collapse) = &self.rules.collapse {
+                (collapse.end)(tui, hidden);
+            }
+        };
+        match collapsed {
+            // A press on the hidden pane's edge that never brought it out is a click: it shows.
+            Some((true, true)) => {
+                self.preferred.set(self.requested.get());
+                end(false);
+            }
+            // A click on the shown pane's handle hides it, as its key does; the handle then moves to the screen's edge,
+            // so a double click hides the pane and its second click lands where the handle was.
+            Some((false, false)) if !self.moved.get() => end(true),
+            // Hidden by the drag: the width it had stays for its return.
+            Some((false, true)) => {
+                self.preferred.set(self.requested.get());
+                end(true);
+            }
+            _ if !self.moved.get() => {
+                // A click keeps the preference: committing the size shown would store it clamped to this terminal.
+                self.last_click.set(Some(now));
+            }
+            Some(_) => {
+                self.commit(tui, (self.rules.clamp)(tui, (self.rules.from_mouse)(tui, x)));
+                end(false);
+            }
+            None => self.commit(tui, (self.rules.clamp)(tui, (self.rules.from_mouse)(tui, x))),
         }
-        self.commit(tui, (self.rules.clamp)(tui, (self.rules.from_mouse)(tui, x)));
     }
 }
 
@@ -166,10 +225,11 @@ impl Component for Handle {
     fn mouse(&mut self, cx: &mut Cx<'_>, event: &MouseEvent, _local: (i32, i32)) -> bool {
         let Some(tui) = self.tui.upgrade() else { return false };
         let now = cx.now();
+        let resize = &self.resize;
         match event.kind {
-            MouseEventKind::Down(MouseButton::Left) => self.resize.down(&tui, now),
-            MouseEventKind::Drag(MouseButton::Left) => self.resize.drag(&tui, event.x),
-            MouseEventKind::Up(MouseButton::Left) => self.resize.finish(&tui, event.x, now),
+            MouseEventKind::Down(MouseButton::Left) => resize.down(&tui, now),
+            MouseEventKind::Drag(MouseButton::Left) => resize.drag(&tui, event.x),
+            MouseEventKind::Up(MouseButton::Left) => resize.finish(&tui, event.x, now),
             _ => return false,
         }
         cx.defer(bind!(self.tui, |tui, _| super::refresh(&tui)));

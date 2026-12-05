@@ -19,7 +19,7 @@ import {
   type FinishReason,
   type MediaPart,
   type ProviderMetadata,
-  type ProviderOptions,
+  type NativeOptions,
   type ToolCallPart,
   type ToolDefinition,
   type ToolChanges,
@@ -56,8 +56,8 @@ export const framing = Framing.sseEvents(SSE_EVENTS)
 
 export type ThinkingInput = typeof Thinking.Encoded
 /** Caller-facing provider options; unknown keys are accepted and ignored. `Options.Type` is the wire-ready form. */
-export type OptionsInput = ProviderOptions & typeof Options.Encoded
-export type ProviderOptionsInput = OptionsInput
+export type OptionsInput = NativeOptions & typeof Options.Encoded
+export type NativeOptionsInput = OptionsInput
 
 export const ContextManagement = Schema.Struct({
   edits: Schema.Array(
@@ -967,7 +967,7 @@ const isThinkingOff = Schema.is(AnthropicThinkingDisabled)
 
 // Per-turn effort started with Claude Opus 5 and every Claude 5.1 model; later versions of any family inherit it.
 const supportsEffortUpdates = (request: LLMRequest) => {
-  if (isThinkingOff(request.providerOptions?.thinking)) return false
+  if (isThinkingOff(request.native?.thinking)) return false
   const override = request.model.capabilities?.reasoning?.updates
   if (override !== undefined) return override
   const version = claudeVersion(request.model.id)
@@ -1013,7 +1013,7 @@ const fitThinking = (thinking: AnthropicThinking | undefined, maxTokens: number)
     : thinking
 
 const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* decodeOptions(request.providerOptions ?? {})
+  const options = yield* decodeOptions(request.native ?? {})
   const management = options.contextManagement
   const outputConfig = options.output_config ?? options.outputConfig
   const format = outputConfig?.format ?? undefined

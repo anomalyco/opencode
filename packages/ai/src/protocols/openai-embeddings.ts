@@ -48,7 +48,7 @@ const fromRequest = Effect.fn("OpenAIEmbeddings.fromRequest")(function* (request
       }),
     })
   return {
-    ...mergeJsonRecords({ encoding_format: "float", ...request.providerOptions }, request.http?.body),
+    ...mergeJsonRecords({ encoding_format: "float", ...request.native }, request.http?.body),
     model: request.model.id,
     input,
     ...(request.dimensions === undefined ? {} : { dimensions: request.dimensions }),

@@ -65,7 +65,7 @@ const NAME = "System One"
 export const encodeBody = Effect.fn("SystemOne.encodeBody")(function* (request: DecisionRequest, fallback: MediaInput) {
   const questions = yield* encodeQuestions(request.questions)
   const placed = yield* placeMedia(request, request.model.compatibility?.mediaInput ?? fallback)
-  return { ...mergeJsonRecords(request.providerOptions, request.http?.body), ...placed, questions }
+  return { ...mergeJsonRecords(request.native, request.http?.body), ...placed, questions }
 })
 
 const encodeQuestions = (questions: ReadonlyArray<DecisionQuestion>) =>

@@ -34,7 +34,7 @@ describe("Cartesia Speech recorded", () => {
   recorded.effect("streams speech with timestamps", () =>
     Effect.gen(function* () {
       const { events, finish } = yield* collectSpeech(
-        Speech.stream({ model, text: TEXT, voice, timestamps: true, providerOptions: { sampleRate: 24000 } }),
+        Speech.stream({ model, text: TEXT, voice, timestamps: true, native: { sampleRate: 24000 } }),
       )
       const words = events.filter((event) => event.type === "timestamps").flatMap((event) => event.items)
 

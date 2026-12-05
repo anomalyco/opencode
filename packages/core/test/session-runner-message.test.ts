@@ -692,6 +692,120 @@ Earlier work
     expect(messages[0]?.content.filter((part) => part.type === "media")).toHaveLength(4)
   })
 
+  test("labels @-mentioned inline media, disambiguated duplicates, and sibling attachments while deduplicating repeats", () => {
+    const first = Base64.make("AAECAw==")
+    const second = Base64.make("BAUGBw==")
+    const pdf = Base64.make("JVBERg==")
+    const messages = toLLMMessages(
+      [
+        SessionMessage.User.make({
+          id: id("user-mentioned-media"),
+          type: "user",
+          text: "Compare @image.png, @image.png, @image-2.png, and @spec.pdf against the extra image",
+          files: [
+            FileAttachment.make({
+              data: first,
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "image.png",
+              mention: { start: 8, end: 18, text: "@image.png" },
+            }),
+            FileAttachment.make({
+              data: first,
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "image.png",
+              mention: { start: 20, end: 30, text: "@image.png" },
+            }),
+            FileAttachment.make({
+              data: second,
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "image.png",
+              mention: { start: 32, end: 44, text: "@image-2.png" },
+            }),
+            FileAttachment.make({
+              data: pdf,
+              mime: "application/pdf",
+              source: { type: "inline" },
+              name: "/Users/me/spec.pdf",
+              mention: { start: 50, end: 59, text: "@spec.pdf" },
+            }),
+            FileAttachment.make({
+              data: pdf,
+              mime: "application/pdf",
+              source: { type: "inline" },
+              name: "/Users/me/spec.pdf",
+              mention: { start: 50, end: 59, text: "@spec.pdf" },
+            }),
+            FileAttachment.make({
+              data: Base64.make("CAkKCw=="),
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "extra.png",
+            }),
+          ],
+          time: { created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages[0]?.content).toEqual([
+      {
+        type: "text",
+        text: "Compare @image.png, @image.png, @image-2.png, and @spec.pdf against the extra image",
+      },
+      { type: "text", text: "Attached file: image.png" },
+      { type: "media", media: Media.base64(first, "image/png"), filename: "image.png" },
+      { type: "text", text: "Attached file (@image-2.png): image.png" },
+      { type: "media", media: Media.base64(second, "image/png"), filename: "image.png" },
+      { type: "text", text: "Attached file: /Users/me/spec.pdf" },
+      { type: "media", media: Media.base64(pdf, "application/pdf"), filename: "/Users/me/spec.pdf" },
+      { type: "text", text: "Attached file: extra.png" },
+      { type: "media", media: Media.base64("CAkKCw==", "image/png"), filename: "extra.png" },
+    ])
+  })
+
+  test("preserves file:// media labels for relative path mentions without labeling unrelated inline media", () => {
+    const localData = Base64.make("AAECAw==")
+    const inlineData = Base64.make("BAUGBw==")
+    const location = path.resolve("/repo/src/assets/logo.png")
+    const messages = toLLMMessages(
+      [
+        SessionMessage.User.make({
+          id: id("user-file-uri-media-mention"),
+          type: "user",
+          text: "Inspect @src/assets/logo.png",
+          files: [
+            FileAttachment.make({
+              data: localData,
+              mime: "image/png",
+              source: { type: "uri", uri: pathToFileURL(location).href },
+              name: "logo.png",
+              mention: { start: 8, end: 28, text: "@src/assets/logo.png" },
+            }),
+            FileAttachment.make({
+              data: inlineData,
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "clipboard.png",
+            }),
+          ],
+          time: { created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages[0]?.content).toEqual([
+      { type: "text", text: "Inspect @src/assets/logo.png" },
+      { type: "text", text: `Attached file: ${location}` },
+      { type: "media", media: Media.base64(localData, "image/png"), filename: "logo.png" },
+      { type: "media", media: Media.base64(inlineData, "image/png"), filename: "clipboard.png" },
+    ])
+  })
+
   test("replays durable tool media into canonical tool messages without structured base64", () => {
     const messages = toLLMMessages(
       [

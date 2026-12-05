@@ -1566,6 +1566,9 @@ pub fn experimental_blob_list(input: &ExperimentalBlobListInput) -> Call<Experim
     if let Some(value) = &input.session_id {
         call.query("sessionID", value);
     }
+    if let Some(value) = &input.mime {
+        call.query("mime", value);
+    }
     if let Some(value) = &input.limit {
         call.query("limit", value);
     }
@@ -1873,6 +1876,47 @@ pub fn experimental_machine_update(input: &ExperimentalMachineUpdateInput) -> Ca
     if let Some(value) = &input.mode {
         call.field("mode", value);
     }
+    call
+}
+
+/// `POST /api/experimental/machine/file/ticket` (`machine.file.ticket`)
+pub fn experimental_machine_file_ticket(
+    input: &ExperimentalMachineFileTicketInput,
+) -> Call<ExperimentalMachineFileTicketOutput> {
+    let mut call =
+        Call::new("POST", "/api/experimental/machine/file/ticket".to_owned(), Reply::Data, 200, &[400, 401, 403]);
+    call.query("path", &input.path);
+    call
+}
+
+/// `GET /api/experimental/machine/file/read` (`machine.file.read`)
+pub fn experimental_machine_file_read(input: &ExperimentalMachineFileReadInput) -> Call<bytes::Bytes> {
+    let mut call = Call::new(
+        "GET",
+        "/api/experimental/machine/file/read".to_owned(),
+        Reply::Binary,
+        200,
+        &[400, 401, 403, 404, 409, 503],
+    );
+    call.query("path", &input.path);
+    if let Some(value) = &input.ticket {
+        call.query("ticket", value);
+    }
+    call
+}
+
+/// `GET /api/experimental/machine/file/list` (`machine.file.list`)
+pub fn experimental_machine_file_list(
+    input: &ExperimentalMachineFileListInput,
+) -> Call<ExperimentalMachineFileListOutput> {
+    let mut call = Call::new(
+        "GET",
+        "/api/experimental/machine/file/list".to_owned(),
+        Reply::Data,
+        200,
+        &[400, 401, 403, 404, 409, 503],
+    );
+    call.query("path", &input.path);
     call
 }
 
@@ -3120,6 +3164,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "experimental.blob.list" => Some((|| {
             Ok(experimental_blob_list(&ExperimentalBlobListInput {
                 session_id: field(input, "sessionID")?,
+                mime: field(input, "mime")?,
                 limit: field(input, "limit")?,
                 cursor: field(input, "cursor")?,
             })
@@ -3281,6 +3326,20 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 mode: field(input, "mode")?,
             })
             .cast())
+        })()),
+        "experimental.machine.file.ticket" => Some((|| {
+            Ok(experimental_machine_file_ticket(&ExperimentalMachineFileTicketInput { path: field(input, "path")? })
+                .cast())
+        })()),
+        "experimental.machine.file.read" => Some((|| {
+            Ok(experimental_machine_file_read(&ExperimentalMachineFileReadInput {
+                path: field(input, "path")?,
+                ticket: field(input, "ticket")?,
+            })
+            .cast())
+        })()),
+        "experimental.machine.file.list" => Some((|| {
+            Ok(experimental_machine_file_list(&ExperimentalMachineFileListInput { path: field(input, "path")? }).cast())
         })()),
         "experimental.push.get" => Some((|| Ok(experimental_push_get().cast()))()),
         "experimental.push.device.register" => Some((|| {

@@ -26,7 +26,7 @@ it.effect("Meta selects Messages and lowers native search alongside ordinary fun
           Meta.webSearch({ userLocation: { country: "US" } }),
           ToolDefinition.make({ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }),
         ],
-        providerOptions: { effort: "low" },
+        native: { effort: "low" },
         maxTokens: 1024,
       }),
     )
@@ -86,7 +86,7 @@ it.effect("Meta Images preserves request overlays, bearer auth, JSON edit inputs
       prompt: "Edit",
       images: [Media.bytes(Uint8Array.from([1, 2, 3]), "image/png")],
       format: "webp",
-      providerOptions: {
+      native: {
         responseFormat: "url",
         reasoningStrength: "low",
         toolEnablement: { enable_web_search: false },

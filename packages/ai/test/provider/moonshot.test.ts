@@ -80,7 +80,7 @@ it.effect("Moonshot honors fallback credentials and final HTTP body overlays", (
       ai.request({
         model: Moonshot.moonshot({ reasoningEffort: "high" }).model("kimi-k3", { api: "responses" }),
         prompt: "Hello",
-        providerOptions: { reasoningEffort: "low" },
+        native: { reasoningEffort: "low" },
         http: { body: { reasoning: { effort: "max" }, future_option: true } },
       }),
     )
@@ -105,27 +105,27 @@ it.effect("Moonshot lowers API-specific reasoning options without adding unrelat
     const moonshot = Moonshot.moonshot({ apiKey: "fixture" })
     for (const thinking of [{ type: "disabled" }, { type: "enabled", keep: "all" }, { type: "enabled", keep: null }]) {
       const result = yield* compileRequest(
-        ai.request({ model: moonshot.model("kimi-k2.6"), prompt: "Hello", providerOptions: { thinking } }),
+        ai.request({ model: moonshot.model("kimi-k2.6"), prompt: "Hello", native: { thinking } }),
       )
       expect(result.body.thinking).toEqual(thinking)
       expect(result.body.reasoning_effort).toBeUndefined()
     }
     for (const effort of ["low", "high", "max", "future-effort"]) {
       const chat = yield* compileRequest(
-        ai.request({ model: moonshot.model("kimi-k3"), prompt: "Hello", providerOptions: { reasoningEffort: effort } }),
+        ai.request({ model: moonshot.model("kimi-k3"), prompt: "Hello", native: { reasoningEffort: effort } }),
       )
       const messages = yield* compileRequest(
         ai.request({
           model: moonshot.model("kimi-k3", { api: "messages" }),
           prompt: "Hello",
-          providerOptions: { effort },
+          native: { effort },
         }),
       )
       const responses = yield* compileRequest(
         ai.request({
           model: moonshot.model("kimi-k3", { api: "responses" }),
           prompt: "Hello",
-          providerOptions: { reasoningEffort: effort },
+          native: { reasoningEffort: effort },
         }),
       )
       expect(chat.body.reasoning_effort).toBe(effort)

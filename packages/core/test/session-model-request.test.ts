@@ -59,6 +59,48 @@ describe("SessionModelRequest.unsupportedParts", () => {
     })
   })
 
+  test("classifies stored media by its bare type, ignoring case and parameters", () => {
+    const messages = unsupportedParts(
+      [
+        Message.tool(
+          ToolResultPart.make({
+            id: "call_1",
+            name: "docs_read",
+            result: {
+              type: "content",
+              value: [
+                { type: "file", uri: "data:IMAGE/PNG;base64,aGVsbG8=", mime: "IMAGE/PNG", name: "chart.png" },
+                {
+                  type: "file",
+                  uri: "data:application/pdf;name=Report.PDF;base64,JVBERg==",
+                  mime: "application/pdf;name=Report.PDF",
+                  name: "Report.PDF",
+                },
+              ],
+            },
+          }),
+        ),
+      ],
+      capabilities(["text"]),
+    )
+
+    expect(messages[0]?.content[0]).toMatchObject({
+      result: {
+        type: "content",
+        value: [
+          {
+            type: "text",
+            text: 'ERROR: Cannot read "chart.png" (this model does not support image input). Inform the user.',
+          },
+          {
+            type: "text",
+            text: 'ERROR: Cannot read "Report.PDF" (this model does not support pdf input). Inform the user.',
+          },
+        ],
+      },
+    })
+  })
+
   test("replaces images xAI cannot decode and keeps png, jpeg and webp", () => {
     const image = (mime: string, name: string) => ({
       type: "media" as const,

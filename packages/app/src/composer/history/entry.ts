@@ -124,6 +124,11 @@ function isPromptEqual(entryA: PromptHistoryStoredEntry, entryB: PromptHistorySt
       if (partB.type !== "skill" || partA.id !== partB.id || partA.name !== partB.name) return false
     }
 
+    if (partA.type === "attachment") {
+      if (partB.type !== "attachment" || partA.attachmentID !== partB.attachmentID || partA.content !== partB.content)
+        return false
+    }
+
     if (isAttachment(partA) && partA.id !== (isAttachment(partB) ? partB.id : "")) return false
   }
 

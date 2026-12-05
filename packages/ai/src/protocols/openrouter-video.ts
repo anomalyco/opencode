@@ -119,7 +119,7 @@ const fromRequest = Effect.fn("OpenRouterVideo.fromRequest")(function* (request:
         resolution: request.resolution === undefined ? undefined : resolution(request.resolution),
         generate_audio: request.sound,
       },
-      request.providerOptions,
+      request.native,
       request.http?.body,
     ) ?? {},
   )

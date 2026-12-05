@@ -1,5 +1,6 @@
 export * as Environments from "./environments.js"
 
+import type { Availability } from "@opencode/schema/environment"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer } from "effect"
@@ -27,12 +28,7 @@ export interface Interface {
   readonly availability: (id: Environment.ID) => Effect.Effect<Availability>
 }
 
-export type Availability =
-  | { readonly _tag: "Ready" }
-  /** Not running now, and woken by its first operation. */
-  | { readonly _tag: "Cold" }
-  /** Cannot take work, as `error` says: a machine whose worker is offline, or one that does not exist. */
-  | { readonly _tag: "Unavailable"; readonly error: Error }
+export type { Availability }
 
 const ready: Availability = { _tag: "Ready" }
 const cold: Availability = { _tag: "Cold" }

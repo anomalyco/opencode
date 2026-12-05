@@ -39,7 +39,7 @@ ai.video.start({
   aspect: "16:9",
   resolution: "1080p",
   sound: true,
-  providerOptions: { personGeneration: "allow_adult", futureOption: true },
+  native: { personGeneration: "allow_adult", futureOption: true },
 })
 ai.video.start({ model: custom, prompt: "A kitten", duration: 2.5, aspect: "auto", resolution: "2k" })
 
@@ -47,7 +47,7 @@ const xai = XAI.xai({ apiKey: "test" }).model("grok-imagine-video-1.5", { api: "
 ai.video.start({
   model: xai,
   prompt: "Waves",
-  providerOptions: {
+  native: {
     mode: "extend",
     video: { url: "https://example.com/in.mp4" },
     reference_audios: [{ voice_id: "eve" }],
@@ -55,12 +55,12 @@ ai.video.start({
   },
 })
 // @ts-expect-error xAI modes are a closed set because the route selects an endpoint from them.
-ai.video.start({ model: xai, prompt: "Waves", providerOptions: { mode: "remix" } })
+ai.video.start({ model: xai, prompt: "Waves", native: { mode: "remix" } })
 // @ts-expect-error Known xAI nested options retain their value kind.
-ai.video.start({ model: xai, prompt: "Waves", providerOptions: { reference_audios: [{ voice_id: 1 }] } })
+ai.video.start({ model: xai, prompt: "Waves", native: { reference_audios: [{ voice_id: 1 }] } })
 
 // @ts-expect-error Known custom options are inferred from the selected model.
-ai.video.start({ model: custom, prompt: "A kitten", providerOptions: { personGeneration: "everyone" } })
+ai.video.start({ model: custom, prompt: "A kitten", native: { personGeneration: "everyone" } })
 
 // @ts-expect-error Language models cannot be used for video requests.
 ai.video.start({ model: Anthropic.anthropic({ apiKey: "test" }).model("claude-sonnet-4-5"), prompt: "A kitten" })
@@ -80,7 +80,7 @@ ai.video.start({ model: xai, prompt: "A kitten", aspect: "wide" })
 ai.video.start({ model: xai, prompt: "A kitten", duration: "8 seconds" })
 // @ts-expect-error Sound is on or off.
 ai.video.start({ model: xai, prompt: "A kitten", sound: "native" })
-// @ts-expect-error The shared request has no seed; it lives under `providerOptions`.
+// @ts-expect-error The shared request has no seed; it lives under `native`.
 ai.video.start({ model: xai, prompt: "A kitten", seed: 7 })
 // @ts-expect-error Start and end replace `frames`.
 ai.video.start({ model: xai, prompt: "A kitten", frames: { first: "https://example.com/first.png" } })
@@ -88,12 +88,12 @@ ai.video.start({ model: xai, prompt: "A kitten", frames: { first: "https://examp
 declare const generic: VideoModel<VideoOptions>
 const widenVideo = <Options extends VideoOptions>(model: VideoModel<Options>): VideoModel => model
 void widenVideo
-ai.video.start({ model: generic, prompt: "A kitten", providerOptions: { arbitrary: true } })
+ai.video.start({ model: generic, prompt: "A kitten", native: { arbitrary: true } })
 
 const request = ai.video.request({
   model: custom,
   prompt: "A kitten",
-  providerOptions: { personGeneration: "allow_all" },
+  native: { personGeneration: "allow_all" },
 })
 const typedRequest: VideoRequest<VideoModel<CustomOptions>> = request
 void typedRequest

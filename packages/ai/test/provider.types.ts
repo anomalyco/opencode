@@ -28,7 +28,7 @@ const local = Provider.make({
 
 const chat: LanguageModel = local().model("m")
 local({ apiKey: "key" }).model("m", { api: "chat-completions" })
-local({ apiKey: configApiKey, headers: { "x-source": "test" }, providerOptions: { temperature: 1 } }).model("m")
+local({ apiKey: configApiKey, headers: { "x-source": "test" }, native: { temperature: 1 } }).model("m")
 local({ apiKey: false }).model("m")
 
 // @ts-expect-error the provider serves no API of that name.

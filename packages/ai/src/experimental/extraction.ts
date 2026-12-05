@@ -2,14 +2,7 @@ import { Effect, Schema } from "effect"
 import { MediaModel, routeOf, tryRequest } from "../media-model.js"
 import { RequestExecutor } from "../route/executor.js"
 import type { MediaRoute } from "../route/media.js"
-import {
-  AIError,
-  ProviderMetadata,
-  ProviderOptions,
-  Usage,
-  type BaseRequest,
-  type OpenString,
-} from "../schema/index.js"
+import { AIError, ProviderMetadata, NativeOptions, Usage, type BaseRequest, type OpenString } from "../schema/index.js"
 
 // ---------------------------------------------------------------------------
 // Answers
@@ -125,7 +118,7 @@ const ExtractionRequestSchema = Schema.Struct({
     Schema.refine((x): x is typeof x => Object.keys(x).length > 0, { message: "Extraction fields must not be empty" }),
   ),
   referenceDate: Schema.optional(Schema.String),
-  providerOptions: Schema.optional(ProviderOptions),
+  native: Schema.optional(NativeOptions),
 })
 
 /** A normalized extraction request, the plain object `Extraction.request(...)` returns. */
@@ -144,8 +137,8 @@ export interface ExtractionRequest<
 export type ExtractionRequestInput<
   Model extends ExtractionModel = ExtractionModel,
   Fields extends ExtractionFields = ExtractionFields,
-> = Omit<ExtractionRequest<Model, Fields>, "providerOptions"> & {
-  readonly providerOptions?: NoInfer<ExtractionModelOptions<Model>>
+> = Omit<ExtractionRequest<Model, Fields>, "native"> & {
+  readonly native?: NoInfer<ExtractionModelOptions<Model>>
 }
 
 export class ExtractionResponse extends Schema.Class<ExtractionResponse>("Extraction.Response")({

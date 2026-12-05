@@ -206,6 +206,9 @@ impl Client {
     endpoint!(" `POST /api/experimental/machine` (`machine.add`)", experimental_machine_add, experimental_machine_add_call, data, ExperimentalMachineAddOutput, input: ExperimentalMachineAddInput);
     endpoint!(" `DELETE /api/experimental/machine/:name` (`machine.remove`)", experimental_machine_remove, experimental_machine_remove_call, empty, (), input: ExperimentalMachineRemoveInput);
     endpoint!(" `POST /api/experimental/machine/:name/update` (`machine.update`)", experimental_machine_update, experimental_machine_update_call, data, ExperimentalMachineUpdateOutput, input: ExperimentalMachineUpdateInput);
+    endpoint!(" `POST /api/experimental/machine/file/ticket` (`machine.file.ticket`)", experimental_machine_file_ticket, experimental_machine_file_ticket_call, data, ExperimentalMachineFileTicketOutput, input: ExperimentalMachineFileTicketInput);
+    endpoint!(" `GET /api/experimental/machine/file/read` (`machine.file.read`)", experimental_machine_file_read, experimental_machine_file_read_call, binary, bytes::Bytes, input: ExperimentalMachineFileReadInput);
+    endpoint!(" `GET /api/experimental/machine/file/list` (`machine.file.list`)", experimental_machine_file_list, experimental_machine_file_list_call, data, ExperimentalMachineFileListOutput, input: ExperimentalMachineFileListInput);
     endpoint!(
         " `GET /api/experimental/push` (`push.get`)",
         experimental_push_get,

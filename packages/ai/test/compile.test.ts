@@ -13,7 +13,7 @@ import { OpenAICompatibleResponses } from "../src/protocols/openai-compatible-re
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
-import { mergeProviderOptions } from "../src/schema/index.js"
+import { mergeNativeOptions } from "../src/schema/index.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
 import { deltaChunk } from "./lib/openai-chunks.js"
@@ -25,7 +25,7 @@ const openaiChat = OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", m
 
 describe("request option precedence", () => {
   test("deep-merges provider option records and replaces arrays, primitives, and null", () => {
-    const merged = mergeProviderOptions(
+    const merged = mergeNativeOptions(
       {
         include: ["route"],
         metadata: { route: true, shared: "route" },
@@ -58,7 +58,7 @@ describe("request option precedence", () => {
           maxTokens: 10,
           temperature: 1,
           stop: ["route"],
-          providerOptions: { store: false, reasoningEffort: "low" },
+          native: { store: false, reasoningEffort: "low" },
         },
       })
       const model = LanguageModel.make({
@@ -70,7 +70,7 @@ describe("request option precedence", () => {
           temperature: 0.5,
           frequencyPenalty: 0.25,
           stop: ["model"],
-          providerOptions: { reasoningEffort: "medium" },
+          native: { reasoningEffort: "medium" },
         },
       })
       const prepared = yield* compileRequest(
@@ -80,7 +80,7 @@ describe("request option precedence", () => {
           maxTokens: 30,
           topP: 0.9,
           stop: ["request"],
-          providerOptions: { store: true },
+          native: { store: true },
         }),
       )
 

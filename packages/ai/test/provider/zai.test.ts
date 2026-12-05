@@ -97,7 +97,7 @@ it.effect("ZAI Chat retains native thinking fields and scopes tool streaming to 
             prompt: "Hello",
             maxTokens: 123,
             tools: [tool],
-            providerOptions: { thinking: { type: "enabled", clear_thinking: false } },
+            native: { thinking: { type: "enabled", clear_thinking: false } },
           }),
         )
         expect(result.body).toMatchObject({
@@ -122,7 +122,7 @@ it.effect("ZAI Chat retains native thinking fields and scopes tool streaming to 
           ai.request({
             model: withAuth("glm-5.2"),
             prompt: "Hello",
-            providerOptions: {
+            native: {
               thinking,
               toolStream: false,
               doSample: false,
@@ -161,7 +161,7 @@ it.effect("ZAI tool streaming defaults require tools and preserve explicit overr
             model: provider.model(item.id),
             prompt: "Hello",
             tools: item.tools,
-            providerOptions: { toolStream: item.toolStream },
+            native: { toolStream: item.toolStream },
           }),
         )
         expect(result.body.tool_stream).toBe(item.expected)
@@ -177,25 +177,25 @@ it.effect("ZAI lowers effort using the selected native API without inventing thi
         ai.request({
           model: ZAI.zai({ apiKey: "fixture" }).model("glm-5.3"),
           prompt: "Hello",
-          providerOptions: { reasoningEffort: effort },
+          native: { reasoningEffort: effort },
         }),
       )
       const coding = ZAICodingPlan.zaiCodingPlan({ apiKey: "fixture" })
       const chat = yield* compileRequest(
-        ai.request({ model: coding.model("glm-5.3"), prompt: "Hello", providerOptions: { reasoningEffort: effort } }),
+        ai.request({ model: coding.model("glm-5.3"), prompt: "Hello", native: { reasoningEffort: effort } }),
       )
       const messages = yield* compileRequest(
         ai.request({
           model: coding.model("glm-5.3", { api: "messages" }),
           prompt: "Hello",
-          providerOptions: { effort },
+          native: { effort },
         }),
       )
       const responses = yield* compileRequest(
         ai.request({
           model: coding.model("glm-5.3", { api: "responses" }),
           prompt: "Hello",
-          providerOptions: { reasoningEffort: effort },
+          native: { reasoningEffort: effort },
         }),
       )
       expect(standard.body.reasoning_effort).toBe(effort)
@@ -254,7 +254,7 @@ it.effect("ZAI rejects invalid typed thinking options before execution", () =>
   Effect.gen(function* () {
     const base = ZAI.zai({ apiKey: "fixture" }).model("glm-5.3")
     const model = LanguageModel.update(base, {
-      api: base.api.with({ options: { providerOptions: { thinking: { clear_thinking: "false" } } } }),
+      api: base.api.with({ options: { native: { thinking: { clear_thinking: "false" } } } }),
     })
     const error = yield* compileRequest(ai.request({ model, prompt: "Hello" })).pipe(Effect.flip)
     expect(error.reason._tag).toBe("InvalidRequest")
@@ -303,7 +303,7 @@ it.effect("ZAI applies configured options, request options, and final body overl
           reasoningEffort: "high",
         }).model("glm-5.3"),
         prompt: "Hello",
-        providerOptions: { thinking: { clear_thinking: false }, reasoningEffort: "low" },
+        native: { thinking: { clear_thinking: false }, reasoningEffort: "low" },
         http: { body: { reasoning_effort: "max", extension: true } },
       }),
     )
@@ -364,7 +364,7 @@ it.effect("ZAI Coding Messages serializes enabled thinking without a token budge
           effort: "max",
         }).model("glm-5.3", { api: "messages" }),
         prompt: "Hello",
-        providerOptions: { effort: "high" },
+        native: { effort: "high" },
       }),
     )
     .pipe(

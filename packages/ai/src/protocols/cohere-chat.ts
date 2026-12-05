@@ -18,7 +18,7 @@ const Options = Schema.Struct({
     }),
   ),
 })
-export type ProviderOptionsInput = Schema.Schema.Type<typeof Options>
+export type NativeOptionsInput = Schema.Schema.Type<typeof Options>
 
 const Content = Schema.Union([
   Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
@@ -143,7 +143,7 @@ type State = {
 const TOOL_CHOICE = { auto: undefined, none: "NONE", required: "REQUIRED", tool: "REQUIRED" } as const
 
 const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.providerOptions ?? {})
+  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   const definitions = ProviderShared.flattenTools(request.tools)
   const messages: (typeof Message.Type)[] = request.system.length
     ? [

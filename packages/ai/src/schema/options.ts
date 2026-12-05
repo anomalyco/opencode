@@ -37,17 +37,16 @@ const mergeStringRecords = (
   return Object.keys(result).length === 0 ? undefined : result
 }
 
-export const ProviderOptions = Schema.Record(Schema.String, Schema.Unknown)
-export type ProviderOptions = Schema.Schema.Type<typeof ProviderOptions>
+export const NativeOptions = Schema.Record(Schema.String, Schema.Unknown)
+export type NativeOptions = Schema.Schema.Type<typeof NativeOptions>
 
 export const ProviderMetadata = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)).annotate({
   identifier: "AI.ProviderMetadata",
 })
 export type ProviderMetadata = Schema.Schema.Type<typeof ProviderMetadata>
 
-export const mergeProviderOptions = (
-  ...items: ReadonlyArray<ProviderOptions | undefined>
-): ProviderOptions | undefined => mergeJsonRecords(...items)
+export const mergeNativeOptions = (...items: ReadonlyArray<NativeOptions | undefined>): NativeOptions | undefined =>
+  mergeJsonRecords(...items)
 
 /** Milliseconds for an HTTP timeout, or `false` to disable it. */
 export const HttpTimeout = Schema.Union([Schema.Number.check(Schema.isGreaterThan(0)), Schema.Literal(false)])
@@ -113,9 +112,9 @@ export interface TransportOptions {
 }
 
 /** The fields every request shares, whatever its modality. */
-export interface BaseRequest<Model, Options = ProviderOptions> {
+export interface BaseRequest<Model, Options = NativeOptions> {
   readonly model: Model
-  readonly providerOptions?: Options
+  readonly native?: Options
   readonly http?: RequestHttpOptions
 }
 
@@ -171,7 +170,7 @@ export const mergeGeneration = (...items: ReadonlyArray<GenerationOptionsFields 
 
 /** Request options a model applies under each request: the same keys as a request, and the request wins. */
 export interface RequestOptions extends TransportOptions, GenerationOptionsFields {
-  readonly providerOptions?: ProviderOptions
+  readonly native?: NativeOptions
 }
 
 /** Merge model options; later items win per key. Empty results are `undefined`. */
@@ -181,7 +180,7 @@ export const mergeRequestOptions = (
   const merged = Object.entries({
     ...mergeTransport(...items),
     ...mergeGeneration(...items),
-    providerOptions: mergeProviderOptions(...items.map((item) => item?.providerOptions)),
+    native: mergeNativeOptions(...items.map((item) => item?.native)),
   }).filter(([, value]) => value !== undefined)
   return merged.length === 0 ? undefined : (Object.fromEntries(merged) as RequestOptions)
 }
@@ -321,14 +320,14 @@ export const mergeCapabilities = (...layers: ReadonlyArray<Capabilities | undefi
 }
 
 export class LanguageModel<
-  Options extends ProviderOptions = ProviderOptions,
+  Options extends NativeOptions = NativeOptions,
   Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
 > {
-  declare protected readonly _ProviderOptions: Options
+  declare protected readonly _NativeOptions: Options
   readonly id: ModelID
   readonly provider: ProviderID
   /** The API the model is reached through. */
-  readonly api: Api.LanguageApi<string, ProviderOptions, Compact>
+  readonly api: Api.LanguageApi<string, NativeOptions, Compact>
   readonly options?: RequestOptions
   readonly capabilities?: Capabilities
   readonly compatibility?: LanguageModelCompatibility
@@ -343,7 +342,7 @@ export class LanguageModel<
   }
 
   static make<
-    Options extends ProviderOptions = ProviderOptions,
+    Options extends NativeOptions = NativeOptions,
     Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
   >(input: LanguageModel.Input<Compact>) {
     return new LanguageModel<Options, Compact>({
@@ -358,7 +357,7 @@ export class LanguageModel<
     })
   }
 
-  static input<Options extends ProviderOptions, Compact extends CompactionOperations | undefined>(
+  static input<Options extends NativeOptions, Compact extends CompactionOperations | undefined>(
     model: LanguageModel<Options, Compact>,
   ): LanguageModel.ConstructorInput<Compact> {
     return {
@@ -371,19 +370,19 @@ export class LanguageModel<
     }
   }
 
-  static update<Options extends ProviderOptions, Compact extends CompactionOperations | undefined>(
+  static update<Options extends NativeOptions, Compact extends CompactionOperations | undefined>(
     model: LanguageModel<Options>,
-    patch: Partial<LanguageModel.Input<Compact>> & { readonly api: Api.LanguageApi<string, ProviderOptions, Compact> },
+    patch: Partial<LanguageModel.Input<Compact>> & { readonly api: Api.LanguageApi<string, NativeOptions, Compact> },
   ): LanguageModel<Options, Compact>
-  static update<Options extends ProviderOptions, Compact extends CompactionOperations | undefined>(
+  static update<Options extends NativeOptions, Compact extends CompactionOperations | undefined>(
     model: LanguageModel<Options, Compact>,
     patch: Partial<Omit<LanguageModel.Input, "api">> & { readonly api?: undefined },
   ): LanguageModel<Options, Compact>
-  static update<Options extends ProviderOptions>(
+  static update<Options extends NativeOptions>(
     model: LanguageModel<Options>,
     patch: Partial<LanguageModel.Input>,
   ): LanguageModel<Options>
-  static update<Options extends ProviderOptions>(model: LanguageModel<Options>, patch: Partial<LanguageModel.Input>) {
+  static update<Options extends NativeOptions>(model: LanguageModel<Options>, patch: Partial<LanguageModel.Input>) {
     if (Object.keys(patch).length === 0) return model
     return LanguageModel.make<Options>({
       ...LanguageModel.input(model),
@@ -400,7 +399,7 @@ export namespace LanguageModel {
   export type ConstructorInput<Compact extends CompactionOperations | undefined = CompactionOperations | undefined> = {
     readonly id: ModelID
     readonly provider: ProviderID
-    readonly api: Api.LanguageApi<string, ProviderOptions, Compact>
+    readonly api: Api.LanguageApi<string, NativeOptions, Compact>
     readonly options?: RequestOptions
     readonly capabilities?: Capabilities
     readonly compatibility?: LanguageModelCompatibility
@@ -418,7 +417,7 @@ export namespace LanguageModel {
 
 export type LanguageModelInput = LanguageModel.Input
 
-export type LanguageModelProviderOptions<SelectedModel> =
+export type LanguageModelNativeOptions<SelectedModel> =
   SelectedModel extends LanguageModel<infer Options> ? Options : never
 
 export const LanguageModelSchema = Schema.declare((value): value is LanguageModel => value instanceof LanguageModel, {

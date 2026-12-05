@@ -27,7 +27,7 @@ import {
   type LanguageModel,
   type LanguageModelCompatibility,
   type LLMRequest,
-  type ProviderOptions,
+  type NativeOptions,
   type RequestOptions,
   type StreamEvent,
   type TransportOptions,
@@ -76,13 +76,11 @@ export interface Ref<Name extends string = string, K extends Kind = Kind> {
 
 export interface LanguageApi<
   Name extends string = string,
-  Options extends ProviderOptions = ProviderOptions,
+  Options extends NativeOptions = NativeOptions,
   Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
 > extends Ref<Name, "language"> {
   /** A copy with `settings` applied; the type argument names the provider options its models take. */
-  readonly with: <Next extends ProviderOptions = Options>(
-    settings: LanguageSettings,
-  ) => LanguageApi<Name, Next, Compact>
+  readonly with: <Next extends NativeOptions = Options>(settings: LanguageSettings) => LanguageApi<Name, Next, Compact>
   /** Type only: the provider options this API's models take. */
   readonly "~options"?: Options
   /** Type only: the compaction this API's models support. */
@@ -184,7 +182,7 @@ export interface Http<
   Name extends string = string,
   Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
   Body = unknown,
-  Options extends ProviderOptions = ProviderOptions,
+  Options extends NativeOptions = NativeOptions,
 > extends LanguagePatch,
     LanguageApi<Name, Options, Compact> {
   readonly name: Name
@@ -200,7 +198,7 @@ export interface Http<
   readonly transport: Transport<Body, any, any>
   readonly compact: Compact
   /** A copy with `patch` applied; the type argument names the provider options its models take. */
-  readonly with: <Next extends ProviderOptions = Options>(patch: LanguagePatch) => Http<Name, Compact, Body, Next>
+  readonly with: <Next extends NativeOptions = Options>(patch: LanguagePatch) => Http<Name, Compact, Body, Next>
 }
 
 /** The model each media kind binds to; a media API's requests carry one. */
@@ -317,7 +315,7 @@ export type Any = Http<string, any, any, any> | Media | Decision<string, any> | 
 /** The full record behind an API a model or provider shows, for internal callers that read its codec and host. */
 export function record<
   Name extends string,
-  Options extends ProviderOptions,
+  Options extends NativeOptions,
   Compact extends CompactionOperations | undefined,
 >(
   api: LanguageApi<Name, Options, Compact>,
@@ -336,8 +334,8 @@ export interface MediaBinding<Model> {
     readonly id: string
     /** Deployment `http` settings, below each request's own. */
     readonly transport?: TransportOptions
-    /** Defaults under each request's `providerOptions`. */
-    readonly providerOptions?: ProviderOptions
+    /** Defaults under each request's `native`. */
+    readonly native?: NativeOptions
   }) => Model
 }
 
@@ -347,7 +345,7 @@ export interface JsonBinding<Model> {
   readonly model: (input: {
     readonly id: string
     readonly transport?: TransportOptions
-    readonly providerOptions?: ProviderOptions
+    readonly native?: NativeOptions
   }) => Model
 }
 
@@ -589,7 +587,7 @@ const media = (api: Media, provider: string): MediaBinding<MediaModels[MediaKind
         // Media endpoints take no query of their own; the API's goes under every request's `http.query`.
         transport:
           api.query === undefined ? input.transport : mergeTransport({ http: { query: api.query } }, input.transport),
-        providerOptions: input.providerOptions,
+        native: input.native,
       }),
   }
 }
@@ -613,7 +611,7 @@ const decision = (api: Decision, provider: string): JsonBinding<DecisionModel> =
       ...json(api, provider, input.id),
       protocol: api.protocol,
       ...mergeTransport({ http: { headers: api.headers } }, input.transport),
-    }).model({ id: input.id, compatibility: api.compatibility, providerOptions: input.providerOptions }),
+    }).model({ id: input.id, compatibility: api.compatibility, native: input.native }),
 })
 
 const embedding = (api: Embedding, provider: string): JsonBinding<EmbeddingModel> => ({
@@ -624,7 +622,7 @@ const embedding = (api: Embedding, provider: string): JsonBinding<EmbeddingModel
       protocol: api.protocol,
       maxValues: maxValues(api.maxValues, input.id),
       ...mergeTransport({ http: { headers: api.headers } }, input.transport),
-    }).model({ id: input.id, providerOptions: input.providerOptions }),
+    }).model({ id: input.id, native: input.native }),
 })
 
 /**

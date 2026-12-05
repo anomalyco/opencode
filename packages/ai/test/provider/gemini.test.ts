@@ -59,7 +59,7 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest({
         ...request,
-        providerOptions: {
+        native: {
           cachedContent: "cachedContents/example",
           safetySettings: [{ category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_ONLY_HIGH" }],
           serviceTier: "priority",
@@ -68,13 +68,13 @@ describe("Gemini route", () => {
       })
       const filtered = yield* compileRequest({
         ...request,
-        providerOptions: { thinkingConfig: { thinkingBudget: "invalid", includeThoughts: false } },
+        native: { thinkingConfig: { thinkingBudget: "invalid", includeThoughts: false } },
       })
       const defaulted = yield* compileRequest({
         ...request,
-        providerOptions: { thinkingConfig: { thinkingLevel: "high" } },
+        native: { thinkingConfig: { thinkingLevel: "high" } },
       })
-      const emptySafetySettings = yield* compileRequest({ ...request, providerOptions: { safetySettings: [] } })
+      const emptySafetySettings = yield* compileRequest({ ...request, native: { safetySettings: [] } })
 
       expect(prepared.body.generationConfig?.thinkingConfig).toEqual({
         thinkingBudget: 0,
@@ -101,7 +101,7 @@ describe("Gemini route", () => {
         compileRequest({
           ...request,
           maxTokens,
-          providerOptions: { thinkingConfig: { thinkingBudget: budget } },
+          native: { thinkingConfig: { thinkingBudget: budget } },
         }).pipe(Effect.map((prepared) => prepared.body.generationConfig?.thinkingConfig?.thinkingBudget))
 
       expect(yield* thinkingBudget(32_768)).toBe(16_000)

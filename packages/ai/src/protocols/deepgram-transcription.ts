@@ -90,7 +90,7 @@ const query = (request: Request) =>
         diarize_model: request.diarize === true ? "latest" : undefined,
         utterances: request.diarize === true || request.timestamps === "segment" ? true : undefined,
       },
-      request.providerOptions,
+      request.native,
     ) ?? {},
   )
 

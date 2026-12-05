@@ -41,7 +41,7 @@ export const protocol = MediaProtocol.inline<ExtractionRequest, ExtractionRespon
     from: (request) =>
       Effect.succeed(
         MediaProtocol.json({
-          ...mergeJsonRecords(request.providerOptions, request.http?.body),
+          ...mergeJsonRecords(request.native, request.http?.body),
           model: request.model.id,
           state: request.input,
           fields: Object.fromEntries(

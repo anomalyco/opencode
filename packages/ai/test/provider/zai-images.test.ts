@@ -17,7 +17,7 @@ describe("Z.ai Images", () => {
           body: { configured: true, quality: "configured" },
         }).model("glm-image", { api: "zai-images" }),
         prompt: "A red circle on a white background",
-        providerOptions: {
+        native: {
           quality: "hd",
           userID: "alias-user",
           user_id: "raw-user",
@@ -117,7 +117,7 @@ describe("Z.ai Images", () => {
       .generate({
         model: ZAI.zai({ apiKey: "test" }).model("model", { api: "zai-images" }),
         prompt: "test",
-        providerOptions: { quality: "future-quality", userID: "x", user_id: "raw-user" },
+        native: { quality: "future-quality", userID: "x", user_id: "raw-user" },
       })
       .pipe(
         Effect.provide(

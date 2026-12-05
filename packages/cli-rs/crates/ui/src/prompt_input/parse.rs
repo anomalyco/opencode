@@ -35,11 +35,22 @@ pub fn slash_trigger(text: &str) -> Option<usize> {
     None
 }
 
-/// A `#12` or `#12-20` suffix on a file query.
+/// A `#12`, `#12-` or `#12-20` suffix on a file query. `end` is `None` when the range runs to the end of the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LineRange {
     pub start: u32,
     pub end: Option<u32>,
+}
+
+impl LineRange {
+    /// The suffix a file mention shows: `#7` for one line, `#7-` to the end of the file, `#7-9` for a span.
+    pub fn suffix(self) -> String {
+        match self.end {
+            None => format!("#{}-", self.start),
+            Some(end) if end == self.start => format!("#{end}"),
+            Some(end) => format!("#{}-{end}", self.start),
+        }
+    }
 }
 
 /// `parseFileLineRange`: the query without its line range, and the range.
@@ -53,7 +64,11 @@ pub fn file_line_range(input: &str) -> (&str, Option<LineRange>) {
         return (input, None);
     }
     let start: u32 = start.parse().unwrap_or(u32::MAX);
-    let end = (ranged && !end.is_empty()).then(|| end.parse::<u32>().ok()).flatten().filter(|&end| start < end);
+    // `#7` is one line; `#7-` runs to the end of the file. An empty end is `Number("")`, 0, as in TS.
+    let end = match ranged {
+        false => Some(start),
+        true => Some(end.parse().unwrap_or(if end.is_empty() { 0 } else { u32::MAX })).filter(|&end| end >= start),
+    };
     (&input[..hash], Some(LineRange { start, end }))
 }
 
@@ -197,7 +212,30 @@ pub fn file_url(flavor: Flavor, path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use opencode_util::rng::SplitMix64;
+
     use super::*;
+
+    // `parseFileLineRange` and the suffix the mention shows: `#7` is one line, `#7-` and a backward range run to
+    // the end, and parsing the suffix again gives the same range.
+    #[test]
+    fn line_ranges_round_trip_through_their_suffix() {
+        let mut rng = SplitMix64(17);
+        for _ in 0..2000 {
+            let start = rng.below(40) as u32;
+            let end = rng.below(40) as u32;
+            let one = format!("src/a.ts#{start}");
+            assert_eq!(file_line_range(&one), ("src/a.ts", Some(LineRange { start, end: Some(start) })));
+            let open = format!("src/a.ts#{start}-");
+            let expected = Some(LineRange { start, end: (start == 0).then_some(0) });
+            assert_eq!(file_line_range(&open), ("src/a.ts", expected));
+            let span = format!("src/a.ts#{start}-{end}");
+            let range = LineRange { start, end: (end >= start).then_some(end) };
+            assert_eq!(file_line_range(&span), ("src/a.ts", Some(range)));
+            assert_eq!(file_line_range(&format!("src/a.ts{}", range.suffix())), ("src/a.ts", Some(range)));
+            assert_eq!(range.suffix() == format!("#{start}"), end == start);
+        }
+    }
 
     // A recent directory under the home shows as `~`; no test writes recents under the real home.
     #[test]

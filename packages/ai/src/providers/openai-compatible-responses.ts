@@ -1,14 +1,14 @@
 import { OpenAICompatibleResponses } from "../protocols/openai-compatible-responses.js"
 import { Provider } from "../provider.js"
-import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
+import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
-export type { OpenResponsesOptionsInput, OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
+export type { OpenResponsesOptionsInput, OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 /** A host that serves Open Responses at `baseURL`. */
 export const openaiCompatibleResponses = ({
   provider,
   ...settings
-}: Provider.Settings<OpenResponsesProviderOptionsInput> & {
+}: Provider.Settings<OpenResponsesNativeOptionsInput> & {
   readonly baseURL: string
   /** The provider models report and `providerMetadata` is keyed by. */
   readonly provider?: string
@@ -17,7 +17,7 @@ export const openaiCompatibleResponses = ({
     id: provider ?? "openai-compatible",
     auth: Provider.apiKey([]),
     apis: {
-      language: OpenAICompatibleResponses.api.with<OpenResponsesProviderOptionsInput>({ options: statelessResponses }),
+      language: OpenAICompatibleResponses.api.with<OpenResponsesNativeOptionsInput>({ options: statelessResponses }),
     },
   })(settings)
 

@@ -21,6 +21,7 @@ export { DEFAULT_PROMPT } from "./schema"
 
 export type {
   AgentPart,
+  AttachmentMentionPart,
   ComposerStore,
   ContentPart,
   ContextItem,

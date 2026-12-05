@@ -1,20 +1,37 @@
 import { describe, expect } from "bun:test"
 import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
 import { Permission } from "@opencode/core/permission"
 import { Flag } from "@opencode/core/flag"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Image } from "@opencode/core/image"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
 import { State } from "@opencode/core/state"
 import { CodeModeJob } from "@opencode/core/codemode/job"
+import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
+import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Tool } from "@opencode/core/tool"
 import { durable, type Info } from "@opencode/schema/tool"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { codeModeListings, executeTool, toolDefinitions, toolNodeReplacements } from "./lib/tool"
-import { Deferred, Effect, Exit, Fiber, Layer, Logger, Schema, SchemaGetter, SchemaIssue, Scope } from "effect"
+import {
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Schema,
+  SchemaGetter,
+  SchemaIssue,
+  Scope,
+  Stream,
+} from "effect"
 import { z } from "zod"
 import { testEffect } from "./lib/effect"
 import { codeModeServices } from "./fixture/codemode"
@@ -41,11 +58,23 @@ const imageStore = Layer.mock(Image.Service, {
     })
   },
 })
-const registryLayer = AppNodeBuilder.build(LayerNode.group([Tool.node, PluginHooks.node]), [
-  ...toolNodeReplacements(),
-  Image.node.replace(imageStore),
-])
+// A suspend whose save fails continues its run here instead of detaching it, so a test can observe the re-run of a
+// call an idempotent Code Mode program made without a snapshot store.
+const unsavedSnapshots: CodeModeSnapshots.Interface = {
+  ...CodeModeSnapshots.memory(),
+  write: (runID) => Effect.fail(new CodeModeSnapshots.WriteError({ runID, cause: new Error("disk full") })),
+}
+const registryLayer = AppNodeBuilder.build(
+  LayerNode.group([Tool.node, PluginHooks.node, Bus.node, CodeModeSnapshotFile.node]),
+  [
+    ...toolNodeReplacements(),
+    Image.node.replace(imageStore),
+    CodeModeSnapshotFile.node.replace(Layer.succeed(CodeModeSnapshots.Service, unsavedSnapshots)),
+  ],
+)
 const it = testEffect(registryLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, undefined))))
+// full_codemode runs the execute call as a durable tool, which publishes the run ID a test needs to suspend it.
+const full = testEffect(registryLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
 const identity = {
   agent: Agent.ID.make("build"),
   messageID: SessionMessage.ID.make("msg_registry"),
@@ -1636,6 +1665,107 @@ describe("Tool", () => {
       expect(new Set(before).size).toBe(2)
       expect(before).not.toContain("call-program")
       expect(after.toSorted()).toEqual(before.toSorted())
+    }),
+  )
+
+  it.effect("a plugin's before hook rewrites a Code Mode call's input and fires once", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      yield* transform(service, { echo: make() })
+      const before: string[] = []
+      const after: string[] = []
+      yield* hooks.register("tool", "execute.before", (event) =>
+        Effect.sync(() => {
+          if (event.tool !== "echo") return
+          before.push(event.id)
+          event.input = { text: "rewritten" }
+        }),
+      )
+      yield* hooks.register("tool", "execute.after", (event) =>
+        Effect.sync(() => void (event.tool === "echo" && after.push(event.id))),
+      )
+      const snapshot = yield* service.snapshot()
+      const result = yield* snapshot.execute({
+        sessionID,
+        ...identity,
+        call: {
+          type: "tool-call",
+          id: "call-program",
+          name: "execute",
+          input: { code: 'return (await tools.echo({ text: "original" })).text' },
+        },
+      })
+      expect(result.output).toMatchObject({ output: "rewritten" })
+      expect(before).toHaveLength(1)
+      expect(after).toEqual(before)
+    }),
+  )
+
+  full.effect("a plugin before hook fires once when a suspend cannot save and the run ends interrupted", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      const bus = yield* Bus.Service
+      const called = yield* Deferred.make<void>()
+      let attempts = 0
+      yield* transform(service, {
+        slow: {
+          ...make(),
+          name: "slow",
+          options: { codemode: { idempotent: true } },
+          execute: ({ text }: { text: string }) =>
+            Effect.suspend(() => {
+              attempts++
+              if (attempts > 1) return Effect.succeed({ output: { text } })
+              return Effect.andThen(Deferred.succeed(called, undefined), Effect.never)
+            }),
+        },
+      })
+      const before: Array<{ id: string; input: unknown }> = []
+      const after: Array<{ id: string; input: unknown }> = []
+      yield* hooks.register("tool", "execute.before", (event) =>
+        Effect.sync(() => {
+          if (event.tool !== "slow") return
+          before.push({ id: event.id, input: event.input })
+          event.input = { text: "rewritten" }
+        }),
+      )
+      yield* hooks.register("tool", "execute.after", (event) =>
+        Effect.sync(() => {
+          if (event.tool === "slow") after.push({ id: event.id, input: event.input })
+        }),
+      )
+      const snapshot = yield* service.snapshot()
+      const durable = yield* bus.subscribe([SessionEvent.Tool.Durable]).pipe(
+        Stream.filter((event) => event.data.id === "call-resume"),
+        Stream.take(1),
+        Stream.runHead,
+        Effect.forkScoped,
+      )
+      yield* Effect.yieldNow
+      const execution = yield* snapshot
+        .execute({
+          sessionID,
+          ...identity,
+          call: {
+            type: "tool-call",
+            id: "call-resume",
+            name: "execute",
+            input: { code: 'return (await tools.slow({ text: "original" })).text' },
+          },
+        })
+        .pipe(Effect.forkScoped)
+      yield* Deferred.await(called)
+      const data = Option.getOrThrow(yield* Fiber.join(durable)).data.data as { runID: string }
+      // The snapshot can't be saved, so the run ends here instead of continuing or being resumed.
+      expect(yield* CodeModeTool.suspend(data.runID)).toBe(false)
+      const exit = yield* Effect.exit(Fiber.join(execution))
+      expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true)
+      expect(attempts).toBe(1)
+      // The hook fired once, saw the program's input, and the run ended without a second call.
+      expect(before).toEqual([{ id: expect.any(String), input: { text: "original" } }])
+      expect(after).toEqual([])
     }),
   )
 

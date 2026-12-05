@@ -2376,6 +2376,16 @@ declare module "opencode:plugin" {
 
   export type LocationShutdown = _Event1<"location.shutdown", unknown>
 
+  export type MachineFileEntry = {
+    path: string
+    type: "file" | "directory"
+  }
+
+  export type MachineFileTicket = {
+    url: string
+    expires?: number | null
+  }
+
   export type MachineInfo = {
     id: string
     status: MachineStatus
@@ -4702,6 +4712,7 @@ declare module "opencode:plugin" {
         }) => Promise<BlobInfo>
         list: (input?: {
           sessionID?: string
+          mime?: string
           limit?: number
           cursor?: string
         }) => Promise<BlobListResponse>
@@ -4815,6 +4826,18 @@ declare module "opencode:plugin" {
           reach: MachineReach[]
           replace?: boolean | null
         }) => Promise<MachineInvite>
+        file: {
+          list: (input: {
+            path: string
+          }) => Promise<MachineFileEntry[]>
+          read: (input: {
+            path: string
+            ticket?: string
+          }) => Promise<string>
+          ticket: (input: {
+            path: string
+          }) => Promise<MachineFileTicket>
+        }
         list: (input?: {}) => Promise<MachineInfo[]>
         remove: (input: {
           name: string

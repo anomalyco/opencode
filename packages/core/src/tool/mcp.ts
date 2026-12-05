@@ -164,9 +164,10 @@ export const layer = Layer.effect(
 // Only media the read tool also accepts is sent inline; other types would fail request lowering on every later turn.
 const toContent = Effect.fnUntraced(function* (part: Mcp.ToolResultContent, toolOutput: ToolOutput.Interface) {
   if (part.type === "text") return { type: "text" as const, text: part.text }
-  const mime = part.mimeType.split(";", 1)[0].trim().toLowerCase()
+  const mime = Mime.essence(part.mimeType)
   if (ReadToolFileSystem.MEDIA_MIMES.has(mime))
-    return { type: "file" as const, uri: `data:${part.mimeType};base64,${part.data}`, mime: part.mimeType }
+    // Send the bare type: request lowering and capability checks match it exactly, so parameters would fail every turn.
+    return { type: "file" as const, uri: `data:${mime};base64,${part.data}`, mime }
   const bytes = Buffer.from(part.data, "base64")
   const label = part.uri ?? "content"
   if (Mime.isTextual(mime))

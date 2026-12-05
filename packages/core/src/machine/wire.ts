@@ -19,14 +19,21 @@ export type Instance = typeof Instance.Type
 export const Signal = Schema.Literals(["SIGTERM", "SIGKILL", "SIGINT"])
 export type Signal = typeof Signal.Type
 
-const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 /** The worker version this home recommends to a worker it refuses, and updates a machine to when none is named. */
 export const WORKER_VERSION = "0.2.0"
 
 export { UpdateMode, UpdateState, Version }
 
-const FileInfo = Schema.Struct({ type: FileType, size: NonNegativeInt, mtimeMs: Schema.Finite })
+/** A file's metadata, as `stat` answers it and `read` reports the file it returned. */
+export const FileInfo = Schema.Struct({ type: FileType, size: NonNegativeInt, mtimeMs: Schema.Finite })
+/** What `stat` answers. */
+export const StatResult = FileInfo
+/** What `list` answers. */
+export const ListResult = Schema.Array(Schema.Struct({ name: Schema.String, type: FileType }))
+/** What `read` answers. */
+export const ReadResult = Schema.Struct({ info: FileInfo, bytes: Bytes })
 
 const exit = { type: Schema.Literal("exit"), id: ProcessID, bytes: NonNegativeInt }
 const exitOutput = {
@@ -115,12 +122,7 @@ export const FromWorker = Schema.Union([
   Schema.Struct({
     ...fs,
     ok: Schema.Literal(true),
-    result: Schema.Union([
-      Schema.Null,
-      FileInfo,
-      Schema.Array(Schema.Struct({ name: Schema.String, type: FileType })),
-      Schema.Struct({ info: FileInfo, bytes: Bytes }),
-    ]),
+    result: Schema.Union([Schema.Null, StatResult, ListResult, ReadResult]),
   }),
   Schema.Struct({
     ...fs,

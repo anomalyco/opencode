@@ -102,7 +102,7 @@ const fromRequest = Effect.fn("GoogleTranscription.fromRequest")(function* (requ
               diarization: request.diarize === true ? true : undefined,
             },
           },
-          request.providerOptions,
+          request.native,
         ),
       },
       request.http?.body,

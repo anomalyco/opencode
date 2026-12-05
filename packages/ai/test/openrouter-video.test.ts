@@ -43,7 +43,7 @@ describe("ai.video.start / OpenRouter", () => {
           aspect: "16:9",
           resolution: "4k",
           sound: false,
-          providerOptions: {
+          native: {
             provider: { only: ["seed"], options: { seed: { watermark: false } } },
             seed: 7,
           },
@@ -122,7 +122,7 @@ describe("ai.video.start / OpenRouter", () => {
     Effect.gen(function* () {
       const calls: Array<Call> = []
       yield* ai.video
-        .start({ model, prompt: "keep going", providerOptions: { previous_job_id: "gen-vid-1-prev" } })
+        .start({ model, prompt: "keep going", native: { previous_job_id: "gen-vid-1-prev" } })
         .pipe(Effect.provide(record(calls)))
       expect(JSON.parse(calls[0].body)).toMatchObject({ previous_job_id: "gen-vid-1-prev" })
     }),

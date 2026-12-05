@@ -301,6 +301,8 @@ import type {
   ExperimentalMachineRemoveOutput,
   ExperimentalMachineUpdateInput,
   ExperimentalMachineUpdateOutput,
+  ExperimentalMachineFileTicketInput,
+  ExperimentalMachineFileTicketOutput,
   ExperimentalMachineFileReadInput,
   ExperimentalMachineFileReadOutput,
   ExperimentalMachineFileListInput,
@@ -1623,7 +1625,12 @@ export function make(options: ClientOptions) {
             {
               method: "GET",
               path: `/api/experimental/blob`,
-              query: { sessionID: input?.["sessionID"], limit: input?.["limit"], cursor: input?.["cursor"] },
+              query: {
+                sessionID: input?.["sessionID"],
+                mime: input?.["mime"],
+                limit: input?.["limit"],
+                cursor: input?.["cursor"],
+              },
               successStatus: 200,
               declaredStatuses: [400, 401],
               empty: false,
@@ -1970,12 +1977,24 @@ export function make(options: ClientOptions) {
             requestOptions,
           ).then((value) => value.data),
         file: {
+          ticket: (input: ExperimentalMachineFileTicketInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalMachineFileTicketOutput }>(
+              {
+                method: "POST",
+                path: `/api/experimental/machine/file/ticket`,
+                query: { path: input["path"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 403],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
           read: (input: ExperimentalMachineFileReadInput, requestOptions?: RequestOptions) =>
             request<ExperimentalMachineFileReadOutput>(
               {
                 method: "GET",
                 path: `/api/experimental/machine/file/read`,
-                query: { path: input["path"] },
+                query: { path: input["path"], ticket: input["ticket"] },
                 successStatus: 200,
                 declaredStatuses: [400, 401, 403, 404, 409, 503],
                 empty: false,
