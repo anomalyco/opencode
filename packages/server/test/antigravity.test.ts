@@ -2,7 +2,7 @@ import { expect } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { createHash } from "node:crypto"
-import { Context, Effect, Fiber, Logger, Schedule, Schema, Stream } from "effect"
+import { Context, Effect, Fiber, Layer, Logger, Schedule, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -10,7 +10,15 @@ import { serveRoutes } from "./fixture/routes"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { Bus } from "@opencode/core/bus"
 import { KV } from "@opencode/core/kv"
-import { generateTitle } from "@opencode/core/session/acp/turn"
+import { Database } from "@opencode/core/database/database"
+import { SessionCwd } from "@opencode/core/session/cwd"
+import { Environment } from "@opencode/core/environment/index"
+import { AbsolutePath } from "@opencode/core/schema"
+import { generateTitle, SessionAcpTurn } from "@opencode/core/session/acp/turn"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { Location } from "@opencode/schema/location"
+import { SessionStore } from "@opencode/core/session/store"
+import { LayerNode } from "@opencode/util/effect/layer-node"
 import { storage } from "../../core/src/plugin/host"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionSchema } from "@opencode/core/session/schema"
@@ -73,7 +81,7 @@ test("switches providers through the session API and preserves ACP context", () 
         Bun.write(
           path.join(tmp.path, "opencode.json"),
           JSON.stringify({
-            experimental: { antigravity: true },
+            experimental: { antigravity: true, machines: true },
             providers: {
               regular: {
                 package: "aisdk:@ai-sdk/openai-compatible",
@@ -138,6 +146,7 @@ test("switches providers through the session API and preserves ACP context", () 
       const sessionID = SessionSchema.ID.make(session.id)
       const bus = Context.get(server.context, Bus.Service)
       const kv = Context.get(server.context, KV.Service)
+      const db = Context.get(server.context, Database.Service).db
       const wait = () => call(`/api/experimental/session/${session.id}/wait`, {})
       const send = (providerID: string, id: string, text: string) =>
         call(`${root}/model`, { model: { providerID, id } }).pipe(Effect.andThen(call(`${root}/prompt`, { text })))
@@ -268,6 +277,9 @@ test("switches providers through the session API and preserves ACP context", () 
       yield* call(`${root}/interrupt`, {})
       yield* wait()
       expect((yield* assistant())?.error?.type).toBe("aborted")
+      const hungPID = Number(yield* Effect.promise(() => Bun.file(path.join(tmp.path, ".acp-fixture-hung-pid")).text()))
+      expect(() => process.kill(hungPID, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }))
+      expect(JSON.stringify(yield* assistant())).not.toContain("late fixture output after cancel")
       expect(yield* call(`${root}/permission`)).toEqual([])
       yield* send("antigravity", "gemini-two", "ask permission before crash")
       const beforeCrash = yield* pendingPermission()
@@ -351,6 +363,13 @@ test("switches providers through the session API and preserves ACP context", () 
       expect(shellTool?.type === "tool" ? shellTool.state.input : undefined).toEqual({
         command: "echo hi",
         description: "Say hi",
+      })
+      yield* send("antigravity", "gemini-4-neon", "report failed shell")
+      yield* wait()
+      expect((yield* assistant())?.content.find((part) => part.type === "tool")).toMatchObject({
+        name: "shell",
+        executed: true,
+        state: { status: "error", metadata: { status: "failed", exit: 3 } },
       })
 
       // Permission requests are checked as OpenCode's own tools would check the same work.
@@ -438,6 +457,31 @@ test("switches providers through the session API and preserves ACP context", () 
       expect(reply(unsupported)).toEndWith("permission:false")
       expect(JSON.stringify(unsupported.content)).toContain("no matching OpenCode permission")
       expect(yield* call(`${guardedRoot}/permission`)).toEqual([])
+      yield* ask({
+        toolCallId: "external-interrupt",
+        kind: "read",
+        locations: [{ path: path.join(outside.path, "a") }],
+      })
+      const interrupted = yield* guardedPending()
+      expect(interrupted.action).toBe("external_directory")
+      const replied = yield* bus.subscribe(Permission.Event.Replied).pipe(
+        Stream.filter((event) => event.data.requestID === interrupted.id),
+        Stream.runHead,
+        Effect.timeout("3 seconds"),
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* call(`${guardedRoot}/interrupt`, {})
+      yield* settled()
+      expect(yield* Fiber.join(replied)).toMatchObject({ value: { data: { reply: "reject" } } })
+      expect(yield* call(`${guardedRoot}/permission`)).toEqual([])
+
+      // The session cwd, even outside its original Location, is internal and scopes relative edit rules.
+      yield* SessionCwd.write(db, SessionSchema.ID.make(guarded.id), {
+        absolute: AbsolutePath.make(outside.path),
+        environment: { id: Environment.localID },
+      })
+      yield* ask({ toolCallId: "after-cd", kind: "edit", locations: [{ path: path.join(outside.path, "src", "a") }] })
+      expect(reply(yield* settled())).toEndWith("permission:true")
       const refreshedModels = yield* call<Model.Info[]>("/api/model")
       expect(
         refreshedModels.find((model) => model.providerID === "antigravity" && model.id === "gemini-4-neon")?.limit,
@@ -619,6 +663,53 @@ test("switches providers through the session API and preserves ACP context", () 
       )
       expect(titled.title).toBe("ACP Generated Title")
 
+      const locations = Context.get(server.context, LocationServiceMap.Service)
+      const compactHistory = yield* messages()
+      yield* Effect.promise(() => Bun.write(compactionBehavior, "hang"))
+      yield* Effect.gen(function* () {
+        const acp = yield* SessionAcpTurn.make
+        const compact = yield* acp
+          .compact({
+            sessionID,
+            model: Model.Ref.make({ providerID: Provider.ID.antigravity, id: Model.ID.make("gemini-one") }),
+            command: [executable, "acp"],
+            cwd: tmp.path,
+            history: compactHistory,
+            modelID: "gemini-one",
+            reason: "auto",
+          })
+          .pipe(Effect.forkScoped)
+        const pid = yield* Effect.tryPromise(() =>
+          Bun.file(path.join(tmp.path, ".acp-fixture-compact-pid")).text(),
+        ).pipe(
+          Effect.map(Number),
+          Effect.filterOrFail(
+            (pid) => pid > 0,
+            () => "waiting for compact peer",
+          ),
+          Effect.retry({ schedule: Schedule.spaced("25 millis"), times: 100 }),
+          TestClock.withLive,
+        )
+        yield* TestClock.adjust("15 minutes")
+        expect(yield* Fiber.join(compact).pipe(Effect.timeout("5 seconds"), TestClock.withLive)).toMatchObject({
+          status: "failed",
+          error: { message: "Antigravity: ACP compaction timed out" },
+        })
+        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }))
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(TestClock.layer()),
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(tmp.path) }))),
+        Effect.provide(
+          LayerNode.compile(SessionStore.node, {
+            replacements: [
+              Database.node.replace(Layer.succeed(Database.Service, Context.get(server.context, Database.Service))),
+            ],
+          }),
+        ),
+        Effect.provide(server.context),
+      )
+
       yield* Effect.gen(function* () {
         const title = yield* generateTitle({
           command: [executable, "acp"],
@@ -643,6 +734,45 @@ test("switches providers through the session API and preserves ACP context", () 
 
       const persistedLimits = yield* storage(kv, "opencode.provider.antigravity").get("antigravity:context-limits")
       expect(persistedLimits).toMatchObject({ "gemini-4-neon": 1048576 })
+
+      // Reject one projection while the agent is still waiting. No prompt response will wake the writer.
+      yield* db
+        .run(
+          `CREATE TRIGGER fail_acp_call BEFORE UPDATE ON session_part
+        WHEN NEW.type = 'tool' AND json_extract(NEW.data, '$.state.status') = 'running'
+        BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END`,
+        )
+        .pipe(Effect.orDie)
+      yield* send("antigravity", "gemini-one", "hang during write failure")
+      yield* wait().pipe(Effect.timeout("10 seconds"))
+      expect((yield* assistant())?.error?.message).toMatch(/query|SQL|fixture write failure/i)
+      expect(yield* savedMapping).toEqual({ sessionId: "", cursor: "" })
+      const failedPID = Number(
+        yield* Effect.promise(() => Bun.file(path.join(tmp.path, ".acp-fixture-write-pid")).text()),
+      )
+      expect(() => process.kill(failedPID, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }))
+      yield* db.run("DROP TRIGGER fail_acp_call").pipe(Effect.orDie)
+
+      const blockedRPC = path.join(tmp.path, ".acp-fixture-block-rpc")
+      const blockedPID = path.join(tmp.path, ".acp-fixture-blocked-pid")
+      for (const method of ["initialize", "session/set_model"]) {
+        yield* Effect.promise(() => Bun.write(blockedRPC, method))
+        yield* send("antigravity", "gemini-one", `interrupt during ${method}`)
+        const pid = yield* Effect.tryPromise(() => Bun.file(blockedPID).text()).pipe(
+          Effect.map(Number),
+          Effect.filterOrFail(
+            (pid) => pid > 0,
+            () => "waiting for blocked RPC",
+          ),
+          Effect.retry({ schedule: Schedule.spaced("25 millis"), times: 100 }),
+        )
+        yield* call(`${root}/interrupt`, {})
+        yield* wait()
+        expect((yield* assistant())?.error?.type).toBe("aborted")
+        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }))
+        yield* Effect.promise(() => fs.unlink(blockedPID))
+      }
+      yield* Effect.promise(() => fs.unlink(blockedRPC))
 
       const deleted = yield* Effect.promise(() =>
         server.fetch(new URL(root, "http://opencode.local"), { method: "DELETE" }),

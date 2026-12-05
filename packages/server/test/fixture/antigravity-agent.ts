@@ -9,7 +9,6 @@ let state = fresh()
 const writeState = () => Bun.write(statePath(state.sessionId), JSON.stringify(state))
 
 let model = ""
-let pending: string | number | undefined
 let permission: string | number | undefined
 let permissionTool = "read"
 const send = (message: object) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }))
@@ -19,6 +18,15 @@ const text = (text: string) => update({ sessionUpdate: "agent_message_chunk", co
 
 for await (const line of createInterface({ input: process.stdin })) {
   const request = JSON.parse(line)
+  if (
+    (request.method === "initialize" || request.method === "session/set_model") &&
+    (await Bun.file(".acp-fixture-block-rpc")
+      .text()
+      .catch(() => "")) === request.method
+  ) {
+    await Bun.write(".acp-fixture-blocked-pid", String(process.pid))
+    continue
+  }
   if (request.id === "permission" && permission !== undefined) {
     const accepted = request.result.outcome.optionId === "yes"
     const result = {
@@ -121,6 +129,10 @@ for await (const line of createInterface({ input: process.stdin })) {
           .text()
           .catch(() => "")
         if (behavior === `disconnect:${state.sessionId}`) process.exit(17)
+        if (behavior === "hang") {
+          await Bun.write(".acp-fixture-compact-pid", String(process.pid))
+          break
+        }
         if (behavior === "truncate") {
           text("ACP_PARTIAL_SUMMARY")
           reply(request.id, { stopReason: "max_tokens" })
@@ -191,11 +203,17 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       if (input.endsWith("recall")) text(`remembered:${state.transcript.join(" | ")}`)
       if (input.endsWith("wait for cancel")) {
-        pending = request.id
+        await Bun.write(".acp-fixture-hung-pid", String(process.pid))
+        // Ignore cancellation, including the prompt response. The client must reap this peer.
         break
       }
       if (input.endsWith("exit immediately")) process.exit(17)
-      if (input.endsWith("report usage and shell")) {
+      if (
+        input.endsWith("report usage and shell") ||
+        input.endsWith("report failed shell") ||
+        input.endsWith("hang during write failure")
+      ) {
+        if (input.endsWith("hang during write failure")) await Bun.write(".acp-fixture-write-pid", String(process.pid))
         update({
           sessionUpdate: "tool_call",
           toolCallId: "cmd-1",
@@ -204,11 +222,12 @@ for await (const line of createInterface({ input: process.stdin })) {
           title: "echo hi",
           rawInput: { CommandLine: "echo hi", toolSummary: "Say hi", WaitMsBeforeAsync: 5000 },
         })
+        if (input.endsWith("hang during write failure")) break
         update({
           sessionUpdate: "tool_call_update",
           toolCallId: "cmd-1",
-          status: "completed",
-          rawOutput: { output: "hi\n", exit_code: 0 },
+          status: input.endsWith("report failed shell") ? "failed" : "completed",
+          rawOutput: { output: "hi\n", exit_code: input.endsWith("report failed shell") ? 3 : 0 },
         })
         update({ sessionUpdate: "usage_update", used: 52000, size: 1048576 })
         reply(request.id, {
@@ -236,7 +255,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       break
     }
     case "session/cancel":
-      if (pending !== undefined) reply(pending, { stopReason: "cancelled" })
+      text("late fixture output after cancel")
       break
   }
 }
