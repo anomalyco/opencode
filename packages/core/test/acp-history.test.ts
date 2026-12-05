@@ -170,4 +170,74 @@ describe("ACP history handoff", () => {
     expect(payload.text).toContain("中文摘要内容")
     expect(payload.text).toContain("truncated")
   })
+
+  test("curates OpenCode instructions and skills while passing local binary and text attachments directly", () => {
+    const systemMessage: SessionMessage.Info = {
+      type: "system",
+      id: SessionMessage.ID.create(),
+      time: { created: DateTime.makeUnsafe(1) },
+      text: "INTERNAL OPENCODE SYSTEM DELTA",
+    }
+    const priorUser: SessionMessage.Info = {
+      type: "user",
+      id: SessionMessage.ID.create(),
+      time: { created: DateTime.makeUnsafe(2) },
+      text: "earlier prompt",
+      skills: [{ id: "review" as never, name: "code-review" as never, text: "HUGE OLD SKILL BODY" }],
+      files: [
+        {
+          name: "notes.txt",
+          mime: "text/plain",
+          data: Buffer.from("SECRET PRIOR TEXT BODY").toString("base64"),
+          source: { type: "uri", uri: "file:///tmp/notes.txt" },
+        },
+      ],
+    }
+    const currentUser: SessionMessage.Info = {
+      type: "user",
+      id: SessionMessage.ID.create(),
+      time: { created: DateTime.makeUnsafe(3) },
+      text: "current prompt",
+      skills: [{ id: "pr" as never, name: "pull-request" as never, text: "<skill_content>PR RULES</skill_content>" }],
+      files: [
+        {
+          name: "archive.zip",
+          mime: "application/zip",
+          data: Buffer.from("PK").toString("base64"),
+          source: { type: "uri", uri: "file:///tmp/archive.zip" },
+        },
+        {
+          name: "config.json",
+          mime: "application/json",
+          data: Buffer.from('{"ok":true}').toString("base64"),
+          source: { type: "inline" },
+        },
+      ],
+    }
+    const result = content([systemMessage, priorUser], [currentUser], model, false, {
+      instructions: "Project AGENTS.md rules",
+    })
+    const priorText = result.blocks
+      .slice(0, result.currentOffset)
+      .map((block) => (block.type === "text" ? block.text : ""))
+      .join("\n")
+    expect(priorText).toContain("Project AGENTS.md rules")
+    expect(priorText).not.toContain("INTERNAL OPENCODE SYSTEM DELTA")
+    expect(priorText).not.toContain("HUGE OLD SKILL BODY")
+    expect(priorText).not.toContain("SECRET PRIOR TEXT BODY")
+    expect(priorText).toContain('{"type":"skill","name":"code-review"}')
+    expect(priorText).toContain('{"type":"attachment","name":"notes.txt","mime":"text/plain"}')
+
+    const currentBlocks = result.blocks.slice(result.currentOffset)
+    expect(currentBlocks).toEqual([
+      { type: "text", text: "<skill_content>PR RULES</skill_content>" },
+      { type: "text", text: "current prompt" },
+      { type: "text", text: "Attached file: /tmp/archive.zip" },
+      {
+        type: "text",
+        text: "(archive.zip [application/zip] was not inlined for ACP; inspect the file at the path above if needed.)",
+      },
+      { type: "text", text: 'Attached file: config.json\n\n{"ok":true}' },
+    ])
+  })
 })

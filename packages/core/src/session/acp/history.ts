@@ -1,7 +1,9 @@
 import type { ContentBlock } from "@agentclientprotocol/sdk"
 import { createHash } from "node:crypto"
+import { fileURLToPath } from "node:url"
 import { Schema, Option } from "effect"
 import type { Model } from "@opencode/schema/model"
+import type { FileAttachment } from "@opencode/schema/prompt"
 import type { SessionMessage } from "../message.js"
 import { toLLMMessages } from "../runner/to-llm-message.js"
 import { backendOf, type Mapping } from "./mapping.js"
@@ -63,6 +65,17 @@ const MAX_ATTACHMENT_CHARS = 16_000
 
 function isTextMedia(mime: string) {
   return mime.startsWith("text/") || mime === "application/json" || mime === "application/xml"
+}
+
+function attachmentLocation(file: FileAttachment) {
+  if (file.source.type !== "uri") return undefined
+  const url = URL.parse(file.source.uri)
+  if (url?.protocol !== "file:") return undefined
+  try {
+    return fileURLToPath(url)
+  } catch {
+    return undefined
+  }
 }
 
 function safeSlice(value: string, length: number) {
@@ -152,20 +165,27 @@ function boundHistory(prior: { role: string; content: unknown[] }[], maxBytes: n
   return { kept, omitted: prior.length - kept.length }
 }
 
-export function content(
-  history: readonly SessionMessage.Info[],
-  current: readonly SessionMessage.Info[],
+function historyEntry(
+  message: SessionMessage.Info,
   model: Model.Ref,
-  image: boolean,
-  options?: { backendID?: string; maxHistoryBytes?: number },
-) {
-  const blocks: ContentBlock[] = []
-  const userMessageIDs: string[] = []
-  const text = (value: string) => blocks.push({ type: "text", text: value })
-  const prior = toLLMMessages(history, model, model.providerID, options?.backendID)
-    .map((message) => ({
-      role: message.role,
-      content: message.content.flatMap((part): unknown[] => {
+  backendID?: string,
+): { role: string; content: unknown[] }[] {
+  // OpenCode internal instruction deltas are replaced by curated ACP instructions on fresh sessions.
+  if (message.type === "system") return []
+  if (message.type === "skill") return [{ role: "user", content: [{ type: "skill", name: message.name }] }]
+  if (message.type === "user") {
+    const parts: unknown[] = []
+    for (const skill of message.skills ?? []) parts.push({ type: "skill", name: skill.name })
+    if (message.text !== "") parts.push(trimText(message.text, textLimit(message.text)))
+    for (const file of message.files ?? []) {
+      parts.push({ type: "attachment", name: file.name ?? attachmentLocation(file), mime: file.mime })
+    }
+    return parts.length ? [{ role: "user", content: parts }] : []
+  }
+  return toLLMMessages([message], model, model.providerID, backendID)
+    .map((rendered) => ({
+      role: rendered.role,
+      content: rendered.content.flatMap((part): unknown[] => {
         if (part.type === "text") return [trimText(part.text, textLimit(part.text))]
         if (part.type === "tool-call")
           return [{ type: part.type, id: part.id, tool: part.name, input: trimValue(part.input, MAX_PART_CHARS) }]
@@ -175,7 +195,26 @@ export function content(
         return []
       }),
     }))
-    .filter((message) => message.content.length)
+    .filter((rendered) => rendered.content.length)
+}
+
+export function content(
+  history: readonly SessionMessage.Info[],
+  current: readonly SessionMessage.Info[],
+  model: Model.Ref,
+  image: boolean,
+  options?: { backendID?: string; maxHistoryBytes?: number; instructions?: string },
+) {
+  const blocks: ContentBlock[] = []
+  const userMessageIDs: string[] = []
+  const text = (value: string) => blocks.push({ type: "text", text: value })
+  const instructions = options?.instructions?.trim()
+  if (instructions) {
+    text(
+      `The following OpenCode project instructions and available skills apply to this session. Follow them alongside your own capabilities.\n\n${instructions}`,
+    )
+  }
+  const prior = history.flatMap((message) => historyEntry(message, model, options?.backendID))
   if (prior.length) {
     const { kept, omitted } = boundHistory(prior, options?.maxHistoryBytes ?? MAX_HISTORY_BYTES)
     const note =
@@ -196,32 +235,36 @@ export function content(
     }
     if (message.type !== "user") continue
     const before = blocks.length
-    for (const rendered of toLLMMessages([message], model))
-      for (const part of rendered.content) {
-        if (part.type === "text") {
-          text(part.text)
-          continue
-        }
-        if (part.type !== "media") continue
-        const media = part.media
-        if (image && media.mediaType.startsWith("image/") && media.source.type === "base64") {
-          blocks.push({ type: "image", mimeType: media.mediaType, data: media.source.data })
-          continue
-        }
-        if (isTextMedia(media.mediaType) && media.source.type === "base64") {
-          const decoded = Buffer.from(media.source.data, "base64").toString("utf8")
-          text(`Attached file: ${part.filename ?? media.mediaType}\n\n${trimText(decoded, MAX_ATTACHMENT_CHARS)}`)
-          continue
-        }
-        const prev = blocks.at(-1)
-        if (prev?.type === "text" && prev.text.startsWith("Attached file: ")) {
-          text(
-            `(${part.filename ?? media.mediaType} [${media.mediaType}] was not inlined for ACP; inspect the file at the path above if needed.)`,
-          )
-          continue
-        }
-        throw new Error(`ACP agent cannot accept attachment ${part.filename ?? media.mediaType}`)
+    for (const skill of message.skills ?? []) {
+      if (skill.text !== undefined) text(skill.text)
+    }
+    if (message.text !== "") text(message.text)
+    for (const file of message.files ?? []) {
+      const location = attachmentLocation(file)
+      if (image && file.mime.startsWith("image/")) {
+        blocks.push({ type: "image", mimeType: file.mime, data: file.data })
+        continue
       }
+      if (file.mime === "application/x-directory") {
+        const decoded = file.data.length === 0 ? "" : Buffer.from(file.data, "base64").toString("utf8")
+        const header = `Attached directory: ${location ?? file.name ?? (file.source.type === "uri" ? file.source.uri : "directory")}`
+        text(decoded ? `${header}\n\n${trimText(decoded, MAX_ATTACHMENT_CHARS)}` : header)
+        continue
+      }
+      if (isTextMedia(file.mime)) {
+        const decoded = Buffer.from(file.data, "base64").toString("utf8")
+        text(`Attached file: ${file.name ?? location ?? file.mime}\n\n${trimText(decoded, MAX_ATTACHMENT_CHARS)}`)
+        continue
+      }
+      if (location) {
+        text(`Attached file: ${location}`)
+        text(
+          `(${file.name ?? file.mime} [${file.mime}] was not inlined for ACP; inspect the file at the path above if needed.)`,
+        )
+        continue
+      }
+      throw new Error(`ACP agent cannot accept attachment ${file.name ?? file.mime}`)
+    }
     if (blocks.length > before) userMessageIDs.push(message.id)
   }
   return { blocks, currentOffset, userMessageIDs }

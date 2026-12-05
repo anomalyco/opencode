@@ -261,8 +261,13 @@ results, remote ACP session IDs, raw peer errors, or credentials.
 
 ## Not Implemented
 
-- opencode's MCP servers, tools, skills, and instructions are not forwarded to the
-  agent. The agent uses its own tools.
+- opencode's MCP servers and OpenCode-internal tool prompts are not forwarded to the
+  agent; the agent uses its own tools. Portable user/project instructions (`AGENTS.md`,
+  `CLAUDE.md`, configured references, API instruction entries, and selected agent prompt)
+  and an ACP skills catalog (with `SKILL.md` file paths for on-demand reading) are
+  injected when starting or rebuilding an ACP session (including after compaction).
+  Explicitly invoked skills (`/skill`) are passed in the current prompt and summarized by
+  name in bounded prior history.
 - Filesystem and terminal client capabilities are not advertised to ACP.
 - No automatic cross-agent scheduling: the user selects the model for each turn.
 - History attachments are passed by name; images are inlined when the agent

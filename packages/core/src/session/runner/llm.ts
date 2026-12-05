@@ -47,10 +47,36 @@ import { PluginHooks } from "../../plugin/hooks.js"
 import { MAX_STEPS_PROMPT } from "./max-steps.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
+import { Instructions } from "../../instructions/index.js"
+import { Skill } from "../../skill.js"
 import { SessionAcpTurn } from "../acp/turn.js"
 import { splitInput, transcript } from "../acp/history.js"
 import { AcpBackend } from "../acp/backend.js"
 import { backendOf } from "../acp/mapping.js"
+
+const ACP_INSTRUCTION_KEYS = new Set(["core/instructions", "core/reference-guidance", "core/agent"])
+const isAcpInstructionKey = (key: string) => ACP_INSTRUCTION_KEYS.has(key) || key.startsWith("api/")
+
+const renderAcpSkills = (skills: ReadonlyArray<Skill.Info>) => {
+  const available = skills
+    .filter((skill) => skill.description !== undefined && skill.autoinvoke !== false && skill.path)
+    .toSorted((a, b) => a.id.localeCompare(b.id))
+  if (available.length === 0) return undefined
+  return [
+    "Skills provide specialized instructions and workflows for specific tasks.",
+    "When a task matches a skill's description, read its SKILL.md file at the listed path before proceeding.",
+    "A skill already included in the user's message as <skill_content> does not need to be read again.",
+    "<available_skills>",
+    ...available.flatMap((skill) => [
+      "  <skill>",
+      `    <name>${skill.name}</name>`,
+      `    <description>${skill.description}</description>`,
+      `    <path>${skill.path}</path>`,
+      "  </skill>",
+    ]),
+    "</available_skills>",
+  ].join("\n")
+}
 
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
@@ -105,6 +131,7 @@ const layer = Layer.effect(
     const acp = yield* SessionAcpTurn.make
     const models = yield* Model.Service
     const backends = yield* AcpBackend.Service
+    const skills = yield* Skill.Service
     const environment = yield* Environment.Service
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
@@ -315,6 +342,7 @@ const layer = Layer.effect(
                       return undefined
                     }
                     const target = yield* resolveAcp(selected, sessionID, model, backend)
+                    const acpInstructions = target.unavailable ? undefined : yield* loadAcpInstructions(selected, sessionID)
                     if (
                       promoted > 0 &&
                       !selected.session.parentID &&
@@ -348,6 +376,7 @@ const layer = Layer.effect(
                         backend,
                         cwd: target.cwd,
                         onContextLimit: target.onContextLimit,
+                        instructions: acpInstructions,
                         ...batch,
                         unavailable: target.unavailable,
                       },
@@ -408,6 +437,18 @@ const layer = Layer.effect(
             ? (backend.unavailable?.(model) ?? `Model ${model.id} is unavailable for ${backend.name}`)
             : "ACP is only available for enabled, local, top-level Sessions",
       }
+    })
+
+    const loadAcpInstructions = Effect.fnUntraced(function* (
+      selected: Effect.Success<ReturnType<typeof context.select>>,
+      sessionID: SessionSchema.ID,
+    ) {
+      const portable = selected.instructions.filter((source) => isAcpInstructionKey(source.key))
+      const rendered = Instructions.join(yield* InstructionState.renderCurrent(db, sessionID, portable))
+      const policy = Permission.Policy.fromRules(selected.agent.info.permissions, selected.session.permissions ?? [])
+      const catalog = renderAcpSkills(Skill.available(yield* skills.list(), policy))
+      const combined = [rendered, catalog].filter((part): part is string => Boolean(part && part.trim())).join("\n\n")
+      return combined || undefined
     })
 
     const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (sessionID: SessionSchema.ID) {
@@ -671,6 +712,7 @@ export const node = makeLocationNode({
     KV.node,
     Model.node,
     AcpBackend.node,
+    Skill.node,
     Permission.node,
     Environment.node,
     FileAccess.node,

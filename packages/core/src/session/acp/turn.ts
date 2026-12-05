@@ -36,6 +36,7 @@ type Input = {
   readonly modelID?: string
   readonly prior: readonly SessionMessage.Info[]
   readonly current: readonly SessionMessage.Info[]
+  readonly instructions?: string
   readonly unavailable?: string
   readonly onContextLimit?: (size: number) => Effect.Effect<void>
 }
@@ -418,6 +419,7 @@ export const make = Effect.gen(function* () {
                   signal.throwIfAborted()
                   const prompt = content(input.prior.slice(offset), input.current, input.model, peer.image, {
                     backendID: input.backend.id,
+                    instructions: offset === 0 ? input.instructions : undefined,
                   })
                   if (trace) {
                     const current = prompt.blocks.slice(prompt.currentOffset)

@@ -176,6 +176,18 @@ export const current = Effect.fn("InstructionState.current")(function* (
   return (yield* find(db, sessionID))?.current_values
 })
 
+/** Renders the current instruction values (including updates admitted since epoch start). */
+export const renderCurrent = Effect.fn("InstructionState.renderCurrent")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  instructions: Instructions.List,
+) {
+  const state = yield* find(db, sessionID)
+  if (!state) return []
+  const blobs = yield* loadBlobs(db, Object.values(state.current_values))
+  return Instructions.renderInitial(instructions, dereference(state.current_values, blobs))
+})
+
 /** Where the current baseline starts; updates before it are already folded into the baseline. */
 export const epochStart = Effect.fn("InstructionState.epochStart")(function* (
   db: DatabaseService,
