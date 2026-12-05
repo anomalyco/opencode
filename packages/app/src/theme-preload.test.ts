@@ -6,6 +6,7 @@ const run = () => Function(src)()
 
 const setSystemDark = (matches: boolean) =>
   Object.defineProperty(window, "matchMedia", {
+    // SAFETY: the preload script only reads `matches` from the media query result.
     value: () => ({ matches }) as MediaQueryList,
     configurable: true,
   })
