@@ -739,22 +739,70 @@ describe("Automation", () => {
     Effect.gen(function* () {
       const automations = yield* setup()
       const sessions = yield* Session.Service
+      const model = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("subagent") })
+      availableModels = [Model.Info.default(model.providerID, model.id)]
       const automation = yield* automations.create({
         sessionID,
         name: "triage",
         trigger: { type: "at", at: "in 1 minute" },
-        action: { type: "prompt", prompt: "once", to: { subagent: Agent.ID.make("helper") } },
+        action: {
+          type: "prompt",
+          prompt: "once",
+          to: { subagent: Agent.ID.make("helper"), model: "test/subagent" },
+        },
       })
       yield* TestClock.adjust("1 minute")
-      // The previous process started run 1's child, admitted its prompt, and died before advancing the row.
+      // The previous process started run 1's child on the same model, admitted its prompt, and died before advancing
+      // the row. The child's stored model variant defaults, which must match a target without one.
       const child = Session.ID.make(`ses_${automation.id}_1`)
-      yield* sessions.create({ id: child, parentID: sessionID, agent: Agent.ID.make("helper"), title: "triage" })
+      yield* sessions.create({
+        id: child,
+        parentID: sessionID,
+        agent: Agent.ID.make("helper"),
+        model,
+        title: "triage",
+      })
       yield* sessions.prompt({ sessionID: child, id: messageID(automation, 1), text: "once", resume: false })
 
       yield* automations.tick
       expect(yield* pending).toEqual([{ id: messageID(automation, 1), sessionID: child }])
       expect((yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)).toEqual([child])
       expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1 })
+    }),
+  )
+
+  it.effect("refuses to adopt a crashed run's child that is on another model", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      availableModels = [Model.Info.default(Provider.ID.make("test"), Model.ID.make("subagent"))]
+      const automation = yield* automations.create({
+        sessionID,
+        name: "triage",
+        trigger: { type: "at", at: "in 1 minute" },
+        action: {
+          type: "prompt",
+          prompt: "once",
+          to: { subagent: Agent.ID.make("helper"), model: "test/subagent" },
+        },
+      })
+      yield* TestClock.adjust("1 minute")
+      // The child a crashed run left behind is on a different model, so the retry must not prompt it.
+      yield* sessions.create({
+        id: Session.ID.make(`ses_${automation.id}_1`),
+        parentID: sessionID,
+        agent: Agent.ID.make("helper"),
+        model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("other") }),
+        title: "triage",
+      })
+
+      yield* automations.tick
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        status: "paused",
+        lastOutcome: "failed",
+        lastOutput: expect.stringContaining("has a different parent, agent, model or project"),
+      })
+      expect(yield* pending).toEqual([])
     }),
   )
 
