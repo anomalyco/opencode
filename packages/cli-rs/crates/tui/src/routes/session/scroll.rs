@@ -291,6 +291,14 @@ impl Inner {
                 },
             )
             .palette(),
+            // Rust-only (E08-sticky-group-header), without a key: key names come from TypeScript. Listed while the first
+            // line shows an open group's header.
+            command("session.group.collapse", "Collapse group", |inner, tui| inner.transcript.collapse_group(tui))
+                .palette()
+                .enabled({
+                    let this = self.this.clone();
+                    Condition::when(move || this.upgrade().is_some_and(|inner| inner.transcript.collapsible()))
+                }),
             command("session.messages_last_user", "Jump to last user message", Inner::last_user),
             command("session.message.next", "Next message", |inner, tui| inner.to_message(tui, true, false)),
             command("session.message.previous", "Previous message", |inner, tui| inner.to_message(tui, false, false)),
