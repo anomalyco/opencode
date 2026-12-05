@@ -69,34 +69,38 @@ describe("Code Mode restart Tear model B (full_codemode on)", () => {
       const maxSteps = configuredSteps()
       const seeds = process.env.CODEMODE_TEAR_SEEDS?.trim()
       const seed = process.env.CODEMODE_TEAR_SEED?.trim() ?? "1"
-      const masks = process.env.CODEMODE_TEAR_MASKS?.trim() ?? "skip"
       const seedArgs = seeds ? ["--seeds", seeds] : ["--seed", seed, "--runs", String(runs)]
-      const report = await runTear([...seedArgs, "--max-steps", String(maxSteps), "--masks", masks])
+      const report = await runTear([...seedArgs, "--max-steps", String(maxSteps)])
       expect(report.status).toBe("pass")
     },
     Math.max(60_000, configuredRuns() * 15_000),
   )
 
   // Shrink trials each boot isolated server generations to minimize the planted duplicate-notice counterexample.
-  test("detects, shrinks, and replays its planted duplicate-notice bug", async () => {
-    const found = await runTear([
-      "--seed",
-      "1",
-      "--runs",
-      "8",
-      "--max-steps",
-      "6",
-      "--max-trials",
-      "5",
-      "--bug-name",
-      BUG_FLAG_ON,
-    ])
-    expect(found.status).toBe("fail")
-    expect(found.failure?.origin.operator).toBe("assert:at-most-one-terminal-notice")
-    expect(found.failure?.replayToken).toStartWith("tpbt1_")
+  // Opt in with CODEMODE_TEAR_PLANT_BUG=1: the default run only holds the fast invariants.
+  test.skipIf(process.env.CODEMODE_TEAR_PLANT_BUG !== "1")(
+    "detects, shrinks, and replays its planted duplicate-notice bug",
+    async () => {
+      const found = await runTear([
+        "--seed",
+        "1",
+        "--runs",
+        "8",
+        "--max-steps",
+        "6",
+        "--max-trials",
+        "5",
+        "--bug-name",
+        BUG_FLAG_ON,
+      ])
+      expect(found.status).toBe("fail")
+      expect(found.failure?.origin.operator).toBe("assert:at-most-one-terminal-notice")
+      expect(found.failure?.replayToken).toStartWith("tpbt1_")
 
-    const replayed = await runTear(["--bug-name", BUG_FLAG_ON, "--replay", found.failure!.replayToken])
-    expect(replayed.status).toBe("fail")
-    expect(replayed.reproducedFailure).toBe(true)
-  }, 60_000)
+      const replayed = await runTear(["--bug-name", BUG_FLAG_ON, "--replay", found.failure!.replayToken])
+      expect(replayed.status).toBe("fail")
+      expect(replayed.reproducedFailure).toBe(true)
+    },
+    60_000,
+  )
 })

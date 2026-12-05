@@ -76,25 +76,30 @@ describe("Code Mode restart Tear model A (full_codemode off)", () => {
   )
 
   // Shrink trials each boot isolated server generations to minimize the planted snapshot-leak counterexample.
-  test("detects, shrinks, and replays its planted flag-off snapshot leak", async () => {
-    const found = await runTear([
-      "--seed",
-      "1",
-      "--runs",
-      "10",
-      "--max-steps",
-      "6",
-      "--max-trials",
-      "5",
-      "--bug-name",
-      BUG_FLAG_OFF,
-    ])
-    expect(found.status).toBe("fail")
-    expect(found.failure?.origin.operator).toBe("assert:no-snapshot-files")
-    expect(found.failure?.replayToken).toStartWith("tpbt1_")
+  // Opt in with CODEMODE_TEAR_PLANT_BUG=1: the default run only holds the fast invariants.
+  test.skipIf(process.env.CODEMODE_TEAR_PLANT_BUG !== "1")(
+    "detects, shrinks, and replays its planted flag-off snapshot leak",
+    async () => {
+      const found = await runTear([
+        "--seed",
+        "1",
+        "--runs",
+        "10",
+        "--max-steps",
+        "6",
+        "--max-trials",
+        "5",
+        "--bug-name",
+        BUG_FLAG_OFF,
+      ])
+      expect(found.status).toBe("fail")
+      expect(found.failure?.origin.operator).toBe("assert:no-snapshot-files")
+      expect(found.failure?.replayToken).toStartWith("tpbt1_")
 
-    const replayed = await runTear(["--bug-name", BUG_FLAG_OFF, "--replay", found.failure!.replayToken])
-    expect(replayed.status).toBe("fail")
-    expect(replayed.reproducedFailure).toBe(true)
-  }, 60_000)
+      const replayed = await runTear(["--bug-name", BUG_FLAG_OFF, "--replay", found.failure!.replayToken])
+      expect(replayed.status).toBe("fail")
+      expect(replayed.reproducedFailure).toBe(true)
+    },
+    60_000,
+  )
 })

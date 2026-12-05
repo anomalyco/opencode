@@ -6,14 +6,11 @@
  * resume, new scripts during a handoff, session deletion, hourly snapshot sweeps, and concurrent
  * flag-off sessions on the same server.
  */
-import { assert, choice, expect, host, knownBug, test, type Choice } from "@anomaly/tear/mbt"
+import { assert, choice, expect, host, test, type Choice } from "@anomaly/tear/mbt"
 import type { Session } from "@opencode/core/session"
 import { RestartWorld, type WorldObservation } from "./codemode-restart-world"
 
 export const BUG_FLAG_ON = "duplicate-terminal-notice"
-export const KNOWN_BG_START_DURING_HANDOFF = "bg-start-during-handoff"
-export const KNOWN_CALLER_CANCEL_LEAKS_OUTBOX = "caller-cancel-leaks-outbox"
-export const KNOWN_FAILED_HANDOFF_UNSETTLED = "failed-handoff-leaves-runs-unsettled"
 
 export type InnerKind = "shell" | "get" | "post" | "agent" | "idempotent"
 
@@ -42,7 +39,7 @@ type ExpectedOutcome =
   | "completed-notice"
   | "interrupted-fg"
   | "interrupted-notice"
-  | "cancelled-quiet"
+  | "cancelled-notice"
   | "refused-restarting"
 
 export interface TrackedScript {
@@ -636,7 +633,7 @@ export default test<Action, ModelState, { app: typeof flagOnHost }>({
       const script = w.state.scripts.find((s) => s.runID === action.runID)
       if (script && (script.phase === "live-bg" || script.phase === "resumed-bg")) {
         script.phase = "done"
-        script.outcome = "cancelled-quiet"
+        script.outcome = "cancelled-notice"
       }
       return
     }
@@ -668,9 +665,6 @@ export default test<Action, ModelState, { app: typeof flagOnHost }>({
     }
 
     if (action.op === "newScriptDuringHandoff" && reply.op === "refusedDuringHandoff") {
-      if (action.background && reply.text.includes("started in the background")) {
-        knownBug(KNOWN_BG_START_DURING_HANDOFF)
-      }
       assert(
         reply.text.includes("The server is restarting"),
         "new-scripts-refused-during-handoff",
@@ -700,18 +694,25 @@ export default test<Action, ModelState, { app: typeof flagOnHost }>({
       w.state.handingOff = false
       for (const script of w.state.scripts) {
         if (script.sessionDeleted) continue
-        if (
-          script.phase === "live-fg" ||
-          script.phase === "handoff-saved" ||
-          script.phase === "handoff-unsaved" ||
-          script.phase === "live-bg" ||
-          script.phase === "resumed-bg"
-        ) {
-          const wasFg = !script.background && script.restartsWhileInFlight === 0
-          script.hitFailedHandoff = true
+        const live = script.phase === "live-fg" || script.phase === "live-bg" || script.phase === "resumed-bg"
+        const saved =
+          script.phase === "handoff-saved" || (live && script.kind !== "during-handoff" && isSaveable(script.kind))
+        const unsaved =
+          script.phase === "handoff-unsaved" || (live && script.kind !== "during-handoff" && !isSaveable(script.kind))
+        if (!saved && !unsaved) continue
+        const backgroundJob = script.background || script.restartsWhileInFlight > 0
+        // A foreground call has no outbox row: its tool call ends in error and the replacement has nothing to report.
+        // A snapshot saved by an earlier handoff is the exception, since discarding it reports the script once.
+        if (!backgroundJob && script.phase !== "handoff-saved") {
           script.phase = "done"
-          script.outcome = wasFg ? "interrupted-fg" : "interrupted-notice"
+          script.outcome = "interrupted-fg"
+          continue
         }
+        // A saved background job is released before the replacement server boots and settles as failed work. Every
+        // other run is reported by the replacement from its outbox row.
+        script.hitFailedHandoff = saved && backgroundJob
+        script.phase = "done"
+        script.outcome = "interrupted-notice"
       }
       return
     }
@@ -920,19 +921,16 @@ export default test<Action, ModelState, { app: typeof flagOnHost }>({
           `expected ${script.expectedText} in ${part?.text}`,
         )
       } else if (script.outcome === "interrupted-fg") {
-        if (script.hitFailedHandoff && part?.status === "running") {
-          knownBug(KNOWN_FAILED_HANDOFF_UNSETTLED)
-        }
         expect(notices.length, "fg-interrupted-no-bg-notice").toEqual(0)
         expect(part?.status, "fg-interrupted-part-status").toEqual("error")
-      } else if (script.outcome === "cancelled-quiet") {
-        if (
-          obs.codemodeJobs.some((j) => j.id === script.runID && j.status === "cancelled") ||
-          (notices.length === 1 && notices[0]?.state === "cancelled")
-        ) {
-          knownBug(KNOWN_CALLER_CANCEL_LEAKS_OUTBOX)
-        }
-        expect(notices.length, "user-cancelled-job-quiet").toEqual(0)
+      } else if (script.outcome === "cancelled-notice") {
+        expect(notices.length, "user-cancelled-job-notice").toEqual(1)
+        expect(notices[0]?.state, "user-cancelled-job-state").toEqual("cancelled")
+        assert(
+          obs.codemodeJobs.every((job) => job.id !== script.runID),
+          "user-cancelled-job-cleared",
+          `expected the cancelled job row for ${script.runID} to be cleared`,
+        )
       } else if (script.outcome === "completed-notice") {
         expect(notices.length, "exactly-one-terminal-notice").toEqual(1)
         expect(notices[0]?.state, "completed-notice-state").toEqual("completed")
@@ -942,11 +940,10 @@ export default test<Action, ModelState, { app: typeof flagOnHost }>({
           `expected ${script.expectedText} in notice ${notices[0]?.text}`,
         )
       } else if (script.outcome === "interrupted-notice") {
-        if (script.hitFailedHandoff && notices.length === 0) {
-          knownBug(KNOWN_FAILED_HANDOFF_UNSETTLED)
-        }
         expect(notices.length, "exactly-one-terminal-notice").toEqual(1)
-        expect(notices[0]?.state, "interrupted-notice-state").toEqual("cancelled")
+        // A failed handoff releases the job to settle as failed work, while a restart without a next server
+        // cancels it.
+        expect(notices[0]?.state, "interrupted-notice-state").toEqual(script.hitFailedHandoff ? "error" : "cancelled")
         assert(
           (notices[0]?.text ?? "").includes("Interrupted by server restart."),
           "interrupted-notice-text",
@@ -958,7 +955,6 @@ export default test<Action, ModelState, { app: typeof flagOnHost }>({
     // 3. Quiescence leak checks: when no script is live or handing off, nothing may remain leaked.
     const anyActiveScript = w.state.scripts.some((s) => s.phase !== "done")
     if (!anyActiveScript && !w.state.handingOff) {
-      expect(obs.hasFullRuns, "no-leaked-live-runs-at-quiescence").toEqual(false)
       expect(obs.codemodeJobs, "no-leaked-codemode-jobs-at-quiescence").toEqual([])
       if (w.state.sweptAfterUnreferenced) {
         expect(obs.snapshotFiles, "no-leaked-snapshots-at-quiescence").toEqual([])

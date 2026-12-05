@@ -1,7 +1,7 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { asc, eq, sql } from "drizzle-orm"
-import { Clock, Context, Deferred, Duration, Effect, Exit, Layer, Scope, Schema, Stream } from "effect"
+import { Clock, Context, Deferred, Duration, Effect, Exit, Layer, Option, Scope, Schema, Stream } from "effect"
 import type { ChildProcess } from "effect/process"
 import { AI, LanguageModel, type LLMRequest } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
@@ -10,9 +10,11 @@ import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
+import { CodeModeJob } from "@opencode/core/codemode/job"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeSnapshotSweep } from "@opencode/core/codemode/snapshot-sweep"
+import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
@@ -345,7 +347,6 @@ export interface SessionObservation {
 export interface WorldObservation {
   readonly version: string
   readonly handingOff: boolean
-  readonly hasFullRuns: boolean
   readonly snapshotFiles: readonly string[]
   readonly tmpFiles: readonly string[]
   readonly codemodeJobs: readonly { readonly id: string; readonly sessionID: string; readonly status: string }[]
@@ -610,7 +611,7 @@ export class RestartWorld {
     if (!this.app) throw new Error("server not running")
     const app = this.app
     Context.get(app, ServerHandoff.Service).begin()
-    const hadFullRuns = await Effect.runPromise(ServerHandoff.prepare.pipe(Effect.provide(app)))
+    const hadFullRuns = await Effect.runPromise(CodeModeTool.suspendAll.pipe(Effect.provide(app)))
     const ticket = withDaemon
       ? await Effect.runPromise(
           Context.get(app, PersistentPty.Service)
@@ -628,11 +629,22 @@ export class RestartWorld {
     const app = this.app
     if (!fromActiveHandoff) {
       Context.get(app, ServerHandoff.Service).begin()
-      await Effect.runPromise(ServerHandoff.prepare.pipe(Effect.provide(app)))
+      await Effect.runPromise(CodeModeTool.suspendAll.pipe(Effect.provide(app)))
     }
-    await Effect.runPromise(ServerHandoff.discard.pipe(Effect.provide(app)))
+    // Clear before discarding, like the handoff endpoint: a run released by that cancel settles as failed work
+    // instead of treating the handoff as one the next server will take over.
     Context.get(app, ServerHandoff.Service).clear()
+    await Effect.runPromise(CodeModeTool.discardSaved.pipe(Effect.provide(app)))
     await Effect.runPromise(Context.get(app, PersistentPty.Service).shutdown().pipe(Effect.ignore))
+    // A shut-down daemon takes its commands with it. The fixture only unregisters itself, so end them here; a saved
+    // shell cannot be signalled after its owner scope closed at the suspend.
+    for (const process of this.daemon.processes) {
+      if (process.lifecycle.status === "running") this.daemon.exit(process.id, null, "SIGTERM")
+    }
+    // The client replaces a server whose handoff failed. Unsaved runs die with this process, and the next server
+    // reports them from their outbox rows, so boot the replacement instead of leaving the old one running.
+    await this.closeCurrentServer()
+    await this.bootServer({ version: this.version, flags: undefined, withDaemon: true, recover: true })
     this.handingOff = false
   }
 
@@ -878,15 +890,9 @@ export class RestartWorld {
       sessions[id] = await this.readSession(id)
     }
 
-    // The run registry is private after the Code Mode simplification (#68375), which replaced the old process-wide
-    // probe with `suspendAll`'s boolean. A full script stays visible through its Code Mode job, whose row is running
-    // for as long as the script's run is.
-    const hasFullRuns = codemodeJobs.some((job) => job.status === "running")
-
     return {
       version: this.version,
       handingOff: this.handingOff,
-      hasFullRuns,
       snapshotFiles,
       tmpFiles,
       codemodeJobs,
@@ -897,27 +903,62 @@ export class RestartWorld {
   }
 
   async settle(trackedSessions: readonly Session.ID[]) {
+    if (!this.app) throw new Error("server not running")
+    const app = this.app
+    const deadline = Date.now() + 5_000
+    // Bound every signal wait by the settle deadline, so a live script or a stuck delivery still ends in an observation.
+    const bounded = <A>(effect: Effect.Effect<A>, ms = deadline - Date.now()) =>
+      Effect.runPromise(effect.pipe(Effect.timeoutOption(Math.max(1, ms))))
+    const sessions = Context.get(app, Session.Service)
+    const runningSessions = (obs: WorldObservation) =>
+      new Set(obs.codemodeJobs.filter((job) => job.status === "running").map((job) => job.sessionID))
+
     let last = ""
     let stableTicks = 0
-    const deadline = Date.now() + 5_000
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 6))
       const obs = await this.observe(trackedSessions)
+      const running = runningSessions(obs)
+      // A delivery fiber waits for its job to settle, so only a session with no running Code Mode job can have a
+      // notice to admit; a saved run parked across a handoff must not stall the observation.
+      const admitted = await bounded(
+        Effect.forEach(
+          trackedSessions.filter((id) => !running.has(id)),
+          (id) => CodeModeJob.waitBackground(id),
+          { concurrency: "unbounded" },
+        ),
+        500,
+      ).catch(() => Option.some<readonly boolean[]>([true]))
+      // A delivery admitted a notice while we observed: start the stability window over from the fresh state.
+      if (Option.isNone(admitted) || admitted.value.some((waited) => waited)) {
+        last = ""
+        stableTicks = 0
+        continue
+      }
       const serialized = JSON.stringify(obs)
       if (serialized !== last) {
         last = serialized
         stableTicks = 0
         continue
       }
-      // Wait on the 5s deadline (not a small tick cap) for forked job Scope.close cleanup to clear local runs.
-      const anyActive = Object.values(obs.sessions).some((s) => s.active)
-      const anyRunningJob = obs.codemodeJobs.some((j) => j.status === "running")
-      if (!anyActive && !anyRunningJob && obs.hasFullRuns) {
-        stableTicks = 0
-        continue
-      }
       stableTicks += 1
-      if (stableTicks >= 4) return obs
+      if (stableTicks < 2) continue
+      // A stable state with no running job leaves nothing for an active session to run, so it is expected to go idle:
+      // wait for its turn to finish rather than guessing a quiet window. Bounded, so a real hang still times out.
+      const expectedIdle = trackedSessions.filter((id) => {
+        const session = obs.sessions[id]
+        return session?.active === true && !running.has(id) && !session.parts.some((part) => part.status === "running")
+      })
+      if (expectedIdle.length === 0) return obs
+      await bounded(
+        Effect.forEach(expectedIdle, (id) => sessions.wait(id).pipe(Effect.ignore), {
+          concurrency: "unbounded",
+          discard: true,
+        }),
+        1_000,
+      ).catch(() => undefined)
+      last = ""
+      stableTicks = 0
     }
     return this.observe(trackedSessions)
   }
@@ -925,7 +966,7 @@ export class RestartWorld {
   async close() {
     this.http.stop()
     if (this.app && this.handingOff) {
-      await Effect.runPromise(ServerHandoff.discard.pipe(Effect.provide(this.app))).catch(() => undefined)
+      await Effect.runPromise(CodeModeTool.discardSaved.pipe(Effect.provide(this.app))).catch(() => undefined)
     }
     await this.closeCurrentServer().catch(() => undefined)
     if (this.trialScope) await Effect.runPromise(Scope.close(this.trialScope, Exit.void)).catch(() => undefined)
