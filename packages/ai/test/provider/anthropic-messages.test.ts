@@ -779,6 +779,7 @@ describe("Anthropic Messages route", () => {
                 { type: "text", text: "Image read successfully" },
                 { type: "file", uri: "data:image/png;base64,AAECAw==", mime: "image/png" },
                 { type: "file", uri: "data:application/pdf;base64,JVBERi0xLjQ=", mime: "application/pdf" },
+                { type: "file", uri: "JVBERi0xLjU=", mime: "application/pdf;name=Legacy.PDF" },
               ],
             }),
           ],
@@ -790,6 +791,7 @@ describe("Anthropic Messages route", () => {
         { type: "text", text: "Image read successfully" },
         { type: "image", source: { type: "base64", media_type: "image/png", data: "AAECAw==" } },
         { type: "document", source: { type: "base64", media_type: "application/pdf", data: "JVBERi0xLjQ=" } },
+        { type: "document", source: { type: "base64", media_type: "application/pdf", data: "JVBERi0xLjU=" } },
       ])
     }),
   )
