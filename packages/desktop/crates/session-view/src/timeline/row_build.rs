@@ -556,14 +556,15 @@ impl RowSpec {
                             run.as_str(),
                             copy_id,
                             [*busy, draining, settling, has_text, is_active, copied],
-                            (run_st, tail_state, words, fades_mask, working_ver, s.expanded().stamp("r-")),
+                            (run_st, tail_state, words, fades_mask, working_ver),
                             tail_geom,
                             (live_thought_ver, launch_ver, retry_stamp, sources, favicons, meta),
                             (s.turn_tail_extra_version(session), footer_ver, footer_info, (footer_ver != 0).then_some(eff_busy)),
                         );
                         return rune::memo(self.key.clone(), ver, || {
                             ROW_BUILDS.set(ROW_BUILDS.get() + 1);
-                            self.wrap(s, turn_tail(s, p, t, &self.key, run, *reply, *anchor, *busy, *tail, fade))
+                            let (el, fold) = turn_tail(s, p, t, &self.key, run, *reply, *anchor, *busy, *tail, fade);
+                            self.wrap_tail(s, el, fold)
                         });
                     }
                 }
@@ -652,7 +653,10 @@ impl RowSpec {
             RowContent::TurnDiff { idle, from, files, pt } => {
                 crate::turn_diff::view(s, p, &t.session, t.messages[*idle].id(), from, files, *pt)
             }
-            RowContent::TurnTail { run, reply, anchor, busy, tail } => turn_tail(s, p, t, &self.key, run, *reply, *anchor, *busy, *tail, fade),
+            RowContent::TurnTail { run, reply, anchor, busy, tail } => {
+                let (el, fold) = turn_tail(s, p, t, &self.key, run, *reply, *anchor, *busy, *tail, fade);
+                return self.wrap_tail(s, el, fold);
+            }
             RowContent::TurnFooter { reply, anchor, interrupted, sources } => {
                 settled_tail(s, p, t, *reply, *anchor, *interrupted, *sources, reply.is_some() && latest_copy == *reply)
             }

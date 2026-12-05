@@ -11,7 +11,7 @@ use crate::activity::{event_row, events, label as activity};
 use crate::detail::Category;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{HOVER_FADE, ThoughtPart, arrow, reasoning_at};
+use crate::style::{HOVER_FADE, ThoughtPart, arrow, reasoning_in_row};
 
 /// Between an open group's label and its first step, and between items inside an open group:
 /// 16 from text to text (`--tool-content-gap: var(--timeline-gap-s)`,
@@ -58,7 +58,7 @@ pub fn group<S: TimelineHost>(
 ) -> El {
     if steps.iter().all(|st| matches!(st, Step::Thought { .. })) {
         let foot = thought_foot(s, live, false, steps);
-        return thoughts(s, p, steps, live, false, fade).pb((TRIGGER_INSET - foot).max(0.0));
+        return thoughts_in_row(s, p, steps, live, false, fade, crate::style::sticky_top(), Some(key)).pb((TRIGGER_INSET - foot).max(0.0));
     }
     let work = activity::work_events(steps);
     let work_only = !work.is_empty() && steps.iter().all(is_work);
@@ -487,8 +487,11 @@ fn step_item<S: TimelineHost>(
         }
         // A 28 pt thought trigger has `TRIGGER_INSET` (6 pt) top overhang above its 16 pt line, so
         // subtracting it aligns the stuck trigger with its resting spot `GROUP_GAP` under the group
-        // header with zero jump.
-        Step::Thought { .. } => thoughts_at(s, p, steps, live, false, fade, (cx.sticky - TRIGGER_INSET).max(0.0)),
+        // header with zero jump. Inside an open group, the nested row's key is its own `r-*` key.
+        Step::Thought { msg, index, .. } => {
+            let rkey = format!("r-{msg}-{index}");
+            thoughts_in_row(s, p, steps, live, false, fade, (cx.sticky - TRIGGER_INSET).max(0.0), Some(&rkey))
+        }
         // No vertical padding on grouped notices (`timeline-next/row.tsx:1066`, `opencode#67760`).
         Step::Notice(n) => col().key(format!("notice-{}", n.id)).w_full().child(crate::turn_errors::notice(s, p, n, crate::compaction::Run::default())),
         // Commentary is keyed by its place among the group's steps, as it has no id.
@@ -544,10 +547,11 @@ fn unfinished(steps: &[Step]) -> bool {
 /// thought's key holds it open or shut (`row.tsx`: `group.refs[0].partID`), in a group and on
 /// its own row alike.
 pub fn thoughts<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], live: bool, thinking: bool, fade: f32) -> El {
-    thoughts_at(s, p, steps, live, thinking, fade, crate::style::sticky_top())
+    thoughts_in_row(s, p, steps, live, thinking, fade, crate::style::sticky_top(), None)
 }
 
-fn thoughts_at<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], live: bool, thinking: bool, fade: f32, sticky: f32) -> El {
+#[allow(clippy::too_many_arguments)]
+fn thoughts_in_row<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], live: bool, thinking: bool, fade: f32, sticky: f32, row_key: Option<&str>) -> El {
     let Some(Step::Thought { msg, index, .. }) = steps.first() else { return col() };
     let key = format!("r-{msg}-{index}");
     let thinking = thinking || (live && unfinished(steps));
@@ -569,7 +573,7 @@ fn thoughts_at<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], live: bool, thin
         .sum();
     let secs = took.filter(|_| !thinking).map(|ms| (ms as f64 / 1000.0).round() as i64);
     let open = crate::disclosure::is_open(s, &key, thinking && s.timeline_detail().expanded(Category::Thinking));
-    reasoning_at::<S>(s, p, &key, &parts, secs, thinking, open, fade, sticky).key(key)
+    reasoning_in_row::<S>(s, p, &key, row_key, &parts, secs, thinking, open, fade, sticky).key(key)
 }
 
 /// An events row on its own (`TimelineEventRow`), keyed `key`: subagents and background shells

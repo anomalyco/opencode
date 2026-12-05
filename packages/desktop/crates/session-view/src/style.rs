@@ -57,10 +57,54 @@ pub fn reasoning<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[ThoughtPar
     reasoning_at(s, p, key, parts, secs, thinking, open, fade, sticky_top())
 }
 
+/// Fallback expanded body height estimate (points) for a run of thoughts when the open row has
+/// not yet been measured, used by the pinned-end collapse sweep cap (`disclosure::FOLD_TRAVEL_CAP`).
+pub(crate) fn thought_height_hint(parts: &[ThoughtPart]) -> f32 {
+    const LINE_H: f32 = 20.0;
+    const PARA_GAP: f32 = 12.0;
+    // Rough average characters per line at the thought font size inside the timeline column.
+    const CHARS_PER_LINE: f32 = 68.0;
+    let mut total = NESTED_GAP;
+    let mut non_empty = 0usize;
+    for part in parts {
+        let trimmed = part.body.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if non_empty > 0 {
+            total += THOUGHT_RUN_GAP;
+        }
+        non_empty += 1;
+        let mut paras = 0usize;
+        for para in trimmed.split("\n\n") {
+            let para = para.trim();
+            if para.is_empty() {
+                continue;
+            }
+            if paras > 0 {
+                total += PARA_GAP;
+            }
+            paras += 1;
+            for line in para.lines() {
+                let chars = line.trim().chars().count().max(1) as f32;
+                total += (chars / CHARS_PER_LINE).ceil() * LINE_H;
+            }
+        }
+    }
+    if non_empty == 0 { 0.0 } else { total }
+}
+
 /// Like [`reasoning`], pinning an open header `sticky` points below the scroll viewport's top
 /// (`opencode#65246`, matching open tool groups in `turns::group` and `compaction::quiet_view`).
 #[allow(clippy::too_many_arguments)]
 pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[ThoughtPart], secs: Option<i64>, thinking: bool, open: bool, fade: f32, sticky: f32) -> El {
+    reasoning_in_row(s, p, key, None, parts, secs, thinking, open, fade, sticky)
+}
+
+/// Like [`reasoning_at`], naming the owning timeline row (`row_key`) when it is not the default
+/// standalone `th-{msg}-{index}` (for example a thought-only `c-*` group or a nested `r-*` step).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_key: Option<&str>, parts: &[ThoughtPart], secs: Option<i64>, thinking: bool, open: bool, fade: f32, sticky: f32) -> El {
     let streaming = thinking;
     // What it shows untouched: Timeline detail's Thinking setting while the model writes one.
     let default_open = thinking && s.timeline_detail().expanded(crate::detail::Category::Thinking);
@@ -108,6 +152,9 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
         .children(subtitle);
     // A row whose thoughts are all empty is neither expandable nor clickable (`hideDetails`).
     let hold = format!("{key}/head");
+    let fold_row = row_key.map(str::to_owned).or_else(|| crate::disclosure::row_key(key)).unwrap_or_else(|| hold.clone());
+    // Collapse-only fallback for `sweeps_end`: skip walking reasoning text while shut or closing.
+    let hint = if has_details && open { thought_height_hint(parts) } else { 0.0 };
     let trigger = if has_details {
         let a = el().key("arrow").w(16.0).h(24.0).center().child(arrow(p, open));
         trigger
@@ -117,7 +164,7 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
             .hover_group_focus()
             // The triangle fades in under the pointer or keyboard focus (`collapsible.css:26-29`).
             .hover_motion(HOVER_FADE, HOVER_FADE)
-            .on_press_tx(crate::disclosure::set::<S>(key.to_owned(), default_open, hold.clone()))
+            .on_press_tx(crate::disclosure::set_in_row::<S>(key.to_owned(), default_open, fold_row.clone(), hold.clone(), hint))
             .child(if open || hover_none() { a } else { a.group_opacity(0.0, 1.0) })
     } else {
         trigger.role("group")
@@ -135,7 +182,7 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
     }
     let mut c = col().w_full().child(head);
     if (open || closing) && has_details {
-        c = c.child(reasoning_body::<S>(p, key, default_open, hold, parts, closing, fade));
+        c = c.child(reasoning_body::<S>(p, key, default_open, fold_row, hold, hint, parts, closing, fade, 0.0));
     }
     c
 }
@@ -143,15 +190,22 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
 /// Expanded reasoning Markdown hung from the interactive nested rail (`ThoughtRow`,
 /// `timeline-next/tools/thought.tsx:73-83`), shared by standalone/grouped `reasoning_at` and the
 /// unified live `Thinking` status lane in `timeline::tail`.
+///
+/// `top_offset` pulls the section up inside `body_slot` (for example `-3.0` under `TurnTail`'s
+/// 36 pt lane) so a closing `body_slot` (`h(0.0)`) contributes exact `0.0` layout height and
+/// never shortens the row while shutting.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reasoning_body<S: TimelineHost>(
     p: &Pal,
     key: &str,
     default_open: bool,
+    fold_row: String,
     hold: String,
+    hint: f32,
     parts: &[ThoughtPart],
     closing: bool,
     fade: f32,
+    top_offset: f32,
 ) -> El {
     let md = |part: &ThoughtPart| {
         let style = markdown_style(p, p.muted, content_w() - 48.0).body_font(thought_font()).heading_font(1, THOUGHT).heading_font(2, THOUGHT).heading_font(3, THOUGHT).heading_font(4, THOUGHT);
@@ -173,7 +227,8 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
     // rather than trailing it (#1858).
     let fade_in = rune::Transition::asymmetric(rune::Transition::opacity(), rune::Transition::none())
         .springs(rune::SpringPair::new(rune::Spring::new(0.12, 0.0), rune::Spring::NONE));
-    let section = nested_collapsible(p, NESTED_GAP, body, crate::disclosure::collapse::<S>(key.to_owned(), default_open, hold));
+    let section = nested_collapsible(p, NESTED_GAP, body, crate::disclosure::collapse_in_row::<S>(key.to_owned(), default_open, fold_row, hold, hint));
+    let section = if top_offset != 0.0 { section.mt(top_offset) } else { section };
     // Opening fades the whole section in as it folds open; shutting skips the fade, so nothing
     // replays it. The section keeps one wrapper open and closing alike: only its height
     // drops on the press frame (its words stay painted under the row's clip), never its

@@ -310,14 +310,21 @@ pub fn set<S: TimelineHost>(key: String, default_open: bool, hold: String) -> im
 pub fn set_with<S: TimelineHost>(key: String, default_open: bool, hold: String, hint: f32) -> impl Fn(&mut S, &mut Tx) + 'static {
     // The row its body draws in, for the pinned end's sweep cap (recall keeps its height).
     let measured = row_key(&key).unwrap_or_else(|| hold.clone());
+    set_in_row(key, default_open, measured, hold, hint)
+}
+
+/// Like [`set_with`], naming the timeline row (`row`) that owns the folding height when the
+/// disclosure key does not map 1:1 through [`row_key`] (for example, live thinking inside a
+/// `tail-{turn}` row, a thought-only `c-*` group, or a nested `r-*` step inside an open group).
+pub fn set_in_row<S: TimelineHost>(key: String, default_open: bool, row: String, hold: String, hint: f32) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |s: &mut S, tx: &mut Tx| {
         let open = is_open(s, &key, default_open);
         let opening = !open;
-        if springing(s) && !(open && sweeps_end(s, &measured, hint)) {
+        if springing(s) && !(open && sweeps_end(s, &row, hint)) {
             fold_to(s, &key, opening, default_open);
             // Keep following the end while pinned (`anchorTo: "end"`,
             // `packages/app/src/session/timeline/virtualizer.tsx:401-403`).
-            anchor(s, tx, opening, &measured, &hold);
+            anchor(s, tx, opening, &row, &hold);
         } else {
             tx.instant();
             shut_or_open(s, &key, opening, default_open);
@@ -330,11 +337,18 @@ pub fn set_with<S: TimelineHost>(key: String, default_open: bool, hold: String, 
 /// on a disclosure already shut does nothing rather than opening it (#460).
 pub fn collapse<S: TimelineHost>(key: String, default_open: bool, hold: String) -> impl Fn(&mut S, &mut Tx) + 'static {
     let measured = row_key(&key).unwrap_or_else(|| hold.clone());
+    collapse_in_row(key, default_open, measured, hold, 0.0)
+}
+
+/// Like [`collapse`], naming the timeline row (`row`) that owns the folding height and providing
+/// a fallback body-height `hint` when `row` is not recorded in `recall::Marks` (such as nested
+/// `r-*` thoughts inside an open `c-*` group or an unmeasured row).
+pub fn collapse_in_row<S: TimelineHost>(key: String, default_open: bool, row: String, hold: String, hint: f32) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |s: &mut S, tx: &mut Tx| {
         if !is_open(s, &key, default_open) || is_shutting(s, &key) {
             return;
         }
-        if springing(s) && !sweeps_end(s, &measured, 0.0) {
+        if springing(s) && !sweeps_end(s, &row, hint) {
             fold_to(s, &key, false, default_open);
             anchor(s, tx, false, &hold, &hold);
         } else {

@@ -81,7 +81,11 @@ impl RowSpec {
     }
 
     pub(super) fn wrap<S: TimelineHost>(&self, s: &S, el: El) -> El {
-        self.wrap_row(s, None, el)
+        self.wrap_row(s, None, el, None)
+    }
+
+    pub(super) fn wrap_tail<S: TimelineHost>(&self, s: &S, el: El, fold: super::tail::TailFold) -> El {
+        self.wrap_row(s, None, el, Some(fold))
     }
 
     /// A prompt's row: [`Self::wrap`] with its turn heading first, so a reader reaches the
@@ -100,10 +104,10 @@ impl RowSpec {
             .role("heading")
             .level(2)
             .label(turn_words(turn, more, text));
-        self.wrap_row(s, Some(heading), bubble)
+        self.wrap_row(s, Some(heading), bubble, None)
     }
 
-    fn wrap_row<S: TimelineHost>(&self, s: &S, heading: Option<El>, el: El) -> El {
+    fn wrap_row<S: TimelineHost>(&self, s: &S, heading: Option<El>, el: El, tail_fold: Option<super::tail::TailFold>) -> El {
         // The room between two rows is the upper row's, under what it shows (`rhythm`).
         let row = col().w_full().max_w(crate::style::content_w()).pb(self.room_under(s)).children(heading).child(el);
         let row = if matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. }) && s.smooth_timeline() {
@@ -113,14 +117,19 @@ impl RowSpec {
         if self.streaming {
             row.streaming(true).on_growth_settled_tx(crate::working::on_growth_settled::<S>)
         } else if matches!(self.content, RowContent::TurnTail { .. }) {
-            // The running turn's tail glides on the actions spring: the lane's lead and the
-            // footer's room grow and shrink inside the row rather than under the timeline.
-            // When its live thinking disclosure folds shut, clip and feather like any other fold.
-            let closing = s.expanded().touched().any(|(key, _)| key.starts_with("r-") && crate::disclosure::is_shutting(s, key));
-            if closing {
-                row.clip_soft(0.0).fold_glide(crate::disclosure::fold(k)).fold_feather(k.get(&crate::disclosure::FOLD_FEATHER))
-            } else {
-                row.fold_glide(crate::knobs::actions_tail(k))
+            // The running turn's tail glides on the actions spring for normal status/footer
+            // transitions, and on the disclosure fold spring (matching standalone `th-` thoughts)
+            // for as long as its live thinking body is open or shutting.
+            match tail_fold.unwrap_or(super::tail::TailFold::Actions) {
+                super::tail::TailFold::Closing => {
+                    row.clip_soft(0.0).fold_glide(crate::disclosure::fold(k)).fold_feather(k.get(&crate::disclosure::FOLD_FEATHER))
+                }
+                super::tail::TailFold::Open => {
+                    row.fold_glide(crate::disclosure::fold(k)).fold_feather(0.0)
+                }
+                super::tail::TailFold::Actions => {
+                    row.fold_glide(crate::knobs::actions_tail(k))
+                }
             }
         } else if let Some(closing) = self.prompt_fold(s) {
             // A long prompt or a clamped quote folding glides on the fold's own spring, so it

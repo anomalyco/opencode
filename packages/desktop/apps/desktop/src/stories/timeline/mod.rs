@@ -13,6 +13,7 @@ pub(crate) mod selection;
 pub(crate) mod status_move;
 pub(crate) mod submit;
 pub(crate) mod stop;
+pub(crate) mod thinking_toggle;
 pub(crate) mod tool_group;
 pub(crate) mod tool_open;
 pub(crate) mod turn_errors;
