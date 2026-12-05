@@ -104,7 +104,8 @@ const runExit = <A, E>(
   version?: string,
 ) => run(Effect.exit(effect), store, version)
 
-const startData = (data: unknown) => Schema.decodeUnknownSync(Schema.Struct({ runID: Schema.String }))(data)
+const startData = (data: unknown) =>
+  Schema.decodeUnknownSync(Schema.Struct({ runID: Schema.String, failed: Schema.optionalKey(Schema.String) }))(data)
 
 // A slow idempotent tool: its first call waits for good, and a call run again on resume answers.
 const slow = () => {
@@ -937,6 +938,209 @@ describe("execute as a durable tool", () => {
       server.stop(true)
     }
   })
+
+  test("an unconsumed response blocks a suspend without sending the request again", async () => {
+    const store = CodeModeSnapshots.memory()
+    const requests: Array<string> = []
+    const server = Bun.serve({
+      port: 0,
+      fetch: (request) => {
+        requests.push(request.method)
+        return new Response("posted")
+      },
+    })
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    try {
+      const url = `http://127.0.0.1:${server.port}/`
+      const data = startData(
+        await run(
+          phases.start(
+            {
+              code: `const response = await fetch(${JSON.stringify(url)}, { method: "POST", body: "hi" }); await tools.slow({ value: 1 }); return await response.text()`,
+            },
+            context,
+          ),
+          store,
+        ),
+      )
+      await first.called
+      // A held response stays rooted by the script through a collection, unlike one it dropped.
+      Bun.gc(true)
+      const suspended = await runExit(CodeModeTool.suspend(data.runID), store)
+      expect(Exit.isFailure(suspended) && String(Exit.findErrorOption(suspended).pipe(Option.getOrThrow))).toContain(
+        "body is still live",
+      )
+      expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+      // The refused suspend leaves the run and its response alone: no snapshot, no retry of the POST.
+      expect(requests).toEqual(["POST"])
+      await run(phases.cancel(data, context), store)
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("a response whose body was consumed does not block a later suspend", async () => {
+    const store = CodeModeSnapshots.memory()
+    const server = Bun.serve({ port: 0, fetch: () => new Response("posted") })
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    try {
+      const data = startData(
+        await run(
+          phases.start(
+            {
+              code: `const response = await fetch(${JSON.stringify(server.url.href)}); const text = await response.text(); await tools.slow({ value: 1 }); return { text, status: response.status }`,
+            },
+            context,
+          ),
+          store,
+        ),
+      )
+      await first.called
+      expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+      expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
+      const resumed = await run(
+        executeTool(registration("slow", idempotent(unreached)), first.runner).phases.wait(data, context),
+        store,
+      )
+      expect(resumed.output.output).toBe('{"text":"posted","status":200}')
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("a response the script dropped does not block a suspend", async () => {
+    const store = CodeModeSnapshots.memory()
+    const requests: Array<string> = []
+    const server = Bun.serve({
+      port: 0,
+      fetch: (request) => {
+        requests.push(request.method)
+        return new Response("posted")
+      },
+    })
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner, true)
+    try {
+      const url = `http://127.0.0.1:${server.port}/`
+      const data = startData(
+        await run(
+          phases.start(
+            {
+              code: `await fetch(${JSON.stringify(url)}, { method: "POST", body: "hi" }); await tools.slow({ value: 1 }); return 1`,
+            },
+            context,
+          ),
+          store,
+        ),
+      )
+      await first.called
+      // The script no longer holds the response; a handoff must not let its host body block the save.
+      expect(await run(CodeModeTool.suspendAll, store)).toBe(true)
+      expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
+      const resumed = await run(
+        executeTool(registration("slow", idempotent(unreached)), first.runner, true).phases.wait(data, context),
+        store,
+      )
+      expect(resumed.output.output).toBe("1")
+      expect(requests).toEqual(["POST"])
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("a body reader the script still holds blocks a suspend after a collection", async () => {
+    const store = CodeModeSnapshots.memory()
+    const server = Bun.serve({ port: 0, fetch: () => new Response("posted") })
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    try {
+      const data = startData(
+        await run(
+          phases.start(
+            {
+              code: `const reader = (await fetch(${JSON.stringify(server.url.href)})).body.getReader(); await tools.slow({ value: 1 }); return (await reader.read()).value.byteLength`,
+            },
+            context,
+          ),
+          store,
+        ),
+      )
+      await first.called
+      // The script holds only the reader, so its proxy chain is the only thing that can keep the response tracked.
+      Bun.gc(true)
+      const suspended = await runExit(CodeModeTool.suspend(data.runID), store)
+      expect(Exit.isFailure(suspended) && String(Exit.findErrorOption(suspended).pipe(Option.getOrThrow))).toContain(
+        "body is still live",
+      )
+      expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+      await run(phases.cancel(data, context), store)
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("invalid JSON consumes the body, so it does not block a later suspend", async () => {
+    const store = CodeModeSnapshots.memory()
+    const server = Bun.serve({ port: 0, fetch: () => new Response("not json") })
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    try {
+      const data = startData(
+        await run(
+          phases.start(
+            {
+              code: `const response = await fetch(${JSON.stringify(server.url.href)}); try { await response.json() } catch {} await tools.slow({ value: 1 }); return 1`,
+            },
+            context,
+          ),
+          store,
+        ),
+      )
+      await first.called
+      // json() reads the whole body before it rejects, so the response cannot deliver anything after the restart.
+      expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+      expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
+      const resumed = await run(
+        executeTool(registration("slow", idempotent(unreached)), first.runner).phases.wait(data, context),
+        store,
+      )
+      expect(resumed.output.output).toBe("1")
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("calling text on a body a reader already locked does not mark it read", async () => {
+    const store = CodeModeSnapshots.memory()
+    const server = Bun.serve({ port: 0, fetch: () => new Response("posted") })
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    try {
+      const data = startData(
+        await run(
+          phases.start(
+            {
+              code: `const response = await fetch(${JSON.stringify(server.url.href)}); const reader = response.body.getReader(); try { await response.text() } catch {} await tools.slow({ value: 1 }); return 1`,
+            },
+            context,
+          ),
+          store,
+        ),
+      )
+      await first.called
+      Bun.gc(true)
+      const suspended = await runExit(CodeModeTool.suspend(data.runID), store)
+      expect(Exit.isFailure(suspended) && String(Exit.findErrorOption(suspended).pipe(Option.getOrThrow))).toContain(
+        "body is still live",
+      )
+      expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+      await run(phases.cancel(data, context), store)
+    } finally {
+      server.stop(true)
+    }
+  })
 })
 
 describe("suspending every run for a planned handoff", () => {
@@ -1060,7 +1264,7 @@ describe("suspending every run for a planned handoff", () => {
     await first.called
     expect(await run(CodeModeTool.suspendAll, store)).toBe(true)
     expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
-    await run(ServerHandoff.discard, store)
+    await run(CodeModeTool.discardSaved, store)
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
 
@@ -1086,11 +1290,11 @@ describe("suspending every run for a planned handoff", () => {
       )
       await called.promise
       // The endpoint's hook: begin has run, and nothing but this server prepares the scripts. No daemon exists.
-      expect(await run(ServerHandoff.prepare, store)).toBe(true)
+      expect(await run(CodeModeTool.suspendAll, store)).toBe(true)
       expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
     } finally {
       held.resolve(new Response("ok"))
-      await run(ServerHandoff.discard, store)
+      await run(CodeModeTool.discardSaved, store)
     }
   })
 

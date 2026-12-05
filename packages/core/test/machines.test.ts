@@ -1315,3 +1315,124 @@ it.effect("revokes the granted listen when the machine forwarding it goes offlin
     ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
   }),
 )
+
+it.effect("an interrupted remove still closes peer links whenever the machine was removed", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const pro = yield* pairedWith(machines, "pro")
+        let steps = 0
+        for (; steps < 10_000; steps++) {
+          const gpu = yield* pairedWith(machines, `gpu-${steps}`)
+          const sender = yield* driven(machines, gpu.id)
+          const receiver = yield* driven(machines, pro.id)
+          yield* machines.copy({ machine: gpu.id, path: "/a" }, { machine: pro.id, path: "/b" })
+          const link = requestSent(sender.sent, "peer-connect")!.link
+          // Keep `pro` offline during `interruptAfter` so `remove` has no async peer reply to park on.
+          Queue.endUnsafe(receiver.replies)
+          yield* waitUntil(Effect.match(machines.ready(pro.id), { onFailure: () => true, onSuccess: () => false }))
+          const interrupted = yield* interruptAfter(machines.remove(gpu.id), steps)
+          const known = (yield* machines.list()).some((machine) => machine.id === gpu.id)
+          if (!known) {
+            const reconnected = yield* driven(machines, pro.id)
+            yield* waitFor(() => requestSent(reconnected.sent, "peer-close")?.link === link)
+            Queue.endUnsafe(reconnected.replies)
+            yield* waitUntil(Effect.match(machines.ready(pro.id), { onFailure: () => true, onSuccess: () => false }))
+          }
+          if (!interrupted) break
+        }
+        expect(steps).toBeGreaterThan(10)
+        expect(steps).toBeLessThan(10_000)
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("forgets a live close once peer answers without peer-closed, including ok: false", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const pro = yield* pairedWith(machines, "pro")
+
+        // 1. Live `peer-close` answered `ok: true` without `peer-closed` must not replay on reconnect.
+        const gpuA = yield* pairedWith(machines, "gpu-a")
+        const senderA = yield* driven(machines, gpuA.id)
+        const first = yield* driven(machines, pro.id)
+        yield* machines.copy({ machine: gpuA.id, path: "/a" }, { machine: pro.id, path: "/b" })
+        const linkA = requestSent(senderA.sent, "peer-connect")!.link
+        yield* machines.remove(gpuA.id)
+        expect(first.sent.some((message) => message.type === "peer-close" && message.link === linkA)).toBe(true)
+        Queue.endUnsafe(first.replies)
+        yield* waitUntil(Effect.match(machines.ready(pro.id), { onFailure: () => true, onSuccess: () => false }))
+        const second = yield* driven(machines, pro.id, ["peer-close"])
+        yield* Effect.yieldNow
+        expect(second.sent.map((message) => message.type)).not.toContain("peer-close")
+
+        // 2. Live `peer-close` answered `ok: false` (e.g. worker built without Iroh) must also be forgotten.
+        const gpuB = yield* pairedWith(machines, "gpu-b")
+        const senderB = yield* driven(machines, gpuB.id)
+        yield* machines.copy({ machine: gpuB.id, path: "/a" }, { machine: pro.id, path: "/b" })
+        const linkB = requestSent(senderB.sent, "peer-connect")!.link
+        const removing = yield* Effect.forkChild(machines.remove(gpuB.id), { startImmediately: true })
+        yield* waitFor(() => requestSent(second.sent, "peer-close")?.link === linkB)
+        const closeReq = requestSent(second.sent, "peer-close")!
+        Queue.offerUnsafe(second.replies, {
+          type: "peer",
+          req: closeReq.req,
+          ok: false,
+          message: "built without Iroh",
+        })
+        yield* Fiber.join(removing)
+        Queue.endUnsafe(second.replies)
+        yield* waitUntil(Effect.match(machines.ready(pro.id), { onFailure: () => true, onSuccess: () => false }))
+        const third = yield* driven(machines, pro.id)
+        yield* Effect.yieldNow
+        expect(third.sent.map((message) => message.type)).not.toContain("peer-close")
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("replays unanswered closes even when absent from hello.links and forgets them on any peer answer", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const gpu = yield* pairedWith(machines, "gpu")
+        const pro = yield* pairedWith(machines, "pro")
+        const sender = yield* driven(machines, gpu.id)
+        const first = yield* driven(machines, pro.id)
+        yield* machines.copy({ machine: gpu.id, path: "/a" }, { machine: pro.id, path: "/b" })
+        const link = requestSent(sender.sent, "peer-connect")!.link
+        // Cut pro before removing gpu so the peer-close stays queued for pro's next connection.
+        Queue.endUnsafe(first.replies)
+        yield* waitUntil(Effect.match(machines.ready(pro.id), { onFailure: () => true, onSuccess: () => false }))
+        yield* machines.remove(gpu.id)
+        expect(first.sent.map((message) => message.type)).not.toContain("peer-close")
+
+        // Reconnect with no hello.links and answer `ok: false` (e.g. a worker built without Iroh): the close is
+        // still replayed and forgotten once answered, so a subsequent reconnect does not replay it again.
+        const second = yield* driven(machines, pro.id, ["peer-close"])
+        yield* waitFor(() => requestSent(second.sent, "peer-close")?.link === link)
+        const closeReq = requestSent(second.sent, "peer-close")!
+        Queue.offerUnsafe(second.replies, {
+          type: "peer",
+          req: closeReq.req,
+          ok: false,
+          message: "built without Iroh",
+        })
+        yield* Effect.yieldNow
+        Queue.endUnsafe(second.replies)
+        yield* waitUntil(Effect.match(machines.ready(pro.id), { onFailure: () => true, onSuccess: () => false }))
+        const third = yield* driven(machines, pro.id)
+        yield* Effect.yieldNow
+        expect(third.sent.map((message) => message.type)).not.toContain("peer-close")
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)

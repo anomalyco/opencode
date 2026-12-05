@@ -223,15 +223,17 @@ export const layer = (options?: Options) =>
       const recoverToolJob = Effect.fnUntraced(function* (
         background: Job.Background,
         recovery: Exclude<Job.Recovery, { kind: "subagent" }>,
+        /** A Code Mode interruption notice wakes its idle owner, which has no execution left to report it. */
+        notice?: { readonly notices: Notices; readonly resume: boolean },
       ) {
-        const delivered = yield* sessions
+        const delivered = yield* (notice?.notices ?? sessions)
           .synthetic({
             id: background.notificationID,
             sessionID: recovery.sessionID,
             ...restartMessage(background, recovery),
             // Restart notices must not revive idle owners of long-lived background tools.
             // Interrupted executions resume separately after their notices are admitted.
-            resume: false,
+            resume: notice?.resume ?? false,
           })
           .pipe(
             Effect.as(true),
@@ -570,9 +572,18 @@ export const layer = (options?: Options) =>
         session: SessionSchema.Info | undefined,
         call: CodeModeCall | undefined,
         settled: Set<string>,
+        notices: Notices,
       ) {
         yield* discardCodeModeRun(session, recovery.sessionID, background.id, call)
-        const delivered = yield* recoverToolJob(background, recovery)
+        // A running job this boot cannot resume has no execution left to report it, so its interruption notice wakes
+        // an idle non-worker like the job's own delivery would. A worker is never revived, and with the flag off the
+        // notice stays admit-only for every background tool.
+        const resume =
+          background.status === "running" &&
+          session !== undefined &&
+          !CodeModeAgents.isWorkerSession(session) &&
+          (yield* fullCodemode(session.id))
+        const delivered = yield* recoverToolJob(background, recovery, { notices, resume })
         if (call === undefined) return
         settled.add(call.callID)
         if (delivered && call.running) yield* failCodeModeCall(recovery.sessionID, call)
@@ -582,13 +593,14 @@ export const layer = (options?: Options) =>
         background: Job.Background,
         recovery: Extract<Job.Recovery, { kind: "codemode" }>,
         settled: Set<string>,
+        notices: Notices,
       ): Effect.fn.Return<ResumableCodeModeScript | undefined> {
         // This process already resumed the job; its watcher owns the notice. A settled in-memory entry whose notice
         // failed on an earlier sweep is still replayed.
         if ((yield* jobs.get(background.id))?.status === "running") return
         const session = yield* store.get(recovery.sessionID)
         if (!session) {
-          yield* failJob(background, recovery, undefined, undefined, settled)
+          yield* failJob(background, recovery, undefined, undefined, settled, notices)
           return
         }
         // Only a caller cancellation persists a cancelled row; a handoff leaves the row running (or writes none) so
@@ -607,29 +619,32 @@ export const layer = (options?: Options) =>
           ))
         // Settle the part with the notice, so a second crash before the turn resumes cannot report it again.
         if (background.status !== "running" || found === undefined) {
-          yield* failJob(background, recovery, session, found, settled)
+          yield* failJob(background, recovery, session, found, settled, notices)
           return
         }
         const resumed = yield* resumeCodeModeCall(session, found)
         if (resumed._tag !== "Resumed") {
-          yield* failJob(background, recovery, session, found, settled)
+          yield* failJob(background, recovery, session, found, settled, notices)
           return
         }
         return makeResumable({ session, sessionID: recovery.sessionID, background, call: found, resumed })
       })
 
       // Reports a script this boot will not resume and settles its running call as interrupted. The notice ID is the
-      // run's own, so a later boot that still sees the part cannot admit a second one.
+      // run's own, so a later boot that still sees the part cannot admit a second one. A worker's owner waits on its
+      // result, so its notice stays admit-only instead of waking a worker nobody asked for.
       const settleInterruptedCodeModeCall = Effect.fnUntraced(function* (input: {
         readonly sessionID: SessionSchema.ID
         readonly call: CodeModeCall
         readonly notices: Notices
+        readonly resume: boolean
       }): Effect.fn.Return<boolean> {
         const delivered = yield* input.notices
           .synthetic({
             id: CodeModeJob.noticeID(input.call.runID),
             sessionID: input.sessionID,
             ...CodeModeJob.notice({ id: input.call.runID, status: "running" }),
+            resume: input.resume,
           })
           .pipe(
             Effect.as(true),
@@ -688,7 +703,12 @@ export const layer = (options?: Options) =>
               if (resumed._tag === "Unavailable") {
                 // Every snapshot this boot can't resume is discarded through the execute cancel.
                 yield* discardCodeModeRun(session, sessionID, call.runID, call)
-                yield* settleInterruptedCodeModeCall({ sessionID, call, notices })
+                yield* settleInterruptedCodeModeCall({
+                  sessionID,
+                  call,
+                  notices,
+                  resume: !CodeModeAgents.isWorkerSession(session),
+                })
                 return
               }
               resumable.push(
@@ -879,11 +899,7 @@ export const layer = (options?: Options) =>
 
       // Ends the work a dead worker left: its saved execute runs and Code Mode shells. Runs after recovery, so a script
       // this boot took over has already protected the work it still owns.
-      const cleanupDeadWorker = Effect.fnUntraced(function* (
-        sessionID: SessionSchema.ID,
-        notices: Notices,
-        settled: Set<string>,
-      ) {
+      const cleanupDeadWorker = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
         const messages = yield* SessionHistory.incompleteAssistants(db, sessionID).pipe(
           Effect.orElseSucceed(() => [] as ReadonlyArray<SessionMessage.Info>),
         )
@@ -898,13 +914,10 @@ export const layer = (options?: Options) =>
         )
         const session = yield* store.get(sessionID)
         // A call whose script this boot cannot resume is discarded through the execute cancel, which stops the work
-        // its calls had running, and settled once; its notice ID is the run's, so a later boot cannot admit another.
+        // its calls had running, and its part fails without a notice: the session stays asleep.
         for (const call of codeModeCalls(messages).filter((call) => call.running)) {
-          const key = `${sessionID}\0${call.callID}`
-          if (settled.has(key)) continue
-          settled.add(key)
           yield* discardCodeModeRun(session, sessionID, call.runID, call)
-          yield* settleInterruptedCodeModeCall({ sessionID, call, notices })
+          yield* failCodeModeCall(sessionID, call)
         }
         const shell = calls.length > 0 ? yield* shellOf(sessionID) : undefined
         if (shell) {
@@ -1136,8 +1149,6 @@ export const layer = (options?: Options) =>
           const liveCodeModeJobs = new Set<string>()
           // The exact runs this boot takes over, and the session each belongs to.
           const resumedRunSessions = new Map<string, SessionSchema.ID>()
-          const recoveredScriptJobs = new Set<string>()
-          const recoveredScriptSessions = new Set<SessionSchema.ID>()
 
           // A resumed script still waits on the commands its call started. Its part is completed now, so the shell
           // sweep can no longer tell from the part alone that the script is live.
@@ -1151,8 +1162,6 @@ export const layer = (options?: Options) =>
             Effect.forEach(
               backgrounds,
               Effect.fnUntraced(function* (background) {
-                if (recoveredScriptJobs.has(background.id)) return
-                recoveredScriptJobs.add(background.id)
                 const recovery = background.recovery
                 if (recovery.kind !== "codemode") return
                 if (!(yield* recoverable(background))) {
@@ -1163,7 +1172,7 @@ export const layer = (options?: Options) =>
                   if (call !== undefined) protectCodeModeCall(protectedCodeModeCalls, recovery.sessionID, call.callID)
                   return
                 }
-                const script = yield* recoverCodeModeJob(background, recovery, settledCodeModeCalls)
+                const script = yield* recoverCodeModeJob(background, recovery, settledCodeModeCalls, notices)
                 if (script !== undefined) collectScript(script)
               }),
               { discard: true },
@@ -1171,16 +1180,13 @@ export const layer = (options?: Options) =>
           const recoverCodeModeSession = (sessionIDs: Iterable<SessionSchema.ID>) =>
             Effect.forEach(
               sessionIDs,
-              (sessionID) => {
-                if (recoveredScriptSessions.has(sessionID)) return Effect.void
-                recoveredScriptSessions.add(sessionID)
-                return recoverCodeModeCalls(sessionID, notices, pendingIDs).pipe(
+              (sessionID) =>
+                recoverCodeModeCalls(sessionID, notices, pendingIDs).pipe(
                   Effect.tap((scripts) => Effect.sync(() => scripts.forEach(collectScript))),
                   Effect.catch((error) =>
                     Effect.logWarning("failed to resume a Code Mode script", { sessionID, error }),
                   ),
-                )
-              },
+                ),
               { discard: true },
             )
 
@@ -1236,8 +1242,9 @@ export const layer = (options?: Options) =>
             }
             yield* recoverCodeModeJobs(moved)
           }
-          // Dead-worker and shell cleanup now that recovery has taken over what it could.
-          const interruptedCodeModeCalls = new Set<string>()
+          // Dead-worker and shell cleanup now that recovery has taken over what it could. A dead worker is never told
+          // its script was interrupted: the notice would wake it for a turn nobody waits on, so only its part is
+          // settled, which the next boot cannot report again.
           for (const background of deadPending) {
             const recovery = background.recovery
             if (recovery.kind === "codemode") {
@@ -1246,11 +1253,7 @@ export const layer = (options?: Options) =>
               const session = yield* store.get(recovery.sessionID)
               const call = yield* codeModeCallForRun(recovery.sessionID, background.id)
               yield* discardCodeModeRun(session, recovery.sessionID, background.id, call)
-              const key = `${recovery.sessionID}\0${call?.callID}`
-              if (session && call?.running && !interruptedCodeModeCalls.has(key)) {
-                interruptedCodeModeCalls.add(key)
-                yield* settleInterruptedCodeModeCall({ sessionID: recovery.sessionID, call, notices })
-              }
+              if (session && call?.running) yield* failCodeModeCall(recovery.sessionID, call)
             }
             if (recovery.kind === "shell" && background.status === "running") {
               const shell = yield* shellOf(recovery.sessionID)
@@ -1262,19 +1265,19 @@ export const layer = (options?: Options) =>
             }
             yield* jobs.completeBackground(background.notificationID)
           }
-          // An adopted child was removed from both maps, so what remains is what no resumed script waits on.
-          for (const session of deadSessions.values()) {
-            yield* cleanupDeadWorker(session.id, notices, interruptedCodeModeCalls)
-            yield* store.release(session.id)
-          }
-          for (const session of orphanedWorkers.values()) {
-            if (!deadSessions.has(session.id)) yield* cleanupDeadWorker(session.id, notices, interruptedCodeModeCalls)
-            yield* sessions
-              .setMetadata({
-                sessionID: session.id,
-                metadata: CodeModeAgents.closedMetadata(session.id, session.metadata),
-              })
-              .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+          // An adopted child was removed from both maps, so what remains is what no resumed script waits on. Only a
+          // dead session releases its claim, and only an orphaned worker gets the closed marker: a non-worker
+          // descendant of a dead worker tree must not be stamped as one, and an idle worker has no claim to release.
+          for (const session of new Map([...deadSessions, ...orphanedWorkers]).values()) {
+            yield* cleanupDeadWorker(session.id)
+            if (deadSessions.has(session.id)) yield* store.release(session.id)
+            if (orphanedWorkers.has(session.id))
+              yield* sessions
+                .setMetadata({
+                  sessionID: session.id,
+                  metadata: CodeModeAgents.closedMetadata(session.id, session.metadata),
+                })
+                .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
           }
           // Shell, video and directly durable jobs resume after the Code Mode sweep. Recovered children start later
           // still, so their first resume cannot fail on an unsettled shell call of their own.
@@ -1298,12 +1301,16 @@ export const layer = (options?: Options) =>
                 : [],
             ),
           )
+          // A session that is not suspended can still own retained Code Mode shells after its script job ended. A
+          // session can also have both a settled job and a resumable one; only the resumable call's shells are spared.
+          // Code Mode recovery ran first: a call it took over is protected now, and the shell sweep must see the final
+          // status recovery left on its part.
           yield* Effect.forEach(
-            suspended,
+            new Set([...suspended, ...settledCodeModeSessions]),
             (sessionID) =>
-              // Code Mode recovery ran first: a call it took over is protected now, and the shell sweep must see
-              // the final status recovery left on its part.
-              settleBackgroundedCalls(sessionID, notices, reattached).pipe(
+              Effect.suspend(() =>
+                suspended.has(sessionID) ? settleBackgroundedCalls(sessionID, notices, reattached) : Effect.void,
+              ).pipe(
                 Effect.catch((error) =>
                   Effect.logWarning("failed to settle backgrounded shell calls", { sessionID, error }),
                 ),
@@ -1321,24 +1328,6 @@ export const layer = (options?: Options) =>
                   ),
                 ),
               ),
-            { discard: true },
-          )
-          // A session that is not suspended can still own retained Code Mode shells after its script job ended. A
-          // session can also have both a settled job and a resumable one; only the resumable call's shells are spared.
-          yield* Effect.forEach(
-            settledCodeModeSessions,
-            (sessionID) =>
-              suspended.has(sessionID)
-                ? Effect.void
-                : settleCodeModeShells({
-                    sessionID,
-                    protected: protectedCodeModeCalls.get(sessionID),
-                    settled: settledCodeModeCalls,
-                  }).pipe(
-                    Effect.catch((error) =>
-                      Effect.logWarning("failed to settle orphaned Code Mode shells", { sessionID, error }),
-                    ),
-                  ),
             { discard: true },
           )
           // Every script and child is classified and every shell is settled: a resumed script may now wait on its

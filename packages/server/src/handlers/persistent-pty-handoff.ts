@@ -1,4 +1,5 @@
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
+import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Duration, Effect, Exit } from "effect"
 
@@ -20,7 +21,7 @@ export const makePersistentPtyHandoff = Effect.fn("PersistentPtyHandoff.make")(f
   readonly prepare?: () => Effect.Effect<unknown>
   /**
    * Runs when the handoff fails after `prepare` may have saved scripts, cancelling those runs since no next server is
-   * coming. Defaults to the Code Mode handoff's discard.
+   * coming. Defaults to Code Mode's saved-script discard.
    */
   readonly discard?: () => Effect.Effect<void>
   /**
@@ -33,16 +34,17 @@ export const makePersistentPtyHandoff = Effect.fn("PersistentPtyHandoff.make")(f
   // A failed or abandoned handoff leaves no signal and no saved scripts behind, so a retry starts from nothing.
   const reset = Effect.uninterruptible(
     Effect.gen(function* () {
-      // Cancel saved scripts before clearing the signal, so a later handoff starts from nothing.
-      yield* Effect.ignoreCause((input.discard ?? (() => ServerHandoff.discard))())
+      // Clear the signal before cancelling saved scripts: a run released by that cancel settles as failed work
+      // instead of treating the handoff as one the next server will take over.
       yield* Effect.sync(() => input.handoff.clear())
+      yield* Effect.ignoreCause((input.discard ?? (() => CodeModeTool.discardSaved))())
       yield* Effect.suspend(() => invalidate ?? Effect.void)
     }),
   )
   const run = Effect.gen(function* () {
     // Whatever the PTY state, this server is handing its Code Mode scripts to the next one.
     yield* Effect.sync(() => input.handoff.begin())
-    const preparedScripts = yield* (input.prepare ?? (() => ServerHandoff.prepare))()
+    const preparedScripts = yield* (input.prepare ?? (() => CodeModeTool.suspendAll))()
     // Saving Code Mode scripts is what makes the client's budget tight; without that work the daemon may take as long
     // as it did before this signal existed.
     const timeout = input.timeout === undefined ? (preparedScripts === true ? PTY_TIMEOUT : null) : input.timeout

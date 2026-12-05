@@ -42,7 +42,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { eq } from "drizzle-orm"
 import { JobTable } from "@opencode/core/job/sql"
-import { SessionPartTable, SessionTable } from "@opencode/core/session/sql"
+import { SessionInboxTable, SessionPartTable, SessionTable } from "@opencode/core/session/sql"
 import { fakeDaemon } from "./fixture/persistent-pty-daemon"
 import { recordingEnvironmentLayer } from "./fixture/environment"
 import { tempGlobalLayer } from "./fixture/global"
@@ -222,7 +222,10 @@ const codeModeNotices = (sessions: Session.Interface, sessionID: Session.ID) =>
   sessions.context(sessionID).pipe(
     Effect.orDie,
     Effect.map((messages) =>
-      messages.filter((message) => message.type === "synthetic" && message.metadata?.source === "codemode"),
+      messages.filter(
+        (message): message is SessionMessage.Synthetic =>
+          message.type === "synthetic" && message.metadata?.source === "codemode",
+      ),
     ),
   )
 
@@ -262,6 +265,19 @@ const waitFor = <E>(check: () => Effect.Effect<boolean, E>): Effect.Effect<void,
       yield* Effect.sleep(5)
     }
   })
+
+const waitNoJobRow = (db: Database.Interface["db"], jobID: string) =>
+  waitFor(() =>
+    db
+      .select()
+      .from(JobTable)
+      .where(eq(JobTable.id, jobID))
+      .all()
+      .pipe(
+        Effect.orDie,
+        Effect.map((rows) => rows.length === 0),
+      ),
+  )
 
 // A suspend can lose a race with a child's first turn, so retry until the durable call has reached its wait.
 const suspendRun = (store: CodeModeSnapshots.Interface, runID: string) =>
@@ -358,7 +374,17 @@ const backgroundScript = (world: World) =>
         yield* Effect.sleep(5)
       }
     })
-    return { first, one, jobs, jobID, cache: world.cache, before: yield* snapshotCount(world.cache) }
+    return {
+      first,
+      one,
+      jobs,
+      jobID,
+      cache: world.cache,
+      db: world.db,
+      sessions,
+      session,
+      before: yield* snapshotCount(world.cache),
+    }
   })
 
 describe("durable tool calls across a graceful restart", () => {
@@ -469,7 +495,7 @@ describe("durable tool calls across a graceful restart", () => {
 
       Context.get(one, ServerHandoff.Service).begin()
       // begin -> block and save -> the handoff's PTY step. Neither save may stop the other call in the step.
-      expect(yield* ServerHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
+      expect(yield* CodeModeTool.suspendAll.pipe(Effect.provide(one))).toBe(true)
       for (const runID of runIDs) expect(yield* snapshotExists(cache, runID)).toBe(true)
       yield* Scope.close(first, Exit.void)
       for (const runID of runIDs) expect(yield* snapshotExists(cache, runID)).toBe(true)
@@ -517,7 +543,7 @@ describe("durable tool calls across a graceful restart", () => {
 
       Context.get(one, ServerHandoff.Service).begin()
       // start -> block -> save: a call that cannot be detached leaves the run unsaved and gets no snapshot.
-      expect(yield* ServerHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
+      expect(yield* CodeModeTool.suspendAll.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotExists(cache, runID)).toBe(false)
       yield* Scope.close(first, Exit.void)
       // Its call was not saved, so the interrupt cancels it and stops the work it was blocked on.
@@ -574,7 +600,7 @@ describe("durable tool calls across a graceful restart", () => {
       if (runID === undefined) return yield* Effect.die(new Error("no execute run ID"))
 
       Context.get(one, ServerHandoff.Service).begin()
-      expect(yield* ServerHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
+      expect(yield* CodeModeTool.suspendAll.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotExists(cache, runID)).toBe(true)
       // The daemon ticket comes after the save pass, as in the endpoint.
       expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
@@ -591,7 +617,7 @@ describe("durable tool calls across a graceful restart", () => {
     Effect.gen(function* () {
       const { first, one, jobs, jobID, cache, before } = yield* backgroundScript(yield* world)
       Context.get(one, ServerHandoff.Service).begin()
-      expect(yield* ServerHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
+      expect(yield* CodeModeTool.suspendAll.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotCount(cache)).toBe(before + 1)
       // The script's own call ended at the save; its job must stay running for the next server, not become a
       // cancelled notice while this one is still up.
@@ -601,17 +627,25 @@ describe("durable tool calls across a graceful restart", () => {
     }),
   )
 
-  it.live("cancels a saved background script when the handoff fails", () =>
+  it.live("settles a saved background script as failed when the handoff fails", () =>
     Effect.gen(function* () {
-      const { one, jobs, jobID, cache, before } = yield* backgroundScript(yield* world)
+      const { one, jobs, jobID, cache, db, sessions, session, before } = yield* backgroundScript(yield* world)
       Context.get(one, ServerHandoff.Service).begin()
-      expect(yield* ServerHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
+      expect(yield* CodeModeTool.suspendAll.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotCount(cache)).toBe(before + 1)
       expect((yield* jobs.get(jobID))?.status).toBe("running")
-      // No next server is coming: the saved snapshot and its job are cancelled.
-      yield* ServerHandoff.discard.pipe(Effect.provide(one))
+      // No next server is coming: the endpoint clears the signal, then discards the saved snapshot and its job.
+      Context.get(one, ServerHandoff.Service).clear()
+      yield* CodeModeTool.discardSaved.pipe(Effect.provide(one))
       expect(yield* snapshotCount(cache)).toBe(before)
-      yield* waitFor(() => jobs.get(jobID).pipe(Effect.map((job) => job?.status === "cancelled")))
+      yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length === 1))
+      expect((yield* codeModeNotices(sessions, session.id))[0]).toMatchObject({
+        text: expect.stringContaining("Interrupted by server restart."),
+        metadata: { jobID, state: "error" },
+      })
+      // The notice is terminal, so the job and its outbox row are completed rather than left for a later boot.
+      yield* waitNoJobRow(db, jobID)
+      expect(yield* jobs.get(jobID)).toBeUndefined()
     }),
   )
 
@@ -828,19 +862,6 @@ describe("Code Mode scripts across a graceful restart", () => {
       })
       .run()
       .pipe(Effect.orDie)
-
-  const waitNoJobRow = (db: Database.Interface["db"], jobID: string) =>
-    waitFor(() =>
-      db
-        .select()
-        .from(JobTable)
-        .where(eq(JobTable.id, jobID))
-        .all()
-        .pipe(
-          Effect.orDie,
-          Effect.map((rows) => rows.length === 0),
-        ),
-    )
 
   type Script = { readonly callID: string; readonly code: string }
 
@@ -1154,7 +1175,7 @@ describe("Code Mode scripts across a graceful restart", () => {
     }),
   )
 
-  it.live("cancelling a resumed job stops its script and inner work", () =>
+  it.live("cancelling a resumed job stops its script and inner work and delivers its cancelled notice", () =>
     Effect.gen(function* () {
       const built = yield* world
       const gate = yield* Deferred.make<void>()
@@ -1171,12 +1192,16 @@ describe("Code Mode scripts across a graceful restart", () => {
       // The script's inner durable work is stopped and its snapshot and local run are gone.
       expect(tool.cancels).toEqual([{ token: "work-1" }])
       expect(Option.isNone(yield* store.read(runID))).toBe(true)
-      expect((yield* jobs.background(runID))?.status).toBe("cancelled")
       expect(yield* CodeModeTool.suspend(runID).pipe(Effect.provideService(CodeModeSnapshots.Service, store))).toBe(
         false,
       )
       yield* sessions.wait(session.id)
-      expect(yield* codeModeNotices(sessions, session.id)).toHaveLength(0)
+      yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length === 1))
+      expect((yield* codeModeNotices(sessions, session.id))[0]).toMatchObject({
+        metadata: { jobID: runID, state: "cancelled" },
+      })
+      // A caller cancel is a terminal notice, so its outbox row is completed.
+      yield* waitNoJobRow(built.db, runID)
     }),
   )
 
@@ -1273,6 +1298,73 @@ describe("Code Mode scripts across a graceful restart", () => {
       expect(tool.cancels).toEqual([{ token: "work-1" }])
       // The notice settles the running part too, so no later sweep reports the same run again.
       expect((yield* toolParts(sessions, session.id)).filter((part) => part.state.status === "running")).toEqual([])
+    }),
+  )
+
+  // An idle session has no claim left to resume, so its Code Mode interruption notice is the only thing that can
+  // wake it; otherwise it waits in the inbox until the user sends another prompt.
+  it.live("wakes an idle session when a running codemode job's snapshot is missing", () =>
+    Effect.gen(function* () {
+      const built = yield* world
+      const gate = yield* Deferred.make<void>()
+      const { tool, session, calls, store } = yield* bootScript(built, gate)
+      const runID = calls[0]!.runID
+      yield* store.remove(runID)
+      // The turn ended before the crash, so no claim is left for the restart sweep to resume.
+      yield* built.db
+        .update(SessionTable)
+        .set({ time_suspended: null })
+        .where(eq(SessionTable.id, session.id))
+        .run()
+        .pipe(Effect.orDie)
+      yield* insertRecoveryRow(built.db, session.id, runID)
+      const { app, sessions } = yield* bootNext(built, session, tool)
+      yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
+
+      yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length > 0))
+      yield* waitNoJobRow(built.db, runID)
+      const notices = yield* codeModeNotices(sessions, session.id)
+      expect(notices).toHaveLength(1)
+      expect(notices[0]).toMatchObject({
+        text: expect.stringContaining("Interrupted by server restart."),
+        metadata: { jobID: runID, state: "cancelled" },
+      })
+    }),
+  )
+
+  // A worker is never revived by a recovery notice: its owner may still be waiting for it, and its result belongs to
+  // that owner's turn.
+  it.live("does not wake a worker session for a codemode job that cannot resume", () =>
+    Effect.gen(function* () {
+      const built = yield* world
+      const gate = yield* Deferred.make<void>()
+      const { tool, session, calls, store } = yield* bootScript(built, gate, undefined, undefined, true)
+      const runID = calls[0]!.runID
+      // A live handle keeps recovery from classifying the worker as a dead tree, so its job is recovered normally.
+      CodeModeAgents.openWorker(session.id)
+      yield* Effect.addFinalizer(() => Effect.sync(() => CodeModeAgents.releaseWorker(session.id)))
+      yield* store.remove(runID)
+      yield* built.db
+        .update(SessionTable)
+        .set({ time_suspended: null })
+        .where(eq(SessionTable.id, session.id))
+        .run()
+        .pipe(Effect.orDie)
+      yield* insertRecoveryRow(built.db, session.id, runID)
+      const { app, sessions } = yield* bootNext(built, session, tool)
+      yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
+      // Joins a drain if the notice started one; a worker keeps its notice until its own turn takes it.
+      yield* sessions.wait(session.id)
+
+      expect(yield* codeModeNotices(sessions, session.id)).toHaveLength(0)
+      // The notice is still admitted for the worker's own turn to pick up.
+      const admitted = yield* built.db
+        .select({ id: SessionInboxTable.id })
+        .from(SessionInboxTable)
+        .where(eq(SessionInboxTable.session_id, session.id))
+        .all()
+        .pipe(Effect.orDie)
+      expect(admitted).toHaveLength(1)
     }),
   )
 
@@ -1701,6 +1793,111 @@ describe("Code Mode scripts across a graceful restart", () => {
         // The run with no snapshot was reported interrupted, and its child never resumed.
         expect(childTurns.get("B")).toBe(1)
         expect(yield* codeModeNotices(resumed, session.id)).toHaveLength(2)
+      }),
+    30_000,
+  )
+
+  // A resumed agent() child can end its next turn before its own resumed script job does. The job's notice wakes the
+  // child for another turn, so the wait must read that turn instead of closing the child on its interim text.
+  it.live(
+    "waits for a resumed agent() child's own background job before reading its reply",
+    () =>
+      Effect.gen(function* () {
+        const built = yield* world
+        const gate = yield* Deferred.make<void>()
+        const tool = fakeSlow(gate)
+        let parentTurns = 0
+        let childTurns = 0
+        const isChild = (request: LLMRequest) =>
+          JSON.stringify(request.messages).includes("You are a subagent started by a Code Mode script")
+        yield* built.llm.serve((request) => {
+          if (isChild(request)) {
+            childTurns += 1
+            if (childTurns === 1)
+              return TestLLM.toolCall("call-child-execute", "execute", {
+                code: "return await tools.fake_slow({})",
+              })
+            // The resumed turn ends while its own script job still waits on the gate.
+            if (childTurns === 2) return TestLLM.text("Still running", "still running")
+            return TestLLM.text("child-final", "child-final")
+          }
+          // The title and other side calls share this model; only the session's own request offers execute.
+          if (!request.tools.some((item) => item.name === "execute")) return TestLLM.text("Done", "done")
+          parentTurns += 1
+          return parentTurns === 1
+            ? TestLLM.toolCall("call-execute", "execute", {
+                code: 'return await agent("Check the draft", { agent: "general" })',
+              })
+            : TestLLM.text("Done", "done")
+        })
+        const first = yield* Scope.make()
+        const store = yield* built.snapshots(first)
+        const one = yield* built.server(first, true, undefined, undefined, "full_codemode,codemode_agents")
+        const sessions = Context.get(one, Session.Service)
+        const session = yield* create(sessions, built.project)
+        const located = Context.get(one, LocationServiceMap.Service).get(session.location)
+        yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located))
+        yield* tool.register(located, first)
+        yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+        // The child's own script has started and is waiting on the gate.
+        yield* until(() => tool.waits.length === 1)
+        const [child] = (yield* sessions.list({ parentID: session.id })).data
+        if (child === undefined) return yield* Effect.die(new Error("agent() started no child"))
+        const runs = (sessionID: Session.ID) =>
+          toolParts(sessions, sessionID).pipe(
+            Effect.map((parts) =>
+              parts.flatMap((part) => {
+                if (part.name !== "execute" || part.state.status !== "running") return []
+                const data = part.state.data as { runID?: unknown } | undefined
+                return typeof data?.runID === "string" ? [data.runID] : []
+              }),
+            ),
+          )
+        const [parentRun] = yield* runs(session.id)
+        const childRun = (yield* runs(child.id))[0]
+        if (parentRun === undefined || childRun === undefined)
+          return yield* Effect.die(new Error("execute saved no run ID"))
+        expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+        expect(yield* suspendRun(store, childRun)).toBe(true)
+        expect(yield* suspendRun(store, parentRun)).toBe(true)
+        yield* Scope.close(first, Exit.void)
+
+        const second = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+        const two = yield* built.server(second, true, undefined, undefined, "full_codemode,codemode_agents")
+        const resumed = Context.get(two, Session.Service)
+        const next = Context.get(two, LocationServiceMap.Service).get(session.location)
+        yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(next))
+        yield* tool.register(next, second)
+        yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+
+        const childText = () =>
+          resumed.context(child.id).pipe(
+            Effect.orDie,
+            Effect.map((messages) =>
+              messages.flatMap((message) =>
+                message.type === "assistant"
+                  ? message.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+                  : [],
+              ),
+            ),
+          )
+        // The child's resumed script is still waiting on the gate when its interim turn ends.
+        yield* until(() => tool.waits.length === 2)
+        yield* waitFor(() => Effect.map(childText(), (text) => text.includes("Still running")))
+        // The wait has read the interim turn by now. Without waiting for the child's job it closes the child here,
+        // cancelling the script that is still running.
+        yield* sessions.wait(child.id).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+        yield* Effect.sleep(250)
+        expect(tool.cancels).toEqual([])
+        yield* Deferred.succeed(gate, undefined)
+        yield* waitFor(() => Effect.map(codeModeNotices(resumed, session.id), (notices) => notices.length > 0))
+        const notices = yield* codeModeNotices(resumed, session.id)
+        expect(notices).toHaveLength(1)
+        // The parent receives the child's final turn, not the interim text it ended while its script still ran.
+        expect(notices[0]?.text).toContain("child-final")
+        expect(notices[0]?.text).not.toContain("Still running")
+        expect(notices[0]?.metadata).toMatchObject({ jobID: parentRun, state: "completed" })
       }),
     30_000,
   )
