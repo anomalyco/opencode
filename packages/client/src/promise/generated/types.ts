@@ -477,7 +477,9 @@ export type PermissionRule = { action: string; resource: string; effect: Permiss
 
 export type PluginInfo = { id?: PluginID; source: PluginSource; features: PluginFeatures; state: PluginState }
 
-export type AutomationTarget = { session: SessionID; subagent?: never } | { subagent: AgentID; session?: never }
+export type AutomationTarget =
+  | { session: SessionID; subagent?: never; model?: never }
+  | { subagent: AgentID; session?: never; model?: string }
 
 export type SessionForkBoundary =
   | { type: "before"; messageID: SessionMessageID }
@@ -5044,8 +5046,8 @@ export type ExperimentalAutomationCreateInput = {
         readonly type: "prompt"
         readonly prompt: string
         readonly to?:
-          | { readonly session: string; readonly subagent?: never }
-          | { readonly subagent: string; readonly session?: never }
+          | { readonly session: string; readonly subagent?: never; readonly model?: never }
+          | { readonly subagent: string; readonly session?: never; readonly model?: string }
       }
     | { readonly type: "code"; readonly code: string; readonly args?: JsonValue }
     | { readonly type: "shell"; readonly command: string }

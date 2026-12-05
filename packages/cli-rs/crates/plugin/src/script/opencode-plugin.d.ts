@@ -1186,9 +1186,11 @@ declare module "opencode:plugin" {
   export type AutomationTarget = {
     session: SessionID
     subagent?: unknown
+    model?: unknown
   } | {
     subagent: AgentID
     session?: unknown
+    model?: string
   }
 
   /** When it runs: { type: "at", at: "in 20 minutes" | "2026-10-27T09:00" }, { type: "every", every: "1 hour" } or { type: "cron", cron: "0 9 * * 1-5" }, each with an optional tz. Or { type: "event", server, event, args? } for a connected MCP server advertising push delivery. */
