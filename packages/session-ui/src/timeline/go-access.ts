@@ -1,5 +1,7 @@
 import type { SessionMessageAssistant } from "@opencode/client/promise"
 import { GoRefusal } from "@opencode/schema/go-refusal"
+import type { UiI18n } from "@opencode/ui/context/i18n"
+import type { TurnErrorInfo } from "./turn-phase-machine"
 
 /**
  * OpenCode Go refusing for its subscription's standing, when OpenCode Console offers a step: ended, waiting for its
@@ -18,4 +20,19 @@ export function goAccess(message: Pick<SessionMessageAssistant, "error">) {
   if (refusal.reason === "paused") return { kind: "go-paused" as const, resetAt: refusal.resumesAt }
 
   return {}
+}
+
+/** The status line an error row with a `goAccess` kind shows, or undefined for any other row. */
+export function goAccessLine(row: Pick<TurnErrorInfo, "kind" | "resetAt">, i18n: UiI18n) {
+  if (row.kind === "go-ended") return i18n.t("ui.sessionTurn.goAccess.ended")
+
+  if (row.kind === "go-lapsed") return i18n.t("ui.sessionTurn.goAccess.lapsed")
+
+  if (row.kind !== "go-paused") return undefined
+
+  if (row.resetAt === undefined) return i18n.t("ui.sessionTurn.goAccess.pausedUndated")
+
+  return i18n.t("ui.sessionTurn.goAccess.paused", {
+    date: new Intl.DateTimeFormat(i18n.locale(), { month: "short", day: "numeric" }).format(row.resetAt),
+  })
 }
