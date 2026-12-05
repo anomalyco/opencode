@@ -50,4 +50,11 @@ describe("ConfigWatch.plan", () => {
       ),
     ).toContainEqual({ path: directory, type: "entries", names: ["custom.json"] })
   })
+
+  test("applies configured watcher ignores to directory watches", () => {
+    const present = { ...sources, project: [{ path: root, present: true }] }
+    const ignore = [...FSUtil.ignoreGlobs, "plugins/generated"].toSorted()
+    const plan = ConfigWatch.plan(present, ignore)
+    expect(Array.from(plan.values())).toContainEqual({ path: root, type: "directory", ignore })
+  })
 })

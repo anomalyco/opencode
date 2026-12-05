@@ -4,6 +4,7 @@ import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { Host } from "@opencode/plugin/host"
 import { GuiBundle, type Source } from "@opencode/schema/plugin"
 import { createPluginSources } from "@opencode/plugin/source"
+import { Glob } from "@opencode/util/glob"
 import { Hash } from "@opencode/util/hash"
 import { Npm } from "@opencode/util/npm"
 import { Deferred, Effect, FiberSet, PubSub, Schema, Stream } from "effect"
@@ -26,10 +27,17 @@ export const make = Effect.fn("PluginModule.make")(function* () {
   const watched = new Set<string>()
   const watch = Effect.fn("PluginModule.watch")(function* (file: string) {
     if (watched.has(file)) return
+    const target = yield* Effect.promise(() => watchTarget(file))
+    // watcher.ignore covers plugin-directory watches too, so a configured
+    // pattern suppresses the per-file watches a local plugin's import graph adds.
+    const ignore = Config.watcherIgnore(yield* config.entries())
+    if (target.type === "file" && ignored(file, ignore)) return
     watched.add(file)
     const ready = yield* Deferred.make<void>()
-    const target = yield* Effect.promise(() => watchTarget(file))
-    const updates = yield* watcher.subscribe(target, Deferred.succeed(ready, undefined))
+    const updates = yield* watcher.subscribe(
+      target.type === "directory" ? { ...target, ignore } : target,
+      Deferred.succeed(ready, undefined),
+    )
     yield* updates.pipe(
       Stream.runForEach(() => PubSub.publish(changes, undefined)),
       Effect.ensuring(Deferred.succeed(ready, undefined)),
@@ -62,6 +70,19 @@ export const make = Effect.fn("PluginModule.make")(function* () {
 export function source(target: string, version?: string): Source {
   if (path.isAbsolute(target)) return { type: "local", path: target }
   return { type: "package", target, ...(version ? { version } : {}) }
+}
+
+// Patterns are relative to their watched root, while plugin files may sit under
+// a configured directory; try every contiguous path suffix as well.
+function ignored(file: string, ignore: readonly string[]) {
+  const parts = file.split(path.sep)
+  const candidates = [parts.join("/")]
+  for (let start = 1; start < parts.length; start++) {
+    for (let end = start + 1; end <= parts.length; end++) {
+      candidates.push(parts.slice(start, end).join("/"))
+    }
+  }
+  return candidates.some((candidate) => ignore.some((pattern) => Glob.match(pattern, candidate, { dot: true })))
 }
 
 // A missing dependency may have missing parents too. Watch the nearest existing
