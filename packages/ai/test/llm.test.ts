@@ -84,7 +84,7 @@ describe("llm constructors", () => {
     })
 
     expect(Object.getPrototypeOf(request)).toBe(Object.prototype)
-    expect(request.model).toBeInstanceOf(LanguageModel)
+    expect(request.model.kind).toBe("language")
     expect(request.messages[0]).toBeInstanceOf(UserMessage)
     expect(request.system).toEqual([{ type: "text", text: "You are concise." }])
     expect(request.messages[0]?.content).toEqual([{ type: "text", text: "Say hello." }])
@@ -174,7 +174,7 @@ describe("llm constructors", () => {
     })
     const updatedInput = LanguageModel.input(updated)
 
-    expect(updated).toBeInstanceOf(LanguageModel)
+    expect(updated.kind).toBe("language")
     expect(String(updated.id)).toBe("fake-model")
     expect(updated.api).toBe(responsesApi)
     expect(updated.options?.maxTokens).toBe(20)

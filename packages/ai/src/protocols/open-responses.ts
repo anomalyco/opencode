@@ -924,7 +924,7 @@ const mapFinishReason = (event: Event, hasFunctionCall: boolean): FinishReason =
   return hasFunctionCall ? "tool-calls" : "unknown"
 }
 
-export const metadataKey = (model: LLMRequest["model"]) => Api.record(model.api).metadataKey ?? "openresponses"
+export const metadataKey = (model: LLMRequest["model"]) => model.api.metadataKey ?? "openresponses"
 
 export const nativeMetadata = (state: ParserState, metadata: Record<string, unknown>): NativeMetadata => ({
   [state.metadataKey]: metadata,

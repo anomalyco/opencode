@@ -7,7 +7,7 @@ import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAIDecisions } from "../src/protocols/openai-decisions.js"
 import { OpenAIEmbeddings } from "../src/protocols/openai-embeddings.js"
 import { OpenAIImages, type OpenAIImageOptions } from "../src/protocols/openai-images.js"
-import type { LanguageModel } from "../src/schema/index.js"
+import { ModelID, ProviderID, type LanguageModel } from "../src/schema/index.js"
 import { Provider } from "../src/provider.js"
 
 const kind: Api.Kind = OpenAIChat.api.kind
@@ -36,7 +36,14 @@ const both = {
 Api.http(both)
 
 const imageKind: "image" = OpenAIImages.api.kind
-const image: ImageModel<OpenAIImageOptions> = Api.bind(OpenAIImages.api, "p").model({ id: "gpt-image-1" })
+const image: ImageModel<OpenAIImageOptions> = {
+  kind: "image",
+  id: ModelID.make("gpt-image-1"),
+  provider: ProviderID.make("p"),
+  api: OpenAIImages.api,
+}
+// @ts-expect-error a model's kind is its API's
+const misfiled: ImageModel = { ...image, kind: "video" }
 
 const provider = Provider.make({
   id: "p",

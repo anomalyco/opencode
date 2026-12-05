@@ -1,16 +1,18 @@
 import { Effect, Stream } from "effect"
 import { resultEvents, wait, type AwaitOptions, type Job, type Observation, type Status } from "./generation.js"
-import { routeOf, type MediaModel } from "./media-model.js"
+import type { Api } from "./api.js"
+import { routeOf } from "./media-model.js"
+import type { Model } from "./model.js"
 import type { MediaRoute } from "./route/media.js"
 import { AIError, UnsupportedOperationError, type ProviderID } from "./schema/index.js"
 
-/** A media request whose model carries the route that executes it. */
-export interface RoutedRequest<Self extends MediaRoute.MediaRequest, Event, Response> extends MediaRoute.MediaRequest {
-  readonly model: MediaRoute.MediaRequest["model"] & MediaModel<MediaRoute.AnyRoute<Self, Event, Response>, unknown>
+/** A media request: its model's API runs it. */
+export interface ModelRequest extends MediaRoute.MediaRequest {
+  readonly model: Model<Api.MediaKind>
 }
 
 /** `start`, `status`, `result` and `cancel` fail with `UnsupportedOperation` on inline and stream routes. */
-export interface Interface<Req extends RoutedRequest<Req, Event, Response>, Event, Response> {
+export interface Interface<Req extends ModelRequest, Event, Response> {
   readonly generate: (request: Req, options?: AwaitOptions) => Effect.Effect<Response, AIError>
   readonly stream: (request: Req, options?: AwaitOptions) => Stream.Stream<Event | Observation, AIError>
   readonly start: (request: Req) => Effect.Effect<Job, AIError>
@@ -23,6 +25,8 @@ export interface Input<Event, Response> {
   readonly modality: string
   /** A completed response expanded into the streaming event shape. */
   readonly responseEvents: (response: Response) => ReadonlyArray<Event>
+  /** A finished event stream folded into its response, for streamed APIs. */
+  readonly collect: (events: ReadonlyArray<Event>) => Effect.Effect<Response, AIError>
 }
 
 /** `${modality}.${operation}` on a route that is not queued. */
@@ -41,29 +45,30 @@ export const notQueued = (
   })
 
 /** One modality's operations over an executor, dispatching each request on its route's `kind`. */
-export const operations = <Req extends RoutedRequest<Req, Event, Response>, Event, Response>(
+export const operations = <Req extends ModelRequest, Event, Response>(
   execute: MediaRoute.Execute,
   input: Input<Event, Response>,
 ): Interface<Req, Event, Response> => {
+  const routeFor = (model: Req["model"]) => routeOf<Req, Event, Response>(model, input.collect)
   const start = (request: Req) => {
-    const route = routeOf(request.model)
+    const route = routeFor(request.model)
     if (route.kind !== "queued") return Effect.fail(notQueued(input.modality, route, "start"))
     return route.start(request, execute)
   }
   const generation = `${/^[aeiou]/.test(input.modality) ? "an" : "a"} ${input.modality} generation`
   const attach = (model: Req["model"], id: string, operation: string) => {
-    const route = routeOf(model)
+    const route = routeFor(model)
     if (route.kind !== "queued") return Effect.fail(notQueued(input.modality, route, operation))
     return route.attach(model, id, execute)
   }
   return {
     generate: (request, options) => {
-      const route = routeOf(request.model)
+      const route = routeFor(request.model)
       if (route.kind !== "queued") return route.generate(request, execute)
       return start(request).pipe(Effect.flatMap((started) => wait(started, options)))
     },
     stream: (request, options) => {
-      const route = routeOf(request.model)
+      const route = routeFor(request.model)
       if (route.kind === "stream") return route.stream(request, execute)
       if (route.kind === "queued")
         return Stream.unwrap(
@@ -84,8 +89,8 @@ export const operations = <Req extends RoutedRequest<Req, Event, Response>, Even
                 reason: new UnsupportedOperationError({
                   operation: `${input.modality}.cancel`,
                   provider: model.provider,
-                  route: model.route.id,
-                  message: `${model.provider}/${model.route.id} has no way to cancel ${generation}`,
+                  route: model.api.name,
+                  message: `${model.provider}/${model.api.name} has no way to cancel ${generation}`,
                 }),
               }),
             ),

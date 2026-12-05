@@ -1,7 +1,7 @@
 import { Duration, Effect, Schedule, Schema, Stream } from "effect"
 import { Headers, HttpClientRequest, type HttpClientResponse } from "effect/http"
 import { Auth, type AuthInput } from "./auth.js"
-import { Endpoint, type BaseURL } from "./endpoint.js"
+import { Endpoint } from "./endpoint.js"
 import type { Interface } from "./executor-service.js"
 import { RequestExecutor } from "./executor.js"
 import { MediaProtocol } from "./media-protocol.js"
@@ -34,17 +34,6 @@ export type MediaRequest = BaseRequest<{
 
 /** What every HTTP exchange of one generation shares. */
 type Exchange = Pick<MediaRequest, "http">
-
-/** Deployment inputs every media model factory accepts; `Api.bind` fills these from the API's connection. */
-export interface ModelInput {
-  readonly id: string
-  readonly auth: Auth.Definition
-  readonly baseURL?: BaseURL
-  /** Deployment `http` settings every request of the model starts from. */
-  readonly transport?: TransportOptions
-  /** Defaults under each request's `native`. */
-  readonly native?: NativeOptions
-}
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -94,6 +83,8 @@ export interface Composition<Request extends MediaRequest> {
   readonly auth: Auth.Definition
   /** Headers the protocol requires on every call; the model's transport headers win. */
   readonly headers?: Record<string, string>
+  /** Query every call sends; the model's transport query wins. */
+  readonly query?: Record<string, string>
 }
 
 export interface InlineInput<Request extends MediaRequest, Response> extends Composition<Request> {
@@ -353,7 +344,7 @@ const makeTransport = <Request extends MediaRequest>(
   return {
     /** Route and model overlays; `start` additionally merges the request's own. */
     exchange: (model: MediaRequest["model"]): Exchange =>
-      mergeTransport({ http: { headers: input.headers } }, model.transport),
+      mergeTransport({ http: { headers: input.headers, query: input.query } }, model.transport),
     /** POST the protocol body to the route endpoint. */
     submit: Effect.fn("MediaRoute.submit")(function* (
       request: Request,
@@ -365,7 +356,7 @@ const makeTransport = <Request extends MediaRequest>(
       execute: Execute,
     ) {
       yield* rejectUnsupported(input.protocol.id, input.protocol.provider, request, protocol.unsupported)
-      const http = mergeTransport({ http: { headers: input.headers } }, request.model.transport, request).http
+      const http = mergeTransport({ http: { headers: input.headers, query: input.query } }, request.model.transport, request).http
       const timeout = http?.timeout
       const exchange = { http: { ...http, fetch: request.http?.fetch } }
       const native = mergeNativeOptions(request.model.native, request.native)

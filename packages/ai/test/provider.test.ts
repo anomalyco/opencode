@@ -5,8 +5,6 @@ import {
   AI,
   ai,
   AIError,
-  DecisionModel,
-  ImageModel,
   LanguageModel,
   ProviderConfigurationError,
   UnsupportedOperationError,
@@ -62,15 +60,15 @@ describe("Provider.make", () => {
       const provider = local()
       expect(String(provider.id)).toBe("local")
       const chat = provider.model("m")
-      expect(chat).toBeInstanceOf(LanguageModel)
+      expect(chat.kind).toBe("language")
       expect(chat.api.name).toBe("chat-completions")
       expect(chat.api.baseURL).toBe("https://local.test/v1")
       expect(chat.api.metadataKey).toBe("local")
       const responses = provider.model("m", { api: "responses" })
       expect(responses.api.baseURL).toBe("https://responses.test/v1")
       expect(responses.api.metadataKey).toBe("open")
-      expect(provider.image("m", { api: "openai-images" })).toBeInstanceOf(ImageModel)
-      expect(provider.decision("m", { api: "system-one" })).toBeInstanceOf(DecisionModel)
+      expect(provider.image("m", { api: "openai-images" }).kind).toBe("image")
+      expect(provider.decision("m", { api: "system-one" }).kind).toBe("decision")
     }),
   )
 

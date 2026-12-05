@@ -1,8 +1,8 @@
 import { Effect, Schema, Stream } from "effect"
 import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./generation.js"
 import { Media } from "./media.js"
-import { MediaModel, composeQueuedRoute, requestParser } from "./media-model.js"
-import { MediaRoute } from "./route/media.js"
+import { requestParser } from "./media-model.js"
+import { isModel, type Model } from "./model.js"
 import { AIError, NativeMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
 import { AI } from "./ai.js"
 
@@ -10,30 +10,12 @@ import { AI } from "./ai.js"
 // Model
 // ---------------------------------------------------------------------------
 
-export type VideoOptions = MediaModel.Options
+export type VideoOptions = NativeOptions
 
-/** Video generation is always a queued job: submit, then read its status and result by the provider's job ID. */
-export type VideoRoute = MediaRoute.QueuedRoute<VideoRequest, VideoResponse>
+/** A model on a video API: the plain `Model` record of kind `video`. */
+export type VideoModel<Options extends VideoOptions = VideoOptions> = Model<"video", Options>
 
-export class VideoModel<Options extends VideoOptions = VideoOptions> extends MediaModel<VideoRoute, Options> {
-  declare protected readonly _VideoModel: void
-
-  /** A video route's token is the provider's job ID, so `VideoJob.id` is exactly what `status` and `result` take. */
-  static fromRoute<Options extends VideoOptions>(
-    route: MediaModel.QueuedRouteInput<VideoRequest<VideoModel<Options>>, VideoResponse, string>,
-    input: MediaRoute.ModelInput,
-  ) {
-    return new VideoModel<Options>({
-      id: input.id,
-      provider: route.protocol.provider,
-      transport: input.transport,
-      native: input.native,
-      route: composeQueuedRoute(route, input) as VideoRoute,
-    })
-  }
-}
-
-export const VideoModelSchema = Schema.declare((value): value is VideoModel => value instanceof VideoModel, {
+export const VideoModelSchema = Schema.declare((value): value is VideoModel => isModel(value, "video"), {
   expected: "Video.Model",
 })
 

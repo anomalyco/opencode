@@ -123,10 +123,10 @@ export function canCompact(
   target: LanguageModel | { readonly model: LanguageModel },
   options?: { readonly mechanism?: string },
 ) {
-  const model = target instanceof LanguageModel ? target : target.model
-  if (options?.mechanism === "trigger") return Api.record(model.api).compact?.trigger !== undefined
+  const model = "kind" in target ? target : target.model
+  if (options?.mechanism === "trigger") return model.api.compact?.trigger !== undefined
   if (options?.mechanism !== undefined && options.mechanism !== "endpoint") return false
-  return Api.record(model.api).compact?.endpoint !== undefined
+  return model.api.compact?.endpoint !== undefined
 }
 
 export const unsupportedCompaction = (model: LanguageModel, mechanism: string | undefined) => {
@@ -207,7 +207,7 @@ export const label = (model: LanguageModel) => `${model.provider}/${model.api.na
  * sent. A model with no base URL fails here, before any I/O.
  */
 const resolveModel = (request: LLMRequest): Effect.Effect<LLMRequest, AIError> =>
-  Endpoint.resolve({ baseURL: Api.baseURL(Api.record(request.model.api).baseURL, request.model.id), path: "" }).pipe(
+  Endpoint.resolve({ baseURL: Api.baseURL(request.model.api.baseURL, request.model.id), path: "" }).pipe(
     Effect.flatMap(({ baseURL }) => {
       if (baseURL === undefined)
         return Effect.fail(
@@ -215,7 +215,7 @@ const resolveModel = (request: LLMRequest): Effect.Effect<LLMRequest, AIError> =
             reason: new InvalidRequestError({ message: `${label(request.model)} needs a baseURL` }),
           }),
         )
-      if (baseURL === Api.record(request.model.api).baseURL) return Effect.succeed(request)
+      if (baseURL === request.model.api.baseURL) return Effect.succeed(request)
       return Effect.succeed({
         ...request,
         model: LanguageModel.update(request.model, { api: request.model.api.with({ baseURL }) }),
@@ -353,7 +353,7 @@ const prepareRequest = (request: LLMRequest): LLMRequest => {
   const resolved = applyCachePolicy(
     applyEffortUpdates(mapToolUpdates({ ...updated, tools: project(updated.tools) }, project)),
   )
-  const headers = Api.record(resolved.model.api).headers?.({ request: resolved })
+  const headers = resolved.model.api.headers?.({ request: resolved })
   return headers === undefined
     ? resolved
     : { ...resolved, http: { ...resolved.http, headers: { ...headers, ...resolved.http?.headers } } }
@@ -388,7 +388,7 @@ export const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, 
       `Tool choice names "${forced}", which is not one of the request's tools`,
     )
   const resolved = prepareRequest(yield* resolveModel(request))
-  const api = Api.record(resolved.model.api)
+  const api = resolved.model.api
   const body = yield* api.protocol.body.from(resolved)
   const prepared = yield* prepareTransport(api, body, resolved, options)
   return { request: resolved, api, body, prepared }
@@ -463,13 +463,13 @@ export const textOperations = (executor: RequestExecutor.Interface): TextOperati
   function compact(request: LLMRequest, options?: EndpointCompactOptions | TriggerCompactOptions) {
     return Effect.suspend((): Effect.Effect<CompactionResponse | CompactionCheckpointResponse, AIError> => {
       if (options?.mechanism === "trigger" && canCompact(request, options)) {
-        const trigger = Api.record(request.model.api).compact.trigger
+        const trigger = request.model.api.compact.trigger
         return resolveModel(request).pipe(
           Effect.flatMap((resolved) => trigger(prepareRequest(resolved), executor, options)),
         )
       }
       if ((options?.mechanism === undefined || options.mechanism === "endpoint") && canCompact(request)) {
-        const compactEndpoint = Api.record(request.model.api).compact.endpoint
+        const compactEndpoint = request.model.api.compact.endpoint
         return resolveModel(request).pipe(
           Effect.flatMap((resolved) => compactEndpoint(prepareRequest(resolved), executor, options)),
         )
