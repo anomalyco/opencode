@@ -1702,3 +1702,62 @@ test("a steer moves a blocking shell to the background after its admission, so t
   expect(mock.log).toEqual(["prompt:steer", "background"])
   await transcript.screenshot({ path: testInfo.outputPath("steer-delivered.png") })
 })
+
+test("Escape outside the composer stops the session once a menu or a quote has taken the key it needed", async ({
+  page,
+}) => {
+  const mock = createQueueMock(
+    [],
+    [
+      { id: "msg_queue_escape", type: "user", text: "Survey the repository", time: { created: 1 } },
+      {
+        id: "msg_queue_escape_answer",
+        type: "assistant",
+        agent: "build",
+        model: { id: "queue-model", providerID: "opencode" },
+        content: [{ type: "text", text: "Surveying it now" }],
+        time: { created: 2 },
+      },
+    ],
+  )
+
+  const view = await openQueue(page, mock)
+  // Each interrupt is labelled with the step whose Escape sent it.
+  const phase = { current: "menu" }
+  const interrupts: string[] = []
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.endsWith(`/${sessionID}/interrupt`)) interrupts.push(phase.current)
+  })
+  const row = userRow(page, "msg_queue_escape")
+
+  const menu = await openUserMessageMenu(page, row)
+  await expect(menu).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(menu).toHaveCount(0)
+  await expect(view.input).not.toBeFocused()
+
+  // Focus is back on the menu's button, which has no use for Escape.
+  phase.current = "button"
+  await page.keyboard.press("Escape")
+  await expect.poll(() => interrupts).toEqual(["button"])
+
+  phase.current = "quote"
+  await row.locator('[data-slot="user-message-text"]').evaluate((text) => {
+    const range = document.createRange()
+    range.selectNodeContents(text)
+    window.getSelection()?.removeAllRanges()
+    window.getSelection()?.addRange(range)
+  })
+  const toolbar = page.getByRole("toolbar", { name: "Quote selection" })
+  await expect(toolbar).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(toolbar).toHaveCount(0)
+
+  // With nothing focused, as after a click in the conversation.
+  phase.current = "page"
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  })
+  await page.keyboard.press("Escape")
+  await expect.poll(() => interrupts).toEqual(["button", "page"])
+})

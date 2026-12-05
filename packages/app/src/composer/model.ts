@@ -3,12 +3,13 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import type { ReferenceInfo, SessionInfo } from "@opencode/client/promise"
 import type { Links, MountedSession } from "@opencode/plugin/gui"
 import { createComponent, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
+import { makeEventListener } from "@solid-primitives/event-listener"
 import { Predicate } from "effect"
 import type { ComposerSuggestion } from "./types"
 import { createComposerEditor, type ComposerEditorModel } from "./editor/interaction"
 import { selectionFromLines, type SelectedLineRange, useFile } from "@/workspaces/files/model"
 import { useComments } from "@/composer/comments"
-import { useCommand } from "@/shell/commands/command"
+import { isEditableTarget, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { orderedSpeeds } from "@/providers/models/speed"
 import { usePluginHost } from "@/runtime/plugin/host"
@@ -355,6 +356,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   })
 
   const submitView = createMemo(() => composerSubmitView(submission.state()))
+  const stoppable = () => adapter.working() || submitView().held
 
   const commentSendable = () =>
     available() && !adapter.controls().model.loading && submitView().canSubmit && !options?.queue?.undoing()
@@ -654,7 +656,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       keybind: "escape,ctrl+g",
       editable: true,
       target: editorElement,
-      disabled: !adapter.working() && !submitView().held,
+      disabled: !stoppable(),
       // An open list, a queued prompt being edited and shell mode each take the key first in the editor.
       skip: (event) =>
         isComposerPopoverOpen(controller.state) ||
@@ -662,6 +664,24 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       onSelect: () => void submission.stop(),
     },
   ])
+
+  // Outside the editor, Stop's keys stop only once they reach the window unclaimed: a menu, a dialog, a text field or
+  // anything else that answers Escape takes them first.
+  makeEventListener(window, "keydown", (event) => {
+    const target = event.composedPath()[0]
+
+    if (event.defaultPrevented || dialog.active || command.suspended() || !stoppable()) return
+
+    if (
+      isEditableTarget(target) ||
+      (target instanceof Element && target.closest("[data-owns-escape], [data-prevent-autofocus]"))
+    )
+      return
+
+    if (!command.matches("prompt.stop", event)) return
+    event.preventDefault()
+    void submission.stop()
+  })
 
   // SAFETY: the `model` getter defined on the controller above completes `ComposerModel`.
   return controller as ComposerModel
