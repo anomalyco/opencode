@@ -67,6 +67,8 @@
 
 /* The popover a pill opens, just above it. */
 [data-composer-pill-panel] {
+  /* The popper copies this element's computed z-index onto its positioner, so the layer is set here. */
+  z-index: 70;
   max-width: calc(100vw - 56px);
   border: 0.5px solid transparent;
   border-radius: 10px;
