@@ -38,8 +38,46 @@ import { VideoModel } from "./video.js"
 
 export type { BaseURL } from "./route/endpoint.js"
 
+/**
+ * By what a model does with an API: the accessor providers build its models with, the API's record, the view models and
+ * providers show of it, and the model it builds (options erased). Kind-indexed types and dispatch all derive from it.
+ */
+export interface KindMap {
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+  readonly language: Entry<"model", Language, LanguageApi<string, any, any>, LanguageModel<any, any>>
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+  readonly image: MediaEntry<"image", ImageModel<any>>
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+  readonly speech: MediaEntry<"speech", SpeechModel<any>>
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+  readonly transcription: MediaEntry<"transcription", TranscriptionModel<any>>
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+  readonly video: MediaEntry<"video", VideoModel<any>>
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+  readonly decision: Entry<"decision", Decision<string, any>, DecisionApi<string, any>, DecisionModel<any>>
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+  readonly embedding: Entry<"embedding", Embedding<string, any>, EmbeddingApi<string, any>, EmbeddingModel<any>>
+}
+
+interface Entry<Accessor, Record, View, Model> {
+  readonly accessor: Accessor
+  readonly api: Record
+  readonly view: View
+  readonly model: Model
+}
+
+// oxlint-disable-next-line typescript-eslint/no-explicit-any
+type MediaEntry<K extends MediaKind, Model> = Entry<K, Media<string, K, any>, MediaApi<string, K, any>, Model>
+
 /** What a model does with an API. Each verb binds a model to an API of its kind. */
-export type Kind = "language" | "image" | "speech" | "transcription" | "video" | "embedding" | "decision"
+export type Kind = keyof KindMap
+
+/** Runs the handler for `kind` on its API. Handlers cover every kind, so none can be left out. */
+export const matchKind = <K extends Kind, R extends { readonly [P in Kind]: unknown }>(
+  kind: K,
+  api: KindMap[K]["api"],
+  handlers: { readonly [P in Kind]: (api: KindMap[P]["api"]) => R[P] },
+): R[K] => handlers[kind](api)
 
 /**
  * Where one host serves an API and how it authenticates: what `with` sets on any API. `baseURL` is a string, or an
@@ -118,15 +156,7 @@ export interface EmbeddingApi<Name extends string = string, Options extends Embe
 }
 
 /** Any API, as models and providers show it. */
-export type AnyApi =
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  | LanguageApi<string, any, any>
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  | MediaApi<string, MediaKind, any>
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  | DecisionApi<string, any>
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  | EmbeddingApi<string, any>
+export type AnyApi = KindMap[Kind]["view"]
 
 /** What public types show of an API. */
 export type Public<A> =
@@ -201,20 +231,10 @@ export interface Http<
   readonly with: <Next extends NativeOptions = Options>(patch: LanguagePatch) => Http<Name, Compact, Body, Next>
 }
 
-/** The model each media kind binds to; a media API's requests carry one. */
-export interface MediaModels {
-  // Options are erased here; `bind` returns the model type the API's protocol names.
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly image: ImageModel<any>
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly speech: SpeechModel<any>
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly transcription: TranscriptionModel<any>
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly video: VideoModel<any>
-}
+export type MediaKind = "image" | "speech" | "transcription" | "video"
 
-export type MediaKind = keyof MediaModels
+/** The model each media kind binds to; a media API's requests carry one. */
+export type MediaModels = { readonly [K in MediaKind]: KindMap[K]["model"] }
 
 /** What `with` sets on a media, decision or embedding API. Headers merge over the API's. */
 export interface MediaPatch extends Connection {
@@ -322,12 +342,13 @@ export function record<
   // oxlint-disable-next-line typescript-eslint/no-explicit-any
 ): Http<Name, Compact, any, Options>
 export function record(api: AnyApi): Any
+export function record<K extends Kind>(api: KindMap[K]["view"]): KindMap[K]["api"]
 export function record(api: AnyApi): Any {
   // Every API is built by `http` or `make`, so the view is the record itself.
   return api as Any
 }
 
-/** A media API's models: the provider they report and the models it builds. */
+/** A media, decision or embedding API's models: the provider they report and the models it builds. */
 export interface MediaBinding<Model> {
   readonly provider: ProviderID
   readonly model: (input: {
@@ -339,15 +360,7 @@ export interface MediaBinding<Model> {
   }) => Model
 }
 
-/** A JSON API's models: the provider they report and the models it builds. */
-export interface JsonBinding<Model> {
-  readonly provider: ProviderID
-  readonly model: (input: {
-    readonly id: string
-    readonly transport?: TransportOptions
-    readonly native?: NativeOptions
-  }) => Model
-}
+export type JsonBinding<Model> = MediaBinding<Model>
 
 export type HttpInput<Name extends string, Compact, Body, Frame, Event, State> = {
   readonly name: Name
@@ -551,10 +564,7 @@ export function bind<Request extends MediaRoute.MediaRequest>(
 ): MediaBinding<Request["model"]>
 export function bind(api: Decision, provider: string): JsonBinding<DecisionModel>
 export function bind(api: Embedding, provider: string): JsonBinding<EmbeddingModel>
-export function bind(
-  api: Media | Decision | Embedding,
-  provider: string,
-): MediaBinding<MediaModels[MediaKind]> | JsonBinding<DecisionModel> | JsonBinding<EmbeddingModel> {
+export function bind(api: Media | Decision | Embedding, provider: string): MediaBinding<KindMap[Kind]["model"]> {
   if (api.kind === "decision") return decision(api, provider)
   if (api.kind === "embedding") return embedding(api, provider)
   return media(api, provider)
