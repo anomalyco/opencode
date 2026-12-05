@@ -91,10 +91,11 @@ const finish = (
       yield* Deferred.done(result, bounded)
       if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
         // A handoff that saved this script leaves it to the next server, which resumes it and reports how it ended.
-        // Settling the job here would publish it as cancelled while this server is still up; a failed handoff releases
-        // the job to settle cancelled. Parking stays interruptible, so a stop of this server's own can end it.
+        // Settling the job here would publish it as cancelled while this server is still up. Parking only returns when
+        // a failed handoff released the job, since a stop of this server's own interrupts the parking fiber; no next
+        // server will report this script, so settle it as failed rather than leaving its notice to a restart.
         yield* restore(CodeModeTool.parkSaved(id))
-        return yield* Effect.failCause(exit.cause)
+        return yield* Effect.fail(new Error("Interrupted by server restart."))
       }
       const text = Exit.isFailure(bounded)
         ? Cause.pretty(bounded.cause)
@@ -124,8 +125,9 @@ const deliver = (input: {
 }) =>
   Effect.gen(function* () {
     const { info } = yield* input.jobs.wait({ id: input.id })
-    // Session removal or worker teardown cancels the job and removes its outbox row.
-    if (!info || info.status === "cancelled") return
+    // Session removal or worker teardown cancels the job and removes its outbox row. A quiet cancel maps its info to
+    // none; a caller cancel is reported here like any other outcome.
+    if (!info) return
     const closed =
       input.closed === undefined ? input.worker && !CodeModeAgents.isOpenWorker(input.sessionID) : yield* input.closed
     if (CodeModeAgents.isStopping(input.sessionID) || closed) {

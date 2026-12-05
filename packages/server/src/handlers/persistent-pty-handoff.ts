@@ -33,9 +33,10 @@ export const makePersistentPtyHandoff = Effect.fn("PersistentPtyHandoff.make")(f
   // A failed or abandoned handoff leaves no signal and no saved scripts behind, so a retry starts from nothing.
   const reset = Effect.uninterruptible(
     Effect.gen(function* () {
-      // Cancel saved scripts before clearing the signal, so a later handoff starts from nothing.
-      yield* Effect.ignoreCause((input.discard ?? (() => ServerHandoff.discard))())
+      // Clear the signal before cancelling saved scripts: a run released by that cancel settles as failed work
+      // instead of treating the handoff as one the next server will take over.
       yield* Effect.sync(() => input.handoff.clear())
+      yield* Effect.ignoreCause((input.discard ?? (() => ServerHandoff.discard))())
       yield* Effect.suspend(() => invalidate ?? Effect.void)
     }),
   )
