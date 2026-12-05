@@ -32,6 +32,38 @@ pub(crate) fn is_paste_key(ev: &KeyEvent) -> bool {
     primary_v || shift_insert
 }
 
+/// Restores pointer-style focus (no keyboard focus ring) to the composer when the window regains
+/// focus and no control, text selection, panel, menu, popover, or dialog owns it (`#2518`).
+/// Keeps the composer's existing caret position and selection intact.
+pub(crate) fn restore_focus_on_window_return(s: &mut App, tx: &mut Tx) {
+    if s.composer.focused
+        || tx.focused().is_some()
+        || tx.text_selection().is_some()
+        || tx.virtual_document_selection().is_some()
+        || s.window.is_settings()
+        || s.fixture_run.stage.is_some()
+        || !crate::auto_focus_composer(tx)
+        || !s.takes_stray_keys()
+        || !s.composer_mounted()
+        || s.kernel.slots.get(&crate::add_menu::ADD_MENU).open()
+        || s.kernel.slots.get(&crate::find::FIND).is_open()
+        || s.kernel.slots.get(&crate::suggestions::SUGGEST).state.is_open()
+        || s.kernel.slots.get(&crate::quote::QUOTE).comment.key().is_some()
+        || s.kernel.slots.get(&crate::line_comments::LINE_COMMENTS).active_card.is_some()
+        || !matches!(s.plugins.overlay, crate::plugin_host::Overlay::Closed)
+        || crate::plugin_host::services::ui::any_dialog_open(s)
+        || (s.narrow()
+            && (s.layout.narrow.tabs.is_open()
+                || s.layout.narrow.more.is_open()
+                || s.narrow_view() != crate::narrow::CONVERSATION))
+    {
+        return;
+    }
+    tx.instant();
+    s.composer.focused = true;
+    tx.focus("prompt", false);
+}
+
 /// Runs last in `keys::on_key`; true when the key went to the composer.
 pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.takes_stray_keys() {
@@ -207,6 +239,19 @@ impl App {
             && !crate::deep_links::asking(self)
             && !self.question_shown()
             && !self.dock_shown()
+    }
+
+    /// Whether the active route renders the composer instead of a server/session cover panel.
+    fn composer_mounted(&self) -> bool {
+        match &*self.route {
+            crate::Route::Draft(id) => self
+                .tab(id)
+                .is_none_or(|t| crate::view::server_unavailable::cover(&t.server).is_none()),
+            crate::Route::Session { id, .. } => {
+                crate::session_state::view(self, id) == crate::session_state::View::Session
+            }
+            crate::Route::Home | crate::Route::Automations => false,
+        }
     }
 
     /// Focuses the composer with its caret at the end, unless it already has focus (a second

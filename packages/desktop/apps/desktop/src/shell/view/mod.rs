@@ -172,7 +172,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         })
         .on_key_up(|s: &mut App, ev, tx| crate::dictation::key_up(s, ev, tx))
         .on_window_focus(|s: &mut App, focused, tx| {
-            s.plugins.window_blurred.set(!focused);
+            let was_blurred = s.plugins.window_blurred.replace(!focused);
             if !focused {
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
                 #[cfg(not(target_arch = "wasm32"))]
@@ -183,7 +183,12 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 crate::tabs::sections::window_left(s, tx);
                 crate::panels::release_strip_width_holds(s);
             }
-            if focused { crate::launch::network_available(s, tx); }
+            if focused {
+                crate::launch::network_available(s, tx);
+                if was_blurred {
+                    crate::type_to_compose::restore_focus_on_window_return(s, tx);
+                }
+            }
             // The coordinator's `tip` opens on the window's `focus`.
             crate::tips::on_focus(s, focused);
         })
