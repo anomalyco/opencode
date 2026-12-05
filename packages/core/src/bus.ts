@@ -16,6 +16,7 @@ import { SessionEvent } from "@opencode/schema/session-event"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
 import type { SessionID } from "@opencode/schema/session-id"
 import { AbsolutePath } from "@opencode/schema/schema"
+import { isRecord } from "@opencode/util/record"
 
 export type Subscriber<D extends Event.Definition = Event.Definition> = (event: Event.Payload<D>) => Effect.Effect<void>
 export type Unsubscribe = Effect.Effect<void>
@@ -82,6 +83,16 @@ const requireAggregateID = (type: string, aggregate: string, data: unknown) => {
 const decodeStoredData = (definition: Event.DurableDefinition, data: unknown) =>
   Schema.decodeUnknownSync(definition.data)(SessionLegacy.event(definition.type, data))
 
+// Durable event rows have no envelope column. Keep metadata alongside the encoded payload so
+// replay can rebuild message metadata even if the assistant never reached a terminal event.
+const encodeStoredData = (definition: Event.DurableDefinition, event: Event.Payload) => {
+  const data = Schema.encodeUnknownSync(definition.data)(event.data) as Record<string, unknown>
+  return event.metadata === undefined ? data : { ...data, $metadata: event.metadata }
+}
+
+const storedMetadata = (event: SerializedEvent) =>
+  isRecord(event.data.$metadata) ? { metadata: event.data.$metadata } : {}
+
 const decodeSerializedEvent = (event: SerializedEvent): Event.Payload => {
   const definition = Durable.get(event.type)
   if (!definition?.durable) {
@@ -91,6 +102,7 @@ const decodeSerializedEvent = (event: SerializedEvent): Event.Payload => {
     id: event.id,
     created: event.created ?? 0,
     type: definition.type,
+    ...storedMetadata(event),
     durable: envelope(event.aggregateID, event.seq, definition.durable.version),
     data: decodeStoredData(definition, event.data),
   }
@@ -338,8 +350,7 @@ export function configured(options?: Options) {
                           .get()
                           .pipe(Effect.orDie)
                         const latest = row?.seq ?? -1
-                        const encode = () =>
-                          Schema.encodeUnknownSync(definition.data)(event.data) as Record<string, unknown>
+                        const encode = () => encodeStoredData(definition, event)
                         if (input?.strictOwner && row?.ownerID && row.ownerID !== input.ownerID) {
                           yield* Effect.die(
                             new InvalidDurableEventError({
@@ -635,10 +646,7 @@ export function configured(options?: Options) {
                                 seq,
                                 created: event.created,
                                 type: versionedType(item.definition.type, item.definition.durable.version),
-                                data: Schema.encodeUnknownSync(item.definition.data)(item.event.data) as Record<
-                                  string,
-                                  unknown
-                                >,
+                                data: encodeStoredData(item.definition, item.event),
                               })
                           }
                           yield* db
@@ -685,6 +693,7 @@ export function configured(options?: Options) {
                   id: event.id,
                   created: event.created ?? 0,
                   type: definition.type,
+                  ...storedMetadata(event),
                   data: decodeStoredData(definition, event.data),
                 } as Event.Payload
                 const committed = yield* commitDurableEvent(definition, payload, {

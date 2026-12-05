@@ -72,6 +72,8 @@ export type Outcome =
 
 export interface Interface extends State.Transformable<Editor> {
   readonly compact: (trigger: Trigger) => Effect.Effect<Outcome>
+  /** Context token threshold at which automatic compaction triggers for `contextSize`, or undefined when auto is off. */
+  readonly autoCeiling: (contextSize: number) => number | undefined
   /**
    * Starts a background summary when the context nears the threshold. Never waits for it. Loads `context` only when
    * background summaries are on. `estimate`, when given, is `estimatePrompt` of the loaded context.
@@ -980,6 +982,12 @@ export const layer = Layer.effect(
     return Service.of({
       transform: state.transform,
       reload: state.reload,
+      autoCeiling: (contextSize) => {
+        const settings = state.get()
+        if (!settings.auto || contextSize <= 0) return undefined
+        const ceiling = calculateCeiling({ context: contextSize, output: 0 }, settings.buffer)
+        return Number.isFinite(ceiling) ? ceiling : undefined
+      },
       // A manual compaction settles through its `/compact` inbox item, which the runner owns.
       compact: (trigger) =>
         compact(trigger).pipe(

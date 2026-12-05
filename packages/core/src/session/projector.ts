@@ -31,6 +31,9 @@ import { AbsolutePath, RelativePath } from "../schema.js"
 import type { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
 import { ProjectTable } from "../project/sql.js"
+import { KVTable } from "../kv/sql.js"
+import { legacyMappingKey, mappingPrefix } from "./acp/mapping.js"
+import { prefixEnd } from "../kv.js"
 
 type DatabaseService = Database.Interface["db"]
 type MessageEvent = Exclude<
@@ -1033,7 +1036,19 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
       })
     case SessionEvent.Deleted.type:
       return Effect.gen(function* () {
+        const prefix = mappingPrefix(event.data.sessionID)
+        const end = prefixEnd(prefix)
         yield* SessionBlob.releaseSession(db, event.data.sessionID)
+        yield* db
+          .delete(KVTable)
+          .where(
+            or(
+              eq(KVTable.key, legacyMappingKey(event.data.sessionID)),
+              and(gte(KVTable.key, prefix), end === undefined ? undefined : lt(KVTable.key, end)),
+            ),
+          )
+          .run()
+          .pipe(Effect.orDie)
         yield* db.delete(SessionTable).where(eq(SessionTable.id, event.data.sessionID)).run().pipe(Effect.orDie)
       })
     case SessionEvent.AgentSelected.type:

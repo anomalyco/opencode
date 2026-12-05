@@ -59,7 +59,10 @@ export interface Interface {
   readonly get: (sessionID: Session.ID) => Effect.Effect<Session.Info | undefined>
   readonly list: (input?: ListInput) => Effect.Effect<Session.Info[]>
   readonly messages: (input: MessagesInput) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
-  readonly context: (sessionID: Session.ID) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
+  readonly context: (
+    sessionID: Session.ID,
+    boundary?: SessionHistory.Boundary,
+  ) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   /** The model the Session's latest assistant message ran on, read without loading the message. */
   readonly lastModel: (sessionID: Session.ID) => Effect.Effect<Model.Ref | undefined>
   /**
@@ -210,7 +213,9 @@ const layer = Layer.effect(
           LiveText.overlay(LiveToolMetadata.overlay(message)),
         )
       }),
-      context: Effect.fn("SessionStore.context")((sessionID) => SessionHistory.load(db, sessionID, "latest")),
+      context: Effect.fn("SessionStore.context")((sessionID, boundary = "latest") =>
+        SessionHistory.load(db, sessionID, boundary),
+      ),
       lastModel: Effect.fn("SessionStore.lastModel")(function* (sessionID) {
         const row = yield* db
           .select({ model: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.model')` })
