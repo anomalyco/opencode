@@ -170,7 +170,7 @@ export function canSearchPickerInput(input: string, context: PickerComboboxConte
 
   if (!context.root) return true
 
-  return input.replace(/\/+$/, "") !== displayPickerPath(context.root, input, context.home).replace(/\/+$/, "")
+  return input.replace(/[\\/]+$/, "") !== displayPickerPath(context.root, input, context.home).replace(/[\\/]+$/, "")
 }
 
 export function pickerComboboxView(state: PickerComboboxState) {
@@ -215,9 +215,8 @@ function key(
     const match = items[state.active ?? 0] ?? items[0]!
 
     if (match.type === "file") return handled(choose(state, match, context))
-    const value = displayPickerPath(match.absolute, state.input, context.home)
 
-    return handled(withInput(state, value.endsWith("/") ? value : value + "/", context, []))
+    return handled(withInput(state, displayInputDirectory(match.absolute, context.home), context, []))
   }
 
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
