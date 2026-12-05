@@ -2,7 +2,7 @@ import { chmod } from "node:fs/promises"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { describe, expect } from "bun:test"
-import { Clock, Effect, Schedule, Schema } from "effect"
+import { Duration, Clock, Effect, Schedule, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
@@ -219,14 +219,18 @@ const eventually = <A, R>(effect: Effect.Effect<A, never, R>, predicate: (value:
   )
 
 // Lets real Azure answers arrive between TestClock steps, so retries and the 10 minute refresh need no real waiting.
-const eventuallyOnClock = <A, R>(effect: Effect.Effect<A, never, R>, predicate: (value: A) => boolean) =>
+const eventuallyOnClock = <A, R>(
+  effect: Effect.Effect<A, never, R>,
+  predicate: (value: A) => boolean,
+  step: Duration.Input = "500 millis",
+) =>
   Effect.gen(function* () {
     const deadline = performance.now() + 15_000
     while (performance.now() < deadline) {
       const value = yield* effect
       if (predicate(value)) return value
       yield* TestClock.withLive(Effect.sleep("1 millis"))
-      yield* TestClock.adjust("500 millis")
+      yield* TestClock.adjust(step)
     }
     return yield* Effect.die(new Error("Timed out waiting for value"))
   })
@@ -451,7 +455,7 @@ describe("AzurePlugin discovery", () => {
       state.paged = true
       yield* TestClock.adjust("10 minutes")
       const pages = Effect.sync(() => azure.requests.filter((request) => request.path.startsWith("/page-2")).length)
-      yield* eventuallyOnClock(pages, (count) => count === 4)
+      yield* eventuallyOnClock(pages, (count) => count === 4, "10 seconds")
       yield* Effect.repeat(
         TestClock.withLive(Effect.sleep("1 millis")).pipe(Effect.andThen(TestClock.adjust("500 millis"))),
         { times: 3 },

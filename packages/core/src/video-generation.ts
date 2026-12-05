@@ -15,7 +15,7 @@ import { Model } from "@opencode/schema/model"
 import { makeGlobalNode, Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Clock, Context, Duration, Effect, Fiber, FiberMap, Layer, Option, Schedule, Schema } from "effect"
+import { Clock, Context, Duration, Effect, Fiber, FiberMap, Layer, Option, Queue, Schedule, Schema } from "effect"
 import { BlobStore } from "./blob-store.js"
 import { Database } from "./database/database.js"
 import { Generate } from "./generate.js"
@@ -33,6 +33,10 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("VideoGen
 }) {}
 
 const INTERVAL = Duration.seconds(5)
+
+export const PollInterval = Context.Reference<Duration.Input>("@opencode/VideoGeneration/PollInterval", {
+  defaultValue: () => INTERVAL,
+})
 const DEADLINE = Duration.hours(2)
 /** How long a finished job's record is kept. Its videos are blobs, which stay until they're deleted. */
 const RETENTION = Duration.hours(24)
@@ -130,6 +134,8 @@ const layer = Layer.effect(
     // The same base-config Location the generate routes use.
     const base = Location.Ref.make({ directory: AbsolutePath.make(global.config) })
     const checks = yield* FiberMap.make<VideoID>()
+    const wake = yield* Queue.dropping<void>(1)
+    const pollInterval = yield* PollInterval
 
     const load = (id: VideoID) =>
       kv
@@ -253,6 +259,7 @@ const layer = Layer.effect(
             ...(options?.name === undefined ? {} : { name: options.name }),
           }),
         )
+        Queue.offerUnsafe(wake, undefined)
         return { id, status: "running" } as const
       })
       // Runs in the server's scope, so a client that disconnects can't interrupt a paid submission midway.
@@ -321,11 +328,12 @@ const layer = Layer.effect(
         { discard: true },
       )
     })
-    yield* tick.pipe(
-      Effect.ignoreCause({ log: "Error", message: "Video job check failed" }),
-      Effect.repeat(Schedule.spaced(INTERVAL)),
-      Effect.forkScoped,
-    )
+    yield* Effect.forever(
+      tick.pipe(
+        Effect.ignoreCause({ log: "Error", message: "Video job check failed" }),
+        Effect.andThen(Effect.raceFirst(Effect.sleep(pollInterval), Queue.take(wake).pipe(Effect.asVoid))),
+      ),
+    ).pipe(Effect.forkScoped)
 
     return Service.of({ start, get, wait, cancel })
   }),

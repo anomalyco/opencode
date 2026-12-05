@@ -9,7 +9,7 @@ import { tmpdir } from "./fixture/fixture"
 
 test("an expanded group spends the mounting budget that older rows used", async () => {
   await using state = await tmpdir()
-  const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true })
+  const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true, targetFps: 60 })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
   const session = {
