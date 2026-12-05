@@ -20,14 +20,15 @@ Backend layer instead.
 
 ## Enabling
 
-The provider is opt-in through the `antigravity` flag:
+The provider is gated behind the `antigravity` feature flag:
 
 - `OPENCODE_FLAGS=antigravity`, or
 - `"experimental": { "antigravity": true }` in `opencode.json`
 
-The flag is in the `optInOnly` set, so it stays off in every build, including local and
-dev builds, and `OPENCODE_FLAGS=all` does not turn it on. With the flag off, nothing in
-this module runs and existing providers, defaults, and sessions are unchanged.
+Like standard OpenCode feature flags, it defaults to on in local and dev builds and off in
+releases (opt out with `OPENCODE_FLAGS=-antigravity` or `experimental.antigravity: false`).
+With the flag off, nothing in this module runs and existing providers, defaults, and sessions
+are unchanged.
 
 The plugin skips registration where opencode cannot start local processes
 (non-local Environments).

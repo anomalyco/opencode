@@ -30,10 +30,9 @@ const document = (experimental?: ConstructorParameters<typeof ConfigExperimental
     info: new Info(experimental === undefined ? {} : { experimental: new ConfigExperimental.Info(experimental) }),
   })
 
-// antigravity and todo are opt-in only, so the build defaults and both wildcards leave them off.
+// todo is opt-in only, so the build defaults and both wildcards leave it off.
 const every = (state: Flag.State, local: Flag.State = { enabled: false, source: "default" }): Record<Flag.Key, Flag.State> => ({
   ...Record.map(ConfigFlag.registry, () => state),
-  antigravity: { enabled: false, source: "default" },
   todo: { enabled: false, source: "default" },
   opencode_api: local,
   google_ai_plan: local,
