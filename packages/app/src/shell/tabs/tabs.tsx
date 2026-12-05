@@ -87,6 +87,10 @@ export const tabHref = (tab: Tab) =>
 export const tabKey = (tab: Tab) =>
   tab.type === "draft" ? `draft:${tab.draftID}` : `${tab.server}\n${sessionHref(tab.server, tab.sessionId)}`
 
+/** Region state is keyed by a tab's key or, for a session without one, by the key its tab would have. */
+export const sessionRegionKey = (server: ServerConnection.Key, sessionID: string) =>
+  tabKey({ type: "session", server, sessionId: sessionID })
+
 export function sessionHasOpenTab(tabs: Tab[], server: ServerConnection.Key, session: SessionInfo) {
   return sessionIDHasOpenTab(tabs, server, session.id)
 }
@@ -349,6 +353,12 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       const previewTab = preview.current()
 
       if (previewTab) keys.add(tabKey(previewTab))
+
+      // A routed session without a shell tab (Inbox) keeps its side region state under the key its tab would have.
+      // Leaving the session drops that state: there is no tab to hold it, and it reads as closed when the session returns.
+      const route = currentRoute()
+
+      if (route.type === "session") keys.add(sessionRegionKey(route.server, route.sessionId))
 
       for (const key of Object.keys(info)) {
         if (!keys.has(key)) removeInfo(key)
@@ -988,19 +998,18 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       stateValue<T>(tab: Tab, name: string) {
         return memory.get<T>(tabKey(tab), name)
       },
-      region(tab: Tab | undefined, region: TabRegion, fallback = false) {
-        if (!tab) return fallback
+      region(key: string | undefined, region: TabRegion, fallback = false) {
+        if (!key) return fallback
 
         if (shared(region)) return sharedSide.opened ?? fallback
 
-        return regions[tabKey(tab)]?.[region] ?? fallback
+        return regions[key]?.[region] ?? fallback
       },
-      setRegion(tab: Tab | undefined, region: TabRegion, opened: boolean) {
-        if (!tab) return
+      setRegion(key: string | undefined, region: TabRegion, opened: boolean) {
+        if (!key) return
 
         if (shared(region)) return setSharedSide("opened", opened)
 
-        const key = tabKey(tab)
         const current = regions[key]
 
         if (current?.[region] === opened) return
@@ -1013,14 +1022,13 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
 
         setRegions(key, region, opened)
       },
-      regionSize(tab: Tab | undefined, size: TabRegionSize) {
-        if (!tab) return
+      regionSize(key: string | undefined, size: TabRegionSize) {
+        if (!key) return
 
-        return regions[tabKey(tab)]?.[size]
+        return regions[key]?.[size]
       },
-      setRegionSize(tab: Tab | undefined, size: TabRegionSize, value: number) {
-        if (!tab) return
-        const key = tabKey(tab)
+      setRegionSize(key: string | undefined, size: TabRegionSize, value: number) {
+        if (!key) return
         const current = regions[key]
 
         if (current?.[size] === value) return

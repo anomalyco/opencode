@@ -13,6 +13,7 @@ import {
 import {
   findSessionTab,
   sessionIDHasOpenTab,
+  sessionRegionKey,
   tabHref,
   tabKey,
   tabMatchesRoute,
@@ -349,5 +350,11 @@ describe("closed tab stack", () => {
     expect(
       nextTabAfterClose([sessionTab("a"), hiddenTab("h1")], 0, true, (tab) => tab.server === hiddenServer),
     ).toBeNull()
+  })
+})
+
+describe("sessionRegionKey", () => {
+  test("is the key of the tab the session would open", () => {
+    expect(sessionRegionKey(server, "ses_1")).toBe(tabKey(sessionTab("ses_1")))
   })
 })
