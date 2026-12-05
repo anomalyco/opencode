@@ -53,7 +53,7 @@ export function OpenApiReference(props: {
   return (
     <DocsLayout
       set={latestDocs}
-      title="Server API"
+      title="API"
       description="OpenCode server HTTP API reference and OpenAPI specification."
       currentSlug={apiReferenceSlug}
       headings={[

@@ -150,8 +150,8 @@ export const docsSections: DocsSection[] = [
         ],
       },
       {
-        title: "API",
-        items: [{ title: "Server API", slug: apiReferenceSlug }],
+        title: "Server",
+        items: [{ title: "API", slug: apiReferenceSlug }],
       },
     ],
   },
