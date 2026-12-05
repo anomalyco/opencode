@@ -126,8 +126,9 @@ const deliver = (input: {
   Effect.gen(function* () {
     const { info } = yield* input.jobs.wait({ id: input.id })
     // Session removal or worker teardown cancels the job and removes its outbox row. A quiet cancel maps its info to
-    // none; a caller cancel is reported here like any other outcome.
-    if (!info) return
+    // none; a caller cancel is reported here like any other outcome, while a teardown cancel stays silent so it does
+    // not wake the session it interrupted.
+    if (!info || (info.status === "cancelled" && !(yield* input.jobs.isCancelled(input.id)))) return
     const closed =
       input.closed === undefined ? input.worker && !CodeModeAgents.isOpenWorker(input.sessionID) : yield* input.closed
     if (CodeModeAgents.isStopping(input.sessionID) || closed) {

@@ -192,6 +192,21 @@ describe("execute timeout and background", () => {
     }),
   )
 
+  it.live("a teardown session cancel keeps its cancelled background script silent", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const sessionID = Session.ID.make("ses_bg_teardown")
+      const result = yield* h.run(context(sessionID), script(60_000), { background: true })
+      const jobID = String(result.metadata?.jobID)
+      expect((yield* h.jobs.get(jobID))?.status).toBe("running")
+      yield* h.jobs.cancelSession(sessionID)
+      // A teardown cancel stops the job without a notice, so the interrupted session is not woken again.
+      yield* Effect.sleep("50 millis")
+      expect(h.notices).toEqual([])
+      expect(yield* h.jobs.get(jobID)).toBeUndefined()
+    }),
+  )
+
   it.live("a background script started during a handoff fails on its call and starts no job", () =>
     Effect.gen(function* () {
       const h = yield* harness
