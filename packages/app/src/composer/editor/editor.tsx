@@ -949,9 +949,9 @@ function ComposerAttachments(props: {
                   </Tooltip>
                   <button
                     type="button"
-                    onClick={() => props.onAttachmentRemove(attachment)}
+                                        onClick={() => props.onAttachmentRemove(attachment)}
                     class="absolute -top-1 -end-1 size-4 rounded-full bg-v2-icon-icon-muted outline-solid outline-1 outline-v2-icon-icon-contrast flex items-center justify-center hover-reveal group-hover:opacity-100"
-                    aria-label={props.removeLabel}
+                    aria-label={`${props.removeLabel} ${attachment.filename}`}
                   >
                     <Icon name="close" class="text-v2-icon-icon-contrast" />
                   </button>
