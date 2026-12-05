@@ -256,6 +256,15 @@ describe("SessionModelRequest.boundImages", () => {
     expect(removed(boundImages([...history, ...Array.from({ length: 4 }, (_, i) => image(`${9 + i}.png`))]))).toBe(8)
   })
 
+  test("leaves images in place for Claude Agent", () => {
+    const image = (name: string) =>
+      Message.user({ type: "media", media: Media.base64("a".repeat(9 * 1024 * 1024), "image/png"), filename: name })
+    const messages = [image("first.png"), image("second.png"), image("third.png")]
+
+    expect(boundImages(messages)).not.toBe(messages)
+    expect(boundImages(messages, "claude-agent")).toBe(messages)
+  })
+
   test("replaces images nested in tool results", () => {
     const image = "a".repeat(13 * 1024 * 1024)
     const result = boundImages([
