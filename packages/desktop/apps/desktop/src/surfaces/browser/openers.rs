@@ -316,14 +316,19 @@ impl App {
         let mut changed = self.sync_browser_strip_tabs();
         if let Some(sid) = self.panel_session_id().map(str::to_owned)
             && let Some(active) = self.active_browser_tab_id()
+            && rune::Tracked::untracked(&self.workspace_panes.browser)
+                .openers
+                .last_selected
+                .get(&sid)
+                != Some(&active)
         {
             let prev = self.workspace_panes.browser.openers.last_selected.insert(sid, active);
-            if prev != Some(active) {
-                self.workspace_panes.browser.openers.on_select(prev, active);
-            }
+            self.workspace_panes.browser.openers.on_select(prev, active);
         }
-        let browser: &mut super::BrowserPane = &mut self.workspace_panes.browser;
-        changed |= browser.openers.sync_unnamed(&browser.host);
+        if !rune::Tracked::untracked(&self.workspace_panes.browser).openers.unnamed.is_empty() {
+            let browser: &mut super::BrowserPane = &mut self.workspace_panes.browser;
+            changed |= browser.openers.sync_unnamed(&browser.host);
+        }
         changed
     }
 
@@ -458,6 +463,9 @@ impl App {
     /// A tab a page opened whose first navigation only became the person's download closes once
     /// the download has its place (official `chromium.ts:1076-1083`, `closesUnshown`).
     pub(super) fn close_download_only_tabs(&mut self) -> bool {
+        if !rune::Tracked::untracked(&self.workspace_panes.browser).host.has_download_only_tabs() {
+            return false;
+        }
         let mut changed = false;
         let download_only: Vec<u64> = self.workspace_panes.browser.host.drain_download_only_tabs().collect();
         for tab_id in download_only {

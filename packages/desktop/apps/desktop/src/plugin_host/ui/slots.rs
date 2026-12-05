@@ -79,20 +79,52 @@ pub struct WindowSlotRender {
     pub perf_rendered: bool,
 }
 
+/// Bundled `perf` renders window-global telemetry using only `props.width` / `props.height`;
+/// skipping `(server, directory, sessionId)` keeps tab switches from rebuilding `plugin:perf`.
+#[inline]
+fn window_slot_needs_context(pl: &Plugin) -> bool {
+    !(pl.tier == Tier::Bundled && pl.manifest.id == "perf")
+}
+
+/// Bundled `debug` returns `null` before reading `props.sessionId` while hidden (`empty`), so
+/// once its deps are recorded it does not need session-context hashing until shown again.
+#[inline]
+fn window_slot_hashes_context(pl: &Plugin, is_empty: bool, has_deps: bool) -> bool {
+    window_slot_needs_context(pl) && !(pl.tier == Tier::Bundled && pl.manifest.id == "debug" && is_empty && has_deps)
+}
+
+fn window_slot_context<'a>(app: &'a App, session_id: Option<&'a str>) -> (Option<&'a str>, Option<Cow<'a, str>>, Option<&'a str>) {
+    let (server, active_dir) = active_context(app);
+    let sid = norm_opt_str(session_id);
+    let dir = sid.and_then(|id| app.session(id).map(|s| Cow::Borrowed(s.directory.as_str()))).or(active_dir).filter(|d| !d.is_empty());
+    (norm_opt_str(Some(server)), dir, sid)
+}
+
+/// Scoped surface version for a single page-level slot (`home.main`, `new-session.composer.after`).
+pub(crate) fn slot_surfaces_version(app: &App, at: SlotName) -> u64 {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let prefix = format!("slot:{}:", at.as_str());
+    let mut h = std::hash::DefaultHasher::new();
+    (epoch(), *app.appearance_state.reduced_motion, super::tooltip::slot_version(app, &prefix)).hash(&mut h);
+    for (_, pl) in plugins.listed() {
+        if !pl.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at) { continue; }
+        (pl.half.id.as_ref(), pl.running(), pl.half.surface_version(pl.script())).hash(&mut h);
+        for (key, deps) in pl.half.reads.borrow().iter().filter(|(k, _)| k.starts_with(&prefix)) {
+            key.hash(&mut h);
+            for dep in deps { hash_dep_scoped(app, plugins, dep, &mut h); }
+        }
+    }
+    h.finish()
+}
+
 /// Renders a window-level edge slot (`window.bottom` or `window.right`) inside its own
 /// `rune::region_with` boundary with a session-independent surface key (`slot:{name}:{spec.id}`),
-/// forwarding active `sessionId`, `directory`, and optional `dims` lazily only on memo misses.
-pub fn window_slot(
-    app: &App,
-    p: &Pal,
-    at: SlotName,
-    session_id: Option<&str>,
-    dims: Option<[f32; 2]>,
-) -> WindowSlotRender {
+/// forwarding active `sessionId`, `directory`, and optional `dims` lazily only when needed.
+pub fn window_slot(app: &App, p: &Pal, at: SlotName, session_id: Option<&str>, dims: Option<[f32; 2]>) -> WindowSlotRender {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let name = at.as_str();
     let mut vh = std::hash::DefaultHasher::new();
-    let (mut any_live, mut any_visible, mut perf_visible) = (false, false, false);
+    let (mut any_live, mut any_visible, mut perf_visible, mut needs_context) = (false, false, false, false);
     for (_, pl) in plugins.listed() {
         let c = pl.half.contribs.borrow();
         let mut matched = false;
@@ -109,24 +141,19 @@ pub fn window_slot(
                 let deps = reads.get(&surf);
                 deps.is_some().hash(&mut vh);
                 if let Some(deps) = deps {
-                    for dep in deps {
-                        hash_dep_scoped(app, plugins, dep, &mut vh);
-                    }
+                    for dep in deps { hash_dep_scoped(app, plugins, dep, &mut vh); }
                 }
-                if !empty.contains(&surf) && !failed.contains(&surf) {
+                let is_empty = empty.contains(&surf);
+                if window_slot_hashes_context(pl, is_empty, deps.is_some()) { needs_context = true; }
+                if !is_empty && !failed.contains(&surf) {
                     any_visible = true;
-                    if pl.tier == Tier::Bundled && pl.manifest.id == "perf" {
-                        perf_visible = true;
-                    }
+                    if pl.tier == Tier::Bundled && pl.manifest.id == "perf" { perf_visible = true; }
                 }
             }
         }
         drop((failed, empty, reads, c));
-        if matched && !pl.running() {
-            dormant::want_now(app, &pl.manifest.id);
-        }
+        if matched && !pl.running() { dormant::want_now(app, &pl.manifest.id); }
     }
-    // Avoid allocating `active_context` / `Data::Map` when every contributor is dormant (`f == None`).
     if !any_live {
         return WindowSlotRender { elements: Vec::new(), perf_rendered: false };
     }
@@ -136,10 +163,8 @@ pub fn window_slot(
         _ => "slot:window.",
     };
     (epoch(), *app.appearance_state.reduced_motion, super::tooltip::slot_version(app, tip_prefix)).hash(&mut vh);
-    let (server, active_dir) = active_context(app);
-    let sid = norm_opt_str(session_id);
-    let dir = sid.and_then(|id| app.session(id).map(|s| Cow::Borrowed(s.directory.as_str()))).or(active_dir);
-    let (srv, dir_ref) = (norm_opt_str(Some(server)), norm_opt_str(dir.as_deref()));
+    let ctx = needs_context.then(|| window_slot_context(app, session_id));
+    let ctx_refs = ctx.as_ref().map(|(s, d, id)| (*s, d.as_deref(), *id));
     let norm_dim = |v: f32| (v.is_finite() && v > 0.0).then(|| hash_f64_bits(f64::from(v)));
     let dims_key = dims.map(|[w, h]| (norm_dim(w), norm_dim(h)));
     let region_key = match at {
@@ -147,19 +172,42 @@ pub fn window_slot(
         SlotName::WindowRight => "region-window-right",
         _ => "region-window-slot",
     };
-    let inputs = ((p.theme, p.generation, p.dark), opencode_i18n::locale().id(), srv, dir_ref, sid, dims_key, vh.finish());
+    let inputs = ((p.theme, p.generation, p.dark), opencode_i18n::locale().id(), ctx_refs, dims_key, vh.finish());
     let built = rune::region_with(region_key, inputs, || {
         let found = find_slots(app, name);
-        let ph = hash_of(&(srv, dir_ref, sid, at == SlotName::WindowBottom, dims_key));
+        let is_bottom = at == SlotName::WindowBottom;
+        let base_ph = hash_of(&(is_bottom, dims_key));
+        let ctx_ph = ctx_refs.map(|(srv, dir_ref, sid)| hash_of(&(srv, dir_ref, sid, is_bottom, dims_key)));
         let mut perf_hit = false;
         let mut all = found
             .into_iter()
             .filter_map(|(i, order, id, f)| {
                 let key = format!("slot:{name}:{id}");
+                let plugin = &plugins.list[i];
+                let slot_ctx = window_slot_needs_context(plugin);
+                let hash_ctx = window_slot_hashes_context(
+                    plugin,
+                    plugin.half.empty.borrow().contains(&key),
+                    plugin.half.reads.borrow().contains_key(&key),
+                );
+                let ph = if hash_ctx {
+                    ctx_ph.unwrap_or_else(|| {
+                        let (srv, dir, sid) = window_slot_context(app, session_id);
+                        hash_of(&(srv, dir.as_deref(), sid, is_bottom, dims_key))
+                    })
+                } else {
+                    base_ph
+                };
                 let built = render_opt_lazy(app, p, i, &key, &f?, ph, || {
-                    let mut props = map([("server", opt_str(srv)), ("directory", opt_str(dir_ref)), ("sessionId", opt_str(sid))]);
-                    // Preserve `1.x` `window.bottom` slot props (`active`, `compact`, `shown`).
-                    if at == SlotName::WindowBottom && let Data::Map(m) = &mut props {
+                    let mut props = if !slot_ctx {
+                        map([("server", Data::Nil), ("directory", Data::Nil), ("sessionId", Data::Nil)])
+                    } else if let Some((srv, dir_ref, sid)) = ctx_refs {
+                        map([("server", opt_str(srv)), ("directory", opt_str(dir_ref)), ("sessionId", opt_str(sid))])
+                    } else {
+                        let (srv, dir, sid) = window_slot_context(app, session_id);
+                        map([("server", opt_str(srv)), ("directory", opt_str(dir.as_deref())), ("sessionId", opt_str(sid))])
+                    };
+                    if is_bottom && let Data::Map(m) = &mut props {
                         m.insert("active".into(), Data::Bool(true));
                         m.insert("compact".into(), Data::Bool(false));
                         m.insert("shown".into(), Data::Bool(true));
@@ -170,19 +218,14 @@ pub fn window_slot(
                     }
                     props
                 })?;
-                let plugin = &plugins.list[i];
-                if plugin.tier == Tier::Bundled && plugin.manifest.id == "perf" {
-                    perf_hit = true;
-                }
+                if plugin.tier == Tier::Bundled && plugin.manifest.id == "perf" { perf_hit = true; }
                 Some((order, built))
             })
             .collect::<Vec<_>>();
-        if all.len() > 1 {
-            all.sort_by_key(|(order, _)| *order);
-        }
+        if all.len() > 1 { all.sort_by_key(|(order, _)| *order); }
         any_visible = !all.is_empty();
         perf_visible = perf_hit;
-        let box_el = if at == SlotName::WindowBottom { col().w_full() } else { row().h_full() };
+        let box_el = if is_bottom { col().w_full() } else { row().h_full() };
         box_el.key(region_key).children(all.into_iter().map(|(_, el)| el))
     });
     WindowSlotRender { elements: if any_visible { vec![built] } else { Vec::new() }, perf_rendered: perf_visible }

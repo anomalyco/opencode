@@ -342,16 +342,16 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
         .on_drop_files(crate::dropzone::drop)
         .accepts_files(|path| !session_view::images::drag::is_own(path))
         .on_drop_hover(crate::dropzone::hover)
-        .child(if s.settings_open() { crate::settings::page(s, p, settings_sz) } else { match &*s.route {
-            Route::Home => home(
+        .child(if s.settings_open() { settings_region(s, p, settings_sz) } else { match &*s.route {
+            Route::Home => home_region(
                 s,
                 p,
                 [panel_sz.0, panel_sz.1],
                 cx.layout_size("window-main").or_else(|| cx.layout_size("zoom")).unwrap_or([0.0, 0.0]),
             ),
-            Route::Automations => crate::automations::view::page(s, p, [panel_sz.0, panel_sz.1]),
+            Route::Automations => automations_region(s, p, [panel_sz.0, panel_sz.1]),
             Route::Session { id, .. } => session_page(s, p, id),
-            Route::Draft(_) => draft_page(s, p, panel_sz.0),
+            Route::Draft(_) => draft_region(s, p, panel_sz.0),
         } })
         .child(crate::dropzone::overlay(s, p, panel_sz));
     let panel = if inset_l + inset_r > 0.0 {
@@ -391,10 +391,15 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
         .child(row().key("main-content").grow(1.0).min_w(0.0).h_full().paint_contained(main).child(panel))
         .child(crate::panels::view::side_region(s, p, win_w, bottom_reserve, main, cx));
     if let Some(dock) = dock {
+        // Keep pin/motion/paint_contained on a thin wrapper so `bottom-dock`'s `region_with`
+        // placeholder stays unmodified for Rune's `same_root_el` flattened-node reuse.
         root = root.child(
-            dock.pin(Some(s.sidebar_shown_w()), None, Some(0.0), Some(0.0))
+            col()
+                .key("bottom-dock-wrap")
+                .pin(Some(s.sidebar_shown_w()), None, Some(0.0), Some(0.0))
                 .motion(crate::panels::view::SIDE_SPRING)
-                .paint_contained(main),
+                .paint_contained(main)
+                .child(dock),
         );
     }
     // A plugin's cover over a tab whose server isn't ready (`PluginServerCover`): the whole main
@@ -548,4 +553,122 @@ pub(crate) fn project_or_dir(project: Option<&model::Project>, dir: &str) -> Str
 fn sidebar_region(s: &App, p: &Pal) -> El {
     let inputs = sidebar::region_inputs(s, p);
     rune::region_with("sidebar", inputs, || sidebar(s, p))
+}
+
+/// Top-level `Route::Home` cached region (tracks all `Tracked` / `StateSlots` reads automatically).
+fn home_region(s: &App, p: &Pal, panel_sz: [f32; 2], win_sz: [f32; 2]) -> El {
+    let inputs = (
+        (p.theme, p.generation, p.dark, p.readable, opencode_ui::readability::stamp()),
+        opencode_i18n::locale().id(),
+        chrome(),
+        [panel_sz[0].to_bits(), panel_sz[1].to_bits(), win_sz[0].to_bits(), win_sz[1].to_bits()],
+        s.zoom.to_bits(),
+        (session_view::scroller::device_scale().to_bits(), session_view::style::hover_none(), session_view::style::touch_controls()),
+        crate::keymap::overrides::version(),
+        (
+            crate::icons::finish(s),
+            crate::servers::version(),
+            crate::servers::runtime::version(),
+            crate::servers::health::version(),
+            crate::servers::runtime::sidecar_stamp(),
+            crate::plugin_host::server_sources::version(),
+            crate::projects::home::store_version(),
+            opencode_kit::model::project_sandboxes_version(),
+            s.session_search.version(),
+        ),
+        crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::HomeMain),
+        ["home", "home-projects-scroll", "home-projects-menu-scroll", "home-search-list", "browse-projects-scroll"]
+            .map(|k| session_view::scroller::gutter(k) > 0.0),
+    );
+    rune::region_with("home-region", inputs, || {
+        col().key("home-region").grow(1.0).w_full().min_h(0.0).child(home(s, p, panel_sz, win_sz))
+    })
+}
+
+/// Top-level `Route::Draft` cached region.
+fn draft_region(s: &App, p: &Pal, panel_w: f32) -> El {
+    let inputs = (
+        (p.theme, p.generation, p.dark, p.readable, opencode_ui::readability::stamp()),
+        opencode_i18n::locale().id(),
+        chrome(),
+        panel_w.to_bits(),
+        (
+            session_view::style::dock_w().to_bits(),
+            session_view::scroller::device_scale().to_bits(),
+            session_view::style::hover_none(),
+            session_view::style::touch_controls(),
+        ),
+        (s.narrow(), s.layout.narrow.sm()),
+        crate::keymap::overrides::version(),
+        crate::speech::listening(s),
+        (
+            crate::servers::version(),
+            crate::servers::runtime::version(),
+            crate::servers::health::version(),
+            crate::servers::runtime::sidecar_stamp(),
+            crate::plugin_host::server_sources::version(),
+            opencode_kit::model::project_sandboxes_version(),
+        ),
+        (
+            crate::plugin_host::composer_surfaces_version(s),
+            crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::NewSessionComposerAfter),
+            crate::plugin_host::ui::tooltip::slot_version_any(s, &["pill:"]),
+            crate::plugin_host::services::composer_state::ghost_version(s),
+        ),
+        (
+            s.kernel.slots.version(&crate::egg::EGG),
+            s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
+            draft_location::used_state(),
+        ),
+        rune::Tracked::untracked(&s.composer),
+    );
+    rune::region_with("draft", inputs, || draft_page(s, p, panel_w))
+}
+
+/// Top-level `Route::Automations` cached region.
+fn automations_region(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
+    let inputs = (
+        (p.theme, p.generation, p.dark, p.readable, opencode_ui::readability::stamp()),
+        opencode_i18n::locale().id(),
+        chrome(),
+        [panel_sz[0].to_bits(), panel_sz[1].to_bits()],
+        (session_view::scroller::device_scale().to_bits(), session_view::style::hover_none(), session_view::style::touch_controls()),
+        crate::keymap::overrides::version(),
+        (
+            crate::servers::version(),
+            crate::servers::runtime::version(),
+            crate::servers::health::version(),
+            crate::servers::runtime::sidecar_stamp(),
+        ),
+        ["automations-list-scroll", "automations-detail-scroll", "auto-failure-output"]
+            .map(|k| session_view::scroller::gutter(k) > 0.0),
+    );
+    rune::region_with("automations-panel", inputs, || crate::automations::view::page(s, p, panel_sz))
+}
+
+/// Inline `Route::Settings` cached region.
+fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
+    let inputs = (
+        (p.theme, p.generation, p.dark, p.readable, opencode_ui::readability::stamp()),
+        opencode_i18n::locale().id(),
+        chrome(),
+        [settings_sz.0.to_bits(), settings_sz.1.to_bits()],
+        (session_view::scroller::device_scale().to_bits(), session_view::style::hover_none(), session_view::style::touch_controls()),
+        crate::keymap::overrides::version(),
+        crate::speech::listening(s),
+        (
+            crate::updater::revision_untracked(s),
+            crate::settings::about_others(),
+            crate::servers::version(),
+            crate::servers::runtime::version(),
+            crate::servers::health::version(),
+            crate::servers::runtime::sidecar_stamp(),
+            crate::plugin_host::server_sources::version(),
+            opencode_kit::model::project_sandboxes_version(),
+        ),
+        crate::plugin_host::ui::view::settings_surfaces_version(s),
+        ["settings", "settings-nav-groups", "settings-about-notices", "settings-theme-picker-scroll", "settings-results-scroll"]
+            .map(|k| opencode_ui::scroller::gutter(k) > 0.0),
+    );
+    rune::region_with("settings-page", inputs, || crate::settings::page(s, p, settings_sz))
 }

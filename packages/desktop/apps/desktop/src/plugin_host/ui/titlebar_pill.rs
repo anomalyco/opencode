@@ -70,8 +70,12 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
     let closed_x = if vertical == rtl { 8.0 } else { -8.0 };
     let key = pill.key;
-    let hovered = app.plugins.titlebar_hover == Some(key);
-    let open = hovered || app.plugins.titlebar_focus.as_deref() == Some(key);
+    // Read untracked so unrelated `app.plugins` mutations never subscribe the enclosing titlebar
+    // or sidebar region; `titlebar_surfaces_version` / `sidebar_surfaces_version` already hash
+    // `titlebar_hover`, `titlebar_focus`, and `titlebar_drops` for the active bar.
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let hovered = plugins.titlebar_hover == Some(key);
+    let open = hovered || plugins.titlebar_focus.as_deref() == Some(key);
     let side = if vertical { 28.0 } else { 20.0 };
     let busy = pill.busy;
     // Opening overshoots a touch past the label's 16 pt of room; closing never dips under the
@@ -80,7 +84,7 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
     let glyph = if busy {
         rune_kit::Loader::new().size(12.0).color(p.v2.icon_accent).build(crate::palette::kit(p))
     } else {
-        let n = app.plugins.titlebar_drops.get(key).copied().unwrap_or(0);
+        let n = plugins.titlebar_drops.get(key).copied().unwrap_or(0);
         let fall = side * 0.5;
         let drop = Transition::asymmetric(
             Transition::offset(0.0, -fall).combined(Transition::opacity()),

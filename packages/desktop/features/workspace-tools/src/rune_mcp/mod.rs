@@ -610,6 +610,11 @@ enum Registration { #[default] Absent, Published(u64) }
 enum Publish { Keep, Remove, Update }
 
 impl Registration {
+    fn matches(&self, stamp: Option<u64>) -> bool {
+        matches!((self, stamp), (Self::Absent, None))
+            || matches!((self, stamp), (Self::Published(was), Some(now)) if *was == now)
+    }
+
     fn step(&mut self, stamp: Option<u64>) -> Publish {
         match (&*self, stamp) {
             (Self::Absent, None) => Publish::Keep,
@@ -688,6 +693,9 @@ fn sync_stamp(host: &dyn RuneMcpHost, server: &Server) -> u64 {
 fn sync_window(host: &mut dyn RuneMcpHost) {
     let active_srv = mcp_active(host).cloned();
     let stamp = active_srv.as_ref().map(|server| sync_stamp(host, server));
+    if host.rune_mcp().registration.matches(stamp) {
+        return;
+    }
     match host.rune_mcp_mut().registration.step(stamp) {
         Publish::Keep => return,
         Publish::Remove => {

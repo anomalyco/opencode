@@ -63,6 +63,11 @@ fn make_server_entry(
 static ABOUT_OTHERS: AtomicU32 = AtomicU32::new(0);
 static ABOUT_ASKED: std::sync::Once = std::sync::Once::new();
 
+/// Current asynchronously fetched About contributor count (0 before the fetch finishes).
+pub(crate) fn about_others() -> u32 {
+    ABOUT_OTHERS.load(Ordering::Relaxed)
+}
+
 /// The contributors past the 16 credited, as GitHub's contributor list's last page says.
 fn about_other_contributors(s: &App) -> u32 {
     if !crate::headless() {

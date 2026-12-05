@@ -20,6 +20,11 @@ thread_local! {
     static USED: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
+/// Cached worktree-onboarding flag (`None` until first read), for `draft_region` inputs.
+pub(in crate::shell::view) fn used_state() -> Option<bool> {
+    USED.get()
+}
+
 /// The row (`view.tsx:321`): at least 36 tall, 8 in and 6 from the end, 12 between the
 /// pickers and the folder. `width` is the panel's: at 560 or less the folder goes
 /// (`@max-[560px]:hidden`).

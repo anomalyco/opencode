@@ -8,6 +8,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_MARK_ID: AtomicU64 = AtomicU64::new(1);
 
 use rune::{El, Live};
 
@@ -26,6 +29,7 @@ const ROWS_MAX: usize = 2 * ROWS_KEPT;
 type RowMarks = HashMap<String, RowMark>;
 
 struct RowMark {
+    id: u64,
     // Never replaced or zeroed: reading anchors always see the last presented rect.
     drawn: Live<[f32; 4]>,
     target: Live<[f32; 4]>,
@@ -157,24 +161,44 @@ impl Marks {
         (stamp == shape()?).then_some(h)
     }
 
-    /// Last-drawn geometry and reusable layout measurements have different lifetimes.
-    /// Rotating a shape invalidates only the seed, never the reading anchor.
-    pub fn row_shaped(&self, key: &str, el: El, shape: Option<u64>) -> El {
+    /// Ensures a `RowMark` exists for `key`, bumps its LRU touch, rotates `shape` (clearing
+    /// `target` when changed), and returns the mark's unique identity so memoized rows rebind if
+    /// evicted and recreated.
+    pub fn prepare_row(&self, key: &str, shape: Option<u64>) -> u64 {
         let at = self.touch();
         let mut rows = self.rows.borrow_mut();
         if !rows.contains_key(key) {
             rows.insert(key.to_owned(), RowMark {
-                drawn: Live::new([0.0; 4]), target: Live::new([0.0; 4]), touched: at, shape: None,
+                id: NEXT_MARK_ID.fetch_add(1, Ordering::Relaxed),
+                drawn: Live::new([0.0; 4]),
+                target: Live::new([0.0; 4]),
+                touched: at,
+                shape: None,
             });
         }
         let mark = rows.get_mut(key).unwrap();
         mark.touched = at;
         if mark.shape != shape { mark.target.set([0.0; 4]); }
         mark.shape = shape;
+        mark.id
+    }
+
+    /// Attaches `drawn_rect_into` (and `on_layout_any` when `shaped`) for a mark prepared via
+    /// [`Self::prepare_row`], allowing callers to run this inside a `rune::memo` closure.
+    pub fn attach_row(&self, key: &str, el: El, shaped: bool) -> El {
+        let rows = self.rows.borrow();
+        let Some(mark) = rows.get(key) else { return el };
         let el = el.drawn_rect_into(&mark.drawn);
-        if shape.is_none() { return el; }
+        if !shaped { return el; }
         let target = mark.target.clone();
         el.on_layout_any(move |rect, tx| { target.set(rect); tx.live_only(); })
+    }
+
+    /// Last-drawn geometry and reusable layout measurements have different lifetimes.
+    /// Rotating a shape invalidates only the seed, never the reading anchor.
+    pub fn row_shaped(&self, key: &str, el: El, shape: Option<u64>) -> El {
+        let _ = self.prepare_row(key, shape);
+        self.attach_row(key, el, shape.is_some())
     }
 
     fn touch(&self) -> u64 {

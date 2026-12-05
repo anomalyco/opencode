@@ -128,10 +128,13 @@ pub fn side_region<H: PanelsHost + 'static>(
         main[1].to_bits(),
         scale.to_bits(),
     );
-    rune::region_with("side-region", inputs, || {
+    let region = rune::region_with("side-region", inputs, || {
         side_region_in(host, p, (on_session, col_open, shown), w, bottom_reserve, main[1], cx)
-    })
-    .paint_contained(main)
+    });
+    // Keep `.paint_contained(main)` on a thin wrapper so the `region_with` placeholder stays
+    // unmodified for Rune's `same_root_el` flattened-node reuse (and sidebar drags never rebuild
+    // `side-region`).
+    el().key("side-region-wrap").h_full().paint_contained(main).child(region)
 }
 
 fn side_region_in<H: PanelsHost + 'static>(

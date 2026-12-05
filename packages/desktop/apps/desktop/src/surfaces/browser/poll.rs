@@ -596,7 +596,14 @@ impl App {
             rune::Tracked::touch(&self.workspace_panes.browser);
             changed = true;
         }
-        let fallback_sources = self.workspace_panes.browser.host.drain_unsupported_local_previews();
+        let fallback_sources = if rune::Tracked::untracked(&self.workspace_panes.browser)
+            .host
+            .has_unsupported_local_previews()
+        {
+            self.workspace_panes.browser.host.drain_unsupported_local_previews()
+        } else {
+            Vec::new()
+        };
         for (tab_id, doc) in fallback_sources {
             // Non-agent local HTML clicks on an older engine (`!Ready.preview`) open in the
             // Files code viewer ("show source", never `file://`). Agent tabs stay refused.
@@ -618,8 +625,14 @@ impl App {
         }
         // Prune `session_tabs` and side-panel strip entries for any tab closed by the engine,
         // surfacing a plain-language toast only for fatal proxy/context teardown (never `DropContext`).
-        let engine_closed: Vec<(u64, bool)> =
-            self.workspace_panes.browser.host.drain_closed_tabs().collect();
+        let engine_closed: Vec<(u64, bool)> = if rune::Tracked::untracked(&self.workspace_panes.browser)
+            .host
+            .has_closed_tabs()
+        {
+            self.workspace_panes.browser.host.drain_closed_tabs().collect()
+        } else {
+            Vec::new()
+        };
         for (closed_id, fatal_close) in engine_closed {
             if crate::plugin_host::native::embeds::on_engine_tab_closed(self, closed_id) {
                 changed = true;

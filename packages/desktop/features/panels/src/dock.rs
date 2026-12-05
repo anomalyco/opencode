@@ -147,11 +147,12 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
 
         // Hidden rather than unmounted, so its terminals keep their screens (`screen.tsx:544`); its
         // height flies shut and open on the side region's spring.
-        // Do NOT set `.w_full()` here: `shell/view/mod.rs` pins both `left = sidebar_shown_w()` and
-        // `right = 0.0`, and in Taffy an explicit `width: 100%` overrides `right: 0` and shifts the
-        // dock past the window's trailing edge by the sidebar's width.
+        // `shell/view/mod.rs` pins a thin `bottom-dock-wrap` with `left = sidebar_shown_w()` and
+        // `right = 0.0` (without `.w_full()`) so this `region_with` placeholder stays unmodified for
+        // `same_root_el` flattened-node reuse; `bottom-dock` itself fills that wrapper.
         let outer = col()
             .key("bottom-dock")
+            .w_full()
             .h(if open { h + 16.0 } else { 0.0 })
             .clip_soft(0.0)
             .motion(SIDE_SPRING)

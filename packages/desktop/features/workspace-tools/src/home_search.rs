@@ -595,14 +595,17 @@ pub fn release_home_hold(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
 /// Keeps the search up with its field, focus, scope and lookup.
 pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
     let mut changed = release_home_hold(host, tx);
-    if let Some((attempt, session)) = host.home_search_mut().lookup.take() {
+    // `Latest::take(&self)` uses interior mutability, avoiding a `Tracked` write when empty.
+    if let Some((attempt, session)) = host.home_search().lookup.take() {
         home_search_step(host, Event::Resolved { attempt, session: session.map(Box::new) }, tx);
         tx.instant();
         changed = true;
     }
     // The search goes with Home (`disposed`): back on Home, it starts empty.
     if !host.is_home() {
-        host.home_search_mut().project_sessions.leave_home();
+        if host.home_search().project_sessions.needs_leave_home() {
+            host.home_search_mut().project_sessions.leave_home();
+        }
         if host.home_search().search.focused || !host.home_search().search.query.is_empty() || !host.search_input().text.is_empty() {
             home_search_step(host, Event::Closed, tx);
             host.home_search_mut().search = Search::default();
@@ -628,14 +631,32 @@ pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
         directories: host.project_directories(proj),
     });
     let live_server = host.live_server();
-    if host.home_search_mut().project_sessions.poll(project_target, connected, live_server) {
+    let fetched = host.home_search().project_sessions.take_ready();
+    let can_fetch = connected && live_server.is_some();
+    if (fetched.is_some() || host.home_search().project_sessions.needs_sync(project_target.as_ref(), can_fetch))
+        && host.home_search_mut().project_sessions.poll_with(fetched, project_target, connected, live_server)
+    {
         tx.instant();
         changed = true;
     }
     let query = host.search_input().text.trim().to_owned();
     let now = host.clock();
-    let before = host.home_search().search.mark();
-    home_search_step(host, Event::Synced { query: &query, scope: &scope, connected, now }, tx);
-    home_search_step(host, Event::Tick { now }, tx);
-    changed | (host.home_search().search.mark() != before)
+    let (needs_sync, due) = {
+        let s = &host.home_search().search;
+        (query != s.query || scope != s.scope || connected != s.connected, s.due())
+    };
+    let needs_tick = due.is_some_and(|d| now + 1e-9 >= d);
+    if needs_sync || needs_tick {
+        let before = host.home_search().search.mark();
+        if needs_sync {
+            home_search_step(host, Event::Synced { query: &query, scope: &scope, connected, now }, tx);
+        }
+        if needs_tick {
+            home_search_step(host, Event::Tick { now }, tx);
+        }
+        changed |= host.home_search().search.mark() != before;
+    } else if let Some(d) = due {
+        tx.wake_at(d);
+    }
+    changed
 }

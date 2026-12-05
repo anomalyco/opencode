@@ -9,6 +9,65 @@ use crate::plugin_host::icons::intern;
 use crate::plugin_host::{Life, Plugin, dormant, reload, toggle};
 use crate::view::UI_MED;
 
+/// Scoped plugin surface version for the inline Settings `rune::region_with` boundary.
+/// Tracks plugin lifecycle, settings pages/rows/tooltips, server auth actions on `Page::Servers`,
+/// and rounded VM memory / console counts only while `Page::Extensions` is open.
+pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
+    use std::hash::{Hash, Hasher};
+    use crate::settings::pages::Page;
+
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let page = &app.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES).page;
+    let on_extensions = matches!(page, Page::Extensions);
+    let on_servers = matches!(page, Page::Servers);
+    let mut h = std::hash::DefaultHasher::new();
+    (
+        crate::plugin_host::epoch(),
+        *app.appearance_state.reduced_motion,
+        rune::Tracked::version(&app.plugins),
+        super::tooltip::slot_version_any(app, &["page:", "page-actions:", "setting:", "server:"]),
+        crate::plugin_host::server_sources::version(),
+        on_extensions.then(crate::plugin_host::console::version),
+    )
+        .hash(&mut h);
+    for pl in &plugins.list {
+        let c = pl.half.contribs.borrow();
+        let has_settings = !c.settings_pages.is_empty() || !c.settings.is_empty() || !c.menu_items.is_empty();
+        drop(c);
+        (pl.half.id.as_ref(), pl.life.listed(), pl.running(), pl.life.label(), pl.life.why()).hash(&mut h);
+        if on_extensions {
+            pl.memory_bytes_split().hash(&mut h);
+        }
+        if has_settings || on_extensions || on_servers {
+            pl.half.surface_version(pl.script()).hash(&mut h);
+            for (key, deps) in pl.half.reads.borrow().iter() {
+                if key.starts_with("page:")
+                    || key.starts_with("page-actions:")
+                    || key.starts_with("setting:")
+                    || key.starts_with("server:")
+                {
+                    key.hash(&mut h);
+                    for dep in deps {
+                        super::surfaces::hash_dep_scoped(app, plugins, dep, &mut h);
+                    }
+                }
+            }
+        }
+    }
+    if on_servers {
+        for c in crate::plugin_host::contributed_servers(app) {
+            (
+                c.key.as_str(),
+                c.rec.state.as_str(),
+                crate::plugin_host::servers::authenticating(c.key.as_str()),
+                crate::plugin_host::servers::can_authenticate(c.key.as_str()),
+            )
+                .hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 /// Settings › Plugins. Nothing when no plugin is installed.
 pub fn settings_section(s: &App, p: &Pal) -> Option<El> {
     let plugins = &s.plugins.list;

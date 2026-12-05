@@ -251,14 +251,29 @@ impl crate::BrowserHost {
         Some(url)
     }
 
+    /// True when at least one Copy image result is queued for the host clipboard.
+    pub fn has_copied_images(&self) -> bool {
+        !self.copied_images.is_empty()
+    }
+
     /// The person's Copy image results (`Ok(png_b64)` or `Err(reason)`), for the app's clipboard.
     pub fn drain_copied_images(&mut self) -> impl Iterator<Item = Result<String, String>> + '_ {
         self.copied_images.drain(..)
     }
 
+    /// True when at least one host-bridged text copy/cut result is queued.
+    pub fn has_copied_texts(&self) -> bool {
+        !self.copied_texts.is_empty()
+    }
+
     /// Host-bridged text copy/cut results from the engine, for the app's clipboard (#1308).
     pub fn drain_copied_texts(&mut self) -> impl Iterator<Item = String> + '_ {
         self.copied_texts.drain(..)
+    }
+
+    /// True when at least one download-only tab close notification is queued.
+    pub fn has_download_only_tabs(&self) -> bool {
+        !self.download_only_tabs.is_empty()
     }
 
     /// Tabs whose first navigation became the person's download and has its place.

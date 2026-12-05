@@ -1,5 +1,5 @@
-//! Resting-height seeds are opt-in per row. Prose dominates remount cost; folding tool,
-//! prompt, footer and Working rows deliberately use Rune's estimate until laid out.
+//! Resting-height seeds are opt-in per row. Prose and settled user prompts dominate remount
+//! cost; folding tool, footer and Working rows deliberately use Rune's estimate until laid out.
 //! Never key a historical row on the transcript revision or another tab's disclosures.
 use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -116,6 +116,41 @@ pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str) -> u64 {
 }
 
 pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64) -> Option<u64> {
+    if let RowContent::User { message, above, below, top } = &r.content {
+        let Message::User { id, text, .. } = t.messages.get(*message)? else { return None };
+        if s.user_glow_at(id).is_some()
+            || !opencode_kit::model::user_comments(id).is_empty()
+            || !opencode_kit::mention::user_mentions(id).is_empty()
+            || text.contains("ses_")
+        {
+            return None;
+        }
+        let prompt = crate::fold::key(id);
+        if crate::disclosure::is_shutting(s, &prompt) { return None; }
+        let open = s.expanded().contains(&prompt);
+        let fold_user = s.fold_user_messages();
+        let past = fold_user && open && crate::fold::is_past(&t.session, id);
+        let viewport = if fold_user && crate::fold::needs_viewport(text) {
+            crate::fold::viewport(s, &t.session)
+        } else {
+            crate::fold::default_viewport()
+        };
+        let quote_prefix = format!("quote-open:{id}:");
+        let quotes = s.expanded().stamp(&quote_prefix);
+        if s.expanded().touched().any(|(k, _)| k.starts_with(&quote_prefix) && crate::disclosure::is_shutting(s, k)) {
+            return None;
+        }
+        let meta = super::prompt_meta(s, t, Some(*message));
+        let mut h = DefaultHasher::new();
+        (
+            layout, &t.session, &r.key, id.as_str(), text.as_str(),
+            [*above, *below, fold_user, open, past, s.assistive()],
+            [top.to_bits(), viewport.to_bits(), r.room_under(s).to_bits()],
+            quotes, s.user_status_version(id), &meta,
+        )
+            .hash(&mut h);
+        return Some(h.finish());
+    }
     let RowContent::TurnText { message, part, live: false, pt } = &r.content else { return None };
     if r.streaming || crate::disclosure::is_shutting(s, &r.key) { return None; }
     let Message::Assistant(a) = t.messages.get(*message)? else { return None };

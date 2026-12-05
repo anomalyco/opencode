@@ -290,6 +290,11 @@ impl crate::BrowserHost {
         self.remote_proxies.get(server_id.trim())
     }
 
+    /// True when at least one engine-closed tab notification is queued.
+    pub fn has_closed_tabs(&self) -> bool {
+        !self.closed_tabs.is_empty()
+    }
+
     /// Drains `(tab_id, fatal_close)` for tabs closed by the engine (`EngineMsg::TabClosed`) so the
     /// desktop shell can prune `session_tabs`/strip and show a notice only on fatal proxy/context loss.
     pub fn drain_closed_tabs(&mut self) -> impl Iterator<Item = (u64, bool)> + '_ {

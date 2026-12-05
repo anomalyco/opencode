@@ -420,11 +420,16 @@ impl App {
     /// Routes host-bridged browser text copies/cuts (`EngineMsg::CopiedText`) and Copy image
     /// results (`EngineMsg::CopiedImage`) to Rune's host clipboard.
     pub(super) fn copy_browser_clipboard(&mut self) {
-        let texts: Vec<String> = self.workspace_panes.browser.host.drain_copied_texts().collect();
-        for text in texts {
-            self.later(Box::new(move |_s: &mut App, tx: &mut Tx| {
-                tx.copy(text);
-            }));
+        if rune::Tracked::untracked(&self.workspace_panes.browser).host.has_copied_texts() {
+            let texts: Vec<String> = self.workspace_panes.browser.host.drain_copied_texts().collect();
+            for text in texts {
+                self.later(Box::new(move |_s: &mut App, tx: &mut Tx| {
+                    tx.copy(text);
+                }));
+            }
+        }
+        if !rune::Tracked::untracked(&self.workspace_panes.browser).host.has_copied_images() {
+            return;
         }
         let images: Vec<Result<String, String>> =
             self.workspace_panes.browser.host.drain_copied_images().collect();

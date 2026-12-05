@@ -204,11 +204,12 @@ const TICK: f64 = 0.075;
 /// The wordmark's letters while the page shows (`AnimatedWordmark`'s `active`): each opening
 /// starts every letter on a random one, which changes each 75 ms tick until its own settle tick,
 /// 6 to 13, then stays right. Under Reduce Motion it is spelled at once.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Wordmark {
     pub letters: [u8; 8],
     scramble: Scramble,
-    clock: f64,
+    /// Interior-mutable so idle `poll` frames update the clock without dirtying `SETTINGS_PAGES`.
+    clock: Cell<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -231,7 +232,7 @@ struct Effects {
 
 impl Default for Wordmark {
     fn default() -> Self {
-        Wordmark { letters: TARGET, scramble: Scramble::Still, clock: 0.0 }
+        Wordmark { letters: TARGET, scramble: Scramble::Still, clock: Cell::new(0.0) }
     }
 }
 
@@ -249,7 +250,7 @@ impl Wordmark {
     fn step(&mut self, event: Event, mut next_unit: impl FnMut(u64) -> f64) -> Effects {
         match (self.scramble, event) {
             (_, Event::Active(active)) => {
-                self.scramble = if active { Scramble::Pending { since: self.clock } } else { Scramble::Still };
+                self.scramble = if active { Scramble::Pending { since: self.clock.get() } } else { Scramble::Still };
                 self.letters = TARGET;
                 Effects::default()
             }
@@ -316,13 +317,14 @@ fn pick(next_unit: &mut impl FnMut(u64) -> f64, seed: u64, below: u8) -> u8 {
 /// Runs the scramble on the app's clock: an opening's first letters, then each tick's.
 pub fn poll(s: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
     let reduced = s.reduced_motion();
-    let mut w = s.settings_pages().wordmark;
-    if w.scramble == Scramble::Still {
-        s.settings_pages_mut().wordmark.clock = now;
+    let wm = &s.settings_pages().wordmark;
+    if wm.scramble == Scramble::Still {
+        wm.clock.set(now);
         return false;
     }
+    let mut w = wm.clone();
     let fx = w.step(Event::Poll { now, reduced }, |seed| s.about_random_unit(seed).unwrap_or_else(|| local_unit(seed)));
-    w.clock = now;
+    w.clock.set(now);
     let letters = w.letters_string();
     s.settings_pages_mut().wordmark = w;
     s.on_wordmark_tick(now, &letters);

@@ -425,25 +425,34 @@ impl App {
     pub(crate) fn pump_cookie_import(&mut self) -> bool {
         let imported = self.pump_import();
         let cleared = self.pump_clear();
-        let running = engine_up(&self.workspace_panes.browser.host);
-        let count = &mut self.workspace_panes.browser.cookies.count;
-        if imported || cleared {
-            count.stale = true;
-        }
-        // The engine runs (or a clear ran): what the disk said is old by the time it is idle again.
-        if (cleared || running)
-            && let Ok(mut d) = count.disk.lock()
-            && (d.done || d.reading)
-        {
-            d.generation += 1;
-            d.done = false;
-            d.value = None;
+        let (stale, invalidated_disk) = {
+            let pane = rune::Tracked::untracked(&self.workspace_panes.browser);
+            let running = engine_up(&pane.host);
+            let mut invalidated = false;
+            // The engine runs (or a clear ran): what the disk said is old by the time it is idle again.
+            if (cleared || running)
+                && let Ok(mut d) = pane.cookies.count.disk.lock()
+                && (d.done || d.reading)
+            {
+                d.generation += 1;
+                d.done = false;
+                invalidated = d.value.take().is_some();
+            }
+            (pane.cookies.count.stale, invalidated)
+        };
+        if (imported || cleared) && !stale {
+            self.workspace_panes.browser.cookies.count.stale = true;
+        } else if invalidated_disk {
+            rune::Tracked::touch(&self.workspace_panes.browser);
         }
         let counted = self.pump_count();
         imported || cleared || counted
     }
 
     fn pump_count(&mut self) -> bool {
+        if rune::Tracked::untracked(&self.workspace_panes.browser).cookies.count.asked.is_none() {
+            return false;
+        }
         let pane = &mut self.workspace_panes.browser;
         let Some(asked) = pane.cookies.count.asked else { return false };
         let listed = pane.host.take_profile_events_matching(|ev| matches!(ev, ProfileEvent::CookiesListed { request_id, .. } if *request_id == asked));
@@ -461,6 +470,9 @@ impl App {
     }
 
     fn pump_clear(&mut self) -> bool {
+        if rune::Tracked::untracked(&self.workspace_panes.browser).cookies.clear.is_none() {
+            return false;
+        }
         let pane = &mut self.workspace_panes.browser;
         let Some(mut job) = pane.cookies.clear.take() else { return false };
         let host = &mut pane.host;
@@ -550,6 +562,9 @@ impl App {
     /// cookie store is up, and answers once every batch is answered. Takes only its own profile
     /// events; others stay for whoever asked. True when an import ended.
     fn pump_import(&mut self) -> bool {
+        if rune::Tracked::untracked(&self.workspace_panes.browser).cookies.import.is_none() {
+            return false;
+        }
         let pane = &mut self.workspace_panes.browser;
         let Some(mut job) = pane.cookies.import.take() else { return false };
         let host = &mut pane.host;

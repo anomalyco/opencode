@@ -326,10 +326,9 @@ pub fn poll(s: &mut dyn EggHost, now: f64, tx: &mut Tx) -> bool {
     if sound::tick(now) {
         tx.wake_after(Duration::ZERO);
     }
-    if s.egg().off_screen {
-        return false;
-    }
+    if s.egg().off_screen { return false; }
     drive(s, tx);
+    if s.egg().live.is_none() { return false; }
     let egg = s.egg_mut();
     let Some(live) = egg.live.as_deref_mut() else { return false };
     let page = live.page;

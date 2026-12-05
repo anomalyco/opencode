@@ -32,57 +32,63 @@ use crate::run_state::{LiveActivity, TurnTailState};
 use crate::style::UI;
 use crate::turns::{self, Block, Step};
 
+/// Virtual-row root modifiers applied inside `rune::memo` so placeholders stay unmodified.
+#[derive(Clone, Copy)]
+pub(super) struct RowShell<'a> {
+    pub(super) highlighted: bool,
+    pub(super) marks: &'a crate::recall::Marks,
+    pub(super) shaped: bool,
+    pub(super) mark_id: u64,
+    pub(super) focus_key: &'a str,
+}
+
 impl RowSpec {
     /// The room under what the row shows: to the row below, and over a divider's words.
     pub(crate) fn room_under<S: TimelineHost>(&self, s: &S) -> f32 {
         self.under + self.divider.map_or(0.0, |beside| crate::compaction::side(s, beside))
     }
 
+    fn apply_shell(&self, p: &Pal, shell: Option<RowShell<'_>>, el: El) -> El {
+        let Some(sh) = shell else { return el };
+        let el = if sh.highlighted { el.fill(p.accent.alpha(0.12)).radius(8.0) } else { el };
+        sh.marks.attach_row(&self.key, el, sh.shaped).focus_return(sh.focus_key.to_owned())
+    }
+
+    /// Memoizes a row at its own root key (`self.key`) with highlight, `marks.attach_row`, and
+    /// `focus_return` applied *inside* the closure so the returned placeholder stays unmodified for
+    /// Rune's `same_root_el` flattened-node reuse while preserving exact `{row_key}/{child}` paths.
+    fn memo_row(&self, p: &Pal, shell: Option<RowShell<'_>>, ver: impl Hash, build: impl FnOnce() -> El) -> El {
+        let sv = shell.map(|sh| (sh.highlighted, sh.shaped, sh.mark_id, sh.focus_key));
+        rune::memo(self.key.clone(), (ver, sv), || {
+            ROW_BUILDS.set(ROW_BUILDS.get() + 1);
+            self.apply_shell(p, shell, build())
+        })
+    }
+
     /// A reply's text part (part `part` of message `mi`), its words held back for Grow, then
     /// show (`line_reveal`). The text a turn's footer copies shares its tail's hover
     /// (`reply_hover`), the tail being a row of its own under it.
     #[allow(clippy::too_many_arguments)]
-    fn text_row<S: TimelineHost>(
-        &self,
-        s: &S,
-        p: &Pal,
-        t: &Transcript,
-        mi: usize,
-        part: usize,
-        body: &str,
-        fade: f32,
-        live: bool,
-        pt: f32,
-        footer: bool,
-    ) -> El {
+    fn text_row<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, mi: usize, part: usize, body: &str, fade: f32, live: bool, pt: f32, footer: bool) -> El {
         let message = t.messages[mi].id();
         let prompt = prompt_dir(t, mi);
-        let body = s
-            .line_hold()
-            .paced(&t.session, message, part)
-            .filter(|&n| body.is_char_boundary(n))
-            .map_or(body, |n| &body[..n]);
+        let body = s.line_hold().paced(&t.session, message, part).filter(|&n| body.is_char_boundary(n)).map_or(body, |n| &body[..n]);
         let trim_bottom = rhythm::prose_bottom_trim(body);
         let md_el = super::markdown_view_find(s, p, &self.key, body, fade, live, Some(message), prompt);
         let md_el = if trim_bottom > 0.0 { md_el.mb(-trim_bottom) } else { md_el };
-        let words = col().w_full().pt(pt).child(md_el);
-        let row = self.wrap(s, words);
+        let row = self.wrap(s, col().w_full().pt(pt).child(md_el));
         match reply_hover(t, mi, part, live, footer) {
             Some(group) => row.hover_group_shared(group).hover_motion(crate::style::INSTANT, crate::style::INSTANT),
             None => row,
         }
     }
 
-    #[allow(clippy::too_many_lines)]
-    pub fn build<S: TimelineHost>(
-        &self,
-        s: &S,
-        p: &Pal,
-        t: &Transcript,
-        proj: &Projection,
-        fade: f32,
-        latest_copy: Option<usize>,
-    ) -> El {
+    pub fn build<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, proj: &Projection, fade: f32, latest_copy: Option<usize>) -> El {
+        self.build_with(s, p, t, proj, fade, latest_copy, None)
+    }
+
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    pub(super) fn build_with<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, proj: &Projection, fade: f32, latest_copy: Option<usize>, shell: Option<RowShell<'_>>) -> El {
         let eager = EAGER_ROWS.get();
         let k = s.knobs();
         let cx = RowMemoContext::new(self, s, p, t);
@@ -160,14 +166,12 @@ impl RowSpec {
                             line,
                             (copied, wrap, math_gen, pictures, footer, chips, own, (code, videos)),
                         );
-                        return rune::memo(self.key.clone(), ver, || {
-                            ROW_BUILDS.set(ROW_BUILDS.get() + 1);
+                        return self.memo_row(p, shell, ver, || {
                             if has_math {
-                                return rune_kit::math::collect(&self.key, || {
-                                    self.text_row(s, p, t, *message, *part, body, fade, *live, *pt, footer)
-                                });
+                                rune_kit::math::collect(&self.key, || self.text_row(s, p, t, *message, *part, body, fade, *live, *pt, footer))
+                            } else {
+                                self.text_row(s, p, t, *message, *part, body, fade, *live, *pt, footer)
                             }
-                            self.text_row(s, p, t, *message, *part, body, fade, *live, *pt, footer)
                         });
                     }
                 }
@@ -231,16 +235,12 @@ impl RowSpec {
                                     s.expanded().stamp("r-"),
                                     open_aux,
                                 );
-                                return rune::memo(self.key.clone(), ver, || {
-                                    ROW_BUILDS.set(ROW_BUILDS.get() + 1);
+                                return self.memo_row(p, shell, ver, || {
                                     if let Some(at) = group
                                         && let Some(steps) = steps_from_locs(at, &t.messages[*start..range.end], script_diffs)
                                     {
                                         let extra_after = extra_after_for(&steps, after);
-                                        return self.wrap(
-                                            s,
-                                            turns::group(s, p, &t.session, &self.key, &steps, at, *start..range.end, live, fade, &extra_after).pt(*pt),
-                                        );
+                                        return self.wrap(s, turns::group(s, p, &t.session, &self.key, &steps, at, *start..range.end, live, fade, &extra_after).pt(*pt));
                                     }
                                     let blocks = turns::fold_with_flags(&entries(&t.messages[*start..end], &detail), live, &detail, script_diffs, flatten_cm);
                                     self.wrap(s, turns::block_row(s, p, &t.session, &blocks, *block, *start..end, live, fade, *pt, flat_exec))
@@ -261,11 +261,8 @@ impl RowSpec {
                                     pt.to_bits(),
                                     [open, shutting],
                                 );
-                                return rune::memo(self.key.clone(), ver, || {
-                                    ROW_BUILDS.set(ROW_BUILDS.get() + 1);
-                                    let Some(steps) = steps_from_locs(at, &t.messages[*start..range.end], script_diffs) else {
-                                        return self.wrap(s, col());
-                                    };
+                                return self.memo_row(p, shell, ver, || {
+                                    let Some(steps) = steps_from_locs(at, &t.messages[*start..range.end], script_diffs) else { return self.wrap(s, col()) };
                                     self.wrap(s, turns::events_row(s, p, &t.session, &self.key, &steps).pt(*pt))
                                 });
                             }
@@ -288,11 +285,8 @@ impl RowSpec {
                                         s.can_open_subagent(),
                                         pt.to_bits(),
                                     );
-                                    return rune::memo(self.key.clone(), ver, || {
-                                        ROW_BUILDS.set(ROW_BUILDS.get() + 1);
-                                        let Some(step) = at.step(&t.messages[*start..(mi + 1).min(t.messages.len())], script_diffs) else {
-                                            return self.wrap(s, col());
-                                        };
+                                    return self.memo_row(p, shell, ver, || {
+                                        let Some(step) = at.step(&t.messages[*start..(mi + 1).min(t.messages.len())], script_diffs) else { return self.wrap(s, col()) };
                                         self.wrap(s, turns::subagent_row(s, p, &t.session, &step).pt(*pt))
                                     });
                                 }
@@ -314,13 +308,10 @@ impl RowSpec {
                                         pt.to_bits(),
                                         (s.tool_row_action_version(id), s.session_directory(&t.session), crate::copied::current(s)),
                                     );
-                                    return rune::memo(self.key.clone(), ver, || {
-                                        ROW_BUILDS.set(ROW_BUILDS.get() + 1);
+                                    return self.memo_row(p, shell, ver, || {
                                         let Some(Step::Tool { id, status, input, metadata, .. }) =
                                             at.step(&t.messages[*start..(mi + 1).min(t.messages.len())], script_diffs)
-                                        else {
-                                            return self.wrap(s, col());
-                                        };
+                                        else { return self.wrap(s, col()) };
                                         self.wrap(s, crate::question_row::view(s, p, &t.session, id, status, input, metadata).pt(*pt))
                                     });
                                 }
@@ -354,11 +345,8 @@ impl RowSpec {
                                             [pt.to_bits(), fade.to_bits()],
                                             copied,
                                         );
-                                        return rune::memo(self.key.clone(), ver, || {
-                                            ROW_BUILDS.set(ROW_BUILDS.get() + 1);
-                                            let Some(steps) = steps_from_locs(at, &t.messages[*start..range.end], script_diffs) else {
-                                                return self.wrap(s, col());
-                                            };
+                                        return self.memo_row(p, shell, ver, || {
+                                            let Some(steps) = steps_from_locs(at, &t.messages[*start..range.end], script_diffs) else { return self.wrap(s, col()) };
                                             self.wrap(s, turns::thought_row(s, p, &steps, live, *thinking, fade, *pt))
                                         });
                                     }
@@ -386,12 +374,9 @@ impl RowSpec {
                                         pt.to_bits(),
                                         aux,
                                     );
-                                    return rune::memo(self.key.clone(), ver, || {
-                                        ROW_BUILDS.set(ROW_BUILDS.get() + 1);
+                                    return self.memo_row(p, shell, ver, || {
                                         let slice = &t.messages[*start..range.end];
-                                        let Some(steps) = steps_from_locs(at, slice, script_diffs) else {
-                                            return self.wrap(s, col());
-                                        };
+                                        let Some(steps) = steps_from_locs(at, slice, script_diffs) else { return self.wrap(s, col()) };
                                         let script_step = eff_script.and_then(|sl| sl.step(slice, script_diffs));
                                         let out_after = match &script_step {
                                             Some(st) => turns::output_after_from_script(st, &steps),
@@ -442,8 +427,7 @@ impl RowSpec {
                             &meta,
                             (turn, more),
                         );
-                        return rune::memo(self.key.clone(), ver, || {
-                            ROW_BUILDS.set(ROW_BUILDS.get() + 1);
+                        return self.memo_row(p, shell, ver, || {
                             let run = Place { above: *above, below: *below, top: *top, fold: resolved_fold };
                             self.wrap_turn(s, turn, more, text, user_bubble(s, p, &t.session, id, text, run, 0.0, None, None, &meta))
                         });
@@ -468,8 +452,7 @@ impl RowSpec {
                         (meta, chip),
                         (favicons, footer_ver, footer_info),
                     );
-                    return rune::memo(self.key.clone(), ver, || {
-                        ROW_BUILDS.set(ROW_BUILDS.get() + 1);
+                    return self.memo_row(p, shell, ver, || {
                         self.wrap(s, settled_tail(s, p, t, *reply, *anchor, *interrupted, *sources, keep_copy))
                     });
                 }
@@ -575,8 +558,7 @@ impl RowSpec {
                             (live_thought_ver, launch_ver, retry_stamp, sources, favicons, meta),
                             (s.turn_tail_extra_version(session), footer_ver, footer_info, (footer_ver != 0).then_some(eff_busy)),
                         );
-                        return rune::memo(self.key.clone(), ver, || {
-                            ROW_BUILDS.set(ROW_BUILDS.get() + 1);
+                        return self.memo_row(p, shell, ver, || {
                             let (el, fold) = turn_tail(s, p, t, &self.key, run, *reply, *anchor, *busy, *tail, fade);
                             self.wrap_tail(s, el, fold)
                         });
@@ -585,6 +567,13 @@ impl RowSpec {
                 _ => {}
             }
         }
+        let el = self.build_unmemoized(s, p, t, proj, fade, latest_copy);
+        self.apply_shell(p, shell, el)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn build_unmemoized<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, proj: &Projection, fade: f32, latest_copy: Option<usize>) -> El {
+        let k = s.knobs();
         ROW_BUILDS.set(ROW_BUILDS.get() + 1);
         let el = match &self.content {
             RowContent::User { message, above, below, top } => match &t.messages[*message] {
