@@ -210,9 +210,9 @@ live in opencode's database, so an opencode restart can restore the same ACP ses
 - `session.interrupt` aborts the request, sends ACP `session/cancel`, and records an
   aborted assistant. When the turn ends, any pending permission prompt is cancelled
   and the existing permission event tells clients to dismiss it.
-- A missing model, failed model selection, protocol error, or process exit is recorded as
-  an assistant error with the agent's message. There is no silent fallback to another
-  model.
+- A missing model, failed model selection, protocol error, content-filter refusal, or process exit is recorded as
+  a failed Step / assistant error with the agent's message (preserving any partial streamed output on refusal).
+  There is no silent fallback to another model.
 - Usage is recorded only from what the agent reports. When `usage_update` reports the
   current context occupancy (`used`) and window (`size`), the model's `limit.context`
   is updated to `size` and cumulative multi-step turn prompt tokens are scaled to

@@ -14,6 +14,7 @@ import { buildPrompt } from "../compaction.js"
 import { SessionEvent } from "../event.js"
 import { StepFailedError } from "../error.js"
 import { SessionMessage } from "../message.js"
+import { contentFilterError } from "../to-session-error.js"
 import { SessionTitle } from "../title.js"
 import { createStreamEventPublisher } from "../runner/publish-stream-event.js"
 import type { SessionSchema } from "../schema.js"
@@ -163,6 +164,104 @@ export const make = Effect.gen(function* () {
     await owner.peer.close()
     if (sessions.get(id) === owner) sessions.delete(id)
   }
+  const preparePeer = async (options: {
+    sessionID: SessionSchema.ID
+    backend: AcpBackend.Descriptor
+    cwd: string
+    modelID?: string
+    saved: ReturnType<typeof checkpoint>
+    signal: AbortSignal
+  }) => {
+    const { sessionID, backend, cwd, modelID, saved, signal } = options
+    let owner = sessions.get(sessionID)
+    if (owner && (owner.closed || owner.backendID !== backend.id)) {
+      await remove(sessionID, owner)
+      owner = undefined
+    }
+    if (owner && (!saved || owner.cwd !== cwd || owner.peer.sessionId !== saved.value.sessionId)) {
+      await remove(sessionID, owner)
+      owner = undefined
+    }
+    const client: Client = { requestPermission: cancelled, sessionUpdate: () => {} }
+    const open = async (resume?: { sessionId: string; legacy: boolean }) => {
+      const peer = await backend.connect(
+        backend.command,
+        cwd,
+        {
+          requestPermission: (request) => client.requestPermission(request),
+          sessionUpdate: (event) => client.sessionUpdate(event),
+        },
+        AbortSignal.any([signal, AbortSignal.timeout(SETUP_MS)]),
+        resume,
+      )
+      const entry = { cwd, backendID: backend.id, peer, client, closed: false }
+      sessions.set(sessionID, entry)
+      void peer.closed
+        .then(() => {
+          entry.closed = true
+          return remove(sessionID, entry)
+        })
+        .catch(() => {})
+      return entry
+    }
+    let offset = saved?.offset ?? 0
+    const restorePeer = async () => {
+      try {
+        return await open(saved?.value)
+      } catch {
+        signal.throwIfAborted()
+        // Restoration has not sent a prompt or enabled tools, so rebuilding is safe.
+        offset = 0
+        return open()
+      }
+    }
+    const selectModel = async (peer: Peer) => {
+      signal.throwIfAborted()
+      if (modelID === undefined) return
+      if (!peer.select) throw new Error("ACP agent does not provide model selection")
+      const limit = AbortSignal.any([signal, AbortSignal.timeout(SETUP_MS)])
+      let onAbort: (() => void) | undefined
+      try {
+        await Promise.race([
+          peer.select(modelID),
+          new Promise<never>((_, reject) => {
+            onAbort = () => {
+              if (signal.aborted) {
+                void peer.close().catch(() => {})
+                reject(signal.reason)
+                return
+              }
+              reject(new Error(`Timed out selecting ACP model ${modelID}`))
+            }
+            limit.addEventListener("abort", onAbort, { once: true })
+          }),
+        ])
+      } finally {
+        if (onAbort) limit.removeEventListener("abort", onAbort)
+      }
+    }
+    if (!owner) owner = saved ? await restorePeer() : await open()
+    clearTimeout(owner.idle)
+    try {
+      await selectModel(owner.peer)
+    } catch (error) {
+      if (!offset || !invalidSession(error) || signal.aborted) throw error
+      // The saved ACP session may have outlived this process. Reconnect first, and only
+      // rebuild from OpenCode history when the peer no longer knows the session.
+      await remove(sessionID, owner)
+      owner = await restorePeer()
+      try {
+        await selectModel(owner.peer)
+      } catch (again) {
+        if (!offset || !invalidSession(again) || signal.aborted) throw again
+        await remove(sessionID, owner)
+        owner = await open()
+        offset = 0
+        await selectModel(owner.peer)
+      }
+    }
+    return { owner, offset }
+  }
   yield* Effect.addFinalizer(() => Effect.promise(() => Promise.all([...sessions.keys()].map((id) => remove(id)))))
   yield* bus.subscribe(SessionEvent.Deleted).pipe(
     Stream.runForEach((event) => Effect.promise(() => remove(event.data.sessionID))),
@@ -208,9 +307,12 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         // Write before dispatch: a crash after this point never triggers an automatic ACP prompt.
         yield* publisher.startAssistant()
-        // A crash after sending the prompt may leave the peer ahead of OpenCode. Retire the
-        // previous cursor before dispatch and replace it only when this response is recorded.
-        yield* kv.set(key, { sessionId: "", cursor: "" })
+        // Only retire a valid checkpoint when we are actually going to dispatch.
+        if (!input.unavailable) {
+          // A crash after sending the prompt may leave the peer ahead of OpenCode. Retire the
+          // previous cursor before dispatch and replace it only when this response is recorded.
+          yield* kv.set(key, { sessionId: "", cursor: "" })
+        }
         const result = yield* restore(
           Effect.tryPromise({
             try: (interrupt) => {
@@ -219,98 +321,17 @@ export const make = Effect.gen(function* () {
               const signal = AbortSignal.any([interrupt, writes.signal])
               task = (async () => {
                 if (input.unavailable) throw new Error(input.unavailable)
-                const modelID = input.modelID
                 const tools = await input.backend.loadTools()
                 signal.throwIfAborted()
-                let owner = sessions.get(input.sessionID)
-                if (owner && (owner.closed || owner.backendID !== input.backend.id)) {
-                  await remove(input.sessionID, owner)
-                  owner = undefined
-                }
-                if (owner && (!saved || owner.cwd !== input.cwd || owner.peer.sessionId !== saved.value.sessionId)) {
-                  await remove(input.sessionID, owner)
-                  owner = undefined
-                }
-                const client: Client = { requestPermission: cancelled, sessionUpdate: () => {} }
-                const open = async (resume?: { sessionId: string; legacy: boolean }) => {
-                  const peer = await input.backend.connect(
-                    input.backend.command,
-                    input.cwd,
-                    {
-                      requestPermission: (request) => client.requestPermission(request),
-                      sessionUpdate: (event) => client.sessionUpdate(event),
-                    },
-                    AbortSignal.any([signal, AbortSignal.timeout(SETUP_MS)]),
-                    resume,
-                  )
-                  const entry = { cwd: input.cwd, backendID: input.backend.id, peer, client, closed: false }
-                  sessions.set(input.sessionID, entry)
-                  void peer.closed
-                    .then(() => {
-                      entry.closed = true
-                      return remove(input.sessionID, entry)
-                    })
-                    .catch(() => {})
-                  return entry
-                }
-                let offset = saved?.offset ?? 0
-                const restorePeer = async () => {
-                  try {
-                    return await open(saved?.value)
-                  } catch {
-                    signal.throwIfAborted()
-                    // Restoration has not sent a prompt or enabled tools, so rebuilding is safe.
-                    offset = 0
-                    return open()
-                  }
-                }
-                if (!owner) owner = saved ? await restorePeer() : await open()
-                clearTimeout(owner.idle)
-                const selected = async (peer: Peer) => {
-                  signal.throwIfAborted()
-                  if (modelID === undefined) return
-                  if (!peer.select) throw new Error("ACP agent does not provide model selection")
-                  const limit = AbortSignal.any([signal, AbortSignal.timeout(SETUP_MS)])
-                  let onAbort: (() => void) | undefined
-                  try {
-                    await Promise.race([
-                      peer.select(modelID),
-                      new Promise<never>((_, reject) => {
-                        onAbort = () => {
-                          if (signal.aborted) {
-                            void peer.close().catch(() => {})
-                            reject(signal.reason)
-                            return
-                          }
-                          reject(new Error(`Timed out selecting ACP model ${modelID}`))
-                        }
-                        limit.addEventListener("abort", onAbort, { once: true })
-                      }),
-                    ])
-                  } finally {
-                    if (onAbort) limit.removeEventListener("abort", onAbort)
-                  }
-                }
-                try {
-                  await selected(owner.peer)
-                } catch (error) {
-                  if (!offset || !invalidSession(error) || signal.aborted) throw error
-                  // The saved ACP session may have outlived this process. Reconnect first, and only
-                  // rebuild from OpenCode history when the peer no longer knows the session.
-                  await remove(input.sessionID, owner)
-                  owner = await restorePeer()
-                  try {
-                    await selected(owner.peer)
-                  } catch (again) {
-                    if (!offset || !invalidSession(again) || signal.aborted) throw again
-                    await remove(input.sessionID, owner)
-                    owner = await open()
-                    offset = 0
-                    await selected(owner.peer)
-                  }
-                }
-                const selectedOwner = owner
-                const peer = owner.peer
+                const { owner: selectedOwner, offset } = await preparePeer({
+                  sessionID: input.sessionID,
+                  backend: input.backend,
+                  cwd: input.cwd,
+                  modelID: input.modelID,
+                  saved,
+                  signal,
+                })
+                const peer = selectedOwner.peer
                 const reported = new Set<string>()
                 let usageUpdate: UsageSnapshot | undefined
                 let dispatched = false
@@ -357,7 +378,7 @@ export const make = Effect.gen(function* () {
                       ),
                   },
                 )
-                owner.client.sessionUpdate = ({ sessionId, update }) => {
+                selectedOwner.client.sessionUpdate = ({ sessionId, update }) => {
                   if (sessionId !== peer.sessionId) return
                   const kind = update.sessionUpdate
                   if (kind === "usage_update") {
@@ -382,7 +403,7 @@ export const make = Effect.gen(function* () {
                   }
                   turn.update(update)
                 }
-                owner.client.requestPermission = (request) => {
+                selectedOwner.client.requestPermission = (request) => {
                   if (request.sessionId !== peer.sessionId) return cancelled()
                   if (trace && !reported.has("permission")) {
                     reported.add("permission")
@@ -444,7 +465,7 @@ export const make = Effect.gen(function* () {
           trace?.(Exit.hasInterrupts(result) ? "interrupted" : "failed")
           yield* Effect.promise(async () => {
             await task?.catch(() => {})
-            await remove(input.sessionID)
+            if (!input.unavailable) await remove(input.sessionID)
             await writes.drain().catch(() => {})
           })
         }
@@ -475,17 +496,33 @@ export const make = Effect.gen(function* () {
         })
         if (usageUpdate && usageUpdate.size > 0 && input.onContextLimit) yield* input.onContextLimit(usageUpdate.size)
         const usage = response.usage
+        const tokens = contextTokens(usage, usageUpdate)
+        if (response.stopReason === "refusal") {
+          const error = contentFilterError(`${input.backend.name} refused the response`, undefined)
+          yield* publisher.failAssistant(error)
+          yield* bus.publish(SessionEvent.Step.Failed, {
+            sessionID: input.sessionID,
+            assistantMessageID,
+            error,
+            finish: "content-filter",
+            rawFinish: response.stopReason,
+            native: {
+              acpBackend: input.backend.id,
+              usageReported: usage != null || usageUpdate != null,
+            },
+            cost: Money.USD.zero,
+            tokens,
+            snapshot: end,
+            files,
+          })
+          return yield* new StepFailedError({ error })
+        }
         yield* kv.set(key, { sessionId: peer.sessionId, cursor: assistantMessageID })
         const recorded = (yield* store.message(assistantMessageID))?.message
         yield* bus.publish(SessionEvent.Step.Ended, {
           sessionID: input.sessionID,
           assistantMessageID,
-          finish:
-            response.stopReason === "refusal"
-              ? "content-filter"
-              : response.stopReason === "end_turn"
-                ? "stop"
-                : "length",
+          finish: response.stopReason === "end_turn" ? "stop" : "length",
           rawFinish: response.stopReason,
           native: {
             acpBackend: input.backend.id,
@@ -507,7 +544,7 @@ export const make = Effect.gen(function* () {
             usageReported: usage != null || usageUpdate != null,
           },
           cost: Money.USD.zero,
-          tokens: contextTokens(usage, usageUpdate),
+          tokens,
           snapshot: end,
           files,
         })
@@ -556,90 +593,21 @@ export const make = Effect.gen(function* () {
 
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        yield* kv.set(key, { sessionId: "", cursor: "" })
+        if (!input.unavailable) yield* kv.set(key, { sessionId: "", cursor: "" })
         const result = yield* restore(
           Effect.tryPromise({
             try: (interrupt) => {
               const signal = AbortSignal.any([interrupt, writes.signal])
               task = (async () => {
                 if (input.unavailable) throw new Error(input.unavailable)
-                const modelID = input.modelID
-                let owner = sessions.get(input.sessionID)
-                if (owner && (owner.closed || owner.backendID !== input.backend.id)) {
-                  await remove(input.sessionID, owner)
-                  owner = undefined
-                }
-                if (owner && (!saved || owner.cwd !== input.cwd || owner.peer.sessionId !== saved.value.sessionId)) {
-                  await remove(input.sessionID, owner)
-                  owner = undefined
-                }
-                const client: Client = { requestPermission: cancelled, sessionUpdate: () => {} }
-                const open = async (resume?: { sessionId: string; legacy: boolean }) => {
-                  const peer = await input.backend.connect(
-                    input.backend.command,
-                    input.cwd,
-                    {
-                      requestPermission: (request) => client.requestPermission(request),
-                      sessionUpdate: (event) => client.sessionUpdate(event),
-                    },
-                    AbortSignal.any([signal, AbortSignal.timeout(SETUP_MS)]),
-                    resume,
-                  )
-                  const entry = { cwd: input.cwd, backendID: input.backend.id, peer, client, closed: false }
-                  sessions.set(input.sessionID, entry)
-                  void peer.closed
-                    .then(() => {
-                      entry.closed = true
-                      return remove(input.sessionID, entry)
-                    })
-                    .catch(() => {})
-                  return entry
-                }
-                const selectModel = async (peer: Peer) => {
-                  signal.throwIfAborted()
-                  if (modelID === undefined) return
-                  if (!peer.select) throw new Error("ACP agent does not provide model selection")
-                  const limit = AbortSignal.any([signal, AbortSignal.timeout(SETUP_MS)])
-                  let onAbort: (() => void) | undefined
-                  try {
-                    await Promise.race([
-                      peer.select(modelID),
-                      new Promise<never>((_, reject) => {
-                        onAbort = () => {
-                          if (signal.aborted) {
-                            void peer.close().catch(() => {})
-                            reject(signal.reason)
-                            return
-                          }
-                          reject(new Error(`Timed out selecting ACP model ${modelID}`))
-                        }
-                        limit.addEventListener("abort", onAbort, { once: true })
-                      }),
-                    ])
-                  } finally {
-                    if (onAbort) limit.removeEventListener("abort", onAbort)
-                  }
-                }
-                let offset = saved?.offset ?? 0
-                if (!owner && saved) {
-                  try {
-                    owner = await open(saved.value)
-                  } catch {
-                    signal.throwIfAborted()
-                    offset = 0
-                  }
-                }
-                if (!owner) owner = await open()
-                clearTimeout(owner.idle)
-                try {
-                  await selectModel(owner.peer)
-                } catch (error) {
-                  if (!offset || !invalidSession(error) || signal.aborted) throw error
-                  await remove(input.sessionID, owner)
-                  owner = await open()
-                  offset = 0
-                  await selectModel(owner.peer)
-                }
+                const { owner, offset } = await preparePeer({
+                  sessionID: input.sessionID,
+                  backend: input.backend,
+                  cwd: input.cwd,
+                  modelID: input.modelID,
+                  saved,
+                  signal,
+                })
                 const peer = owner.peer
                 let summary = ""
                 owner.client.requestPermission = cancelled
@@ -687,7 +655,7 @@ export const make = Effect.gen(function* () {
         ).pipe(Effect.exit)
         yield* Effect.promise(async () => {
           await task?.catch(() => {})
-          await remove(input.sessionID)
+          if (!input.unavailable) await remove(input.sessionID)
           await writes.drain().catch(() => {})
         })
         if (Exit.isFailure(result)) {
@@ -714,14 +682,23 @@ export const make = Effect.gen(function* () {
           })
           return { status: "failed" as const, error, recoverable }
         }
+        const tokens = contextTokens(result.value.response.usage, undefined)
         yield* bus.publish(SessionEvent.Compaction.Ended, {
           sessionID: input.sessionID,
           reason: input.reason,
           model: input.model,
           text: result.value.text,
           cost: Money.USD.zero,
-          tokens: contextTokens(result.value.response.usage, undefined),
+          tokens,
         })
+        if (result.value.response.usage != null) {
+          yield* bus.publish(SessionEvent.UsageRecorded, {
+            sessionID: input.sessionID,
+            source: "compaction",
+            cost: Money.USD.zero,
+            tokens,
+          })
+        }
         return { status: "completed" as const }
       }),
     )

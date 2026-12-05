@@ -67,14 +67,16 @@ const shouldAutoCompactAcp = (
 ) => {
   const last = messages.at(-1)
   if (!last || (last.type === "compaction" && last.status === "completed")) return false
-  // A failed automatic summary may have reached the peer. Don't retry it on the next wake
-  // just because the same assistant reply still reports high usage.
+  // Find the last reply for this ACP backend, stopping at any completed compaction or failed
+  // automatic summary so switching to another provider and back still compacts a full ACP session
+  // without retrying a failed automatic summary on the next wake.
   const reply = messages.findLast(
     (message) =>
-      message.type === "assistant" ||
-      (message.type === "compaction" && message.reason === "auto" && message.status === "failed"),
+      (message.type === "assistant" && backendOf(message) === backendID) ||
+      (message.type === "compaction" &&
+        (message.status === "completed" || (message.reason === "auto" && message.status === "failed"))),
   )
-  if (reply?.type !== "assistant" || backendOf(reply) !== backendID) return false
+  if (reply?.type !== "assistant") return false
   const usage = Option.getOrUndefined(Schema.decodeUnknownOption(AcpContextUsage)(reply.native?.acp))
   if (!usage) return false
   const ceiling = autoCeiling(usage.contextSize)
