@@ -323,6 +323,7 @@ export const layer = Layer.effect(
           (t) => [{ description: t.description, input: JSON.parse(JSON.stringify(t.inputSchema)) }, t] as const,
         ),
       )
+      const handOff = SessionHookMessage.handOff(input.messages)
       // Hooks see the default output limit and may change or remove it. Titles and generate keep the provider default,
       // because their reasoning is hard to budget.
       const shaped = yield* shape(
@@ -330,7 +331,7 @@ export const layer = Layer.effect(
           sessionID: session.id,
           model: model.ref,
           system: input.system,
-          messages: input.messages.map(SessionHookMessage.toHook),
+          messages: handOff.messages,
           options:
             kind === "primary"
               ? { maxTokens: outputLimit(model.limit, input.inputTokens, WINDOW_HEADROOM) }
@@ -376,7 +377,7 @@ export const layer = Layer.effect(
         system: shaped.system,
         messages: boundMedia(
           unsupportedParts(
-            shaped.messages.map(SessionHookMessage.fromHook),
+            shaped.messages.map(handOff.take),
             model.capabilities,
             model.model.provider,
             model.model.api.name,

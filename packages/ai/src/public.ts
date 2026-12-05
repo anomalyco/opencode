@@ -90,6 +90,7 @@ export type {
   AIErrorKind,
   Capabilities,
   ContentPartInput,
+  DeprecatedNative,
   GenerationOptionsFields,
   HttpOptions,
   RequestHttpOptions,
