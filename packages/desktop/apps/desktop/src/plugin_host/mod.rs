@@ -181,6 +181,26 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
             }
         }
     }
+    if scope == SurfaceScope::Panels {
+        // Defer `SideWidth` / `Sidebar` past the borrow guard: both can call `app.side_width` ->
+        // `side_wide` -> `panels::wide` -> `panels::answer`, which `borrow_mut()`s `panel_answers`.
+        let (mut hash_side_width, mut hash_sidebar) = (false, false);
+        for (_, _, deps) in plugins.panel_answers.borrow().values() {
+            for dep in deps {
+                match dep {
+                    cx::Dep::SideWidth => hash_side_width = true,
+                    cx::Dep::Sidebar => hash_sidebar = true,
+                    _ => surfaces::hash_dep_scoped(app, plugins, dep, &mut h),
+                }
+            }
+        }
+        if hash_side_width {
+            surfaces::hash_dep_scoped(app, plugins, &cx::Dep::SideWidth, &mut h);
+        }
+        if hash_sidebar {
+            surfaces::hash_dep_scoped(app, plugins, &cx::Dep::Sidebar, &mut h);
+        }
+    }
     if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) && has_titlebar {
         let answers = plugins.titlebar_answers.borrow();
         if answers.is_empty() {

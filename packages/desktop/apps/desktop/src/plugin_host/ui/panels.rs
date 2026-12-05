@@ -11,7 +11,7 @@ use rune_psychoscript::{Data, JsFn};
 
 use std::hash::{Hash, Hasher};
 
-use super::surfaces::render_lazy;
+use super::surfaces::{render_lazy, stamp_surface_deps};
 use crate::App;
 use crate::palette::Pal;
 use crate::panels::{ClosedPanelTab, ClosedTabInfo, PanelLauncherDesc, PanelRegistration, PanelSessionCtx, PanelTabDesc, PanelViewCtx, SessionPane};
@@ -41,7 +41,7 @@ pub(crate) fn answer(app: &App, i: usize, key: &str, f: &JsFn, args: &[Data]) ->
     let script = p.adopted_script()?;
     let base = |deps: &[cx::Dep]| {
         let mut h = std::hash::DefaultHasher::new();
-        (p.half.surface_version(Some(script)), epoch(), cx::stamp(app, deps)).hash(&mut h);
+        (p.half.surface_version(Some(script)), epoch(), stamp_surface_deps(app, plugins, deps)).hash(&mut h);
         h.finish()
     };
     let key = format!("{}:{key}", p.half.id);
@@ -425,7 +425,17 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
     };
     #[cfg(target_arch = "wasm32")]
     let review_bar: Option<El> = None;
-    col().key(key).w_full().h_full().children(review_bar).child(body.grow(1.0).min_h(0.0).clip_soft(0.0))
+    // Keep layout/clip modifiers off `body`'s `memo_with_hash` placeholder so Rune's
+    // `same_root_el` flattened-node reuse succeeds on hits. The `"panel-body"` `col()` wrapper
+    // grows and clips (a panel root without `h: "full"` or `grow: 1` sizes to content, matching
+    // `surfaces::file_viewer`), and its static key keeps `same_path` stable across `review_bar`
+    // toggles.
+    col()
+        .key(key)
+        .w_full()
+        .h_full()
+        .children(review_bar)
+        .child(col().key("panel-body").w_full().grow(1.0).min_h(0.0).clip_soft(0.0).child(body))
 }
 
 /// A tab's own label in the strip (`PanelSpec.label`).
@@ -462,7 +472,7 @@ pub fn tab_lead_stamp(app: &App, p: &Pal, plugin: &str, tab: &PanelTabDesc, sele
     let Some(reads) = reads_map.get(&surface) else {
         return Some(plugins.renders.get().wrapping_add(1) | (1u64 << 63));
     };
-    let dep_stamp = cx::stamp(app, reads);
+    let dep_stamp = stamp_surface_deps(app, plugins, reads);
     drop(reads_map);
     let mut h = std::hash::DefaultHasher::new();
     (plug.half.surface_version(Some(script)), epoch(), p.theme, p.generation, p.dark, dep_stamp, session, &tab.id, selected).hash(&mut h);
