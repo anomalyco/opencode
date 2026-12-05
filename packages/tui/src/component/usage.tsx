@@ -17,6 +17,7 @@ import {
   formatDay,
   formatReset,
   goActionLabel,
+  goPlan,
   goWindowName,
   limitScope,
   modelUsage,
@@ -333,11 +334,12 @@ function goNotice(error: NonNullable<SessionMessageAssistant["error"]>, resets: 
   if (error.type !== "provider.go-limit" && error.type !== "provider.go-access") return
   const refusal = GoRefusal.decode(error.response?.body)
   if (!refusal) return
+  const plan = goPlan(refusal.product)
   const links = [refusal.action, refusal.secondary].flatMap((action) =>
-    action ? [{ label: `${goActionLabel(action.kind)}:`, href: action.url }] : [],
+    action ? [{ label: `${goActionLabel(action.kind, plan)}:`, href: action.url }] : [],
   )
   if (error.type === "provider.go-limit") {
-    const title = `OpenCode Go ${[goWindowName(refusal.limitName), "limit reached"].filter(Boolean).join(" ")}`
+    const title = `OpenCode ${plan} ${[goWindowName(refusal.limitName), "limit reached"].filter(Boolean).join(" ")}`
     if (links.length > 0) return { title, body: `${resets}Switch to a free model with`, links }
     if (refusal.product !== "go-teams") return
     return {
@@ -349,18 +351,21 @@ function goNotice(error: NonNullable<SessionMessageAssistant["error"]>, resets: 
   if (links.length === 0) return
   const body = (text: string) => ({ body: `${text} Switch to a free model with`, links })
   if (refusal.reason === "ended")
-    return { title: "OpenCode Go has ended", ...body("Your sessions and settings are unchanged.") }
+    return { title: `OpenCode ${plan} has ended`, ...body("Your sessions and settings are unchanged.") }
   if (refusal.reason === "paused")
     return refusal.resumesAt === undefined
-      ? { title: "OpenCode Go is paused", ...body("It resumes on its own at the end of the pause.") }
-      : { title: `OpenCode Go is paused until ${formatDay(refusal.resumesAt)}`, ...body("It resumes on its own then.") }
+      ? { title: `OpenCode ${plan} is paused`, ...body("It resumes on its own at the end of the pause.") }
+      : {
+          title: `OpenCode ${plan} is paused until ${formatDay(refusal.resumesAt)}`,
+          ...body("It resumes on its own then."),
+        }
   if (refusal.reason === "lapsed")
     return {
-      title: "OpenCode Go is waiting for its renewal",
+      title: `OpenCode ${plan} is waiting for its renewal`,
       ...body(
         refusal.action?.kind === "pay"
-          ? "Go comes back as soon as next month is paid."
-          : "Go comes back once the payment method is updated.",
+          ? `${plan} comes back as soon as next month is paid.`
+          : `${plan} comes back once the payment method is updated.`,
       ),
     }
   return undefined

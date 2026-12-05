@@ -2862,7 +2862,7 @@ test("a Go Teams member at a usage limit hears an owner or admin can turn on Ext
     },
     { goNotices: true, until: "An owner or admin can turn on Extra Usage." },
   )
-  expect(frame).toContain("OpenCode Go monthly limit reached")
+  expect(frame).toContain("OpenCode Go Teams monthly limit reached")
   expect(frame).not.toContain("https://")
 })
 
@@ -2872,6 +2872,20 @@ test("an ended Go subscription offers to renew instead of an error", async () =>
   expect(frame).toContain("Your sessions and settings are unchanged.")
   expect(frame).toContain(`${goPage}?comeback=1`)
   expect(frame).not.toContain("Error:")
+})
+
+test("an ended Go Teams subscription names Go Teams for its owner", async () => {
+  const frame = await goNoticeFrame(
+    {
+      ...goEnded,
+      body: {
+        error: goEnded.body.error,
+        metadata: { workspace: "wrk_go", reason: "ended", product: "go-teams", action: { kind: "renew", url: goPage } },
+      },
+    },
+    { goNotices: true, until: "Renew Go Teams:" },
+  )
+  expect(frame).toContain("OpenCode Go Teams has ended")
 })
 
 test("a paused Go subscription says the day it resumes", async () => {
