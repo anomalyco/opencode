@@ -1,14 +1,11 @@
-import { useI18n } from "@opencode/ui/context/i18n"
 import { createEffect, createMemo, onCleanup } from "solid-js"
 import { createImagePreview } from "../components/image-preview"
 import { createMarkdownImages } from "../components/markdown-image"
 import { useMarkdown } from "../context/markdown"
 import { mediaExperiment } from "./experiment"
-import { openMediaGallery } from "./open-lightbox"
 
 /** The media a finished turn named, in one gallery under its last reply. */
 export function TurnMediaGallery(props: { paths: readonly string[] }) {
-  const i18n = useI18n()
   const markdown = useMarkdown()
   const preview = createImagePreview()
   let host: HTMLDivElement | undefined
@@ -18,7 +15,7 @@ export function TurnMediaGallery(props: { paths: readonly string[] }) {
 
     if (!read) return
 
-    const images = createMarkdownImages(read, preview, (items, start) => openMediaGallery(i18n.t, items, start))
+    const images = createMarkdownImages(read, preview)
     onCleanup(() => images.dispose())
 
     return images
@@ -30,7 +27,6 @@ export function TurnMediaGallery(props: { paths: readonly string[] }) {
     if (!current || !host) return
     current.configure({
       placement: "none",
-      lightbox: mediaExperiment.lightbox,
       limit: mediaExperiment.limit,
       gap: mediaExperiment.gap,
       loneHeight: mediaExperiment.loneHeight,

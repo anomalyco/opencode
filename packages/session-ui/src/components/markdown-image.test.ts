@@ -155,7 +155,7 @@ describe("createMarkdownImages", () => {
       () => embedded.push(root.querySelectorAll("[data-markdown-embed]").length),
     )
 
-    images.configure({ placement: "line", lightbox: "ramka", limit: Infinity, gap: 4, loneHeight: 360 })
+    images.configure({ placement: "line", limit: Infinity, gap: 4, loneHeight: 360 })
 
     const root = document.createElement("div")
     root.innerHTML = [
@@ -198,8 +198,8 @@ describe("createMarkdownImages", () => {
     ])
     expect(root.querySelector("video")?.getAttribute("src")).toStartWith("blob:")
     expect(root.querySelector('img[alt="demo"]')?.hasAttribute("src")).toBe(false)
-    // A video is a still that opens the lightbox; only audio plays where it stands.
-    expect(root.querySelector("video")?.hasAttribute("controls")).toBe(false)
+    // Video and audio play where they stand.
+    expect(root.querySelector("video")?.hasAttribute("controls")).toBe(true)
     expect(root.querySelector("audio")?.hasAttribute("controls")).toBe(true)
     expect(embedded.at(-1)).toBe(2)
 
@@ -219,17 +219,12 @@ describe("createMarkdownImages", () => {
     expect(root.querySelectorAll("video")).toHaveLength(1)
 
     // At the end, every file gathers in one gallery inside the last block.
-    images.configure({ placement: "end", lightbox: "ramka", limit: Infinity, gap: 4, loneHeight: 360 })
+    images.configure({ placement: "end", limit: Infinity, gap: 4, loneHeight: 360 })
     expect(root.querySelectorAll("[data-markdown-gallery]")).toHaveLength(1)
     expect(root.lastElementChild?.lastElementChild?.hasAttribute("data-markdown-gallery")).toBe(true)
 
-    // With the image preview a video plays where it stands.
-    images.configure({ placement: "end", lightbox: "preview", limit: Infinity, gap: 4, loneHeight: 360 })
-    expect(root.querySelector("video")?.hasAttribute("controls")).toBe(true)
-    expect(root.querySelector("video")?.hasAttribute("role")).toBe(false)
-
     // Without a placement mentions show nothing.
-    images.configure({ placement: "none", lightbox: "ramka", limit: Infinity, gap: 4, loneHeight: 360 })
+    images.configure({ placement: "none", limit: Infinity, gap: 4, loneHeight: 360 })
     expect(root.querySelector("[data-markdown-gallery]")).toBeNull()
 
     images.dispose()
@@ -260,7 +255,7 @@ describe("createMarkdownImages", () => {
     expect(host.children).toHaveLength(0)
 
     // At the end means after a block's own lists too.
-    images.configure({ placement: "end", lightbox: "ramka", limit: Infinity, gap: 4, loneHeight: 360 })
+    images.configure({ placement: "end", limit: Infinity, gap: 4, loneHeight: 360 })
     images.update(root)
     await settle()
     expect(Array.from(root.children[0].children, (child) => child.tagName)).toEqual(["P", "UL", "DIV"])

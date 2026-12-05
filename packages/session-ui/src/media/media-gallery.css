@@ -20,31 +20,8 @@
     background: var(--v2-background-bg-layer-01, var(--background-stronger));
   }
 
-  [data-slot="markdown-gallery-bento"] > :is(img, video[role="button"]) {
+  [data-slot="markdown-gallery-bento"] > img {
     cursor: zoom-in;
-  }
-
-  /* The play mark of a video tile */
-  [data-slot="markdown-gallery-play"] {
-    position: absolute;
-    width: 2.75rem;
-    height: 2.75rem;
-    translate: -50% -50%;
-    border-radius: 9999px;
-    background: rgb(0 0 0 / 0.55);
-    border: 1px solid rgb(255 255 255 / 0.3);
-    pointer-events: none;
-  }
-
-  [data-slot="markdown-gallery-play"]::after {
-    content: "";
-    position: absolute;
-    inset-block-start: 50%;
-    inset-inline-start: 54%;
-    translate: -50% -50%;
-    border-style: solid;
-    border-width: 0.45rem 0 0.45rem 0.75rem;
-    border-color: transparent transparent transparent #fff;
   }
 
   /* How many more files a cut gallery has, over its last tile */

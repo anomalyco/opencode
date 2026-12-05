@@ -1505,7 +1505,7 @@ for (const streaming of [false, true]) {
       expect(tiles[0].right).toBeLessThanOrEqual(tiles[1].left + 0.5)
       expect(Math.max(...tiles.map((tile) => tile.bottom))).toBeCloseTo(frame.y + frame.height, 0)
 
-      // The image is read from the project once the absolute path has no file, and opens the lightbox.
+      // The image is read from the project once the absolute path has no file, and opens the image preview.
       await galleries.nth(0).getByRole("button", { name: "shot.png", exact: true }).click()
       await expect(page.getByRole("dialog")).toBeVisible()
       await page.keyboard.press("Escape")
@@ -1635,9 +1635,8 @@ test(
     await expect(turn.locator("audio")).toHaveAttribute("data-markdown-embed", "out/voice.mp3")
     await expect(harness.locator('[data-component="markdown"] [data-markdown-gallery]')).toHaveCount(0)
     expect(requests.toSorted()).toEqual(["out/shot.png", "out/tall.svg", "out/voice.mp3", "out/wide.svg"])
-    // The lightbox pages through the hidden file too.
     await turn.getByRole("button", { name: "wide.svg", exact: true }).click()
-    await expect(page.locator(".media-lightbox-counter")).toHaveText("2 / 3")
+    await expect(page.getByRole("dialog")).toBeVisible()
     await expect(page.getByRole("dialog")).toBeVisible()
   },
 )

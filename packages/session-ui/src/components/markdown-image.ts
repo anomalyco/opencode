@@ -3,7 +3,6 @@ import { getFilename, isLineRangeHash, isMachinePath, parsePathLineSuffix } from
 import type { ReadMarkdownImage } from "../context/markdown"
 import { fileExtension, mediaKindFromPath } from "../pierre/media"
 import { layoutMediaBento, mediaBentoFits } from "./media-bento"
-import type { MediaLightboxItem } from "./media-lightbox"
 import { inlineCodeKind } from "./markdown-inline-code-kind"
 import {
   INITIAL_MARKDOWN_IMAGES_STATE,
@@ -51,8 +50,6 @@ export function mediaMentions(markdown: string) {
 export type MarkdownMediaOptions = {
   /** Under the line that names each file, or all at the end of the container. */
   readonly placement: "line" | "end" | "none"
-  /** `ramka` opens every picture and video in the lightbox; `preview` keeps the image preview and plays videos in place. */
-  readonly lightbox: "ramka" | "preview"
   /** The most files a gallery shows; the rest wait behind a "+N" on the last tile. */
   readonly limit: number
   /** The gap between tiles, in pixels. */
@@ -63,7 +60,6 @@ export type MarkdownMediaOptions = {
 
 const NO_MEDIA: MarkdownMediaOptions = Object.freeze({
   placement: "none",
-  lightbox: "ramka",
   limit: Infinity,
   gap: 4,
   loneHeight: 360,
@@ -133,7 +129,7 @@ function decodePath(value: string) {
   }
 }
 
-function createEmbed(path: string, url: string, lightbox: MarkdownMediaOptions["lightbox"]) {
+function createEmbed(path: string, url: string) {
   const tag = inlineMediaTag(path) ?? "img"
   const embed = document.createElement(tag)
   embed.dataset.markdownEmbed = path
@@ -153,19 +149,9 @@ function createEmbed(path: string, url: string, lightbox: MarkdownMediaOptions["
     return embed
   }
 
+  // A video plays where it stands; an image opens the image preview, as any other image of a reply does.
   embed.setAttribute("playsinline", "")
-
-  if (lightbox === "preview") {
-    embed.setAttribute("controls", "")
-
-    return embed
-  }
-
-  // With the lightbox, a video tile is a still that opens it and plays there; it has no controls of its own.
-  embed.setAttribute("muted", "")
-  embed.setAttribute("role", "button")
-  embed.setAttribute("tabindex", "0")
-  embed.setAttribute("aria-label", getFilename(path))
+  embed.setAttribute("controls", "")
 
   return embed
 }
@@ -201,14 +187,9 @@ function placeUnder(line: Element, element: HTMLElement) {
  * Reads the local images of a container and the media it names in inline code (`code[data-local-media]`). Once
  * `configure` gives a placement, the files that were read show in galleries: images and video in a bento, audio as
  * players under it. A path that names nothing changes nothing. `show` puts given files in a host element instead.
- * `embedded` runs after elements were added, and `openGallery` when an image or video of a gallery is activated with
- * the `ramka` lightbox, in place of the image's own preview.
+ * `embedded` runs after elements were added, so the host can give the images their preview.
  */
-export function createMarkdownImages(
-  read: ReadMarkdownImage,
-  embedded?: (container: HTMLElement) => void,
-  openGallery?: (items: readonly MediaLightboxItem[], start: string) => void,
-) {
+export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (container: HTMLElement) => void) {
   let state = INITIAL_MARKDOWN_IMAGES_STATE
   let root: HTMLElement | undefined
   // The files `show` was given for the root, in place of the mentions in it.
@@ -248,7 +229,7 @@ export function createMarkdownImages(
       (tile): tile is HTMLElement => tile instanceof HTMLElement && aspects.has(tile.dataset.markdownEmbed ?? ""),
     )
 
-    // Files past the limit stay out of the bento; the lightbox still pages through them.
+    // Files past the limit stay out of the bento; the image preview still steps through the images among them.
     const tiles = sized.slice(0, options.limit)
 
     sized.slice(options.limit).forEach((tile) => {
@@ -298,28 +279,6 @@ export function createMarkdownImages(
 
       if (!more) gallery.bento.append(badge)
     }
-
-    // Each video tile carries a play mark at its centre; the mark of a video that left goes with it.
-    const videos = options.lightbox === "ramka" ? tiles.filter((tile) => tile instanceof HTMLVideoElement) : []
-    const marks = Array.from(gallery.bento.querySelectorAll<HTMLElement>('[data-slot="markdown-gallery-play"]'))
-
-    marks.filter((mark) => !videos.some((video) => video.nextElementSibling === mark)).forEach((mark) => mark.remove())
-
-    videos.forEach((video) => {
-      const next = video.nextElementSibling
-
-      const mark =
-        next instanceof HTMLElement && next.dataset.slot === "markdown-gallery-play"
-          ? next
-          : document.createElement("span")
-
-      mark.dataset.slot = "markdown-gallery-play"
-      mark.setAttribute("aria-hidden", "true")
-      mark.style.insetInlineStart = `${video.offsetLeft + video.offsetWidth / 2}px`
-      mark.style.top = `${video.offsetTop + video.offsetHeight / 2}px`
-
-      if (mark !== next) video.after(mark)
-    })
   }
 
   const measure = (embed: HTMLElement) => {
@@ -339,57 +298,11 @@ export function createMarkdownImages(
     })
   }
 
-  // Capture, so the lightbox opens in place of the preview each image opens on its own. It pages through every
-  // picture and video of the message, not only the line's.
-  const activate = (event: Event) => {
-    const target = event.target
-
-    if (options.lightbox !== "ramka" || !openGallery || !root) return
-
-    if (!(target instanceof HTMLElement) || !target.dataset.markdownEmbed) return
-
-    if (event instanceof KeyboardEvent && event.key !== "Enter" && event.key !== " ") return
-
-    const tiles = Array.from(
-      root.querySelectorAll<HTMLElement>('[data-slot="markdown-gallery-bento"] > [data-markdown-embed]'),
-    )
-
-    const items = tiles.flatMap((tile) => {
-      const src = tile.getAttribute("src")
-      const path = tile.dataset.markdownEmbed ?? ""
-      const ratio = aspects.get(path)
-
-      if (!src || !ratio) return []
-
-      const video = tile instanceof HTMLVideoElement
-      const width = video ? tile.videoWidth : tile instanceof HTMLImageElement ? tile.naturalWidth : 0
-
-      return [
-        {
-          id: path,
-          kind: video ? ("video" as const) : ("image" as const),
-          src,
-          name: getFilename(path),
-          width,
-          height: width / ratio,
-        },
-      ]
-    })
-
-    if (items.length === 0) return
-
-    event.preventDefault()
-    event.stopPropagation()
-    openGallery(items, target.dataset.markdownEmbed)
-  }
-
   const createGallery = (): Gallery => {
     const element = document.createElement("div")
     element.dataset.markdownGallery = ""
     const bento = element.appendChild(document.createElement("div"))
     bento.dataset.slot = "markdown-gallery-bento"
-    bento.addEventListener("click", activate, true)
-    bento.addEventListener("keydown", activate, true)
     const gallery = { element, bento }
 
     if (typeof ResizeObserver === "undefined") return gallery
@@ -442,7 +355,7 @@ export function createMarkdownImages(
         const url = selectMarkdownImageUrl(state, path)
 
         if (!url || embeds().some((embed) => embed.dataset.markdownEmbed === path)) return []
-        const embed = createEmbed(path, url, options.lightbox)
+        const embed = createEmbed(path, url)
         const parent = embed instanceof HTMLAudioElement ? gallery.element : gallery.bento
         // Files keep the order the line names them in, whichever was read first.
         const later = embeds().find((other) => other.parentElement === parent && index(other) > paths.indexOf(path))
@@ -546,18 +459,16 @@ export function createMarkdownImages(
     update: (container: HTMLElement) => sync(container),
     /** Shows these files in a gallery inside `host`, which is marked `data-media-host`. */
     show: (host: HTMLElement, files: readonly string[]) => sync(host, files),
-    /** How mentions show from now on. A changed lightbox rebuilds the tiles, which differ between the two. */
+    /** How mentions show from now on. */
     configure(next: MarkdownMediaOptions) {
       const changed =
         next.placement !== options.placement ||
-        next.lightbox !== options.lightbox ||
         next.limit !== options.limit ||
         next.gap !== options.gap ||
         next.loneHeight !== options.loneHeight
 
       if (!changed) return
 
-      if (next.lightbox !== options.lightbox) Array.from(galleries.keys()).forEach(removeGallery)
       options = next
 
       if (root) sync(root, given)

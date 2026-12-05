@@ -5,8 +5,6 @@ export type MediaPlacement = "line" | "reply"
 
 export type MediaLimit = "2" | "3" | "4" | "6" | "all"
 
-export type MediaLightbox = "ramka" | "preview"
-
 const enabled = motionTuning.toggle("media.enabled", {
   label: "Enabled",
   group: "Experiments",
@@ -43,16 +41,6 @@ const limit = motionTuning.choice<MediaLimit>("media.limit", {
   when: enabled,
   value: "4",
   labels: { "2": "2", "3": "3", "4": "4", "6": "6", all: "All" },
-})
-
-// ramka pages through a message's files and plays its videos; the preview is the app's own, one image at a time.
-const lightbox = motionTuning.choice<MediaLightbox>("media.lightbox", {
-  label: "Lightbox",
-  group: "Experiments",
-  subsection: "Media",
-  when: enabled,
-  value: "ramka",
-  labels: { ramka: "ramka", preview: "Image preview" },
 })
 
 // A path with no file is also tried under the project, since agents re-root and repeat folders.
@@ -93,7 +81,6 @@ const read = () => ({
   placement: placement(),
   turn: turn(),
   limit: limit() === "all" ? Infinity : Number(limit()),
-  lightbox: lightbox(),
   lookup: lookup(),
   gap: gap(),
   loneHeight: loneHeight(),

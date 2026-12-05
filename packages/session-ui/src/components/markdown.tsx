@@ -70,7 +70,6 @@ import {
 } from "../context/markdown"
 import { createMarkdownImages, mediaMentionPath } from "./markdown-image"
 import { mediaExperiment } from "../media/experiment"
-import { openMediaGallery } from "../media/open-lightbox"
 import { createImagePreview } from "./image-preview"
 import { createDiagramPreview } from "./diagram-preview"
 import { setupFragmentLinks } from "./markdown-fragment-links"
@@ -1183,15 +1182,12 @@ export function Markdown(
     if (readImage !== markdown?.readImage) {
       images?.dispose()
       readImage = markdown?.readImage
-      images = readImage
-        ? createMarkdownImages(readImage, previewImages, (items, start) => openMediaGallery(i18n.t, items, start))
-        : undefined
+      images = readImage ? createMarkdownImages(readImage, previewImages) : undefined
     }
 
     // The media experiment decides whether, and where, the files a reply names show. A turn's gallery is not here.
     images?.configure({
       placement: !mediaExperiment.enabled ? "none" : mediaExperiment.placement === "line" ? "line" : "end",
-      lightbox: mediaExperiment.lightbox,
       limit: mediaExperiment.limit,
       gap: mediaExperiment.gap,
       loneHeight: mediaExperiment.loneHeight,
