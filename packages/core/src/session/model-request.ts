@@ -29,7 +29,7 @@ import type {
   SessionTitle,
 } from "@opencode/plugin/effect/session"
 import type { Agent } from "@opencode/schema/agent"
-import type { Model } from "@opencode/schema/model"
+import { Model } from "@opencode/schema/model"
 import type { Content } from "@opencode/schema/tool"
 import { Cause, Context, Effect, Layer, Result, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
@@ -147,9 +147,6 @@ const mimeToModality = (mime: string) => {
   if (mime === "application/pdf") return "pdf"
 }
 
-// xAI rejects any other image type (e.g. GIF) with invalid_image, and the stored image would fail every later turn.
-const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
-
 // Only Gemini's protocols carry audio and video; other protocols reject them, even for a model that lists the modality
 // (e.g. a Gemini model behind an OpenAI Chat-compatible route).
 const AUDIO_VIDEO_APIS = new Set(["generate-content", "interactions"])
@@ -158,7 +155,6 @@ const unsupportedMedia = (
   input: string,
   name: string | undefined,
   capabilities: Model.Capabilities,
-  provider: string | undefined,
   api: string | undefined,
 ) => {
   // Stored media can carry any case or parameters (MCP servers report them as-is), so classify the bare type.
@@ -166,10 +162,10 @@ const unsupportedMedia = (
   const modality = mimeToModality(mime)
   if (!modality) return
   const unsupported =
-    !capabilities.input.some((item) => item.startsWith(modality)) ||
+    !Model.accepts(capabilities.input, modality) ||
     ((modality === "audio" || modality === "video") && api !== undefined && !AUDIO_VIDEO_APIS.has(api))
       ? modality
-      : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
+      : !Model.accepts(capabilities.input, mime)
         ? mime
         : undefined
   if (!unsupported) return
@@ -229,12 +225,8 @@ const replaceMedia = (
 const sameParts = (next: ReadonlyArray<ContentPart>, previous: ReadonlyArray<ContentPart>) =>
   next.every((part, index) => part === previous[index])
 
-export const unsupportedParts = (
-  messages: LLMRequest["messages"],
-  capabilities: Model.Capabilities,
-  provider?: string,
-  api?: string,
-) => replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, capabilities, provider, api))
+export const unsupportedParts = (messages: LLMRequest["messages"], capabilities: Model.Capabilities, api?: string) =>
+  replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, capabilities, api))
 
 /** Keeps the newest images, audio and video within their budgets and replaces older ones with a note to read them again. */
 export const boundMedia = (messages: LLMRequest["messages"]) =>
@@ -383,7 +375,6 @@ export const layer = Layer.effect(
               return metadata === undefined ? message : Message.make(rest)
             }),
             model.capabilities,
-            model.model.provider,
             model.model.api.name,
           ),
         ),

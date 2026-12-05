@@ -416,5 +416,5 @@ function configuredModel(entries: readonly Entry[]) {
 }
 
 function acceptsImages(model: Model.Info) {
-  return model.capabilities.input.some((item) => item.startsWith("image"))
+  return Model.accepts(model.capabilities.input, "image")
 }

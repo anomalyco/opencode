@@ -31,6 +31,8 @@ export type Compatibility = Model.Compatibility
 export const Capabilities = Model.Capabilities
 export type Capabilities = Model.Capabilities
 
+export const accepts = Model.accepts
+
 /** Merges partial config capabilities onto a base model's capabilities, defaulting unset fields. */
 export const mergeCapabilities = (config: Partial<Capabilities>, base: Capabilities | undefined) => {
   const fallback = base ?? Capabilities.default()
@@ -340,8 +342,8 @@ const layer = Layer.effect(
           (model) =>
             model.providerID === providerID &&
             model.status === "active" &&
-            model.capabilities.input.some((item) => item.startsWith("text")) &&
-            model.capabilities.output.some((item) => item.startsWith("text")),
+            Model.accepts(model.capabilities.input, "text") &&
+            Model.accepts(model.capabilities.output, "text"),
         )
         return ["gpt-luna", "gemini-flash-lite", "gemini-flash", "claude-haiku"].flatMap(
           (family) => models.find((model) => model.family === family) ?? [],
@@ -376,8 +378,8 @@ function preferFree(models: Info[]) {
 
 export function supportsText(model: Pick<Info, "capabilities">) {
   return (
-    (model.capabilities.input.length === 0 || model.capabilities.input.some((item) => item.startsWith("text"))) &&
-    (model.capabilities.output.length === 0 || model.capabilities.output.some((item) => item.startsWith("text")))
+    (model.capabilities.input.length === 0 || Model.accepts(model.capabilities.input, "text")) &&
+    (model.capabilities.output.length === 0 || Model.accepts(model.capabilities.output, "text"))
   )
 }
 

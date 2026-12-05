@@ -1,6 +1,7 @@
 import type { AgentListOutput, ModelListOutput, ProviderListOutput } from "@opencode/client/promise"
 import type { Agent, Project, Provider, ProviderListResponse } from "@/runtime/server/types"
 import type { Project as CurrentProject } from "@opencode/client/promise"
+import { Model } from "@opencode/schema/model"
 import { unwrap } from "solid-js/store"
 
 export { pathKey as directoryKey, type PathKey as DirectoryKey } from "@/workspaces/path-key"
@@ -88,21 +89,21 @@ export function normalizeProviderList(
         // a disabled-only `none` variant does not count as reasoning support.
         reasoning:
           model.compatibility?.reasoningField !== undefined || model.variants.some((variant) => variant.id !== "none"),
-        attachment: model.capabilities.input.some((item) => item !== "text"),
+        attachment: model.capabilities.input.some((item) => !Model.accepts(["text"], item)),
         toolcall: model.capabilities.tools,
         input: {
-          text: model.capabilities.input.includes("text"),
-          audio: model.capabilities.input.includes("audio"),
-          image: model.capabilities.input.includes("image"),
-          video: model.capabilities.input.includes("video"),
-          pdf: model.capabilities.input.includes("pdf"),
+          text: Model.accepts(model.capabilities.input, "text"),
+          audio: Model.accepts(model.capabilities.input, "audio"),
+          image: Model.accepts(model.capabilities.input, "image"),
+          video: Model.accepts(model.capabilities.input, "video"),
+          pdf: Model.accepts(model.capabilities.input, "pdf"),
         },
         output: {
-          text: model.capabilities.output.includes("text"),
-          audio: model.capabilities.output.includes("audio"),
-          image: model.capabilities.output.includes("image"),
-          video: model.capabilities.output.includes("video"),
-          pdf: model.capabilities.output.includes("pdf"),
+          text: Model.accepts(model.capabilities.output, "text"),
+          audio: Model.accepts(model.capabilities.output, "audio"),
+          image: Model.accepts(model.capabilities.output, "image"),
+          video: Model.accepts(model.capabilities.output, "video"),
+          pdf: Model.accepts(model.capabilities.output, "pdf"),
         },
         interleaved: false,
       },
