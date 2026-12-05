@@ -104,11 +104,15 @@ describe("Zsh parenthesized loop acceptance", () => {
 describe("real-shell compound syntax", () => {
   for (const shell of ["bash", "zsh"]) {
     const executable = Bun.which(shell)
+    // Bash 3.2, the macOS /bin/bash, ends a command substitution at the ")" of a bare case pattern.
+    const bareCase = executable && Bun.spawnSync([executable, "-c", "x=$(case a in a) :;; esac)"]).exitCode === 0
     test
       .skipIf(!executable)
       .each([
         ...bodies.map((body) => `probe() ${body}; probe`),
-        ...bodies.map((body) => `printf '%s' "$(probe() ${body}; probe)"`),
+        ...bodies
+          .filter((body) => bareCase || !body.startsWith("case "))
+          .map((body) => `printf '%s' "$(probe() ${body}; probe)"`),
         ...(shell === "zsh" ? loops.map((fixture) => fixture.source) : []),
       ])(`${shell}: %s`, (source) => {
       if (!executable) throw new Error(`${shell} is unavailable`)
