@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-pane/src/device.rs
-revision 36
+revision 37
 0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
 931b2a947cc75a343a0577a9e903596a6c147ee0 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -18,16 +18,16 @@ b58a42fb56a761fc9fc7b64343c3be78f7831b8f apps/browser-engine/src/clear_storage.r
 dcc95c6b7d896b01064b2124481851b2f900ecde apps/browser-engine/src/clipboard_gate.rs
 7dfe5dc769e5f571a6918f28e42d22bd6f8d35fe apps/browser-engine/src/context.rs
 2f3d48333f108c96ddcfde466b15b766af74226a apps/browser-engine/src/cookies.rs
-c4aaf6d37ff66bfcbfd14b7f062e894aa2a7fb1b apps/browser-engine/src/d3d_frames.rs
+5de9b6e2ff2fc9f8f3b38301354e3f68e2898a69 apps/browser-engine/src/d3d_frames.rs
 28ee51e2c48eb44b7a02101aa0c1c8550891a537 apps/browser-engine/src/diagnostics.rs
 ff348dd972aae8faa8d5d12fdbab6d278ac015af apps/browser-engine/src/dmabuf_frames/egl.rs
 3b5363ffd3cbcb41b0020d8a444aeba5b3e09e7c apps/browser-engine/src/dmabuf_frames/mod.rs
 0b1c30c450bd4fd68e7abe66c816747b118fb77d apps/browser-engine/src/dmabuf_frames/sync.rs
 5416edb556eae9902acfeeabd3972d5e9dd284fd apps/browser-engine/src/dmabuf_frames/trace.rs
 7f0007b384bb5b2b616d3210a4359b93579c8cfd apps/browser-engine/src/downloads.rs
-776d4dc801b1ce37ca49eb9aad279b59852b15c7 apps/browser-engine/src/engine.rs
+8c0dc732c97dc39b0f184d87ec9ed5ba74517a5a apps/browser-engine/src/engine.rs
 48671e17e89e28f8fbc679c6cde73e671482525b apps/browser-engine/src/engine/emulation.rs
-fa66cd9bd378947b3fe765f0724005ef054cd6d9 apps/browser-engine/src/engine/extensions.rs
+b635b32ad3cff961704368d285a02aaa8df7af27 apps/browser-engine/src/engine/extensions.rs
 1be2c575f4669cbf2b887e33218feef9b1e3c746 apps/browser-engine/src/engine/frames.rs
 5562eb6b19f2ab54d3a4e5387741cea9a4e31c7e apps/browser-engine/src/engine/lifecycle.rs
 bd5d0d1ad07e484a066198278ec24d8bdaf6d40b apps/browser-engine/src/engine/picks.rs
@@ -49,12 +49,12 @@ d43ab49400f86ef0ba36cf62f2a156c50b179a4a apps/browser-engine/src/favicon.rs
 d771373a8d6f5f11c6450842287976e9c8455256 apps/browser-engine/src/find.rs
 20f52a77216efb1c6ebee46813ada1fb4c0c761d apps/browser-engine/src/frame_authority.rs
 2e51f9f4b2dadfcb45f0ef60650e1d7f5f6097ec apps/browser-engine/src/frame_crop.rs
-a995c34823347fa9732c9febedd2f04340714ac6 apps/browser-engine/src/handlers.rs
+2c80f5d8176698ff5d902285e10105b4fee72ba3 apps/browser-engine/src/handlers.rs
 1f04ab24fd468f8ee5b571330a10693927ccfac2 apps/browser-engine/src/helper.rs
 f0fbf32cc33baa0d950e67cd4649f45cfa39aa69 apps/browser-engine/src/input_fps.rs
 861b67493c42d26866a24fd0b572568f6521da0f apps/browser-engine/src/input_guard.rs
 74b7d4b1433cfd3227e6d607ecc9efc64904797b apps/browser-engine/src/keys.rs
-001750dc1ae8c246a2fa14cec701a3f53e475434 apps/browser-engine/src/lib.rs
+7a157d5ee9a6400198ff29dec929cebb719ffbeb apps/browser-engine/src/lib.rs
 e75457ad49a7b80bb7b9371e77eb8e44b672c8fd apps/browser-engine/src/linux_gpu.rs
 52fab419cb461a5a3665d8840d3400b978c07645 apps/browser-engine/src/mac_app.rs
 fe6d276a9baad3d6e67bcf0f6676df8ee265f100 apps/browser-engine/src/main.rs
@@ -66,6 +66,7 @@ ac4d123ccac72481206ced66c3eefbe094daac21 apps/browser-engine/src/notification_ga
 ec6380dca3d9b4039cdf82e73b87b43fba24c4d1 apps/browser-engine/src/output.rs
 dad3d1e9c9e5ad30fd76f6f062225a1be1ed5efa apps/browser-engine/src/passkeys.rs
 50b34256e286a94e81044f88c28c0f5569252a05 apps/browser-engine/src/permissions.rs
+8a72e89aa7c0d98ca52626c9beeb9d5e59814b63 apps/browser-engine/src/popup_paint.rs
 0cebdcf546aa45f2054616253815d5b5ba9f232e apps/browser-engine/src/preview/context.rs
 3bbfd4e88187cf55607ac5733b9dcfc5f3eeeb77 apps/browser-engine/src/preview/handle_path.rs
 ab84a264c6966841e2191e3a8ff208e6435f0a66 apps/browser-engine/src/preview/handler.rs

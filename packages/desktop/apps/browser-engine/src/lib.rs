@@ -44,6 +44,7 @@ mod menu_extras;
 #[cfg(windows)]
 mod modal_pump;
 mod passkeys;
+mod popup_paint;
 mod preview;
 mod profile;
 mod prompts;

@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use cef::AcceleratedPaintInfo;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_FENCE_FLAG_NONE, D3D11_FENCE_FLAG_SHARED,
     D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_SHARED,
     D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
@@ -34,6 +34,8 @@ use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleO
 use windows::core::{HSTRING, Interface};
 
 use crate::frame_crop::{PaintFrame, RepaintEffect, RepaintEvent, RepaintNeed, classify, step_repaint, trace_enabled};
+use crate::popup_paint::d3d::{PopupOverlay, copy_region, ensure_backing, stamp_popup};
+use crate::popup_paint::{PopupRect, popup_source_rect};
 
 /// Shared texture ring depth per tab: 5 absorbs high-refresh (165-240 Hz) swap-chain + IPC jitter
 /// while staying well inside Rune's 16-entry opened-texture cache.
@@ -189,6 +191,16 @@ impl Gpu {
     }
 }
 
+/// Result of a popup visibility, geometry, or `PET_POPUP` accelerated paint update.
+pub enum PopupOutcome {
+    /// Nothing to emit right now.
+    None,
+    /// A newly composited (or cleanly restored) shared texture frame is ready to send.
+    Frame { frame_id: u64, copied: Copied },
+    /// No clean view backing could be presented immediately; caller should invalidate `PET_VIEW`.
+    NeedsViewInvalidate,
+}
+
 /// A frame copied into a shared texture, as the app opens it.
 pub struct Copied {
     pub width: u32,
@@ -221,6 +233,8 @@ pub struct TabFrames {
     release: Option<Release>,
     /// Explicit repaint recovery state (`Idle`, `WaitingForSlot`, `WaitingForUnscaled`, `AllowFallback`).
     repaint: RepaintNeed,
+    /// Active OSR popup widget backing textures (`PET_POPUP`), empty when closed.
+    popup: PopupOverlay,
 }
 
 struct Slot {
@@ -261,6 +275,7 @@ impl TabFrames {
             retired: Vec::new(),
             release: None,
             repaint: RepaintNeed::Idle,
+            popup: PopupOverlay::default(),
         }
     }
 
@@ -283,9 +298,9 @@ impl TabFrames {
     /// Copies CEF's shared texture `cef_handle` (valid during this paint only) into a free
     /// texture as frame `frame_id`. Crops unscaled `content_rect` sub-rectangles to strip
     /// `FrameSinkVideoCapturer` resize pillarboxes/letterboxes and skips scaled intermediate
-    /// frames (failing open after bounded retries). None when skipped, failed, or every texture
-    /// is still unread.
-    pub fn copy(&mut self, cef_handle: HANDLE, info: &AcceleratedPaintInfo, frame_id: u64) -> Option<Copied> {
+    /// frames (failing open after bounded retries). When an OSR popup widget is visible, retains
+    /// the clean view in a private texture and stamps the cached popup on top.
+    pub fn copy(&mut self, cef_handle: HANDLE, info: &AcceleratedPaintInfo, frame_id: u64, scale: f32) -> Option<Copied> {
         let source: ID3D11Texture2D = unsafe { self.gpu.device.cast::<ID3D11Device1>().ok()?.OpenSharedResource1(cef_handle) }.ok()?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { source.GetDesc(&mut desc) };
@@ -337,28 +352,32 @@ impl TabFrames {
             step_repaint(&mut self.repaint, RepaintEvent::RingFull);
             return None;
         };
-        if let Some(rect) = crop {
-            let src_box = D3D11_BOX {
-                left: rect.x,
-                top: rect.y,
-                front: 0,
-                right: rect.x + rect.width,
-                bottom: rect.y + rect.height,
-                back: 1,
-            };
-            // SAFETY: `classify()` verified `rect.x + rect.width <= desc.Width`,
-            // `rect.y + rect.height <= desc.Height`, and `slot.texture` was sized to
-            // `(rect.width, rect.height)`.
-            unsafe {
-                self.gpu.context.CopySubresourceRegion(&slot.texture, 0, 0, 0, 0, &source, 0, Some(&src_box));
+        let mut wrote_view_backing = false;
+        let mut stamped = false;
+        if self.popup.shown {
+            if let Some(view_tex) = ensure_backing(&mut self.popup.view, &self.gpu.device, out_w, out_h) {
+                copy_region(&self.gpu.context, view_tex, &source, crop);
+                // SAFETY: `slot.texture` and `view_tex` are both `out_w × out_h` `B8G8R8A8_UNORM`.
+                unsafe { self.gpu.context.CopyResource(&slot.texture, view_tex) };
+                wrote_view_backing = true;
+            } else {
+                copy_region(&self.gpu.context, &slot.texture, &source, crop);
+            }
+            if let (Some(popup), Some(rect)) = (self.popup.popup.as_ref(), self.popup.rect) {
+                stamped = stamp_popup(&self.gpu.context, &slot.texture, (out_w, out_h), popup, rect, scale);
             }
         } else {
-            unsafe { self.gpu.context.CopyResource(&slot.texture, &source) };
+            self.popup.view = None;
+            copy_region(&self.gpu.context, &slot.texture, &source, crop);
         }
         if !self.gpu.finish() {
+            if wrote_view_backing {
+                self.popup.view = None;
+            }
             return None;
         }
         slot.frame = frame_id;
+        self.popup.slot_dirty = stamped;
         if !was_fallback {
             step_repaint(&mut self.repaint, RepaintEvent::Delivered);
         }
@@ -368,6 +387,214 @@ impl TabFrames {
             texture: slot.name.clone(),
             release_fence: self.release.as_ref()?.name.clone(),
         })
+    }
+
+    /// Shows or hides the tab's OSR popup overlay. On hide, re-presents the clean view backing
+    /// immediately (or asks the caller to invalidate `PET_VIEW` if no slot is free) and frees
+    /// both private backing textures.
+    pub fn on_popup_show(
+        &mut self,
+        show: bool,
+        awake: bool,
+        next_frame_id: impl FnOnce() -> u64,
+    ) -> PopupOutcome {
+        if show {
+            self.popup.shown = true;
+            self.popup.popup = None;
+            return PopupOutcome::None;
+        }
+        self.popup.shown = false;
+        self.popup.rect = None;
+        self.popup.popup = None;
+        let was_dirty = std::mem::replace(&mut self.popup.slot_dirty, false);
+        let clean_view = self.popup.view.take();
+        if !was_dirty || !awake {
+            return PopupOutcome::None;
+        }
+        let Some(clean) = clean_view else {
+            return PopupOutcome::NeedsViewInvalidate;
+        };
+        let Some(release_name) = self.release.as_ref().map(|r| r.name.clone()) else {
+            return PopupOutcome::NeedsViewInvalidate;
+        };
+        let read = self.completed_read();
+        self.retired.retain(|s| s.frame > read);
+        let RingSlots::Active { size, slots } = &mut self.ring else {
+            return PopupOutcome::NeedsViewInvalidate;
+        };
+        if *size != (clean.width, clean.height) {
+            return PopupOutcome::NeedsViewInvalidate;
+        }
+        let Some(slot) = slots.iter_mut().filter(|s| s.frame <= read).min_by_key(|s| s.frame) else {
+            step_repaint(&mut self.repaint, RepaintEvent::RingFull);
+            return PopupOutcome::NeedsViewInvalidate;
+        };
+        // SAFETY: `slot.texture` and `clean.texture` have matching `(clean.width, clean.height)` BGRA format.
+        unsafe { self.gpu.context.CopyResource(&slot.texture, &clean.texture) };
+        if !self.gpu.finish() {
+            return PopupOutcome::NeedsViewInvalidate;
+        }
+        let frame_id = next_frame_id();
+        slot.frame = frame_id;
+        PopupOutcome::Frame {
+            frame_id,
+            copied: Copied {
+                width: clean.width,
+                height: clean.height,
+                texture: slot.name.clone(),
+                release_fence: release_name,
+            },
+        }
+    }
+
+    /// Updates the OSR popup's logical view rect. Drops the cached popup texture on resize and
+    /// re-composites immediately if an already-painted popup moved at the same size.
+    pub fn on_popup_size(
+        &mut self,
+        rect: Option<PopupRect>,
+        scale: f32,
+        awake: bool,
+        next_frame_id: impl FnOnce() -> u64,
+    ) -> PopupOutcome {
+        let Some(next) = rect else {
+            self.popup.rect = None;
+            self.popup.popup = None;
+            return PopupOutcome::None;
+        };
+        if self.popup.rect.is_some_and(|prev| prev.width != next.width || prev.height != next.height) {
+            self.popup.popup = None;
+        }
+        let moved = self.popup.rect != Some(next);
+        self.popup.rect = Some(next);
+        if moved && awake && self.popup.shown && self.popup.popup.is_some() {
+            self.present_cached_popup(scale, false, next_frame_id)
+        } else {
+            PopupOutcome::None
+        }
+    }
+
+    /// Copies CEF's `PET_POPUP` shared texture (valid only during `OnAcceleratedPaint`) into the
+    /// private popup backing texture and composites it over the tab's clean view frame.
+    pub fn copy_popup(
+        &mut self,
+        cef_handle: HANDLE,
+        info: &AcceleratedPaintInfo,
+        scale: f32,
+        next_frame_id: impl FnOnce() -> u64,
+    ) -> PopupOutcome {
+        if !self.popup.shown || cef_handle.0.is_null() {
+            return PopupOutcome::None;
+        }
+        let Ok(dev1) = self.gpu.device.cast::<ID3D11Device1>() else {
+            return PopupOutcome::None;
+        };
+        let Ok(source) = (unsafe { dev1.OpenSharedResource1::<ID3D11Texture2D>(cef_handle) }) else {
+            return PopupOutcome::None;
+        };
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { source.GetDesc(&mut desc) };
+        if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || desc.Width == 0 || desc.Height == 0 {
+            return PopupOutcome::None;
+        }
+        let src_rect = popup_source_rect(info, desc.Width, desc.Height);
+        let Some(popup_tex) = ensure_backing(&mut self.popup.popup, &self.gpu.device, src_rect.width, src_rect.height) else {
+            return PopupOutcome::None;
+        };
+        let crop = (src_rect.x != 0 || src_rect.y != 0 || src_rect.width != desc.Width || src_rect.height != desc.Height)
+            .then_some(src_rect);
+        copy_region(&self.gpu.context, popup_tex, &source, crop);
+        self.present_cached_popup(scale, true, next_frame_id)
+    }
+
+    /// Composites `self.popup.popup` over the clean view backing into a free ring slot.
+    /// When `flush_popup_copy` is true, always calls `gpu.finish()` before returning so an
+    /// in-flight copy from CEF's transient shared texture completes before the callback exits.
+    fn present_cached_popup(
+        &mut self,
+        scale: f32,
+        flush_popup_copy: bool,
+        next_frame_id: impl FnOnce() -> u64,
+    ) -> PopupOutcome {
+        let read = self.completed_read();
+        self.retired.retain(|s| s.frame > read);
+        let release_name = self.release.as_ref().map(|r| r.name.clone());
+        let mut snapshotted_view = false;
+        let active_size = match &self.ring {
+            RingSlots::Active { size, slots } => {
+                let (w, h) = *size;
+                let has_view = matches!(&self.popup.view, Some(v) if v.width == w && v.height == h);
+                if !has_view && !self.popup.slot_dirty
+                    && let Some(newest) = slots.iter().filter(|s| s.frame > 0).max_by_key(|s| s.frame)
+                    && let Some(view_tex) = ensure_backing(&mut self.popup.view, &self.gpu.device, w, h)
+                {
+                    // SAFETY: `newest.texture` is a clean, finished `w × h` BGRA frame; reading it
+                    // does not race with concurrent host reads.
+                    unsafe { self.gpu.context.CopyResource(view_tex, &newest.texture) };
+                    snapshotted_view = true;
+                }
+                Some((w, h))
+            }
+            RingSlots::Empty | RingSlots::Retained { .. } => None,
+        };
+        let view_ready = active_size.is_some_and(|(w, h)| {
+            matches!(&self.popup.view, Some(v) if v.width == w && v.height == h)
+        });
+        if let (Some((out_w, out_h)), Some(release_name), Some(rect), Some(popup), Some(view)) = (
+            active_size.filter(|_| view_ready),
+            release_name,
+            self.popup.rect,
+            self.popup.popup.as_ref(),
+            self.popup.view.as_ref(),
+        ) && let RingSlots::Active { slots, .. } = &mut self.ring
+        {
+            if let Some(slot) = slots.iter_mut().filter(|s| s.frame <= read).min_by_key(|s| s.frame) {
+                // SAFETY: `slot.texture` and `view.texture` match `(out_w, out_h)` BGRA.
+                unsafe { self.gpu.context.CopyResource(&slot.texture, &view.texture) };
+                let stamped = stamp_popup(&self.gpu.context, &slot.texture, (out_w, out_h), popup, rect, scale);
+                if !self.gpu.finish() {
+                    if flush_popup_copy {
+                        self.popup.popup = None;
+                    }
+                    if snapshotted_view {
+                        self.popup.view = None;
+                    }
+                    return PopupOutcome::None;
+                }
+                let frame_id = next_frame_id();
+                slot.frame = frame_id;
+                self.popup.slot_dirty = stamped;
+                return PopupOutcome::Frame {
+                    frame_id,
+                    copied: Copied {
+                        width: out_w,
+                        height: out_h,
+                        texture: slot.name.clone(),
+                        release_fence: release_name,
+                    },
+                };
+            }
+            if flush_popup_copy && !self.gpu.finish() {
+                self.popup.popup = None;
+                if snapshotted_view {
+                    self.popup.view = None;
+                }
+                return PopupOutcome::None;
+            }
+            step_repaint(&mut self.repaint, RepaintEvent::RingFull);
+            return PopupOutcome::None;
+        }
+        if flush_popup_copy && !self.gpu.finish() {
+            self.popup.popup = None;
+            if snapshotted_view {
+                self.popup.view = None;
+            }
+            return PopupOutcome::None;
+        }
+        if !view_ready && self.popup.rect.is_some() {
+            PopupOutcome::NeedsViewInvalidate
+        } else {
+            PopupOutcome::None
+        }
     }
 
     /// Re-arms transient resize filtering if a prior mismatch failed open.
@@ -401,6 +628,7 @@ impl TabFrames {
 
     /// A new app connected: the old one reads nothing more, so every texture is free.
     pub fn forget_reads(&mut self) {
+        self.popup.clear_textures();
         self.retired.clear();
         match &mut self.ring {
             RingSlots::Active { slots, .. } => {
@@ -419,6 +647,7 @@ impl TabFrames {
     /// painted slot (across active and retired generations) so switching back renders immediately
     /// on Frame 0 with zero blank flash.
     pub fn retain_latest_slot(&mut self) {
+        self.popup.clear_textures();
         step_repaint(&mut self.repaint, RepaintEvent::Cleared);
         let retired = std::mem::take(&mut self.retired);
         let active: Vec<Slot> = match std::mem::replace(&mut self.ring, RingSlots::Empty) {
@@ -440,12 +669,15 @@ impl TabFrames {
     /// Drops every shared D3D11 texture (freeze, LRU eviction, or disconnect) to release all
     /// GPU/shared memory. The next `copy()` allocates a fresh generation so handles never collide.
     pub fn release_slots(&mut self) {
+        self.popup.clear_textures();
         self.ring = RingSlots::Empty;
         self.retired.clear();
         step_repaint(&mut self.repaint, RepaintEvent::Cleared);
     }
 
     fn resize(&mut self, width: u32, height: u32, wake_frame_id: u64) -> Option<()> {
+        self.popup.view = None;
+        self.popup.slot_dirty = false;
         let read = self.completed_read();
         self.retired.retain(|s| s.frame > read);
         // The host's `NativeSurface` keeps only the newest pushed frame, so retaining the single
