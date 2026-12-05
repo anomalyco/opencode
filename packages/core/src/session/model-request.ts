@@ -324,6 +324,8 @@ export const layer = Layer.effect(
           (t) => [{ description: t.description, input: JSON.parse(JSON.stringify(t.inputSchema)) }, t] as const,
         ),
       )
+      // Hooks see messages in hook shape; with none to run, the history isn't converted at all.
+      const converted = yield* hooks.has("session", kind === "primary" ? "context" : kind, model.ref.providerID)
       // Hooks see the default output limit and may change or remove it. Titles and generate keep the provider default,
       // because their reasoning is hard to budget.
       const shaped = yield* shape(
@@ -331,7 +333,7 @@ export const layer = Layer.effect(
           sessionID: session.id,
           model: model.ref,
           system: input.system,
-          messages: input.messages.map(SessionHookMessage.toHook),
+          messages: converted ? input.messages.map(SessionHookMessage.toHook) : input.messages,
           options:
             kind === "primary"
               ? { maxTokens: outputLimit(model.limit, input.inputTokens, WINDOW_HEADROOM) }
@@ -378,7 +380,7 @@ export const layer = Layer.effect(
         messages: boundMedia(
           unsupportedParts(
             // Strip the stored metadata hooks could read, so it never reaches the provider.
-            shaped.messages.map(SessionHookMessage.fromHook).map((message) => {
+            (converted ? shaped.messages.map(SessionHookMessage.fromHook) : input.messages).map((message) => {
               const { metadata, ...rest } = message
               return metadata === undefined ? message : Message.make(rest)
             }),

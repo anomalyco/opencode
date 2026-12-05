@@ -9,7 +9,8 @@ export type RequestMessage = Message & { readonly metadata?: Record<string, unkn
 type Metadata = { readonly native?: unknown; readonly providerMetadata?: unknown }
 
 /** Hooks see provider metadata as `providerMetadata`, its name before `@opencode/ai` called it `native`. */
-export const toHook = (message: RequestMessage) => move(message, toProviderMetadata) as SessionRequestMessage
+export const toHook = (message: RequestMessage | SessionRequestMessage) =>
+  move(message, toProviderMetadata) as SessionRequestMessage
 
 /** Back to `native`: the hook's `native` if it set that key, otherwise `providerMetadata`. */
 export const fromHook = (message: SessionRequestMessage) => move(message, toNative) as RequestMessage

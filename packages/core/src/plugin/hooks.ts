@@ -97,11 +97,10 @@ const layer = Layer.effect(
         const result: Effect.Effect<void, Failures[typeof domain][typeof name]> = entry.callback(event)
         yield* result
         // The next plugin sees `providerMetadata` too, even if this one rebuilt messages with `@opencode/ai` constructors.
+        // Only objects carrying `native` change; the rest keep their identity.
         if (domain === "session" && MESSAGE_HOOKS.has(name)) {
           const hooked = event as { messages: Array<SessionRequestMessage> }
-          hooked.messages = hooked.messages.map((message) =>
-            SessionHookMessage.toHook(SessionHookMessage.fromHook(message)),
-          )
+          hooked.messages = hooked.messages.map(SessionHookMessage.toHook)
         }
       }
       return event
