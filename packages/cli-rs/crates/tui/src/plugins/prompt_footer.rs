@@ -66,8 +66,9 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
     let pies: RefCell<Option<Pies>> = RefCell::default();
     let surface = Surface::new("footer", Place::Slot(Placement::append(slot::PROMPT_FOOTER)), move |cx| {
         let (read, surface) = (cx.read, cx.input);
-        let pies = Pies::sync(&mut pies.borrow_mut(), cx, Glyphs::read(read));
-        footer.borrow_mut().render(read, surface, &shown, &open, tip.get(), pies.as_deref())
+        let glyphs = Glyphs::read(read);
+        let mut pie = |percent, hovered| Pies::sync(&mut pies.borrow_mut(), cx, glyphs, percent, hovered);
+        footer.borrow_mut().render(read, surface, &shown, &open, tip.get(), &mut pie)
     })
     .mounts()
     .on({
@@ -157,8 +158,8 @@ struct Model {
     hovered: bool,
     /// How the ring is drawn.
     glyphs: Glyphs,
-    /// The pixel pie of the context's percent, in place of the ring's glyph.
-    pie: Option<ContentRef>,
+    /// The pixel ring of the context's percent, in place of the ring's glyph, and the rings decoded ahead.
+    pie: Shown,
 }
 
 /// The glyph set the ring is drawn with.
@@ -219,7 +220,7 @@ impl Footer {
         goals: &Goals,
         sidebars: &Sidebars,
         hovered: bool,
-        pies: Option<&[ContentRef]>,
+        pie: &mut dyn FnMut(Option<i64>, bool) -> Shown,
     ) -> Node {
         const NONE: SlotInput = SlotInput { session_id: None, prompt: None, width: 0, height: 0 };
         let (input, changed) = (surface.slot.as_ref().unwrap_or(&NONE), &surface.changed);
@@ -283,14 +284,7 @@ impl Footer {
                     .unwrap_or(Glyphs::Quarters),
                 glyphs => glyphs,
             },
-            // The pie takes the tokens' colour, lit on hover, and the percent's role near full.
-            pie: pies.zip(self.printed.and_then(|(usage, _)| usage?.percent)).map(|(pies, percent)| {
-                let role = match role(percent) {
-                    Some(role) => PIE_ROLES.iter().position(|known| *known == role).unwrap_or(0),
-                    None => usize::from(quiet && hovered),
-                };
-                pies[role * 101 + percent.clamp(0, 100) as usize]
-            }),
+            pie: pie(self.printed.and_then(|(usage, _)| usage?.percent), quiet && hovered),
         };
         if !fresh && self.shown.as_ref() == Some(&model) {
             return kept(ROOT);
@@ -392,7 +386,7 @@ fn view(model: &Model, session: &str) -> Node {
             // A click floats the sidebar over the transcript; the key docks it.
             let toggle = Click::command("session.sidebar.toggle").input("float");
             // A pixel pie takes the ring glyph's cell; the sidebar's ring-only state keeps the glyph.
-            match model.pie.filter(|_| !model.sidebar && numbers.len() > 1) {
+            match model.pie.0.filter(|_| !model.sidebar && numbers.len() > 1) {
                 Some(pie) => {
                     let cell = Layout {
                         width: Some(Width::Cells(1)),
@@ -404,7 +398,10 @@ fn view(model: &Model, session: &str) -> Node {
                     let image = Node::image(Source::Content(pie)).layout(cell);
                     let rest = text(numbers[1..].to_vec()).fg(if model.hovered { "text.base" } else { "text.muted" });
                     let hover = opencode_plugin::abi::interact::Interact { hover_events: true, ..Default::default() };
-                    let row = Node::row(vec![image, rest]).with_id(INDICATOR).interact(hover);
+                    // The rings a change would show next, hidden, so the host has decoded them when they show.
+                    let ahead = model.pie.1.iter().map(|ring| Node::image(Source::Content(*ring)).layout(cell));
+                    let ahead = Node::row(ahead.collect()).visible(false);
+                    let row = Node::row(vec![image, rest, ahead]).with_id(INDICATOR).interact(hover);
                     status.push(row.on_click(toggle));
                 }
                 None => {
@@ -588,46 +585,78 @@ fn layout(width: i64, usage: &[String], shortcuts: &[String]) -> (bool, bool) {
 /// The colours a pixel pie is drawn in: the tokens' at rest and on hover, then the percent's near full and full.
 const PIE_ROLES: [&str; 4] = ["text.muted", "text.base", "text.feedback.warning.base", "text.feedback.error.base"];
 
-/// The 101 pixel pies of one cell size in each of [`PIE_ROLES`], given to the host once per mount, so a new percent
-/// or colour shows at once.
+/// The pixel rings the footer has given the host for one cell size and set of colours: the one it shows, and the
+/// ones a change of the percent by one or of the hover would show next, so the host has decoded those before they show.
+/// The rest are released. A ring is (index into [`PIE_ROLES`], percent).
 struct Pies {
     mount: MountId,
     key: (u16, u16, Vec<abi::Rgba>, Option<abi::Rgba>),
-    refs: Rc<[ContentRef]>,
+    made: Vec<((usize, i64), ContentRef)>,
 }
 
+/// The ring to show, and those to decode ahead.
+type Shown = (Option<ContentRef>, Vec<ContentRef>);
+
 impl Pies {
-    /// The pies for `glyphs` in the indicator's colour, made again when the mount, the cell or the colour changes;
-    /// `None` while no pixel pie shows.
+    /// The pixel ring of `percent` for `glyphs` in the indicator's colour, lit when `hovered`, with the rings next to
+    /// it; nothing, and every ring released, while no pixel ring shows.
     fn sync(
         pies: &mut Option<Pies>,
         cx: &mut opencode_plugin::abi::v2::View<'_>,
         glyphs: Glyphs,
-    ) -> Option<Rc<[ContentRef]>> {
-        let Glyphs::Pixels(width, height) = glyphs else {
-            if let Some(old) = pies.take().filter(|old| old.mount == *cx.mount) {
-                old.refs.iter().for_each(|handle| cx.release(*handle));
+        percent: Option<i64>,
+        hovered: bool,
+    ) -> Shown {
+        let Some((Glyphs::Pixels(width, height), percent)) = Some(glyphs).zip(percent) else {
+            if let Some(old) = pies.take().filter(|old| old.mount == *cx.mount && !cx.input.full) {
+                old.made.iter().for_each(|(_, handle)| cx.release(*handle));
             }
-            return None;
+            return (None, Vec::new());
         };
-        let colors: Vec<abi::Rgba> = PIE_ROLES.iter().map(|role| cx.read.color(role)).collect::<Option<_>>()?;
+        let Some(colors) = PIE_ROLES.iter().map(|role| cx.read.color(role)).collect::<Option<Vec<_>>>() else {
+            return (None, Vec::new());
+        };
         // OpenTUI clears an image's cell to the terminal's own background; an opaque page colour is drawn into the
-        // pie so the cell matches the text beside it.
+        // ring so the cell matches the text beside it.
         let page = cx.read.color("background.base").filter(|page| page.a == 255);
-        let key = (width, height, colors.clone(), page);
+        let key = (width, height, colors, page);
         let current = pies.as_ref().is_some_and(|pies| pies.mount == *cx.mount && pies.key == key && !cx.input.full);
         if !current {
+            // Content of an ended mount, or of a tree the host refused, is gone with it.
             if let Some(old) = pies.take().filter(|old| old.mount == *cx.mount && !cx.input.full) {
-                old.refs.iter().for_each(|handle| cx.release(*handle));
+                old.made.iter().for_each(|(_, handle)| cx.release(*handle));
             }
-            let refs: Rc<[ContentRef]> = colors
-                .iter()
-                .flat_map(|color| (0..=100).map(move |percent| (*color, percent)))
-                .map(|(color, percent)| cx.content(pie_png(width, height, color, page, percent)))
-                .collect();
-            *pies = Some(Pies { mount: cx.mount.clone(), key, refs });
+            *pies = Some(Pies { mount: cx.mount.clone(), key, made: Vec::new() });
         }
-        pies.as_ref().map(|pies| pies.refs.clone())
+        let Some(pies) = pies.as_mut() else { return (None, Vec::new()) };
+        // The role of a ring's colour: the percent's near full, else the tokens', lit on hover.
+        let ring = |percent: i64, hovered: bool| {
+            let role = role(percent).and_then(|role| PIE_ROLES.iter().position(|known| *known == role));
+            (role.unwrap_or(usize::from(hovered)), percent)
+        };
+        let percent = percent.clamp(0, 100);
+        let shown = ring(percent, hovered);
+        let wanted: Vec<(usize, i64)> = (percent - 1..=percent + 1)
+            .filter(|percent| (0..=100).contains(percent))
+            .flat_map(|percent| [ring(percent, false), ring(percent, true)])
+            .collect();
+        pies.made.retain(|(ring, handle)| {
+            let keep = wanted.contains(ring);
+            if !keep {
+                cx.release(*handle);
+            }
+            keep
+        });
+        let (width, height, colors, page) = &pies.key;
+        for ring in &wanted {
+            if !pies.made.iter().any(|(made, _)| made == ring) {
+                let handle = cx.content(pie_png(*width, *height, colors[ring.0], *page, ring.1));
+                pies.made.push((*ring, handle));
+            }
+        }
+        let find = |ring: (usize, i64)| pies.made.iter().find(|(made, _)| *made == ring).map(|(_, handle)| *handle);
+        let ahead = pies.made.iter().filter(|(made, _)| *made != shown).map(|(_, handle)| *handle).collect();
+        (find(shown), ahead)
     }
 }
 

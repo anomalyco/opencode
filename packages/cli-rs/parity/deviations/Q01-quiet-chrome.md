@@ -94,6 +94,9 @@ session only: the home screen and the prompt box are as with it off. Delete this
 - Known limits:
   - Under a dialog's dimmed backdrop the placeholder ring is blank: the backdrop blends the foreground, which is the
     image id. With the direct placement the cell shows as a dark block there.
+  - With the direct placement the footer makes only the ring it shows and those a step of the percent by one or a
+    hover would show next, which sit decoded in a hidden row; a jump of more than one percent shows the cell empty
+    for the one frame the new ring decodes in (the host decodes an image when a node first shows it).
   - The quarters show for about 150 ms at start, until the terminal has answered; the host watches for the answers
     and the cell size after start and after each resize, which OpenTUI reports as no event.
   - kitty run directly gets the direct placement: OpenTUI writes every cell that is not ASCII inside an explicit
