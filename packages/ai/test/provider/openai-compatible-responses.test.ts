@@ -449,6 +449,44 @@ describe("Open Responses-compatible route", () => {
     }),
   )
 
+  it.effect("streams reasoning_text deltas as they arrive", () =>
+    Effect.gen(function* () {
+      const model = openaiCompatibleResponses({
+        apiKey: "test-key",
+        baseURL: "https://responses.example.test/v1",
+      }).model("example-model")
+      const response = yield* generateResponse(ai.request({ model, prompt: "Say hello." })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              { type: "response.output_item.added", output_index: 0, item: { type: "reasoning", id: "rs_1" } },
+              { type: "response.reasoning_text.delta", output_index: 0, item_id: "rs_1", content_index: 0, delta: "Think" },
+              { type: "response.reasoning_text.delta", output_index: 0, item_id: "rs_1", content_index: 0, delta: "ing" },
+              {
+                type: "response.reasoning_text.done",
+                output_index: 0,
+                item_id: "rs_1",
+                content_index: 0,
+                text: "Thinking",
+              },
+              {
+                type: "response.output_item.done",
+                output_index: 0,
+                item: { type: "reasoning", id: "rs_1", content: [{ type: "reasoning_text", text: "Thinking" }] },
+              },
+              { type: "response.completed", response: { id: "resp_1" } },
+            ),
+          ),
+        ),
+      )
+
+      expect(
+        response.events.filter((event) => event.type === "reasoning-delta").map((event) => event.text),
+      ).toEqual(["Think", "ing"])
+      expect(response.message.content).toMatchObject([{ type: "reasoning", text: "Thinking" }])
+    }),
+  )
+
   it.effect("names the GitHub Copilot content filter that blocked a response", () =>
     Effect.gen(function* () {
       const model = openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://api.githubcopilot.test" }).model(
@@ -553,6 +591,7 @@ describe("Open Responses-compatible route", () => {
           { type: "response.reasoning.done", text: "Preserved" },
           { type: "response.reasoning_summary_text.delta", delta: "Preserved" },
           { type: "response.reasoning_summary_text.done", text: "Preserved" },
+          { type: "response.reasoning_text.delta", delta: "Preserved" },
           { type: "response.reasoning_text.done", text: "Preserved" },
         ],
       },
