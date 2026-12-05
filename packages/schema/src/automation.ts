@@ -164,7 +164,7 @@ export const PromptActionInput = Schema.Struct({
   }),
   to: Target.pipe(optional).annotate({
     description:
-      'Where the prompt goes: { session: "ses_..." }, or { subagent: "<agent>" } to start a new child of the creating Session with that agent each run, optionally with model: "providerID/modelID" (or "providerID/modelID#variant") to run the child on that model instead of the one its agent or the creating Session would use. Defaults to the creating Session.',
+      'Where the prompt goes: { session: "ses_..." }, or { subagent: "<agent>", model?: "providerID/modelID" | "providerID/modelID#variant" } to start a new child of the creating Session each run (model overrides the agent\'s and creating Session\'s). Defaults to the creating Session.',
   }),
 }).annotate({ identifier: "Automation.PromptActionInput" })
 export interface PromptActionInput extends Schema.Schema.Type<typeof PromptActionInput> {}

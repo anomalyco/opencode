@@ -115,6 +115,7 @@ let agentRules: Permission.Ruleset = [{ action: "*", resource: "*", effect: "all
 let availableModels: Model.Info[] = []
 let activationGate: Effect.Effect<void> = Effect.void
 let helperGone = false
+let helperModel: Model.Ref | undefined = undefined
 let threadGone = false
 
 const configureAgent = Layer.effectDiscard(
@@ -128,6 +129,7 @@ const configureAgent = Layer.effectDiscard(
       })
       editor.update(Agent.ID.make("helper"), (agent) => {
         agent.mode = "subagent"
+        agent.model = helperModel
       })
       editor.update(Agent.ID.make("internal"), (agent) => {
         agent.mode = "subagent"
@@ -342,6 +344,7 @@ const setup = (directory = enabledDirectory) =>
     availableModels = []
     activationGate = Effect.void
     helperGone = false
+    helperModel = undefined
     threadGone = false
     return yield* Automation.Service
   })
@@ -604,6 +607,11 @@ describe("Automation", () => {
       const automations = yield* setup()
       const sessions = yield* Session.Service
       const helper = Agent.ID.make("helper")
+      helperModel = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("agent-default") })
+      yield* sessions.switchModel({
+        sessionID,
+        model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("parent") }),
+      })
       availableModels = [
         {
           ...Model.Info.default(Provider.ID.make("test"), Model.ID.make("subagent")),
@@ -616,6 +624,12 @@ describe("Automation", () => {
         trigger: every("1 minute"),
         action: { type: "prompt", prompt: "triage the inbox", to: { subagent: helper, model: "test/subagent#low" } },
       })
+      const inherited = yield* automations.create({
+        sessionID,
+        name: "triage without a model",
+        trigger: every("1 minute"),
+        action: { type: "prompt", prompt: "triage the inbox", to: { subagent: helper } },
+      })
       expect(automation.action).toEqual({
         type: "prompt",
         prompt: "triage the inbox",
@@ -623,11 +637,31 @@ describe("Automation", () => {
       })
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
-      const child = Session.ID.make(`ses_${automation.id}_1`)
-      expect(yield* sessions.get(child)).toMatchObject({
+      // to.model wins over both the agent's model and the creating Session's.
+      expect(yield* sessions.get(Session.ID.make(`ses_${automation.id}_1`))).toMatchObject({
         agent: helper,
         model: { providerID: "test", id: "subagent", variant: "low" },
       })
+      // Without to.model the agent's model wins over the creating Session's.
+      expect(yield* sessions.get(Session.ID.make(`ses_${inherited.id}_1`))).toMatchObject({
+        agent: helper,
+        model: { providerID: "test", id: "agent-default" },
+      })
+
+      // A model that goes away before the next run pauses the automation without starting another child.
+      yield* automations.pause(inherited.id)
+      availableModels = []
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        status: "paused",
+        runCount: 1,
+        lastOutcome: "failed",
+        lastOutput: expect.stringContaining('Model "test/subagent" is not available'),
+      })
+      const children = (yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)
+      expect(children).toHaveLength(2)
+      expect(children).not.toContain(Session.ID.make(`ses_${automation.id}_2`))
     }),
   )
 
@@ -635,6 +669,11 @@ describe("Automation", () => {
     Effect.gen(function* () {
       const automations = yield* setup()
       const sessions = yield* Session.Service
+      helperModel = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("agent-default") })
+      yield* sessions.switchModel({
+        sessionID,
+        model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("parent") }),
+      })
       availableModels = [Model.Info.default(Provider.ID.make("test"), Model.ID.make("subagent"))]
       const automation = yield* automations.create({
         sessionID,
@@ -689,7 +728,10 @@ describe("Automation", () => {
             },
           }),
         ),
-      ).toMatchObject({ _tag: "Automation.InvalidError", reason: 'Model "missing/model" is not available' })
+      ).toMatchObject({
+        _tag: "Automation.InvalidError",
+        reason: expect.stringContaining('Model "missing/model" is not available'),
+      })
     }),
   )
 
@@ -1924,6 +1966,8 @@ describe("Automation", () => {
           { subagent: Agent.defaultID },
           { subagent: "missing" },
           { subagent: "helper" },
+          { subagent: "helper", model: "not-a-ref" },
+          { subagent: "helper", model: "missing/model" },
         ]
         const create = (id: Session.ID, to: Schema.Json) =>
           automations.create({
@@ -1957,7 +2001,15 @@ describe("Automation", () => {
           runCount: 1,
           state: "before",
         })
-        for (const row of [...rows.slice(1), deep, blocked])
+        // A malformed send model fails to decode, which is a failed run, not a bad target.
+        expect(yield* automations.get(rows[5]!.id)).toMatchObject({
+          status: "active",
+          lastOutcome: "failed",
+          lastOutput: expect.stringContaining("must return nothing or"),
+          runCount: 1,
+          state: "before",
+        })
+        for (const row of [...rows.slice(1, 5), rows[6]!, deep, blocked])
           expect(yield* automations.get(row.id)).toMatchObject({
             status: "paused",
             lastOutcome: "failed",
@@ -1969,13 +2021,14 @@ describe("Automation", () => {
           "Cannot start subagent helper: Permission denied: subagent",
         )
         expect(
-          (yield* Effect.forEach(rows.slice(1), (row) => automations.get(row.id))).map((row) => row.lastOutput),
+          (yield* Effect.forEach(rows.slice(1, 5), (row) => automations.get(row.id))).map((row) => row.lastOutput),
         ).toEqual([
           "Subagent internal is hidden",
           `Agent ${Agent.defaultID} is primary-only`,
           "Unknown subagent: missing",
           expect.stringContaining("subagent helper: Permission subagent needs approval"),
         ])
+        expect((yield* automations.get(rows[6]!.id)).lastOutput).toContain('Model "missing/model" is not available')
         expect(yield* pending).toEqual([])
         expect(wakes).toEqual([])
         expect((yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)).toEqual([nested.id])

@@ -11,6 +11,10 @@ test("subagent targets accept an optional model and leave the old shape unchange
     subagent: helper,
     model: "provider/model#low",
   })
+  expect(decode({ subagent: helper, model: "openrouter/openai/gpt-5#high" })).toStrictEqual({
+    subagent: helper,
+    model: "openrouter/openai/gpt-5#high",
+  })
   expect(decode({ subagent: helper })).toStrictEqual({ subagent: helper })
   expect(encode({ subagent: helper, model: undefined })).toStrictEqual({ subagent: helper })
 
