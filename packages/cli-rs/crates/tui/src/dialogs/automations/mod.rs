@@ -37,6 +37,7 @@ pub fn show(tui: &Tui) {
         directory: crate::features::location::active(tui).directory,
         select: RefCell::new(None),
         state: RefCell::new(State::default()),
+        scrolled: RefCell::new(None),
     });
     dialog.show_list(None);
     dialog.fetch();
@@ -48,6 +49,8 @@ struct Automations {
     directory: String,
     select: RefCell<Option<Select<String>>>,
     state: RefCell<State>,
+    /// Where the open automation was scrolled as its view closed, so drawing it again keeps the place.
+    scrolled: RefCell<Option<(String, f64)>>,
 }
 
 #[derive(Default)]
@@ -244,6 +247,8 @@ impl Automations {
         let size = size(&tui);
         let dialog = self.clone();
         tui.dialogs.replace(move |cx| dialog.list(cx, focus.clone()), None, DialogOptions::new(size).key(KEY));
+        // The open view saved its place as it closed; the next one opened starts at the top.
+        self.scrolled.take();
     }
 
     /// Fits the dialog to the terminal while it is open, as the select follows a resize: the wider size from 120
@@ -693,6 +698,22 @@ impl Automations {
         let scroll = cx.scroll_box().scrollbars(false).max_height(most as u32);
         scroll.content_view().min_height(0);
         scroll.add(&content);
+        // An action draws the view again; it keeps its place, as the error details keep theirs through a rebuild. A new
+        // box clamps a move to its last layout, so the place is restored once its content is laid out.
+        let pending = Rc::new(Cell::new(self.scrolled.take().filter(|(open, _)| *open == id).map(|(_, y)| y)));
+        let (restore, moved) = (pending.clone(), scroll.clone());
+        scroll.content_view().on_resize(move |_, _| {
+            if let Some(y) = restore.take() {
+                moved.scroll_to(0.0, y);
+            }
+        });
+        let (kept, open, saved) = (scroll.clone(), id.clone(), weak.clone());
+        cx.on_close(Disposer::new(move || {
+            if let Some(dialog) = saved.upgrade() {
+                let y = pending.get().unwrap_or(kept.scroll_position().1);
+                dialog.scrolled.replace(Some((open, y)));
+            }
+        }));
         // The keys that apply, as the footer lists them and the layer binds them.
         let offered = format::offered(row);
         let session = format::run_session(row);
