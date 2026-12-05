@@ -397,6 +397,16 @@ Vis alle underkommandoer og flagg.
 $ opencode serve --help
 ```
 
+## machine
+
+Aktiver `experimental.machines` på serveren og installer en kompatibel worker på den eksterne maskinen. Gi workeren invitasjonen fra `machine add`. Strengen med prefikset `ocjoin_` er hemmelig, kan bare brukes én gang og utløper etter fem minutter.
+
+```bash
+$ opencode machine add gpu --url https://dev.example.com
+$ opencode machine list
+$ opencode machine --help
+```
+
 ## pair
 
 Skriver ut engangslenker, pluss en QR-kode for den første, som logger en nettleser eller

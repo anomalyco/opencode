@@ -398,6 +398,16 @@ Tüm alt komutları ve bayrakları görüntüleyin.
 $ opencode serve --help
 ```
 
+## machine
+
+Sunucuda `experimental.machines` seçeneğini etkinleştirin ve uzak bilgisayara uyumlu bir worker kurun. `machine add` ile oluşturulan daveti worker’a iletin. `ocjoin_` ile başlayan dize gizlidir, tek kullanımlıktır ve beş dakika sonra geçerliliğini yitirir.
+
+```bash
+$ opencode machine add gpu --url https://dev.example.com
+$ opencode machine list
+$ opencode machine --help
+```
+
 ## pair
 
 Bir tarayıcıyı veya uygulamayı sunucuda oturum açtıran tek kullanımlık bağlantıları ve ilkinin bir QR kodunu yazdırır.

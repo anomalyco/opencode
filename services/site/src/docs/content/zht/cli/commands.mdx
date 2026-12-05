@@ -397,6 +397,16 @@ $ opencode serve --cors https://app.example.com
 $ opencode serve --help
 ```
 
+## machine
+
+在伺服器上啟用 `experimental.machines`，並在遠端電腦上安裝相容的工作程式。使用下列指令建立邀請，再依工作程式的配對說明輸入 `ocjoin_` 字串。請勿公開此字串，它只能使用一次，並於五分鐘後失效。
+
+```bash
+$ opencode machine add gpu --url https://dev.example.com
+$ opencode machine list
+$ opencode machine --help
+```
+
 ## pair
 
 印出一次性連結，以及第一個連結的 QR 碼，讓瀏覽器或
