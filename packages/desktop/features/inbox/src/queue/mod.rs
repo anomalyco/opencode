@@ -36,6 +36,7 @@ pub struct EditWire {
     pub agents: Vec<AgentInput>,
     pub skills: Vec<SkillInput>,
     pub files: Vec<FileInput>,
+    pub attachment_mentions: HashMap<String, Vec<opencode_kit::prompt::Mention>>,
 }
 
 /// Object-safe host boundary for the session prompt queue strip, edit-in-composer workflow,

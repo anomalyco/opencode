@@ -331,6 +331,7 @@ pub fn attach_path(host: &mut dyn AttachmentsHost, path: &Path) {
             name,
             mime,
             path: path.to_string_lossy().into_owned(),
+            mentions: Vec::new(),
         }) {
             host.toast_say(opencode_i18n::t!("prompt.toast.attachmentDuplicate.title").into(), String::new());
         }
@@ -388,7 +389,7 @@ pub fn attach_path(host: &mut dyn AttachmentsHost, path: &Path) {
             .map_err(|e| UploadError::Failed(format!("{name}: {e}")))
             .and_then(|mut file| server.upload(&directory, &name, &mut file, size, &mut sent));
         let done = match copied {
-            Ok(at) => Ok(PathAttachment { name, mime, path: at }),
+            Ok(at) => Ok(PathAttachment { name, mime, path: at, mentions: Vec::new() }),
             Err(UploadError::Aborted) => Err(None),
             Err(UploadError::Failed(error)) => Err(Some(Failed { error })),
         };

@@ -248,6 +248,18 @@ pub trait ComposerHost: TimelineHost {
     fn composer_shift_held(&self) -> bool {
         false
     }
+    /// Whether bare Alt/Option is currently held (for `Alt+Click` to `@`-mention an attachment,
+    /// `editor.tsx:990-1018`, `opencode#68157`).
+    fn composer_alt_held(&self) -> bool {
+        false
+    }
+    /// Attachment key (`inline_attachment_key` or `path_attachment_key`) highlighted in the open
+    /// `@` mentions popover, used to highlight that chip and dim the others (`editor.tsx:207`).
+    fn composer_active_attachment(&self) -> Option<String> {
+        None
+    }
+    /// Inserts an inline `@` mention pill for composer attachment `key` (`opencode#68157`).
+    fn composer_mention_attachment(&mut self, _key: &str, _tx: &mut Tx) {}
     fn composer_stop(&mut self, tx: &mut Tx);
 
     fn composer_attachments(&self) -> &[Attachment] {

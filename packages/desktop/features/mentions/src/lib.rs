@@ -23,6 +23,7 @@ use serde_json::Value;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::SESSION as SPEECH_BUBBLE;
 
+pub mod attachment;
 pub mod badge;
 pub mod fuzzysort;
 pub mod index;
@@ -31,6 +32,7 @@ pub mod refs;
 pub mod search;
 pub mod wire;
 
+pub use attachment::{AttachedItem, active_mention_range, attachment_mention_labels, demote_attachment_pills, insert_attachment_mention};
 pub use badge::{bubble, bubble_text, echo, echo_mentions, echo_wire_mentions, kind_of, mention_title, open_mentioned};
 pub use index::{SessionsStamp, mention_items, mention_sessions, merged_roots, shown_mention};
 pub use refs::{ContextMenuItem, ContextMenuSpec, open_session_chip_menu, session_ref_of};
@@ -45,6 +47,8 @@ pub(crate) const FILE_LIMIT: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// A prompt attachment (image, PDF, or path-referenced file) ready for inline `@` mention.
+    Attachment,
     Skill,
     Agent,
     Session,
@@ -214,6 +218,10 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// Dismisses the active suggestion popover in the host's suggestion machine.
     fn dismiss_suggestions(&mut self, tx: &mut Tx) {
         let _ = tx;
+    }
+    /// Current prompt attachments available for `@` mentioning (`opencode#68157`).
+    fn mention_attachments(&self) -> Vec<AttachedItem> {
+        Vec::new()
     }
     /// Called after [`pick`] inserts a mention pill into the composer.
     fn on_mention_inserted(&mut self, item: &Item) {
@@ -483,8 +491,14 @@ pub fn pick(host: &mut dyn MentionsHost, key: &str) {
         .map(|(i, _)| i)
         .find(|i| !pills.iter().any(|r| r.start <= *i && *i < r.end))
         .unwrap_or(caret);
-    composer.replace_with_pill(at..caret, item.key.clone(), &item.content);
-    composer.insert(" ");
+    if item.kind == Kind::Attachment
+        && let Some(att_id) = item.key.strip_prefix("attachment:")
+    {
+        insert_attachment_mention(composer, att_id, &item.label, Some(at..caret));
+    } else {
+        composer.replace_with_pill(at..caret, item.key.clone(), &item.content);
+        composer.insert(" ");
+    }
     host.on_mention_inserted(&item);
 }
 
@@ -712,12 +726,13 @@ pub fn mention_wire(host: &dyn MentionsHost) -> Wire {
 // ---------------------------------------------------------------------------------------------
 // View
 
-/// A row's mark (`editor.tsx:1740-1755`): 16 pt `comment` (session) and `post-skill` (skill),
-/// 14 pt `brain` (`size="small"`, `icon-info-active`), 16 pt colour file/folder badges.
-fn row_icon(p: &Pal, item: &Item) -> El {
+/// A row's mark (`editor.tsx:1916-1943`): 16 pt attachment preview/icon, `comment` (session) and
+/// `post-skill` (skill), 14 pt `brain` (`size="small"`, `icon-info-active`), 16 pt file/folder.
+fn row_icon(p: &Pal, item: &Item, attached: &HashMap<String, &AttachedItem>) -> El {
     let ink = if p.dark { rune::Color::WHITE } else { rune::Color::BLACK };
     let info = rune::color::hex(if p.dark { "#fabbff" } else { "#912a9a" }).unwrap_or(p.info);
     match item.kind {
+        Kind::Attachment => attachment::row_icon(p, item.key.strip_prefix("attachment:").and_then(|id| attached.get(id)).copied(), &item.label),
         Kind::Session => icon(&SPEECH_BUBBLE, 16.0).color(ink),
         Kind::Agent => icon(&ic::BRAIN, 14.0).color(info),
         Kind::Skill => icon(&ic::POST_SKILL, 16.0).color(ink),
@@ -730,13 +745,19 @@ fn prepare_view(host: &dyn MentionsHost, p: &Pal, width: f32, boundary: Option<f
     host.mention_query()?;
     let items = index::mention_items(host);
     let active = host.mention_active().map(str::to_owned);
+    let attachment_list = host.mention_attachments();
+    let attached_map: HashMap<String, &AttachedItem> =
+        attachment_list.iter().map(|a| (a.id.clone(), a)).collect();
+    let att_count = items.iter().take_while(|i| i.kind == Kind::Attachment).count();
+    let section = (att_count > 0 && att_count < items.len())
+        .then(|| (opencode_i18n::t!("ui.promptInput.attachmentsSection").to_owned(), att_count));
     let rows = items
         .iter()
         .map(|i| Row {
             id: i.key.clone(),
             key: format!("mention-{}", i.key),
             label: i.label.clone(),
-            lead: Some(row_icon(p, i)),
+            lead: Some(row_icon(p, i, &attached_map)),
             description: i.description.clone(),
             trail: None,
         })
@@ -748,6 +769,7 @@ fn prepare_view(host: &dyn MentionsHost, p: &Pal, width: f32, boundary: Option<f
         width,
         boundary,
         search: None,
+        section,
     };
     Some((spec, rows, active))
 }

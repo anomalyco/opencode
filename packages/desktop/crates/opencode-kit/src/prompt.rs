@@ -47,6 +47,19 @@ pub struct PathAttachment {
     pub name: String,
     pub mime: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<Mention>,
+}
+
+impl PathAttachment {
+    /// Serialized `PromptAttachmentReference` JSON for `metadata.attachments`.
+    pub fn json(&self) -> Value {
+        let mut v = serde_json::json!({ "name": self.name, "mime": self.mime, "path": self.path });
+        if !self.mentions.is_empty() {
+            v["mentions"] = self.mentions.iter().map(Mention::json).collect();
+        }
+        v
+    }
 }
 
 /// One `PromptInput.FileAttachment`: `uri` is a `data:` URL (see [`data_url`]), `file://`, or a
@@ -154,8 +167,7 @@ impl Prompt {
         let mut metadata = serde_json::Map::new();
         if display.is_some() || !self.attachments.is_empty() || !self.comments.is_empty() {
             // Desktop reads `displayText` only beside a `comments` list.
-            let attachments: Vec<Value> =
-                self.attachments.iter().map(|a| serde_json::json!({ "name": a.name, "mime": a.mime, "path": a.path })).collect();
+            let attachments: Vec<Value> = self.attachments.iter().map(PathAttachment::json).collect();
             let comments: Vec<Value> = self.comments.iter().map(crate::quote::PromptComment::json).collect();
             metadata.insert("displayText".into(), display.unwrap_or(&self.text).clone().into());
             metadata.insert("comments".into(), comments.into());
@@ -250,9 +262,21 @@ impl Prompt {
     }
 }
 
+/// Formats one path-referenced attachment for the model's prompt text
+/// (`formatAttachmentReference`, `packages/app/src/composer/comment-note.ts`, `opencode#68157`).
+pub fn format_attachment_reference(r: &PathAttachment) -> String {
+    if let Some(label) = r.mentions.first().map(|m| m.text.as_str()) {
+        let name = label.strip_prefix('@').unwrap_or(label);
+        if !name.is_empty() && name != r.path && name != crate::path::basename(&r.path) {
+            return format!("Attached file ({label}): `{}`", r.path);
+        }
+    }
+    format!("Attached file: `{}`", r.path)
+}
+
 /// Appends `Attached file:` lines for path-referenced attachments.
 pub fn path_lines(text: &str, refs: &[PathAttachment]) -> String {
-    let lines = refs.iter().map(|r| format!("Attached file: `{}`", r.path));
+    let lines = refs.iter().map(format_attachment_reference);
     (!text.trim().is_empty())
         .then(|| text.to_owned())
         .into_iter()
@@ -261,12 +285,36 @@ pub fn path_lines(text: &str, refs: &[PathAttachment]) -> String {
         .join("\n")
 }
 
+/// Stable composer-side identity key for an inline [`model::Attachment`] used by `@` attachment
+/// mention pills (`attachment:<key>`, `opencode#68157`): survives `Vec` reallocation and clones.
+pub fn inline_attachment_key(f: &model::Attachment) -> String {
+    match &f.media {
+        Some(hash) => format!("media:{hash}"),
+        None => format!("bytes:{:x}:{}", f.bytes.as_ptr() as usize, f.bytes.len()),
+    }
+}
+
+/// Stable composer-side identity key for a path-referenced attachment (`path:<path>`).
+pub fn path_attachment_key(path: &str) -> String {
+    format!("path:{path}")
+}
+
 /// Inline [`model::Attachment`]s as `PromptInput.FileAttachment` values: a `media:` ref, or the
 /// bytes themselves, shared, which go as a `data:` URL when the request is built on the write lane.
 pub fn attachment_inputs(files: &[model::Attachment]) -> Vec<FileInput> {
-    files
-        .iter()
-        .map(|f| match &f.media {
+    attachment_inputs_with_mentions(files, &std::collections::HashMap::new())
+}
+
+/// Like [`attachment_inputs`], attaching inline `@` mention metadata from `mentions` (keyed by
+/// [`inline_attachment_key`]) so each mentioned attachment emits one `FileInput` per mention
+/// (`packages/app/src/composer/request.ts`, `opencode#68157`).
+pub fn attachment_inputs_with_mentions(
+    files: &[model::Attachment],
+    mentions: &std::collections::HashMap<String, Vec<Mention>>,
+) -> Vec<FileInput> {
+    let mut out = Vec::with_capacity(files.len());
+    for f in files {
+        let base = match &f.media {
             Some(hash) => FileInput {
                 uri: format!("media:{hash}"),
                 name: f.name.clone(),
@@ -274,6 +322,18 @@ pub fn attachment_inputs(files: &[model::Attachment]) -> Vec<FileInput> {
                 ..Default::default()
             },
             None => FileInput::inline(&f.name, &f.mime, f.bytes.clone()),
-        })
-        .collect()
+        };
+        let key = inline_attachment_key(f);
+        match mentions.get(&key).filter(|list| !list.is_empty()) {
+            Some(list) => {
+                for m in list {
+                    let mut entry = base.clone();
+                    entry.mention = Some(m.clone());
+                    out.push(entry);
+                }
+            }
+            None => out.push(base),
+        }
+    }
+    out
 }

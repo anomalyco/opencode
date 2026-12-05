@@ -328,7 +328,17 @@ fn stored_uri(file: &Value) -> String {
 /// Whether a stored file is one the composer added itself (`isComposerAttachment`): those come
 /// back to the composer when the prompt is edited; mentions and context files stay in the payload.
 pub fn is_composer_file(file: &Value) -> bool {
-    file.get("mention").is_none_or(Value::is_null) && (file["source"].is_null() || file["source"]["type"] == "inline")
+    let source = &file["source"];
+    let inline = source.is_null()
+        || source["type"] == "inline"
+        || source["uri"].as_str().is_some_and(|u| u.starts_with("data:") || u.starts_with("blob:"));
+    if !inline {
+        return false;
+    }
+    if file.get("mention").is_none_or(Value::is_null) {
+        return true;
+    }
+    file["mime"].as_str().is_some_and(|m| m.starts_with("image/") || m == "application/pdf")
 }
 
 /// The text the queue shows and an edit loads (`queuedPromptText`).
@@ -403,7 +413,7 @@ pub fn edited_admission(_session: &str, payload: &Value, prompt: &Prompt) -> Val
     // text, the edit owns them and the comments go.
     metadata.insert("comments".into(), if notes.is_empty() { json!([]) } else { payload["metadata"]["comments"].clone() });
     metadata.insert("displayText".into(), text.clone().into());
-    metadata.insert("attachments".into(), prompt.attachments.iter().map(|a| json!({ "name": a.name, "mime": a.mime, "path": a.path })).collect());
+    metadata.insert("attachments".into(), prompt.attachments.iter().map(crate::prompt::PathAttachment::json).collect());
     // `sessionID` is passed in the URL path only (`packages/protocol/src/groups/session.ts`).
     json!({
         "text": format!("{}{notes}", request["text"].as_str().unwrap_or_default()),

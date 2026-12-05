@@ -5,7 +5,7 @@ use serde_json::Value;
 use super::{
     Assistant, BrowserGrant, Compaction, Message, ModelRef, Part, Project, Retry, SessionInfo,
     StepError, Tokens, ToolStatus, i, keep_tool_error, keep_tool_output, keep_tool_ran, model_of,
-    notice, parse_attachments, s, set_user_comments, set_user_created, set_user_files, strings,
+    notice, parse_attachments, parse_user_attachments, s, set_user_comments, set_user_created, set_user_files, strings,
     tool,
 };
 
@@ -100,7 +100,7 @@ pub fn parse_message(m: &Value) -> Option<Message> {
     let id = s(&m["id"]);
     Some(match m["type"].as_str()? {
         "user" => {
-            let files = parse_attachments(&m["files"]);
+            let files = parse_user_attachments(&m["files"]);
             if !files.is_empty() {
                 set_user_files(&id, files);
             }

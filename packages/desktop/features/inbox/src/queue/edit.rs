@@ -46,9 +46,54 @@ pub fn edit_queued(host: &mut dyn QueueHost, session: &str, id: &str) -> bool {
     let loaded = match model::inbox_payload(id) {
         Some(payload) => {
             let text = queued_text(&payload);
-            let files = payload["files"].as_array().into_iter().flatten().filter(|f| is_composer_file(f)).filter_map(model::parse_attachment).collect();
+            let mut files: Vec<model::Attachment> = Vec::new();
+            let mut pills: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+            let mut by_key: std::collections::HashMap<(String, String, String), String> = std::collections::HashMap::new();
+            for f in payload["files"].as_array().into_iter().flatten().filter(|f| is_composer_file(f)) {
+                let Some(att) = model::parse_attachment(f) else { continue };
+                let payload_key = f["uri"]
+                    .as_str()
+                    .or_else(|| f["source"]["uri"].as_str())
+                    .or_else(|| f["data"].as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                let dedupe_key = (att.mime.clone(), att.name.clone(), payload_key);
+                let att_key = match by_key.get(&dedupe_key) {
+                    Some(existing) => existing.clone(),
+                    None => {
+                        let k = opencode_kit::prompt::inline_attachment_key(&att);
+                        by_key.insert(dedupe_key, k.clone());
+                        files.push(att);
+                        k
+                    }
+                };
+                if let (Some(start), Some(end)) = (f["mention"]["start"].as_u64(), f["mention"]["end"].as_u64())
+                    && let (Some(a), Some(b)) = (
+                        opencode_kit::mention::utf16_to_byte(&text, start as usize),
+                        opencode_kit::mention::utf16_to_byte(&text, end as usize),
+                    )
+                    && a < b
+                    && f["mention"]["text"].as_str().is_none_or(|t| t == &text[a..b])
+                {
+                    pills.push((a..b, format!("attachment:{att_key}")));
+                }
+            }
             let paths = opencode_kit::mention::path_attachments(&payload["metadata"]).unwrap_or_default();
-            Draft { caret: text.len(), entry: Entry { text, pills: Vec::new() }, files, paths, shell: false }
+            for path_att in &paths {
+                let att_key = opencode_kit::prompt::path_attachment_key(&path_att.path);
+                for m in &path_att.mentions {
+                    if let (Some(a), Some(b)) = (
+                        opencode_kit::mention::utf16_to_byte(&text, m.start),
+                        opencode_kit::mention::utf16_to_byte(&text, m.end),
+                    ) && a < b
+                        && text.get(a..b) == Some(m.text.as_str())
+                    {
+                        pills.push((a..b, format!("attachment:{att_key}")));
+                    }
+                }
+            }
+            pills.sort_by_key(|(r, _)| r.start);
+            Draft { caret: text.len(), entry: Entry { text, pills }, files, paths, shell: false }
         }
         None => {
             let files = model::user_files(id);
@@ -75,10 +120,18 @@ pub fn confirm_edit(host: &mut dyn QueueHost, alternate: bool) {
     let Some(session) = host.active_session_id().map(str::to_owned) else { return };
     let Some(original) = host.queue_ops().get(&session).and_then(|q| q.editing()).map(str::to_owned) else { return };
     let wire = host.edit_wire();
-    let refs = host.composer_paths().to_vec();
+    let mut refs = host.composer_paths().to_vec();
+    for r in &mut refs {
+        r.mentions = wire
+            .attachment_mentions
+            .get(&opencode_kit::prompt::path_attachment_key(&r.path))
+            .cloned()
+            .unwrap_or_default();
+    }
+    let inline = opencode_kit::prompt::attachment_inputs_with_mentions(host.composer_files(), &wire.attachment_mentions);
     let prompt = Prompt {
         text: opencode_kit::prompt::path_lines(&wire.text, &refs),
-        files: wire.files.into_iter().chain(opencode_kit::prompt::attachment_inputs(host.composer_files())).collect(),
+        files: wire.files.into_iter().chain(inline).collect(),
         agents: wire.agents,
         skills: wire.skills,
         display_text: Some(wire.display),

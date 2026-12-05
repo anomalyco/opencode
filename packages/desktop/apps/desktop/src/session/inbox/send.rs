@@ -119,7 +119,14 @@ impl App {
         }
         let command = self.slash_command(&wire.text);
         // Commands take no path attachments or quotes; they wait in the composer for the next prompt.
-        let refs = if command.is_none() { std::mem::take(&mut self.composer_ext.attach.paths) } else { Vec::new() };
+        let mut refs = if command.is_none() { std::mem::take(&mut self.composer_ext.attach.paths) } else { Vec::new() };
+        for r in &mut refs {
+            r.mentions = wire
+                .attachment_mentions
+                .get(&opencode_kit::prompt::path_attachment_key(&r.path))
+                .cloned()
+                .unwrap_or_default();
+        }
         let quotes = if command.is_none() { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
         // A file comment attaches its lines (`request.ts:186-207`), before the file context.
         let directory = self.composer_directory();
@@ -142,7 +149,15 @@ impl App {
         let prompt = Prompt {
             id: Some(opencode_kit::client::message_id()),
             text: text.clone(),
-            files: wire.files.into_iter().chain(context).chain(attachments::inputs(&self.composer_ext.attach.files)).collect(),
+            files: wire
+                .files
+                .into_iter()
+                .chain(context)
+                .chain(opencode_kit::prompt::attachment_inputs_with_mentions(
+                    &self.composer_ext.attach.files,
+                    &wire.attachment_mentions,
+                ))
+                .collect(),
             agents: wire.agents,
             skills: wire.skills,
             display_text: Some(wire.display.clone()),

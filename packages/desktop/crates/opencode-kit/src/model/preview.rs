@@ -370,7 +370,7 @@ fn read_user_extras(r: &mut R<'_>, id: &str) -> Option<()> {
     if !files.is_empty() {
         super::set_user_files(id, files);
     }
-    let paths = (0..r.n()?).map(|_| Some(PathAttachment { name: r.s()?, mime: r.s()?, path: r.s()? })).collect::<Option<Vec<_>>>()?;
+    let paths = (0..r.n()?).map(|_| Some(PathAttachment { name: r.s()?, mime: r.s()?, path: r.s()?, mentions: Vec::new() })).collect::<Option<Vec<_>>>()?;
     if !paths.is_empty() {
         crate::mention::set_user_path_attachments(id, paths);
     }

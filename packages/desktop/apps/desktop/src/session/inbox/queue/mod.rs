@@ -168,6 +168,7 @@ impl QueueHost for App {
             agents: wire.agents,
             skills: wire.skills,
             files: wire.files,
+            attachment_mentions: wire.attachment_mentions,
         }
     }
 

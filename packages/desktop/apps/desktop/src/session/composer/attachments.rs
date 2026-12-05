@@ -115,6 +115,8 @@ fn agent_shown(s: &App) -> bool {
 
 /// Live Shift key state for `Shift+Click` on the composer's Send button.
 pub(crate) static SHIFT_HELD: opencode_kernel::Slot<bool> = opencode_kernel::Slot::new();
+/// Live bare-Alt key state for `Alt+Click` to `@`-mention composer attachments (`opencode#68157`).
+pub(crate) static ALT_HELD: opencode_kernel::Slot<bool> = opencode_kernel::Slot::new();
 
 /// Kernel feature registration for composer attachments, dropzone, slash commands, and suggestions.
 pub struct ComposerInputFeature;
@@ -126,6 +128,7 @@ impl Feature<App> for ComposerInputFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&SHIFT_HELD);
+        builder.register_slot(&ALT_HELD);
         // The composer's commands, after the session's, as Desktop registers them (`composer/commands.tsx:111-161`,
         // mounted after `use-session-commands.tsx`): a palette query lists them in that order.
         builder.add_command(

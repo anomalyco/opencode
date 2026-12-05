@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use opencode_kit::model::SessionInfo;
 use opencode_search::query::upsert_latest;
-use rune::{Color, Cx, El, KeyEvent, TextEdit, TextStyle, Transition, Tx, col, row, text};
+use rune::{Color, Cx, El, KeyEvent, TextEdit, TextStyle, Transition, Tx, col, el, row, text};
 use serde_json::Value;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover::search_field;
@@ -102,6 +102,9 @@ pub struct Spec {
     pub boundary: Option<f32>,
     /// The commands menu's own search field, over its rows and scrolling with them.
     pub search: Option<El>,
+    /// Optional leading section header and divider after the first `count` rows (used for the
+    /// `Attached` section in the `@` mentions popover, `opencode#68157`).
+    pub section: Option<(String, usize)>,
 }
 
 pub struct Row {
@@ -145,11 +148,40 @@ fn build_row_shell(p: &Pal, r: Row, is_active: bool) -> El {
         .children(trail)
 }
 
+const SECTION_HEADER_H: f32 = 22.0;
+const SECTION_SEP_H: f32 = 9.0;
+
 fn build_popup_frame(p: &Pal, spec: Spec, row_els: Vec<El>) -> El {
     let empty = row_els.is_empty();
     let count = row_els.len();
     let searching = spec.search.is_some();
-    let list = col().key(format!("{}-list", spec.key)).w_full().padding(PAD).children(spec.search).children(row_els);
+    let mut section_h = 0.0;
+    let items: Vec<El> = match spec.section {
+        Some((title, split)) if split > 0 && split < count => {
+            section_h = SECTION_HEADER_H + SECTION_SEP_H;
+            let header = row()
+                .key("section-header")
+                .w_full()
+                .h(SECTION_HEADER_H)
+                .px(8.0)
+                .pt(2.0)
+                .pb(4.0)
+                .gap(8.0)
+                .center_y()
+                .child(text(title).font(TextStyle::new(11.0, 500.0).lh(16.0)).color(p.faint))
+                .child(el().key("section-rule").grow(1.0).h(1.0).fill(p.border_muted));
+            let sep = el().key("section-sep").w_full().py(4.0).px(8.0).child(el().w_full().h(1.0).fill(p.border_muted));
+            let mut out = Vec::with_capacity(count + 2);
+            out.push(header);
+            let mut iter = row_els.into_iter();
+            out.extend(iter.by_ref().take(split));
+            out.push(sep);
+            out.extend(iter);
+            out
+        }
+        _ => row_els,
+    };
+    let list = col().key(format!("{}-list", spec.key)).w_full().padding(PAD).children(spec.search).children(items);
     let scroll = format!("{}-scroll", spec.key);
     let body = if empty {
         list.child(row().key("empty").h(EMPTY_H).px(8.0).center_y().child(text(spec.empty).font(UI).color(p.muted))).key(scroll)
@@ -157,7 +189,7 @@ fn build_popup_frame(p: &Pal, spec: Spec, row_els: Vec<El>) -> El {
         // Rows scroll under the padding with no fade and no bar (`no-scrollbar`), cut where the
         // height ends as Desktop's are.
         let search = if searching { SEARCH_H } else { 0.0 };
-        let h = (search + count as f32 * ROW_H + 2.0 * PAD).min(max_height(spec.boundary.unwrap_or(2.0 * MAX_H), searching, false));
+        let h = (search + section_h + count as f32 * ROW_H + 2.0 * PAD).min(max_height(spec.boundary.unwrap_or(2.0 * MAX_H), searching, false));
         scroller(scroll).hidden(col().w_full().h(h).scroll_margin(PAD), list)
     };
     // `rounded-xl bg-v2-background-bg-base p-1.5 shadow-[var(--v2-elevation-raised)]`, raised to

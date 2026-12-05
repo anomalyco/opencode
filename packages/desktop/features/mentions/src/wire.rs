@@ -1,6 +1,7 @@
 //! The pure half of sending pills: the prompt text, its `agents`, `skills` and `files`, and the
 //! path encoding file mentions use.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use opencode_kit::client::{AgentInput, FileInput, Mention, SkillInput};
@@ -38,6 +39,8 @@ pub struct Wire {
     pub skills: Vec<SkillInput>,
     /// File mentions as `file://` references the server reads.
     pub files: Vec<FileInput>,
+    /// Inline `@` mentions targeting attached prompt media (keyed by attachment key, `opencode#68157`).
+    pub attachment_mentions: HashMap<String, Vec<Mention>>,
     /// The badges a local echo of `text` shows until the server's copy lands, as bytes of
     /// `text`. Session mentions aren't here: the bubble finds their `@session:` tokens itself.
     pub marks: Vec<UserMention>,
@@ -101,6 +104,12 @@ pub fn wire<S: AsRef<str>>(text: &str, pills: &[(Range<usize>, S)], directory: &
                 mention,
                 ..Default::default()
             }),
+            // Attached prompt media mentions attach to their inline or path attachment on send (`opencode#68157`).
+            "attachment" => {
+                if let Some(m) = mention {
+                    out.attachment_mentions.entry(value.to_owned()).or_default().push(m);
+                }
+            }
             // Session mentions are already encoded inline as `@session:<id>` in `out.text` above.
             "session" => {}
             // Official decodes a closed `ContentPart` schema union and leaves non-matching parts

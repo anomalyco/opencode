@@ -236,8 +236,8 @@ pub fn prompt(bundle: &rune::rewind::Bundle) -> Prompt {
     let [_, trace, contact] = bundle.files();
     let path = |p: PathBuf| p.to_string_lossy().into_owned();
     let attachments = vec![
-        PathAttachment { name: "contact.png".into(), mime: "image/png".into(), path: path(contact) },
-        PathAttachment { name: "trace.jsonl".into(), mime: "application/x-ndjson".into(), path: path(trace) },
+        PathAttachment { name: "contact.png".into(), mime: "image/png".into(), path: path(contact), mentions: Vec::new() },
+        PathAttachment { name: "trace.jsonl".into(), mime: "application/x-ndjson".into(), path: path(trace), mentions: Vec::new() },
     ];
     let summary = bundle.summary().trim_end().to_owned();
     Prompt {

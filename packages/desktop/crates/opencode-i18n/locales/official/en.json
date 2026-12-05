@@ -2471,6 +2471,7 @@
   "ui.preview.zoomOut": "Zoom out",
   "ui.promptInput.add": "Add images and files",
   "ui.promptInput.attachments": "Images and files",
+  "ui.promptInput.attachmentsSection": "Attached",
   "ui.promptInput.cancelUpload": "Cancel upload",
   "ui.promptInput.chooseAgent": "Choose agent",
   "ui.promptInput.chooseModel": "Choose model",

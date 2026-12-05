@@ -105,7 +105,9 @@ pub(crate) fn row_label(item: &InboxItem) -> RowLabel {
         .collect();
     let preview = if text.is_empty() { queue_preview(&quotes) } else { None };
     let extra_quotes = quotes.len().saturating_sub(usize::from(preview.is_some()));
-    let files = model::inbox_payload(&item.id).and_then(|p| p["files"].as_array().map(Vec::len)).unwrap_or(0);
+    let files = model::inbox_payload(&item.id)
+        .map(|p| model::parse_user_attachments(&p["files"]).len())
+        .unwrap_or(0);
     let files = files.max(model::user_files(&item.id).len()).max(item.files.len())
         + opencode_kit::mention::user_path_attachments(&item.id).len();
     RowLabel { text, preview, quotes: extra_quotes, files }

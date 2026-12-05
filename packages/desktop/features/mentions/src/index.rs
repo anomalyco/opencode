@@ -70,17 +70,20 @@ struct ItemsKey {
     files: (String, usize),
     catalog: (usize, usize, usize),
     recent: Vec<String>,
+    /// Current prompt attachments `(id, label, detail)` for `@` attachment mentions (`opencode#68157`).
+    attachments: Vec<(String, String, String)>,
 }
 
-/// `sortGroupsBy`'s order (`interaction.ts:329-333`).
+/// `sortGroupsBy`'s order (`interaction.ts:354`, `opencode#68157`).
 fn group(item: &Item) -> u8 {
     match item.kind {
-        Kind::Skill => 0,
-        Kind::Agent => 1,
-        Kind::Session => 2,
-        Kind::Reference => 3,
-        Kind::File if item.recent => 5,
-        Kind::File => 6,
+        Kind::Attachment => 0,
+        Kind::Skill => 1,
+        Kind::Agent => 2,
+        Kind::Session => 3,
+        Kind::Reference => 4,
+        Kind::File if item.recent => 6,
+        Kind::File => 7,
     }
 }
 
@@ -198,12 +201,14 @@ pub fn mention_items(host: &dyn MentionsHost) -> Vec<Item> {
         (m.paths_version().to_string(), m.file_index.len())
     };
     let server = &sessions_key.server;
+    let attachments = attached_entries(host);
     let key = ItemsKey {
         query: query.to_owned(),
         sessions: sessions_key.clone(),
         files,
         catalog: (m.references(server).len(), m.skills(server).len(), m.agents(server).len()),
         recent,
+        attachments,
     };
     let mut cache_ref = m.cache.borrow_mut();
     let cache = &mut *cache_ref;
@@ -218,8 +223,28 @@ pub fn mention_items(host: &dyn MentionsHost) -> Vec<Item> {
     }
     let rows = cache.sessions.as_ref().map_or(&[][..], |s| &s.rows[..]);
     let sessions = search_sessions(rows, &key.query);
-    // Only session titles hold spaces: matches elsewhere would keep the list over prose.
-    let items = if key.query.chars().any(char::is_whitespace) { sessions } else { context_items(host, &key, sessions) };
+    // Only session titles and attachment filenames hold spaces; fuzzy matches elsewhere would keep
+    // the popover over prose (`interaction.ts:319-324`, `opencode#68157`).
+    let items = if key.query.chars().any(char::is_whitespace) {
+        let mut space_attachments: Vec<Item> = key
+            .attachments
+            .iter()
+            .filter(|(_, label, _)| label.contains(' '))
+            .map(|(id, label, detail)| attachment_item(id, label, detail))
+            .collect();
+        if !space_attachments.is_empty() {
+            let needle = key.query.to_lowercase();
+            let targets: Vec<[Target; 1]> = space_attachments.iter().map(|i| [Target::new(&i.label)]).collect();
+            let objects: Vec<&[Target]> = targets.iter().map(|t| &t[..]).collect();
+            let found = fuzzysort::go(&needle, &objects);
+            let mut slots: Vec<Option<Item>> = space_attachments.into_iter().map(Some).collect();
+            space_attachments = found.into_iter().filter_map(|i| slots[i].take()).collect();
+        }
+        space_attachments.extend(sessions);
+        space_attachments
+    } else {
+        context_items(host, &key, sessions)
+    };
     cache.items = Some((key, items.clone()));
     items
 }
@@ -261,8 +286,9 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -
         recent,
     };
     let recent = key.recent.iter().map(|p| file(p, true));
+    let attached = key.attachments.iter().map(|(id, label, detail)| attachment_item(id, label, detail));
     let searched: Vec<Item> = searched_files(host, &key.query).into_iter().filter(|p| !key.recent.contains(p)).map(|p| file(&p, false)).collect();
-    let all: Vec<Item> = references.chain(skills).chain(agents).chain(sessions).chain(recent).chain(searched).collect();
+    let all: Vec<Item> = attached.chain(references).chain(skills).chain(agents).chain(sessions).chain(recent).chain(searched).collect();
     let needle = key.query.to_lowercase();
     let mut items = if needle.is_empty() {
         all
@@ -310,4 +336,31 @@ fn search_sessions(rows: &[Session], query: &str) -> Vec<Item> {
             recent: false,
         })
         .collect()
+}
+
+fn attached_entries(host: &dyn MentionsHost) -> Vec<(String, String, String)> {
+    let raw = host.mention_attachments();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let pairs: Vec<(String, String)> = raw.iter().map(|a| (a.id.clone(), a.filename.clone())).collect();
+    let labels = crate::attachment_mention_labels(&pairs, host.composer());
+    raw.into_iter()
+        .map(|a| {
+            let label = labels.get(&a.id).cloned().unwrap_or(a.filename);
+            let detail = if !a.detail.is_empty() && a.detail != label { a.detail } else { String::new() };
+            (a.id, label, detail)
+        })
+        .collect()
+}
+
+fn attachment_item(id: &str, label: &str, detail: &str) -> Item {
+    Item {
+        key: format!("attachment:{id}"),
+        kind: Kind::Attachment,
+        label: label.to_owned(),
+        description: detail.to_owned(),
+        content: format!("@{label}"),
+        recent: false,
+    }
 }

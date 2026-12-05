@@ -259,19 +259,26 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
     if quotes.is_empty() && files.is_empty() && paths.is_empty() && uploading.is_empty() {
         return None;
     }
+    let active_att = s.composer_active_attachment();
+    let alt_held = s.composer_alt_held();
+    let focus_ring = rune::Shadow { spread: 2.0, color: p.v2.border_focus, ..rune::Shadow::default() };
     let mut r = row().key("attachments-strip").px(8.0).pt(8.0).pb(4.0).gap(8.0).children(quotes);
     for f in files {
         let id = identity(f);
+        let att_key = opencode_kit::prompt::inline_attachment_key(f);
+        let active = active_att.as_deref() == Some(att_key.as_str());
+        let dimmed = active_att.is_some() && !active;
         let store = s.media_store();
         let (w, body) = match store.image_sized(f, 160.0).filter(|img| img.error().is_none()) {
             Some(img) => {
-                let thumb = el()
+                let mut thumb = el()
                     .key("attachment-thumb")
                     .size(THUMB.0, THUMB.1)
                     .radius(6.0)
                     .fill(p.layer2)
-                    .pixels_fit(img.pixels(), SurfaceFit::Fill)
-                    .child(
+                    .pixels_fit(img.pixels(), SurfaceFit::Fill);
+                if !active {
+                    thumb = thumb.child(
                         el()
                             .key("thumb-ring")
                             .absolute(0.0, 0.0)
@@ -279,28 +286,75 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
                             .radius(6.0)
                             .box_shadow(Pal::ring_in(p.border)),
                     );
-                let held = el().key("held").size(THUMB.0, THUMB.1);
-                (THUMB.0, opens(s, thumb, held, Strip::new(format!("composer:{id}"), std::sync::Arc::from([f.clone()]), 0), img, None))
+                }
+                if alt_held {
+                    let mk = att_key.clone();
+                    (
+                        THUMB.0,
+                        thumb.preserve_focus_on_press(true).on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                            s.composer_mention_attachment(&mk, tx);
+                        }),
+                    )
+                } else {
+                    let held = el().key("held").size(THUMB.0, THUMB.1);
+                    (THUMB.0, opens(s, thumb, held, Strip::new(format!("composer:{id}"), std::sync::Arc::from([f.clone()]), 0), img, None))
+                }
             }
             None if f.is_image() && store.fetched(f) == Some(Fetched::Loading) => (THUMB.0, el().size(THUMB.0, THUMB.1)),
-            None => (160.0, card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above()),
+            None => {
+                let mut c = card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above();
+                if alt_held {
+                    let mk = att_key.clone();
+                    c = c.preserve_focus_on_press(true).on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                        s.composer_mention_attachment(&mk, tx);
+                    });
+                }
+                (160.0, c)
+            }
         };
         let gone = id.clone();
         let remove = remove_button(p, &f.name, w, move |s: &mut S| s.composer_remove_attachment(&gone));
-        r = r.child(el().key(format!("chip-{id}")).self_start().hover_group_focus().hover_motion(crate::style::INSTANT, crate::style::INSTANT).child(body).child(remove));
+        let mut chip = el()
+            .key(format!("chip-{id}"))
+            .self_start()
+            .radius(6.0)
+            .hover_group_focus()
+            .hover_motion(crate::style::INSTANT, crate::style::INSTANT);
+        if active {
+            chip = chip.box_shadow(focus_ring);
+        }
+        if dimmed {
+            chip = chip.opacity(0.55);
+        }
+        r = r.child(chip.child(body).child(remove));
     }
     for f in paths {
         let gone = f.path.clone();
+        let att_key = opencode_kit::prompt::path_attachment_key(&f.path);
+        let active = active_att.as_deref() == Some(att_key.as_str());
+        let dimmed = active_att.is_some() && !active;
         let remove = remove_button(p, &f.name, 160.0, move |s: &mut S| s.composer_remove_path_attachment(&gone));
-        r = r.child(
-            el()
-                .key(format!("path-{}", f.path))
-                .hover_group_focus()
-                .hover_motion(crate::style::INSTANT, crate::style::INSTANT)
-                // Official wraps composer file cards in `<Tooltip value={file.path} placement="top">` (`editor.tsx:848`).
-                .child(card(p, &f.name, type_label(&f.name)).help(f.path.clone()).help_above())
-                .child(remove),
-        );
+        // Official wraps composer file cards in `<Tooltip value={file.path} placement="top">` (`editor.tsx:848`).
+        let mut body = card(p, &f.name, type_label(&f.name)).help(f.path.clone()).help_above();
+        if alt_held {
+            let mk = att_key.clone();
+            body = body.preserve_focus_on_press(true).on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                s.composer_mention_attachment(&mk, tx);
+            });
+        }
+        let mut chip = el()
+            .key(format!("path-{}", f.path))
+            .self_start()
+            .radius(6.0)
+            .hover_group_focus()
+            .hover_motion(crate::style::INSTANT, crate::style::INSTANT);
+        if active {
+            chip = chip.box_shadow(focus_ring);
+        }
+        if dimmed {
+            chip = chip.opacity(0.55);
+        }
+        r = r.child(chip.child(body).child(remove));
     }
     // An upload's card and its cancel (`editor.tsx:880-899`).
     for (id, name, percent) in uploading {

@@ -99,6 +99,16 @@ pub(crate) fn composer_in(s: &App, p: &Pal, scope: &str) -> El {
     session_view::composer::composer_in(s, p, scope)
 }
 
+fn composer_attachment_pairs(app: &App) -> Vec<(String, String)> {
+    app.composer_ext
+        .attach
+        .files
+        .iter()
+        .map(|f| (opencode_kit::prompt::inline_attachment_key(f), f.name.clone()))
+        .chain(app.composer_ext.attach.paths.iter().map(|p| (opencode_kit::prompt::path_attachment_key(&p.path), p.name.clone())))
+        .collect()
+}
+
 impl session_view::dock::DockHost for App {
     fn dock(&self) -> &session_view::dock::Dock {
         self.kernel.slots.get(&crate::question::QUESTION)
@@ -185,6 +195,24 @@ impl ComposerHost for App {
     fn composer_shift_held(&self) -> bool {
         *self.kernel.slots.get(&crate::attachments::SHIFT_HELD)
     }
+    fn composer_alt_held(&self) -> bool {
+        *self.kernel.slots.get(&crate::attachments::ALT_HELD)
+    }
+    fn composer_active_attachment(&self) -> Option<String> {
+        crate::mentions::active(self).and_then(|id| id.strip_prefix("attachment:").map(str::to_owned))
+    }
+    fn composer_mention_attachment(&mut self, key: &str, tx: &mut Tx) {
+        let pairs = composer_attachment_pairs(self);
+        let labels = crate::mentions::attachment_mention_labels(&pairs, &self.composer);
+        let Some(label) = labels.get(key) else { return };
+        let range = crate::mentions::query(self)
+            .and_then(|q| crate::mentions::active_mention_range(&self.composer, &q));
+        crate::mentions::insert_attachment_mention(&mut self.composer, key, label, range);
+        self.suggest(crate::suggestions::machine::Event::Close, tx);
+        self.suggest_edited();
+        self.composer.focused = true;
+        tx.instant();
+    }
     fn composer_stop(&mut self, tx: &mut Tx) {
         crate::stop::press(self, tx);
     }
@@ -192,20 +220,98 @@ impl ComposerHost for App {
         &self.composer_ext.attach.files
     }
     fn composer_remove_attachment(&mut self, id: &str) {
+        let removed_keys: Vec<String> = self
+            .composer_ext
+            .attach
+            .files
+            .iter()
+            .filter(|f| crate::attachments::identity(f) == id)
+            .map(opencode_kit::prompt::inline_attachment_key)
+            .collect();
         self.composer_ext.attach.files.retain(|f| crate::attachments::identity(f) != id);
+        for key in removed_keys {
+            crate::mentions::demote_attachment_pills(&mut self.composer, &key);
+        }
+        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
         self.suggest_edited();
     }
     fn composer_paste_attachment(&mut self, a: Attachment) -> bool {
-        if !self.composer_ext.attach.add(a) {
-            crate::status_toast::say(self, t!("prompt.toast.attachmentDuplicate.title"), "");
+        let is_image = a.mime.starts_with("image/");
+        let should_mention = is_image && !self.composer_shell_mode();
+        let existing_key = self
+            .composer_ext
+            .attach
+            .files
+            .iter()
+            .find(|f| f.bytes == a.bytes && f.media == a.media)
+            .map(opencode_kit::prompt::inline_attachment_key);
+        let att_key = if let Some(key) = existing_key {
+            if !should_mention {
+                crate::status_toast::say(self, t!("prompt.toast.attachmentDuplicate.title"), "");
+            }
+            Some(key)
+        } else {
+            let key = opencode_kit::prompt::inline_attachment_key(&a);
+            self.composer_ext.attach.files.push(a);
+            Some(key)
+        };
+        if should_mention
+            && let Some(key) = att_key
+        {
+            let pairs = composer_attachment_pairs(self);
+            let labels = crate::mentions::attachment_mention_labels(&pairs, &self.composer);
+            if let Some(label) = labels.get(&key) {
+                crate::mentions::insert_attachment_mention(&mut self.composer, &key, label, None);
+            }
         }
+        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
         self.suggest_edited();
         true
     }
     fn composer_paste_files(&mut self, files: &[std::path::PathBuf]) -> bool {
+        let normal = !self.composer_shell_mode();
         for path in files {
+            let before_inline = self.composer_ext.attach.files.len();
+            let before_paths = self.composer_ext.attach.paths.len();
+            let is_image = crate::attachments::native_mime(path).is_some_and(|m| m.starts_with("image/"));
+            let path_str = path.to_string_lossy().into_owned();
+            let existing_path_key = self
+                .composer_ext
+                .attach
+                .paths
+                .iter()
+                .find(|p| p.path == path_str)
+                .map(|p| opencode_kit::prompt::path_attachment_key(&p.path));
             self.attach_path(path);
+            let added_key = if self.composer_ext.attach.files.len() > before_inline {
+                self.composer_ext.attach.files.last().map(opencode_kit::prompt::inline_attachment_key)
+            } else if self.composer_ext.attach.paths.len() > before_paths {
+                self.composer_ext.attach.paths.last().map(|p| opencode_kit::prompt::path_attachment_key(&p.path))
+            } else if is_image {
+                existing_path_key.or_else(|| {
+                    let name = crate::attachments::name_of(path);
+                    self.composer_ext
+                        .attach
+                        .files
+                        .iter()
+                        .find(|f| f.name == name && f.mime.starts_with("image/"))
+                        .map(opencode_kit::prompt::inline_attachment_key)
+                })
+            } else {
+                None
+            };
+            if normal
+                && is_image
+                && let Some(key) = added_key
+            {
+                let pairs = composer_attachment_pairs(self);
+                let labels = crate::mentions::attachment_mention_labels(&pairs, &self.composer);
+                if let Some(label) = labels.get(&key) {
+                    crate::mentions::insert_attachment_mention(&mut self.composer, &key, label, None);
+                }
+            }
         }
+        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
         true
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -220,6 +326,8 @@ impl ComposerHost for App {
     }
     fn composer_remove_path_attachment(&mut self, path: &str) {
         self.composer_ext.attach.paths.retain(|f| f.path != path);
+        crate::mentions::demote_attachment_pills(&mut self.composer, &opencode_kit::prompt::path_attachment_key(path));
+        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
         self.suggest_edited();
     }
     fn composer_uploading(&self) -> Vec<(String, String, u32)> {

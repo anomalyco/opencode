@@ -67,6 +67,14 @@ pub fn parse_attachment(f: &Value) -> Option<Attachment> {
     if f["source"]["uri"].as_str().is_some_and(|u| u.starts_with("file:")) {
         return None;
     }
+    // A mentioned file is only a user attachment when it is inline media (image or PDF), not an
+    // `@file` text mention (`attached`, `opencode#68157`).
+    if !f["mention"].is_null() {
+        let mime = f["mime"].as_str().unwrap_or("");
+        if !mime.starts_with("image/") && mime != "application/pdf" {
+            return None;
+        }
+    }
     if let Some(hash) = f["uri"].as_str().and_then(media_hash) {
         return Some(Attachment { mime: s(&f["mime"]), name: s(&f["name"]), media: Some(hash.to_owned()), ..Default::default() });
     }
@@ -88,6 +96,38 @@ pub fn parse_attachment(f: &Value) -> Option<Attachment> {
 
 pub(super) fn parse_attachments(list: &Value) -> Vec<Attachment> {
     list.as_array().into_iter().flatten().filter(|c| c["type"].as_str().is_none_or(|t| t == "file")).filter_map(parse_attachment).collect()
+}
+
+/// Parses a user message's `files[]`, deduplicating repeated entries emitted when the same inline
+/// media attachment is `@`-mentioned multiple times (`deduplicateAttached`,
+/// `packages/session-ui/src/components/message-file.ts`, `opencode#68157`).
+pub fn parse_user_attachments(list: &Value) -> Vec<Attachment> {
+    use std::collections::HashSet;
+    let mut seen: HashSet<(String, String, String, String, String)> = HashSet::new();
+    let mut out = Vec::new();
+    for item in list.as_array().into_iter().flatten().filter(|c| c["type"].as_str().is_none_or(|t| t == "file")) {
+        let Some(att) = parse_attachment(item) else { continue };
+        if let Some(mention_text) = item["mention"]["text"].as_str().filter(|t| !t.is_empty()) {
+            let payload = item["uri"]
+                .as_str()
+                .or_else(|| item["source"]["uri"].as_str())
+                .or_else(|| item["data"].as_str())
+                .unwrap_or("")
+                .to_owned();
+            let key = (
+                att.mime.clone(),
+                att.name.clone(),
+                item["description"].as_str().unwrap_or("").to_owned(),
+                mention_text.to_owned(),
+                payload,
+            );
+            if !seen.insert(key) {
+                continue;
+            }
+        }
+        out.push(att);
+    }
+    out
 }
 
 /// User messages' files, by message id. `Message::User` has no field for them, so apps that
