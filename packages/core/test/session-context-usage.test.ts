@@ -429,6 +429,7 @@ describe("SessionContextUsage", () => {
         })
 
         const mockContext = Layer.mock(SessionContext.Service, {
+          request: {} as SessionContext.Interface["request"],
           select: (id) =>
             Effect.sync(() => {
               selectCalls += 1
