@@ -682,7 +682,11 @@ describe("Automation", () => {
             sessionID,
             name: "triage",
             trigger: every("1 minute"),
-            action: { type: "prompt", prompt: "triage", to: { subagent: "helper", model: "missing/model" } },
+            action: {
+              type: "prompt",
+              prompt: "triage",
+              to: { subagent: Agent.ID.make("helper"), model: "missing/model" },
+            },
           }),
         ),
       ).toMatchObject({ _tag: "Automation.InvalidError", reason: 'Model "missing/model" is not available' })

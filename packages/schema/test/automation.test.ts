@@ -4,18 +4,19 @@ import { Agent } from "../src/agent.js"
 import { Automation } from "../src/automation.js"
 
 test("subagent targets accept an optional model and leave the old shape unchanged", () => {
+  const helper = Agent.ID.make("helper")
   const decode = Schema.decodeUnknownSync(Automation.Target)
   const encode = Schema.encodeSync(Automation.Target)
-  expect(decode({ subagent: "helper", model: "provider/model#low" })).toStrictEqual({
-    subagent: "helper",
+  expect(decode({ subagent: helper, model: "provider/model#low" })).toStrictEqual({
+    subagent: helper,
     model: "provider/model#low",
   })
-  expect(decode({ subagent: "helper" })).toStrictEqual({ subagent: "helper" })
-  expect(encode({ subagent: "helper", model: undefined })).toStrictEqual({ subagent: "helper" })
+  expect(decode({ subagent: helper })).toStrictEqual({ subagent: helper })
+  expect(encode({ subagent: helper, model: undefined })).toStrictEqual({ subagent: helper })
 
   const rejected = Schema.decodeUnknownResult(Automation.Target)
   for (const model of ["", "model", "provider/", "/model", "provider/model#", "provider/model#x#y", "pro#vider/model"])
-    expect(Result.isFailure(rejected({ subagent: "helper", model }))).toBe(true)
+    expect(Result.isFailure(rejected({ subagent: helper, model }))).toBe(true)
   expect(Result.isFailure(rejected({ session: "ses_other", model: "provider/model" }))).toBe(true)
 })
 
