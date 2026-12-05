@@ -158,11 +158,15 @@ function target(
 
   if (!entry.http) return { status: "failed" }
 
-  return { status: "ready", http: { url: entry.http.url, password: entry.http.password } }
+  return { status: "ready", http: { url: entry.http.url, password: entry.http.password, headers: entry.http.headers } }
 }
 
 function same(a: ServerConnection.HttpBase, b: ServerConnection.HttpBase) {
-  return a.url === b.url && a.password === b.password
+  return (
+    a.url === b.url &&
+    a.password === b.password &&
+    JSON.stringify(a.headers ?? []) === JSON.stringify(b.headers ?? [])
+  )
 }
 
 function unchanged(state: PluginServerState): PluginServerTransition {
