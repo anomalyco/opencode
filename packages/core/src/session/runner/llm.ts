@@ -189,7 +189,7 @@ const layer = Layer.effect(
                     yield* plugins.awaitActivation
                     const selected = yield* context.select(sessionID)
                     const model = selected.session.model
-                    const backend = model && backends.get(model.providerID)
+                    const backend = model ? yield* backends.get(model.providerID, Option.some(flags)) : undefined
                     if (model && backend) {
                       const target = yield* resolveAcp(selected, sessionID, model, backend)
                       const history = transcript(yield* store.context(sessionID, "local"))
@@ -266,7 +266,7 @@ const layer = Layer.effect(
                 Effect.gen(function* () {
                   const selected = yield* prepareContext(sessionID)
                   const model = selected.session.model
-                  const backend = model && backends.get(model.providerID)
+                  const backend = model ? yield* backends.get(model.providerID, Option.some(flags)) : undefined
                   if (
                     model &&
                     backend &&
@@ -404,7 +404,7 @@ const layer = Layer.effect(
           ? undefined
           : enabled
             ? (backend.unavailable?.(model) ?? `Model ${model.id} is unavailable for ${backend.name}`)
-            : "ACP is only available for enabled, local, interactive Sessions",
+            : "ACP is only available for enabled, local, top-level Sessions",
       }
     })
 

@@ -1,6 +1,7 @@
 export * as ModelResolver from "./model-resolver.js"
 
 import { AcpBackend } from "./session/acp/backend.js"
+import { Flag } from "./flag.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
   DecisionModel,
@@ -520,6 +521,7 @@ const resolverLayer = Layer.effect(
   Effect.gen(function* () {
     const providers = yield* Provider.Service
     const backends = yield* AcpBackend.Service
+    const flags = yield* Effect.serviceOption(Flag.Service)
     const models = yield* Model.Service
     const integrations = yield* Integration.Service
     const npm = yield* Npm.Service
@@ -542,13 +544,13 @@ const resolverLayer = Layer.effect(
       return { provider, credential, runtimeInfo }
     })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
-      const backend = backends.get(selected.providerID)
+      const backend = yield* backends.get(selected.providerID, flags)
       if (backend)
         return yield* new ModelConfigurationError({
           providerID: selected.providerID,
           modelID: selected.id,
           package: "",
-          detail: `${backend.name} is only available for interactive session turns`,
+          detail: `${backend.name} is only available for direct top-level session turns`,
         })
       const { provider, credential, runtimeInfo } = yield* prepare(selected, variant)
       const model = yield* fromCatalogModel(runtimeInfo, credential, dependencies)
@@ -686,5 +688,5 @@ export const layer = resolverLayer.pipe(Layer.provide(AcpBackend.layer()))
 export const node = makeLocationNode({
   service: Service,
   layer: resolverLayer,
-  deps: [AcpBackend.node, Provider.node, Model.node, Integration.node, Npm.node, AISDK.node],
+  deps: [AcpBackend.node, Flag.node, Provider.node, Model.node, Integration.node, Npm.node, AISDK.node],
 })

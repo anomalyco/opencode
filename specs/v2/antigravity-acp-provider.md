@@ -98,7 +98,8 @@ The plugin skips registration where opencode cannot start local processes
   Antigravity's legacy model list and model-selection requirements live in its adapter.
 - Antigravity turns never enter opencode's LLM tool loop and are never wrapped as an
   AI SDK language model or an OpenAI-compatible endpoint.
-- Only an interactive user prompt can dispatch an ACP turn. Subagent sessions,
+- Only a direct user prompt on a top-level local session (including an explicit `opencode run -m antigravity/...`
+  or continuing an existing Antigravity session) can dispatch an ACP turn. Subagent sessions,
   synthetic/background messages, and recovery drains that have no newly promoted user
   input settle without calling the agent, so a crashed or failed turn is never re-run
   automatically. When a delivery batch contains user prompts and background notices,
