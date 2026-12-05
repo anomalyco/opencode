@@ -27,11 +27,12 @@ import { parseSessionMention } from "@opencode/util/session-mention"
 import { createKnownServerSessions, createServerSessionEntries } from "@/shell/commands/palette"
 import { rankSessionTitle } from "./session-match"
 import { useTabs } from "@/shell/tabs/tabs"
+import { useSettings } from "@/settings/model"
 import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
 import { isAttachment } from "./prompt-parts"
 import { isCommentItem } from "./state"
 import type { PromptHistoryComment } from "./history/entry"
-import { createComposerHistory } from "./history/store"
+import { useComposerHistory } from "./history/store"
 import { createComposerSubmit } from "./submit"
 import { composerSubmitView } from "./machine"
 import { isComposerPopoverOpen } from "./suggestions/machine"
@@ -66,6 +67,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   const platform = usePlatform()
   const serverSDK = useServerSDK()
   const tabs = useTabs()
+  const settings = useSettings()
   const prompt = adapter.state
   // Editor actions write the captured store directly, rather than going through the context methods.
   createEffect(
@@ -86,7 +88,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   })
 
   const mode = () => prompt.mode.current()
-  const history = createComposerHistory()
+  const history = useComposerHistory()
 
   const recent = createMemo(() => {
     const all = plugins.files.opened()
@@ -307,8 +309,10 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     commands: () => data.location.command.list({ directory: sdk().directory }),
     editor: () => editor,
     queueScroll: () => requestAnimationFrame(() => editor?.scrollIntoView({ block: "nearest" })),
-    addToHistory: (value, mode) => controller.addHistory(value, mode),
-    removeFromHistory: (value, mode, comments) => history.remove(value, mode, mode === "shell" ? [] : comments),
+    addToHistory: (value, mode, sessionID) =>
+      history.add(value, mode, mode === "shell" ? [] : historyComments(), sessionID),
+    removeFromHistory: (value, mode, comments, sessionID) =>
+      history.remove(value, mode, mode === "shell" ? [] : comments, sessionID),
     resetHistory: () => controller.resetHistory(),
     closePopover: () => controller.dispatch({ type: "popover.close" }),
     delivery: (alternate) => {
@@ -362,8 +366,13 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   const controller = createComposerEditor({
     store: prompt.store,
     history: {
-      entries: (mode) => history.entries(mode).map((entry) => ({ prompt: entry.prompt, metadata: entry.comments })),
-      add: (value, mode) => history.add(value, mode, mode === "shell" ? [] : historyComments()),
+      entries: (mode) =>
+        history
+          .entries(
+            mode,
+            adapter.kind === "active-session" && settings.general.sessionHistory() ? adapter.session().id : undefined,
+          )
+          .map((entry) => ({ prompt: entry.prompt, metadata: entry.comments })),
       capture: historyComments,
       // SAFETY: `entries` stores each entry's comments as its metadata, and the editor restores only metadata it read there.
       restore: (metadata) => restoreHistoryComments(metadata as PromptHistoryComment[]),

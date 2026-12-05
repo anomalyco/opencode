@@ -13,6 +13,13 @@ const MAX_HISTORY = 200
 
 export type PromptHistoryStoredEntry = PromptHistoryEntry
 
+/** A prompt repeated in a row is recalled once, whichever sessions it was sent to. */
+export function sessionHistoryEntries(entries: PromptHistoryStoredEntry[], sessionID: string | undefined) {
+  const recalled = sessionID === undefined ? entries : entries.filter((entry) => entry.sessionID === sessionID)
+
+  return recalled.filter((entry, index) => index === 0 || !isPromptEqual(recalled[index - 1], entry))
+}
+
 function cloneSelection(selection: SelectedLineRange): SelectedLineRange {
   const result: SelectedLineRange = {
     start: selection.start,
@@ -36,7 +43,8 @@ export function clonePromptHistoryComments(comments: PromptHistoryComment[]) {
 export function prependHistoryEntry(
   entries: PromptHistoryStoredEntry[],
   prompt: Prompt,
-  comments: PromptHistoryComment[] = [],
+  comments: PromptHistoryComment[],
+  sessionID: string,
 ) {
   const text = prompt
     .map((part) => ("content" in part ? part.content : ""))
@@ -51,11 +59,13 @@ export function prependHistoryEntry(
   const entry = {
     prompt: clonePrompt(prompt),
     comments: clonePromptHistoryComments(comments),
+    sessionID,
   } satisfies PromptHistoryEntry
 
+  // Compared with the newest entry of any session, so recall across sessions keeps the order prompts were sent in.
   const last = entries[0]
 
-  if (last && isPromptEqual(last, entry)) return entries
+  if (last && last.sessionID === sessionID && isPromptEqual(last, entry)) return entries
 
   return [entry, ...entries]
     .filter((item, index) => index < MAX_RECENT_HISTORY || !item.prompt.some(isAttachment))
@@ -67,10 +77,11 @@ export function prependHistoryEntry(
 export function removeHistoryEntry(
   entries: PromptHistoryStoredEntry[],
   prompt: Prompt,
-  comments: PromptHistoryComment[] = [],
+  comments: PromptHistoryComment[],
+  sessionID: string,
 ) {
   const entry = { prompt, comments } satisfies PromptHistoryEntry
-  const next = entries.filter((item) => !isPromptEqual(item, entry))
+  const next = entries.filter((item) => item.sessionID !== sessionID || !isPromptEqual(item, entry))
 
   return next.length === entries.length ? entries : next
 }

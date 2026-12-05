@@ -193,7 +193,6 @@ function ComposerLab(props: {
                   ? Array.from({ length: 16 }, (_, index) => ({ prompt: text(`Earlier prompt ${index + 1}`) }))
                   : []),
               ],
-        add() {},
         capture: () => (draft.context.items.some((item) => item.key === "history-comment") ? "review" : undefined),
         restore: (metadata) =>
           setDraft(

@@ -1,6 +1,17 @@
 import { expect, test, type Locator, type Page } from "@playwright/test"
-import { NO_PROVIDER, SERVER, T0, expectPath, holdRoute, pageMessagesFrom, provider, sessionHref } from "../utils/app"
-import { mockWorkspace, openDraft, openSession } from "../utils/workspace"
+import {
+  NO_PROVIDER,
+  SERVER,
+  T0,
+  draftHref,
+  expectPath,
+  holdRoute,
+  pageMessagesFrom,
+  provider,
+  sessionHref,
+} from "../utils/app"
+import { readPromptHistory } from "../utils/drafts"
+import { mockWorkspace, openDraft, openSession, type WorkspaceInput } from "../utils/workspace"
 import { mockPluginsActivating, type MockServerConfig } from "../utils/mock-server"
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] })
@@ -1626,6 +1637,172 @@ test("a sent shell command returns the composer to prompt mode, and ! enters she
   // The editor reads the draft's mode, so it agrees with the draft the send reset.
   await editor.pressSequentially("!")
   await expect(scroll).toHaveText("Enter shell command… git status")
+})
+
+test("Up in a session's composer recalls every session's prompts while Session history is off", async ({ page }) => {
+  const { editor } = await openSession(page, {
+    name: "SharedHistory",
+    sessions: [
+      { id: "ses_shared_a", title: "Shared A" },
+      { id: "ses_shared_b", title: "Shared B" },
+    ],
+  })
+
+  await editor.fill("Sent in A")
+  await editor.press("Enter")
+  await expect(editor).toBeEmpty()
+  await page.locator(`a[data-titlebar-tab-link][href="${sessionHref("ses_shared_b")}"]`).click()
+  await expectPath(page, sessionHref("ses_shared_b"))
+  await expect(editor).toBeEditable()
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in A")
+})
+
+test("with Session history on, Up recalls only this session's prompts, and a new session's composer every session's", async ({
+  page,
+}) => {
+  const prompts: string[] = []
+  const created: string[] = []
+  const directory = "C:/OpenCode/PromptHistory"
+
+  const { editor } = await openSession(page, {
+    name: "PromptHistory",
+    sessions: [
+      { id: "ses_history_a", title: "History A" },
+      { id: "ses_history_b", title: "History B" },
+    ],
+    seed: {
+      tabs: ["ses_history_a", "ses_history_b", { draft: "draft_history", directory }],
+      settings: { general: { sessionHistory: true } },
+    },
+    onPrompt: (input) => void prompts.push(`${input.sessionID}: ${input.body.text}`),
+    onSessionCreate: (body) => void created.push(String(body.id)),
+  })
+
+  const tab = (href: string) => page.locator(`a[data-titlebar-tab-link][href="${href}"]`)
+
+  const send = async (text: string) => {
+    await editor.fill(text)
+    await editor.press("Enter")
+    await expect(editor).toBeEmpty()
+  }
+
+  await send("Sent in A")
+  await tab(sessionHref("ses_history_b")).click()
+  await expectPath(page, sessionHref("ses_history_b"))
+  await expect(editor).toBeEditable()
+  await send("Sent in B")
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in B")
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in B")
+
+  // A session that does not exist yet recalls every session's prompts.
+  await tab(draftHref("draft_history")).click()
+  await expectPath(page, draftHref("draft_history"))
+  await expect(editor).toBeEditable()
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in B")
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in A")
+  // A recall places its caret a frame later, which collapses a selection `fill` makes before then.
+  await editor.press("ArrowDown")
+  await expect(editor).toHaveText("Sent in B")
+  await editor.press("ArrowDown")
+  await expect(editor).toBeEmpty()
+
+  await editor.fill("Sent in a new session")
+  await editor.press("Enter")
+  await expect.poll(() => created).toHaveLength(1)
+  await expectPath(page, sessionHref(created[0]!))
+  await expect(editor).toBeEmpty()
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in a new session")
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in a new session")
+
+  await tab(sessionHref("ses_history_a")).click()
+  await expectPath(page, sessionHref("ses_history_a"))
+  await expect(editor).toBeEditable()
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in A")
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in A")
+  // The first prompt of a new session is stored too, not only recalled.
+  await expect.poll(() => readPromptHistory(page)).toEqual(["Sent in a new session", "Sent in B", "Sent in A"])
+  expect(prompts).toEqual([
+    "ses_history_a: Sent in A",
+    "ses_history_b: Sent in B",
+    `${created[0]}: Sent in a new session`,
+  ])
+})
+
+test("a composer recalls and keeps prompts another window sends, and a recall restarts when its list changes", async ({
+  page,
+}) => {
+  const created: string[] = []
+  const directory = "C:/OpenCode/WindowHistory"
+
+  const workspace = {
+    name: "WindowHistory",
+    sessions: [
+      { id: "ses_window_a", title: "Window A" },
+      { id: "ses_window_b", title: "Window B" },
+    ],
+    seed: {
+      tabs: ["ses_window_a", "ses_window_b", { draft: "draft_window", directory }],
+      settings: { general: { sessionHistory: true } },
+    },
+    onSessionCreate: (body) => void created.push(String(body.id)),
+  } satisfies WorkspaceInput
+
+  const first = await openSession(page, workspace)
+  const other = await page.context().newPage()
+  const second = await openSession(other, { ...workspace, sessionID: "ses_window_b" })
+
+  for (const text of ["Sent in B", "Sent in B2"]) {
+    await second.editor.fill(text)
+    await second.editor.press("Enter")
+    await expect(second.editor).toBeEmpty()
+  }
+
+  await expect.poll(() => readPromptHistory(other)).toEqual(["Sent in B2", "Sent in B"])
+  await second.editor.press("ArrowUp")
+  await expect(second.editor).toHaveText("Sent in B2")
+
+  // A prompt sent to another session leaves this session's list, and the recall's place in it, as they were.
+  await first.editor.fill("Sent in A")
+  await first.editor.press("Enter")
+  await expect.poll(() => readPromptHistory(page)).toEqual(["Sent in A", "Sent in B2", "Sent in B"])
+  await second.editor.press("ArrowUp")
+  await expect(second.editor).toHaveText("Sent in B")
+  await second.editor.press("ArrowDown")
+  await expect(second.editor).toHaveText("Sent in B2")
+  await second.editor.press("ArrowDown")
+  await expect(second.editor).toBeEmpty()
+
+  await other.locator(`a[data-titlebar-tab-link][href="${draftHref("draft_window")}"]`).click()
+  await expectPath(other, draftHref("draft_window"))
+  await expect(second.editor).toBeEditable()
+  await second.editor.press("ArrowUp")
+  await expect(second.editor).toHaveText("Sent in A")
+
+  // The other window's draft composer stays mounted and mid-recall while this window sends.
+  await first.editor.fill("Sent in A2")
+  await first.editor.press("Enter")
+  await expect.poll(() => readPromptHistory(page)).toEqual(["Sent in A2", "Sent in A", "Sent in B2", "Sent in B"])
+  await second.editor.press("ArrowUp")
+  await expect(second.editor).toHaveText("Sent in A2")
+  await second.editor.press("ArrowDown")
+  await expect(second.editor).toBeEmpty()
+
+  await second.editor.fill("Sent in C")
+  await second.editor.press("Enter")
+  await expect.poll(() => created).toHaveLength(1)
+  await expectPath(other, sessionHref(created[0]!))
+  await expect
+    .poll(() => readPromptHistory(other))
+    .toEqual(["Sent in C", "Sent in A2", "Sent in A", "Sent in B2", "Sent in B"])
 })
 
 test("lists each Console provider as its own section under the name the server sends", async ({ page }) => {

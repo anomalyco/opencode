@@ -364,8 +364,10 @@ fn jsonl_parsers_match_typescript() {
     if !available() {
         return;
     }
+    // Entries without a session, then four sessions, each over its limit and all over the stored limit.
     let history: String = (0..55)
         .map(|i| format!("{{\"text\":\"p{i}\",\"pasted\":[],\"files\":[{{\"x\":{i}}}]}}\n"))
+        .chain((0..4 * 52).map(|i| format!("{{\"text\":\"s{i}\",\"pasted\":[],\"sessionID\":\"ses_{}\"}}\n", i / 52)))
         .chain([
             "broken\n".into(),
             "{\"text\":1,\"pasted\":[]}\n".into(),

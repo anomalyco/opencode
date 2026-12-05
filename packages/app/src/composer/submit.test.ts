@@ -106,10 +106,12 @@ function submitInput(
     delivery,
     editor: () => undefined,
     queueScroll() {},
-    addToHistory: (prompt) =>
-      history.push(`add:${prompt.map((part) => ("content" in part ? part.content : part.type)).join("")}`),
-    removeFromHistory: (prompt) =>
-      history.push(`remove:${prompt.map((part) => ("content" in part ? part.content : part.type)).join("")}`),
+    addToHistory: (prompt, _mode, sessionID) =>
+      history.push(`add:${prompt.map((part) => ("content" in part ? part.content : part.type)).join("")}@${sessionID}`),
+    removeFromHistory: (prompt, _mode, _comments, sessionID) =>
+      history.push(
+        `remove:${prompt.map((part) => ("content" in part ? part.content : part.type)).join("")}@${sessionID}`,
+      ),
     resetHistory() {},
     closePopover() {},
     notify,
@@ -365,7 +367,7 @@ describe("Composer submission", () => {
       // A prompt that showed in the Session is taken out of it again, and the Session is not left looking busy.
       expect(timeline).toEqual(row.prompt.startsWith("/") ? [] : ["set", "clear"])
       expect(statuses.at(-1) ?? "idle").toBe("idle")
-      expect(composer.history).toEqual([`add:${row.prompt}`, `remove:${row.prompt}`])
+      expect(composer.history).toEqual([`add:${row.prompt}@${target.id}`, `remove:${row.prompt}@${target.id}`])
 
       // What the send waited for is ready later: the result belongs to a send that no longer exists.
       gate.resolve()
@@ -1329,7 +1331,7 @@ describe("Composer submission", () => {
     // The caret returns after the mention text; attachments take no caret positions.
     expect(state.cursor()).toBe(17)
     // The restored prompt is the draft again, so history does not also keep it (and its attachments).
-    const entry = "retry @src/app.tsimage"
+    const entry = `retry @src/app.tsimage@${target.id}`
     expect(history).toEqual([`add:${entry}`, `remove:${entry}`, `add:${entry}`, `remove:${entry}`])
   })
 
@@ -1440,7 +1442,37 @@ describe("Composer submission", () => {
     await failed.promise
 
     expect(text(state)).toBe("new draft")
-    expect(history).toEqual(["add:submitted"])
+    expect(history).toEqual([`add:submitted@${target.id}`])
+  })
+
+  test("records a new session's first prompt under the session it creates, and a failed send removes it there", async () => {
+    const draft = createMemoryComposerState({ prompt: "first prompt" }).capture()
+    const promoted = createMemoryComposerState().capture()
+    const failed = Promise.withResolvers<void>()
+    const history: string[] = []
+
+    const target = session({
+      calls: [],
+      prompt: async () => {
+        throw new Error("network unavailable")
+      },
+    })
+
+    await submitInput(
+      fresh(draft, async (_selection, submission) => {
+        submission.retarget(promoted)
+
+        return { session: target, cleanupReady: Promise.resolve() }
+      }),
+      { missingSelection() {}, unqueueable() {}, failed: () => failed.resolve() },
+      "normal",
+      () => [],
+      history,
+    ).submit(new Event("submit"))
+    await failed.promise
+
+    expect(text(promoted)).toBe("first prompt")
+    expect(history).toEqual([`add:first prompt@${target.id}`, `remove:first prompt@${target.id}`])
   })
 
   test("does not restore a prompt already acknowledged by the durable inbox", async () => {

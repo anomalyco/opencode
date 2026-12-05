@@ -289,33 +289,61 @@ fn a_prompt_appended_before_the_history_loads_is_kept() {
     let app = TestApp::new(20, 5);
     let history = History::load(&app, Some(state.path().to_owned()));
     let entry = json!({ "text": "early", "pasted": [] });
-    history.append(&app, entry.clone());
+    history.append(&app, None, entry.clone());
     let saved = app.wait_until(WAIT, || {
         std::fs::read_to_string(&file)
             .is_ok_and(|text| text == "{\"text\":\"old\",\"pasted\":[]}\n{\"text\":\"early\",\"pasted\":[]}\n")
     });
     assert!(saved, "{:?}", std::fs::read_to_string(&file).unwrap().get(..200));
     let cursor = Cursor::default();
-    let step = |direction, input| history.step(&cursor, direction, input, opencode_local::jsonl::empty_prompt);
+    let step = |direction, input| history.step(None, &cursor, direction, input, opencode_local::jsonl::empty_prompt);
     assert_eq!(step(-1, "").unwrap()["text"], entry["text"]);
     assert_eq!(step(-1, "early").unwrap()["text"], "old");
 }
 
 #[test]
+fn a_recalled_entry_leaves_its_session_behind() {
+    let app = TestApp::new(20, 5);
+    let history = History::default();
+    let session = SessionID("ses_a".into());
+    history.append(&app, Some(&session), json!({ "text": "sent", "pasted": [], "mode": "normal" }));
+    let recalled = history.step(Some(&session), &Cursor::default(), -1, "", opencode_local::jsonl::empty_prompt);
+    let prompt = json!({ "text": "sent", "files": [], "agents": [], "skills": [], "pasted": [], "mode": "normal" });
+    assert_eq!(recalled, Some(prompt));
+}
+
+#[test]
+fn down_in_another_scope_returns_to_the_draft_only_while_recalling() {
+    let app = TestApp::new(20, 5);
+    let history = History::default();
+    history.append(&app, Some(&SessionID("ses_other".into())), json!({ "text": "elsewhere", "pasted": [] }));
+    let session = SessionID("ses_a".into());
+    let cursor = Cursor::default();
+    let step = |scope, direction, input| {
+        let prompt = history.step(scope, &cursor, direction, input, opencode_local::jsonl::empty_prompt);
+        prompt.map(|prompt| prompt["text"].clone())
+    };
+    assert_eq!(step(None, -1, "draft"), Some(json!("elsewhere")));
+    assert_eq!(step(Some(&session), 1, "elsewhere"), Some(json!("draft")));
+    assert_eq!(step(None, 1, "draft"), None);
+}
+
+#[test]
 fn a_save_past_the_limit_keeps_lines_another_client_appended() {
-    let full: String = (0..50).map(|n| format!("{{\"text\":\"{n}\",\"pasted\":[]}}\n")).collect();
+    let full: String =
+        (0..50).map(|n| format!("{{\"text\":\"{n}\",\"pasted\":[],\"sessionID\":\"ses_b\"}}\n")).collect();
     let setup = Setup::new(&[("prompt-history.jsonl", &full)]);
     setup.wait("the catalog", || setup.tui.local.catalog_ready());
     // Wait for the load: Up shows the newest entry.
-    let up = || setup.tui.prompt.history.step(&Cursor::default(), -1, "", opencode_local::jsonl::empty_prompt);
+    let up = || setup.tui.prompt.history.step(None, &Cursor::default(), -1, "", opencode_local::jsonl::empty_prompt);
     setup.wait("the history", || up().is_some());
     let file = setup.state().join("prompt-history.jsonl");
     let mut append = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
-    std::io::Write::write_all(&mut append, b"{\"text\":\"from ts\",\"pasted\":[]}\n").unwrap();
+    std::io::Write::write_all(&mut append, b"{\"text\":\"from ts\",\"pasted\":[],\"sessionID\":\"ses_b\"}\n").unwrap();
     setup.submit("from rust", 1);
     setup.wait("the save", || setup.file("prompt-history.jsonl").contains("from rust"));
     let history = opencode_local::jsonl::History::load(&setup.state());
-    let texts: Vec<&str> = history.entries().iter().filter_map(|entry| entry["text"].as_str()).collect();
+    let texts: Vec<&str> = history.entries(None).iter().filter_map(|entry| entry["text"].as_str()).collect();
     assert_eq!(texts.len(), 50);
     assert_eq!(texts[0], "2");
     assert_eq!(texts[48..], ["from ts", "from rust"]);

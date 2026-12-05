@@ -127,26 +127,46 @@ export function removePrompt(
   }
 }
 
+// Home composer drafts and older entries have no `sessionID`.
+export type PromptHistoryEntry = PromptInfo & { sessionID?: string }
+
 export const MAX_HISTORY_ENTRIES = 50
+export const MAX_STORED_HISTORY_ENTRIES = 200
 
 export function parsePromptHistory(text: string) {
-  return text
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      try {
-        return parsePromptInfo(JSON.parse(line))
-      } catch {
-        return undefined
-      }
-    })
-    .filter((line): line is PromptInfo => line !== undefined)
-    .slice(-MAX_HISTORY_ENTRIES)
+  return trimPromptHistory(
+    text
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return parsePromptInfo(JSON.parse(line))
+        } catch {
+          return undefined
+        }
+      })
+      .filter((line): line is PromptHistoryEntry => line !== undefined),
+  )
 }
 
-export function isDuplicateEntry(previous: PromptInfo | undefined, next: PromptInfo): boolean {
+// The per-session cap keeps one busy session from filling the whole stored history.
+function trimPromptHistory(entries: PromptHistoryEntry[]) {
+  const counts = new Map<string | undefined, number>()
+  return entries
+    .toReversed()
+    .filter((entry) => {
+      const count = (counts.get(entry.sessionID) ?? 0) + 1
+      counts.set(entry.sessionID, count)
+      return count <= MAX_HISTORY_ENTRIES
+    })
+    .slice(0, MAX_STORED_HISTORY_ENTRIES)
+    .toReversed()
+}
+
+// Stops at the first difference: recall compares every pair of neighbouring entries on each Up/Down.
+export function isDuplicateEntry(previous: PromptHistoryEntry | undefined, next: PromptHistoryEntry): boolean {
   if (!previous) return false
-  return JSON.stringify(previous) === JSON.stringify(next)
+  return Bun.deepEquals(previous, next)
 }
 
 export function parsePromptInfo(value: unknown): PromptInfo | undefined {
@@ -170,21 +190,28 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
         writeText(historyPath, lines.map((line) => JSON.stringify(line)).join("\n") + "\n").catch(() => {})
     })
 
-    const [store, setStore] = createStore({ history: [] as PromptInfo[] })
+    const [store, setStore] = createStore({ history: [] as PromptHistoryEntry[] })
 
     return {
-      get entries() {
-        return store.history
+      // Recall skips an entry repeating the one before it, whatever session each was sent to.
+      entries(sessionID: string | undefined) {
+        const scoped = sessionID ? store.history.filter((entry) => entry.sessionID === sessionID) : store.history
+        return scoped.filter(
+          (entry, index) =>
+            index === 0 ||
+            !isDuplicateEntry({ ...scoped[index - 1]!, sessionID: undefined }, { ...entry, sessionID: undefined }),
+        )
       },
-      append(item: PromptInfo) {
-        const entry = structuredClone(unwrap(item))
+      append(sessionID: string | undefined, item: PromptInfo) {
+        const entry: PromptHistoryEntry = { ...structuredClone(unwrap(item)), sessionID }
         if (isDuplicateEntry(store.history.at(-1), entry)) return
         let trimmed = false
         setStore(
           produce((draft) => {
             draft.history.push(entry)
-            if (draft.history.length > MAX_HISTORY_ENTRIES) {
-              draft.history = draft.history.slice(-MAX_HISTORY_ENTRIES)
+            const retained = trimPromptHistory(draft.history)
+            if (retained.length !== draft.history.length) {
+              draft.history = retained
               trimmed = true
             }
           }),
@@ -202,33 +229,42 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
 
 export { PromptHistoryProvider }
 
-export function usePromptHistory(currentDraft = emptyPrompt) {
+export function usePromptHistory(scope: () => string | undefined, currentDraft = emptyPrompt) {
   const history = useHistoryEntries()
   let index = 0
   let draft: PromptInfo | undefined
+  let walked: string | undefined
   function reset() {
     index = 0
     draft = undefined
   }
   return {
     move(direction: 1 | -1, input: string) {
-      const next = index + direction
-      if (next < -history.entries.length || next > 0) return
-      if (index < 0 && input && history.entries.at(index)?.text !== input) return
+      if (index < 0 && input && history.entries(walked).at(index)?.text !== input) return
+      const current = scope()
+      // `index` counts back through the scope it walked. Mid-recall in another scope, Up restarts at its newest entry and
+      // Down returns to the draft.
+      const next = current !== walked && index < 0 ? Math.min(direction, 0) : index + direction
+      const entries = history.entries(current)
+      if (next < -entries.length || next > 0) return
       if (index === 0) draft = structuredClone({ ...currentDraft(), text: input })
+      walked = current
       index = next
       if (next !== 0) {
-        const entry = history.entries.at(next)
-        return entry ? { ...emptyPrompt(), ...structuredClone(unwrap(entry)) } : undefined
+        const entry = entries.at(next)
+        if (!entry) return
+        const { sessionID: _, ...prompt } = structuredClone(unwrap(entry))
+        return { ...emptyPrompt(), ...prompt }
       }
       const restored = draft
       draft = undefined
       return restored
     },
     reset,
-    append(item: PromptInfo) {
+    // A home submit records the prompt under the session it creates.
+    append(target: string | undefined, item: PromptInfo) {
       reset()
-      history.append(item)
+      history.append(target, item)
     },
   }
 }

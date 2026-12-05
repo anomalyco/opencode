@@ -410,7 +410,11 @@ const HistoryPrompt = Schema.Array(Persistence.fallback(Schema.UndefinedOr(Conte
   }),
 )
 
-const HistoryEntry = Schema.Struct({ prompt: HistoryPrompt, comments: Persistence.array(PromptHistoryComment) })
+const HistoryEntry = Schema.Struct({
+  prompt: HistoryPrompt,
+  comments: Persistence.array(PromptHistoryComment),
+  sessionID: Persistence.optional(Schema.String),
+})
 
 export const PromptHistoryEntry = Schema.Union([HistoryEntry, HistoryPrompt]).pipe(
   Schema.decodeTo(Schema.toType(HistoryEntry), {

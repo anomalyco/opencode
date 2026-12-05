@@ -32,7 +32,6 @@ export type ComposerHistoryEntry = {
 
 export type ComposerHistory = {
   entries: (mode: "normal" | "shell") => ComposerHistoryEntry[]
-  add: (prompt: ComposerPrompt, mode: "normal" | "shell") => void
   // oxlint-disable-next-line anti-slop/no-unknown-returns -- the editor carries host-owned history metadata without interpreting it
   capture?: () => unknown
   // oxlint-disable-next-line anti-slop/no-unknown-parameters -- restore receives the same opaque value supplied by this host's capture or entries

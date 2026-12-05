@@ -11,7 +11,7 @@ export type ComposerSavedDraft = {
 
 export type ComposerPopoverState =
   | { readonly type: "closed" }
-  // Plain arrows recall history entries into the draft, with no list open.
+  // Plain arrows recall history entries into the draft, with no list open. After the list changes, `index` is -1.
   | { readonly type: "browsing"; readonly index: number; readonly saved: ComposerSavedDraft }
   | { readonly type: "context"; readonly query: string; readonly activeID?: string; readonly chosen?: boolean }
   | { readonly type: "command-inline"; readonly query: string; readonly activeID?: string; readonly chosen?: boolean }
@@ -54,6 +54,8 @@ export type ComposerInteractionEvent =
     }
   /** Ends browsing or a preview without putting the draft back: a send or another draft replaced it. */
   | { readonly type: "history.reset" }
+  /** The history list changed: another window saved, or the recall scope changed. */
+  | { readonly type: "history.changed" }
   | { readonly type: "popover.query"; readonly value: string }
   | { readonly type: "popover.results"; readonly ids: readonly string[] }
   | { readonly type: "popover.active"; readonly id: string }
@@ -147,6 +149,8 @@ export function transitionComposer(
   if (event.type === "history.open") return openHistory(state, event)
 
   if (event.type === "history.step") return stepHistory(state, event)
+
+  if (event.type === "history.changed") return historyChanged(state)
 
   if (event.type === "history.reset" || event.type === "popover.close")
     return state.popover.type === "closed" ? unchanged(state) : changed({ ...state, popover: CLOSED })
@@ -337,7 +341,7 @@ function stepHistory(
 
   if (!browsing) return unchanged(state)
 
-  if (browsing.index === 0)
+  if (browsing.index <= 0)
     return changed(
       { ...state, popover: CLOSED, focus: "editor" },
       [{ type: "history.restore", draft: browsing.saved, focus: true }],
@@ -352,6 +356,17 @@ function stepHistory(
     [{ type: "history.apply", entry }],
     true,
   )
+}
+
+// Positions in the old list mean nothing in the new one. Browsing restarts at its newest entry, as in the TUI, and a
+// preview follows the entry its row now shows.
+function historyChanged(state: ComposerInteractionState): ComposerEditorTransition {
+  if (state.popover.type === "browsing") return changed({ ...state, popover: { ...state.popover, index: -1 } })
+
+  if (state.popover.type === "history" && state.popover.activeID)
+    return changed(state, [{ type: "history.preview", id: state.popover.activeID }])
+
+  return unchanged(state)
 }
 
 function queryChanged(state: ComposerInteractionState, query: string): ComposerEditorTransition {
