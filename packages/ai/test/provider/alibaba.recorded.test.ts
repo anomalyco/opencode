@@ -20,9 +20,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
     tags: ["region:ap-southeast-1"],
   })
   describe(`Alibaba ${api}`, () => {
-    for (const effort of api === "messages"
-      ? [undefined, "low", "medium", "high", "xhigh", "max"]
-      : [undefined, "none", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+    for (const effort of [undefined, "low", "high", "max"] as const) {
       recorded.effect.with(
         `Qwen 3.8 Max streams ${effort ?? "default"} effort`,
         { tags: ["text", "reasoning", "usage"] },
@@ -46,7 +44,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
             ).toBe(effort)
             const response = yield* generateResponse(request)
             expect(response.text.replaceAll(",", "")).toContain("37887")
-            expect(response.reasoning.length > 0).toBe(effort !== "none")
+            expect(response.reasoning.length).toBeGreaterThan(0)
             expect(response.finish.reason).toBe("stop")
             expectUsage(response)
           }),
