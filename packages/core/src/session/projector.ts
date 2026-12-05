@@ -1217,6 +1217,7 @@ function projectSession(
     case SessionEvent.Tool.Input.Ended.type:
     case SessionEvent.Tool.Called.type:
     case SessionEvent.Tool.Durable.type:
+    case SessionEvent.Tool.SessionLinked.type:
     case SessionEvent.Tool.Success.type:
     case SessionEvent.Tool.Failed.type:
     case SessionEvent.Reasoning.Started.type:
