@@ -84,6 +84,12 @@ const rows: Row[] = [
     expected: { updates: [], terminal: undefined },
   },
   {
+    name: "a command turn streams a session's events before its own input is delivered",
+    ctx: { command: true },
+    events: [textDelta(root, "msg_early", "early"), delivered(root, "msg_other_input"), succeeded(root)],
+    expected: { updates: [{ sessionUpdate: "agent_message_chunk", messageId: "msg_early" }], terminal: "succeeded" },
+  },
+  {
     name: "ignores other sessions' events",
     events: live(
       delivered("ses_other", "msg_input"),
