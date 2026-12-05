@@ -680,6 +680,20 @@ for (const draft of ["empty-draft", "multiline-draft", "mixed-attachments"]) {
   })
 }
 
+test("reaches an attached image's preview control with the keyboard", async ({ mount, page }) => {
+  const component = await mount("opencode-composer-flow--mixed-attachments")
+  const thumbnail = component.getByRole("button", { name: "layout.png", exact: true })
+  // The attachment's own remove button follows its thumbnail in the tab order.
+  const remove = thumbnail.locator(
+    "xpath=ancestor::div[contains(@class, 'group')][1]//button[@aria-label='Remove attachment']",
+  )
+
+  await expect(thumbnail).toBeVisible()
+  await remove.focus()
+  await page.keyboard.press("Shift+Tab")
+  await expect(thumbnail).toBeFocused()
+})
+
 test.describe("touch attachments", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } })
 
