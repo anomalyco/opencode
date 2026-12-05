@@ -187,6 +187,12 @@ export type SessionIdleBackground =
       readonly sessionID: Session.ID
       readonly path: string
     }
+  | {
+      readonly kind: "plugin"
+      readonly sessionID: Session.ID
+      readonly id: string
+      readonly description: string
+    }
 
 /**
  * Runs when a Session finishes model work and has no pending input, just before it goes idle.
@@ -197,7 +203,9 @@ export type SessionIdleBackground =
  * `background` lists work that is still running. When the Session's own shell or subagent finishes,
  * its notice wakes the Session and the hook runs again, so a plugin that waits for that work can
  * simply return. Work a descendant owns, such as a shell a subagent left running, wakes that
- * descendant instead, so it is listed for information only. Notices admitted with `resume: false`,
+ * descendant instead, so it is listed for information only. A plugin background task is listed
+ * until the plugin settles it; settling does not wake the Session, so the plugin should send a
+ * synthetic message once its external work finishes. Notices admitted with `resume: false`,
  * such as those recovered after a restart, wait for the next wake. Experimental.
  */
 export interface SessionIdle {
