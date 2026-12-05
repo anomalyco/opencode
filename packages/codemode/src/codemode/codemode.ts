@@ -247,6 +247,21 @@ export const execute = <
 ): Effect.Effect<Result, never, Environment<Provided, Extensions>> =>
   make(options).execute(options.code, options.bindings)
 
+/**
+ * Every global a program run with `extensions` has, before the bindings its caller passes: JavaScript's built-ins,
+ * `tools`, `search` and each extension's globals. Throws when an extension redefines one.
+ */
+export function globals(extensions: ReadonlyArray<Extension>): ReadonlySet<string> {
+  const bound = new Set([...globalNames, "tools", "search"])
+  for (const extension of extensions) {
+    for (const name of Object.keys(extension.globals)) {
+      if (bound.has(name)) throw new TypeError(`Extension "${extension.name}" global "${name}" is already defined.`)
+      bound.add(name)
+    }
+  }
+  return bound
+}
+
 /** Creates an Effect-native runtime over explicit, schema-described tools and extensions. */
 export function make<
   const Provided extends Record<string, unknown> = {},
@@ -257,13 +272,7 @@ export function make<
   const limits = resolveExecutionLimits(options.limits)
   const hooks = options.hooks ?? {}
   const extensions: ReadonlyArray<Extension> = options.extensions ?? []
-  const bound = new Set([...globalNames, "tools", "search"])
-  for (const extension of extensions) {
-    for (const name of Object.keys(extension.globals)) {
-      if (bound.has(name)) throw new TypeError(`Extension "${extension.name}" global "${name}" is already defined.`)
-      bound.add(name)
-    }
-  }
+  globals(extensions)
   // One language runtime for each set of the runtime's extensions a run picks, made when first picked.
   const runtimes = new Map<string, Language.Runtime<R>>()
   const runtimeFor = (selected: ReadonlyArray<Extension> = extensions) => {
@@ -294,8 +303,9 @@ export function make<
       modules: Object.assign({}, ...picked.map((extension) => extension.modules ?? {})),
       // psychoscript's maximum; real JSON such as accessibility trees nests past its default of 32.
       limits: { timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxOutputBytes, maxValueDepth: 256 },
-      // Arguments cross as JSON would carry them: functions are left out and promises are awaited.
-      translate: { functions: "drop", promises: "await" },
+      // Arguments cross as JSON would carry them, except that a function arrives as its source text, for tools that
+      // store code (an automation's `code: async (input) => { ... }`). Promises are awaited.
+      translate: { functions: "source", promises: "await" },
     }) as unknown as Language.Runtime<R>
     runtimes.set(key, made)
     return made

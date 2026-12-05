@@ -168,14 +168,14 @@ export const CodeActionInput = Schema.Struct({
   type: Schema.tag("code"),
   code: Schema.String.check(Schema.isMinLength(1)).annotate({
     description: [
-      "Code Mode JavaScript run on each trigger with no model (32 KB output cap).",
+      "Code Mode JavaScript run on each trigger with no model (32 KB output cap). From Code Mode, pass a function instead of a string: code: async (input) => { ... }. It runs on its own later, so it can't use variables from the surrounding script; pass values in args.",
       'Call tools statically as tools.<ns>.<tool>(...) or tools["ns-name"].tool(...); each is authorized once at creation to run unattended.',
       "A shell command still running at its timeout is stopped and the call throws; it never moves to the background.",
       "Receives input = { state, now, runs, args } (also globals): state starts null, now is epoch ms, runs counts earlier runs.",
       "Event triggers also receive input.event = { id, timestamp, data }; data follows the event type's payloadSchema.",
       "Return nothing, or { state?, done?, send? }. JSON state is kept for the next run; done: true stops. lastOutput shows the delivery target and any logs.",
       "Return at most one send per run. { send: { prompt } } steers the creating session; { send: { prompt, to: { subagent } } } starts a permitted child that does not report back. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done.",
-      'Example code string: if (runs < 2) return; return { done: true, send: { prompt: "Three checks elapsed. Review the build." } }',
+      'Example: code: async (input) => { if (input.runs < 2) return; return { done: true, send: { prompt: "Three checks elapsed. Review the build." } } }',
     ].join(" "),
   }),
   args: Schema.Json.pipe(optional).annotate({ description: "JSON passed to every run as input.args." }),

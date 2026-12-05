@@ -235,6 +235,28 @@ describe("AutomationTools", () => {
     }),
   )
 
+  it.effect("takes a code action's code as a function in Code Mode", () =>
+    Effect.gen(function* () {
+      const { registry, rows } = yield* setup()
+      yield* executeTool(registry, {
+        sessionID,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-function",
+          name: "execute",
+          input: {
+            code: 'await tools.automation.create({ name: "tick", trigger: { type: "every", every: "1 hour" }, action: { type: "code", code: async (input) => {\n  return { state: input.runs }\n} } })',
+          },
+        },
+      })
+      expect([...rows.values()][0]?.action).toEqual({
+        type: "code",
+        code: "async (input) => {\n  return { state: input.runs }\n}",
+      })
+    }),
+  )
+
   it.effect("/automation hands the request to the model with the automation instructions", () =>
     Effect.gen(function* () {
       const { commands, prompts } = yield* setup()
