@@ -104,3 +104,21 @@ describe("Model.Settings", () => {
     })
   })
 })
+
+describe("Model.accepts", () => {
+  test("matches kinds and MIME types against what a model lists", () => {
+    const mimes = ["text", "image/png", "image/jpeg", "video/mov", "application/pdf"]
+    const cases: [ReadonlyArray<string>, string, boolean][] = [
+      [mimes, "image", true],
+      [mimes, "image/png", true],
+      [mimes, "image/gif", false],
+      [mimes, "video/quicktime", true],
+      [mimes, "audio", false],
+      [mimes, "pdf", true],
+      [["text", "image", "pdf"], "image/gif", true],
+      [["text", "image", "pdf"], "application/pdf", true],
+      [["text"], "image", false],
+    ]
+    cases.forEach(([list, type, expected]) => expect([type, Model.accepts(list, type)]).toEqual([type, expected]))
+  })
+})

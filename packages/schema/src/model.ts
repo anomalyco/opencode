@@ -78,11 +78,43 @@ export const Overlays = {
   body: Schema.Record(Schema.String, Schema.Any).pipe(optional),
 }
 
+// models.dev names some MIME types differently from how attachments are detected (e.g. Gemini's `video/mov`).
+const MIME_ALIASES: Record<string, string> = {
+  "image/jpg": "image/jpeg",
+  "audio/mp3": "audio/mpeg",
+  "audio/mpga": "audio/mpeg",
+  "audio/x-wav": "audio/wav",
+  "audio/wave": "audio/wav",
+  "audio/m4a": "audio/mp4",
+  "audio/x-m4a": "audio/mp4",
+  "audio/x-aac": "audio/aac",
+  "video/mov": "video/quicktime",
+  "video/avi": "video/x-msvideo",
+  "video/mpg": "video/mpeg",
+  "video/wmv": "video/x-ms-wmv",
+}
+
+const kindOf = (type: string) => (type === "application/pdf" ? "pdf" : type.split("/")[0])
+
+/**
+ * Whether a capability list, which holds kinds (`image`, `pdf`) and/or exact MIME types (`image/png`) as models.dev
+ * lists them, accepts `type`. A kind matches its bare name or any of its MIME types; a MIME type matches itself or its
+ * bare kind.
+ */
+export function accepts(list: ReadonlyArray<string>, type: string) {
+  const kind = kindOf(type)
+  if (list.includes(kind)) return true
+  if (kind === type) return list.some((item) => kindOf(item) === kind)
+  const mime = MIME_ALIASES[type] ?? type
+  return list.some((item) => (MIME_ALIASES[item] ?? item) === mime)
+}
+
 export interface Capabilities extends Schema.Schema.Type<typeof Capabilities> {}
 export const Capabilities = Schema.Struct({
   tools: Schema.Boolean,
   /** Freeform tool input formats advertised by the selected API. Absent or empty means JSON tools only. */
   freeform: Schema.Array(FreeformFormat).pipe(optional),
+  /** Kinds (`image`, `pdf`) and/or exact MIME types (`image/png`); check them with `accepts`. */
   input: Schema.Array(Schema.String),
   output: Schema.Array(Schema.String),
   /** Whether the model accepts a sampling temperature. Unknown when unset. */

@@ -1,4 +1,5 @@
 import type { ModelInfo } from "@opencode/client"
+import { Model } from "@opencode/schema/model"
 import { For, Show } from "solid-js"
 import { useTheme } from "../context/theme"
 import { modelPreferenceKey } from "../model-preference"
@@ -63,7 +64,10 @@ export function ModelDetail(props: {
   }
   const facts = () =>
     [
-      props.model.capabilities.input.map(modality).join(", "),
+      ["text", "image", "audio", "video", "pdf"]
+        .filter((kind) => Model.accepts(props.model.capabilities.input, kind))
+        .map(modality)
+        .join(", "),
       tokens(props.model.limit.context),
       ...(props.model.variants.length > 0 ? ["Reasoning"] : []),
     ].filter(Boolean)
