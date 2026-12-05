@@ -225,11 +225,16 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     // The side region's width comes from the row's while it's open or sliding shut (it keeps the
     // last as the far end of a close's travel); shut, nothing reads it, so a resize runs no view.
     // Opening reads it fresh, in the frame it opens.
-    let win_w = if s.side_mounted() {
+    let bottom_candidate = !s.settings_open() && s.bottom_has_candidate();
+    let measured_w = if s.side_mounted() || bottom_candidate {
         cx.layout_size("zoom").map_or(0.0, |[w, _]| w)
     } else {
         0.0
     };
+    if measured_w > 0.0 {
+        s.kernel.slots.get(&crate::panels::SIDE).laid_w.set(measured_w);
+    }
+    let win_w = if s.side_mounted() { measured_w } else { 0.0 };
     let need_panel_sz = (!s.settings_open() && matches!(*s.route, Route::Draft(_) | Route::Home | Route::Automations)) || s.composer_ext.attach.drop.present();
     let panel_sz = if need_panel_sz {
         cx.layout_size("panel").map_or((0.0, 0.0), |[w, h]| (w, h))
@@ -239,7 +244,7 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     let settings_sz = if s.settings_open() { cx.layout_size("panel").map_or((0.0, 0.0), |[w, h]| (w, h)) } else { (0.0, 0.0) };
     // The bottom pane's reserve and the pane itself read the side region's tabs, which ask every
     // panel's plugin: once per view.
-    let side_reg = (!s.settings_open() && s.bottom_has_candidate()).then(|| s.resolve_side_region()).flatten();
+    let side_reg = bottom_candidate.then(|| s.resolve_side_region()).flatten();
     let bottom_reserve = crate::panels::view::bottom_reserve_height(s, side_reg.as_deref());
     let dock = crate::panels::view::bottom_dock(s, side_reg.as_deref(), p, cx);
     // On a phone the shell's surfaces run under the side and bottom insets to the screen's edge

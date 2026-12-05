@@ -13,8 +13,8 @@ use rune::time::Instant;
 use serde_json::{Value as Json, json};
 
 use super::{
-    Completer, Data, HostCtx, JsError, JsResult, Val, arg_data, arg_opt_str, arg_str, async_method,
-    data_to_val, json_to_val, map, method, record, with_app,
+    Completer, Data, HostCtx, JsError, JsResult, Val, arg_data, arg_opt_str, arg_str, arg_val,
+    async_method, data_to_val, json_to_val, map, method, record, with_app,
 };
 use crate::App;
 use crate::plugin_host::cx::{self, Dep, Request};
@@ -82,6 +82,57 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             cx::ask(&p, Request::Dev { name, value });
         }
         Ok(Val::UNDEFINED)
+    });
+    // Available on EVERY build channel (local, dev, beta, prod); targets a window half only.
+    let is_window_half = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
+    method(ctx, obj, "Perf", move |ctx, _| {
+        if !is_window_half {
+            return Ok(Val::NULL);
+        }
+        cx::read(Dep::Perf);
+        let Some(snap) = cx::with_app(crate::shell::perf::snapshot_for_window) else {
+            return Ok(Val::NULL);
+        };
+        Ok(crate::shell::perf::snapshot::to_js_val(ctx, &snap))
+    });
+    let perf_plugin = vmx.half.id.clone();
+    method(ctx, obj, "PerfControl", move |ctx, args| {
+        if !is_window_half {
+            return Ok(ctx.new_str("noWindow"));
+        }
+        let allowed = cx::with_app(|app| app.plugins.is_builtin_plugin(&perf_plugin));
+        let Some(is_builtin) = allowed else {
+            return Ok(ctx.new_str("noWindow"));
+        };
+        if !is_builtin {
+            return Ok(ctx.new_str("noWindow"));
+        }
+        let Some(action) = ctx.as_str(arg_val(args, 0)) else {
+            return Ok(ctx.new_str("invalidAction"));
+        };
+        let arg1 = arg_val(args, 1);
+        let control = match action.as_str() {
+            "capture" => {
+                if args.len() > 2 {
+                    return Ok(ctx.new_str("invalidArgument"));
+                }
+                match ctx.as_str(arg1).as_deref() {
+                    Some("live") => rune_perf_monitor::Control::Resume,
+                    Some("armed") => rune_perf_monitor::Control::Arm,
+                    Some("frozen") => rune_perf_monitor::Control::Freeze,
+                    _ => return Ok(ctx.new_str("invalidArgument")),
+                }
+            }
+            "clear" => {
+                if args.len() > 2 || !arg1.is_nullish() {
+                    return Ok(ctx.new_str("invalidArgument"));
+                }
+                rune_perf_monitor::Control::Clear
+            }
+            _ => return Ok(ctx.new_str("invalidAction")),
+        };
+        cx::ask(&perf_plugin, Request::PerfControl(control));
+        Ok(ctx.new_str("queued"))
     });
     async_method(ctx, obj, "HeapSnapshotAsync", |_, _, done| heap_snapshot(done))
 }

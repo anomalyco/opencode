@@ -455,10 +455,29 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
     #[cfg(feature = "alloc-sites")]
     super::memory::publish_vms(app);
     project_request::poll(app, tx);
+    // In non-realtime headless `--snap` runs only, settle pending async SVG decodes with a
+    // bounded barrier before polling (without holding the image-store borrow across yields).
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::headless() && !crate::realtime() {
+        let pending = app.plugins.shared.images.borrow().pending_decodes();
+        if !pending.is_empty() {
+            let deadline = rune::time::now() + std::time::Duration::from_millis(2500);
+            while !pending.iter().all(rune::Image::is_ready) && rune::time::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    }
     // Images, videos, and audio clips that landed or settled: dependent surfaces read them again.
-    changed |= app.plugins.shared.images.borrow_mut().poll();
-    changed |= app.plugins.shared.videos.borrow_mut().poll();
-    changed |= app.plugins.shared.audio.borrow_mut().poll();
+    let changed_before_images = changed;
+    let (img_changed, only_perf_img) = app.plugins.shared.images.borrow_mut().poll_checking_only("perf");
+    let perf_img_candidate = img_changed && only_perf_img && !changed_before_images;
+    let mut non_perf_changed = changed_before_images;
+    changed |= img_changed;
+    let media_changed = app.plugins.shared.videos.borrow_mut().poll()
+        | app.plugins.shared.audio.borrow_mut().poll();
+    non_perf_changed |= media_changed;
+    changed |= media_changed;
+    let changed_after_images = changed;
     let audio_levels = app.plugins.shared.audio.borrow_mut().take_level_updates();
     let video_changes = app.plugins.shared.videos.borrow_mut().take_changed();
     changed |= crate::plugin_host::ui::tooltip::poll(app, tx);
@@ -584,8 +603,14 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
         changed |= half.epoch.get() != before || (!half.owns_redraw && ran);
     }
     requests::carry_out(app, tx);
-    changed |= crate::plugin_host::aux_windows::sync_renders(app, tx);
-    changed |= entry_epoch != epoch();
+    let tail_changed = crate::plugin_host::aux_windows::sync_renders(app, tx)
+        || entry_epoch != epoch()
+        || delivered
+        || (changed && !changed_after_images);
+    changed |= tail_changed;
+    if perf_img_candidate && !non_perf_changed && !tail_changed && !asked {
+        crate::shell::perf::note_self_image_decode(app);
+    }
     // What a plugin shows lives in its VM, which `Tracked` can't see: a poll that changed what
     // plugins draw marks the host written, so the regions that show plugin surfaces build again.
     if changed {

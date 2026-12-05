@@ -553,6 +553,7 @@ pub struct SideState {
     pub adding: Vec<NewTabEntry>,
     pub chosen_new_tab: HashMap<SessionPane, String>,
     pub new_tab_focus: NewTabFocus,
+    pub compact: crate::width::CompactState,
     pub(crate) next_new_serial: u64,
     /// The last [`resolve_side_region`]: the plugins' surface versions and the `Tracked`
     /// state it read, and what it resolved.
@@ -592,12 +593,11 @@ impl Default for SideState {
             adding: Vec::new(),
             chosen_new_tab: HashMap::new(),
             new_tab_focus: NewTabFocus::Idle,
+            compact: Default::default(),
             next_new_serial: 1,
         }
     }
 }
-
-
 #[derive(Clone)]
 pub struct ResolvedEntry {
     pub key: String,

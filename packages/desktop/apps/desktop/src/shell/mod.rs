@@ -11,5 +11,6 @@ pub mod nav;
 pub mod navigation;
 pub mod overlays;
 pub mod panels;
+pub mod perf;
 pub mod tabs;
 pub mod view;

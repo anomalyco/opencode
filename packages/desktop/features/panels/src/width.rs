@@ -2,9 +2,20 @@
 //! (`session/session-panel-width.ts`, `session/screen-layout.ts`). The side region has no width of
 //! its own: the chat panel keeps one (600 until the divider is dragged, then the session's own) and
 //! the side region takes the rest of the row, so it grows with the window rather than the chat.
+//!
+//! Also owns transient per-window compact (tape) panel size overrides so any panel can collapse
+//! below the drag minimum without mutating persisted `session_width` / `bottom_height` (including
+//! `None`/unset) or shrinking sibling tabs.
 
+use std::collections::HashSet;
+
+use crate::SessionPane;
 use crate::host::PanelsHost;
-use crate::state::{BOTTOM_DEFAULT_H, SPLIT_DEFAULT_RATIO, SessionSideState, all_panels};
+use crate::state::{
+    BOTTOM_DEFAULT_H, SPLIT_DEFAULT_RATIO, SessionSideState, all_panels, bottom_open,
+    live_new_tabs, shown_new_tab,
+};
+use crate::tabs::{session_pane_tab, session_tab_pane};
 
 /// `DEFAULT_SESSION_WIDTH` (`shell/state/layout.tsx`).
 pub const SESSION_DEFAULT_W: f32 = 600.0;
@@ -12,6 +23,16 @@ pub const SESSION_DEFAULT_W: f32 = 600.0;
 pub const SESSION_MIN_W: f32 = 400.0;
 /// `SIDE_PANE_WIDTH_MIN`: how narrow a drag takes the side region.
 pub const SIDE_PANE_MIN_W: f32 = 320.0;
+/// Transient compact (tape) bar height for Bottom pane when sibling tabs keep the strip shown.
+pub const COMPACT_BOTTOM_BAR_H: f32 = 28.0;
+/// Transient compact (tape) total card height for Bottom pane when it is the sole tab (chromeless).
+pub const COMPACT_BOTTOM_H: f32 = 46.0;
+/// Transient compact (tape) total card height for Bottom pane when sibling tabs keep the bar open.
+pub const COMPACT_BOTTOM_WITH_BAR_H: f32 = 80.5;
+/// Transient compact (tape) bar height for Side pane when the narrow fallback bar renders.
+pub const COMPACT_SIDE_BAR_H: f32 = 32.0;
+/// Transient compact (tape) width for a chromeless narrow vertical Side strip.
+pub const COMPACT_SIDE_W: f32 = 52.0;
 /// `SESSION_PANEL_WIDTH_FIT`: the chat panel's floor until the divider is dragged.
 const SESSION_FIT_W: f32 = 450.0;
 /// `REVIEW_PANE_WIDTH_FIT` and `_SPLIT`: what the side region keeps until the divider is
@@ -21,6 +42,193 @@ const REVIEW_FIT_SPLIT_W: f32 = 800.0;
 /// The row's inline insets (`px-[var(--shell-inline-inset,8px)]`) and the gap between its panes.
 const ROW_INSET: f32 = 8.0;
 const ROW_GAP: f32 = 8.0;
+
+/// Explicit state machine tracking whether a divider drag promotes a compact (tape) panel to Full.
+///
+/// Enters [`CompactDrag::Armed`] on pointer down so a plain click (`Down -> Up`) keeps compact
+/// active; promotes to [`CompactDrag::Promoted`] only on the first `Move`, and restores the exact
+/// prior compact override on a cancelled drag.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum CompactDrag {
+    #[default]
+    Idle,
+    Armed {
+        session_id: String,
+        panel_key: String,
+    },
+    Promoted {
+        session_id: String,
+        panel_key: String,
+    },
+}
+
+/// Events delivered to [`CompactDrag::step`].
+pub enum CompactDragEvent {
+    Down { active_compact: Option<(String, String)>, clicks: u32 },
+    Move,
+    Up { cancelled: bool },
+}
+
+/// Effect returned by [`CompactDrag::step`].
+pub enum CompactDragEffect {
+    None,
+    Promote(String, String),
+    Restore(String, String),
+}
+
+impl CompactDrag {
+    pub fn step(&mut self, event: CompactDragEvent) -> CompactDragEffect {
+        let prev = std::mem::take(self);
+        let (next, effect) = match (prev, event) {
+            (_, CompactDragEvent::Down { active_compact: Some((sid, key)), clicks: ..=1 }) => (
+                Self::Armed { session_id: sid, panel_key: key },
+                CompactDragEffect::None,
+            ),
+            (_, CompactDragEvent::Down { .. }) => (Self::Idle, CompactDragEffect::None),
+            (Self::Armed { session_id, panel_key }, CompactDragEvent::Move) => (
+                Self::Promoted { session_id: session_id.clone(), panel_key: panel_key.clone() },
+                CompactDragEffect::Promote(session_id, panel_key),
+            ),
+            (Self::Promoted { session_id, panel_key }, CompactDragEvent::Up { cancelled: true }) => {
+                (Self::Idle, CompactDragEffect::Restore(session_id, panel_key))
+            }
+            (_, CompactDragEvent::Up { .. }) => (Self::Idle, CompactDragEffect::None),
+            (state, CompactDragEvent::Move) => (state, CompactDragEffect::None),
+        };
+        *self = next;
+        effect
+    }
+
+    fn forget_session(&mut self, session_id: &str) {
+        let matches = match self {
+            Self::Idle => false,
+            Self::Armed { session_id: s, .. } | Self::Promoted { session_id: s, .. } => s == session_id,
+        };
+        if matches {
+            *self = Self::Idle;
+        }
+    }
+}
+
+/// Transient, per-window compact panel override registry (never persisted to `ui.json`).
+#[derive(Clone, Debug, Default)]
+pub struct CompactState {
+    pub active: HashSet<(String, String)>,
+    pub bottom_drag: CompactDrag,
+    pub chat_drag: CompactDrag,
+}
+
+/// Whether `key` in `session_id` has a stored transient compact (tape) override.
+pub fn is_panel_compact(host: &dyn PanelsHost, session_id: &str, key: &str) -> bool {
+    let active = &host.side().compact.active;
+    !active.is_empty() && active.iter().any(|(s, k)| s == session_id && k == key)
+}
+
+/// Sets or clears `key`'s transient compact (tape) override for `session_id`.
+pub fn set_panel_compact(host: &mut dyn PanelsHost, session_id: &str, key: &str, compact: bool) {
+    let set = &mut host.side_mut().compact.active;
+    if compact {
+        set.insert((session_id.to_owned(), key.to_owned()));
+    } else {
+        set.retain(|(s, k)| !(s == session_id && k == key));
+    }
+}
+
+/// Clears any transient compact override for `key` when its tab closes.
+pub fn clear_panel_compact(host: &mut dyn PanelsHost, session_id: &str, key: &str) {
+    set_panel_compact(host, session_id, key, false);
+}
+
+/// Drops all transient compact overrides and armed drags belonging to a deleted session.
+pub fn forget_session_compact(host: &mut dyn PanelsHost, session_id: &str) {
+    let compact = &mut host.side_mut().compact;
+    compact.active.retain(|(s, _)| s != session_id);
+    compact.bottom_drag.forget_session(session_id);
+    compact.chat_drag.forget_session(session_id);
+}
+
+/// Whether `pane` currently holds exactly one stored tab and zero live New tab entries for `sid`.
+pub fn is_sole_tab_in_pane(host: &dyn PanelsHost, sid: &str, pane: SessionPane, active: &str) -> bool {
+    let side = host.side();
+    let Some(st) = side.sessions.get(sid) else {
+        return false;
+    };
+    let tabs = &st.tab_state.tabs;
+    let count = tabs.all.iter().filter(|k| session_tab_pane(tabs, k) == pane).count();
+    count == 1 && live_new_tabs(host, sid, pane, Some(active)).is_empty()
+}
+
+/// If the currently displayed active tab in `pane` for the routed session uses the transient
+/// compact override effectively, returns `Some((session_id, panel_key))`.
+///
+/// Generic rules:
+/// - Never compact inside `SessionPane::Split`.
+/// - Never compact when covered by an active New tab view (`shown_new_tab`).
+/// - In `SessionPane::Side`, compact applies only when it is the **sole tab** in `Side` (zero
+///   sibling tabs, zero live New tab entries) and there is no `Split` sibling, so sibling tabs are
+///   never squeezed or hidden.
+pub fn active_compact_in_pane(host: &dyn PanelsHost, pane: SessionPane) -> Option<(String, String)> {
+    if pane == SessionPane::Split {
+        return None;
+    }
+    let side = host.side();
+    if side.compact.active.is_empty() {
+        return None;
+    }
+    let sid = host.panel_session_id()?;
+    if pane == SessionPane::Bottom && !bottom_open(host) {
+        return None;
+    }
+    let st = side.sessions.get(sid)?;
+    let tabs = &st.tab_state.tabs;
+    let active = session_pane_tab(tabs, pane)?;
+    if shown_new_tab(host, sid, pane, Some(active)).is_some() {
+        return None;
+    }
+    if pane == SessionPane::Side {
+        let has_split = tabs.all.iter().any(|k| session_tab_pane(tabs, k) == SessionPane::Split)
+            || side.adding.iter().any(|n| n.session_id == sid && n.pane == SessionPane::Split);
+        if has_split || !is_sole_tab_in_pane(host, sid, SessionPane::Side, active) {
+            return None;
+        }
+    }
+    side.compact
+        .active
+        .iter()
+        .any(|(s, k)| s == sid && k == active)
+        .then(|| (sid.to_owned(), active.to_owned()))
+}
+
+/// Whether `key` in `sid` is currently eligible to enter transient compact mode.
+/// Prevents latching a latent override in `Split` or multi-tab `Side` that would collapse later
+/// when a sibling closes.
+pub fn is_panel_compact_eligible(host: &dyn PanelsHost, sid: &str, key: &str) -> bool {
+    let side = host.side();
+    let Some(st) = side.sessions.get(sid) else {
+        return false;
+    };
+    let tabs = &st.tab_state.tabs;
+    if !tabs.all.iter().any(|k| k == key) {
+        return false;
+    }
+    let pane = session_tab_pane(tabs, key);
+    match pane {
+        SessionPane::Split => false,
+        SessionPane::Bottom => true,
+        SessionPane::Side => {
+            let has_split = tabs.all.iter().any(|k| session_tab_pane(tabs, k) == SessionPane::Split)
+                || side.adding.iter().any(|n| n.session_id == sid && n.pane == SessionPane::Split);
+            !has_split && is_sole_tab_in_pane(host, sid, SessionPane::Side, key)
+        }
+    }
+}
+
+/// Whether the primary `Side` pane currently hides its tab bar (sole-tab compact mode).
+/// When true, [`crate::view::toggle_in_strip`] returns `false` so the native top-right side panel
+/// toggle stays visible inside the chat header.
+pub fn side_bar_hidden(host: &dyn PanelsHost) -> bool {
+    active_compact_in_pane(host, SessionPane::Side).is_some()
+}
 
 /// `sessionPanelWidthMax`: the widest the chat panel gets in `available` (the row less its gap).
 pub fn session_width_max(available: f32, split: bool, resized: bool) -> f32 {
@@ -56,13 +264,21 @@ pub fn side_wide(host: &dyn PanelsHost) -> bool {
 
 /// The chat panel's width beside an open side region (`resizedWidth`).
 pub fn chat_width(host: &dyn PanelsHost, zoomed_w: f32) -> f32 {
+    let avail = session_row_available(host, zoomed_w);
+    if active_compact_in_pane(host, SessionPane::Side).is_some() {
+        return (avail - COMPACT_SIDE_W).max(SESSION_MIN_W).min(avail);
+    }
     let (width, resized) = stored_session_width(host);
-    clamp_session_width(width, session_row_available(host, zoomed_w), side_wide(host), resized)
+    clamp_session_width(width, avail, side_wide(host), resized)
 }
 
 /// The side region's open width: what the chat panel leaves of the row.
 pub fn side_width(host: &dyn PanelsHost, zoomed_w: f32) -> f32 {
-    (session_row_available(host, zoomed_w) - chat_width(host, zoomed_w)).max(0.0)
+    let avail = session_row_available(host, zoomed_w);
+    if active_compact_in_pane(host, SessionPane::Side).is_some() {
+        return COMPACT_SIDE_W.min((avail - SESSION_MIN_W).max(0.0)).max(0.0);
+    }
+    (avail - chat_width(host, zoomed_w)).max(0.0)
 }
 
 /// The widest a drag takes the chat panel (`panel.max`).
@@ -79,7 +295,15 @@ pub fn split_ratio(host: &dyn PanelsHost) -> f32 {
     routed_side(host).and_then(|st| st.split_ratio).unwrap_or(SPLIT_DEFAULT_RATIO)
 }
 
-/// The bottom pane's height.
+/// The bottom pane's effective height (chromeless `46 pt` when sole compact tab, `80.5 pt` when
+/// compact with sibling tabs keeping the strip visible, else stored/default).
 pub fn bottom_height(host: &dyn PanelsHost) -> f32 {
+    if let Some((sid, active)) = active_compact_in_pane(host, SessionPane::Bottom) {
+        return if is_sole_tab_in_pane(host, &sid, SessionPane::Bottom, &active) {
+            COMPACT_BOTTOM_H
+        } else {
+            COMPACT_BOTTOM_WITH_BAR_H
+        };
+    }
     routed_side(host).and_then(|st| st.bottom_height).unwrap_or(BOTTOM_DEFAULT_H)
 }

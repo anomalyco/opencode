@@ -58,7 +58,7 @@ pub use runtime::boot::{boot_builtin, doze_owed, ensure_plugin_running, first_fr
 pub use runtime::lifecycle::{dispose_window, drive, fire_named, poll, reload, step_trust, toggle};
 pub use servers::{
     ServerRec, all as contributed_servers, authenticating as server_authenticating, changed as servers_changed,
-    connect as connect_server, cover as server_cover, row as server_row, stage as servers_stage,
+    connect as connect_server, cover as server_cover, has_cover as has_server_cover, row as server_row, stage as servers_stage,
 };
 pub use sources::{Origin, Tier};
 pub use surfaces::{

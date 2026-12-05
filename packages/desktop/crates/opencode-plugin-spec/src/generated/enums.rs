@@ -1086,3 +1086,15 @@ string_enum! {
         Bytes = "bytes",
     }
 }
+
+string_enum! {
+    /// The resolved physical pane. `dock` is an opening preference, never a resolved pane.
+    pub enum ResolvedPanelPane {
+        /// The upper/primary right-hand side pane.
+        Side = "side",
+        /// The lower right-hand split pane.
+        Split = "split",
+        /// The bottom dock pane across the session.
+        Bottom = "bottom",
+    }
+}

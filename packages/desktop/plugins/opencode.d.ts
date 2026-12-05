@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.15: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.16: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -302,6 +302,9 @@ type SessionStatus = "idle" | "busy" | "waiting-permission" | "waiting-question"
 
 /** How `Http.FetchAsync` returns the response body. */
 type HttpResponseType = "text" | "bytes";
+
+/** The resolved physical pane. `dock` is an opening preference, never a resolved pane. */
+type ResolvedPanelPane = "side" | "split" | "bottom";
 
 // Opaque host types -------------------------------------------------------------------------------
 
@@ -6577,6 +6580,11 @@ interface OpenPanelOptions {
      * @since 1.15
      */
     mode?: OpenPanelMode;
+    /**
+     * Optional physical pane preference when opening a closed panel tab (`side`, `split`, or `bottom`).
+     * @since 1.16
+     */
+    pane?: ResolvedPanelPane;
 }
 
 /** A local link the app routes to a link handler. */
@@ -7377,6 +7385,16 @@ interface PanelProps {
     height: number;
     /** In a narrow window's More drawer, the nested view this panel opened there with `Layout.OpenDrawerView`: its `data`. `null | undefined` while the drawer shows the panel's own view. */
     drawer?: Record<string, any>;
+    /**
+     * The actual native pane for a desktop panel render, after tab placement. Omitted on mobile and in lifecycle callbacks when placement is unknown. Distinct from PanelSpec.pane and PanelProps.placement.
+     * @since 1.16
+     */
+    pane?: ResolvedPanelPane;
+    /**
+     * True when the native pane is currently displaying this panel under its transient compact (tape) size override.
+     * @since 1.16
+     */
+    compact?: boolean;
 }
 
 /** What a panel's `label` render receives. */
@@ -9278,6 +9296,205 @@ interface ImageLoadOptions {
     maxSize?: number;
 }
 
+/** Cache hit/miss counts over the window's active observation span. */
+interface PerfCacheCounts {
+    /** Total cache hits. */
+    hits: number;
+    /** Total cache misses. */
+    misses: number;
+    /** Ratio hits / (hits + misses) in [0, 1]. Omitted when hits + misses is 0. */
+    hitRate?: number;
+}
+
+/** Real cache hit/miss counters from Rune (`memo`, `paint`) and host app cache slot 0 (`app`). */
+interface PerfCaches {
+    /** Rolling Rune view-memo cache counts across the 1,000-frame stats window. */
+    memo: PerfCacheCounts;
+    /** Rolling Rune paint-keep cache counts across the 1,000-frame stats window. */
+    paint: PerfCacheCounts;
+    /** Accumulated host app plugin-surface memo cache counts (slot 0). */
+    app: PerfCacheCounts;
+}
+
+/** Window capture commands. */
+type PerfAction = "capture" | "clear";
+
+/** Armed freezes after retaining the first measured drawn frame at or above the work budget. */
+type PerfCapture = "live" | "armed" | "frozen";
+
+/** Synchronous validation and queue admission. A no-op is still a valid command. */
+type PerfControlResult = "queued" | "invalidAction" | "invalidArgument" | "noWindow";
+
+/** Half-open measured-work bin in milliseconds. No enclosing bin object means no samples. */
+interface PerfBin {
+    /** Inclusive lower bound. */
+    lowerMs: number;
+    /** Exclusive upper bound. Omitted only for the open-ended overflow bin. */
+    upperExclusiveMs?: number;
+}
+
+/** Upstream rolling measured-work window. Count, exact threshold verdict, means, max and quantile bins refer to the same window. */
+interface PerfLatency {
+    /** Number of measured drawn frames retained (0–1,000). */
+    count: number;
+    /** Readiness target for this configuration. */
+    minimumSamples: number;
+    /** Inclusive breach threshold in milliseconds. */
+    budgetMs: number;
+    /** Exact number at or above budget. */
+    breaches: number;
+    /** Exact P99.5 verdict, independent of bin rounding. */
+    verdict: "warming" | "calm" | "breach";
+    /** Nearest-rank quantile bin; omitted for an empty window. */
+    p50?: PerfBin;
+    /** Nearest-rank quantile bin; omitted for an empty window. */
+    p95?: PerfBin;
+    /** Nearest-rank quantile bin; omitted for an empty window. */
+    p99?: PerfBin;
+    /** Nearest-rank quantile bin; omitted for an empty window. */
+    p995?: PerfBin;
+    /** Measured-work mean, if any. */
+    meanMs?: number;
+    /** Exact maximum measured work, if any. */
+    maxMs?: number;
+}
+
+/** Classification from the upstream activity tracker. */
+interface PerfActivity {
+    /** Rest means a real lifecycle rest notification; phantomWake is a symptom. */
+    kind: "unknown" | "rest" | "idle" | "active" | "phantomWake";
+    /** Present only for active. */
+    drawnHz?: number;
+    /** Present only for phantomWake. */
+    unchangedHz?: number;
+}
+
+/** Exclusive CPU wall times as measured; never normalized to encoded work. */
+interface PerfStages {
+    /** Sparse map of stable lower-camel stage names to milliseconds. Other includes unknown future stages. Missing known keys within available attribution have zero time. */
+    exclusiveMs: Record<string, number>;
+    /** Upstream StageTimes.group, by stable name: host, view, layout, text, paint, encodeSubmit, pacing, other. */
+    groupMs: Record<string, number>;
+    /** Upstream largest eligible non-root, non-pacing stage; omitted if none. */
+    largestWorkStage?: string;
+}
+
+/** A drawn frame in the plot ring. Optional fields distinguish unavailable input or attribution from a measured zero. */
+interface PerfPoint {
+    /** Unsigned window-local frame sequence in decimal; opaque identity, no JS precision loss. */
+    seq: string;
+    /** Monotonic milliseconds from a common launch origin. */
+    atMs: number;
+    /** Measured update plus encode; never a display interval. */
+    workMs?: number;
+    /** Per-window input to encoding, not input to presentation. */
+    inputToFrameMs?: number;
+    /** Bytes requested on the UI thread during this attributed redraw. */
+    uiAllocBytes?: number;
+    /** Allocation requests for the same interval. */
+    uiAllocRequests?: number;
+    /** Upstream rolling P99.5 when this sample was recorded. */
+    rollingP995?: PerfBin;
+    /** Default upstream exclusive stage groups in milliseconds. Omitted if attribution is unavailable. Plot points do not carry the full per-stage breakdown. */
+    groupMs?: Record<string, number>;
+}
+
+/** A selected frame with individual upstream stage attribution. */
+interface PerfFrameDetail {
+    /** Unsigned window-local frame sequence in decimal; opaque identity, no JS precision loss. */
+    seq: string;
+    /** Monotonic milliseconds from a common launch origin. */
+    atMs: number;
+    /** Measured update plus encode; never a display interval. */
+    workMs?: number;
+    /** Per-window input to encoding, not input to presentation. */
+    inputToFrameMs?: number;
+    /** Bytes requested on the UI thread during this attributed redraw. */
+    uiAllocBytes?: number;
+    /** Allocation requests for the same interval. */
+    uiAllocRequests?: number;
+    /** Upstream rolling P99.5 when this sample was recorded. */
+    rollingP995?: PerfBin;
+    /** Default upstream exclusive stage groups in milliseconds. Omitted if attribution is unavailable. Plot points do not carry the full per-stage breakdown. */
+    groupMs?: Record<string, number>;
+    /** Raw exclusive durations for this selected frame, if attribution was valid. */
+    stages?: PerfStages;
+}
+
+/** A published view of one WindowMonitor. */
+interface PerfWindow {
+    /** Window data publication revision (unchanged on an image decode alone). */
+    revision: number;
+    /** True when demand is visible and capture is live or armed. */
+    observed: boolean;
+    /** Selected capture mode, independently of demand. */
+    capture: PerfCapture;
+    /** Observed activity. */
+    activity: PerfActivity;
+    /** Rolling work statistics. */
+    latency: PerfLatency;
+    /** Plot, oldest first; at most 180. */
+    frames: PerfPoint[];
+    /** Recent threshold crossings, oldest first; at most 16. */
+    recentBreaches: PerfFrameDetail[];
+    /** Worst measured frame in the plot ring, not the 1,000-frame max. */
+    worst?: PerfFrameDetail;
+    /** Upstream held peak, when present. */
+    heldPeak?: PerfFrameDetail;
+    /** Mean over complete attributions in the rolling measured window. */
+    meanStages?: PerfStages;
+    /** Denominator of meanStages. */
+    eligibleStageFrames: number;
+    /** Upstream highest cumulative eligible stage on breaching frames, not necessarily the largest mean stage. */
+    dominantBreachStage?: string;
+    /** Real rolling Rune memo/paint cache counts and accumulated app surface memo counts. */
+    caches: PerfCaches;
+}
+
+/** A process reading stamped at acquisition. Missing counters are omitted; zero is a measured value. */
+interface PerfMemoryPoint {
+    /** Same launch monotonic origin as frame atMs. */
+    atMs: number;
+    /** Current resident set. */
+    residentBytes?: number;
+    /** Peak resident set. */
+    residentPeakBytes?: number;
+    /** Private committed bytes, where reported. */
+    privateCommitBytes?: number;
+    /** Anonymous resident bytes, where reported. */
+    anonymousResidentBytes?: number;
+    /** macOS physical footprint. */
+    footprintBytes?: number;
+    /** macOS peak physical footprint. */
+    footprintPeakBytes?: number;
+    /** Counted allocator's signed live bytes, if installed. */
+    heapLiveBytes?: number;
+}
+
+/** Process-wide measurements as published for this window. A frozen window retains its process selection; other windows continue. */
+interface PerfProcess {
+    /** Revision of the selected process data; independent of window.revision. */
+    revision: number;
+    /** Waiting for the first native sample, sample acquired, or no platform sampler. */
+    status: "waiting" | "available" | "unsupported";
+    /** Oldest first; at most 24. Empty when waiting or unsupported. */
+    samples: PerfMemoryPoint[];
+    /** Signed upstream OLS slope. Omitted without sufficient data. */
+    rssBytesPerSecond?: number;
+    /** Signed before minus after, only for a paired rest measurement. */
+    lastRestRssDropBytes?: number;
+    /** Monotonic milliseconds (same launch origin as samples[].atMs) of the paired rest reclaim event. Omitted when none. */
+    lastRestReclaimAtMs?: number;
+}
+
+/** Separate window and process views. Rendering, chart colors, and UI controls are not measurements. */
+interface PerfSnapshot {
+    /** Current window only. */
+    window: PerfWindow;
+    /** Current process only; never sum across windows. */
+    process: PerfProcess;
+}
+
 // Services ----------------------------------------------------------------------------------------
 
 /** The sessions the app holds. Both halves: `ctx.GetService("Sessions")`. */
@@ -9555,6 +9772,11 @@ interface LayoutService {
      * @since 1.15
      */
     ResizeSide(width: number): void;
+    /**
+     * Toggles a transient compact (tape) size override for one of the caller plugin's own panels in the routed session without modifying saved panel dimensions or shrinking sibling tabs. Cross-plugin panel keys are ignored.
+     * @since 1.16
+     */
+    SetPanelCompact(panelId: string, compact: boolean): void;
     /**
      * Lists stored panel tab keys (`<plugin>:<tab>`) for the session. Defaults to the routed session.
      * @since 1.15
@@ -10079,7 +10301,7 @@ interface UpdaterService {
     readonly StateChanged: Signal<[UpdaterState | undefined]>;
 }
 
-/** Developer diagnostics. Local and beta builds only, except `Get` of an experiment and `HeapSnapshotAsync`; elsewhere the rest return `null | undefined`. Both halves: `ctx.GetService("Diagnostics")`. */
+/** Process and developer diagnostics. Perf and PerfControl are available on every build channel; they target a window half only. Memory and Metrics remain local/beta tools. Existing methods retain their individual availability. Both halves: `ctx.GetService("Diagnostics")`. */
 interface DiagnosticsService {
     /** The process's memory counters. */
     Memory(): Record<string, any> | null;
@@ -10093,6 +10315,16 @@ interface DiagnosticsService {
     Set(name: string, value: any): void;
     /** Captures heap snapshots in a new folder in the downloads folder: the app's own server's snapshot, where the memory is per process (`memory.json`), and `manifest.json`, written last. `path` is the folder; `error` says why nothing was captured, or which snapshot failed. Every build offers it. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     HeapSnapshotAsync(): Promise<SaveResult>;
+    /**
+     * Reads the current window's last published snapshot, with a separate process-memory view. Collection is gated by the host on whether the built-in performance panel is actually displayed in a visible, non-narrow session window; calling Perf() never starts collection or samples the OS on its own. An app half or missing window returns null. A valid window with no samples returns empty history, not null.
+     * @since 1.16
+     */
+    Perf(): PerfSnapshot | null;
+    /**
+     * For this window only; restricted to built-in plugins (non-built-in plugins receive noWindow). capture requires live, armed or frozen; clear takes no argument and preserves capture mode; extra trailing arguments return invalidArgument. Returns queued for an accepted request (not a completed mutation); invalidAction, invalidArgument or noWindow enqueue nothing. Does not open a panel, start a hidden sampler, reset process history, or change another window.
+     * @since 1.16
+     */
+    PerfControl(action: PerfAction, arg?: PerfCapture): PerfControlResult;
 }
 
 /** Display sleep. Both halves: `ctx.GetService("Power")`. */
@@ -10496,7 +10728,7 @@ interface WindowServices {
     readonly Office: OfficeService;
     /** The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. */
     readonly Updater: UpdaterService;
-    /** Developer diagnostics. Local and beta builds only, except `Get` of an experiment and `HeapSnapshotAsync`; elsewhere the rest return `null | undefined`. */
+    /** Process and developer diagnostics. Perf and PerfControl are available on every build channel; they target a window half only. Memory and Metrics remain local/beta tools. Existing methods retain their individual availability. */
     readonly Diagnostics: DiagnosticsService;
     /** Display sleep. */
     readonly Power: PowerService;
@@ -10764,7 +10996,7 @@ interface AppServices {
     readonly Terminal: TerminalService;
     /** The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. */
     readonly Updater: UpdaterService;
-    /** Developer diagnostics. Local and beta builds only, except `Get` of an experiment and `HeapSnapshotAsync`; elsewhere the rest return `null | undefined`. */
+    /** Process and developer diagnostics. Perf and PerfControl are available on every build channel; they target a window half only. Memory and Metrics remain local/beta tools. Existing methods retain their individual availability. */
     readonly Diagnostics: DiagnosticsService;
     /** Display sleep. */
     readonly Power: PowerService;

@@ -582,6 +582,7 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
         p
     };
 
+    crate::width::clear_panel_compact(host, &sid, key);
     if let Some(e) = &entry {
         host.on_side_tab_closing(&view, key, was_pane);
         e.provider.close(host, &view, &e.tab.id, tx);

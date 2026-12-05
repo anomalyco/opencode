@@ -779,8 +779,10 @@ pub struct OpenPanelOptions {
     pub transition: Option<Transition>,
     /// How to place or activate the panel tab (`open`, `preview`, `append`, or `select`).
     pub mode: Option<OpenPanelMode>,
+    /// Optional physical pane preference when opening a closed panel tab (`side`, `split`, or `bottom`).
+    pub pane: Option<ResolvedPanelPane>,
 }
-impl_record!(OpenPanelOptions, ["sessionId", "instance", "background", "transition", "mode"], [], []);
+impl_record!(OpenPanelOptions, ["sessionId", "instance", "background", "transition", "mode", "pane"], [], []);
 
 /// A local link the app routes to a link handler.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

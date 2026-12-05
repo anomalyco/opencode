@@ -118,9 +118,33 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
 }
 
 fn on_bottom_resize_drag(host: &mut dyn PanelsHost, h: f32, max_h: f32, d: &Drag, tx: &mut Tx) {
+    use crate::width::{CompactDragEffect, CompactDragEvent, active_compact_in_pane, set_panel_compact};
     tx.instant();
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
     let stored = host.side().sessions.get(&sid).and_then(|st| st.bottom_height);
+    let min_h = BOTTOM_MIN_H;
+    let hi_h = max_h.max(min_h);
+    match d.phase {
+        Phase::Down => {
+            let active_compact = active_compact_in_pane(host, SessionPane::Bottom);
+            host.side_mut().compact.bottom_drag.step(CompactDragEvent::Down { active_compact, clicks: d.clicks });
+        }
+        Phase::Move => {
+            if let CompactDragEffect::Promote(ps, pk) = host.side_mut().compact.bottom_drag.step(CompactDragEvent::Move) {
+                set_panel_compact(host, &ps, &pk, false);
+                // Seed anchor and initial size from the promoted full-mode minimum so there is
+                // zero dead drag zone and zero 1-frame flash while keeping original `stored`.
+                let promoted_h = min_h.min(hi_h);
+                host.side_mut().bottom_resize.step(ResizeEvent::Reanchor { size: promoted_h });
+                session_side_mut(host, &sid).bottom_height = Some(promoted_h);
+            }
+        }
+        Phase::Up => {
+            if let CompactDragEffect::Restore(ps, pk) = host.side_mut().compact.bottom_drag.step(CompactDragEvent::Up { cancelled: d.cancelled() }) {
+                set_panel_compact(host, &ps, &pk, true);
+            }
+        }
+    }
     let event = match d.phase {
         Phase::Down => ResizeEvent::Down { size: h, stored, clicks: d.clicks },
         Phase::Move => ResizeEvent::Move { by: -d.dy },
@@ -128,7 +152,7 @@ fn on_bottom_resize_drag(host: &mut dyn PanelsHost, h: f32, max_h: f32, d: &Drag
     };
     match host.side_mut().bottom_resize.step(event) {
         ResizeEffect::Size(next_h) => {
-            session_side_mut(host, &sid).bottom_height = Some(next_h.clamp(BOTTOM_MIN_H, max_h.max(BOTTOM_MIN_H)));
+            session_side_mut(host, &sid).bottom_height = Some(next_h.clamp(min_h, hi_h));
         }
         ResizeEffect::Restore(stored) => session_side_mut(host, &sid).bottom_height = stored,
         ResizeEffect::None => {}

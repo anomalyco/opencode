@@ -4,7 +4,7 @@
 //! | --- | --- | --- |
 //! | The app's database (`opencode.sqlite`: settings, windows, tabs, drafts, prompt history) | `~/Library/Application Support/rune-opencode` | `%APPDATA%\rune-opencode` |
 //! | Caches (Office fonts, updates) | `~/Library/Caches/rune-opencode` | `%LOCALAPPDATA%\rune-opencode\Cache` |
-//! | Motion log, frame diagnostics (`perf/`) | `~/Library/Logs/opencode-rune` | `%LOCALAPPDATA%\rune-opencode\Logs` |
+//! | Motion log, historical `perf/` logs | `~/Library/Logs/opencode-rune` | `%LOCALAPPDATA%\rune-opencode\Logs` |
 //! | Update downloads and records | `~/Library/Caches/<team bundle id>/Updates` | `%LOCALAPPDATA%\rune-opencode\Cache\Updates` |
 //! | Browser engine: installed versions, browser profiles (shared with every app with a browser pane) | `~/Library/Application Support/co.anomaly.opencode` | `%LOCALAPPDATA%\co.anomaly.opencode` |
 //!
@@ -86,7 +86,7 @@ pub fn cache() -> Option<PathBuf> {
     Some(app()?.cache().to_owned())
 }
 
-/// The log folder: the motion log and frame diagnostics (`perf/`), what Export logs packs.
+/// The log folder: the motion log (and any historical `perf/` logs), what Export logs packs.
 /// macOS keeps the folder it always had.
 pub fn logs() -> Option<PathBuf> {
     let app = app()?;

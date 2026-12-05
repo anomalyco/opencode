@@ -44,38 +44,54 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
     entries.extend(held);
 
     let reserve_toggle = reserve_toggle && !host.stage_active();
-    let bar_hash = compute_bar_hash(
-        host,
-        p,
-        pane,
-        &reg.session_id,
-        pane_size.0,
-        &entries,
-        pane_active.as_deref(),
-        preview_key,
-        shown_new,
-        &live_new,
-        reserve_toggle,
-    );
-    let bar = rune::memo(format!("side-tabbar-{}", pane_slug(pane)), bar_hash, || {
-        tab_bar(
+    let compact_active = shown_new.is_none()
+        && crate::width::active_compact_in_pane(host, pane)
+            .is_some_and(|(sid, key)| sid == reg.session_id && pane_active.as_deref() == Some(key.as_str()));
+    // Generic chromeless rule: any sole-tab pane in effective compact mode omits its tab strip
+    // entirely and relies on the panel's own expand toggle; sibling tabs reveal the bar automatically.
+    let hide_bar = compact_active && entries.len() == 1 && live_new.is_empty();
+    let compact_bar = (pane == SessionPane::Bottom && compact_active)
+        || (pane != SessionPane::Bottom && pane_size.0 <= 88.0);
+    let bar = (!hide_bar).then(|| {
+        let bar_hash = compute_bar_hash(
             host,
             p,
             pane,
-            (&reg.session_id, pane_size.0),
+            &reg.session_id,
+            pane_size.0,
             &entries,
             pane_active.as_deref(),
             preview_key,
-            shown_new.map(|n| n.id.as_str()),
+            shown_new,
             &live_new,
             reserve_toggle,
-        )
+            compact_bar,
+        );
+        rune::memo(format!("side-tabbar-{}", pane_slug(pane)), bar_hash, || {
+            if pane != SessionPane::Bottom && compact_bar {
+                super::strip::compact_side_bar(host, p, pane, &entries, pane_active.as_deref())
+            } else {
+                tab_bar(
+                    host,
+                    p,
+                    pane,
+                    (&reg.session_id, pane_size.0),
+                    &entries,
+                    pane_active.as_deref(),
+                    preview_key,
+                    shown_new.map(|n| n.id.as_str()),
+                    &live_new,
+                    reserve_toggle,
+                    compact_bar,
+                )
+            }
+        })
     });
 
     let content = if shown_new.is_some() {
         new_tab_view(host, p, reg, pane, pane_size.0)
     } else if let Some(selected) = held.or_else(|| pane_active.as_deref().and_then(|k| reg.entry(k))) {
-        render_selected_panel(host, p, reg, pane, pane_size, env_scale, selected)
+        render_selected_panel(host, p, reg, pane, pane_size, env_scale, selected, hide_bar, compact_active)
     } else if !stored.all.is_empty() && routed_unlisted(host) {
         // Desktop lists a restored tab hidden while its plugin loads the session's store (`btw/renderer.tsx`):
         // no tab is drawn and the pane stays blank; the placeholder is for a strip that stores no tab.
@@ -84,16 +100,17 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         empty_pane_view(p)
     };
 
-    col()
+    let mut frame = col()
         .key(format!("pane-{}", pane_slug(pane)))
         .w_full()
         .min_w(0.0)
         .min_h(0.0)
-        .on_background_press(move |s: &mut H| focus_pane_background(s, pane))
-        .child(bar)
+        .on_background_press(move |s: &mut H| focus_pane_background(s, pane));
+    if let Some(bar) = bar {
         // `tabs.css:589`: `border-bottom: 0.5px solid border-base`, a device pixel of room.
-        .child(rune::rule(0.5, p.border))
-        .child(content)
+        frame = frame.child(bar).child(rune::rule(0.5, p.border));
+    }
+    frame.child(content)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -109,6 +126,7 @@ fn compute_bar_hash(
     shown_new: Option<&NewTabEntry>,
     live_new: &[&NewTabEntry],
     reserve_toggle: bool,
+    compact_bar: bool,
 ) -> u64 {
     let mut h = DefaultHasher::new();
     let focused = is_pane_focused(host, pane, entries, pane_active);
@@ -125,7 +143,7 @@ fn compute_bar_hash(
         (
             preview_key,
             shown_new.map(|n| n.id.as_str()),
-            (reserve_toggle, super::toggle_in_strip(host)),
+            (reserve_toggle, compact_bar, super::toggle_in_strip(host)),
             focused,
             host.side().pane_drag.dragging(),
             entries.len(),
@@ -166,6 +184,7 @@ fn compute_bar_hash(
     h.finish()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_selected_panel(
     host: &dyn PanelsHost,
     p: &Pal,
@@ -174,12 +193,22 @@ fn render_selected_panel(
     pane_size: (f32, f32),
     env_scale: f32,
     selected: &ResolvedEntry,
+    hide_bar: bool,
+    compact_active: bool,
 ) -> El {
     let visible = match pane {
         SessionPane::Bottom => bottom_open(host),
         _ => side_open(host) || host.stage_active(),
     };
-    let bar_h = 48.5;
+    let bar_h = if hide_bar {
+        0.0
+    } else if pane == SessionPane::Bottom && compact_active {
+        crate::width::COMPACT_BOTTOM_BAR_H + 0.5
+    } else if pane != SessionPane::Bottom && pane_size.0 <= 88.0 {
+        crate::width::COMPACT_SIDE_BAR_H + 0.5
+    } else {
+        48.5
+    };
     let side = host.side();
     let vctx = PanelViewCtx {
         plugin: selected.plugin,

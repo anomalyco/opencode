@@ -84,6 +84,7 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
     shown_new_id: Option<&str>,
     live_new: &[&NewTabEntry],
     reserve_toggle: bool,
+    compact: bool,
 ) -> El {
     // Desktop's panel strip (`tabs.css`, `#review-panel` / `#bottom-panel`): 28 tall tabs 8 apart
     // from a 12 inset, the "+" after the last. The tabs share the room evenly, none wider than
@@ -207,13 +208,15 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
                 .child(icon(&ic::PLUS, 16.0).color(p.icon_muted)),
         );
 
-    // Every pane's strip is `--tabs-bar-height` tall; its controls end at the header's inset.
+    // Every pane's strip is `--tabs-bar-height` tall (or compact 28 pt for Bottom tape).
+    let bar_h = if compact { crate::width::COMPACT_BOTTOM_BAR_H } else { 48.0 };
+    let pad_x = if compact { 8.0 } else { 12.0 };
     let mut bar = row()
         .w_full()
-        .h(48.0)
-        .pl(12.0)
-        .pr(12.0)
-        .gap(8.0)
+        .h(bar_h)
+        .pl(pad_x)
+        .pr(pad_x)
+        .gap(if compact { 4.0 } else { 8.0 })
         .center_y()
         .window_drag()
         .child(strip);
@@ -241,6 +244,75 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
         bar = bar.child(el().key("side-toggle-slot").size(28.0, 28.0).children(toggle));
     }
 
+    bar
+}
+
+/// Sleek narrow header bar for a compact vertical Side tape (`<= 88 pt` wide): keeps the
+/// active tab draggable between panes plus a direct close button without overflowing.
+pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
+    host: &H,
+    p: &Pal,
+    pane: SessionPane,
+    entries: &[&ResolvedEntry],
+    pane_active: Option<&str>,
+) -> El {
+    let active = pane_active
+        .and_then(|k| entries.iter().find(|e| e.key == k).copied())
+        .or_else(|| entries.first().copied());
+    let mut bar = row()
+        .w_full()
+        .h(crate::width::COMPACT_SIDE_BAR_H)
+        .px(4.0)
+        .gap(2.0)
+        .center()
+        .window_drag();
+    if let Some(entry) = active {
+        let drag_key = entry.key.clone();
+        let drag_title = entry.tab.title.clone();
+        let close_key = entry.key.clone();
+        let menu_key = entry.key.clone();
+        let draggable = !entry.tab.pinned && entry.tab.draggable;
+        let focused = is_pane_focused(host, pane, entries, pane_active);
+        let mut grip = el()
+            .key(format!("side-compact-tab-{}", safe_id(&entry.key)))
+            .role("tab")
+            .label(entry.tab.title.clone())
+            .help(entry.tab.title.clone())
+            .size(22.0, 22.0)
+            .radius(5.0)
+            .center()
+            .hover(p.hover)
+            .press(p.pressed)
+            .hover_motion(INSTANT, INSTANT)
+            .on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| on_open_tab_menu(s, &menu_key, ev, tx))
+            .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
+                side_tab_gesture(s, &drag_key, &drag_title, draggable, focused, d, tx);
+            });
+        if let Some(glyph) = entry.tab.icon {
+            grip = grip.child(icon(glyph, 13.0).color(if focused { p.text } else { p.muted }));
+        } else {
+            grip = grip.child(text("•").font(TAB_SMALL).color(p.muted));
+        }
+        bar = bar.child(grip);
+        if entry.tab.can_close() {
+            bar = bar.child(
+                el().key(format!("side-compact-close-{}", safe_id(&entry.key)))
+                    .role("button")
+                    .label_static(opencode_i18n::t!("common.close"))
+                    .help(opencode_i18n::t!("common.close"))
+                    .size(20.0, 20.0)
+                    .radius(4.0)
+                    .center()
+                    .hover(p.hover)
+                    .press(p.pressed)
+                    .hover_motion(INSTANT, INSTANT)
+                    .on_press_tx(move |s: &mut H, tx: &mut Tx| {
+                        close_side_tab(s, &close_key, tx);
+                    })
+                    .child(icon(&ic::CLOSE, 12.0).color(p.icon_muted)),
+            );
+        }
+    }
     bar
 }
 

@@ -189,11 +189,12 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     let scheduler = s.kernel.scheduler.clone();
     crate::panels::state::flight::begin_poll(s);
-    let changed = scheduler.run_all(s, now, tx);
-    crate::shell::memory_reclaim::poll(s, tx, changed);
+    let app_changed = scheduler.run_all(s, now, tx);
+    crate::shell::memory_reclaim::poll(s, tx, app_changed);
+    let perf_changed = crate::shell::perf::poll(s, app_changed, tx);
     s.finish_tail_change(tx);
     crate::panels::state::flight::end_poll(s, tx);
-    changed
+    app_changed || perf_changed
 }
 
 pub(crate) fn setup(s: &mut App, waker: Waker) {

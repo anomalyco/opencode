@@ -384,9 +384,8 @@ mod native {
     }
 
     /// Every regular file under `dir` changed in the last day, named `<prefix>/<path in dir>`.
-    /// Skips symlinks, heap snapshots, and lock sentinels (on Windows `rune-perf` holds an
-    /// exclusive mandatory `LockFileEx` lock on `perf/.perf.lock`, which fails reads with
-    /// `ERROR_LOCK_VIOLATION`).
+    /// Skips symlinks, heap snapshots, and lock sentinels (e.g. historical `perf/.perf.lock`
+    /// files or active Windows mandatory locks that fail reads with `ERROR_LOCK_VIOLATION`).
     fn collect(dir: &Path, prefix: &str, now: i64, out: &mut Vec<Entry>) {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         for e in entries.flatten() {

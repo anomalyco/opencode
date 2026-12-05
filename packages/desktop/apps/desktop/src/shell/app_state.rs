@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use serde_json::Value;
 
 use crate::{
-    appearance, attachments, background, browser, copied, deep_links, demo, diagnostics, diagram,
+    appearance, attachments, background, browser, copied, deep_links, demo, diagram,
     disclosure, glitch, jump, language, line_reveal, motion_log, new_session, open_story, pickers,
     pinch, plugin_host, reconnect, served, session_state, stories, submit, tabs, text_rendering,
     tool_open, undo, view, working,
@@ -43,8 +43,6 @@ pub struct DiagState {
     pub glitch: rune::Tracked<glitch::Glitch>,
     /// The live server events taken, for the motion log (`motion_log.rs`).
     pub(crate) motion_events: rune::Tracked<motion_log::Events>,
-    /// The frame diagnostics every window reports to.
-    pub diagnostics: rune::Tracked<diagnostics::Diagnostics>,
 }
 
 /// Host-owned workspace panes and plugin panel sidebar.

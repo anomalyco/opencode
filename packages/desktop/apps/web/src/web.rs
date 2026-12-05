@@ -59,7 +59,7 @@ pub fn start(password: Option<String>) {
         sync_permanent_cpu_canvas(handle.clone());
     }
     flush_on_pagehide();
-    app.init(move || {
+    web_api::attach_perf(app, move || {
         let mut s = web_api::new_app();
         if let Some(dpr) = web_sys::window().map(|w| w.device_pixel_ratio() as f32).filter(|&v| v > 0.0) {
             web_api::set_window_scale(&mut s, dpr);

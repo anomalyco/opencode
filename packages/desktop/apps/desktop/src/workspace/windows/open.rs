@@ -144,7 +144,7 @@ static REST: std::sync::Mutex<Vec<(String, Option<Frame>)>> = std::sync::Mutex::
 /// later while the loop hasn't waited yet (a wake at once would keep it from waiting), else at
 /// the next turn.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn open_rest(s: &App) -> Option<std::time::Duration> {
+pub fn open_rest(_s: &App) -> Option<std::time::Duration> {
     let next = {
         let mut rest = REST.lock().unwrap_or_else(|e| e.into_inner());
         if rest.is_empty() {
@@ -156,7 +156,7 @@ pub fn open_rest(s: &App) -> Option<std::time::Duration> {
         rest.remove(0)
     };
     rune::marks::mark("window.rest.open");
-    let _ = rune::open_window(window(Window::new(next.0, false), next.1, &s.diag.diagnostics));
+    let _ = rune::open_window(window(Window::new(next.0, false), next.1));
     (!REST.lock().unwrap_or_else(|e| e.into_inner()).is_empty()).then_some(std::time::Duration::ZERO)
 }
 
@@ -166,7 +166,7 @@ pub fn open_rest(s: &App) -> Option<std::time::Duration> {
 /// didn't change isn't written again (`store::launch_ids`). Returns when the app quits, unless
 /// it ends at once (`rune::fast_exit`).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn launch(diagnostics: crate::diagnostics::Diagnostics) {
+pub fn launch() {
     rune::run_windows(move |displays: &[Display]| {
         *DISPLAYS.lock().unwrap_or_else(|e| e.into_inner()) = displays.to_vec();
         let (ids, fresh) = store::launch_ids();
@@ -174,7 +174,7 @@ pub fn launch(diagnostics: crate::diagnostics::Diagnostics) {
         // Nothing saved (a new profile): where Desktop's first window opens.
         let frame = |id: &str| store::load_frame(id).and_then(|f| super::placement::fit(f, displays)).or_else(|| super::placement::first(displays));
         *REST.lock().unwrap_or_else(|e| e.into_inner()) = ids.iter().skip(1).map(|id| (id.clone(), frame(id))).collect();
-        vec![window(Window::new(ids[0].clone(), fresh), frame(&ids[0]), &diagnostics).boxed()]
+        vec![window(Window::new(ids[0].clone(), fresh), frame(&ids[0])).boxed()]
     });
 }
 
@@ -232,27 +232,28 @@ pub(super) fn open(s: &App, w: Window, frame: Option<Frame>, inactive: bool) -> 
         ids.push(w.id.clone());
         store::save_ids(&ids);
     }
-    let spec = window(w, frame, &s.diag.diagnostics);
+    let spec = window(w, frame);
     Some(rune::open_window(if inactive { spec.inactive() } else { spec }))
 }
 
 /// Window `w`'s spec: the app, at `frame` when it has one.
-fn window(mut w: Window, frame: Option<Frame>, diagnostics: &crate::diagnostics::Diagnostics) -> WindowSpec<App> {
+fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
     w.placement = super::placement::Placement::opening(frame.as_ref());
     w.scale = display_scale(frame.as_ref()).unwrap_or(0.0);
     let (id, life, is_settings) = (w.id.clone(), w.life, w.is_settings());
     // What this window's view read from layout when it last rested or closed: its first view
     // is given the same rects, and runs once when the layout agrees with them.
     let layout = life.saved().then(|| (store::load_layout(&id), id.clone()));
-    let diagnostics = diagnostics.clone();
-    let app_diagnostics = diagnostics.clone();
+    let perf_handle = crate::shell::perf::WindowHandle::new();
+    let perf_init = perf_handle.clone();
+    let perf_obs = perf_handle.clone();
     let mut app_spec = AppSpec { families: crate::appearance::launch_families(), ..crate::spec(App::new) };
     if is_settings {
         app_spec.size = (980.0, 720.0);
     }
     let app = crate::rune_app(app_spec).init(move || {
         let mut app = App::new_in(w);
-        *app.diag.diagnostics = app_diagnostics;
+        crate::shell::perf::install(&mut app, perf_init);
         app
     });
     // The saved layout's titlebar before the window exists: the first frame is drawn once.
@@ -261,7 +262,6 @@ fn window(mut w: Window, frame: Option<Frame>, diagnostics: &crate::diagnostics:
     let handle = app.handle();
     let ready = handle.clone();
     let mut motion_log = crate::motion_log::Log::default();
-    let (encoded, drawn) = (diagnostics.clone(), diagnostics);
     let display_hz = std::rc::Rc::new(std::cell::Cell::new(None::<f64>));
     let display_hz_enc = display_hz.clone();
     // The first frame draws with the appearance the last run saw; the portal's answer follows.
@@ -290,9 +290,9 @@ fn window(mut w: Window, frame: Option<Frame>, diagnostics: &crate::diagnostics:
                 crate::launch::ready(s, tx)
             })
         })
+        .on_frame_observation_when(perf_handle.gate(), move |ev| perf_obs.observe(ev))
         .on_frame_encoded(move |f| {
             if let Some(hz) = f.refresh_hz() { display_hz_enc.set(Some(hz)); }
-            encoded.encoded(f);
             crate::telemetry::encoded(f);
             crate::files::trace::frame(f);
         })
@@ -301,7 +301,6 @@ fn window(mut w: Window, frame: Option<Frame>, diagnostics: &crate::diagnostics:
                 rt.state.set_display_hz(hz);
                 rt.state.workspace_panes.browser.host.set_display_hz(hz);
             }
-            drawn.drawn(rt);
             if let Some((sid, msgs)) = rt.state.painted_session()
                 && msgs > 0
                 && !crate::launch::waiting(&rt.state)

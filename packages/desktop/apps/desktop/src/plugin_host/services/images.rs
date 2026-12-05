@@ -84,10 +84,25 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         })
     });
     let plugin = vmx.half.id.clone();
+    let vm = vmx.vm.clone();
     method(ctx, obj, "FromSvg", move |ctx, args| {
         let svg = arg_str(ctx, args, 0)?;
+        let vm_id = Some(vm.get());
         with_app("Images.FromSvg", |app| {
-            let id = handed(app.plugins.shared.images.borrow_mut().add_svg(&plugin, &svg));
+            let id = handed(app.plugins.shared.images.borrow_mut().add_svg_with_vm(&plugin, vm_id, &svg));
+            #[cfg(not(target_arch = "wasm32"))]
+            if crate::headless() && !crate::realtime()
+                && let Some(raw_id) = id
+            {
+                let pending = app.plugins.shared.images.borrow().pending_decode(raw_id);
+                if let Some(img) = pending {
+                    let deadline = rune::time::now() + std::time::Duration::from_millis(2500);
+                    while !img.is_ready() && rune::time::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                }
+                app.plugins.shared.images.borrow_mut().settle_decoded(raw_id);
+            }
             Ok(id.map_or(Val::NULL, Val::from))
         })
     });

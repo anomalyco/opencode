@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.15",
+  "contract": "1.16",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -547,6 +547,11 @@
     { "name": "HttpResponseType", "rust": true, "doc": "How `Http.FetchAsync` returns the response body.", "values": [
       { "value": "text", "since": "1.15", "doc": "Decode the body as UTF-8 text (default, up to 16 MiB)." },
       { "value": "bytes", "since": "1.15", "doc": "Return the raw body as a `Uint8Array` in `bytes` (up to 64 MiB)." }
+    ] },
+    { "name": "ResolvedPanelPane", "rust": true, "doc": "The resolved physical pane. `dock` is an opening preference, never a resolved pane.", "values": [
+      { "value": "side", "since": "1.16", "doc": "The upper/primary right-hand side pane." },
+      { "value": "split", "since": "1.16", "doc": "The lower right-hand split pane." },
+      { "value": "bottom", "since": "1.16", "doc": "The bottom dock pane across the session." }
     ] }
   ],
   "types": [
@@ -1468,7 +1473,8 @@
       { "name": "instance", "type": "string?", "doc": "The tab of an instance panel." },
       { "name": "background", "type": "boolean?", "doc": "Opens the tab without selecting it or switching the narrow-screen view." },
       { "name": "transition", "type": "Transition?", "doc": "How the side region opens." },
-      { "name": "mode", "type": "OpenPanelMode?", "since": "1.15", "doc": "How to place or activate the panel tab (`open`, `preview`, `append`, or `select`)." }
+      { "name": "mode", "type": "OpenPanelMode?", "since": "1.15", "doc": "How to place or activate the panel tab (`open`, `preview`, `append`, or `select`)." },
+      { "name": "pane", "type": "ResolvedPanelPane?", "since": "1.16", "doc": "Optional physical pane preference when opening a closed panel tab (`side`, `split`, or `bottom`)." }
     ] },
     { "name": "Link", "kind": "record", "rust": true, "doc": "A local link the app routes to a link handler.", "fields": [
       { "name": "href", "type": "string", "doc": "The target: a path, a URL or a `file://` link." },
@@ -1827,7 +1833,9 @@
       { "name": "restored", "type": "boolean?", "doc": "In `onFocus`: the selection came back with a restored strip rather than from the user." },
       { "name": "width", "type": "number", "doc": "The pane's width in points: lay out for it as a container query would." },
       { "name": "height", "type": "number", "doc": "The pane's height in points." },
-      { "name": "drawer", "type": "{ [string]: any }?", "doc": "In a narrow window's More drawer, the nested view this panel opened there with `Layout.OpenDrawerView`: its `data`. `null | undefined` while the drawer shows the panel's own view." }
+      { "name": "drawer", "type": "{ [string]: any }?", "doc": "In a narrow window's More drawer, the nested view this panel opened there with `Layout.OpenDrawerView`: its `data`. `null | undefined` while the drawer shows the panel's own view." },
+      { "name": "pane", "type": "ResolvedPanelPane?", "since": "1.16", "doc": "The actual native pane for a desktop panel render, after tab placement. Omitted on mobile and in lifecycle callbacks when placement is unknown. Distinct from PanelSpec.pane and PanelProps.placement." },
+      { "name": "compact", "type": "boolean?", "since": "1.16", "doc": "True when the native pane is currently displaying this panel under its transient compact (tape) size override." }
     ] },
     { "name": "PanelTabLabelProps", "kind": "record", "doc": "What a panel's `label` render receives.", "fields": [
       { "name": "sessionId", "type": "string", "doc": "The routed session." },
@@ -2454,6 +2462,96 @@
     ] },
     { "name": "ImageLoadOptions", "kind": "record", "doc": "Options for `Images.Load` and `Images.LoadWorkspace`.", "fields": [
       { "name": "maxSize", "type": "integer?", "since": "1.15", "doc": "Optional maximum width or height in pixels; larger raster images are downscaled off the UI thread." }
+    ] },
+    { "name": "PerfCacheCounts", "kind": "record", "doc": "Cache hit/miss counts over the window's active observation span.", "fields": [
+      { "name": "hits", "type": "integer", "doc": "Total cache hits." },
+      { "name": "misses", "type": "integer", "doc": "Total cache misses." },
+      { "name": "hitRate", "type": "number?", "doc": "Ratio hits / (hits + misses) in [0, 1]. Omitted when hits + misses is 0." }
+    ] },
+    { "name": "PerfCaches", "kind": "record", "doc": "Real cache hit/miss counters from Rune (`memo`, `paint`) and host app cache slot 0 (`app`).", "fields": [
+      { "name": "memo", "type": "PerfCacheCounts", "doc": "Rolling Rune view-memo cache counts across the 1,000-frame stats window." },
+      { "name": "paint", "type": "PerfCacheCounts", "doc": "Rolling Rune paint-keep cache counts across the 1,000-frame stats window." },
+      { "name": "app", "type": "PerfCacheCounts", "doc": "Accumulated host app plugin-surface memo cache counts (slot 0)." }
+    ] },
+    { "name": "PerfAction", "kind": "alias", "type": "\"capture\" | \"clear\"", "doc": "Window capture commands." },
+    { "name": "PerfCapture", "kind": "alias", "type": "\"live\" | \"armed\" | \"frozen\"", "doc": "Armed freezes after retaining the first measured drawn frame at or above the work budget." },
+    { "name": "PerfControlResult", "kind": "alias", "type": "\"queued\" | \"invalidAction\" | \"invalidArgument\" | \"noWindow\"", "doc": "Synchronous validation and queue admission. A no-op is still a valid command." },
+    { "name": "PerfBin", "kind": "record", "doc": "Half-open measured-work bin in milliseconds. No enclosing bin object means no samples.", "fields": [
+      { "name": "lowerMs", "type": "number", "doc": "Inclusive lower bound." },
+      { "name": "upperExclusiveMs", "type": "number?", "doc": "Exclusive upper bound. Omitted only for the open-ended overflow bin." }
+    ] },
+    { "name": "PerfLatency", "kind": "record", "doc": "Upstream rolling measured-work window. Count, exact threshold verdict, means, max and quantile bins refer to the same window.", "fields": [
+      { "name": "count", "type": "integer", "doc": "Number of measured drawn frames retained (0–1,000)." },
+      { "name": "minimumSamples", "type": "integer", "doc": "Readiness target for this configuration." },
+      { "name": "budgetMs", "type": "number", "doc": "Inclusive breach threshold in milliseconds." },
+      { "name": "breaches", "type": "integer", "doc": "Exact number at or above budget." },
+      { "name": "verdict", "type": "\"warming\" | \"calm\" | \"breach\"", "doc": "Exact P99.5 verdict, independent of bin rounding." },
+      { "name": "p50", "type": "PerfBin?", "doc": "Nearest-rank quantile bin; omitted for an empty window." },
+      { "name": "p95", "type": "PerfBin?", "doc": "Nearest-rank quantile bin; omitted for an empty window." },
+      { "name": "p99", "type": "PerfBin?", "doc": "Nearest-rank quantile bin; omitted for an empty window." },
+      { "name": "p995", "type": "PerfBin?", "doc": "Nearest-rank quantile bin; omitted for an empty window." },
+      { "name": "meanMs", "type": "number?", "doc": "Measured-work mean, if any." },
+      { "name": "maxMs", "type": "number?", "doc": "Exact maximum measured work, if any." }
+    ] },
+    { "name": "PerfActivity", "kind": "record", "doc": "Classification from the upstream activity tracker.", "fields": [
+      { "name": "kind", "type": "\"unknown\" | \"rest\" | \"idle\" | \"active\" | \"phantomWake\"", "doc": "Rest means a real lifecycle rest notification; phantomWake is a symptom." },
+      { "name": "drawnHz", "type": "number?", "doc": "Present only for active." },
+      { "name": "unchangedHz", "type": "number?", "doc": "Present only for phantomWake." }
+    ] },
+    { "name": "PerfStages", "kind": "record", "doc": "Exclusive CPU wall times as measured; never normalized to encoded work.", "fields": [
+      { "name": "exclusiveMs", "type": "{ [string]: number }", "doc": "Sparse map of stable lower-camel stage names to milliseconds. Other includes unknown future stages. Missing known keys within available attribution have zero time." },
+      { "name": "groupMs", "type": "{ [string]: number }", "doc": "Upstream StageTimes.group, by stable name: host, view, layout, text, paint, encodeSubmit, pacing, other." },
+      { "name": "largestWorkStage", "type": "string?", "doc": "Upstream largest eligible non-root, non-pacing stage; omitted if none." }
+    ] },
+    { "name": "PerfPoint", "kind": "record", "doc": "A drawn frame in the plot ring. Optional fields distinguish unavailable input or attribution from a measured zero.", "fields": [
+      { "name": "seq", "type": "string", "doc": "Unsigned window-local frame sequence in decimal; opaque identity, no JS precision loss." },
+      { "name": "atMs", "type": "number", "doc": "Monotonic milliseconds from a common launch origin." },
+      { "name": "workMs", "type": "number?", "doc": "Measured update plus encode; never a display interval." },
+      { "name": "inputToFrameMs", "type": "number?", "doc": "Per-window input to encoding, not input to presentation." },
+      { "name": "uiAllocBytes", "type": "integer?", "doc": "Bytes requested on the UI thread during this attributed redraw." },
+      { "name": "uiAllocRequests", "type": "integer?", "doc": "Allocation requests for the same interval." },
+      { "name": "rollingP995", "type": "PerfBin?", "doc": "Upstream rolling P99.5 when this sample was recorded." },
+      { "name": "groupMs", "type": "{ [string]: number }?", "doc": "Default upstream exclusive stage groups in milliseconds. Omitted if attribution is unavailable. Plot points do not carry the full per-stage breakdown." }
+    ] },
+    { "name": "PerfFrameDetail", "kind": "record", "doc": "A selected frame with individual upstream stage attribution.", "extends": ["PerfPoint"], "fields": [
+      { "name": "stages", "type": "PerfStages?", "doc": "Raw exclusive durations for this selected frame, if attribution was valid." }
+    ] },
+    { "name": "PerfWindow", "kind": "record", "doc": "A published view of one WindowMonitor.", "fields": [
+      { "name": "revision", "type": "integer", "doc": "Window data publication revision (unchanged on an image decode alone)." },
+      { "name": "observed", "type": "boolean", "doc": "True when demand is visible and capture is live or armed." },
+      { "name": "capture", "type": "PerfCapture", "doc": "Selected capture mode, independently of demand." },
+      { "name": "activity", "type": "PerfActivity", "doc": "Observed activity." },
+      { "name": "latency", "type": "PerfLatency", "doc": "Rolling work statistics." },
+      { "name": "frames", "type": "{ PerfPoint }", "doc": "Plot, oldest first; at most 180." },
+      { "name": "recentBreaches", "type": "{ PerfFrameDetail }", "doc": "Recent threshold crossings, oldest first; at most 16." },
+      { "name": "worst", "type": "PerfFrameDetail?", "doc": "Worst measured frame in the plot ring, not the 1,000-frame max." },
+      { "name": "heldPeak", "type": "PerfFrameDetail?", "doc": "Upstream held peak, when present." },
+      { "name": "meanStages", "type": "PerfStages?", "doc": "Mean over complete attributions in the rolling measured window." },
+      { "name": "eligibleStageFrames", "type": "integer", "doc": "Denominator of meanStages." },
+      { "name": "dominantBreachStage", "type": "string?", "doc": "Upstream highest cumulative eligible stage on breaching frames, not necessarily the largest mean stage." },
+      { "name": "caches", "type": "PerfCaches", "doc": "Real rolling Rune memo/paint cache counts and accumulated app surface memo counts." }
+    ] },
+    { "name": "PerfMemoryPoint", "kind": "record", "doc": "A process reading stamped at acquisition. Missing counters are omitted; zero is a measured value.", "fields": [
+      { "name": "atMs", "type": "number", "doc": "Same launch monotonic origin as frame atMs." },
+      { "name": "residentBytes", "type": "integer?", "doc": "Current resident set." },
+      { "name": "residentPeakBytes", "type": "integer?", "doc": "Peak resident set." },
+      { "name": "privateCommitBytes", "type": "integer?", "doc": "Private committed bytes, where reported." },
+      { "name": "anonymousResidentBytes", "type": "integer?", "doc": "Anonymous resident bytes, where reported." },
+      { "name": "footprintBytes", "type": "integer?", "doc": "macOS physical footprint." },
+      { "name": "footprintPeakBytes", "type": "integer?", "doc": "macOS peak physical footprint." },
+      { "name": "heapLiveBytes", "type": "integer?", "doc": "Counted allocator's signed live bytes, if installed." }
+    ] },
+    { "name": "PerfProcess", "kind": "record", "doc": "Process-wide measurements as published for this window. A frozen window retains its process selection; other windows continue.", "fields": [
+      { "name": "revision", "type": "integer", "doc": "Revision of the selected process data; independent of window.revision." },
+      { "name": "status", "type": "\"waiting\" | \"available\" | \"unsupported\"", "doc": "Waiting for the first native sample, sample acquired, or no platform sampler." },
+      { "name": "samples", "type": "{ PerfMemoryPoint }", "doc": "Oldest first; at most 24. Empty when waiting or unsupported." },
+      { "name": "rssBytesPerSecond", "type": "number?", "doc": "Signed upstream OLS slope. Omitted without sufficient data." },
+      { "name": "lastRestRssDropBytes", "type": "integer?", "doc": "Signed before minus after, only for a paired rest measurement." },
+      { "name": "lastRestReclaimAtMs", "type": "number?", "doc": "Monotonic milliseconds (same launch origin as samples[].atMs) of the paired rest reclaim event. Omitted when none." }
+    ] },
+    { "name": "PerfSnapshot", "kind": "record", "doc": "Separate window and process views. Rendering, chart colors, and UI controls are not measurements.", "fields": [
+      { "name": "window", "type": "PerfWindow", "doc": "Current window only." },
+      { "name": "process", "type": "PerfProcess", "doc": "Current process only; never sum across windows." }
     ] }
   ],
   "context": {
@@ -2592,6 +2690,7 @@
       { "name": "PanelState", "kind": "method", "sig": "(panelId: string, sessionId: string?) -> PanelState", "doc": "Where a panel is in a session. Defaults to the routed session. Accepts own `panelId` or `<pluginId>:<panelId>`." },
       { "name": "SideWidth", "kind": "method", "sig": "() -> number", "since": "1.15", "doc": "The side panel region's current width in logical points." },
       { "name": "ResizeSide", "kind": "method", "sig": "(width: number) -> ()", "since": "1.15", "doc": "Resizes the side panel region to `width` in logical points (clamped to valid panel width bounds)." },
+      { "name": "SetPanelCompact", "kind": "method", "sig": "(panelId: string, compact: boolean) -> ()", "since": "1.16", "doc": "Toggles a transient compact (tape) size override for one of the caller plugin's own panels in the routed session without modifying saved panel dimensions or shrinking sibling tabs. Cross-plugin panel keys are ignored." },
       { "name": "StoredPanels", "kind": "method", "sig": "(sessionId: string?) -> { string }", "since": "1.15", "doc": "Lists stored panel tab keys (`<plugin>:<tab>`) for the session. Defaults to the routed session." },
       { "name": "ScrollGet", "kind": "method", "sig": "(key: string) -> number?", "since": "1.15", "doc": "Returns the in-memory per-window scroll offset stored under `key` (not persisted across app restarts), or `null | undefined` if unset." },
       { "name": "ScrollSet", "kind": "method", "sig": "(key: string, offset: number) -> ()", "since": "1.15", "doc": "Stores an in-memory per-window scroll offset `offset` (>= 0) under `key` (not persisted across app restarts)." },
@@ -2761,13 +2860,15 @@
       { "name": "InstallAsync", "kind": "method", "sig": "() -> string?", "yields": true, "doc": "Restarts into the ready version, or opens a required download's page: resolves with `null | undefined` once it handed off (a restart then quits the app on its own), else why it could not." },
       { "name": "StateChanged", "kind": "signal", "payload": "UpdaterState?", "doc": "Fires with each new state." }
     ] },
-    { "name": "Diagnostics", "halves": ["window", "app"], "doc": "Developer diagnostics. Local and beta builds only, except `Get` of an experiment and `HeapSnapshotAsync`; elsewhere the rest return `null | undefined`.", "members": [
+    { "name": "Diagnostics", "halves": ["window", "app"], "doc": "Process and developer diagnostics. Perf and PerfControl are available on every build channel; they target a window half only. Memory and Metrics remain local/beta tools. Existing methods retain their individual availability.", "members": [
       { "name": "Memory", "kind": "method", "sig": "() -> { [string]: any }?", "doc": "The process's memory counters." },
       { "name": "Metrics", "kind": "method", "sig": "(pluginId: string?) -> PluginMetrics?", "doc": "A plugin's live costs. Defaults to this plugin." },
       { "name": "Plugins", "kind": "method", "sig": "() -> { string }", "doc": "The ids of the plugins running in this window, for a console's target." },
       { "name": "Get", "kind": "method", "sig": "(name: string) -> any", "doc": "A developer setting: an experiment (`sources.enabled` `\"on\"` or `\"off\"`, `sources.icons` `\"site\"` or `\"letters\"`), the animation clock (`speed` a number, `slow` a boolean), the tuning panel (`knobs` a boolean), or memory diagnostics (`memoryLog` `\"off\"`, `\"on\"`, or `\"env\"` when the environment turned them on for this launch), and the layout tools: `direction` (`\"ltr\"` or `\"rtl\"`, the window's layout direction) and `forceFocus` (a boolean: every control draws its keyboard focus ring). Read in a render, it redraws as the setting changes." },
       { "name": "Set", "kind": "method", "sig": "(name: string, value: any) -> ()", "doc": "Changes a setting `Get` reads (`memoryLog` takes a boolean and keeps it across launches; `direction` overrides the language's direction for this launch, and setting the language's own direction drops the override), or opens a developer tool: `components` the components lab." },
-      { "name": "HeapSnapshotAsync", "kind": "method", "sig": "() -> SaveResult", "yields": true, "doc": "Captures heap snapshots in a new folder in the downloads folder: the app's own server's snapshot, where the memory is per process (`memory.json`), and `manifest.json`, written last. `path` is the folder; `error` says why nothing was captured, or which snapshot failed. Every build offers it." }
+      { "name": "HeapSnapshotAsync", "kind": "method", "sig": "() -> SaveResult", "yields": true, "doc": "Captures heap snapshots in a new folder in the downloads folder: the app's own server's snapshot, where the memory is per process (`memory.json`), and `manifest.json`, written last. `path` is the folder; `error` says why nothing was captured, or which snapshot failed. Every build offers it." },
+      { "name": "Perf", "kind": "method", "sig": "() -> PerfSnapshot?", "since": "1.16", "doc": "Reads the current window's last published snapshot, with a separate process-memory view. Collection is gated by the host on whether the built-in performance panel is actually displayed in a visible, non-narrow session window; calling Perf() never starts collection or samples the OS on its own. An app half or missing window returns null. A valid window with no samples returns empty history, not null." },
+      { "name": "PerfControl", "kind": "method", "sig": "(action: PerfAction, arg: PerfCapture?) -> PerfControlResult", "since": "1.16", "doc": "For this window only; restricted to built-in plugins (non-built-in plugins receive noWindow). capture requires live, armed or frozen; clear takes no argument and preserves capture mode; extra trailing arguments return invalidArgument. Returns queued for an accepted request (not a completed mutation); invalidAction, invalidArgument or noWindow enqueue nothing. Does not open a panel, start a hidden sampler, reset process history, or change another window." }
     ] },
     { "name": "Power", "halves": ["window", "app"], "doc": "Display sleep.", "members": [
       { "name": "KeepAwake", "kind": "method", "sig": "(reason: string) -> PowerLock", "doc": "Keeps the display awake until the lock is released or the plugin goes away." }

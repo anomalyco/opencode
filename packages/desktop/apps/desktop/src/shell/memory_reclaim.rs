@@ -94,6 +94,7 @@ pub(crate) fn rest_all(s: &mut App, _: &mut rune::Tx) -> bool {
         *s.kernel.slots.get_or_default(&SWEEP) = next;
     }
     sweep_all(s, true);
+    crate::shell::perf::on_rest(s);
     false
 }
 
@@ -165,6 +166,7 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
             files::watch::forget_session(s, sid);
         }
         s.turn_diffs.forget(sid);
+        crate::panels::width::forget_session_compact(s, sid);
     }
     if !other_unreported && !dropped_ids.is_empty() {
         retain_global_user_messages(s);

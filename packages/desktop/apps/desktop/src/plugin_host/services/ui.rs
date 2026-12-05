@@ -394,6 +394,7 @@ fn layout(ctx: &mut HostCtx<'_>, p: &Rc<str>, obj: Val) -> JsResult<()> {
             panel,
             session: o.session_id,
             instance: o.instance,
+            pane: o.pane,
             background: o.background == Some(true),
             mode: o.mode,
             instant: o.transition == Some(spec::Transition::None),
@@ -404,12 +405,7 @@ fn layout(ctx: &mut HostCtx<'_>, p: &Rc<str>, obj: Val) -> JsResult<()> {
     method(ctx, obj, "TogglePanel", move |ctx, args| {
         let panel = arg_str(ctx, args, 0)?;
         let o: spec::OpenPanelOptions = arg_opt_decode(ctx, args, 1, "OpenPanelOptions")?;
-        cx::ask(&q, Request::TogglePanel {
-            panel,
-            session: o.session_id,
-            instance: o.instance,
-            instant: o.transition == Some(spec::Transition::None),
-        });
+        cx::ask(&q, Request::TogglePanel { panel, session: o.session_id, instance: o.instance, pane: o.pane, instant: o.transition == Some(spec::Transition::None) });
         Ok(Val::UNDEFINED)
     });
     let q = p.clone();
@@ -452,9 +448,12 @@ fn layout(ctx: &mut HostCtx<'_>, p: &Rc<str>, obj: Val) -> JsResult<()> {
     let q = p.clone();
     method(ctx, obj, "ResizeSide", move |_, args| {
         let width = arg_f64(args, 0)?;
-        if width.is_finite() {
-            cx::ask(&q, Request::ResizeSide(width as f32));
-        }
+        if width.is_finite() { cx::ask(&q, Request::ResizeSide(width as f32)); }
+        Ok(Val::UNDEFINED)
+    });
+    let q = p.clone();
+    method(ctx, obj, "SetPanelCompact", move |ctx, args| {
+        cx::ask(&q, Request::SetPanelCompact { panel: arg_str(ctx, args, 0)?, compact: super::arg_bool(args, 1)? });
         Ok(Val::UNDEFINED)
     });
     method(ctx, obj, "StoredPanels", |ctx, args| {

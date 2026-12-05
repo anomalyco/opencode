@@ -34,6 +34,9 @@ impl SessionSideState {
                 .into_iter()
                 .flatten()
                 .filter_map(ClosedSideTab::from_json)
+                // Scrub legacy `perf:main` entries saved before `plugins/perf` opted out of
+                // Recently closed (`closedTab: () => null`), so hidden diagnostics never linger.
+                .filter(|c| c.key != "perf:main")
                 .collect(),
             session_width: finite("sessionWidth"),
             split_ratio: finite("splitRatio"),

@@ -11,7 +11,7 @@ pub(crate) use crate::shell::{
     chrome::{compositor, forms, glyph_masks, icons, scrollbar, status_toast, wheel, widgets},
     commands,
     commands::type_to_compose,
-    diag::{diagnostics, motion_log},
+    diag::motion_log,
     input::{escape, key_sequence, keymap, keys, shortcuts},
     menus::{add_menu, app_menu, menubar, popover, popup},
     narrow,

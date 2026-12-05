@@ -259,6 +259,14 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
     let _restore_scale = RestoreScale(&app.plugins.panel_scale, app.plugins.panel_scale.replace(ctx.env_scale));
     let _restore_width = RestoreWidth(&app.plugins.panel_width, app.plugins.panel_width.replace(ctx.pane_size.0));
     let mut data = props(app, &all[k], ctx.session_id, &ctx.tab.id, ctx.visible, placement, ctx.pane_size);
+    if !ctx.mobile && let Data::Map(fields) = &mut data {
+        fields.insert("pane".to_owned(), Data::String(ctx.pane.name().to_owned()));
+        let tab_key = crate::panels::panel_key(ctx.plugin, &ctx.tab.id);
+        let root = app.panel_root(ctx.session_id);
+        let compact = crate::panels::width::active_compact_in_pane(app, ctx.pane)
+            .is_some_and(|(sid, key)| sid == root && key == tab_key);
+        fields.insert("compact".to_owned(), Data::Bool(compact));
+    }
     // The nested view it opened in the More drawer (`Layout:OpenDrawerView`).
     let more = &app.layout.narrow.more;
     if let (true, Some(nested), Data::Map(fields)) = (ctx.mobile, more.nested(), &mut data)
