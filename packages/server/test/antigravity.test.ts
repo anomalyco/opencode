@@ -450,8 +450,12 @@ test("switches providers through the session API and preserves ACP context", () 
       yield* ask({ toolCallId: "fetch", kind: "fetch", rawInput: { Url: "https://opencode.ai/docs" } })
       const fetch = yield* guardedPending()
       expect(fetch).toMatchObject({ action: "webfetch", resources: ["https://opencode.ai/docs"] })
-      yield* call(`${guardedRoot}/permission/${fetch.id}/reply`, { decision: "once" })
+      yield* call(`${guardedRoot}/permission/${fetch.id}/reply`, { decision: "always" })
       expect(reply(yield* settled())).toEndWith("permission:true")
+      // Saved OpenCode "always" rules auto-approve subsequent ACP requests without prompting again.
+      yield* ask({ toolCallId: "fetch-again", kind: "fetch", rawInput: { Url: "https://opencode.ai/docs" } })
+      expect(reply(yield* settled())).toEndWith("permission:true")
+      expect(yield* call(`${guardedRoot}/permission`)).toEqual([])
       yield* ask({ toolCallId: "delete", kind: "delete", title: "Delete a.ts", locations: [{ path: "a.ts" }] })
       const unsupported = yield* settled()
       expect(reply(unsupported)).toEndWith("permission:false")
@@ -641,17 +645,16 @@ test("switches providers through the session API and preserves ACP context", () 
       yield* Effect.promise(() => Bun.write(compactionBehavior, `disconnect:${afterTruncatedReply.split(":")[1]}`))
       yield* call(`${compactRoot}/prompt`, { text: "prompt after disconnected compaction" })
       yield* compactWait()
-      // The fixture only disconnects on the original session. A replay on a new peer would succeed.
-      expect((yield* compactMessages()).findLast((message) => message.type === "compaction")).toMatchObject({
+      // Recoverable auto-compaction failure records Compaction.Failed and still promotes the waiting prompt
+      // onto a fresh peer with bounded history — no second wake message needed.
+      const afterDisconnected = yield* compactMessages()
+      expect(afterDisconnected.findLast((message) => message.type === "compaction")).toMatchObject({
         reason: "auto",
         status: "failed",
         error: { type: "compaction.failed" },
       })
-      yield* call(`${compactRoot}/prompt`, { text: "wake after disconnected compaction" })
-      yield* compactWait()
-      const afterWake = yield* compactMessages()
-      expect(afterWake.filter((message) => message.type === "compaction" && message.reason === "auto")).toHaveLength(2)
-      expect(afterWake.findLast((message) => message.type === "assistant")).toMatchObject({
+      expect(afterDisconnected.filter((message) => message.type === "compaction" && message.reason === "auto")).toHaveLength(2)
+      expect(afterDisconnected.findLast((message) => message.type === "assistant")).toMatchObject({
         content: [expect.objectContaining({ text: expect.stringContaining("prompt after disconnected compaction") })],
       })
 

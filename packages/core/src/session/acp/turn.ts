@@ -507,7 +507,7 @@ export const make = Effect.gen(function* () {
           error,
         })
       }
-      return { status: "failed" as const, error }
+      return { status: "failed" as const, error, recoverable: false as const }
     }
     if (input.reason === "auto") {
       yield* bus.publish(SessionEvent.Compaction.Started, {
@@ -668,6 +668,7 @@ export const make = Effect.gen(function* () {
             }
             return yield* Effect.interrupt
           }
+          const recoverable = !writes.signal.aborted && !Cause.hasDies(result.cause)
           const error = { type: "compaction.failed" as const, message: `Antigravity: ${causeMessage(result.cause)}` }
           yield* bus.publish(SessionEvent.Compaction.Failed, {
             sessionID: input.sessionID,
@@ -675,7 +676,7 @@ export const make = Effect.gen(function* () {
             inputID: input.inputID,
             error,
           })
-          return { status: "failed" as const, error }
+          return { status: "failed" as const, error, recoverable }
         }
         yield* bus.publish(SessionEvent.Compaction.Ended, {
           sessionID: input.sessionID,

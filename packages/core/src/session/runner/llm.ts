@@ -280,7 +280,10 @@ const layer = Layer.effect(
                           reason: "auto",
                           unavailable: target.unavailable,
                         })
-                        if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
+                        // Recoverable compaction failures (e.g. peer disconnect, timeout, truncated/empty summary)
+                        // fall back to promoting the user prompt onto a fresh peer with bounded history.
+                        if (compacted.status === "failed" && !compacted.recoverable)
+                          return yield* new StepFailedError({ error: compacted.error })
                       }
                     }
                   }
