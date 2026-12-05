@@ -221,6 +221,8 @@ pub enum RowEvent {
     Reflowed { top: f64, grown: f32 },
     /// The reader opened or closed a group, whose header keeps its line if it is given.
     Toggled(Option<grouping::GroupId>),
+    /// A top-level group's body was laid out, so the group's header and body have their places in this layout round.
+    Placed,
 }
 
 /// Where rows send their [`RowEvent`]s.
@@ -1039,6 +1041,7 @@ impl Inner {
                 }
                 self.render(&tui, |_| true);
             }
+            RowEvent::Placed => self.update_stuck(),
         }
     }
 
@@ -1350,9 +1353,10 @@ impl Inner {
                 inner.scroll.scroll_by(0.0, f64::from(grown));
             }
         }));
-        // The pinned header follows what the view shows. A frame whose layout changed (rows mounted, opened, closed or
-        // grown, the view followed new rows, the terminal resized) has every rect settled only here, after layout and
-        // before it draws; a frame that only scrolled reports through `on_scroll` below.
+        // The pinned header follows what the view shows: after a frame's layout changed (rows mounted, opened, closed or
+        // grown, the view followed new rows, the terminal resized), on a scroll below, and when a group's body is laid
+        // out (`RowEvent::Placed`). The first two can run in a layout round before a group that grew has its new place,
+        // and the round may end without another layout change, so the group's own resize places it too.
         let layout = tui.app.on_layout_changed(bind!(self.this, |inner, _, _, _| inner.update_stuck()));
         self.hooks.borrow_mut().layout = Some(layout);
         let weak = self.this.clone();
