@@ -3,6 +3,7 @@
 //! the whole plan. The `todowrite` tool keeps no server state, so the plan is the input of the
 //! session's latest finished call before any staged revert. The timeline hides those calls.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -133,16 +134,18 @@ pub fn shown_todos(host: &dyn TodosHost, id: &str) -> Vec<Todo> {
     let revert = host.session_revert(id);
     // Every poll asks: the plan is read once per version of the transcripts, not by walking
     // a long session back to its last plan each frame.
-    let version = (id.to_owned(), host.transcript_version(id), revert.map(str::to_owned));
+    let t_ver = host.transcript_version(id);
     let todos = PLAN.with_borrow_mut(|kept| {
-        if let Some((_, todos, _)) = kept.as_ref().filter(|(v, ..)| *v == version) {
+        if let Some((_, todos, _)) =
+            kept.as_ref().filter(|((sid, ver, rev), ..)| sid == id && *ver == t_ver && rev.as_deref() == revert)
+        {
             return todos.clone();
         }
         // A streamed reply's writes change only the messages from the one they name on
         // (`transcript_changed_from`): a plan found above them stands unless a newer one follows.
         let from = kept
             .as_ref()
-            .filter(|((sid, _, rev), ..)| *sid == version.0 && *rev == version.2)
+            .filter(|((sid, _, rev), ..)| sid == id && rev.as_deref() == revert)
             .and_then(|((_, since, _), _, at)| host.transcript_changed_from(id, *since).filter(|&low| at.is_none_or(|at| at < low)))
             .unwrap_or(0);
         let (todos, at) = match latest_plan(&t.messages[..t.visible_len(revert)], from) {
@@ -152,7 +155,7 @@ pub fn shown_todos(host: &dyn TodosHost, id: &str) -> Vec<Todo> {
                 None => (Vec::new(), None),
             },
         };
-        *kept = Some((version, todos.clone(), at));
+        *kept = Some(((id.to_owned(), t_ver, revert.map(str::to_owned)), todos.clone(), at));
         todos
     });
     if todos.iter().all(Todo::finished) { Vec::new() } else { todos }
@@ -164,6 +167,8 @@ pub const GROUP: Group = Group::new("Todo pill", "todos", &[CLOSE, BOUNCE]).unde
 
 /// The open session's plan as last seen, and the todos that finished while it showed, each
 /// filling its circle and striking its words on tracks of its own (t1150).
+type SeenVer = (bool, bool, u64, Option<String>);
+
 #[derive(Default)]
 pub struct Ticks {
     session: String,
@@ -171,6 +176,10 @@ pub struct Ticks {
     growing: HashMap<usize, Fill>,
     /// The host's clock as of the last poll, which a filling todo is drawn at.
     now: f64,
+    /// Last checked `(running, has_transcript, transcript_version, revert)` while `growing` is empty.
+    /// Interior-mutable so advancing the cached version after a non-todo transcript edit skips
+    /// mutating the tracked `Ticks` slot.
+    seen_ver: RefCell<Option<SeenVer>>,
 }
 
 /// A todo finishing: its fill sweeps clockwise from the top, from the half it had round to a
@@ -222,7 +231,32 @@ impl Fill {
 /// Closes the list once its pill goes, so the next plan doesn't bring it back open (t1132),
 /// starts a fill for each todo that has just finished, and draws each frame of those filling.
 pub fn sync(host: &mut dyn TodosHost, now: f64, tx: &mut Tx) -> bool {
-    let Some(id) = host.active_session_id().map(str::to_owned) else { return false };
+    let Some(id_ref) = host.active_session_id() else { return false };
+    let running = host.is_session_running(id_ref);
+    let (has_t, t_ver, revert_ref) = if running {
+        (host.transcript(id_ref).is_some(), host.transcript_version(id_ref), host.session_revert(id_ref))
+    } else {
+        (false, 0, None)
+    };
+    {
+        let seen = host.todo_ticks();
+        if seen.session == id_ref
+            && seen.growing.is_empty()
+            && seen
+                .seen_ver
+                .borrow()
+                .as_ref()
+                .is_some_and(|(r, ht, v, rev)| *r == running && *ht == has_t && *v == t_ver && rev.as_deref() == revert_ref)
+        {
+            if !host.todo_open() || !seen.seen.is_empty() {
+                return false;
+            }
+            host.set_todo_open(false);
+            return true;
+        }
+    }
+    let id = id_ref.to_owned();
+    let revert_owned = revert_ref.map(str::to_owned);
     let todos = shown_todos(host, &id);
     let (secs, bounce) = (host.knobs().get(&CLOSE), host.knobs().get(&BOUNCE));
     // Every poll comes here: with no fill growing and the list as last seen, nothing below
@@ -233,6 +267,7 @@ pub fn sync(host: &mut dyn TodosHost, now: f64, tx: &mut Tx) -> bool {
         && seen.seen.len() == todos.len()
         && seen.seen.iter().zip(&todos).all(|((c, st), t)| *c == t.content && *st == t.status);
     if quiet {
+        *seen.seen_ver.borrow_mut() = Some((running, has_t, t_ver, revert_owned));
         if !host.todo_open() || current(&todos).is_some() {
             return false;
         }
@@ -255,6 +290,7 @@ pub fn sync(host: &mut dyn TodosHost, now: f64, tx: &mut Tx) -> bool {
         }
     }
     ticks.seen = todos.iter().map(|t| (t.content.clone(), t.status)).collect();
+    *ticks.seen_ver.borrow_mut() = Some((running, has_t, t_ver, revert_owned));
     ticks.growing.retain(|k, _| todos.get(*k).is_some_and(|t| t.status == Status::Completed));
     let filling = ticks.growing.values().any(|f| f.at(now).is_some());
     if filling {

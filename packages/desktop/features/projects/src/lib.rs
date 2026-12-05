@@ -85,6 +85,12 @@ impl DerefMut for ProjectsState {
 }
 
 impl ProjectsState {
+    /// Monotonic write version of the window-scoped sidebar/organize/Home project state.
+    #[inline]
+    pub fn state_version(&self) -> u64 {
+        Tracked::version(&self.state)
+    }
+
     /// Untracked hash of the fields read by [`home::sync`] (`used`, `organize_order`,
     /// `organize_expanded`), so Home's sync stamp does not churn when per-server swaps restore
     /// identical values.

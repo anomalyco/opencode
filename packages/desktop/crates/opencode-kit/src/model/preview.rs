@@ -50,11 +50,12 @@ pub fn encode_suffix_within(messages: &[Message], max_bytes: usize) -> Vec<u8> {
     if messages.is_empty() {
         return encode(&[]);
     }
-    let mut chunks: Vec<Vec<u8>> = Vec::new();
-    let mut body_len = 0usize;
+    let mut scratch = W(Vec::with_capacity(4096.min(max_bytes)));
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
     for m in messages.iter().rev() {
-        let next_count = chunks.len() + 1;
-        if !chunks.is_empty()
+        let next_count = ranges.len() + 1;
+        let body_len = scratch.0.len();
+        if !ranges.is_empty()
             && 1usize
                 .saturating_add(varint_len(next_count))
                 .saturating_add(body_len)
@@ -62,23 +63,23 @@ pub fn encode_suffix_within(messages: &[Message], max_bytes: usize) -> Vec<u8> {
         {
             break;
         }
-        let mut one = W(Vec::new());
-        message(&mut one, m);
+        let start = body_len;
+        message(&mut scratch, m);
+        let end = scratch.0.len();
         let next_total = 1usize
             .saturating_add(varint_len(next_count))
-            .saturating_add(body_len)
-            .saturating_add(one.0.len());
-        if !chunks.is_empty() && next_total > max_bytes {
+            .saturating_add(end);
+        if !ranges.is_empty() && next_total > max_bytes {
+            scratch.0.truncate(start);
             break;
         }
-        body_len += one.0.len();
-        chunks.push(one.0);
+        ranges.push((start, end));
     }
-    let mut w = W(Vec::with_capacity(1 + varint_len(chunks.len()) + body_len));
+    let mut w = W(Vec::with_capacity(1 + varint_len(ranges.len()) + scratch.0.len()));
     w.0.push(VERSION);
-    w.n(chunks.len());
-    for chunk in chunks.iter().rev() {
-        w.0.extend_from_slice(chunk);
+    w.n(ranges.len());
+    for &(start, end) in ranges.iter().rev() {
+        w.0.extend_from_slice(&scratch.0[start..end]);
     }
     w.0
 }

@@ -257,6 +257,9 @@ impl App {
     }
 
     pub(crate) fn finish_tail_change(&mut self, tx: &mut Tx) {
+        if matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::None) {
+            return;
+        }
         let TailChange::Live { route, from } = std::mem::take(self.kernel.slots.get_mut(&TAIL_CHANGE)) else { return };
         let Route::Session { id, .. } = &route else { return };
         // Only a step the drop left open is a gap: `UNSEEN` alone marks none yet.

@@ -47,21 +47,38 @@ fn from_restore_route(route: RestoreRoute) -> Route {
 }
 
 impl RestoreHost for App {
-    fn restore(&self) -> &Restore {
-        self.kernel.slots.get(&RESTORE)
+    fn restore(&self) -> &Restore { self.kernel.slots.get(&RESTORE) }
+
+    fn restore_mut(&mut self) -> &mut Restore { self.kernel.slots.get_mut(&RESTORE) }
+
+    fn restore_versions(&self) -> Option<RestoreVersions> {
+        let slots = &self.kernel.slots;
+        Some(RestoreVersions {
+            route: rune::Tracked::version(&self.route),
+            tabs: rune::Tracked::version(&self.tabs),
+            home_return: rune::Tracked::version(&self.gestures.home_return_tab),
+            composer: rune::Tracked::version(&self.composer),
+            attach: rune::Tracked::version(self.composer_ext.attach.queue_tracked()),
+            sidebar_open: rune::Tracked::version(&self.sidebar_open),
+            sidebar_w: rune::Tracked::version(&self.sidebar_w),
+            closed: rune::Tracked::version(&self.gestures.closed),
+            project_state: self.project_state.state_version(),
+            side: slots.version(&crate::panels::SIDE),
+            restore: slots.version(&RESTORE),
+            add_menu: slots.version(&crate::add_menu::ADD_MENU),
+            quote: slots.version(&crate::quote::QUOTE),
+            home_state: slots.version(&crate::projects::HOME_STATE),
+            settings_screen: slots.version(&crate::settings::SETTINGS_SCREEN),
+            settings_pages: slots.version(&crate::settings::SETTINGS_PAGES),
+            sessions: rune::Tracked::version(&self.sessions),
+            checkout: self.checkout.version(),
+            launch: rune::Tracked::version(&self.launch),
+            hydrated: slots.untracked(&RESTORE).hydrated(),
+        })
     }
 
-    fn restore_mut(&mut self) -> &mut Restore {
-        self.kernel.slots.get_mut(&RESTORE)
-    }
-
-    fn kept_places(&self) -> &places::Kept {
-        self.kernel.slots.get(&KEPT_PLACES)
-    }
-
-    fn kept_places_mut(&mut self) -> &mut places::Kept {
-        self.kernel.slots.get_mut(&KEPT_PLACES)
-    }
+    fn kept_places(&self) -> &places::Kept { self.kernel.slots.get(&KEPT_PLACES) }
+    fn kept_places_mut(&mut self) -> &mut places::Kept { self.kernel.slots.get_mut(&KEPT_PLACES) }
 
     fn window_id(&self) -> &str {
         &self.window.id
@@ -154,11 +171,7 @@ impl RestoreHost for App {
         self.gestures.closed.drafts_json()
     }
 
-    fn closed_tabs_stamp(&self) -> u64 {
-        let mut h = DefaultHasher::new();
-        self.gestures.closed.hash(&mut h);
-        h.finish()
-    }
+    fn closed_tabs_stamp(&self) -> u64 { rune::Tracked::version(&self.gestures.closed) }
 
     fn composer(&self) -> &TextEdit {
         &self.composer
@@ -313,25 +326,10 @@ impl RestoreHost for App {
         self.project_state.customize.to_json()
     }
 
-    fn sidebar_view_stamp(&self) -> u64 {
-        let mut h = DefaultHasher::new();
-        self.project_state.customize.stamp(&mut h);
-        h.finish()
-    }
-
-    fn restore_sidebar_recent(&mut self, value: &Value) {
-        self.project_state.recent.restore(value);
-    }
-
-    fn sidebar_recent_json(&self) -> Value {
-        self.project_state.recent.to_json()
-    }
-
-    fn sidebar_recent_pins_stamp(&self) -> u64 {
-        let mut h = DefaultHasher::new();
-        self.project_state.recent.pins.hash(&mut h);
-        h.finish()
-    }
+    fn sidebar_view_stamp(&self) -> u64 { self.project_state.state_version() }
+    fn restore_sidebar_recent(&mut self, value: &Value) { self.project_state.recent.restore(value); }
+    fn sidebar_recent_json(&self) -> Value { self.project_state.recent.to_json() }
+    fn sidebar_recent_pins_stamp(&self) -> u64 { self.project_state.state_version() }
 
     fn settings_open(&self) -> bool {
         App::settings_open(self)
@@ -444,13 +442,13 @@ impl RestoreHost for App {
     fn places_stamp(&self) -> Option<(u64, u64, u64, u64, bool)> {
         let ends = rune::Tracked::untracked(&self.timeline_fx.ends);
         let shown = match rune::Tracked::untracked(&self.route) { Route::Session { id, .. } => Some(id.as_str()), _ => None };
-        let any_detached = rune::Tracked::untracked(&self.tabs).iter().filter(|t| !t.is_draft()).map(|t| t.id.as_str()).chain(shown).any(|id| !ends.at_end(id));
+        let shown_detached = shown.is_some_and(|id| !ends.at_end(id));
         Some((
             rune::Tracked::version(&self.route),
             rune::Tracked::version(&self.tabs),
             rune::Tracked::version(&self.timeline_fx.ends),
             rune::Tracked::version(&self.timeline_fx.expanded),
-            any_detached,
+            shown_detached,
         ))
     }
 
@@ -496,11 +494,7 @@ impl RestoreHost for App {
         self.kernel.slots.get(&crate::panels::SIDE).to_json_where(pred)
     }
 
-    fn side_stamp(&self) -> u64 {
-        let mut h = DefaultHasher::new();
-        self.kernel.slots.get(&crate::panels::SIDE).stamp_hash(&mut h);
-        h.finish()
-    }
+    fn side_stamp(&self) -> u64 { self.kernel.slots.version(&crate::panels::SIDE) }
 
     fn load_persisted_terminals(&mut self, server: &str) {
         App::load_persisted_terminals(self, server);

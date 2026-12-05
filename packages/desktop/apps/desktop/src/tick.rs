@@ -242,6 +242,8 @@ pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
     let scheduler = s.kernel.scheduler.clone();
     scheduler.run_visibility(s, shown, tx);
     if !shown && s.persists() {
+        let _ = s.show_draft();
+        let _ = s.hydrate_restore();
         s.poll_restore();
         s.poll_preview(true);
         launch::saved_list::save(s);

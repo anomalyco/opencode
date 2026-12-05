@@ -11,6 +11,7 @@
 //! the other calls, the launch, the health probe and the OS say steps it; the header reads it.
 //! Desktop shows nothing while a server is away; the header label is Kit's (`motion_gate` ALLOW).
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -151,6 +152,8 @@ pub struct Links {
     catch_up: HashMap<ServerId, CatchUp>,
     /// Subagents whose pages were asked for again after a reconnect, by server.
     refreshing: HashMap<ServerId, HashSet<String>>,
+    /// Cached `(health_ver, runtime_ver, checkout_ver, launch_ver, links_ver)` for `probed()`.
+    probe_stamp: Cell<Option<(u64, u64, u64, u64, u64)>>,
 }
 
 impl Links {
@@ -315,6 +318,15 @@ enum Probe {
 /// change. A probe that finds nothing doesn't outvote a stream that's up.
 fn probed(s: &mut App, tx: &mut Tx) -> bool {
     use crate::view::server_unavailable::{self as unavailable, Cover};
+    let health_ver = crate::servers::health::version();
+    let runtime_ver = crate::servers::runtime::version();
+    let checkout_ver = s.checkout.version();
+    let launch_ver = rune::Tracked::version(&s.launch);
+    let links_ver = rune::Tracked::version(&s.services.server_links);
+    let stamp = (health_ver, runtime_ver, checkout_ver, launch_ver, links_ver);
+    if rune::Tracked::untracked(&s.services.server_links).probe_stamp.get() == Some(stamp) {
+        return false;
+    }
     let now = *s.clock;
     let mut changed = false;
     let active_key = crate::servers::runtime::active(s).clone();
@@ -351,6 +363,14 @@ fn probed(s: &mut App, tx: &mut Tx) -> bool {
         s.services.server_links.heard.insert(server.clone(), probe);
         changed |= step_link(s, &server, event, tx);
     }
+    let after = (
+        crate::servers::health::version(),
+        crate::servers::runtime::version(),
+        s.checkout.version(),
+        rune::Tracked::version(&s.launch),
+        rune::Tracked::version(&s.services.server_links),
+    );
+    rune::Tracked::untracked(&s.services.server_links).probe_stamp.set(Some(after));
     changed
 }
 

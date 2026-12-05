@@ -11,7 +11,9 @@
 //! history with it. A closed tab or window keeps its draft's words for reopening, and its
 //! history only for the rest of the run.
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use opencode_kit::servers::TabKey;
@@ -49,11 +51,15 @@ pub struct Kept {
     drafts: HashMap<String, Draft>,
     /// The shown draft's change waiting to hold still, and since when.
     candidate: Settle<(String, u64)>,
-    /// What the shown draft's print was last taken from (`print`).
-    print: Option<Print>,
+    /// What the shown draft's print was last taken from (`print`); interior-mutable so
+    /// keystrokes and caret moves never bump the `RESTORE` tracked slot until an undo save fires.
+    print: RefCell<Option<Print>>,
+    print_seq: Cell<u64>,
     /// Histories a worker turned into JSON, waiting to be stored: each with the write it was
     /// (`sent`), so one a draft dropped since isn't stored after all.
     done: Arc<Mutex<Vec<DoneHistory>>>,
+    /// Lock-free flag set after pushing into `done`.
+    has_done: Arc<AtomicBool>,
     /// Per undo document: the newest write sent to a worker and not stored yet.
     sent: HashMap<String, u64>,
     writes: u64,
@@ -79,14 +85,45 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
     if !host.persists() || host.window_id().is_empty() || host.composer().is_secure() {
         return;
     }
+    // Borrowed fast path before cloning `shown` or formatting `undo_document`.
+    let draft_state = {
+        let r = host.restore();
+        let Some(key) = r.shown.as_deref() else { return };
+        let state = r.undo.drafts.get(key).copied();
+        let composer = host.composer();
+        let len = composer.history_len();
+        let version = host.composer_version();
+        let restored = matches!(state, Some(Draft::Empty | Draft::Written { .. }));
+        if restored {
+            let idle = r.undo.candidate.is_idle();
+            match state {
+                Some(Draft::Empty) if len == (0, 0) && idle => return,
+                Some(Draft::Written { len: wl, .. }) if len == (0, 0) && wl == (0, 0) && idle => return,
+                Some(Draft::Written { len: wl, print: wp }) => {
+                    let cached = r.undo.print.borrow().as_ref().filter(|p| p.key == key && p.version == version).map(|p| p.id);
+                    if let Some(pid) = cached {
+                        if pid == wp && idle {
+                            return;
+                        }
+                        if pid != wp && wl == len
+                            && let Some(at) = r.undo.candidate.wake_if(|(k, pr)| k.as_str() == key && *pr == pid, now, SETTLE)
+                        {
+                            return tx.wake_at(at);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        state
+    };
     let Some(key) = host.restore().shown.clone() else { return };
-    let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
-    let restored = matches!(
-        host.restore().undo.drafts.get(&key),
-        Some(Draft::Empty | Draft::Written { .. })
-    );
-    if !restored && !take_back_history(host, &key, &doc) {
-        return;
+    let restored = matches!(draft_state, Some(Draft::Empty | Draft::Written { .. }));
+    if !restored {
+        let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
+        if !take_back_history(host, &key, &doc) {
+            return;
+        }
     }
     let len = host.composer().history_len();
     let p = print(host, &key);
@@ -115,25 +152,27 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
             SettleEffect::None => return,
         }
     }
+    let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
     // The JSON (the document, and the newest step however large) is made on a worker: a
     // 1.7 MB paste's history took 2-3 ms of the frame that closed its step. The field's copy
     // shares its steps, so only its words are copied here.
     let edit = host.composer().clone();
     let waker = host.waker();
-    let (write, done) = {
+    let (write, done, has_done) = {
         let kept = &mut host.restore_mut().undo;
         kept.writes += 1;
         let write = kept.writes;
         kept.sent.insert(doc.clone(), write);
         kept.drafts.insert(key, Draft::Written { len, print: p });
         kept.candidate.step(SettleEvent::Matched);
-        (write, kept.done.clone())
+        (write, kept.done.clone(), kept.has_done.clone())
     };
     host.run_background(Box::new(move || {
         let value = edit.history_json(STEPS, BYTES).map(|v| v.to_string());
         if let Ok(mut d) = done.lock() {
             d.push((doc, write, value));
         }
+        has_done.store(true, Ordering::Release);
         if let Some(w) = waker {
             w();
         }
@@ -143,6 +182,9 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
 /// Stores the histories workers finished, each unless its draft was dropped or written again
 /// since it was sent.
 fn store_done_histories(host: &mut dyn RestoreHost) {
+    if !host.restore().undo.has_done.swap(false, Ordering::AcqRel) {
+        return;
+    }
     let done = std::mem::take(&mut *host.restore().undo.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
     if done.is_empty() {
         return;
@@ -156,25 +198,23 @@ fn store_done_histories(host: &mut dyn RestoreHost) {
 }
 
 /// The shown draft's print: the same while its step counts, selection and words are.
-fn print(host: &mut dyn RestoreHost, key: &str) -> u64 {
+fn print(host: &dyn RestoreHost, key: &str) -> u64 {
     let version = host.composer_version();
-    let (len, range) = (host.composer().history_len(), host.composer().range());
-    let hit = match &host.restore().undo.print {
-        Some(p) if p.key == key && p.version == version => Some((p.id, false)),
-        Some(p) if p.key == key && p.len == len && p.range == range && p.text == host.composer().text => Some((p.id, true)),
-        _ => None,
-    };
-    if let Some((id, bump)) = hit {
-        if bump && let Some(p) = &mut host.restore_mut().undo.print {
+    let composer = host.composer();
+    let (len, range) = (composer.history_len(), composer.range());
+    let kept = &host.restore().undo;
+    let mut slot = kept.print.borrow_mut();
+    match slot.as_mut() {
+        Some(p) if p.key == key && p.version == version => return p.id,
+        Some(p) if p.key == key && p.len == len && p.range == range && p.text == composer.text => {
             p.version = version;
+            return p.id;
         }
-        return id;
+        _ => {}
     }
-    let text = host.composer().text.clone();
-    let kept = &mut host.restore_mut().undo;
-    kept.writes += 1;
-    let id = kept.writes;
-    kept.print = Some(Print { key: key.to_owned(), version, len, range, text, id });
+    let id = kept.print_seq.get() + 1;
+    kept.print_seq.set(id);
+    *slot = Some(Print { key: key.to_owned(), version, len, range, text: composer.text.clone(), id });
     id
 }
 

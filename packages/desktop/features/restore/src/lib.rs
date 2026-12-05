@@ -47,12 +47,12 @@ pub use persist::{draft_document_of, draft_documents, draft_tab_key, poll_restor
 pub use places::{Kept as KeptPlaces, land_place, poll_places, restore_places};
 pub use preview::{Previews, encode as encode_preview, poll_preview, preview_place, stamp as preview_stamp};
 pub use state::{
-    Hydration, InboxUi, OrganizeState, Restore, RestoreRoute, RestoreTab, StorageNotice, WorkingPlacement, draft_key, organize_json,
-    parse_organize,
+    Hydration, InboxUi, OrganizeState, Restore, RestoreRoute, RestoreTab, RestoreVersions, StorageNotice, WorkingPlacement, draft_key,
+    organize_json, parse_organize,
 };
 pub use undo::{Kept as KeptUndo, poll_undo, undo_document};
 
-use persist::{closed_json, note_written, restore_stamp};
+use persist::{closed_json, hot_side_hash, note_written, restore_stamp};
 use state::Written;
 
 /// The app-wide keys Desktop keeps the sidebar's and the inbox's state in.
@@ -199,12 +199,19 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
     if let Some(side) = &doc.side {
         host.restore_mut().written.keys.insert("side", side.clone());
     }
-    let stamp = restore_stamp(host);
-    host.restore_mut().stamp = Some(stamp);
+    let initial_hot = hot_side_hash(&host.tabs(), &host.route());
+    if let Some(versions) = host.restore_versions() {
+        let r = host.restore();
+        r.versions.set(Some(versions));
+        r.hot_side_hash.set(Some(initial_hot));
+    } else {
+        let stamp = restore_stamp(host);
+        host.restore_mut().stamp = Some(stamp);
+    }
     if skipped_session {
         let r = host.restore_mut();
         r.written.keys.remove("lastActiveUrl");
-        r.stamp = None;
+        r.invalidate_stamp();
     }
     if host.storage_is_ready() {
         hydrate_restore(host);
@@ -308,7 +315,7 @@ pub fn hydrate_restore(host: &mut dyn RestoreHost) -> bool {
         r.written.keys.insert("rune.closedDrafts", closed_drafts);
         r.written.keys.insert("side.rest", raw["side.rest"].clone());
         // The next poll compares every row with what's stored (writes only what differs).
-        r.stamp = None;
+        r.invalidate_stamp();
     }
     let (ready, pending) = doc::window_drafts(host);
     take_drafts(host, &ready);
@@ -360,6 +367,8 @@ pub fn save_on_close(host: &mut dyn RestoreHost) {
     // A delete waiting on this window's toast goes now: the toast goes with the window.
     host.commit_pending_undos();
     if host.persists() {
+        let _ = show_draft(host);
+        hydrate_restore(host);
         poll_restore(host);
         preview::poll_preview(host, true);
         host.flush_persisted_terminals();
@@ -375,6 +384,8 @@ pub fn save_on_quit(host: &mut dyn RestoreHost) {
     // A delete waiting on this window's toast goes now.
     host.commit_pending_undos();
     if host.persists() {
+        let _ = show_draft(host);
+        hydrate_restore(host);
         poll_restore(host);
         preview::poll_preview(host, true);
         host.flush_persisted_terminals();

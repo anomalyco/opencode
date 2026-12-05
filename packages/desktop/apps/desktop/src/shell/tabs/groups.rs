@@ -24,6 +24,8 @@ pub static TAB_GROUPS: Slot<TabGroupsState> = Slot::new();
 pub struct GroupLayout {
     pub rects: RefCell<HashMap<String, [f32; 4]>>,
     pub tearing: Cell<bool>,
+    seen_tabs_ver: Cell<Option<u64>>,
+    seen_current_ver: Cell<Option<(u64, u64, u64, u64)>>,
 }
 
 pub static LAYOUT: Slot<GroupLayout> = Slot::new();
@@ -89,10 +91,15 @@ pub fn restore(s: &mut App) {
     let doc = crate::storage::json(&ns, ROW).map(|v| Doc::from_json(&v)).unwrap_or_default();
     let keys: Vec<String> = s.tabs.iter().map(tab_key).collect();
     let cur = s.current_tab();
+    let tabs_ver = rune::Tracked::version(&s.tabs);
+    let cur_ver = (rune::Tracked::version(&s.route), tabs_ver, rune::Tracked::version(&s.sessions), s.checkout.version());
     let st = state_mut(s);
     st.doc = doc;
     st.seen_tabs = keys;
     st.seen_current = cur;
+    let layout = s.kernel.slots.untracked(&LAYOUT);
+    layout.seen_tabs_ver.set(Some(tabs_ver));
+    layout.seen_current_ver.set(Some(cur_ver));
 }
 
 fn save(s: &App) {
@@ -277,21 +284,26 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    let keys: Vec<String> = s.tabs.iter().map(tab_key).collect();
-    let st = s.kernel.slots.untracked(&TAB_GROUPS);
-    if keys != st.seen_tabs {
-        let reconciled = model::reconcile(&st.seen_tabs, &keys, &st.doc.manual_assignments);
-        state_mut(s).seen_tabs = keys.clone();
-        changed = true;
-        if let Some(assignments) = reconciled {
-            update(s, |d| {
-                d.manual_groups = model::prune_empty(&d.manual_groups, &assignments);
-                d.manual_assignments = assignments;
-            });
+    let tabs_ver = rune::Tracked::version(&s.tabs);
+    if s.kernel.slots.untracked(&LAYOUT).seen_tabs_ver.get() != Some(tabs_ver) {
+        let keys: Vec<String> = s.tabs.iter().map(tab_key).collect();
+        let st = s.kernel.slots.untracked(&TAB_GROUPS);
+        if keys != st.seen_tabs {
+            let reconciled = model::reconcile(&st.seen_tabs, &keys, &st.doc.manual_assignments);
+            state_mut(s).seen_tabs = keys.clone();
+            changed = true;
+            if let Some(assignments) = reconciled {
+                update(s, |d| {
+                    d.manual_groups = model::prune_empty(&d.manual_groups, &assignments);
+                    d.manual_assignments = assignments;
+                });
+            }
+            if on(s) {
+                canonicalize_now(s);
+            }
         }
-        if on(s) {
-            canonicalize_now(s);
-        }
+        let after_tabs_ver = rune::Tracked::version(&s.tabs);
+        s.kernel.slots.untracked(&LAYOUT).seen_tabs_ver.set(Some(after_tabs_ver));
     }
 
     let focused = match &s.kernel.slots.untracked(&TAB_GROUPS).rename {
@@ -304,13 +316,22 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
-    let current = s.current_tab();
-    if s.kernel.slots.untracked(&TAB_GROUPS).seen_current != current {
-        state_mut(s).seen_current = current.clone();
-        if on(s) {
-            expand_current(s, current.as_deref());
+    let cur_ver = (
+        rune::Tracked::version(&s.route),
+        rune::Tracked::version(&s.tabs),
+        rune::Tracked::version(&s.sessions),
+        s.checkout.version(),
+    );
+    if s.kernel.slots.untracked(&LAYOUT).seen_current_ver.get() != Some(cur_ver) {
+        let current = s.current_tab();
+        if s.kernel.slots.untracked(&TAB_GROUPS).seen_current != current {
+            state_mut(s).seen_current = current.clone();
+            if on(s) {
+                expand_current(s, current.as_deref());
+            }
+            changed = true;
         }
-        changed = true;
+        s.kernel.slots.untracked(&LAYOUT).seen_current_ver.set(Some(cur_ver));
     }
     if remember_auto(s) {
         changed = true;

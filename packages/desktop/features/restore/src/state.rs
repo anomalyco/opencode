@@ -1,6 +1,7 @@
 //! Pure restoration state, route/tab/notice DTOs, inbox disclosures, and organized-sidebar
 //! serialization for `opencode-feature-restore`.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -202,6 +203,32 @@ pub fn parse_inbox_server_cutoffs(v: &Value) -> Option<BTreeMap<String, i64>> {
     Some(map)
 }
 
+/// Cheap monotonic version tuple read per poll so [`crate::poll_restore`] skips hashing and
+/// sorting on idle frames and rebuilds only the dirty persistence groups when something changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RestoreVersions {
+    pub route: u64,
+    pub tabs: u64,
+    pub home_return: u64,
+    pub composer: u64,
+    pub attach: u64,
+    pub sidebar_open: u64,
+    pub sidebar_w: u64,
+    pub closed: u64,
+    pub project_state: u64,
+    pub side: u64,
+    pub restore: u64,
+    pub add_menu: u64,
+    pub quote: u64,
+    pub home_state: u64,
+    pub settings_screen: u64,
+    pub settings_pages: u64,
+    pub sessions: u64,
+    pub checkout: u64,
+    pub launch: u64,
+    pub hydrated: bool,
+}
+
 /// The rows this window last wrote (or read): its keys and each draft's document by tab key.
 #[derive(Default)]
 pub(crate) struct Written {
@@ -242,6 +269,11 @@ pub struct Restore {
     /// What each row was last written as, so a change writes only the rows it changed.
     pub(crate) written: Written,
     pub(crate) stamp: Option<u64>,
+    /// Last seen monotonic version tuple from `RestoreHost::restore_versions` (`Cell` so recording
+    /// post-write versions never bumps the `RESTORE` tracked slot).
+    pub(crate) versions: Cell<Option<RestoreVersions>>,
+    /// Order-independent hash of the last open-tab + routed-session ID set used for `side`/`side.rest`.
+    pub(crate) hot_side_hash: Cell<Option<u64>>,
     /// Whether the window has what the boot didn't hold: its closed tabs and other drafts.
     pub(crate) hydration: Hydration,
     pub(crate) previews: preview::Previews,
@@ -268,6 +300,13 @@ impl Restore {
     /// Saved closed-tab entries this build could not decode, preserved on write.
     pub fn unread_closed(&self) -> &[Value] {
         &self.unread_closed
+    }
+
+    /// Forces the next [`crate::poll_restore`] to re-check every persistence group.
+    pub(crate) fn invalidate_stamp(&mut self) {
+        self.stamp = None;
+        self.versions.set(None);
+        self.hot_side_hash.set(None);
     }
 
     /// The drafts whose blob files are still on their way from storage.

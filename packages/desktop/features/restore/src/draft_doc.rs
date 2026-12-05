@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use opencode_kit::client::PathAttachment;
@@ -28,6 +29,8 @@ pub struct Blobs {
     asked: HashSet<usize>,
     /// Answers from the storage thread, for the next poll.
     arrived: Arc<Mutex<Vec<Arrival>>>,
+    /// Lock-free flag set after pushing into `arrived` so idle polls skip locking the mutex.
+    has_arrived: Arc<AtomicBool>,
     /// Restored files whose bytes are still on their way, by draft key: their entries as stored.
     pending: HashMap<String, Vec<Value>>,
     /// Grows when what the drafts' documents name changes (an id known, a file in).
@@ -195,16 +198,17 @@ pub(crate) fn read_draft_files(host: &mut dyn RestoreHost, key: &str, stored: Ve
     if stored.is_empty() {
         return;
     }
-    let arrived = {
+    let (arrived, has_arrived) = {
         let blobs = &mut host.restore_mut().blobs;
         blobs.pending.insert(key.to_owned(), stored.clone());
-        blobs.arrived.clone()
+        (blobs.arrived.clone(), blobs.has_arrived.clone())
     };
     let wake = host.waker();
     let key = key.to_owned();
     host.with_storage(Box::new(move |s| {
         for entry in stored {
-            let (arrived, wake, draft) = (arrived.clone(), wake.clone(), key.clone());
+            let (arrived, has_arrived, wake, draft) =
+                (arrived.clone(), has_arrived.clone(), wake.clone(), key.clone());
             let id = entry["blob"]["id"].as_str().unwrap_or_default().to_owned();
             s.documents().get_blob(
                 &id,
@@ -218,6 +222,7 @@ pub(crate) fn read_draft_files(host: &mut dyn RestoreHost, key: &str, stored: Ve
                         })
                     });
                     arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Arrival::Read { draft, entry, file });
+                    has_arrived.store(true, Ordering::Release);
                     if let Some(w) = wake {
                         w();
                     }
@@ -243,21 +248,25 @@ pub fn poll_draft_files(host: &mut dyn RestoreHost) -> bool {
     if !fresh.is_empty() {
         let wake = host.waker();
         for bytes in fresh {
-            let arrived = {
+            let (arrived, has_arrived) = {
                 let blobs = &mut host.restore_mut().blobs;
                 blobs.asked.insert(address(&bytes));
-                blobs.arrived.clone()
+                (blobs.arrived.clone(), blobs.has_arrived.clone())
             };
             let wake = wake.clone();
             host.with_storage(Box::new(move |s| {
                 let (at, weak) = (address(&bytes), Arc::downgrade(&bytes));
                 let id = s.documents().put_blob(bytes);
                 arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Arrival::Stored { at, bytes: weak, id });
+                has_arrived.store(true, Ordering::Release);
                 if let Some(w) = wake {
                     w();
                 }
             }));
         }
+    }
+    if !host.restore().blobs.has_arrived.swap(false, Ordering::AcqRel) {
+        return false;
     }
     let arrived = std::mem::take(&mut *host.restore().blobs.arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
     if arrived.is_empty() {

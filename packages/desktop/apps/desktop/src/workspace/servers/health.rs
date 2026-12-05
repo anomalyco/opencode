@@ -82,11 +82,13 @@ struct Runtime {
     /// `retry` callers whose every probe answered, until they ask ([`resolved`]).
     resolved: HashSet<u64>,
     version: u64,
+    /// Last `(servers::version, server_sources::version, runtime::sidecar_stamp, source_ver)` synced.
+    registry_stamp: Option<(u64, u64, u64, u64)>,
 }
 
 impl Default for Runtime {
     fn default() -> Self {
-        Runtime { state: health::State::default(), timer: Timer::Stopped, inputs: Vec::new(), conns: HashMap::new(), hostnames: HashMap::new(), homes: HashMap::new(), answers: channel(), waiters: 0, resolved: HashSet::new(), version: 0 }
+        Runtime { state: health::State::default(), timer: Timer::Stopped, inputs: Vec::new(), conns: HashMap::new(), hostnames: HashMap::new(), homes: HashMap::new(), answers: channel(), waiters: 0, resolved: HashSet::new(), version: 0, registry_stamp: None }
     }
 }
 
@@ -183,17 +185,28 @@ pub fn poll(s: &App, tx: &mut Tx) -> bool {
         return false;
     }
     let before = version();
-    let entries = super::registry::list(s);
-    let inputs: Vec<Input> = entries.iter().map(|e| Input::of(&e.conn)).collect();
-    let synced = HEALTH.with_borrow_mut(|h| {
-        h.conns = entries.into_iter().map(|e| (e.key(), e.conn)).collect();
-        if h.inputs == inputs {
-            return None;
-        }
-        let prev = shown(h);
-        h.inputs = inputs.clone();
-        Some((prev, health::step(&mut h.state, Event::ServersSynced(inputs))))
-    });
+    let reg_stamp = (
+        super::version(),
+        crate::plugin_host::server_sources::version(),
+        super::runtime::sidecar_stamp(),
+        rune::Tracked::version(&s.source),
+    );
+    let synced = if HEALTH.with_borrow(|h| h.registry_stamp == Some(reg_stamp)) {
+        None
+    } else {
+        let entries = super::registry::list(s);
+        let inputs: Vec<Input> = entries.iter().map(|e| Input::of(&e.conn)).collect();
+        HEALTH.with_borrow_mut(|h| {
+            h.registry_stamp = Some(reg_stamp);
+            if h.inputs == inputs {
+                return None;
+            }
+            h.conns = entries.into_iter().map(|e| (e.key(), e.conn)).collect();
+            let prev = shown(h);
+            h.inputs = inputs.clone();
+            Some((prev, health::step(&mut h.state, Event::ServersSynced(inputs))))
+        })
+    };
     if let Some((prev, fx)) = synced {
         run(s, prev, fx, tx);
     }
@@ -221,6 +234,12 @@ pub fn poll(s: &App, tx: &mut Tx) -> bool {
                 let prev = shown(h);
                 h.conns = entries.into_iter().map(|e| (e.key(), e.conn)).collect();
                 h.inputs = inputs.clone();
+                h.registry_stamp = Some((
+                    super::version(),
+                    crate::plugin_host::server_sources::version(),
+                    super::runtime::sidecar_stamp(),
+                    rune::Tracked::version(&s.source),
+                ));
                 (prev, health::step(&mut h.state, Event::ServersSynced(inputs)))
             });
             run(s, prev, fx, tx);

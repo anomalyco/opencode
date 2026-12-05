@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use opencode_kit::client::{AutomationEndpoint, Server};
 use opencode_kit::model::{AutomationAction, AutomationInfo, AutomationStatus};
@@ -17,6 +18,19 @@ use super::{AUTOMATIONS, DeleteModal};
 const RUNNING_INTERVAL_SECS: f64 = 1.0;
 const OPEN_INTERVAL_SECS: f64 = 5.0;
 const BG_INTERVAL_SECS: f64 = 30.0;
+
+/// Input version stamp gating background Automations polling when the surface is closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BgPollStamp {
+    runtime: u64,
+    sidecar: u64,
+    route: u64,
+    tabs: u64,
+    sessions: u64,
+    checkout: u64,
+    default_dir: u64,
+    slot: u64,
+}
 
 /// Explicit timer-arming state machine for automations polling so each due deadline is
 /// scheduled once instead of pushing a fresh relative `wake_after` on every poll (which creates a
@@ -307,10 +321,10 @@ pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
     }
     let Some(server) = st.servers.get(&entry.server).and_then(|v| v.server.clone()) else { return };
     let (srv_key, id, key) = (entry.server.clone(), entry.row.id.clone(), entry.key.clone());
-    let results = {
+    let (results, has_results) = {
         let st = s.kernel.slots.get_mut(&AUTOMATIONS);
         st.mutate = MutatePhase::Pending { key, op };
-        Arc::clone(&st.results)
+        (Arc::clone(&st.results), Arc::clone(&st.has_results))
     };
     let waker = (*s.waker).clone();
     if rune::task::spawn("automation-mutate", move || {
@@ -323,6 +337,7 @@ pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
         if let Ok(mut q) = results.lock() {
             q.push(BgResult::Mutated { server: srv_key, id, op, res });
         }
+        has_results.store(true, Ordering::Release);
         if let Some(w) = waker {
             w();
         }
@@ -369,8 +384,13 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 
     let landed: Vec<BgResult> = {
         let st = s.kernel.slots.untracked(&AUTOMATIONS);
-        st.results.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+        if st.has_results.swap(false, Ordering::AcqRel) {
+            st.results.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+        } else {
+            Vec::new()
+        }
     };
+    let any_landed = !landed.is_empty();
     for msg in landed {
         match msg {
             BgResult::List { server, res } => {
@@ -463,7 +483,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         let st = s.kernel.slots.untracked(&AUTOMATIONS);
         (st.servers.values().any(|srv| !srv.rows.is_empty()), st.selected.is_some(), st.fixture_mode)
     };
-    if any_rows && (open || changed || has_sel) {
+    if any_rows && (open || changed) {
         let all = entries(s);
         let filtered = filtered_entries(s, &all);
         let want_sel = selected_entry(s, &filtered).map(|e| e.key);
@@ -477,8 +497,28 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
 
     if fixture_mode {
-        s.kernel.slots.untracked(&AUTOMATIONS).wake.set(PollWake::Idle);
+        let st = s.kernel.slots.untracked(&AUTOMATIONS);
+        st.wake.set(PollWake::Idle);
+        st.bg_stamp.set(None);
         return changed;
+    }
+    let bg_stamp_now = |s: &App| BgPollStamp {
+        runtime: crate::servers::runtime::version(),
+        sidecar: crate::servers::runtime::sidecar_stamp(),
+        route: rune::Tracked::version(&s.route),
+        tabs: rune::Tracked::version(&s.tabs),
+        sessions: rune::Tracked::version(&s.sessions),
+        checkout: s.checkout.version(),
+        default_dir: rune::Tracked::version(&s.default_dir),
+        slot: s.kernel.slots.version(&AUTOMATIONS),
+    };
+    let bg_stamp = bg_stamp_now(s);
+    if !open && !changed && !any_landed {
+        let st = s.kernel.slots.untracked(&AUTOMATIONS);
+        let due_passed = matches!(st.wake.get(), PollWake::Armed { due } if now + 1e-6 >= due);
+        if !due_passed && st.bg_stamp.get() == Some(bg_stamp) {
+            return false;
+        }
     }
     let listed = crate::servers::runtime::listed();
     // Poll faster while a run is in progress so its output appears soon after it finishes (`opencode#68521`).
@@ -603,17 +643,23 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    let mut spawn_failed = false;
     if !to_fetch.is_empty() || !to_check_cmd.is_empty() {
-        let results = Arc::clone(&s.kernel.slots.untracked(&AUTOMATIONS).results);
+        let (results, has_results) = {
+            let st = s.kernel.slots.untracked(&AUTOMATIONS);
+            (Arc::clone(&st.results), Arc::clone(&st.has_results))
+        };
         let waker = s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone());
 
         for (key, server) in to_fetch {
-            let (results, waker, key_back) = (Arc::clone(&results), waker.clone(), key.clone());
+            let (results, has_results, waker, key_back) =
+                (Arc::clone(&results), Arc::clone(&has_results), waker.clone(), key.clone());
             if rune::task::spawn("automations-list", move || {
                 let res = server.list_automations().map_err(|e| e.to_string());
                 if let Ok(mut q) = results.lock() {
                     q.push(BgResult::List { server: key, res });
                 }
+                has_results.store(true, Ordering::Release);
                 if let Some(w) = waker {
                     w();
                 }
@@ -622,16 +668,19 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             && let Some(srv) = s.kernel.slots.get_mut(&AUTOMATIONS).servers.get_mut(&key_back)
             {
                 srv.phase = FetchPhase::Idle;
+                spawn_failed = true;
             }
         }
 
         for (key, server, directory) in to_check_cmd {
-            let (results, waker, key_back, dir_back) = (Arc::clone(&results), waker.clone(), key.clone(), directory.clone());
+            let (results, has_results, waker, key_back, dir_back) =
+                (Arc::clone(&results), Arc::clone(&has_results), waker.clone(), key.clone(), directory.clone());
             if rune::task::spawn("automations-cmd", move || {
                 let offered = server.has_slash_command(&directory, "automation").unwrap_or(false);
                 if let Ok(mut q) = results.lock() {
                     q.push(BgResult::Command { server: key, directory, offered });
                 }
+                has_results.store(true, Ordering::Release);
                 if let Some(w) = waker {
                     w();
                 }
@@ -640,6 +689,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             && let Some(srv) = s.kernel.slots.get_mut(&AUTOMATIONS).servers.get_mut(&key_back)
             {
                 srv.commands.remove(&dir_back);
+                spawn_failed = true;
             }
         }
     }
@@ -667,6 +717,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         tx.wake_at(due);
     }
     st.wake.set(wake);
+    st.bg_stamp.set((!open && !spawn_failed).then(|| bg_stamp_now(s)));
 
     changed
 }

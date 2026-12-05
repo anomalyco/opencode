@@ -27,18 +27,43 @@ mod native {
     /// Seconds between two looks at what the list would show.
     const EVERY: f64 = 2.0;
 
-    /// When the jump list was last looked at (stored in `App::kernel.slots`).
+    type JumpStamp = (bool, u64, u64, u64, u64, u64);
+
+    /// When the jump list was last looked at and the input versions last emitted (stored in `App::kernel.slots`).
     #[derive(Default)]
-    struct JumpListClock(f64);
+    struct JumpListClock {
+        last: std::cell::Cell<f64>,
+        stamp: std::cell::Cell<Option<JumpStamp>>,
+    }
 
     static JUMP_LIST_CLOCK: opencode_kernel::Slot<JumpListClock> = opencode_kernel::Slot::new();
 
     pub(super) fn poll(s: &mut App) {
-        let last = s.kernel.slots.try_untracked(&JUMP_LIST_CLOCK).map_or(0.0, |c| c.0);
-        if !s.live() || !s.persists() || !matches!(s.checkout.boot, crate::servers::runtime::Boot::Ready) || *s.clock - last < EVERY {
+        let now = *s.clock;
+        let last = s.kernel.slots.try_untracked(&JUMP_LIST_CLOCK).map_or(0.0, |c| c.last.get());
+        if !s.live() || !s.persists() || !matches!(s.checkout.boot, crate::servers::runtime::Boot::Ready) || now - last < EVERY {
             return;
         }
-        s.kernel.slots.get_or_default(&JUMP_LIST_CLOCK).0 = *s.clock;
+        let is_sidecar = crate::servers::runtime::active(s).is_sidecar();
+        let stamp: JumpStamp = (
+            is_sidecar,
+            rune::Tracked::version(&s.sessions),
+            rune::Tracked::version(&s.projects),
+            rune::Tracked::version(&s.project_state.used),
+            rune::Tracked::version(&s.recent_page),
+            rune::Tracked::version(&s.appearance_state.language),
+        );
+        if let Some(cell) = s.kernel.slots.try_untracked(&JUMP_LIST_CLOCK) {
+            cell.last.set(now);
+            if cell.stamp.get() == Some(stamp) {
+                return;
+            }
+            cell.stamp.set(Some(stamp));
+        } else {
+            let cell = s.kernel.slots.get_or_default(&JUMP_LIST_CLOCK);
+            cell.last.set(now);
+            cell.stamp.set(Some(stamp));
+        }
         // A run under a scratch root (`RUNE_DIRS_ROOT`) shares the installed app's identity unless it
         // took its own (`--app-id`), and leaves that list alone. Under its own, a pick carries the
         // root back (`--dirs-root`, which only debug builds read) so it reaches this run, not the

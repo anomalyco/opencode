@@ -170,7 +170,16 @@ pub fn preview_place(host: &mut dyn RestoreHost) {
 
 /// Keeps the shown session's preview current: when it settles, or (`now`) whatever it's doing,
 /// as the window hides, closes or quits.
+enum CopyWork {
+    Sync(Vec<u8>),
+    Async(Vec<Message>),
+}
+
 pub fn poll_preview(host: &mut dyn RestoreHost, now: bool) {
+    crate::copies::flush_encoded(host);
+    if host.active_session_id().is_none() {
+        return;
+    }
     let RestoreRoute::Session { server, id } = host.route() else { return };
     let (msg_stamp, turn, copy) = {
         let Some(t) = host.transcript(&id) else { return };
@@ -183,11 +192,15 @@ pub fn poll_preview(host: &mut dyn RestoreHost, now: bool) {
         // The session's copy for reading it later (`copies`), once it has settled.
         // A transcript that's still the boot record's two turns would overwrite a fuller copy.
         let cold = host.is_cold_transcript(&id);
-        let copy = (!busy && !cold && crate::copies::copy_due(host, &id, msg_stamp)).then(|| {
-            rune::marks::mark("state.copy.encode");
-            let bytes = crate::copies::encode(&t.messages);
-            rune::marks::mark("state.copy.encoded");
-            bytes
+        let copy = (!busy && !cold && crate::copies::copy_due(host, &id, msg_stamp, now)).then(|| {
+            if now {
+                rune::marks::mark("state.copy.encode");
+                let bytes = crate::copies::encode(&t.messages);
+                rune::marks::mark("state.copy.encoded");
+                CopyWork::Sync(bytes)
+            } else {
+                CopyWork::Async(crate::copies::encode_slice(&t.messages).to_vec())
+            }
         });
         // The place is read as the messages change and as the window hides, closes or quits; as
         // it moves, `preview_place` keeps up.
@@ -200,7 +213,9 @@ pub fn poll_preview(host: &mut dyn RestoreHost, now: bool) {
         (msg_stamp, turn, copy)
     };
     write_preview(host, server.as_str(), &id, msg_stamp, turn);
-    if let Some(bytes) = copy {
-        crate::copies::store_copy(host, &server, &id, msg_stamp, bytes);
+    match copy {
+        Some(CopyWork::Sync(bytes)) => crate::copies::store_copy(host, &server, &id, msg_stamp, bytes),
+        Some(CopyWork::Async(messages)) => crate::copies::queue_encode(host, server, id, msg_stamp, messages),
+        None => {}
     }
 }

@@ -10,7 +10,7 @@ pub mod tail;
 pub mod view;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use opencode_kit::client::{JobEndpoint, Server};
@@ -143,9 +143,10 @@ pub struct Shells {
 
 const FOLLOWABLE_KEPT: usize = 8;
 
-type FollowableKey = ((u32, u32, u32), String, String);
-
 struct FollowableEntry {
+    host_id: (u32, u32, u32),
+    scope: String,
+    session: String,
     version: u64,
     first_id: Option<String>,
     len: usize,
@@ -156,7 +157,7 @@ struct FollowableEntry {
 #[derive(Default)]
 struct FollowableCache {
     tick: u64,
-    entries: HashMap<FollowableKey, FollowableEntry>,
+    entries: Vec<FollowableEntry>,
 }
 
 impl Shells {
@@ -491,8 +492,16 @@ pub fn apply_reply(host: &mut dyn SubagentsHost, reply: SubagentReply) {
 /// Returns `true` iff the same session's visible capsule counts changed (including `0 <-> N`),
 /// letting the host opt the commit into `tx.animated()` across all SSE/poll/held-shell paths.
 pub fn sync_capsule(host: &dyn SubagentsHost, active_session: Option<&str>) -> bool {
+    let sh = host.shells();
     let now_counts = if host.background_activity_enabled() {
-        active_session.map_or((0, 0, 0), |id| crate::counts(host, id))
+        match active_session {
+            Some(id) if host.active_session_id() == Some(id) => {
+                let w = &sh.work;
+                (w.subagents.len(), w.scripts.len(), w.shells.len() + usize::from(activity::held(&sh.activity, w)))
+            }
+            Some(id) => crate::counts(host, id),
+            None => (0, 0, 0),
+        }
     } else {
         (0, 0, 0)
     };
@@ -601,77 +610,58 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
             })
             .collect()
     };
+    let resolve = |calls: &[(usize, usize)]| -> Vec<(String, String, bool)> {
+        calls
+            .iter()
+            .filter_map(|&(mi, pi)| match assistant_step(t.messages.get(mi)?)?.parts.get(pi)? {
+                Part::Tool { id, name, status, input, metadata, .. } => {
+                    let call = session_view::tools::Call { id, name, status, input, metadata };
+                    let (shell, live) = session_view::tools::shell_follow(&call, running)?;
+                    host.is_shell_console_open(&call).then(|| (shell.to_owned(), directory.to_owned(), live))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let Some(version) = host.transcript_version(id) else { return resolve(&scan(0)) };
     // Which calls could follow a shell is the transcript's to say: found once per version of it,
-    // keyed per window (`Shells::followable`) and `(host_cache_id, server_scope, session_id)` so
-    // multiple windows and tabs never ping-pong full-transcript scans.
-    let calls = match host.transcript_version(id) {
-        Some(version) => {
-            let key = (host.host_cache_id(), host.server_scope().to_owned(), id.to_owned());
-            let first_id = t.messages.first().map(Message::id);
-            let mut cache = host.shells().followable.borrow_mut();
-            cache.tick = cache.tick.wrapping_add(1);
-            let tick = cache.tick;
-            if let Some(entry) = cache.entries.get_mut(&key) {
-                entry.last_used = tick;
-                if entry.version == version && entry.len == t.messages.len() && entry.first_id.as_deref() == first_id {
-                    entry.calls.clone()
-                } else {
-                    match host.transcript_changed_from(id, entry.version) {
-                        Some(usize::MAX) if entry.len == t.messages.len() && entry.first_id.as_deref() == first_id => {
-                            entry.version = version;
-                            entry.calls.clone()
-                        }
-                        Some(from) if from <= t.messages.len() && (from == 0 || entry.first_id.as_deref() == first_id) => {
-                            entry.calls.retain(|(mi, _)| *mi < from);
-                            entry.calls.extend(scan(from));
-                            entry.version = version;
-                            entry.len = t.messages.len();
-                            entry.first_id = first_id.map(str::to_owned);
-                            entry.calls.clone()
-                        }
-                        _ => {
-                            let calls = scan(0);
-                            entry.version = version;
-                            entry.len = t.messages.len();
-                            entry.first_id = first_id.map(str::to_owned);
-                            entry.calls = calls.clone();
-                            calls
-                        }
-                    }
+    // keyed per window (`Shells::followable`, <= 8 entries scanned inline with zero allocations).
+    let (host_id, scope, first_id) = (host.host_cache_id(), host.server_scope(), t.messages.first().map(Message::id));
+    let mut cache = host.shells().followable.borrow_mut();
+    cache.tick = cache.tick.wrapping_add(1);
+    let tick = cache.tick;
+    if let Some(entry) = cache.entries.iter_mut().find(|e| e.host_id == host_id && e.scope == scope && e.session == id) {
+        entry.last_used = tick;
+        if !(entry.version == version && entry.len == t.messages.len() && entry.first_id.as_deref() == first_id) {
+            match host.transcript_changed_from(id, entry.version) {
+                Some(usize::MAX) if entry.len == t.messages.len() && entry.first_id.as_deref() == first_id => entry.version = version,
+                Some(from) if from <= t.messages.len() && (from == 0 || entry.first_id.as_deref() == first_id) => {
+                    entry.calls.retain(|(mi, _)| *mi < from);
+                    entry.calls.extend(scan(from));
+                    entry.version = version;
+                    entry.len = t.messages.len();
+                    entry.first_id = first_id.map(str::to_owned);
                 }
-            } else {
-                if cache.entries.len() >= FOLLOWABLE_KEPT
-                    && let Some(oldest) = cache.entries.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone())
-                {
-                    cache.entries.remove(&oldest);
+                _ => {
+                    entry.calls = scan(0);
+                    entry.version = version;
+                    entry.len = t.messages.len();
+                    entry.first_id = first_id.map(str::to_owned);
                 }
-                let calls = scan(0);
-                cache.entries.insert(
-                    key,
-                    FollowableEntry {
-                        version,
-                        first_id: first_id.map(str::to_owned),
-                        len: t.messages.len(),
-                        calls: calls.clone(),
-                        last_used: tick,
-                    },
-                );
-                calls
             }
         }
-        None => scan(0),
-    };
-    calls
-        .into_iter()
-        .filter_map(|(mi, pi)| match assistant_step(t.messages.get(mi)?)?.parts.get(pi)? {
-            Part::Tool { id, name, status, input, metadata, .. } => {
-                let call = session_view::tools::Call { id, name, status, input, metadata };
-                let (shell, live) = session_view::tools::shell_follow(&call, running)?;
-                host.is_shell_console_open(&call).then(|| (shell.to_owned(), directory.to_owned(), live))
-            }
-            _ => None,
-        })
-        .collect()
+        return resolve(&entry.calls);
+    }
+    if cache.entries.len() >= FOLLOWABLE_KEPT
+        && let Some(idx) = cache.entries.iter().enumerate().min_by_key(|(_, v)| v.last_used).map(|(i, _)| i)
+    {
+        cache.entries.swap_remove(idx);
+    }
+    cache.entries.push(FollowableEntry {
+        host_id, scope: scope.to_owned(), session: id.to_owned(), version,
+        first_id: first_id.map(str::to_owned), len: t.messages.len(), calls: scan(0), last_used: tick,
+    });
+    resolve(&cache.entries.last().map_or(&[][..], |e| e.calls.as_slice()))
 }
 
 /// Runs the reads and waits of the timeline consoles' followers.

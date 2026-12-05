@@ -46,6 +46,12 @@ impl PromptHistory {
         h
     }
 
+    /// Whether saved prompt history is still waiting to be hydrated from storage.
+    #[inline]
+    pub fn needs_hydrate(&self) -> bool {
+        matches!(self.phase, Phase::Waiting { .. })
+    }
+
     /// Takes the saved lists once the storage has them in memory, the prompts sent since launch on
     /// top; the first time they aren't, asks for them (`waker` runs once they're in).
     pub fn hydrate(&mut self, waker: Option<Waker>) {
