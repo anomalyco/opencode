@@ -110,6 +110,18 @@ describe("Media", () => {
       expect(Media.detectMediaType(new TextEncoder().encode("RIFF\0\0\0\0WAVEfmt "))).toBe("audio/wav")
       expect(Media.detectMediaType(new TextEncoder().encode("OggS\0\x02"))).toBe("audio/ogg")
       expect(Media.detectMediaType(new TextEncoder().encode("fLaC\0\0\0\x22"))).toBe("audio/flac")
+      expect(Media.detectMediaType(new TextEncoder().encode("FORM\0\0\0\0AIFFCOMM"))).toBe("audio/aiff")
+      expect(Media.detectMediaType(new TextEncoder().encode("RIFF\0\0\0\0AVI LIST"))).toBe("video/x-msvideo")
+      expect(
+        Media.detectMediaType(Buffer.from("1a45dfa39f4286810142f7810142f2810442f381084282847765626d", "hex")),
+      ).toBe("video/webm")
+      expect(
+        Media.detectMediaType(Buffer.from("1a45dfa3a34286810142f7810142f2810442f381084282886d6174726f736b61", "hex")),
+      ).toBe("video/x-matroska")
+      expect(Media.detectMediaType(Buffer.from(`OggS\0\x02${"\0".repeat(20)}\x01\x2a\x80theora`, "latin1"))).toBe(
+        "video/ogg",
+      )
+      expect(Media.detectMediaType(Uint8Array.from([0xff, 0xfe, 0x61, 0x00]))).toBeUndefined()
       expect(Media.bytes(PNG).mediaType).toBe("image/png")
       expect(Media.bytes(Uint8Array.from([1, 2, 3])).mediaType).toBe("application/octet-stream")
       expect(Media.bytes(Uint8Array.from([1, 2, 3]), "image/x-custom").mediaType).toBe("image/x-custom")
