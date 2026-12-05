@@ -226,6 +226,7 @@ section!(Session {
     markdown: Markdown,
     new_location: NewLocation,
     permissions: Permissions,
+    footer_cost: bool,
 });
 section!(Tabs { mode: TabsMode, enabled: bool, scope: TabsScope, layout: TabsLayout, indicators: TabsIndicators });
 section!(Mini {

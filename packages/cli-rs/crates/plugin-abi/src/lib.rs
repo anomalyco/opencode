@@ -2801,8 +2801,11 @@ pub trait Read {
         Vec::new()
     }
     /// The user's setting `name`, one of the host's named settings ([`SETTINGS`]), as the TUI config (`tui.json`)
-    /// holds it; `None` when it holds none, and for a name the host does not name. A change of it is a change of the
-    /// host's own state ([`Changed::local`]).
+    /// holds it; `None` when it holds none, and for a name the host does not name. The host also answers
+    /// `experimental.<id>` with whether its experiment `id` is on, for each experiment it lists, and
+    /// `session.footer_cost` with whether the user's setting shows the session's cost in the prompt footer. These are
+    /// read-only: [`Host::set_setting`] still refuses them. A change of any of them is a change of the host's own
+    /// state ([`Changed::local`]).
     fn setting(&self, _name: &str) -> Option<serde_json::Value> {
         None
     }
