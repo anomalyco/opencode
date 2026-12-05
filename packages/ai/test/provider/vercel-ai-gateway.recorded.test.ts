@@ -66,13 +66,11 @@ for (const item of [
             maxTokens: 2048,
             temperature: false,
           }),
-          providerOptions: item.options,
+          native: item.options,
         })
         expectWeatherToolLoop(events)
         expect(
-          events
-            .filter((event) => event.type === "finish")
-            .every((event) => event.providerMetadata?.gateway !== undefined),
+          events.filter((event) => event.type === "finish").every((event) => event.native?.gateway !== undefined),
         ).toBe(true)
         if (item.reasoning) expect(events.some((event) => event.type === "reasoning-end")).toBe(true)
       }),
@@ -122,7 +120,7 @@ recorded.effect(
         ],
         prompt: "Confirm.",
         maxTokens: 32,
-        providerOptions: { gateway: { only: ["anthropic"] } },
+        native: { gateway: { only: ["anthropic"] } },
       })
       yield* ai.generate(request)
       const second = yield* ai.generate(request)

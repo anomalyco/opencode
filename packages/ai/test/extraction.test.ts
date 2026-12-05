@@ -23,7 +23,7 @@ describe("Extraction", () => {
         sales: { type: "forecast", min: 0, max: 500, horizon: 2, interval: "month" },
       },
       referenceDate: "2026-01-01",
-      providerOptions: { options: { include_quantiles: true } },
+      native: { options: { include_quantiles: true } },
     }).pipe(
       Effect.tap((response) =>
         Effect.sync(() => {
@@ -64,8 +64,8 @@ describe("Extraction", () => {
             },
           })
           expect(response.usage?.inputTokens).toBe(655)
-          expect(response.usage?.providerMetadata?.["cloudflare-workers-ai"]).toMatchObject({ passes: 3 })
-          expect(response.providerMetadata).toEqual({ "cloudflare-workers-ai": { model: "clairic", truncated: false } })
+          expect(response.usage?.native?.["cloudflare-workers-ai"]).toMatchObject({ passes: 3 })
+          expect(response.native).toEqual({ "cloudflare-workers-ai": { model: "clairic", truncated: false } })
         }),
       ),
       Effect.provide(

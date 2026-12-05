@@ -7,7 +7,7 @@ import { queuedPoll } from "./queued-recording.js"
 
 const model = OpenRouter.openrouter({
   apiKey: process.env.OPENROUTER_API_KEY ?? "fixture",
-}).model("x-ai/grok-imagine-video-1.5-lite", { api: "openrouter-video" })
+}).video("x-ai/grok-imagine-video-1.5-lite", { api: "openrouter-video" })
 
 const recorded = recordedTests({
   prefix: "openrouter-video",
@@ -44,7 +44,7 @@ describe("OpenRouter Video recorded", () => {
         expect(response.videos).toHaveLength(1)
         expect(response.videos[0].source.type).toBe("url")
         expect(response.videos[0].expiresAt).toBeGreaterThan(Date.parse("2026-01-01"))
-        expect(response.usage).toEqual({ cost: 0.02 })
+        expect(response.usage).toEqual({ cost: { usd: 0.02, source: "provider" } })
         // The content URL only downloads with the API key, which the result attaches to the asset.
         const bytes = yield* response.videos[0].bytes()
         expect(Media.detectMediaType(bytes)).toBe("video/mp4")

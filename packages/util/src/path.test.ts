@@ -10,6 +10,7 @@ import {
   parseMachinePath,
   truncateMiddle,
 } from "./path.js"
+import machinePaths from "../test/fixtures/machine-paths.json" with { type: "json" }
 
 describe("client paths", () => {
   test("reads POSIX and Windows paths with the same rules", () => {
@@ -109,39 +110,25 @@ describe("comparablePathKey", () => {
 })
 
 describe("machine paths", () => {
-  test.each([
-    ["lnx:/home/kmdr/a.mp4", { machine: "lnx", path: "/home/kmdr/a.mp4" }],
-    ["gpu:~", { machine: "gpu", path: "~" }],
-    ["gpu:~/a.png", { machine: "gpu", path: "~/a.png" }],
-    ["win:C:\\Users\\rootk\\a.txt", { machine: "win", path: "C:\\Users\\rootk\\a.txt" }],
-    ["win:C:/Users/rootk/with space/a.txt", { machine: "win", path: "C:/Users/rootk/with space/a.txt" }],
-    ["win:~\\a.txt", { machine: "win", path: "~\\a.txt" }],
-  ])("parses %s", (text, expected) => {
-    expect(parseMachinePath(text)).toEqual(expected)
+  // Shared with the other clients: `url` is the `path` query value machineFileURL sends.
+  const cases = machinePaths.cases as ReadonlyArray<
+    { text: string; machine: string; path: string; url: string } | { text: string; valid: false }
+  >
+  const accepted = cases.flatMap((item) => ("valid" in item ? [] : [item]))
+  const refused = cases.flatMap((item) => ("valid" in item ? [item] : []))
+
+  test.each(accepted.map((item) => [item.text, item] as const))("parses %j", (text, item) => {
+    expect(parseMachinePath(text)).toEqual({ machine: item.machine, path: item.path })
     expect(isMachinePath(text)).toBe(true)
+    const url = new URL(machineFileURL("http://h", text)!)
+    expect(url.pathname).toBe("/api/experimental/machine/file/read")
+    expect(url.searchParams.get("path")).toBe(item.url)
   })
 
-  test.each([
-    "C:\\Users\\a.txt",
-    "C:/Users/a.txt",
-    "/home/a.txt",
-    "https://example.com/a.png",
-    "skill://x/a.md",
-    "local:/a.txt",
-    "GPU:/work/a",
-    "win:relative\\a.txt",
-    "gpu:a.png",
-    "g:/a",
-    "gpu:",
-    "win:\\\\server\\share\\a.txt",
-    "win:\\/server/share/a.txt",
-    "win:/\\server\\share\\a.txt",
-    "win://server/share/a.txt",
-    "win:\\\\?\\C:\\a.txt",
-    "win:\\\\.\\C:\\a.txt",
-  ])("rejects %s", (text) => {
+  test.each(refused.map((item) => item.text))("rejects %j", (text) => {
     expect(parseMachinePath(text)).toBeUndefined()
     expect(isMachinePath(text)).toBe(false)
+    expect(machineFileURL("http://h", text)).toBeUndefined()
   })
 
   test("builds read and list URLs with forward slashes for Windows paths", () => {

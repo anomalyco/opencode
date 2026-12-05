@@ -101,7 +101,7 @@ export const layer = Layer.effect(
         Stream.runForEach((event) => {
           // Responses can classify a text block only when it ends; filter after the stream completes.
           if (event.type === "text-start" || event.type === "text-delta" || event.type === "text-end") {
-            const phase = event.providerMetadata?.[metadataKey]?.phase
+            const phase = event.native?.[metadataKey]?.phase
             if (phase === "commentary") commentary.add(event.id)
             if (phase === "final_answer" || phase === null) commentary.delete(event.id)
           }

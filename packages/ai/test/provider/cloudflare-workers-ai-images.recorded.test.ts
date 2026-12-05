@@ -26,11 +26,11 @@ describe("Cloudflare Workers AI Images recorded", () => {
   recorded.effect("generates a raw binary image", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: workers.model("@cf/bytedance/stable-diffusion-xl-lightning", { api: "cloudflare-workers-ai-images" }),
+        model: workers.image("@cf/bytedance/stable-diffusion-xl-lightning", { api: "cloudflare-workers-ai-images" }),
         prompt: "A red apple on a wooden table",
         aspect: "1:1",
         resolution: "0.25K",
-        providerOptions: { seed: 3, num_steps: 1 },
+        native: { seed: 3, num_steps: 1 },
       })
 
       // The Run API labels this response image/png, but the bytes are JPEG.
@@ -44,9 +44,9 @@ describe("Cloudflare Workers AI Images recorded", () => {
     () =>
       Effect.gen(function* () {
         const response = yield* ai.image.generate({
-          model: workers.model("@cf/black-forest-labs/flux-2-klein-4b", { api: "cloudflare-workers-ai-images" }),
+          model: workers.image("@cf/black-forest-labs/flux-2-klein-4b", { api: "cloudflare-workers-ai-images" }),
           prompt: "A red apple on a wooden table",
-          providerOptions: { width: 64, height: 64, seed: 3, steps: 1 },
+          native: { width: 64, height: 64, seed: 3, steps: 1 },
         })
 
         expect(response.images[0].mediaType).toBe("image/jpeg")

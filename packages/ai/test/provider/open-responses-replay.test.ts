@@ -28,17 +28,17 @@ for (const model of [
               ...[undefined, "in_progress", "incomplete", "completed"].map((status, index) =>
                 Message.make({
                   role: "assistant",
-                  providerMetadata: { [key]: { status } },
+                  native: { [key]: { status } },
                   content: [
                     {
                       type: "text",
                       text: `Saved ${index}`,
-                      providerMetadata: { [key]: { itemId: `msg_${index}`, phase: "commentary", status } },
+                      native: { [key]: { itemId: `msg_${index}`, phase: "commentary", status } },
                     },
                     {
                       type: "text",
                       text: `Final ${index}`,
-                      providerMetadata: { [key]: { itemId: `msg_final_${index}`, phase: "final_answer", status } },
+                      native: { [key]: { itemId: `msg_final_${index}`, phase: "final_answer", status } },
                     },
                   ],
                 }),
@@ -46,7 +46,7 @@ for (const model of [
               Message.make({
                 role: "user",
                 content: [{ type: "text", text: "Continue" }],
-                providerMetadata: { [key]: { status: "incomplete" } },
+                native: { [key]: { status: "incomplete" } },
               }),
             ],
           }),
@@ -130,12 +130,12 @@ describe("Responses replay of commentary after a tool call in the same turn", ()
     id,
     name: "execute",
     input,
-    providerMetadata: { [key]: { itemId: `fc_${id}` } },
+    native: { [key]: { itemId: `fc_${id}` } },
   })
   const commentary = (key: string, id: string, text: string) => ({
     type: "text" as const,
     text,
-    providerMetadata: { [key]: { itemId: id, phase: "commentary" } },
+    native: { [key]: { itemId: id, phase: "commentary" } },
   })
 
   for (const [model, keepsPhase] of [

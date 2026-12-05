@@ -104,7 +104,7 @@ const result = (call: ToolCallPart, value: ToolResultValueType | ToolSettlement)
         namespace: call.namespace,
         result: settlement.result,
         output: settlement.output,
-        providerMetadata: call.providerMetadata,
+        native: call.native,
       }),
     ],
   }

@@ -1,4 +1,4 @@
-import { isMachinePath } from "@opencode/util/path"
+import { isMachinePath, parseMachinePath } from "@opencode/util/path"
 
 export function stripFileProtocol(input: string) {
   if (!input.startsWith("file://")) return input
@@ -90,8 +90,40 @@ export function decodeFilePath(input: string) {
   }
 }
 
+export function splitMachineFile(input: string) {
+  const parsed = parseMachinePath(input)
+
+  if (!parsed) return undefined
+  const windows = /^(?:[A-Za-z]:|~\\)/.test(parsed.path)
+  const trimmed = windows ? parsed.path.replace(/[\\/]+$/, "") : parsed.path.replace(/\/+$/, "")
+  const separator = windows ? Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) : trimmed.lastIndexOf("/")
+
+  if (separator === -1) return undefined
+  const parent = trimmed.slice(0, separator + 1)
+
+  return {
+    directory: `${parsed.machine}:${windows ? parent.replaceAll("\\", "/") : parent}`,
+    name: trimmed.slice(separator + 1),
+    windows,
+  }
+}
+
+export function machineFileMatches(entryPath: string, target: { readonly name: string; readonly windows: boolean }) {
+  const parsed = parseMachinePath(entryPath)
+
+  if (!parsed) return false
+  const slash = parsed.path.lastIndexOf("/")
+  const entryName = slash === -1 ? parsed.path : parsed.path.slice(slash + 1)
+
+  if (target.windows || /^[A-Za-z]:/.test(parsed.path)) return entryName.toLowerCase() === target.name.toLowerCase()
+
+  return entryName === target.name
+}
+
 export function createPathHelpers(scope: () => string, home: () => string = () => "") {
   const normalize = (input: string) => {
+    if (isMachinePath(input)) return input
+
     const root = scope()
 
     // file:///C:/dir becomes /C:/dir once the protocol is gone; restore the drive form.

@@ -356,7 +356,7 @@ interface PendingToolDelta {
 }
 
 export interface ParserState {
-  readonly providerMetadataKey: string
+  readonly metadataKey: string
   readonly tools: ToolStream.State<number>
   readonly custom: ReadonlyMap<string, OpenAIFreeform.Custom>
   /** Stream indexes of custom tool calls, whose JSON fragment closes when the call finishes. */
@@ -393,7 +393,7 @@ interface LoweringOptions {
 }
 
 type MessageLoweringOptions = LoweringOptions & {
-  readonly providerMetadataKey: string
+  readonly metadataKey: string
   readonly custom: ReadonlyMap<string, OpenAIFreeform.Custom>
 }
 
@@ -450,7 +450,7 @@ const lowerToolCall = (part: ToolCallPart, options: MessageLoweringOptions): Ope
       type: "custom",
       custom: {
         name: part.name,
-        input: OpenAIFreeform.toRaw(custom, part.input, part.providerMetadata?.[options.providerMetadataKey]?.header),
+        input: OpenAIFreeform.toRaw(custom, part.input, part.native?.[options.metadataKey]?.header),
       },
     }
   return {
@@ -460,7 +460,7 @@ const lowerToolCall = (part: ToolCallPart, options: MessageLoweringOptions): Ope
       name: part.name,
       arguments: ProviderShared.encodeJson(part.input === undefined ? {} : part.input),
     },
-    extra_content: decodeExtraContent(part.providerMetadata?.[options.providerMetadataKey]?.extraContent),
+    extra_content: decodeExtraContent(part.native?.[options.metadataKey]?.extraContent),
   }
 }
 
@@ -482,17 +482,17 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart) {
   return { type: "image_url" as const, image_url: { url } }
 })
 
-const reasoningField = (part: ReasoningPart, providerMetadataKey: string) => {
-  const field = part.providerMetadata?.[providerMetadataKey]?.reasoningField
+const reasoningField = (part: ReasoningPart, metadataKey: string) => {
+  const field = part.native?.[metadataKey]?.reasoningField
   return typeof field === "string" ? field : undefined
 }
 
-const reasoningDetails = (parts: ReadonlyArray<ReasoningPart>, providerMetadataKey: string) => {
+const reasoningDetails = (parts: ReadonlyArray<ReasoningPart>, metadataKey: string) => {
   const observed = parts.flatMap((part) => {
-    const details = part.providerMetadata?.[providerMetadataKey]?.reasoningDetails
+    const details = part.native?.[metadataKey]?.reasoningDetails
     return Array.isArray(details) ? details : []
   })
-  if (parts.some((part) => Array.isArray(part.providerMetadata?.[providerMetadataKey]?.reasoningDetails)))
+  if (parts.some((part) => Array.isArray(part.native?.[metadataKey]?.reasoningDetails)))
     return knownReasoningDetails(observed).map(lowerReasoningDetail)
 }
 
@@ -506,10 +506,8 @@ const lowerReasoningDetail = (detail: ReasoningDetail) => {
 
 // Interleaved reasoning yields one opaque value per segment; like the Copilot VS Code
 // client, replay the latest one with the concatenated reasoning text.
-const reasoningOpaque = (parts: ReadonlyArray<ReasoningPart>, providerMetadataKey: string) =>
-  parts
-    .map((part) => part.providerMetadata?.[providerMetadataKey]?.reasoningOpaque)
-    .findLast((value) => typeof value === "string")
+const reasoningOpaque = (parts: ReadonlyArray<ReasoningPart>, metadataKey: string) =>
+  parts.map((part) => part.native?.[metadataKey]?.reasoningOpaque).findLast((value) => typeof value === "string")
 
 const isKimiDetail = (detail: { readonly type: string }) => detail.type === "summary" || detail.type === "encrypted"
 
@@ -559,13 +557,11 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
     }
   }
   const text = reasoning.map((part) => part.text).join("")
-  const details = reasoningDetails(reasoning, options.providerMetadataKey)
+  const details = reasoningDetails(reasoning, options.metadataKey)
   const observedField = reasoning
-    .map((part) => reasoningField(part, options.providerMetadataKey))
+    .map((part) => reasoningField(part, options.metadataKey))
     .find((value) => value !== undefined)
-  const fullyStructured = reasoning.every((part) =>
-    Array.isArray(part.providerMetadata?.[options.providerMetadataKey]?.reasoningDetails),
-  )
+  const fullyStructured = reasoning.every((part) => Array.isArray(part.native?.[options.metadataKey]?.reasoningDetails))
   const field = (() => {
     if (configuredField !== undefined && (requireReasoning || reasoning.length > 0)) return configuredField
     if (reasoning.length === 0) return requireReasoning ? "reasoning_content" : undefined
@@ -575,7 +571,7 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
     // even when thinking arrived only through structured details.
     if (details?.some(isKimiDetail)) return "reasoning_content"
   })()
-  const opaque = reasoningOpaque(reasoning, options.providerMetadataKey)
+  const opaque = reasoningOpaque(reasoning, options.metadataKey)
   const reasoningText =
     reasoning.length === 0 || (opaque !== undefined && text === "") ? (requireReasoning ? "" : undefined) : text
   // A model that declares a different reasoning field reads reasoning there, so structured details and opaque values
@@ -642,7 +638,7 @@ const lowerMessage = Effect.fnUntraced(function* (
 
 const lowerMessages = Effect.fnUntraced(function* (
   request: LLMRequest,
-  options: Omit<MessageLoweringOptions, "providerMetadataKey">,
+  options: Omit<MessageLoweringOptions, "metadataKey">,
 ) {
   const system: OpenAIChatMessage[] =
     request.system.length === 0
@@ -671,7 +667,7 @@ const lowerMessages = Effect.fnUntraced(function* (
   const mistral = ["mistral", "devstral", "codestral", "pixtral", "mixtral"].some((family) => modelID.includes(family))
   const lowering = {
     ...options,
-    providerMetadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
+    metadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
     toolCallID: (id: string) => {
       if (mistral)
         return id
@@ -972,11 +968,7 @@ const mapFinishReason = Effect.fnUntraced(function* (event: OpenAIChatEvent, rea
 // `prompt_tokens_details.cached_tokens`, DeepSeek uses
 // `prompt_cache_hit_tokens`, Zai uses top-level `cached_tokens`, and
 // DigitalOcean uses top-level `cache_read_input_tokens` / `cache_created_input_tokens`.
-const mapUsage = (
-  usage: OpenAIChatEvent["usage"],
-  providerMetadataKey: string,
-  frame: OpenAIChatEvent,
-): Usage | undefined => {
+const mapUsage = (usage: OpenAIChatEvent["usage"], metadataKey: string, frame: OpenAIChatEvent): Usage | undefined => {
   if (!usage) return undefined
   const input = usage.prompt_tokens ?? undefined
   const completion = usage.completion_tokens ?? undefined
@@ -1005,7 +997,7 @@ const mapUsage = (
     reasoningTokens: reasoning,
     totalTokens: ProviderShared.totalTokens(input, output, usage.total_tokens ?? undefined),
     ...ProviderShared.reportedBilling(usage, frame),
-    providerMetadata: { [providerMetadataKey]: usage },
+    native: { [metadataKey]: usage },
   })
 }
 
@@ -1110,12 +1102,12 @@ const conflictingDetailValue = (previous: unknown, current: unknown) =>
   previous !== undefined && previous !== null && current !== undefined && current !== null && previous !== current
 
 const reasoningMetadata = (
-  providerMetadataKey: string,
+  metadataKey: string,
   field: ParserState["reasoningField"],
   details?: ReadonlyArray<ReasoningDetail>,
   opaque?: string,
 ) => ({
-  [providerMetadataKey]: {
+  [metadataKey]: {
     ...(field ? { reasoningField: field } : {}),
     ...(details ? { reasoningDetails: details } : {}),
     ...(opaque ? { reasoningOpaque: opaque } : {}),
@@ -1139,8 +1131,8 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     // Moonshot (and a few other OpenAI-compatible providers) attach usage to
     // `choice.usage` instead of the top-level `usage` field.
     const usage =
-      mapUsage(event.usage, state.providerMetadataKey, event) ??
-      mapUsage(choice?.usage, state.providerMetadataKey, event) ??
+      mapUsage(event.usage, state.metadataKey, event) ??
+      mapUsage(choice?.usage, state.metadataKey, event) ??
       state.usage
     const rawFinishReason = choice?.finish_reason
     const finish = rawFinishReason
@@ -1192,7 +1184,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     if (detailDelta !== undefined) appendReasoningDetails(state.reasoningDetails, detailDelta)
     const reasoningDetailsObserved = state.reasoningDetailsObserved || detailDelta !== undefined
     const reasoningOpaque = delta?.reasoning_opaque || state.reasoningOpaque
-    const deltaMetadata = reasoningMetadata(state.providerMetadataKey, reasoningField)
+    const deltaMetadata = reasoningMetadata(state.metadataKey, reasoningField)
     const text = detailDelta?.length
       ? (detailText(detailDelta, reasoningTextObserved) ?? reasoning?.text)
       : reasoning?.text
@@ -1256,7 +1248,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
           id: id || undefined,
           name: name || undefined,
           text,
-          providerMetadata: extraContent && { [state.providerMetadataKey]: { extraContent } },
+          native: extraContent && { [state.metadataKey]: { extraContent } },
         },
         "OpenAI Chat tool call delta is missing id or name",
       )
@@ -1290,7 +1282,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
 
     return [
       {
-        providerMetadataKey: state.providerMetadataKey,
+        metadataKey: state.metadataKey,
         tools: finished?.tools ?? tools,
         custom: state.custom,
         customCalls,
@@ -1319,7 +1311,7 @@ const finishTools = Effect.fnUntraced(function* (
   tools: ParserState["tools"],
   customCalls: ReadonlySet<number>,
 ) {
-  const closed = OpenAIFreeform.close(tools, customCalls, state.custom, state.providerMetadataKey)
+  const closed = OpenAIFreeform.close(tools, customCalls, state.custom, state.metadataKey)
   const finished = yield* ToolStream.finishAll(ADAPTER, closed.tools)
   return { tools: finished.tools, events: [...closed.events, ...finished.events] }
 })
@@ -1345,7 +1337,7 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
   // Snapshot details at publish time so the emitted event never observes later
   // mutation of the accumulated `reasoningDetails` array.
   const metadata = reasoningMetadata(
-    state.providerMetadataKey,
+    state.metadataKey,
     state.reasoningField,
     state.reasoningDetailsObserved ? [...state.reasoningDetails] : undefined,
     state.reasoningOpaque,
@@ -1356,7 +1348,7 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
           state.lifecycle,
           events,
           "reasoning-0",
-          reasoningMetadata(state.providerMetadataKey, state.reasoningField),
+          reasoningMetadata(state.metadataKey, state.reasoningField),
         )
       : state.lifecycle
   const ended = Lifecycle.reasoningEnd(started, events, "reasoning-0", metadata)
@@ -1384,7 +1376,7 @@ export const protocol = Protocol.make({
   stream: {
     event: OpenAIChatStreamEvent,
     initial: (request) => ({
-      providerMetadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
+      metadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
       tools: ToolStream.empty<number>(),
       custom: OpenAIFreeform.tools(request),
       customCalls: new Set<number>(),

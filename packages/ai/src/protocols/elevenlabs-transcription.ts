@@ -103,7 +103,7 @@ const validate = (request: Request, overlay: Record<string, unknown>) => {
 }
 
 const fromRequest = Effect.fn("ElevenLabsTranscription.fromRequest")(function* (request: Request) {
-  const overlay = mergeJsonRecords(request.providerOptions, request.http?.body) ?? {}
+  const overlay = mergeJsonRecords(request.native, request.http?.body) ?? {}
   yield* validate(request, overlay)
   const form = new FormData()
   const url = ProviderShared.mediaUrl(request.audio)
@@ -185,7 +185,7 @@ const decodeResponse = Effect.fn("ElevenLabsTranscription.decodeResponse")(funct
     language: transcript.language_code?.toLowerCase(),
     durationSeconds: duration,
     usage: duration === undefined ? undefined : new Usage({ audio: { input: { seconds: duration } } }),
-    providerMetadata: transcriptionID === undefined ? undefined : { elevenlabs: { transcriptionId: transcriptionID } },
+    native: transcriptionID === undefined ? undefined : { elevenlabs: { transcriptionId: transcriptionID } },
   })
 })
 

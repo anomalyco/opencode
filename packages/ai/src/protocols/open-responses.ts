@@ -11,7 +11,7 @@ import {
   type FinishReason,
   type LLMRequest,
   type MediaPart,
-  type ProviderMetadata,
+  type NativeMetadata,
   type ReasoningPart,
   type TextPart,
   type ToolCallPart,
@@ -456,7 +456,7 @@ export interface ParserState {
   readonly completedCompactions: ReadonlySet<string>
   readonly id: string
   readonly name: string
-  readonly providerMetadataKey: string
+  readonly metadataKey: string
   readonly tools: ToolStream.State<string>
   readonly custom: ReadonlyMap<string, OpenAIFreeform.Custom>
   readonly hasFunctionCall: boolean
@@ -538,8 +538,8 @@ export const lowerToolChoice = (
 
 // Server-issued item ids need a nonempty prefix and suffix, but the prefix is
 // provider-defined and does not necessarily identify the item's semantic type.
-const itemID = (providerMetadata: ProviderMetadata | undefined, providerMetadataKey: string) => {
-  const metadata = providerMetadata?.[providerMetadataKey]
+const itemID = (native: NativeMetadata | undefined, metadataKey: string) => {
+  const metadata = native?.[metadataKey]
   if (!metadata || typeof metadata.itemId !== "string") return undefined
   const separator = metadata.itemId.indexOf("_")
   return separator > 0 && separator < metadata.itemId.length - 1 ? metadata.itemId : undefined
@@ -548,11 +548,11 @@ const itemID = (providerMetadata: ProviderMetadata | undefined, providerMetadata
 // A call replays as the type its tool is declared with now; the item id only survives when that type is unchanged.
 const lowerToolCall = (
   part: ToolCallPart,
-  providerMetadataKey: string,
+  metadataKey: string,
   custom: OpenAIFreeform.Custom | undefined,
 ): OpenResponsesInputItem => {
-  const id = OpenAIFreeform.keepsItemID(part.providerMetadata, providerMetadataKey, custom !== undefined)
-    ? itemID(part.providerMetadata, providerMetadataKey)
+  const id = OpenAIFreeform.keepsItemID(part.native, metadataKey, custom !== undefined)
+    ? itemID(part.native, metadataKey)
     : undefined
   if (custom)
     return {
@@ -560,7 +560,7 @@ const lowerToolCall = (
       ...(id === undefined ? {} : { id }),
       call_id: part.id,
       name: part.name,
-      input: OpenAIFreeform.toRaw(custom, part.input, part.providerMetadata?.[providerMetadataKey]?.header),
+      input: OpenAIFreeform.toRaw(custom, part.input, part.native?.[metadataKey]?.header),
     }
   return {
     type: "function_call",
@@ -572,10 +572,10 @@ const lowerToolCall = (
   }
 }
 
-const lowerReasoning = (part: ReasoningPart, providerMetadataKey: string): OpenResponsesReasoningInput | undefined => {
-  const metadata = part.providerMetadata?.[providerMetadataKey]
+const lowerReasoning = (part: ReasoningPart, metadataKey: string): OpenResponsesReasoningInput | undefined => {
+  const metadata = part.native?.[metadataKey]
   if (!metadata) return undefined
-  const id = itemID(part.providerMetadata, providerMetadataKey)
+  const id = itemID(part.native, metadataKey)
   const encryptedContent =
     typeof metadata.reasoningEncryptedContent === "string" || metadata.reasoningEncryptedContent === null
       ? metadata.reasoningEncryptedContent
@@ -596,7 +596,7 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMReq
   const media = part.media.inline()
   const providerMedia = adapter.lowerMedia?.({ part, media, request })
   if (providerMedia) return providerMedia
-  const rawDetail = part.providerMetadata?.[metadataKey(request.model)]?.detail
+  const rawDetail = part.native?.[metadataKey(request.model)]?.detail
   const detail = rawDetail === undefined ? undefined : yield* decodeImageDetail(rawDetail)
   const mime = part.media.mediaType.toLowerCase()
   const url = ProviderShared.mediaUrl(part.media)
@@ -661,17 +661,14 @@ const rejectsPendingCommentary = (request: LLMRequest) =>
 
 export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, adapter: ProviderAdapter) {
   const input: OpenResponsesInputItem[] = []
-  const providerMetadataKey = metadataKey(request.model)
+  const key = metadataKey(request.model)
   const custom = OpenAIFreeform.tools(request)
   const pendingCommentaryRejected = rejectsPendingCommentary(request)
   const customTool = (part: ToolCallPart | ToolResultPart) =>
     part.namespace === undefined ? custom.get(part.name) : undefined
 
   for (const message of request.messages) {
-    const rawMetadata =
-      message.role === "user" || message.role === "assistant"
-        ? message.providerMetadata?.[providerMetadataKey]
-        : undefined
+    const rawMetadata = message.role === "user" || message.role === "assistant" ? message.native?.[key] : undefined
     const metadata = rawMetadata === undefined ? undefined : yield* decodeMessageMetadata(rawMetadata)
     if (message.role === "system") {
       const update = effortUpdate(message)
@@ -714,8 +711,8 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
         const groups = content.reduce<
           Array<{ id: string | undefined; phase: MessagePhase | null | undefined; parts: TextPart[] }>
         >((groups, part) => {
-          const partMetadata = part.providerMetadata?.[providerMetadataKey]
-          const id = itemID(part.providerMetadata, providerMetadataKey) ?? metadata?.itemId
+          const partMetadata = part.native?.[key]
+          const id = itemID(part.native, key) ?? metadata?.itemId
           const partPhase = messagePhase(partMetadata?.phase)
           const declared = partPhase === undefined ? metadata?.phase : partPhase
           const phase = calledTool && declared === "commentary" && pendingCommentaryRejected ? undefined : declared
@@ -753,7 +750,7 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
         }
         if (part.type === "reasoning") {
           flushText()
-          const reasoning = lowerReasoning(part, providerMetadataKey)
+          const reasoning = lowerReasoning(part, key)
           if (!reasoning) continue
           const existing = reasoning.id === undefined ? undefined : reasoningItems[reasoning.id]
           if (existing) {
@@ -769,13 +766,13 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
         if (part.type === "tool-call") {
           flushText()
           if (part.providerExecuted === true) continue
-          input.push(lowerToolCall(part, providerMetadataKey, customTool(part)))
+          input.push(lowerToolCall(part, key, customTool(part)))
           calledTool = true
           continue
         }
         if (part.type === "tool-result" && part.providerExecuted === true) {
           flushText()
-          const id = itemID(part.providerMetadata, providerMetadataKey)
+          const id = itemID(part.native, key)
           const hosted =
             part.result.type !== "json"
               ? undefined
@@ -927,7 +924,7 @@ export const fromRequest = (request: LLMRequest) => fromRequestWithAdapter(reque
 // non-cached breakdown.
 export const mapUsage = (
   usage: OpenResponsesUsage | null | undefined,
-  providerMetadataKey: string,
+  metadataKey: string,
   ...frames: ReadonlyArray<unknown>
 ) => {
   if (!usage) return undefined
@@ -944,7 +941,7 @@ export const mapUsage = (
     reasoningTokens: reasoning,
     totalTokens: ProviderShared.totalTokens(usage.input_tokens, usage.output_tokens, usage.total_tokens),
     ...ProviderShared.reportedBilling(usage, ...frames),
-    providerMetadata: { [providerMetadataKey]: usage },
+    native: { [metadataKey]: usage },
   })
 }
 
@@ -992,8 +989,8 @@ const mapFinishReason = (event: Event, hasFunctionCall: boolean): FinishReason =
 
 export const metadataKey = (model: LLMRequest["model"]) => Api.record(model.api).metadataKey ?? "openresponses"
 
-export const providerMetadata = (state: ParserState, metadata: Record<string, unknown>): ProviderMetadata => ({
-  [state.providerMetadataKey]: metadata,
+export const nativeMetadata = (state: ParserState, metadata: Record<string, unknown>): NativeMetadata => ({
+  [state.metadataKey]: metadata,
 })
 
 export type StepResult = readonly [ParserState, ReadonlyArray<StreamEvent>]
@@ -1010,7 +1007,7 @@ const onOutputTextDelta = (state: ParserState, event: Event, id: string): StepRe
   if (!event.delta || state.message?.id !== id) return [state, NO_EVENTS]
   const events: StreamEvent[] = []
   const phase = state.message.phase
-  const metadata = providerMetadata(state, { itemId: id, ...(phase === undefined ? {} : { phase }) })
+  const metadata = nativeMetadata(state, { itemId: id, ...(phase === undefined ? {} : { phase }) })
   const lifecycle = Lifecycle.textStart(state.lifecycle, events, id, metadata)
   return [{ ...state, lifecycle: Lifecycle.textDelta(lifecycle, events, id, event.delta) }, events]
 }
@@ -1082,7 +1079,7 @@ const startReasoningSummaryPart = (state: ParserState, itemID: string, index: nu
     .filter((entry) => entry[1] !== "concluded")
     .reduce(
       (lifecycle, entry) =>
-        Lifecycle.reasoningEnd(lifecycle, events, `${itemID}:${entry[0]}`, providerMetadata(state, { itemId: itemID })),
+        Lifecycle.reasoningEnd(lifecycle, events, `${itemID}:${entry[0]}`, nativeMetadata(state, { itemId: itemID })),
       state.lifecycle,
     )
   return [
@@ -1092,7 +1089,7 @@ const startReasoningSummaryPart = (state: ParserState, itemID: string, index: nu
         lifecycle,
         events,
         `${itemID}:${index}`,
-        providerMetadata(state, { itemId: itemID, reasoningEncryptedContent: item.encryptedContent ?? null }),
+        nativeMetadata(state, { itemId: itemID, reasoningEncryptedContent: item.encryptedContent ?? null }),
       ),
       reasoningItems: {
         ...state.reasoningItems,
@@ -1147,7 +1144,7 @@ export const onReasoningDone = (state: ParserState, event: Event, itemID: string
 }
 
 const reasoningMetadata = (state: ParserState, item: OutputItem) =>
-  providerMetadata(state, { itemId: item.id, reasoningEncryptedContent: item.encrypted_content ?? null })
+  nativeMetadata(state, { itemId: item.id, reasoningEncryptedContent: item.encrypted_content ?? null })
 
 // Responses APIs normally stream reasoning items in this order:
 //   `output_item.added` (reasoning) →
@@ -1174,7 +1171,7 @@ const onOutputItemAdded = (state: ParserState, event: NormalizedEvent): StepResu
           lifecycle,
           events,
           id,
-          providerMetadata(state, { itemId: id, ...(openPhase === undefined ? {} : { phase: openPhase }) }),
+          nativeMetadata(state, { itemId: id, ...(openPhase === undefined ? {} : { phase: openPhase }) }),
         )
       }, state.lifecycle)
     return [
@@ -1211,7 +1208,7 @@ const onOutputItemAdded = (state: ParserState, event: NormalizedEvent): StepResu
   if ((item.type !== "function_call" && item.type !== "custom_tool_call") || !item.call_id) return [state, NO_EVENTS]
   if (state.tools[item.id] !== undefined) return [state, NO_EVENTS]
   const custom = item.type === "custom_tool_call"
-  const metadata = providerMetadata(state, OpenAIFreeform.metadata(item.id, custom))
+  const metadata = nativeMetadata(state, OpenAIFreeform.metadata(item.id, custom))
   const events: StreamEvent[] = []
   const lifecycle = Lifecycle.start(state.lifecycle)
   const tools = ToolStream.start(state.tools, item.id, {
@@ -1219,7 +1216,7 @@ const onOutputItemAdded = (state: ParserState, event: NormalizedEvent): StepResu
     name: item.name ?? "",
     namespace: item.namespace,
     input: custom ? "" : (item.arguments ?? ""),
-    providerMetadata: metadata,
+    native: metadata,
   })
   const opened = custom
     ? ToolStream.append(tools, item.id, OpenAIFreeform.streamStart(state.custom.get(item.name ?? ""), rawInput(item)))
@@ -1232,7 +1229,7 @@ const onOutputItemAdded = (state: ParserState, event: NormalizedEvent): StepResu
         id: item.call_id,
         name: item.name ?? "",
         namespace: item.namespace,
-        providerMetadata: metadata,
+        native: metadata,
       }),
       ...(opened?.events ?? []),
     ],
@@ -1331,7 +1328,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
       content.push(decoded.type === "output_text" ? decoded.text : decoded.refusal)
     }
     const text = content.length > 0 ? content.join("") : undefined
-    const metadata = providerMetadata(state, { itemId: item.id, ...(phase === undefined ? {} : { phase }) })
+    const metadata = nativeMetadata(state, { itemId: item.id, ...(phase === undefined ? {} : { phase }) })
     const events: StreamEvent[] = []
     const lifecycle = text ? Lifecycle.textStart(state.lifecycle, events, item.id, metadata) : state.lifecycle
     return [
@@ -1347,7 +1344,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
   if (item.type === "function_call" || item.type === "custom_tool_call") {
     if (!item.call_id || !item.name) return [state, NO_EVENTS] satisfies StepResult
     const custom = item.type === "custom_tool_call"
-    const metadata = providerMetadata(state, OpenAIFreeform.metadata(item.id, custom))
+    const metadata = nativeMetadata(state, OpenAIFreeform.metadata(item.id, custom))
     const registered = state.tools[item.id] !== undefined
     const started = registered
       ? state.tools
@@ -1355,11 +1352,11 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
           id: item.call_id,
           name: item.name,
           namespace: item.namespace,
-          providerMetadata: metadata,
+          native: metadata,
         })
     // A custom call's final raw text sets its input, so it finishes without an override.
     const closed = custom
-      ? OpenAIFreeform.close(started, [item.id], state.custom, state.providerMetadataKey, rawInput(item))
+      ? OpenAIFreeform.close(started, [item.id], state.custom, state.metadataKey, rawInput(item))
       : undefined
     const result = yield* ToolStream.finish(
       state.id,
@@ -1378,7 +1375,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
               id: item.call_id,
               name: item.name,
               namespace: item.namespace,
-              providerMetadata: metadata,
+              native: metadata,
             }),
             ...finished,
           ]
@@ -1429,8 +1426,8 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
       return [{ ...state, lifecycle, reasoningItems }, events] satisfies StepResult
     }
     const lifecycle = Lifecycle.start(state.lifecycle)
-    events.push(StreamEvent.reasoningStart({ id: item.id, providerMetadata: metadata }))
-    events.push(StreamEvent.reasoningEnd({ id: item.id, providerMetadata: metadata, text: itemText }))
+    events.push(StreamEvent.reasoningStart({ id: item.id, native: metadata }))
+    events.push(StreamEvent.reasoningEnd({ id: item.id, native: metadata, text: itemText }))
     return [{ ...state, lifecycle }, events] satisfies StepResult
   }
 
@@ -1460,11 +1457,9 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
     // Some compatible providers omit output_item.done even after completing the response.
     const open = OpenAIFreeform.close(
       current.tools,
-      Object.keys(current.tools).filter(
-        (key) => current.tools[key]?.providerMetadata?.[current.providerMetadataKey]?.custom === true,
-      ),
+      Object.keys(current.tools).filter((key) => current.tools[key]?.native?.[current.metadataKey]?.custom === true),
       current.custom,
-      current.providerMetadataKey,
+      current.metadataKey,
     )
     events.push(...open.events)
     const pending = yield* ToolStream.finishAll(current.id, open.tools)
@@ -1483,10 +1478,10 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
     raw: event.response?.incomplete_details?.reason,
     ...(reason === "content-filter" ? { detail: contentFilterCategory(event.response?.content_filters) } : {}),
     // Copilot reports its billing on the terminal event, beside `response`.
-    usage: mapUsage(event.response?.usage, current.providerMetadataKey, event, event.response),
-    providerMetadata:
+    usage: mapUsage(event.response?.usage, current.metadataKey, event, event.response),
+    native:
       event.response?.id || event.response?.service_tier
-        ? providerMetadata(current, {
+        ? nativeMetadata(current, {
             responseId: event.response.id,
             serviceTier: event.response.service_tier,
           })
@@ -1616,7 +1611,7 @@ export const initial = (request: LLMRequest, adapter: ProviderAdapter = BASE_ADA
   completedCompactions: new Set<string>(),
   id: adapter.id,
   name: adapter.name,
-  providerMetadataKey: metadataKey(request.model),
+  metadataKey: metadataKey(request.model),
   hasFunctionCall: false,
   tools: ToolStream.empty<string>(),
   custom: OpenAIFreeform.tools(request),

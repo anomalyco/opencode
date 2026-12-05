@@ -11,7 +11,7 @@ import {
   mergeTransport,
   ProviderID,
   type AIError,
-  type ProviderOptions,
+  type NativeOptions,
   type TransportOptions,
   type Usage,
 } from "../schema/index.js"
@@ -29,7 +29,7 @@ export interface Protocol {
   readonly response: {
     readonly decode: (
       response: HttpClientResponse.HttpClientResponse,
-      context: { readonly request: EmbeddingRequest; readonly providerMetadataKey: string },
+      context: { readonly request: EmbeddingRequest; readonly metadataKey: string },
     ) => Effect.Effect<EmbeddingResponse, AIError>
   }
 }
@@ -40,8 +40,8 @@ export const protocol = (input: Protocol) => input
 export interface Patch extends TransportOptions {
   readonly id?: string
   readonly provider?: string | ProviderID
-  /** ProviderMetadata namespace for responses; defaults to the provider. */
-  readonly providerMetadataKey?: string
+  /** NativeMetadata namespace for responses; defaults to the provider. */
+  readonly metadataKey?: string
   readonly endpoint?: Endpoint.EndpointPatch<MediaProtocol.Body, EmbeddingRequest>
   readonly auth?: Auth.Definition
   /**
@@ -54,14 +54,14 @@ export interface Patch extends TransportOptions {
 export interface Route extends TransportOptions {
   readonly id: string
   readonly provider: ProviderID
-  readonly providerMetadataKey: string
+  readonly metadataKey: string
   readonly protocol: Protocol
   readonly endpoint: Endpoint.Definition<MediaProtocol.Body, EmbeddingRequest>
   readonly auth: Auth.Definition
   readonly maxValues?: number
   readonly model: <Options extends EmbeddingOptions = EmbeddingOptions>(input: {
     readonly id: string
-    readonly providerOptions?: ProviderOptions
+    readonly native?: NativeOptions
   }) => EmbeddingModel<Options>
 }
 
@@ -77,7 +77,7 @@ export const make = (input: MakeInput): Route => {
   const route: Omit<Route, "model"> = {
     id: input.id,
     provider,
-    providerMetadataKey: input.providerMetadataKey ?? provider,
+    metadataKey: input.metadataKey ?? provider,
     protocol: input.protocol,
     endpoint: input.endpoint,
     auth: input.auth ?? Auth.none,
@@ -86,10 +86,7 @@ export const make = (input: MakeInput): Route => {
   }
   return {
     ...route,
-    model: <Options extends EmbeddingOptions>(model: {
-      readonly id: string
-      readonly providerOptions?: ProviderOptions
-    }) => {
+    model: <Options extends EmbeddingOptions>(model: { readonly id: string; readonly native?: NativeOptions }) => {
       const modelRoute: EmbeddingModelRoute<Options> = {
         id: route.id,
         generate: split(route.maxValues, transport(route).generate),
@@ -98,7 +95,7 @@ export const make = (input: MakeInput): Route => {
         id: model.id,
         provider,
         transport: mergeTransport(route),
-        providerOptions: model.providerOptions,
+        native: model.native,
         route: modelRoute,
       })
     },
@@ -109,7 +106,7 @@ const CONCURRENCY = 4
 
 /**
  * Splits a request whose values exceed `maxValues` and joins the parts: vectors in value order, usage summed when
- * every part reports it, and each part's metadata in order under `providerMetadata[key].responses`.
+ * every part reports it, and each part's metadata in order under `native[key].responses`.
  */
 const split =
   (maxValues: number | undefined, generate: Generate): Generate =>
@@ -122,20 +119,17 @@ const split =
       concurrency: CONCURRENCY,
     }).pipe(
       Effect.map((responses) => {
-        const keys = [...new Set(responses.flatMap((response) => Object.keys(response.providerMetadata ?? {})))]
+        const keys = [...new Set(responses.flatMap((response) => Object.keys(response.native ?? {})))]
         return new EmbeddingResponse({
           embeddings: responses.flatMap((response) => response.embeddings),
           usage: responses.every((response) => response.usage !== undefined)
             ? responses.reduce<Usage | undefined>((total, response) => addUsage(total, response.usage), undefined)
             : undefined,
-          providerMetadata:
+          native:
             keys.length === 0
               ? undefined
               : Object.fromEntries(
-                  keys.map((key) => [
-                    key,
-                    { responses: responses.map((response) => response.providerMetadata?.[key] ?? {}) },
-                  ]),
+                  keys.map((key) => [key, { responses: responses.map((response) => response.native?.[key] ?? {}) }]),
                 ),
         })
       }),
@@ -157,7 +151,7 @@ const transport = (route: Omit<Route, "model">) =>
           decode: (response, context) =>
             route.protocol.response.decode(response, {
               request: context.request,
-              providerMetadataKey: route.providerMetadataKey,
+              metadataKey: route.metadataKey,
             }),
         },
       },

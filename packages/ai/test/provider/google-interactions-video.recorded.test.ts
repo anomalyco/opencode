@@ -7,7 +7,7 @@ import { queuedPoll } from "./queued-recording.js"
 
 const model = Google.google({
   apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "fixture",
-}).model("gemini-omni-1.2-flash", { api: "google-interactions-video" })
+}).video("gemini-omni-1.2-flash", { api: "google-interactions-video" })
 
 const recorded = recordedTests({
   prefix: "google-interactions-video",

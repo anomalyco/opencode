@@ -7,7 +7,7 @@ import { recordedTests } from "../recorded-test.js"
 
 const model = OpenAI.openai({
   apiKey: process.env.OPENAI_API_KEY ?? "fixture",
-}).model("gpt-image-1-mini", { api: "openai-images" })
+}).image("gpt-image-1-mini", { api: "openai-images" })
 
 const recorded = recordedTests({
   prefix: "openai-images",
@@ -23,14 +23,14 @@ describe("OpenAI Images recorded", () => {
         model,
         prompt: "A simple flat black circle centered on a plain white background.",
         aspect: "1:1",
-        providerOptions: { outputFormat: "jpeg", quality: "low", outputCompression: 10 },
+        native: { outputFormat: "jpeg", quality: "low", outputCompression: 10 },
       })
 
       expect(response.images).toHaveLength(1)
       expect(response.images[0].mediaType).toBe("image/jpeg")
       expect(response.images[0].info).toEqual({ format: "jpeg", width: 1024, height: 1024 })
       expect((yield* response.images[0].bytes()).length).toBeGreaterThan(0)
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         openai: { outputFormat: "jpeg", size: "1024x1024", quality: "low", background: "opaque" },
       })
     }),
@@ -54,7 +54,7 @@ describe("OpenAI Images recorded", () => {
               "image/jpeg",
             ),
           ],
-          providerOptions: { size: "1024x1024", outputFormat: "jpeg", quality: "low", outputCompression: 10 },
+          native: { size: "1024x1024", outputFormat: "jpeg", quality: "low", outputCompression: 10 },
         })
 
         expect(response.images[0].mediaType).toBe("image/jpeg")
@@ -71,7 +71,7 @@ describe("OpenAI Images recorded", () => {
             prompt: "A simple flat black circle centered on a plain white background.",
             aspect: "1:1",
             resolution: "1K",
-            providerOptions: { outputFormat: "jpeg", quality: "low", outputCompression: 10, partialImages: 1 },
+            native: { outputFormat: "jpeg", quality: "low", outputCompression: 10, partialImages: 1 },
           })
           .pipe(Stream.runCollect),
       )
@@ -87,7 +87,7 @@ describe("OpenAI Images recorded", () => {
         outputTokens: expect.any(Number),
         image: { output: { tokens: expect.any(Number) } },
       })
-      expect(finish?.providerMetadata).toEqual({
+      expect(finish?.native).toEqual({
         openai: { outputFormat: "jpeg", size: "1024x1024", quality: "low", background: "opaque" },
       })
     }),

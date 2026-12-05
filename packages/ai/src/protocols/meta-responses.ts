@@ -76,7 +76,7 @@ const fromRequest = Effect.fn("MetaResponses.fromRequest")(function* (request: L
                   !part.providerExecuted ||
                   part.name !== "image_generation" ||
                   part.result.type !== "content" ||
-                  part.providerMetadata?.[key]?.itemId !== part.id
+                  part.native?.[key]?.itemId !== part.id
                 )
                   return part
                 // Meta's signed image ID carries edit state; replay the handle, not the image bytes as a user message.
@@ -199,9 +199,9 @@ const onEvent = Effect.fnUntraced(function* (state: OpenResponses.ParserState, i
       item.type === "text-end"
         ? StreamEvent.textEnd({
             ...item,
-            providerMetadata: {
-              ...item.providerMetadata,
-              [state.providerMetadataKey]: { ...item.providerMetadata?.[state.providerMetadataKey], annotations },
+            native: {
+              ...item.native,
+              [state.metadataKey]: { ...item.native?.[state.metadataKey], annotations },
             },
           })
         : item,

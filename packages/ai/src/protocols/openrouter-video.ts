@@ -119,7 +119,7 @@ const fromRequest = Effect.fn("OpenRouterVideo.fromRequest")(function* (request:
         resolution: request.resolution === undefined ? undefined : resolution(request.resolution),
         generate_audio: request.sound,
       },
-      request.providerOptions,
+      request.native,
       request.http?.body,
     ) ?? {},
   )
@@ -181,8 +181,8 @@ const decodeResult = Effect.fn("OpenRouterVideo.decodeResult")(function* (
   const cost = job.usage?.cost ?? undefined
   return new VideoResponse({
     videos,
-    usage: cost === undefined ? undefined : new Usage({ cost }),
-    providerMetadata: {
+    usage: cost === undefined ? undefined : new Usage({ cost: ProviderShared.charged(cost) }),
+    native: {
       openrouter: {
         id: context.token,
         generationId: job.generation_id ?? undefined,

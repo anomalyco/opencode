@@ -50,8 +50,8 @@ export const protocol = EmbeddingRoute.protocol({
       return new EmbeddingResponse({
         embeddings: [output.value.embedding.values],
         usage: GeminiEmbedContent.usage(output.value.usageMetadata),
-        providerMetadata: {
-          [context.providerMetadataKey]: {
+        native: {
+          [context.metadataKey]: {
             ...(output.value.usageMetadata === undefined ? {} : { usageMetadata: output.value.usageMetadata }),
             ...(output.value.truncated === undefined ? {} : { truncated: output.value.truncated }),
           },

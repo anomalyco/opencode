@@ -65,7 +65,7 @@ describe("Mistral Chat", () => {
           frequencyPenalty: 0.1,
           presencePenalty: 0.3,
           stop: ["done"],
-          providerOptions: {
+          native: {
             safePrompt: true,
             documentImageLimit: 3,
             documentPageLimit: 8,
@@ -159,7 +159,7 @@ describe("Mistral Chat", () => {
           model,
           affinity: "common-key",
           messages: [Message.assistant("Earlier"), Message.user("Continue"), Message.assistant("Prefix")],
-          providerOptions: { promptCacheKey: "native-key", promptMode: "reasoning" },
+          native: { promptCacheKey: "native-key", promptMode: "reasoning" },
         }),
       )
       expect(prepared.body.prompt_cache_key).toBe("native-key")
@@ -191,7 +191,7 @@ describe("Mistral Chat", () => {
           prompt: "Hello",
           affinity: "common-key",
           cache: "none",
-          providerOptions: { promptCacheKey: "native-key" },
+          native: { promptCacheKey: "native-key" },
         }),
       )
       expect(uncached.body.prompt_cache_key).toBeUndefined()
@@ -201,7 +201,7 @@ describe("Mistral Chat", () => {
           model: LanguageModel.update(model, { capabilities: { cache: { affinity: false } } }),
           prompt: "Hello",
           affinity: "common-key",
-          providerOptions: { promptCacheKey: "native-key" },
+          native: { promptCacheKey: "native-key" },
         }),
       )
       expect(unsupported.body.prompt_cache_key).toBeUndefined()
@@ -220,7 +220,7 @@ describe("Mistral Chat", () => {
         ai.request({
           model,
           prompt: "Hello",
-          providerOptions: { reasoningEffort: "high", promptMode: "reasoning" },
+          native: { reasoningEffort: "high", promptMode: "reasoning" },
         }),
       ).pipe(Effect.flip)
       expect(conflict.message).toContain("mutually exclusive")
@@ -337,11 +337,9 @@ describe("Mistral Chat", () => {
 
       expect(response.reasoning).toBe("Consider")
       expect(response.text).toBe("Answer")
-      expect(response.events.find((event) => event.type === "reasoning-start")?.providerMetadata).toBeUndefined()
+      expect(response.events.find((event) => event.type === "reasoning-start")?.native).toBeUndefined()
       expect(
-        response.events
-          .filter((event) => event.type === "reasoning-delta")
-          .map((event) => [event.text, event.providerMetadata]),
+        response.events.filter((event) => event.type === "reasoning-delta").map((event) => [event.text, event.native]),
       ).toEqual([
         ["Con", undefined],
         ["sider", undefined],
@@ -350,7 +348,7 @@ describe("Mistral Chat", () => {
         {
           type: "reasoning",
           text: "Consider",
-          providerMetadata: {
+          native: {
             mistral: {
               thinking: {
                 type: "thinking",
@@ -398,13 +396,13 @@ describe("Mistral Chat", () => {
           ),
         ),
       )
-      expect(response.events.find((event) => event.type === "reasoning-start")?.providerMetadata).toBeUndefined()
+      expect(response.events.find((event) => event.type === "reasoning-start")?.native).toBeUndefined()
       expect(response.events.filter((event) => event.type === "reasoning-delta")).toEqual([])
       expect(response.message.content).toEqual([
         {
           type: "reasoning",
           text: "",
-          providerMetadata: {
+          native: {
             mistral: { thinking: { type: "thinking", thinking: [], marker: "opaque" } },
           },
         },
@@ -452,7 +450,7 @@ describe("Mistral Chat", () => {
             event.type === "tool-call",
         ),
       ).toEqual([
-        { type: "tool-input-start", id: "Ab12Cd34E", name: "lookup", providerMetadata: undefined },
+        { type: "tool-input-start", id: "Ab12Cd34E", name: "lookup", native: undefined },
         {
           type: "tool-input-delta",
           id: "Ab12Cd34E",
@@ -467,14 +465,14 @@ describe("Mistral Chat", () => {
           text: '"Paris"}',
           input: { city: "Paris" },
         },
-        { type: "tool-input-end", id: "Ab12Cd34E", name: "lookup", providerMetadata: undefined },
+        { type: "tool-input-end", id: "Ab12Cd34E", name: "lookup", native: undefined },
         {
           type: "tool-call",
           id: "Ab12Cd34E",
           name: "lookup",
           input: { city: "Paris" },
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
       ])
       expect(response.events.filter((event) => event.type === "tool-call")).toHaveLength(1)

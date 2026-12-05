@@ -26,9 +26,13 @@ export class InvalidKey extends Schema.TaggedError<InvalidKey>()("Identity.Inval
   }
 }
 
-export interface Interface {
+/** Narrow host-identity capability: reads the home public key and signs handshakes without exposing the raw seed. */
+export interface Signer {
   readonly publicKey: () => Effect.Effect<Uint8Array, InvalidKey>
   readonly sign: (bytes: Uint8Array) => Effect.Effect<Uint8Array, InvalidKey>
+}
+
+export interface Interface extends Signer {
   /** The raw 32-byte seed, for the home's Iroh endpoint, whose endpoint id is then the home's public key. */
   readonly seed: () => Effect.Effect<Uint8Array, InvalidKey>
 }

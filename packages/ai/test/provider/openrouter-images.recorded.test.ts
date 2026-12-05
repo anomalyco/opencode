@@ -22,7 +22,7 @@ describe("OpenRouter Images recorded", () => {
     () =>
       Effect.gen(function* () {
         const response = yield* ai.image.generate({
-          model: openrouter.model("google/gemini-3.1-flash-image", { api: "openai-images" }),
+          model: openrouter.image("google/gemini-3.1-flash-image", { api: "openai-images" }),
           prompt: "A simple flat black circle centered on a plain white background.",
           aspect: "16:9",
           resolution: "2K",
@@ -38,7 +38,7 @@ describe("OpenRouter Images recorded", () => {
     () =>
       Effect.gen(function* () {
         const response = yield* ai.image.generate({
-          model: openrouter.model("black-forest-labs/flux-3-image-klein", { api: "openai-images" }),
+          model: openrouter.image("black-forest-labs/flux-3-image-klein", { api: "openai-images" }),
           prompt: "A simple flat black circle centered on a plain white background.",
           aspect: "16:9",
           resolution: "1K",
@@ -55,7 +55,7 @@ describe("OpenRouter Images recorded", () => {
     () =>
       Effect.gen(function* () {
         const response = yield* ai.image.generate({
-          model: openrouter.model("openai/gpt-image-1-mini", { api: "openai-images" }),
+          model: openrouter.image("openai/gpt-image-1-mini", { api: "openai-images" }),
           prompt: "Keep the simple shape and change it from black to bright green.",
           images: [
             Media.bytes(
@@ -65,7 +65,7 @@ describe("OpenRouter Images recorded", () => {
           ],
           aspect: "1:1",
           resolution: "1K",
-          providerOptions: { outputFormat: "jpeg", quality: "low", outputCompression: 10 },
+          native: { outputFormat: "jpeg", quality: "low", outputCompression: 10 },
         })
 
         expect(response.images[0].mediaType).toBe("image/jpeg")

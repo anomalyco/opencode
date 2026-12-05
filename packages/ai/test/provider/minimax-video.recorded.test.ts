@@ -32,7 +32,7 @@ describe("MiniMax Video recorded", () => {
     "generates an H3 video",
     () =>
       Effect.gen(function* () {
-        const model = minimax.model("MiniMax-H3-Lite", { api: "minimax-video" })
+        const model = minimax.video("MiniMax-H3-Lite", { api: "minimax-video" })
         // H3 needs resolution and duration, and a ratio when the prompt is the only input.
         const job = yield* ai.video.start({
           model,
@@ -54,7 +54,7 @@ describe("MiniMax Video recorded", () => {
           totalTokens: 41664,
           video: { output: { seconds: 4, tokens: 41664 } },
         })
-        expect(response.providerMetadata?.minimax).toMatchObject({ model: "MiniMax-H3-Lite", resolution: "480P" })
+        expect(response.native?.minimax).toMatchObject({ model: "MiniMax-H3-Lite", resolution: "480P" })
       }),
     { timeout: 15 * 60 * 1000 },
   )

@@ -82,7 +82,7 @@ it.effect("OpenAI Responses omits allowed tool choice without tool definitions",
           prompt: "Look up the value.",
           tools,
           toolChoice: "required",
-          providerOptions: { allowedTools: { mode: "required", toolNames: ["lookup"] } },
+          native: { allowedTools: { mode: "required", toolNames: ["lookup"] } },
         }),
       )
       expect(prepared.body.tool_choice).toEqual(

@@ -393,6 +393,8 @@ export type MachineVersion = string
 
 export type MachineUpdateState = "downloading" | "draining" | "restarting" | "up-to-date"
 
+export type MachineFileTicket = { url: string; expires?: number | undefined }
+
 export type MachineFileEntry = { path: string; type: "file" | "directory" }
 
 export type PushSettings = { paused: boolean; until?: number }
@@ -3031,6 +3033,7 @@ export type AutomationInfo = {
   lastRunAt?: number
   lastOutcome?: AutomationOutcome
   lastOutput?: string
+  running?: boolean
   state?: JsonValue
   time: { created: number; updated: number }
 }
@@ -4986,6 +4989,7 @@ export type ExperimentalMediaGetOutput = globalThis.Uint8Array
 
 export type ExperimentalBlobListInput = {
   readonly sessionID?: string | undefined
+  readonly mime?: string | undefined
   readonly limit?: number | undefined
   readonly cursor?: string | undefined
 }
@@ -5171,7 +5175,11 @@ export type ExperimentalMachineUpdateInput = {
 
 export type ExperimentalMachineUpdateOutput = { data: MachineUpdateResult }["data"]
 
-export type ExperimentalMachineFileReadInput = { readonly path: string }
+export type ExperimentalMachineFileTicketInput = { readonly path: string }
+
+export type ExperimentalMachineFileTicketOutput = { data: MachineFileTicket }["data"]
+
+export type ExperimentalMachineFileReadInput = { readonly path: string; readonly ticket?: string | undefined }
 
 export type ExperimentalMachineFileReadOutput = globalThis.Uint8Array
 

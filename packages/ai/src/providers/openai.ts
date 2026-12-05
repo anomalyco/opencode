@@ -7,8 +7,9 @@ import { OpenAISpeech } from "../protocols/openai-speech.js"
 import { OpenAITranscription } from "../protocols/openai-transcription.js"
 import { Provider } from "../provider.js"
 import { mergeRequestOptions, ToolDefinition, type OpenString } from "../schema/index.js"
+import catalog from "./catalog/openai.json" with { type: "json" }
 import { statelessResponses } from "./open-responses-options.js"
-import { openAIDefaultOptions, type OpenAIProviderOptionsInput } from "./openai-options.js"
+import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
 export type { OpenAIOptionsInput, OpenAIResponseIncludable, OpenAIServiceTier } from "./openai-options.js"
 export type { OpenAIImageOptions } from "../protocols/openai-images.js"
@@ -50,7 +51,7 @@ export const imageGeneration = (options: ImageGenerationOptions = {}) =>
     },
   })
 
-const options = (modelID: string) => ({ providerOptions: openAIDefaultOptions(modelID) })
+const options = (modelID: string) => ({ native: openAIDefaultOptions(modelID) })
 
 /** `organization` and `project` become OpenAI's headers; `queryParams` goes on every request. */
 export const openai = ({
@@ -59,7 +60,7 @@ export const openai = ({
   queryParams,
   headers,
   ...settings
-}: Provider.Settings<OpenAIProviderOptionsInput> & {
+}: Provider.Settings<OpenAINativeOptionsInput> & {
   readonly organization?: string
   readonly project?: string
   readonly queryParams?: Readonly<Record<string, string>>
@@ -73,13 +74,14 @@ export const openai = ({
     id: "openai",
     baseURL: "https://api.openai.com/v1",
     auth: Provider.apiKey("OPENAI_API_KEY"),
+    catalog,
     apis: {
       language: [
-        OpenAIResponses.api.with<OpenAIProviderOptionsInput>({
+        OpenAIResponses.api.with<OpenAINativeOptionsInput>({
           query: queryParams,
           options: (modelID) => mergeRequestOptions(statelessResponses, options(modelID)),
         }),
-        OpenAIChat.api.with<OpenAIProviderOptionsInput>({
+        OpenAIChat.api.with<OpenAINativeOptionsInput>({
           query: queryParams,
           options,
           capabilities: { cache: { affinity: true } },

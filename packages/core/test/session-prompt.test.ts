@@ -857,6 +857,31 @@ describe("Session.prompt", () => {
     }),
   )
 
+  it.effect("falls back to the declared MIME, then the extension, for unrecognized binary data", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const data = Buffer.from([0, 0, 1, 2]).toString("base64")
+
+      const message = yield* session.prompt({
+        sessionID,
+        text: "Transcribe these",
+        files: [
+          { uri: `data:audio/mpeg;base64,${data}`, name: "padded" },
+          { uri: `data:;base64,${data}`, name: "clip.wav" },
+          { uri: `data:text/plain;base64,${data}`, name: "notes.txt" },
+        ],
+        resume: false,
+      })
+
+      expect(message.payload.files).toEqual([
+        { data, mime: "audio/mpeg", source: { type: "inline" }, name: "padded" },
+        { data, mime: "audio/wav", source: { type: "inline" }, name: "clip.wav" },
+        { data, mime: "application/octet-stream", source: { type: "inline" }, name: "notes.txt" },
+      ])
+    }),
+  )
+
   it.effect("rejects malformed base64 data URLs", () =>
     Effect.gen(function* () {
       yield* setup

@@ -18,7 +18,7 @@ const Options = Schema.Struct({
     }),
   ),
 })
-export type ProviderOptionsInput = Schema.Schema.Type<typeof Options>
+export type NativeOptionsInput = Schema.Schema.Type<typeof Options>
 
 const Content = Schema.Union([
   Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
@@ -143,7 +143,7 @@ type State = {
 const TOOL_CHOICE = { auto: undefined, none: "NONE", required: "REQUIRED", tool: "REQUIRED" } as const
 
 const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.providerOptions ?? {})
+  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   const definitions = ProviderShared.flattenTools(request.tools)
   const messages: (typeof Message.Type)[] = request.system.length
     ? [
@@ -180,7 +180,7 @@ const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMR
         continue
       }
       if (message.role === "assistant" && part.type === "reasoning") {
-        if (part.providerMetadata?.cohere?.toolPlan === true) plans.push(part.text)
+        if (part.native?.cohere?.toolPlan === true) plans.push(part.text)
         else content.push({ type: "thinking", thinking: part.text })
         continue
       }
@@ -270,7 +270,7 @@ const mapUsage = (usage: typeof NativeUsage.Type) =>
     cacheReadInputTokens: usage.cached_tokens,
     reasoningTokens: usage.tokens?.reasoning_tokens,
     totalTokens: ProviderShared.totalTokens(usage.tokens?.input_tokens, usage.tokens?.output_tokens, undefined),
-    providerMetadata: { cohere: usage },
+    native: { cohere: usage },
   })
 
 // Lifecycle deltas open blocks on demand and ends are no-ops for closed blocks, so content-start needs no handling.

@@ -78,7 +78,7 @@ describe("ai.loop", () => {
         TestLLM.complete(
           {
             reason: "tool-calls",
-            usage: { inputTokens: 10, outputTokens: 4, contextTokens: 10, cost: 0.5 },
+            usage: { inputTokens: 10, outputTokens: 4, contextTokens: 10, cost: { usd: 0.5, source: "provider" } },
           },
           StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
         ),
@@ -97,7 +97,12 @@ describe("ai.loop", () => {
       expect(finishes).toHaveLength(1)
       expect(events.at(-1)).toBe(finishes[0])
       expect(finishes[0].reason).toBe("stop")
-      expect(finishes[0].usage).toMatchObject({ inputTokens: 30, outputTokens: 10, contextTokens: 20, cost: 0.5 })
+      expect(finishes[0].usage).toMatchObject({
+        inputTokens: 30,
+        outputTokens: 10,
+        contextTokens: 20,
+        cost: { usd: 0.5, source: "provider" },
+      })
     }),
   )
 

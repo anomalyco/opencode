@@ -194,7 +194,7 @@ const streamOptions = (request: MediaProtocol.Addressed<Request>) => {
     return Effect.fail(
       route.unsupported("media.n", `${route.name} streams one image; use Image.generate for n=${request.n}`),
     )
-  return Effect.succeed({ stream: true, partial_images: request.providerOptions?.partialImages ?? 2 })
+  return Effect.succeed({ stream: true, partial_images: request.native?.partialImages ?? 2 })
 }
 
 const isEdit = (request: Request) => (request.images?.length ?? 0) > 0
@@ -221,14 +221,14 @@ const fromRequest = Effect.fn("OpenAIImages.fromRequest")(function* (
   options: Options,
 ) {
   const images = request.images ?? []
-  const mask = request.providerOptions?.mask
+  const mask = request.native?.mask
   if (options.imageInput === "references" && mask !== undefined)
     return yield* route.unsupported("media.mask", `${request.model.provider} image edits take no mask`)
   if (mask !== undefined && images.length === 0)
     return yield* ProviderShared.invalidRequest("An OpenAI image mask requires at least one input image")
-  if (request.providerOptions?.size !== undefined && ImageSizing.isRequested(request))
+  if (request.native?.size !== undefined && ImageSizing.isRequested(request))
     return yield* ProviderShared.invalidRequest(
-      "OpenAI providerOptions.size replaces aspect and resolution; set one or the other",
+      "OpenAI native.size replaces aspect and resolution; set one or the other",
     )
   const fields = mergeJsonRecords(
     {
@@ -236,7 +236,7 @@ const fromRequest = Effect.fn("OpenAIImages.fromRequest")(function* (
       ...options.sizing(request),
       ...(yield* streamOptions(request)),
     },
-    nativeOptions(request.providerOptions),
+    nativeOptions(request.native),
     request.http?.body,
   )
 
@@ -313,7 +313,7 @@ const usage = (value: Schema.Schema.Type<typeof NativeUsage> | undefined, provid
           value.input_tokens_details?.image_tokens,
           value.output_tokens_details?.image_tokens,
         ),
-        providerMetadata: { [provider]: value },
+        native: { [provider]: value },
       })
 
 /** `size` echoes the rendered `WIDTHxHEIGHT`; `auto` or any other value leaves the dimensions unknown. */
@@ -389,7 +389,7 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
   return Effect.succeed([
     ImageFinishEvent.make({
       usage: usage(state.usage, provider),
-      providerMetadata: {
+      native: {
         [provider]: {
           outputFormat: state.format,
           size: state.size,

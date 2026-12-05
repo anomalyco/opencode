@@ -41,7 +41,7 @@ export const protocol = MediaProtocol.inline<ExtractionRequest, ExtractionRespon
     from: (request) =>
       Effect.succeed(
         MediaProtocol.json({
-          ...mergeJsonRecords(request.providerOptions, request.http?.body),
+          ...mergeJsonRecords(request.native, request.http?.body),
           model: request.model.id,
           state: request.input,
           fields: Object.fromEntries(
@@ -83,9 +83,9 @@ export const protocol = MediaProtocol.inline<ExtractionRequest, ExtractionRespon
                   result.usage.output_tokens,
                   undefined,
                 ),
-                providerMetadata: { [route.provider]: result.usage },
+                native: { [route.provider]: result.usage },
               }),
-        providerMetadata: {
+        native: {
           [route.provider]: {
             model: result.model,
             ...(result.truncated === undefined ? {} : { truncated: result.truncated }),

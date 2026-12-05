@@ -114,7 +114,7 @@ const MistralOptions = Schema.Struct({
   promptMode: Schema.optional(Schema.Literal("reasoning")),
   promptCacheKey: Schema.optional(Schema.String),
 })
-export type ProviderOptionsInput = typeof MistralOptions.Type & { readonly [key: string]: unknown }
+export type NativeOptionsInput = typeof MistralOptions.Type & { readonly [key: string]: unknown }
 
 export const MistralBody = Schema.Struct({
   model: Schema.String,
@@ -255,7 +255,7 @@ const lowerAssistant = Effect.fnUntraced(function* (
   normalizeID: (id: string) => string,
 ) {
   const structured = message.content.some(
-    (part) => part.type === "reasoning" && isMistralThinkingContent(part.providerMetadata?.mistral?.thinking),
+    (part) => part.type === "reasoning" && isMistralThinkingContent(part.native?.mistral?.thinking),
   )
   const content: Array<Schema.Schema.Type<typeof MistralTextContent> | MistralThinkingContent> = []
   const text: string[] = []
@@ -267,7 +267,7 @@ const lowerAssistant = Effect.fnUntraced(function* (
       continue
     }
     if (part.type === "reasoning") {
-      const native = part.providerMetadata?.mistral?.thinking
+      const native = part.native?.mistral?.thinking
       if (structured && isMistralThinkingContent(native)) content.push(native)
       continue
     }
@@ -346,7 +346,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
     if (message.role === "assistant") {
       const hasToolCalls = message.content.some((part) => part.type === "tool-call")
       const hasNativeThinking = message.content.some(
-        (part) => part.type === "reasoning" && isMistralThinkingContent(part.providerMetadata?.mistral?.thinking),
+        (part) => part.type === "reasoning" && isMistralThinkingContent(part.native?.mistral?.thinking),
       )
       const text = message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("")
       if (!hasToolCalls && !hasNativeThinking && text.trim() === "") continue
@@ -369,9 +369,7 @@ const lowerTool = (tool: ToolDefinition): MistralTool => ({
 
 /** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
 export const fromRequest = Effect.fn("MistralChat.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(MistralOptions))(
-    request.providerOptions ?? {},
-  )
+  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(MistralOptions))(request.native ?? {})
   if (options.reasoningEffort !== undefined && options.promptMode !== undefined)
     return yield* ProviderShared.invalidRequest(
       "Mistral Chat reasoningEffort and promptMode provider options are mutually exclusive",
@@ -455,7 +453,7 @@ const mapUsage = (usage: MistralEvent["usage"]): Usage | undefined => {
     nonCachedInputTokens: ProviderShared.subtractTokens(input, cached),
     cacheReadInputTokens: cached,
     totalTokens: ProviderShared.totalTokens(input, output, usage.total_tokens ?? undefined),
-    providerMetadata: { mistral: usage },
+    native: { mistral: usage },
   })
 }
 

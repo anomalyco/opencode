@@ -57,7 +57,7 @@ it.effect("Venice lowers typed options, model defaults, and explicit reasoning o
         prompt: "Hello",
         maxTokens: 200,
         topK: 20,
-        providerOptions: {
+        native: {
           reasoningEffort: "future-effort",
           reasoning: { effort: "high", enabled: true, summary: "concise" },
           veniceParameters: { includeVeniceSystemPrompt: true, enableWebSearch: "auto", stripThinkingResponse: false },
@@ -100,9 +100,8 @@ it.effect("Venice lowers typed options, model defaults, and explicit reasoning o
     expect(compiled.body.reasoning_effort).toBeUndefined()
     expect(compiled.body.max_tokens).toBeUndefined()
     expect(
-      (yield* compileRequest(
-        ai.request({ model, prompt: "Hello", providerOptions: { reasoning: { enabled: false } } }),
-      )).body.reasoning,
+      (yield* compileRequest(ai.request({ model, prompt: "Hello", native: { reasoning: { enabled: false } } }))).body
+        .reasoning,
     ).toEqual({ enabled: false })
     expect(
       (yield* compileRequest(ai.request({ model, prompt: "Hello", cache: "none", affinity: "session-123" }))).body
@@ -224,8 +223,8 @@ it.effect("Venice keeps late Gemini signatures attached to the correct parallel 
       ),
     )
     expect(response.toolCalls).toHaveLength(2)
-    expect(response.toolCalls[0].providerMetadata?.venice?.thoughtSignature).toBe("signed-first-call")
-    expect(response.toolCalls[1].providerMetadata?.venice?.thoughtSignature).toBeUndefined()
+    expect(response.toolCalls[0].native?.venice?.thoughtSignature).toBe("signed-first-call")
+    expect(response.toolCalls[1].native?.venice?.thoughtSignature).toBeUndefined()
     const replay = yield* compileRequest(ai.request({ model, messages: [Message.user("Lookup"), response.message] }))
     expect(replay.body.messages).toEqual(
       expect.arrayContaining([
@@ -253,7 +252,7 @@ it.effect("Venice preserves message signatures even for identical answers and em
       model,
       messages: [
         Message.assistant([
-          { type: "text", text: "42", providerMetadata: { venice: { messageThoughtSignature: "first-signature" } } },
+          { type: "text", text: "42", native: { venice: { messageThoughtSignature: "first-signature" } } },
         ]),
         Message.assistant(""),
         response.message,
@@ -343,7 +342,7 @@ it.effect("Venice maps cache-write usage and retains the raw wire spelling", () 
           cacheWriteInputTokens: 30,
           reasoningTokens: 10,
         })
-        expect(response.usage?.providerMetadata?.venice).toMatchObject({
+        expect(response.usage?.native?.venice).toMatchObject({
           prompt_tokens_details: { cache_creation_input_tokens: 30 },
         })
       }),

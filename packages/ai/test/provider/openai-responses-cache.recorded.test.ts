@@ -29,7 +29,7 @@ const frontierRequest = ai.request({
   prompt: "Say hi.",
   maxTokens: 64,
   affinity: "recorded-cache-test-gpt-6-2",
-  providerOptions: { reasoningEffort: "low" },
+  native: { reasoningEffort: "low" },
 })
 
 const recorded = recordedTests({

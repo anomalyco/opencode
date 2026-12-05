@@ -60,7 +60,7 @@ const fromRequest = Effect.fn("CloudflareWorkersAIImages.fromRequest")(function*
     prompt: request.prompt,
     ...(yield* ImageSizing.exact(route, request, { multiple: 16, minEdge: 256, maxEdge: 2048 })),
   }
-  const native = mergeJsonRecords(request.providerOptions, request.http?.body)
+  const native = mergeJsonRecords(request.native, request.http?.body)
   const images = request.images ?? []
   if (!request.model.id.startsWith(MULTIPART_MODEL_PREFIX)) {
     if (images.length > 1)
@@ -99,7 +99,7 @@ const decodeResponse = Effect.fn("CloudflareWorkersAIImages.decodeResponse")(fun
   if (result.image === undefined) return yield* output.invalid(`${route.name} returned no image`)
   return new ImageResponse({
     images: [yield* MediaInput.decodedAsset(output.invalid, `${route.name} result`, result.image, undefined)],
-    providerMetadata: result.usage === undefined ? undefined : { "cloudflare-workers-ai": { usage: result.usage } },
+    native: result.usage === undefined ? undefined : { "cloudflare-workers-ai": { usage: result.usage } },
   })
 })
 

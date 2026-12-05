@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Message } from "../../src/effect.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -10,6 +10,7 @@ import { withProcessEnv } from "../lib/env.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { recordedTests } from "../recorded-test.js"
+import { parisWeatherTool } from "../recorded-scenarios.js"
 import { generateResponse } from "../lib/response.js"
 
 const credentials = {
@@ -223,7 +224,7 @@ describe("Amazon Bedrock Mantle provider", () => {
         ai.request({ model, messages: [response.message, Message.user("Continue.")] }),
       )
 
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         mantle: { itemId: "msg_95d4d0af4350432a", reasoningEncryptedContent: "mantle-state" },
       })
       expect(prepared.body.input).toEqual([
@@ -281,17 +282,6 @@ const mantleMessages = (modelID: string) =>
     region: "us-east-1",
   }).model(modelID, { api: "messages" })
 
-const weatherTool = ToolDefinition.make({
-  name: "get_weather",
-  description: "Get the current weather in a city",
-  inputSchema: {
-    type: "object",
-    properties: { city: { type: "string", enum: ["Paris"] } },
-    required: ["city"],
-    additionalProperties: false,
-  },
-})
-
 describe("Amazon Bedrock Mantle Messages recorded", () => {
   recordedMessages.effect.with(
     "replays signed thinking through a tool loop and native system update",
@@ -304,8 +294,8 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
           system: "You are a concise assistant.",
           prompt:
             "First calculate 37 * 43. Then call get_weather for Paris. After receiving the tool result, state both the product and the weather.",
-          tools: [weatherTool],
-          providerOptions: {
+          tools: [parisWeatherTool],
+          native: {
             thinking: { type: "adaptive", display: "summarized" },
             effort: "medium",
           },
@@ -317,8 +307,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
         expect(first.reasoning.length).toBeGreaterThan(0)
         expect(first.events.some((event) => event.type === "tool-input-delta")).toBe(true)
         const reasoningPart = first.message.content.find((part) => part.type === "reasoning")
-        const signature = (reasoningPart?.providerMetadata?.mantle as { readonly signature?: unknown } | undefined)
-          ?.signature
+        const signature = (reasoningPart?.native?.mantle as { readonly signature?: unknown } | undefined)?.signature
         expect(typeof signature).toBe("string")
 
         const followUp = {
@@ -361,7 +350,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
         const request = ai.request({
           model: mantleMessages("anthropic.claude-haiku-4-5"),
           messages: [Message.user("What is 19 multiplied by 23?"), Message.system("Reply with only the integer.")],
-          providerOptions: {
+          native: {
             thinking: { type: "enabled", budgetTokens: 1024 },
           },
           maxTokens: 2048,
@@ -387,7 +376,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
         const firstRequest = ai.request({
           model,
           prompt: "Compute 37 * 43 step by step, then reply with only the integer.",
-          providerOptions: {
+          native: {
             thinking: { type: "adaptive", display: "summarized" },
             effort: "high",
           },
@@ -413,7 +402,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
             Message.effort({ effort: "low", previous: "high" }),
             Message.user("Add 9 to that result. Reply with only the integer."),
           ],
-          providerOptions: {
+          native: {
             thinking: { type: "adaptive", display: "summarized" },
             effort: "low",
           },
@@ -445,7 +434,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
             Message.effort({ effort: "low", previous: "high" }),
             Message.user("Add 8 to that result. Reply with only the integer."),
           ],
-          providerOptions: {
+          native: {
             thinking: { type: "adaptive", display: "summarized" },
             effort: "low",
           },

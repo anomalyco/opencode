@@ -65,11 +65,11 @@ describe("Api.with", () => {
     Effect.sync(() => {
       const api = { ...ChatCompletions, capabilities: { store: false, tools: { strict: true } } }
         .with({ capabilities: { tools: { choice: ["auto"] } }, compatibility: { maxTokensField: "max_tokens" } })
-        .with({ compatibility: { reasoningField: "reasoning" }, options: { providerOptions: { a: 1 } } })
-        .with({ options: (modelID) => ({ providerOptions: { b: modelID } }) })
+        .with({ compatibility: { reasoningField: "reasoning" }, options: { native: { a: 1 } } })
+        .with({ options: (modelID) => ({ native: { b: modelID } }) })
       expect(api.capabilities).toEqual({ store: false, tools: { strict: true, choice: ["auto"] } })
       expect(api.compatibility).toEqual({ maxTokensField: "max_tokens", reasoningField: "reasoning" })
-      expect(LanguageModel.make({ id: "m", provider: "p", api }).options).toEqual({ providerOptions: { a: 1, b: "m" } })
+      expect(LanguageModel.make({ id: "m", provider: "p", api }).options).toEqual({ native: { a: 1, b: "m" } })
     }),
   )
 

@@ -26,21 +26,21 @@ const collect = <E, R>(stream: Stream.Stream<SpeechEvent, E, R>) =>
     Effect.map((events) => Array.from(events)),
   )
 
-const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" }).model("gpt-4o-mini-tts", {
+const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" }).speech("gpt-4o-mini-tts", {
   api: "openai-speech",
 })
-const elevenlabs = ElevenLabs.elevenlabs({ apiKey: "test", baseURL: "https://elevenlabs.test" }).model(
+const elevenlabs = ElevenLabs.elevenlabs({ apiKey: "test", baseURL: "https://elevenlabs.test" }).speech(
   "eleven_flash_v2_5",
   { api: "elevenlabs-speech" },
 )
-const cartesia = Cartesia.cartesia({ apiKey: "test", baseURL: "https://cartesia.test" }).model("sonic-3", {
+const cartesia = Cartesia.cartesia({ apiKey: "test", baseURL: "https://cartesia.test" }).speech("sonic-3", {
   api: "cartesia-speech",
 })
 const googleProvider = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" })
-const google = googleProvider.model("gemini-2.5-flash-preview-tts", { api: "google-speech" })
-const google38 = googleProvider.model("gemini-3.8-flash-tts", { api: "google-speech" })
-const google38Lite = googleProvider.model("gemini-3.8-flash-lite-tts", { api: "google-speech" })
-const deepgram = Deepgram.deepgram({ apiKey: "test", baseURL: "https://deepgram.test" }).model("aura-2-thalia-en", {
+const google = googleProvider.speech("gemini-2.5-flash-preview-tts", { api: "google-speech" })
+const google38 = googleProvider.speech("gemini-3.8-flash-tts", { api: "google-speech" })
+const google38Lite = googleProvider.speech("gemini-3.8-flash-lite-tts", { api: "google-speech" })
+const deepgram = Deepgram.deepgram({ apiKey: "test", baseURL: "https://deepgram.test" }).speech("aura-2-thalia-en", {
   api: "deepgram-speech",
 })
 const voice = "JBFqnCBsd6RMkjVDRZzb"
@@ -74,7 +74,7 @@ describe("Speech", () => {
   it.effect("describes OpenAI audio in the format the request body actually asked for", () =>
     Effect.gen(function* () {
       const [pcm, wav] = yield* Effect.all([
-        Speech.generate({ model: openai, text: "Hi", format: "mp3", providerOptions: { response_format: "pcm" } }),
+        Speech.generate({ model: openai, text: "Hi", format: "mp3", native: { response_format: "pcm" } }),
         Speech.generate({ model: openai, text: "Hi", http: { body: { response_format: "wav" } } }),
       ]).pipe(Effect.provide(respond("\u0001\u0002", "application/octet-stream")))
       expect(pcm.audio.mediaType).toBe("audio/pcm")
@@ -86,7 +86,7 @@ describe("Speech", () => {
 
   it.effect("describes Deepgram raw encodings in their default WAV container", () =>
     Effect.gen(function* () {
-      const response = yield* Speech.generate({ model: deepgram, text: "Hi", providerOptions: { encoding: "mulaw" } })
+      const response = yield* Speech.generate({ model: deepgram, text: "Hi", native: { encoding: "mulaw" } })
       expect(response.audio.mediaType).toBe("audio/wav")
       expect(response.audio.info?.format).toBe("wav")
     }).pipe(Effect.provide(respond("RIFF....WAVEfmt ", "audio/wav"))),
@@ -98,9 +98,9 @@ describe("Speech", () => {
         Speech.generate({
           model: deepgram,
           text: "Hi",
-          providerOptions: { encoding: "mulaw", container: "none", sampleRate: 16000 },
+          native: { encoding: "mulaw", container: "none", sampleRate: 16000 },
         }),
-        Speech.generate({ model: deepgram, text: "Hi", providerOptions: { encoding: "alaw", container: "none" } }),
+        Speech.generate({ model: deepgram, text: "Hi", native: { encoding: "alaw", container: "none" } }),
       ]).pipe(Effect.provide(respond("\u0001\u0002", "audio/basic")))
       expect(requested.audio.info).toEqual({ format: "pcm", encoding: "pcm_mulaw", sampleRate: 16000, channels: 1 })
       expect(defaulted.audio.info).toEqual({ format: "pcm", encoding: "pcm_alaw", sampleRate: 8000, channels: 1 })
@@ -255,7 +255,7 @@ describe("Speech", () => {
 
       expect(truncated.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
       expect(yield* partial.audio.bytes()).toEqual(Uint8Array.from([1, 2]))
-      expect(partial.providerMetadata?.google).toMatchObject({ finishReason: "MAX_TOKENS" })
+      expect(partial.native?.google).toMatchObject({ finishReason: "MAX_TOKENS" })
       expect(policy.reason).toMatchObject({ _tag: "ContentPolicy", body: withheld })
     }),
   )

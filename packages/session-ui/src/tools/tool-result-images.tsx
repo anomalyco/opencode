@@ -1,9 +1,9 @@
 import { useDialog } from "@opencode/ui/context/dialog"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { Icon } from "@opencode/ui/icon"
-import { ImagePreview } from "@opencode/ui/image-preview"
 import { getFilename } from "@opencode/util/path"
 import { createMemo, Index, Match, onMount, Show, Switch } from "solid-js"
+import { showImagePreview } from "../components/image-preview"
 import { useData } from "../context"
 import { createAttachmentMedia } from "../message/attachment-media"
 import { resolveToolImageTarget } from "../message/attachment-media-machine"
@@ -68,6 +68,7 @@ function Tile(props: { image: ToolImage }) {
     <button
       type="button"
       data-slot="tool-result-image"
+      data-image-preview-item
       data-placeholder={media.view().placeholder ? "" : undefined}
       data-retry={media.view().canRetry ? "" : undefined}
       disabled={!media.view().clickable}
@@ -76,7 +77,7 @@ function Tile(props: { image: ToolImage }) {
         const src = media.view().src
         const origin = event.currentTarget
 
-        if (src) return dialog.show(() => <ImagePreview src={src} alt={name()} origin={origin} />)
+        if (src) return showImagePreview(dialog, { src, alt: name(), origin })
 
         if (media.view().canRetry) media.retry()
       }}

@@ -59,7 +59,7 @@ testEffect(
       transport: OpenAIResponses.httpTransport,
       path: ({ body }) => `/${body.model}/responses`,
       headers: ({ request }) => {
-        expect(request.providerOptions?.store).toBe(false)
+        expect(request.native?.store).toBe(false)
         headers.push(String(request.model.id))
         return { "x-deployment": "fixture", "x-override": "route" }
       },
@@ -68,7 +68,7 @@ testEffect(
       query: { "api-version": "fixture" },
       auth: Auth.bearer("test"),
       options: {
-        providerOptions: { store: false },
+        native: { store: false },
         http: {
           headers: { "x-default": "configured", "x-override": "configured" },
           body: { instructions: "default instructions" },
@@ -138,7 +138,7 @@ for (const model of [
             name: item.type,
             result: { type: "json", value: item },
             providerExecuted: true,
-            providerMetadata: { [model.api.metadataKey ?? model.provider]: { itemId: item.id } },
+            native: { [model.api.metadataKey ?? model.provider]: { itemId: item.id } },
           }),
         ],
       })
@@ -158,7 +158,7 @@ for (const model of [
           "InvalidRequest",
         ],
         [
-          { ...request, providerOptions: { contextManagement: "invalid-generation-option" } },
+          { ...request, native: { contextManagement: "invalid-generation-option" } },
           model.provider === "xai" ? "UnsupportedOperation" : "InvalidRequest",
         ],
       ] as const) {
@@ -214,18 +214,18 @@ const retainedItems = [
 
 for (const model of [
   OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"),
-  ...[undefined, "custom"].map((providerMetadataKey) =>
+  ...[undefined, "custom"].map((metadataKey) =>
     LanguageModel.make({
       id: "fixture",
       provider: "openai",
       api: Api.http({
-        name: providerMetadataKey ?? "default-metadata",
+        name: metadataKey ?? "default-metadata",
         kind: "language",
         protocol: OpenAIResponses.protocol,
         compact: OpenAIResponses.api.compact,
         path: OpenAIResponses.api.path,
         transport: OpenAIResponses.httpTransport,
-      }).with({ baseURL: "https://api.openai.com/v1", metadataKey: providerMetadataKey }),
+      }).with({ baseURL: "https://api.openai.com/v1", metadataKey: metadataKey }),
     }),
   ),
 ]) {
@@ -296,7 +296,7 @@ for (const overlay of [undefined, { service_tier: "priority", prompt_cache_key: 
         model: OpenAI.openai({ apiKey: "test" }).model("fixture"),
         prompt: "hello",
         affinity: "affinity",
-        providerOptions: {
+        native: {
           serviceTier: "flex",
           reasoningEffort: "low",
           textVerbosity: "low",
@@ -405,7 +405,7 @@ testEffect(fixedResponse("must not execute")).effect("xAI rejects automatic comp
   Effect.gen(function* () {
     const request = {
       ...ai.request({ model: XAI.xai({ apiKey: "test" }).model("grok-4.6"), prompt: "hello" }),
-      providerOptions: { contextManagement: [{ type: "compaction" }] },
+      native: { contextManagement: [{ type: "compaction" }] },
     }
     const error = yield* ai.generate(request).pipe(Effect.flip)
     expect(error.reason._tag).toBe("UnsupportedOperation")

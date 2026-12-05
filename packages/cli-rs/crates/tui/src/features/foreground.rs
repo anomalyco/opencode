@@ -23,8 +23,11 @@ pub fn release(tui: &Tui, task: impl FnOnce() + 'static) -> bool {
     let slot = Slot(tui.weak());
     opencode_plugin::canvas::handover(&tui.app);
     tui.app.release_terminal(move |_| {
-        let _slot = slot;
         task();
+        // The images the context ring placed lived on the alternate screen the program left.
+        if let Some(tui) = slot.0.upgrade() {
+            crate::frame::ring::lost(&tui);
+        }
     });
     true
 }

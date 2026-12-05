@@ -435,7 +435,7 @@ pub(crate) fn collapse_tool_output(output: &str, max_lines: usize, max_chars: us
     (preview, true)
 }
 
-fn collapse_command(input: &str, max_lines: usize, line_width: usize) -> (String, bool, usize) {
+pub(crate) fn collapse_command(input: &str, max_lines: usize, line_width: usize) -> (String, bool, usize) {
     let mut visible: Vec<char> = Vec::new();
     let mut lines = 1;
     let mut width = 0;
@@ -475,7 +475,7 @@ fn collapse_command(input: &str, max_lines: usize, line_width: usize) -> (String
 }
 
 /// `collapseTail`: `(N earlier lines)` and the last lines that fit.
-fn collapse_tail(output: &str, max_lines: usize, max_chars: usize) -> String {
+pub(crate) fn collapse_tail(output: &str, max_lines: usize, max_chars: usize) -> String {
     let lines: Vec<&str> = output.split('\n').collect();
     if lines.len() <= max_lines && output.chars().count() <= max_chars {
         return output.to_owned();

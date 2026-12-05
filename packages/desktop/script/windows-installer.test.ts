@@ -285,8 +285,9 @@ windows(
       await Bun.write(path.join(payload, "OpenCode.exe"), "new")
       await Bun.write(path.join(payload, "resources/app.asar"), "new")
 
+      // Git Bash puts GNU tar first on PATH in CI, and only Windows' bsdtar writes 7z.
       const archive = await installer.run([
-        "tar.exe",
+        path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"),
         "-c",
         "-f",
         path.join(installer.dir, "app.7z"),

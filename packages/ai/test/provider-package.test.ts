@@ -99,7 +99,7 @@ describe("provider package entrypoints", () => {
       expect(selected.api).toMatchObject({ baseURL, path: "/responses" })
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
-      expect(selected.options?.providerOptions).toEqual({
+      expect(selected.options?.native).toEqual({
         reasoningEffort: "low",
         store: false,
         include: ["reasoning.encrypted_content"],
@@ -199,7 +199,7 @@ describe("provider package entrypoints", () => {
 
     expect(deepinfra.api.name).toBe("chat-completions")
     expect(deepinfra.api.baseURL).toBe("https://provider.example.test/v1/openai")
-    expect(deepinfra.options?.providerOptions).toEqual({ reasoningEffort: "high" })
+    expect(deepinfra.options?.native).toEqual({ reasoningEffort: "high" })
     expect(deepinfra.options?.http?.headers).toEqual(settings.headers)
     expect(deepinfra.options?.http?.body).toEqual(settings.body)
   })
@@ -226,7 +226,7 @@ describe("provider package entrypoints", () => {
       expect(selected.api.baseURL).toBe(configured.model("provider-model").api.baseURL)
       expect(selected.options?.http?.headers).toMatchObject({ "x-application": "opencode" })
       expect(selected.options?.http?.body).toEqual({ custom: true })
-      expect(selected.options?.providerOptions).toEqual({ reasoningEffort: "high" })
+      expect(selected.options?.native).toEqual({ reasoningEffort: "high" })
     }
   })
 
@@ -253,8 +253,8 @@ describe("provider package entrypoints", () => {
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     }
-    expect(openrouter.options?.providerOptions).toEqual({ usage: true })
-    expect(xai.options?.providerOptions).toMatchObject({ reasoningEffort: "high", store: false })
+    expect(openrouter.options?.native).toEqual({ usage: true })
+    expect(xai.options?.native).toMatchObject({ reasoningEffort: "high", store: false })
   })
 
   test("maps package settings onto the executable model", () => {
@@ -291,7 +291,7 @@ describe("provider package entrypoints", () => {
     })
     expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ service_tier: "priority" })
-    expect(selected.options?.providerOptions).toEqual({
+    expect(selected.options?.native).toEqual({
       reasoningEffort: "low",
       store: true,
       include: ["reasoning.encrypted_content"],
@@ -324,7 +324,7 @@ describe("provider package entrypoints", () => {
     ).toBe("https://messages.example.test/v1/messages")
     expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ metadata: { user_id: "user_1" } })
-    expect(selected.options?.providerOptions).toEqual({ effort: "low" })
+    expect(selected.options?.native).toEqual({ effort: "low" })
   })
 
   test("maps Anthropic provider options onto the executable model", async () => {
@@ -335,7 +335,7 @@ describe("provider package entrypoints", () => {
     })
 
     expect(selected.api.name).toBe("messages")
-    expect(selected.options?.providerOptions).toEqual({ thinking: { type: "adaptive" } })
+    expect(selected.options?.native).toEqual({ thinking: { type: "adaptive" } })
   })
 
   test("requires an Anthropic-compatible base URL when the URL is read", async () => {
@@ -459,7 +459,7 @@ describe("provider package entrypoints", () => {
     expect(selected.api.baseURL).toBe("https://generativelanguage.test/v1beta")
     expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ safetySettings: [] })
-    expect(selected.options?.providerOptions).toEqual({ thinkingConfig: { thinkingBudget: 1_024 } })
+    expect(selected.options?.native).toEqual({ thinkingConfig: { thinkingBudget: 1_024 } })
     const interactions = GoogleInteractions.model("gemini-3.8-flash", {
       apiKey: "fixture",
       baseURL: "https://generativelanguage.test/v1beta",
@@ -468,7 +468,7 @@ describe("provider package entrypoints", () => {
     })
     expect(interactions.api.name).toBe("interactions")
     expect(interactions.api.baseURL).toBe("https://generativelanguage.test/v1beta")
-    expect(interactions.options?.providerOptions).toEqual({ thinkingLevel: "low", store: true })
+    expect(interactions.options?.native).toEqual({ thinkingLevel: "low", store: true })
     expect(Google.google().model("gemini-3.8-flash", { api: "interactions" }).api.protocol.id).toBe(
       "google-interactions",
     )
@@ -529,7 +529,7 @@ describe("provider package entrypoints", () => {
       baseURL: "https://aiplatform.googleapis.com/v1/projects/vertex-project/locations/global/endpoints/openapi",
       path: "/responses",
     })
-    expect(responses.options?.providerOptions).toEqual({
+    expect(responses.options?.native).toEqual({
       store: false,
       include: ["reasoning.encrypted_content"],
     })
@@ -555,7 +555,7 @@ describe("provider package entrypoints", () => {
     })
     expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ generation_config: { temperature: 0.5 } })
-    expect(selected.options?.providerOptions).toEqual({ thinkingLevel: "low", store: false })
+    expect(selected.options?.native).toEqual({ thinkingLevel: "low", store: false })
   })
 
   test("rejects conflicting Vertex auth settings when the URL is read", async () => {
@@ -777,7 +777,7 @@ describe("provider package settings", () => {
     // Only apiKey, baseURL, headers and body are connection settings; a "query" key is a provider option.
     const groq = loose(Groq.model, "llama-3.3-70b", { apiKey: "k", query: { q: "1" } })
     expect(groq.api.query).toBeUndefined()
-    expect(groq.options?.providerOptions).toEqual({ query: { q: "1" } })
+    expect(groq.options?.native).toEqual({ query: { q: "1" } })
     expect(OpenAI.model("gpt-5.4", { apiKey: "k", queryParams: { a: "b" } }).api.query).toEqual({ a: "b" })
     expect(OpenAI.openai({ queryParams: { a: "b" } }).model("gpt-5.4", { api: "chat-completions" }).api.query).toEqual({
       a: "b",
