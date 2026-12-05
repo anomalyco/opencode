@@ -1,6 +1,13 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { afterAll, afterEach, beforeAll, describe, expect, jest, test } from "bun:test"
-import { createMarkdownImages, localImagePath, localLinkPath, mediaMentionPath, mediaMentions } from "./markdown-image"
+import {
+  createMarkdownImages,
+  localImagePath,
+  localLinkPath,
+  mediaFolderPath,
+  mediaMentionPath,
+  mediaMentions,
+} from "./markdown-image"
 
 test.each([
   ["./out/report.html", "./out/report.html"],
@@ -79,6 +86,17 @@ test.each([
   ["a b.png", undefined],
 ])("reads inline code %s as media %s", (code, path) => {
   expect(mediaMentionPath(code)).toBe(path)
+})
+
+test.each([
+  ["/private/var/T/opencode/", "/private/var/T/opencode/"],
+  ["~/shots/", "~/shots/"],
+  ["C:\\work\\out\\", "C:/work/out/"],
+  ["/private/var/T/opencode", undefined],
+  ["out/", undefined],
+  ["/my folder/", undefined],
+])("the folder %s names is %s", (code, folder) => {
+  expect(mediaFolderPath(code)).toBe(folder)
 })
 
 test("finds the media a Markdown source names, each once, outside fenced code", () => {
@@ -238,6 +256,33 @@ describe("createMarkdownImages", () => {
 
     images.dispose()
     expect(root.querySelector("[data-markdown-gallery]")).toBeNull()
+  })
+
+  test("looks for a relative file in the folder the reply named before it, then where it is written", async () => {
+    const reads: string[] = []
+    const code = (path: string) => `<code data-local-media="${path}">${path}</code>`
+
+    const images = createMarkdownImages(async (path) => {
+      reads.push(path)
+
+      return path === "/tmp/pack/one.png" || path === "two.png" ? new Blob(["media"], { type: "image/png" }) : undefined
+    })
+
+    images.configure({ placement: "line", limit: Infinity, gap: 4, loneHeight: 360 })
+
+    const root = document.createElement("div")
+    root.innerHTML = `<div data-markdown-block><p>${code("early.png")} in <code>/tmp/pack/</code>:</p><ul><li>${code("one.png")}</li><li>${code("two.png")}</li><li>${code("/abs/three.png")}</li></ul></div>`
+    document.body.replaceChildren(root)
+
+    images.update(root)
+    await settle()
+
+    // A file named before the folder, and an absolute one, are read as written.
+    expect(reads).toEqual(["early.png", "/tmp/pack/one.png", "/tmp/pack/two.png", "/abs/three.png", "two.png"])
+    expect(
+      Array.from(root.querySelectorAll<HTMLElement>("[data-markdown-embed]"), (embed) => embed.dataset.markdownEmbed),
+    ).toEqual(["one.png", "two.png"])
+    images.dispose()
   })
 
   test("shows given files in a host whatever the placement, and nothing before it is configured", async () => {

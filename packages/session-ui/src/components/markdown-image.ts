@@ -37,6 +37,18 @@ export function mediaMentionPath(code: string) {
   return text.replace(/\\/g, "/")
 }
 
+/**
+ * The folder a piece of inline code names: an absolute or home path that ends in a slash. Agents often give the folder
+ * once and then only the names of the files in it.
+ */
+export function mediaFolderPath(code: string) {
+  const text = code.trim().replace(/\\/g, "/")
+
+  if (/\s/.test(text) || !/^(\/|~\/|[A-Za-z]:\/)/.test(text) || !text.endsWith("/")) return
+
+  return text
+}
+
 /** The media files a Markdown source names in inline code, each once, in order. Fenced code is not read. */
 export function mediaMentions(markdown: string) {
   const spans = markdown
@@ -232,6 +244,30 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
 
   const mentions = (container: HTMLElement) =>
     Array.from(container.querySelectorAll<HTMLElement>("code[data-local-media]"))
+
+  // Where a relative mention is looked for first: in the folder the container named last before it.
+  const folders = new Map<string, string>()
+
+  const syncFolders = (container: HTMLElement) => {
+    folders.clear()
+    Array.from(container.querySelectorAll<HTMLElement>("code")).reduce<string | undefined>((folder, code) => {
+      if (code.closest("pre")) return folder
+
+      const path = code.dataset.localMedia
+
+      if (!path) return mediaFolderPath(code.textContent ?? "") ?? folder
+
+      if (folder && !/^(\/|~\/|[A-Za-z]:\/)/.test(path) && !folders.has(path)) folders.set(path, folder + path)
+
+      return folder
+    }, undefined)
+  }
+
+  const readNamed = async (path: string, signal: AbortSignal) => {
+    const folder = folders.get(path)
+
+    return (folder ? await read(folder, signal) : undefined) ?? read(path, signal)
+  }
 
   // Each file to show with the element it goes under: the host for given files, else by the placement.
   const named = (container: HTMLElement): (readonly [Element | null, string, HTMLElement?])[] => {
@@ -471,7 +507,7 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
     const result = { path: effect.path, attempt: effect.attempt }
     const timer = setTimeout(() => dispatch({ type: "read.timed-out", ...result }), effect.timeoutMs)
     pending.set(effect.attempt, { controller, timer })
-    void read(effect.path, controller.signal)
+    void readNamed(effect.path, controller.signal)
       .then(async (blob) => {
         if (controller.signal.aborted) return
 
@@ -498,6 +534,7 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
       Array.from(galleries.keys()).forEach(removeGallery)
     root = container
     given = files
+    syncFolders(container)
 
     const paths = new Set([
       ...images(container).flatMap((image) => image.dataset.localImage || []),
