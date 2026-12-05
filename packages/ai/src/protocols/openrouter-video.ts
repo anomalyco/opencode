@@ -3,7 +3,7 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords } from "../schema/index.js"
+import { mergeJsonRecords, Usage } from "../schema/index.js"
 import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
@@ -119,7 +119,7 @@ const fromRequest = Effect.fn("OpenRouterVideo.fromRequest")(function* (request:
         resolution: request.resolution === undefined ? undefined : resolution(request.resolution),
         generate_audio: request.sound,
       },
-      request.providerOptions,
+      request.native,
       request.http?.body,
     ) ?? {},
   )
@@ -178,13 +178,15 @@ const decodeResult = Effect.fn("OpenRouterVideo.decodeResult")(function* (
       ),
     ),
   )
+  const cost = job.usage?.cost ?? undefined
   return new VideoResponse({
     videos,
+    usage: cost === undefined ? undefined : new Usage({ cost }),
     providerMetadata: {
       openrouter: {
         id: context.token,
         generationId: job.generation_id ?? undefined,
-        cost: job.usage?.cost ?? undefined,
+        cost,
         isByok: job.usage?.is_byok ?? undefined,
       },
     },

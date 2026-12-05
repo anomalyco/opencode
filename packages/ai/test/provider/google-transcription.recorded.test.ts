@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { Transcription, TranscriptionEvent } from "../../src/experimental.js"
+import { Transcription, TranscriptionEvent } from "../../src/transcription.js"
 import { Google } from "../../src/providers/google.js"
 import { recordedTests } from "../recorded-test.js"
 import { TRANSCRIPT, audio, audioRecording, dialog } from "./transcription-recording.js"
@@ -34,7 +34,7 @@ describe("Google Transcription recorded", () => {
           speaker: expect.any(String),
         },
       ])
-      expect(response.usage?.type).toBe("tokens")
+      expect(response.usage?.audio?.input?.tokens).toBeGreaterThan(0)
     }),
   )
 

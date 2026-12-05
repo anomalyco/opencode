@@ -68,7 +68,7 @@ describe("xAI Responses route", () => {
 
   it.effect("allows callers to opt out of encrypted reasoning", () =>
     Effect.gen(function* () {
-      const prepared = yield* compileRequest(ai.request({ model, prompt: "Hello", providerOptions: { include: [] } }))
+      const prepared = yield* compileRequest(ai.request({ model, prompt: "Hello", native: { include: [] } }))
 
       expect(prepared.body.store).toBe(false)
       expect(prepared.body.include).toBeUndefined()
@@ -95,7 +95,7 @@ describe("xAI Responses route", () => {
 
   it.effect("sends min_p from provider options", () =>
     Effect.gen(function* () {
-      const prepared = yield* compileRequest(ai.request({ model, prompt: "Hello", providerOptions: { minP: 0.1 } }))
+      const prepared = yield* compileRequest(ai.request({ model, prompt: "Hello", native: { minP: 0.1 } }))
 
       expect(prepared.body.min_p).toBe(0.1)
     }),
@@ -271,7 +271,7 @@ describe("xAI Responses route", () => {
           model,
           system: "You are terse.",
           messages: prompts.map((prompt) => Message.user(prompt)),
-          providerOptions: { store },
+          native: { store },
         })
       const send = (store: boolean, checkpoint: ChannelCheckpoint) =>
         channelDriver(step(store, "First", "Second")).pipe(Effect.flatMap((driver) => driver.create(checkpoint)))

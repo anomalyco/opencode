@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { Transcription } from "../../src/experimental.js"
+import { Transcription } from "../../src/transcription.js"
 import { ElevenLabs } from "../../src/providers/elevenlabs.js"
 import { recordedTests } from "../recorded-test.js"
 import { TRANSCRIPT, audio, audioRecording, dialog } from "./transcription-recording.js"
@@ -29,7 +29,7 @@ describe("ElevenLabs Transcription recorded", () => {
       expect(response.segments).toBeUndefined()
       expect(response.language).toBe("eng")
       expect(response.durationSeconds).toBeGreaterThan(0)
-      expect(response.usage).toEqual({ type: "seconds", seconds: response.durationSeconds })
+      expect(response.usage).toEqual({ audio: { input: { seconds: response.durationSeconds } } })
       expect(response.providerMetadata?.elevenlabs?.transcriptionId).toEqual(expect.any(String))
 
       const events = Array.from(yield* Stream.runCollect(Transcription.stream(request)))

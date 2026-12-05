@@ -2547,6 +2547,35 @@ test("archiving the open inbox session opens the row below it, not the next tab"
   await expect(row(first)).toHaveAttribute("data-state", "active")
 })
 
+test("the inbox index asks the server for unarchived sessions only", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "UnarchivedInbox",
+    sessions: [{ id: "ses_unarchived", title: "Unarchived inbox session", time: { created: T0, updated: T0 } }],
+    seed: {
+      settings: { appearance: { tabLayout: "inbox" } },
+      tabs: [],
+    },
+  })
+
+  // Archived sessions updated more recently would otherwise fill the page and push unarchived ones out of Recent.
+  const index = page.waitForRequest((request) => {
+    const url = new URL(request.url())
+
+    return (
+      request.method() === "GET" &&
+      url.pathname === "/api/session" &&
+      url.searchParams.get("parentID") === "null" &&
+      url.searchParams.get("limit") === "50" &&
+      url.searchParams.get("archived") !== "true"
+    )
+  })
+
+  await page.goto("/")
+
+  expect(new URL((await index).url()).searchParams.get("archived")).toBe("false")
+  await expect(page.locator('[data-slot="sidebar-inbox-item"]')).toHaveText([/Unarchived inbox session/])
+})
+
 test("the inbox lists archived sessions in a collapsed section and pins sessions at the top of Recent", async ({
   page,
 }) => {

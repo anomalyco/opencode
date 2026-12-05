@@ -3,7 +3,7 @@ import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./gener
 import { Media } from "./media.js"
 import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
-import { AIError, MediaUsage, ProviderMetadata, ProviderOptions, type BaseRequest } from "./schema/index.js"
+import { AIError, ProviderMetadata, NativeOptions, Usage, type BaseRequest } from "./schema/index.js"
 import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
@@ -53,7 +53,7 @@ export class TranscriptionModel<Options extends TranscriptionOptions = Transcrip
       id: input.id,
       provider: route.protocol.provider,
       transport: input.transport,
-      providerOptions: input.providerOptions,
+      native: input.native,
       route: composeRoute(route, input, collectResponse) as TranscriptionRoute,
     })
   }
@@ -80,13 +80,13 @@ const TranscriptionRequestSchema = Schema.Struct({
   timestamps: Schema.optional(TranscriptionTimestamps),
   diarize: Schema.optional(Schema.Boolean),
   speakers: Schema.optional(Schema.Int),
-  providerOptions: Schema.optional(ProviderOptions),
+  native: Schema.optional(NativeOptions),
 })
 
 /** A normalized transcription request, the plain object `Transcription.request(...)` returns. */
 export type TranscriptionRequest<Model extends TranscriptionModel = TranscriptionModel> = Omit<
   typeof TranscriptionRequestSchema.Type,
-  "model" | "providerOptions"
+  "model" | "native"
 > &
   BaseRequest<Model, TranscriptionModelOptions<Model>>
 
@@ -95,9 +95,11 @@ export type TranscriptionModelOptions<Model> = Model extends TranscriptionModel<
 /** Input accepted by `Transcription.request` and the calls; a `TranscriptionRequest` is also a valid input. */
 export type TranscriptionRequestInput<Model extends TranscriptionModel = TranscriptionModel> = Omit<
   TranscriptionRequest<Model>,
-  "providerOptions"
+  "audio" | "native"
 > & {
-  readonly providerOptions?: NoInfer<TranscriptionModelOptions<Model>>
+  /** An asset or plain data with a detectable type: bytes, an `ArrayBuffer`, a `URL`, or a data, http(s) or base64 string. */
+  readonly audio: Media.Input
+  readonly native?: NoInfer<TranscriptionModelOptions<Model>>
 }
 
 // ---------------------------------------------------------------------------
@@ -134,7 +136,7 @@ const transcriptFields = {
   /** Provider-native language as detected or echoed (`en`, `english`, `en_us`), lowercased but not normalized. */
   language: Schema.optional(Schema.String),
   durationSeconds: Schema.optional(Schema.Number),
-  usage: Schema.optional(MediaUsage),
+  usage: Schema.optional(Usage),
   providerMetadata: Schema.optional(ProviderMetadata),
 }
 
@@ -144,7 +146,8 @@ export class TranscriptionResponse extends Schema.Class<TranscriptionResponse>("
 
 export const TranscriptionTextDeltaEvent = Schema.Struct({
   type: Schema.tag("text-delta"),
-  delta: Schema.String,
+  /** Transcript text since the previous delta, like text streaming's `TextDelta`. */
+  text: Schema.String,
 }).annotate({ identifier: "Transcription.Event.TextDelta" })
 
 export const TranscriptionSegmentEvent = Schema.Struct({
@@ -182,6 +185,7 @@ export const request = <const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
 ): TranscriptionRequest<Model> => ({
   ...input,
+  audio: Media.make(input.audio),
 })
 
 const validate = Schema.decodeUnknownSync(TranscriptionRequestSchema)

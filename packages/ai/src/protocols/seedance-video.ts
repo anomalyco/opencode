@@ -3,7 +3,7 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, ProviderID } from "../schema/index.js"
+import { mergeJsonRecords, ProviderID, Usage } from "../schema/index.js"
 import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
@@ -175,9 +175,9 @@ const fromRequest = Effect.fn("SeedanceVideo.fromRequest")(function* (request: R
     ...(request.start === undefined ? [] : [yield* item(request.start, provider, "image_url", "first_frame")]),
     ...(request.end === undefined ? [] : [yield* item(request.end, provider, "image_url", "last_frame")]),
     ...(yield* Effect.forEach(request.references ?? [], (asset) => reference(asset, provider))),
-    ...(request.providerOptions?.draft_task === undefined
+    ...(request.native?.draft_task === undefined
       ? []
-      : [{ type: "draft_task", draft_task: request.providerOptions.draft_task }]),
+      : [{ type: "draft_task", draft_task: request.native.draft_task }]),
   ]
   return MediaProtocol.json(
     mergeJsonRecords(
@@ -189,7 +189,7 @@ const fromRequest = Effect.fn("SeedanceVideo.fromRequest")(function* (request: R
         resolution: request.resolution,
         generate_audio: request.sound,
       },
-      nativeOptions(request.providerOptions),
+      nativeOptions(request.native),
       request.http?.body,
     ) ?? {},
   )
@@ -247,11 +247,11 @@ const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (
     usage:
       task.usage?.completion_tokens === undefined || task.usage.completion_tokens === null
         ? undefined
-        : {
-            type: "tokens",
-            output: task.usage.completion_tokens,
-            total: task.usage.total_tokens ?? undefined,
-          },
+        : new Usage({
+            outputTokens: task.usage.completion_tokens,
+            totalTokens: task.usage.total_tokens ?? undefined,
+            video: ProviderShared.tokenFlow(undefined, task.usage.completion_tokens),
+          }),
     providerMetadata: {
       [context.model.provider]: {
         taskId: context.token,

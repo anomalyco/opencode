@@ -56,7 +56,7 @@ describe("MiniMax Video / H3 start", () => {
           aspect: "16:9",
           resolution: "768p",
           sound: true,
-          providerOptions: { extra: { prompt_expansion_mode: "disabled" }, future_option: true },
+          native: { extra: { prompt_expansion_mode: "disabled" }, future_option: true },
           http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
@@ -213,7 +213,7 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
         mediaType: "video/mp4",
       })
       expect(response.videos[0].info).toEqual({ durationSeconds: 4 })
-      expect(response.usage).toEqual({ type: "seconds", seconds: 4 })
+      expect(response.usage).toEqual({ video: { output: { seconds: 4 } } })
       expect(response.providerMetadata).toEqual({
         minimax: {
           taskId: "task_1",

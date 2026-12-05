@@ -1,7 +1,12 @@
-import type { Locator } from "@playwright/test"
+import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../lab/playwright/test"
 
+// The classic dock shows only with the New question UI switched off, which is on by default.
+const classicDock = (page: Page) =>
+  page.addInitScript(() => localStorage.setItem("settings.v3", JSON.stringify({ general: { questionComposer: false } })))
+
 test("answer cards allow text selection without changing answers", async ({ mount, page }) => {
+  await classicDock(page)
   const component = await mount("app-current-session-surface--question-request")
 
   const question = component.locator('[data-component="dock-prompt"][data-kind="question"]')
@@ -77,8 +82,9 @@ test("MCP elicitation message and field descriptions link URLs", async ({ mount 
 })
 
 test(
-  "uses the original question cards by default and submits selected and custom answers",
+  "uses the original question cards when the New question UI is off and submits selected and custom answers",
   async ({ mount, page }) => {
+    await classicDock(page)
     const component = await mount("app-current-session-surface--question-request")
     const question = component.locator('[data-component="dock-prompt"][data-kind="question"]')
     const focused = question.getByRole("radio", { name: /Focused/ })
@@ -131,6 +137,7 @@ test(
 )
 
 test("keeps classic long answer lists inside the panel and scrolls them", async ({ mount, page }) => {
+  await classicDock(page)
   const component = await mount("session-question-switch--long-list")
   const question = component.locator('[data-component="dock-prompt"][data-kind="question"]')
   const first = question.getByRole("checkbox", { name: /All typography/ })
@@ -157,6 +164,7 @@ test("keeps classic long answer lists inside the panel and scrolls them", async 
 test(
   "classic arrow keys land in the custom answer's field and Up from its start leaves it",
   async ({ mount, page }) => {
+    await classicDock(page)
     const component = await mount("app-current-session-surface--question-request")
     const question = component.locator('[data-component="dock-prompt"][data-kind="question"]')
     const focused = question.getByRole("radio", { name: /Focused/ })
@@ -195,6 +203,7 @@ test.describe("on a 393x852 mobile viewport", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 393, height: 852 } })
 
   test("keeps navigation visible and scrolls long prompts and 12 options", async ({ mount, page }) => {
+    await classicDock(page)
     const component = await mount("session-question-switch--long-prompt")
     expect(await page.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true)
     await page.evaluate(() => document.fonts.ready.then(() => undefined))
@@ -265,6 +274,7 @@ test.describe("on a 393x852 mobile viewport", () => {
 test(
   "minimizes and restores classic questions immediately for reduced motion and keyboard actions",
   async ({ mount, page }) => {
+    await classicDock(page)
     const component = await mount("app-current-session-surface--question-request")
     const question = component.locator('[data-component="dock-prompt"][data-kind="question"]')
     await expect(question.getByRole("radio", { name: /Focused/ })).toBeFocused()
@@ -358,20 +368,32 @@ test.describe("New question UI", () => {
     )
   })
 
-  test("picks with numbers in the list and types anything else into the field", async ({ mount, page }) => {
-    const { list, field, option } = await mountComposer(mount)
+  test("answers with numbers in the list and types anything else into the field", async ({ mount, page }) => {
+    const { dock, list, field, option } = await mountComposer(mount)
+
+    const question = dock.locator('[data-slot="question-text"]')
 
     await expect(list).toBeFocused()
     await page.keyboard.press("2")
-    await expect(option(/Wide/)).toHaveAttribute("aria-selected", "true")
+    await expect(question).toHaveText("Which supporting surfaces should remain visible?")
+
+    await page.keyboard.press("2")
+    await expect(option("Terminal")).toHaveAttribute("aria-selected", "true")
+    await expect(question).toHaveText("Which supporting surfaces should remain visible?")
 
     await page.keyboard.press("a")
     await expect(field).toBeFocused()
     await expect(field).toHaveValue("a")
-    await expect(option(/Wide/)).toHaveAttribute("aria-selected", "false")
+    await expect(option("Terminal")).toHaveAttribute("aria-selected", "true")
 
     await page.keyboard.type(" 2 columns")
     await expect(field).toHaveValue("a 2 columns")
+
+    await dock.getByRole("button", { name: "Question 1", exact: true }).click()
+    await expect(option(/Wide/)).toHaveAttribute("aria-selected", "true")
+
+    await option(/Focused/).click()
+    await expect(question).toHaveText("Which supporting surfaces should remain visible?")
   })
 
   test("sends the typed answer, not the answer under the pointer, from the field", async ({ mount, page }) => {
@@ -386,6 +408,27 @@ test.describe("New question UI", () => {
     await page.mouse.move(wide!.x + 60, wide!.y + 12)
     await expect(field).toBeFocused()
     await expect(list).not.toHaveAttribute("aria-activedescendant")
+    await page.keyboard.press("ControlOrMeta+Enter")
+
+    await dock.getByRole("button", { name: "Question 6", exact: true }).click()
+    await page.keyboard.type("Nothing to review yet")
+    await page.keyboard.press("Enter")
+    await expect(component.locator("output")).toHaveText(
+      'Answered locally: {"layout":"Keep my compact layout","empty":"Nothing to review yet"}',
+    )
+  })
+
+  test("keeps the typed answer when Ctrl+Enter comes from the Next button while hovering a preset", async ({
+    mount,
+    page,
+  }) => {
+    const { component, dock, field, option } = await mountComposer(mount)
+
+    await field.click()
+    await page.keyboard.type("Keep my compact layout")
+    await page.keyboard.press("Tab")
+    await option(/Wide/).hover()
+    await expect(dock.getByRole("button", { name: "Next", exact: true })).toBeFocused()
     await page.keyboard.press("ControlOrMeta+Enter")
 
     await dock.getByRole("button", { name: "Question 6", exact: true }).click()
@@ -419,7 +462,8 @@ test.describe("New question UI", () => {
     await page.keyboard.type("Later")
     await expect(mark("radio")).toHaveAttribute("aria-checked", "true")
     await page.keyboard.press("ArrowUp")
-    await page.keyboard.press("1")
+    await page.keyboard.press("ArrowUp")
+    await page.keyboard.press("Space")
     await expect(option(/Focused/)).toHaveAttribute("aria-selected", "true")
     await expect(field).toHaveValue("Later")
     await expect(mark("radio")).toHaveAttribute("aria-checked", "false")
@@ -460,7 +504,6 @@ test.describe("New question UI", () => {
     await page.keyboard.press("ArrowUp")
     await page.keyboard.press("1")
     await expect(problem).toHaveCount(0)
-    await page.keyboard.press("Enter")
 
     await expect(question).toHaveText("Which panels should stay open?")
     await expect(field).toHaveCount(0)

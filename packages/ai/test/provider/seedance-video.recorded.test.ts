@@ -44,7 +44,7 @@ describe("Seedance Video recorded", () => {
         expect(response.videos).toHaveLength(1)
         expect(response.videos[0].source.type).toBe("url")
         expect(response.videos[0].expiresAt).toBeGreaterThan(0)
-        expect(response.usage?.type).toBe("tokens")
+        expect(response.usage?.video?.output?.tokens).toBeGreaterThan(0)
         expect((yield* response.videos[0].bytes()).length).toBeGreaterThan(0)
       }),
     { timeout: 15 * 60 * 1000 },

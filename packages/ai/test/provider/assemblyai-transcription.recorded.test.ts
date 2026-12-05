@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { Transcription } from "../../src/experimental.js"
+import { Transcription } from "../../src/transcription.js"
 import { AssemblyAI } from "../../src/providers/assemblyai.js"
 import { recordedTests } from "../recorded-test.js"
 import { TRANSCRIPT, audio, audioRecording } from "./transcription-recording.js"
@@ -34,7 +34,7 @@ describe("AssemblyAI Transcription recorded", () => {
         expect(response.words?.[0]).toMatchObject({ text: "Hello", speaker: "A" })
         expect(response.words?.every((word) => word.startSeconds < 5 && word.endSeconds < 5)).toBe(true)
         expect(response.segments?.[0]?.speaker).toBe("A")
-        expect(response.usage).toEqual({ type: "seconds", seconds: expect.any(Number) })
+        expect(response.usage).toEqual({ audio: { input: { seconds: expect.any(Number) } } })
       }),
     { timeout: 15 * 60 * 1000 },
   )

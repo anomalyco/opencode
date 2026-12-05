@@ -394,7 +394,7 @@ describe("schema on ai.stream and ai.loop", () => {
     }),
   )
 
-  scripted.effect("loop ends at a step that calls the answer tool alongside another tool", () =>
+  scripted.effect("loop ends with the answer of a step that also calls other tools, after running them", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       yield* client.push(
@@ -404,15 +404,17 @@ describe("schema on ai.stream and ai.loop", () => {
         ),
       )
 
-      const events = Array.from(
-        yield* ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City }).pipe(Stream.runCollect),
-      )
+      const result = yield* ai.collect(ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City }))
 
-      expect(events.some((event) => event.type === "tool-result")).toBe(false)
-      expect(events.filter((event) => event.type === "finish").map((event) => event.object)).toEqual([
-        { city: "Paris" },
-      ])
       expect(yield* client.requests()).toHaveLength(1)
+      expect(result.object).toEqual({ city: "Paris" })
+      expect(result.messages.map((message) => message.role)).toEqual(["assistant", "tool", "tool"])
+      expect(Message.toolCalls(result.messages[0]).map((call) => call.id)).toEqual(["call-1", "call-2"])
+      expect(result.messages.slice(1).map((message) => message.content[0])).toEqual([
+        expect.objectContaining({ id: "call-1", result: { type: "text", value: "Paris" } }),
+        expect.objectContaining({ id: "call-2", result: { type: "text", value: "Received." } }),
+      ])
+      expect(result.message).toBe(result.messages[0])
     }),
   )
 })

@@ -11,7 +11,7 @@ import { normalizeToolHistory } from "../tool-history.js"
 import { sanitizeSurrogates } from "../utils/sanitize.js"
 import * as ProviderShared from "../protocols/shared.js"
 import { ToolSchemaProjection } from "../protocols/utils/tool-schema.js"
-import type { ProviderOptions } from "../schema/index.js"
+import type { NativeOptions } from "../schema/index.js"
 import type { LLMRequestInput } from "../text.js"
 import {
   AIError,
@@ -28,7 +28,7 @@ import {
   ToolEntry,
   type LLMRequest,
   mergeGeneration,
-  mergeProviderOptions,
+  mergeNativeOptions,
   mergeTransport,
   withPartial,
 } from "../schema/index.js"
@@ -80,8 +80,8 @@ export interface TriggerCompactOptions extends StreamOptions {
   readonly mechanism: "trigger"
 }
 
-type EndpointModel = LanguageModel<ProviderOptions, { readonly endpoint: CompactOperation }>
-type TriggerModel = LanguageModel<ProviderOptions, { readonly trigger: TriggerCompactOperation }>
+type EndpointModel = LanguageModel<NativeOptions, { readonly endpoint: CompactOperation }>
+type TriggerModel = LanguageModel<NativeOptions, { readonly trigger: TriggerCompactOperation }>
 
 /** A text request whose model supports explicit compaction. */
 export type CompactionRequest = LLMRequestInput & { readonly model: EndpointModel }
@@ -145,7 +145,7 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
   return {
     ...normalized,
     ...mergeGeneration(options, normalized),
-    providerOptions: mergeProviderOptions(options?.providerOptions, normalized.providerOptions),
+    native: mergeNativeOptions(options?.native, normalized.native),
     // Only a request carries `fetch`; the merge keeps the settings models and routes share.
     http: normalized.http?.fetch === undefined ? http : { ...http, fetch: normalized.http.fetch },
   }

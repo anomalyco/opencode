@@ -423,7 +423,7 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
     api,
     options: {
       http: { headers: info.headers, body: projected.body === undefined ? undefined : { ...projected.body } },
-      providerOptions: projected.settings,
+      native: projected.settings,
     },
     compatibility: info.compatibility,
   })
@@ -511,7 +511,7 @@ function callOptions(
     tools: ProviderShared.flattenTools(flat.tools).map(tool),
     toolChoice: toolChoice(flat.toolChoice),
     headers: request.http?.headers,
-    providerOptions: requestProviderOptions(request.providerOptions, packageName, modelID, optionKey),
+    providerOptions: requestProviderOptions(request.native, packageName, modelID, optionKey),
   }
 }
 
@@ -702,7 +702,7 @@ function toolChoice(input: LLMRequest["toolChoice"]): LanguageModelV3ToolChoice 
 }
 
 function requestProviderOptions(
-  input: LLMRequest["providerOptions"],
+  input: LLMRequest["native"],
   packageName: string | undefined,
   modelID: ID,
   optionKey: string,

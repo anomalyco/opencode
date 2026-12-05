@@ -5,7 +5,7 @@ import {
   TranscriptionModel,
   type TranscriptionEvent,
   type TranscriptionOptions,
-} from "../src/experimental.js"
+} from "../src/transcription.js"
 import { AssemblyAI } from "../src/providers/assemblyai.js"
 import { Deepgram } from "../src/providers/deepgram.js"
 import { OpenAI } from "../src/providers/openai.js"
@@ -25,7 +25,7 @@ Transcription.generate({
   model: deepgram,
   audio,
   timestamps: "word",
-  providerOptions: { keyterm: ["OpenCode"], diarize_model: "future-model", futureOption: true },
+  native: { keyterm: ["OpenCode"], diarize_model: "future-model", futureOption: true },
 })
 Transcription.start({
   model: AssemblyAI.assemblyai({ apiKey: "test" }).model("universal-3-5-pro", { api: "assemblyai-transcription" }),
@@ -33,7 +33,7 @@ Transcription.start({
 })
 
 // @ts-expect-error Known provider options are inferred from the selected model.
-Transcription.generate({ model: deepgram, audio, providerOptions: { keyterm: "OpenCode" } })
+Transcription.generate({ model: deepgram, audio, native: { keyterm: "OpenCode" } })
 // @ts-expect-error Timestamp granularity is a closed set.
 Transcription.generate({ model: deepgram, audio, timestamps: "character" })
 // @ts-expect-error Audio is required.
@@ -50,3 +50,10 @@ const streamed = Transcription.stream({
 })
 type StreamEvent = Assert<Equal<StreamItem<typeof streamed>, TranscriptionEvent>>
 void (true satisfies StreamEvent)
+
+// Audio takes plain data like every other media input.
+Transcription.generate({ model: deepgram, audio: Uint8Array.from([1, 2, 3]) })
+Transcription.generate({ model: deepgram, audio: new URL("https://example.com/call.mp3") })
+Transcription.generate({ model: deepgram, audio: "data:audio/mpeg;base64,AQID" })
+// @ts-expect-error audio is required.
+Transcription.generate({ model: deepgram })

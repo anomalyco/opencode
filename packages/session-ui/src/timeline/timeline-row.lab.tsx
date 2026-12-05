@@ -899,6 +899,74 @@ const MediaAttachmentRetry = {
   },
 }
 
+const replyImage = (label: string, fill: string) =>
+  `data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400"><rect width="640" height="400" fill="${fill}"/><text x="320" y="230" font-family="sans-serif" font-size="96" text-anchor="middle" fill="#fff">${label}</text></svg>`,
+  )}`
+
+/**
+ * An agent reply with images across two of its messages, then a later reply with its own: the arrow keys step through
+ * one reply's images and stop at its ends.
+ */
+export const ReplyImages = {
+  render: () => (
+    <CurrentSessionTimelineLab
+      title="Agent reply images"
+      description="Open an image, then use the left and right arrow keys to step through this reply's images."
+      document={{
+        ...thinkingDocument,
+        status: { type: "idle" },
+        messages: [
+          {
+            id: "msg_lab_images_user",
+            type: "user",
+            text: "Render the three layouts",
+            time: { created: LAB_TIME },
+            metadata: { agent: "build", model: LAB_MODEL },
+          },
+          {
+            id: "msg_lab_images_first",
+            type: "assistant",
+            agent: "build",
+            model: LAB_MODEL,
+            content: [
+              {
+                type: "text",
+                text: `Here are the first two layouts.\n\n![Layout one](${replyImage("One", "#0f62fe")})\n\n![Layout two](${replyImage("Two", "#198038")})`,
+              },
+            ],
+            time: { created: LAB_TIME + 1_000, completed: LAB_TIME + 2_000 },
+          },
+          {
+            id: "msg_lab_images_second",
+            type: "assistant",
+            agent: "build",
+            model: LAB_MODEL,
+            content: [{ type: "text", text: `And the third.\n\n![Layout three](${replyImage("Three", "#8a3ffc")})` }],
+            time: { created: LAB_TIME + 3_000, completed: LAB_TIME + 4_000 },
+          },
+          {
+            id: "msg_lab_images_user_next",
+            type: "user",
+            text: "And the old one?",
+            time: { created: LAB_TIME + 5_000 },
+            metadata: { agent: "build", model: LAB_MODEL },
+          },
+          {
+            id: "msg_lab_images_next",
+            type: "assistant",
+            agent: "build",
+            model: LAB_MODEL,
+            content: [{ type: "text", text: `The old layout.\n\n![Old layout](${replyImage("Old", "#da1e28")})` }],
+            time: { created: LAB_TIME + 6_000, completed: LAB_TIME + 7_000 },
+          },
+        ],
+      }}
+      width="620px"
+    />
+  ),
+}
+
 const conversationScenarios = {
   reasoning: AgentThinking,
   hidden: WorkingWithoutReasoningDetails,

@@ -22,14 +22,14 @@ describe("Vercel AI Gateway Images recorded", () => {
       const response = yield* ai.image.generate({
         model,
         prompt: "A simple flat black circle centered on a plain white background.",
-        providerOptions: { outputFormat: "webp" },
+        native: { outputFormat: "webp" },
       })
 
       expect(response.images).toHaveLength(1)
       expect(response.images[0].mediaType).toBe("image/webp")
       expect(new TextDecoder().decode((yield* response.images[0].bytes()).subarray(8, 12))).toBe("WEBP")
       expect(model.provider).toBe("vercel-ai-gateway")
-      expect(response.usage?.details).toHaveProperty("vercel-ai-gateway")
+      expect(response.usage?.providerMetadata).toHaveProperty("vercel-ai-gateway")
       expect(response.providerMetadata).toHaveProperty("vercel-ai-gateway")
     }),
   )

@@ -36,6 +36,7 @@ import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "../app.js"
 import { Instructions } from "../instructions/index.js"
+import { Mime } from "../mime.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
 import { QuestionTool } from "../tool/plugin/question.js"
@@ -146,16 +147,18 @@ const mimeToModality = (mime: string) => {
 const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
 const unsupportedMedia = (
-  mime: string,
+  input: string,
   name: string | undefined,
   capabilities: Model.Capabilities,
   provider: string | undefined,
 ) => {
+  // Stored media can carry any case or parameters (MCP servers report them as-is), so classify the bare type.
+  const mime = Mime.essence(input)
   const modality = mimeToModality(mime)
   if (!modality) return
   const unsupported = !capabilities.input.some((item) => item.startsWith(modality))
     ? modality
-    : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime.toLowerCase())
+    : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
       ? mime
       : undefined
   if (!unsupported) return
@@ -318,7 +321,7 @@ export const layer = Layer.effect(
       const generation = Object.fromEntries(
         entries.filter(([k]) => Object.hasOwn(GenerationOptions.fields, k)),
       ) as GenerationOptionsFields
-      const providerOptions = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
+      const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
       const base = ai.request({
         model: model.model,
@@ -353,7 +356,7 @@ export const layer = Layer.effect(
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
         toolChoice: input.toolChoice,
         ...generation,
-        providerOptions: Object.keys(providerOptions).length === 0 ? undefined : providerOptions,
+        native: Object.keys(native).length === 0 ? undefined : native,
       })
 
       const baseURL = ProviderShared.baseURL(base.model)

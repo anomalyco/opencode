@@ -25,6 +25,7 @@ import {
   NotFound,
   typeFollowing,
 } from "../src/environment/index"
+import { closeStagedFile } from "../src/environment/local"
 import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { environmentConformance } from "./lib/environment-conformance"
 import { it } from "./lib/effect"
@@ -43,6 +44,75 @@ describe("typeFollowing", () => {
       expect(yield* typeFollowing(files, "/directory-link")).toBe("directory")
       expect(yield* typeFollowing(files, "/file-link")).toBe("file")
       expect(yield* typeFollowing(files, "/dangling-link").pipe(Effect.flip)).toBeInstanceOf(NotFound)
+    }),
+  )
+})
+
+describe("readAhead", () => {
+  // A file of `size` bytes whose byte at offset i is i % 251, read with a delay so reads overlap.
+  const file = (size: number) => {
+    const reads: Array<{ offset: number; length: number }> = []
+    const state = { inFlight: 0, most: 0, bytes: 0, mostBytes: 0 }
+    const read = (offset: number, length: number) =>
+      Effect.gen(function* () {
+        reads.push({ offset, length })
+        state.most = Math.max(state.most, ++state.inFlight)
+        state.mostBytes = Math.max(state.mostBytes, (state.bytes += length))
+        yield* Effect.sleep("5 millis")
+        state.inFlight--
+        state.bytes -= length
+        const end = Math.min(size, offset + length)
+        return Uint8Array.from({ length: Math.max(0, end - offset) }, (_, i) => (offset + i) % 251)
+      })
+    return { reads, state, read }
+  }
+  const KiB = 1024
+  const MiB = 1024 * KiB
+
+  it.live("reads a small chunk first, doubles up to 4 MiB, keeps three in flight and emits in order", () =>
+    Effect.gen(function* () {
+      const { reads, state, read } = file(20 * MiB)
+      const chunks = yield* Stream.runCollect(Environment.readAhead({ offset: 100, bytesToRead: 10 * MiB }, read))
+      const bytes = Buffer.concat(chunks)
+      expect(bytes.length).toBe(10 * MiB)
+      expect(bytes.every((byte, i) => byte === (100 + i) % 251)).toBe(true)
+      expect(reads.map((range) => range.length)).toEqual([
+        256 * KiB,
+        512 * KiB,
+        MiB,
+        2 * MiB,
+        4 * MiB,
+        10 * MiB - (256 * KiB + 512 * KiB + 7 * MiB),
+      ])
+      expect(state.most).toBe(3)
+    }),
+  )
+
+  it.live("keeps the bytes in flight within a cap by reading less at once", () =>
+    Effect.gen(function* () {
+      const { reads, state, read } = file(20 * MiB)
+      const chunks = yield* Stream.runCollect(Environment.readAhead({ offset: 0, bytesToRead: 6 * MiB }, read, 4 * MiB))
+      expect(Buffer.concat(chunks).length).toBe(6 * MiB)
+      expect(reads.map((range) => range.length)).toEqual([256 * KiB, 512 * KiB, MiB, MiB, MiB, MiB, MiB, 256 * KiB])
+      expect(state.most).toBe(3)
+      expect(state.mostBytes).toBe(3 * MiB)
+    }),
+  )
+
+  it.live("ends at the first short read", () =>
+    Effect.gen(function* () {
+      const { reads, read } = file(300 * KiB)
+      const chunks = yield* Stream.runCollect(Environment.readAhead(undefined, read))
+      expect(Buffer.concat(chunks).length).toBe(300 * KiB)
+      expect(reads.length).toBeLessThanOrEqual(4)
+    }),
+  )
+
+  it.live("reads no further ahead of the consumer than the reads in flight", () =>
+    Effect.gen(function* () {
+      const { reads, read } = file(100 * MiB)
+      yield* Environment.readAhead({ offset: 0, bytesToRead: 100 * MiB }, read).pipe(Stream.take(1), Stream.runDrain)
+      expect(reads.length).toBeLessThanOrEqual(4)
     }),
   )
 })
@@ -265,6 +335,54 @@ describe("localFiles", () => {
     }),
   )
 
+  const posixTest = process.platform === "win32" ? it.live.skip : it.live
+
+  posixTest("strips setuid, setgid and sticky bits from a replaced file while keeping its permissions", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "script.sh")
+      yield* Effect.promise(async () => {
+        await fs.writeFile(target, "old")
+        await fs.chmod(target, 0o7755)
+      })
+      expect((yield* Effect.promise(() => fs.stat(target))).mode & 0o7000).toBe(0o7000)
+      yield* Environment.localFiles.writeStream!(target, Stream.make(new TextEncoder().encode("new")))
+      const mode = (yield* Effect.promise(() => fs.stat(target))).mode
+      expect(mode & 0o777).toBe(0o755)
+      expect(mode & 0o7000).toBe(0)
+    }),
+  )
+
+  it.live("removes the staged copy when the write cannot replace its target", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "taken")
+      yield* Effect.promise(() => fs.mkdir(target))
+      const error = yield* Environment.localFiles.writeStream!(
+        target,
+        Stream.make(new TextEncoder().encode("data")),
+      ).pipe(Effect.flip)
+      expect(error).toBeInstanceOf(Failed)
+      expect(yield* Effect.promise(() => fs.readdir(tmp.path))).toEqual(["taken"])
+    }),
+  )
+
+  it.live("removes a staged copy whose handle cannot be closed", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const staged = path.join(tmp.path, ".opencode-copy-test.tmp")
+      yield* Effect.promise(() => fs.writeFile(staged, "staged"))
+      const closing = { close: () => Promise.reject(new Error("I/O error")) }
+      yield* closeStagedFile(closing, staged, false)
+      expect(yield* Effect.promise(() => fs.readdir(tmp.path))).toEqual([])
+
+      // A staged copy already moved into place is never removed.
+      yield* Effect.promise(() => fs.writeFile(staged, "moved"))
+      yield* closeStagedFile(closing, staged, true)
+      expect(yield* Effect.promise(() => fs.readdir(tmp.path))).toEqual([".opencode-copy-test.tmp"])
+    }),
+  )
+
   const linuxTest = process.platform === "linux" ? it.live : it.live.skip
   // Linux procfs files report st_size === 0 while yielding dynamic text on read.
   linuxTest("reads zero-size procfs pseudo-files with a byte range", () =>
@@ -286,7 +404,7 @@ describe("execSpawnToFile", () => {
 
   const spawnToFile = Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    return execSpawnToFile(spawner)
+    return execSpawnToFile(spawner, path.posix)
   }).pipe(Effect.provide(LayerNode.compile(CrossSpawnSpawner.node)))
 
   posixTest("writes merged output to a 0600 file, creating parent directories and passing the env", () =>
@@ -305,24 +423,95 @@ describe("execSpawnToFile", () => {
       expect(yield* Effect.promise(() => fs.readFile(outputFile, "utf8"))).toBe("out:hi\nerr\n")
       const info = yield* Effect.promise(() => fs.stat(outputFile))
       expect(info.mode & 0o777).toBe(0o600)
+      expect((yield* Effect.promise(() => fs.stat(path.join(tmp.path, "new dir")))).mode & 0o777).toBe(0o700)
     }),
   )
 
-  posixTest("reports the redirection error when the output file cannot be opened", () =>
+  posixTest("refuses an output path that already exists, whether a file, a directory or a symlink", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
-      const outputFile = path.join(tmp.path, "taken")
-      yield* Effect.promise(() => fs.mkdir(outputFile))
-      const proc = yield* (yield* spawnToFile)({
-        command: "sh",
-        args: ["-c", "echo never"],
+      const spawn = (outputFile: string) =>
+        spawnToFile.pipe(
+          Effect.flatMap((run) =>
+            run({ command: "sh", args: ["-c", "echo never"], cwd: tmp.path, env: {}, outputFile }),
+          ),
+        )
+      const existing = path.join(tmp.path, "existing")
+      yield* Effect.promise(() => fs.writeFile(existing, "old"))
+      expect((yield* (yield* spawn(existing)).exit).code).not.toBe(0)
+      expect(yield* Effect.promise(() => fs.readFile(existing, "utf8"))).toBe("old")
+
+      const directory = path.join(tmp.path, "taken")
+      yield* Effect.promise(() => fs.mkdir(directory))
+      const refused = yield* (yield* spawn(directory)).exit
+      expect(refused.code).not.toBe(0)
+      expect(refused.outputError).toMatch(/overwrite|existing|directory/i)
+      expect((yield* Effect.promise(() => fs.stat(directory))).isDirectory()).toBe(true)
+
+      const victim = path.join(tmp.path, "victim")
+      const link = path.join(tmp.path, "link")
+      yield* Effect.promise(() => fs.writeFile(victim, "keep"))
+      yield* Effect.promise(() => fs.symlink(victim, link))
+      expect((yield* (yield* spawn(link)).exit).code).not.toBe(0)
+      expect(yield* Effect.promise(() => fs.readFile(victim, "utf8"))).toBe("keep")
+    }),
+  )
+
+  posixTest("refuses a command whose name starts with a dash, which exec would read as an option", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const error = yield* (yield* spawnToFile)({
+        command: "-echo",
+        args: [],
         cwd: tmp.path,
         env: {},
-        outputFile,
+        outputFile: path.join(tmp.path, "dash.out"),
+      }).pipe(Effect.flip)
+      expect(error.message).toContain('starts with "-"')
+      expect(yield* Effect.promise(() => fs.readdir(tmp.path))).toEqual([])
+    }),
+  )
+
+  posixTest("runs its wrapper under /bin/sh and, when present, /bin/dash", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const hasDash = yield* Effect.promise(() =>
+        fs.stat("/bin/dash").then(
+          () => true,
+          () => false,
+        ),
+      )
+      for (const shell of hasDash ? ["/bin/sh", "/bin/dash"] : ["/bin/sh"]) {
+        const bin = path.join(tmp.path, path.basename(shell))
+        yield* Effect.promise(() => fs.mkdir(bin, { recursive: true }))
+        yield* Effect.promise(() => fs.symlink(shell, path.join(bin, "sh")))
+        const outputFile = path.join(tmp.path, `${path.basename(shell)}.out`)
+        const proc = yield* (yield* spawnToFile)({
+          command: "echo",
+          args: ["wrapped"],
+          cwd: tmp.path,
+          env: { PATH: `${bin}:${process.env.PATH}` },
+          outputFile,
+        })
+        expect(yield* proc.exit).toEqual({ code: 0 })
+        expect(yield* Effect.promise(() => fs.readFile(outputFile, "utf8"))).toBe("wrapped\n")
+      }
+    }),
+  )
+
+  posixTest("writes under a relative parent directory whose name starts with a dash", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const proc = yield* (yield* spawnToFile)({
+        command: "echo",
+        args: ["dash"],
+        cwd: tmp.path,
+        env: {},
+        outputFile: "-deep/out.txt",
       })
-      const exit = yield* proc.exit
-      expect(exit.code).not.toBe(0)
-      expect(exit.outputError).toContain("directory")
+      expect(yield* proc.exit).toEqual({ code: 0 })
+      expect(yield* Effect.promise(() => fs.readFile(path.join(tmp.path, "-deep", "out.txt"), "utf8"))).toBe("dash\n")
+      expect((yield* Effect.promise(() => fs.stat(path.join(tmp.path, "-deep")))).mode & 0o777).toBe(0o700)
     }),
   )
 

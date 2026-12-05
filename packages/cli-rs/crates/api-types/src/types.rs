@@ -11090,6 +11090,7 @@ string_type!(BlobListCursor, "`Blob.ListCursor`");
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalBlobListInput {
     pub session_id: Option<SessionID>,
+    pub mime: Option<String>,
     pub limit: Option<i64>,
     pub cursor: Option<BlobListCursor>,
 }
@@ -12004,6 +12005,44 @@ pub struct MachineUpdateResult {
 
 /// Output of `Client::experimental_machine_update`.
 pub type ExperimentalMachineUpdateOutput = MachineUpdateResult;
+
+/// Input of `Client::experimental_machine_file_ticket`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMachineFileTicketInput {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineFileTicket {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<i64>,
+}
+
+/// Output of `Client::experimental_machine_file_ticket`.
+pub type ExperimentalMachineFileTicketOutput = MachineFileTicket;
+
+/// Input of `Client::experimental_machine_file_read`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMachineFileReadInput {
+    pub path: String,
+    pub ticket: Option<String>,
+}
+
+/// Input of `Client::experimental_machine_file_list`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMachineFileListInput {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineFileEntry {
+    pub path: String,
+    pub r#type: FileSystemEntryType,
+}
+
+/// Output of `Client::experimental_machine_file_list`.
+pub type ExperimentalMachineFileListOutput = Vec<MachineFileEntry>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PushSettings {

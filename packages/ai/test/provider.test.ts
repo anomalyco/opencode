@@ -71,13 +71,13 @@ describe("Provider.make", () => {
         baseURL: "https://override.test/v1",
         headers: { "x-source": "test" },
         body: { extra: true },
-        providerOptions: { user: "someone", query: { v: "2" } },
+        native: { user: "someone", query: { v: "2" } },
       }).model("m", { api: "responses" })
       expect(model.api.baseURL).toBe("https://override.test/v1")
       expect(model.options).toMatchObject({
         http: { headers: { "x-source": "test" }, body: { extra: true } },
         // As before, `query` is not a connection setting.
-        providerOptions: { user: "someone", query: { v: "2" } },
+        native: { user: "someone", query: { v: "2" } },
       })
       const calls = yield* sent(ai.generate(ai.request({ model, prompt: "hi" })))
       expect(calls[0]?.url).toBe("https://override.test/v1/responses")
@@ -89,7 +89,7 @@ describe("Provider.make", () => {
   it.effect("sends every other package settings key as a provider option", () =>
     Effect.sync(() => {
       const model = Provider.entrypoint(local)("m", { user: "someone", providerOptions: { query: { v: "2" } } })
-      expect(model.options).toMatchObject({ providerOptions: { user: "someone", query: { v: "2" } } })
+      expect(model.options).toMatchObject({ native: { user: "someone", query: { v: "2" } } })
     }),
   )
 

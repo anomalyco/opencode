@@ -102,7 +102,7 @@ const fromRequest = Effect.fn("GoogleTranscription.fromRequest")(function* (requ
               diarization: request.diarize === true ? true : undefined,
             },
           },
-          request.providerOptions,
+          request.native,
         ),
       },
       request.http?.body,
@@ -158,7 +158,7 @@ const step = Effect.fnUntraced(function* (state: State, frame: string) {
     state.text.length + delta.length === 0 ? GeminiGenerateContent.withheld(route.name, chunk, frame) : undefined
   if (withheld !== undefined) return yield* withheld
   const events: ReadonlyArray<TranscriptionEvent> = [
-    ...(delta.length === 0 ? [] : [TranscriptionTextDeltaEvent.make({ delta })]),
+    ...(delta.length === 0 ? [] : [TranscriptionTextDeltaEvent.make({ text: delta })]),
     ...segments.map((segment) => TranscriptionSegmentEvent.make({ segment })),
   ]
   return [{ ...GeminiGenerateContent.track(state, chunk), text: state.text + delta }, events] as const

@@ -410,7 +410,7 @@ describe("MCP protocol quirks", () => {
           path,
           files: Environment.makeFiles(Environment.makeMemoryDriver()),
           spawner: EnvironmentHost.unavailableSpawner,
-          spawnToFile: Environment.execSpawnToFile(EnvironmentHost.unavailableSpawner),
+          spawnToFile: Environment.execSpawnToFile(EnvironmentHost.unavailableSpawner, path),
         }),
       )
       const place = yield* (yield* world).open({ environment, servers: { fixture: stdio({ era: "modern" }) } })

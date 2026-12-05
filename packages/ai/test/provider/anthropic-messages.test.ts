@@ -139,7 +139,7 @@ describe("Anthropic Messages route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest({
         ...request,
-        providerOptions: {
+        native: {
           thinking: { type: "adaptive", display: "summarized" },
           effort: "low",
         },
@@ -157,14 +157,14 @@ describe("Anthropic Messages route", () => {
       const enabled = yield* compileRequest({
         ...request,
         maxTokens: 4_096,
-        providerOptions: { thinking: { type: "enabled", budgetTokens: 1_024 } },
+        native: { thinking: { type: "enabled", budgetTokens: 1_024 } },
       })
       const legacy = yield* compileRequest({
         ...request,
         maxTokens: 4_096,
-        providerOptions: { thinking: { type: "enabled", budget_tokens: 2_048 } },
+        native: { thinking: { type: "enabled", budget_tokens: 2_048 } },
       })
-      const disabled = yield* compileRequest({ ...request, providerOptions: { thinking: { type: "disabled" } } })
+      const disabled = yield* compileRequest({ ...request, native: { thinking: { type: "disabled" } } })
 
       expect(enabled.body.thinking).toEqual({ type: "enabled", budget_tokens: 1_024 })
       expect(legacy.body.thinking).toEqual({ type: "enabled", budget_tokens: 2_048 })
@@ -178,7 +178,7 @@ describe("Anthropic Messages route", () => {
         compileRequest({
           ...request,
           maxTokens,
-          providerOptions: { thinking: { type: "enabled", budgetTokens: 31_999 } },
+          native: { thinking: { type: "enabled", budgetTokens: 31_999 } },
         }).pipe(Effect.map((prepared) => prepared.body.thinking))
 
       expect(yield* thinking(64_000)).toEqual({ type: "enabled", budget_tokens: 31_999 })
@@ -189,9 +189,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("rejects enabled thinking without a budget", () =>
     Effect.gen(function* () {
-      const error = yield* compileRequest({ ...request, providerOptions: { thinking: { type: "enabled" } } }).pipe(
-        Effect.flip,
-      )
+      const error = yield* compileRequest({ ...request, native: { thinking: { type: "enabled" } } }).pipe(Effect.flip)
 
       expect(error.reason._tag).toBe("InvalidRequest")
       expect(error.message).toContain("budgetTokens")
@@ -202,7 +200,7 @@ describe("Anthropic Messages route", () => {
     Effect.gen(function* () {
       const snake = yield* compileRequest({
         ...request,
-        providerOptions: {
+        native: {
           service_tier: "auto",
           metadata: { user_id: "user_1" },
           container: { id: "container_1" },
@@ -213,7 +211,7 @@ describe("Anthropic Messages route", () => {
       })
       const camel = yield* compileRequest({
         ...request,
-        providerOptions: {
+        native: {
           serviceTier: "standard_only",
           container: "container_2",
           inferenceGeo: "eu",
@@ -242,7 +240,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("sends fast mode speed with its beta header", () =>
     Effect.gen(function* () {
-      const fast = { ...request, providerOptions: { speed: "fast" } }
+      const fast = { ...request, native: { speed: "fast" } }
       const compiled = yield* compileRequest(fast)
       const prepared = yield* prepareTransport(compiled.model.api, compiled.body, fast)
 
@@ -255,7 +253,7 @@ describe("Anthropic Messages route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest({
         ...request,
-        providerOptions: {
+        native: {
           service_tier: "future-tier",
           thinking: { type: "adaptive", display: "future-display" },
         },
@@ -270,7 +268,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("ignores unknown provider options and rejects malformed known ones", () =>
     Effect.gen(function* () {
-      const prepared = yield* compileRequest({ ...request, providerOptions: { unknownOption: true } })
+      const prepared = yield* compileRequest({ ...request, native: { unknownOption: true } })
       const malformed = [
         { service_tier: 1 },
         { metadata: { user_id: 42 } },
@@ -278,8 +276,8 @@ describe("Anthropic Messages route", () => {
         { output_config: { format: { type: "text" } } },
         { thinking: { type: "automatic" } },
       ]
-      const errors = yield* Effect.forEach(malformed, (providerOptions) =>
-        compileRequest({ ...request, providerOptions }).pipe(Effect.flip),
+      const errors = yield* Effect.forEach(malformed, (native) =>
+        compileRequest({ ...request, native }).pipe(Effect.flip),
       )
 
       expect(prepared.body).not.toHaveProperty("unknownOption")

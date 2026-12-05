@@ -37,7 +37,7 @@ recorded.effect(
         ai.request({
           model: cohere.model("command-a-reasoning-08-2025"),
           prompt: "What is 17 times 23? Answer briefly.",
-          providerOptions: { thinking: { type: "enabled", tokenBudget: 128 } },
+          native: { thinking: { type: "enabled", tokenBudget: 128 } },
           maxTokens: 2048,
         }),
       )
@@ -79,7 +79,7 @@ recorded.effect(
         ai.request({
           model: cohere.model("command-a-reasoning-08-2025", { api: "chat-completions" }),
           prompt: "What is 17 times 23? Answer briefly.",
-          providerOptions: { reasoningEffort: "high" },
+          native: { reasoningEffort: "high" },
           maxTokens: 2048,
         }),
       )

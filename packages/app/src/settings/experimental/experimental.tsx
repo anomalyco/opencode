@@ -185,22 +185,20 @@ export const SettingsExperimental: Component = () => {
                 </Switch>
               </div>
             </SettingsRow>
-            <Show when={settings.general.questionComposerAvailable}>
-              <SettingsRow
-                title={language.t("settings.experimental.row.questionComposer.title")}
-                description={language.t("settings.experimental.row.questionComposer.description")}
-              >
-                <div data-action="settings-question-composer">
-                  <Switch
-                    checked={settings.general.questionComposer()}
-                    onChange={(checked) => settings.general.setQuestionComposer(checked)}
-                    hideLabel
-                  >
-                    {language.t("settings.experimental.row.questionComposer.title")}
-                  </Switch>
-                </div>
-              </SettingsRow>
-            </Show>
+            <SettingsRow
+              title={language.t("settings.experimental.row.questionComposer.title")}
+              description={language.t("settings.experimental.row.questionComposer.description")}
+            >
+              <div data-action="settings-question-composer">
+                <Switch
+                  checked={settings.general.questionComposer()}
+                  onChange={(checked) => settings.general.setQuestionComposer(checked)}
+                  hideLabel
+                >
+                  {language.t("settings.experimental.row.questionComposer.title")}
+                </Switch>
+              </div>
+            </SettingsRow>
           </SettingsList>
         </div>
       </div>

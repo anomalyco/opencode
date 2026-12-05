@@ -66,7 +66,7 @@ for (const item of [
             maxTokens: 2048,
             temperature: false,
           }),
-          providerOptions: item.options,
+          native: item.options,
         })
         expectWeatherToolLoop(events)
         expect(
@@ -122,7 +122,7 @@ recorded.effect(
         ],
         prompt: "Confirm.",
         maxTokens: 32,
-        providerOptions: { gateway: { only: ["anthropic"] } },
+        native: { gateway: { only: ["anthropic"] } },
       })
       yield* ai.generate(request)
       const second = yield* ai.generate(request)

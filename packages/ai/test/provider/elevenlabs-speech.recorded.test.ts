@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { Speech, SpeechEvent } from "../../src/experimental.js"
+import { Speech, SpeechEvent } from "../../src/speech.js"
 import { ElevenLabs } from "../../src/providers/elevenlabs.js"
 import { recordedTests } from "../recorded-test.js"
 import { TEXT, collectSpeech } from "./speech-recording.js"
@@ -29,7 +29,7 @@ describe("ElevenLabs Speech recorded", () => {
       expect(response.audio.mediaType).toBe("audio/mpeg")
       expect(response.audio.info).toMatchObject({ format: "mp3", sampleRate: 44100 })
       expect((yield* response.audio.bytes()).length).toBeGreaterThan(0)
-      expect(response.usage).toEqual({ type: "credits", credits: 3 })
+      expect(response.usage).toEqual({ experimental: { planCredits: 3 } })
     }),
   )
 

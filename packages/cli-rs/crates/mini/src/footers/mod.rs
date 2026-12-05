@@ -2019,8 +2019,9 @@ async fn lineage(client: &Client, session: &str, family: &HashSet<String>) -> Di
     Discovery::Unrelated
 }
 
-/// `RunModelSelectBody`'s entries: every model but the deprecated, opencode first, then by provider and model name.
-/// A query shows each model's provider in the footer.
+/// `RunModelSelectBody`'s entries: every model but the deprecated, opencode first, then by provider name, and inside a
+/// provider in the server's order, newest first (deviation M04-model-order). A query shows each model's provider in the
+/// footer.
 fn model_entries(models: &Models, query: String) -> Vec<Entry<Pick>> {
     let current = models.current.as_ref();
     let searching = !query.trim().is_empty();
@@ -2064,15 +2065,12 @@ fn model_entries(models: &Models, query: String) -> Vec<Entry<Pick>> {
         })
         .collect();
     entries.sort_by(|(a_id, a), (b_id, b)| {
-        (a_id != "opencode")
-            .cmp(&(b_id != "opencode"))
-            .then_with(|| {
-                opencode_api::js::locale_compare(
-                    a.item.category.as_deref().unwrap_or_default(),
-                    b.item.category.as_deref().unwrap_or_default(),
-                )
-            })
-            .then_with(|| opencode_api::js::locale_compare(&a.item.display, &b.item.display))
+        (a_id != "opencode").cmp(&(b_id != "opencode")).then_with(|| {
+            opencode_api::js::locale_compare(
+                a.item.category.as_deref().unwrap_or_default(),
+                b.item.category.as_deref().unwrap_or_default(),
+            )
+        })
     });
     entries.into_iter().map(|(_, entry)| entry).collect()
 }
@@ -2375,6 +2373,20 @@ mod tests {
         ));
         app.wait_until(Duration::from_millis(300), || false);
         assert_eq!(footers.blocker_status(), "");
+    }
+
+    /// Inside a provider the list keeps the server's order, whatever the titles.
+    #[test]
+    fn the_model_list_keeps_the_server_order_inside_a_provider() {
+        for order in [["GPT-6.2", "GPT-6", "GPT-5.6"], ["GPT-6", "GPT-5.6", "GPT-6.2"], ["GPT-5.6", "GPT-6.2", "GPT-6"]]
+        {
+            let models = order
+                .map(|name| (name.to_owned(), crate::variants::Model { name: name.to_owned(), ..Default::default() }));
+            let provider = Provider { id: "openai".to_owned(), name: "OpenAI".to_owned(), models: models.into() };
+            let entries =
+                model_entries(&Models { providers: Some(vec![provider]), ..Models::default() }, String::new());
+            assert_eq!(entries.iter().map(|entry| entry.item.display.as_str()).collect::<Vec<_>>(), order);
+        }
     }
 
     /// A read for the last session does not reach the session opened after it.

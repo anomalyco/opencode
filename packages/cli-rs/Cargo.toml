@@ -79,6 +79,7 @@ thiserror = "2"
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "process", "fs", "net", "signal"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 tokio-util = "0.7"
+unicode-segmentation = "1"
 unicode-width = "0.2"
 url = "2"
 # Win32 calls, for opencode-util's `win` module only (DW1); each use adds its features there.

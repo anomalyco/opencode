@@ -228,7 +228,7 @@ impl Inner {
                 },
                 bind!(tui, |tui, _, result| {
                     match result {
-                        Ok(()) => append_prompt(&tui, &target, prompt.clone()),
+                        Ok(()) => append_prompt(&tui, &target, prompt.clone(), false),
                         Err(error) => tui.toasts.show(
                             ToastOptions::new(Variant::Error, error.to_string())
                                 .title("Failed to delete pending prompt"),
@@ -248,7 +248,7 @@ impl Inner {
             },
             bind!(tui, |tui, _, result| {
                 match result {
-                    Ok(_) => append_prompt(&tui, &target, prompt.clone()),
+                    Ok(_) => append_prompt(&tui, &target, prompt.clone(), true),
                     Err(error) => tui.toasts.show(
                         ToastOptions::new(Variant::Error, error.tui_message()).duration(Duration::from_millis(5000)),
                     ),
@@ -259,7 +259,8 @@ impl Inner {
 
     fn redo(&self, tui: &Tui, _: Option<&str>) {
         let client = tui.data.client().clone();
-        let input = SessionRevertClearInput { session_id: self.session.clone() };
+        let session = self.session.clone();
+        let input = SessionRevertClearInput { session_id: session.clone() };
         tui.app.spawn(
             async move { client.session_revert_clear(&input).await },
             bind!(tui, |tui, _, result| {
@@ -267,6 +268,8 @@ impl Inner {
                     tui.toasts.show(
                         ToastOptions::new(Variant::Error, error.tui_message()).duration(Duration::from_millis(5000)),
                     );
+                } else {
+                    tui.prompt.drafts.clear_restored(&tui, &session);
                 }
                 tui.dialogs.clear();
             }),
@@ -415,24 +418,26 @@ fn last_reply(messages: &[SessionMessageInfo]) -> Option<String> {
 }
 
 /// Append the restored input to the composer or, when unmounted, to its saved draft.
-pub(crate) fn append_prompt(tui: &Tui, session: &SessionID, prompt: Value) {
+pub(crate) fn append_prompt(tui: &Tui, session: &SessionID, prompt: Value, redoable: bool) {
+    let drafts = &tui.prompt.drafts;
     let mounted = tui.prompt.current.borrow().upgrade().filter(|inner| inner.session.as_ref() == Some(session));
-    if let Some(inner) = mounted {
-        inner.history.reset();
-        inner.restore(append(&inner.snapshot(), prompt, inner.text_end()));
-        inner.textarea.set_cursor_offset(inner.text_end());
-        return;
+    let before =
+        mounted.as_ref().map(|inner| inner.snapshot()).or_else(|| drafts.take(Some(session)).map(|d| d.prompt));
+    let text = before.as_ref().and_then(|draft| draft["text"].as_str()).unwrap_or_default();
+    if redoable {
+        drafts.record(session, text, prompt["text"].as_str().unwrap_or_default());
     }
-    // A draft is in no buffer, so `measure` counts it.
-    let prompt = match tui.prompt.drafts.take(Some(session)) {
-        Some(draft) => {
-            let end =
-                opencode_ui::prompt_input::parse::measure(&tui.app, draft.prompt["text"].as_str().unwrap_or_default());
-            append(&draft.prompt, prompt, end)
-        }
+    let prompt = match &before {
+        Some(before) => append(before, prompt, opencode_ui::prompt_input::parse::measure(&tui.app, text)),
         None => prompt,
     };
-    tui.prompt.drafts.save(Some(session), Draft { prompt, cursor: u32::MAX });
+    if let Some(inner) = mounted {
+        inner.history.reset();
+        inner.restore(prompt);
+        inner.textarea.set_cursor_offset(inner.text_end());
+    } else {
+        drafts.save(Some(session), Draft { prompt, cursor: u32::MAX });
+    }
 }
 
 /// Join prompts with a blank line and shift mention ranges by the preceding cursor offset. The result opens in normal

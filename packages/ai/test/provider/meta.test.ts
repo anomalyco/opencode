@@ -100,7 +100,7 @@ it.effect("Meta package selectors preserve overrides and Chat token policy on cu
           model,
           prompt: "Hello",
           maxTokens: 64,
-          providerOptions: { store: true, include: [] },
+          native: { store: true, include: [] },
         }),
       )
       if (select === Meta.model) {

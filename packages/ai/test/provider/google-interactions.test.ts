@@ -550,7 +550,7 @@ describe("Google Interactions", () => {
         const body = yield* compile({
           model: updating,
           tools: [read],
-          providerOptions: { previousInteractionId: "int_1" },
+          native: { previousInteractionId: "int_1" },
           messages: [result, Message.system("Reply in French.")],
         })
         expect(body.previous_interaction_id).toBe("int_1")
@@ -559,7 +559,7 @@ describe("Google Interactions", () => {
         const next = yield* compile({
           model: updating,
           tools: [read],
-          providerOptions: { previousInteractionId: "int_2" },
+          native: { previousInteractionId: "int_2" },
           messages: [Message.system("Reply in French."), Message.user("Two.")],
         })
         expect(next.input).toEqual([si(["Reply in French."]), ui("Two.")])
@@ -782,7 +782,7 @@ describe("Google Interactions response continuation", () => {
         ),
         sseEvents(completed()),
       )
-      yield* ai.generate({ ...request, providerOptions: { store: true } }).pipe(Effect.provide(server.layer))
+      yield* ai.generate({ ...request, native: { store: true } }).pipe(Effect.provide(server.layer))
 
       expect(server.bodies).toHaveLength(2)
       expect(server.bodies[1]).not.toHaveProperty("input")

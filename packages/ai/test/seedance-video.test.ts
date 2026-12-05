@@ -52,7 +52,7 @@ describe("ai.video.start / Seedance", () => {
           aspect: "16:9",
           resolution: "720p",
           sound: false,
-          providerOptions: { watermark: true, return_last_frame: true, future_option: 1 },
+          native: { watermark: true, return_last_frame: true, future_option: 1 },
           http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
@@ -156,11 +156,11 @@ describe("ai.video.start / Seedance", () => {
     }),
   )
 
-  it.effect("adds providerOptions.draft_task as a draft_task content item and omits an empty prompt", () =>
+  it.effect("adds native.draft_task as a draft_task content item and omits an empty prompt", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
       yield* ai.video
-        .start({ model, prompt: "", providerOptions: { draft_task: { id: "cgt-draft" }, resolution: "720p" } })
+        .start({ model, prompt: "", native: { draft_task: { id: "cgt-draft" }, resolution: "720p" } })
         .pipe(
           Effect.provide(layer((input) => observe(calls, input).pipe(Effect.map(() => json(input, { id: "cgt-5" }))))),
         )
@@ -272,7 +272,11 @@ describe("ai.video.status / result / cancel / Seedance", () => {
         expiresAt: (1779348874 + 24 * 60 * 60) * 1000,
       })
       expect(response.videos[0].info).toEqual({ durationSeconds: 5 })
-      expect(response.usage).toEqual({ type: "tokens", output: 108900, total: 108900 })
+      expect(response.usage).toEqual({
+        outputTokens: 108900,
+        totalTokens: 108900,
+        video: { output: { tokens: 108900 } },
+      })
       expect(response.providerMetadata).toEqual({
         volcengine: {
           taskId: "cgt-1",

@@ -65,7 +65,7 @@ describe("OpenRouter Images recorded", () => {
           ],
           aspect: "1:1",
           resolution: "1K",
-          providerOptions: { outputFormat: "jpeg", quality: "low", outputCompression: 10 },
+          native: { outputFormat: "jpeg", quality: "low", outputCompression: 10 },
         })
 
         expect(response.images[0].mediaType).toBe("image/jpeg")

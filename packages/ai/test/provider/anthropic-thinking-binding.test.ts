@@ -52,7 +52,7 @@ it.effect("preserves explicit thinking settings and combines required beta heade
       const request = ai.request({
         model: LanguageModel.make({ id: "claude-fable-5-1", provider: "anthropic", api }),
         prompt: "Hello",
-        providerOptions: { thinking, contextManagement: { edits: [{ type: "compact_20260112" }] } },
+        native: { thinking, contextManagement: { edits: [{ type: "compact_20260112" }] } },
       })
       const compiled = yield* compileRequest(request)
       const prepared = yield* prepareTransport(compiled.model.api, compiled.body, request)

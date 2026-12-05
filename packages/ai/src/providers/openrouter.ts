@@ -12,7 +12,7 @@ import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
 import type { OpenString } from "../schema/index.js"
-import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
+import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export type { OpenRouterVideoOptions } from "../protocols/openrouter-video.js"
 
@@ -70,9 +70,9 @@ export interface OpenRouterOptions {
   }>
 }
 
-export type OpenRouterProviderOptionsInput = OpenRouterOptions
+export type OpenRouterNativeOptionsInput = OpenRouterOptions
 
-export type OpenRouterResponsesProviderOptionsInput = OpenResponsesProviderOptionsInput &
+export type OpenRouterResponsesNativeOptionsInput = OpenResponsesNativeOptionsInput &
   Pick<OpenRouterOptions, "debug" | "models" | "plugins" | "provider" | "user">
 
 export interface OpenRouterDecisionOptions {
@@ -135,7 +135,7 @@ const protocol = Protocol.make({
             reasoning_details: reasoningDetails,
           }
         },
-      }).pipe(Effect.map((body) => bodyOptions(body, request.providerOptions, request.maxTokens))),
+      }).pipe(Effect.map((body) => bodyOptions(body, request.native, request.maxTokens))),
   },
   stream: OpenAIChat.protocol.stream,
 })
@@ -204,7 +204,7 @@ const responsesProtocol = Protocol.make({
     schema: OpenRouterResponsesBody,
     from: (request) =>
       OpenResponses.fromRequest(request).pipe(
-        Effect.map((body) => ({ ...body, ...sharedOptions(decodeOptions(request.providerOptions ?? {})) })),
+        Effect.map((body) => ({ ...body, ...sharedOptions(decodeOptions(request.native ?? {})) })),
       ),
   },
   stream: OpenResponses.protocol.stream,
@@ -223,14 +223,14 @@ export const openrouter = Provider.make({
         protocol,
         path: OpenAIChat.PATH,
         framing: OpenAIChat.framing,
-      }).with<OpenRouterProviderOptionsInput>({ capabilities: { cache: { affinity: true } }, cachePolicy: "gateway" }),
+      }).with<OpenRouterNativeOptionsInput>({ capabilities: { cache: { affinity: true } }, cachePolicy: "gateway" }),
       Api.http({
         name: "responses",
         kind: "language",
         protocol: responsesProtocol,
         path: OpenResponses.PATH,
         transport: HttpTransport.sseJson.with<OpenRouterResponsesBody>(),
-      }).with<OpenRouterResponsesProviderOptionsInput>({ options: statelessResponses }),
+      }).with<OpenRouterResponsesNativeOptionsInput>({ options: statelessResponses }),
     ],
     image: OpenAIImages.variant({ sizing: imageSizing, imageInput: "references" }),
     video: OpenRouterVideo.api,

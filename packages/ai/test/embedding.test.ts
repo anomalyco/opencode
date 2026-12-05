@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import { AI, ai, EmbeddingUsage, Media } from "../src/effect.js"
+import { AI, ai, Media, Usage } from "../src/effect.js"
 import { Google } from "../src/providers/google.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { OpenAICompatible } from "../src/providers/openai-compatible.js"
@@ -21,7 +21,7 @@ describe("Embedding", () => {
         values: ["first", "second"],
         dimensions: 2,
         inputType: "query",
-        providerOptions: { user: "user-1" },
+        native: { user: "user-1" },
       })
       .pipe(
         Effect.tap((response) =>
@@ -30,7 +30,7 @@ describe("Embedding", () => {
               [0.1, 0.2],
               [0.3, 0.4],
             ])
-            expect(response.usage).toEqual(new EmbeddingUsage({ inputTokens: 4 }))
+            expect(response.usage).toEqual(new Usage({ inputTokens: 4, totalTokens: 4 }))
             expect(response.providerMetadata).toEqual({
               openai: { model: "text-embedding-3-small", usage: { prompt_tokens: 4, total_tokens: 4 } },
             })
@@ -73,7 +73,7 @@ describe("Embedding", () => {
           body: { truncate: "END" },
         }).model("nvidia/nemotron-3.5-embed-1b", { api: "openai-embeddings" }),
         values: ["a document"],
-        providerOptions: { input_type: "passage", encoding_format: "base64" },
+        native: { input_type: "passage", encoding_format: "base64" },
       })
       .pipe(
         Effect.tap((response) =>
@@ -144,7 +144,7 @@ describe("Embedding", () => {
         values: ["a caption", Media.base64("iVBORw0KGgo=", "image/png")],
         dimensions: 256,
         inputType: "document",
-        providerOptions: { title: "Restroom" },
+        native: { title: "Restroom" },
       })
       .pipe(
         Effect.tap((response) =>
@@ -153,7 +153,7 @@ describe("Embedding", () => {
               [0.1, 0.2],
               [0.3, 0.4],
             ])
-            expect(response.usage).toEqual(new EmbeddingUsage({ inputTokens: 260 }))
+            expect(response.usage).toEqual(new Usage({ inputTokens: 260 }))
             expect(response.providerMetadata).toEqual({ google: { usageMetadata: { promptTokenCount: 260 } } })
           }),
         ),
@@ -195,7 +195,7 @@ describe("Embedding", () => {
         }).model("gemini-embedding-001", { api: "google-embed-content" }),
         values: ["query"],
         inputType: "query",
-        providerOptions: { taskType: "CODE_RETRIEVAL_QUERY" },
+        native: { taskType: "CODE_RETRIEVAL_QUERY" },
       })
       .pipe(
         Effect.tap((response) =>
@@ -247,7 +247,7 @@ describe("Embedding", () => {
         )
       expect(sizes.toSorted((a, b) => a - b)).toEqual([5, 100])
       expect(response.embeddings).toEqual(Array.from({ length: 105 }, (_, index) => [index]))
-      expect(response.usage).toEqual(new EmbeddingUsage({ inputTokens: 105 }))
+      expect(response.usage).toEqual(new Usage({ inputTokens: 105 }))
       expect(response.providerMetadata).toEqual({
         google: {
           responses: [{ usageMetadata: { promptTokenCount: 100 } }, { usageMetadata: { promptTokenCount: 5 } }],
@@ -268,7 +268,7 @@ describe("Embedding", () => {
           }),
           values: ["first", Media.base64("JVBERi0=", "application/pdf")],
           dimensions: 128,
-          providerOptions: { documentOcr: true },
+          native: { documentOcr: true },
         })
         .pipe(
           Effect.provide(
@@ -298,7 +298,7 @@ describe("Embedding", () => {
         embedContentConfig: { outputDimensionality: 128, documentOcr: true },
       })
       expect(response.embeddings).toEqual([[1], [2]])
-      expect(response.usage).toEqual(new EmbeddingUsage({ inputTokens: 6 }))
+      expect(response.usage).toEqual(new Usage({ inputTokens: 6 }))
       expect(response.providerMetadata).toEqual({
         vertex: {
           responses: [
@@ -326,13 +326,13 @@ describe("Embedding", () => {
         values: ["first", "second"],
         dimensions: 256,
         inputType: "query",
-        providerOptions: { title: "Docs", autoTruncate: false },
+        native: { title: "Docs", autoTruncate: false },
       })
       .pipe(
         Effect.tap((response) =>
           Effect.sync(() => {
             expect(response.embeddings).toEqual([[0.1], [0.2]])
-            expect(response.usage).toEqual(new EmbeddingUsage({ inputTokens: 5 }))
+            expect(response.usage).toEqual(new Usage({ inputTokens: 5 }))
             expect(response.providerMetadata).toEqual({
               vertex: {
                 statistics: [
@@ -378,7 +378,7 @@ describe("Embedding", () => {
         .generate({
           model: model("gemini-embedding-001", { apiKey: "vertex-key" }),
           values: ["0", "1", "2"],
-          providerOptions: { taskType: "CLUSTERING" },
+          native: { taskType: "CLUSTERING" },
         })
         .pipe(
           Effect.provide(

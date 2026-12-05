@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { Speech } from "../../src/experimental.js"
+import { Speech } from "../../src/speech.js"
 import { OpenAI } from "../../src/providers/openai.js"
 import { recordedTests } from "../recorded-test.js"
 import { TEXT, collectSpeech } from "./speech-recording.js"
@@ -32,7 +32,7 @@ describe("OpenAI Speech recorded", () => {
 
       expect(finish.audio.mediaType).toBe("audio/pcm")
       expect(finish.audio.info).toMatchObject({ encoding: "pcm_s16le", sampleRate: 24000, channels: 1 })
-      expect(finish.usage?.type).toBe("tokens")
+      expect(finish.usage?.audio?.output?.tokens).toBeGreaterThan(0)
     }),
   )
 })

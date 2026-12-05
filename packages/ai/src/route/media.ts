@@ -12,10 +12,10 @@ import {
   InvalidRequestError,
   ProviderID,
   UnsupportedOperationError,
-  mergeProviderOptions,
+  mergeNativeOptions,
   mergeTransport,
   type BaseRequest,
-  type ProviderOptions,
+  type NativeOptions,
   type RequestTimeout,
   type TransportOptions,
 } from "../schema/index.js"
@@ -29,7 +29,7 @@ export type MediaRequest = BaseRequest<{
   readonly id: string
   readonly provider: ProviderID
   readonly transport?: TransportOptions
-  readonly providerOptions?: ProviderOptions
+  readonly native?: NativeOptions
 }>
 
 /** What every HTTP exchange of one generation shares. */
@@ -42,8 +42,8 @@ export interface ModelInput {
   readonly baseURL?: BaseURL
   /** Deployment `http` settings every request of the model starts from. */
   readonly transport?: TransportOptions
-  /** Defaults under each request's `providerOptions`. */
-  readonly providerOptions?: ProviderOptions
+  /** Defaults under each request's `native`. */
+  readonly native?: NativeOptions
 }
 
 // ---------------------------------------------------------------------------
@@ -369,7 +369,7 @@ const makeTransport = <Request extends MediaRequest>(
       const http = mergeTransport({ http: { headers: input.headers } }, request.model.transport, request).http
       const timeout = http?.timeout
       const exchange = { http: { ...http, fetch: request.http?.fetch } }
-      const providerOptions = mergeProviderOptions(request.model.providerOptions, request.providerOptions)
+      const native = mergeNativeOptions(request.model.native, request.native)
       const headers = Headers.fromInput(http?.headers)
       const prepared =
         protocol.prepare === undefined
@@ -388,7 +388,7 @@ const makeTransport = <Request extends MediaRequest>(
             )
       // Sanitize after merging so model-level overlays are covered; the model value is restored, not sanitized.
       const resolved: Request = {
-        ...sanitizeSurrogates({ ...prepared, http, providerOptions }),
+        ...sanitizeSurrogates({ ...prepared, http, native }),
         model: request.model,
       }
       const body = yield* protocol.from(resolved)

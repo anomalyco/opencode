@@ -95,6 +95,18 @@ test("passes the prepared handoff to the replacement server", async () => {
   expect(await Bun.file(registration + ".pty-handoff").exists()).toBe(false)
 })
 
+test("allows a handoff that suspends Code Mode scripts to finish", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  fixture.spawn("slow-handoff")
+  await fixture.waitForFile()
+
+  await Service.stop({ file: registration, pty: "handoff" })
+
+  const prepared = await Bun.file(registration + ".prepared").json()
+  expect((await Bun.file(registration + ".pty-handoff").json()).handoff).toEqual(prepared)
+})
+
 test("waits for a live contender when another native contender fails", async () => {
   await using fixture = await serviceFixture()
   const registration = fixture.registration

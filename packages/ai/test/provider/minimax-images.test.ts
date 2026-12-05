@@ -58,7 +58,7 @@ describe("MiniMax Images", () => {
         n: 2,
         aspect: "16:9",
         images: [Media.url("https://example.test/face.jpg")],
-        providerOptions: { responseFormat: "url", response_format: "base64", promptOptimizer: true, seed: 7 },
+        native: { responseFormat: "url", response_format: "base64", promptOptimizer: true, seed: 7 },
         http: { headers: { "x-request": "yes" }, body: { future_option: "http" } },
       })
 
@@ -114,7 +114,7 @@ describe("MiniMax Images", () => {
   it.effect("asks for base64 by default and keeps an explicit url format", () =>
     Effect.gen(function* () {
       expect(yield* sent({})).toEqual({ model: "image-01", prompt: "test", response_format: "base64" })
-      expect(yield* sent({ providerOptions: { responseFormat: "url" } })).toMatchObject({ response_format: "url" })
+      expect(yield* sent({ native: { responseFormat: "url" } })).toMatchObject({ response_format: "url" })
     }),
   )
 
@@ -188,10 +188,10 @@ describe("MiniMax Images", () => {
       })
       expect(images.reason._tag).toBe("UnsupportedOperation")
 
-      const both = yield* failure({ aspect: "16:9", providerOptions: { width: 1024, height: 512 } })
+      const both = yield* failure({ aspect: "16:9", native: { width: 1024, height: 512 } })
       expect(both.reason._tag).toBe("InvalidRequest")
 
-      expect(yield* sent({ providerOptions: { width: 1024, height: 512 } })).toMatchObject({ width: 1024, height: 512 })
+      expect(yield* sent({ native: { width: 1024, height: 512 } })).toMatchObject({ width: 1024, height: 512 })
     }),
   )
 

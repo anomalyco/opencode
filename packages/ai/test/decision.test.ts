@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { AI, ai, DecisionUsage, Media } from "../src/effect.js"
+import { AI, ai, Media, Usage } from "../src/effect.js"
 import { Baseten } from "../src/providers/baseten.js"
 import { CloudflareWorkersAI } from "../src/providers/cloudflare-workers-ai.js"
 import { Google } from "../src/providers/google.js"
@@ -97,7 +97,7 @@ describe("Decision", () => {
           { type: "media", media: png },
         ],
         questions,
-        providerOptions: { trace: { enabled: true } },
+        native: { trace: { enabled: true } },
         http: { headers: { "x-request": "yes" }, body: { request_metadata: "value" }, query: { trace: "1" } },
       })
 
@@ -175,7 +175,7 @@ describe("Decision", () => {
               { value: false, probability: 0.01 },
             ])
             expect(response.usage).toEqual(
-              new DecisionUsage({ inputTokens: 10, outputTokens: 2, totalTokens: 12, cost: 0.0004 }),
+              new Usage({ inputTokens: 10, outputTokens: 2, totalTokens: 12, cost: 0.0004 }),
             )
             expect(response.providerMetadata).toEqual({
               opencode: { model: "jev-1.13.0", usage: { input_tokens: 10, output_tokens: 2, cost: 0.0004 } },
@@ -246,7 +246,7 @@ describe("Decision", () => {
           { type: "media", media: Media.base64("AAAA", "audio/wav") },
         ],
         questions: [{ name: "red", type: "predicate", instructions: "Is the image mostly red?" }],
-        providerOptions: { user: "user-1", session_id: "session-1" },
+        native: { user: "user-1", session_id: "session-1" },
       })
       .pipe(
         Effect.tap((response) =>
@@ -413,7 +413,7 @@ describe("Decision", () => {
           { type: "media", media: Media.url("https://assets.test/receipt.jpg", { mediaType: "image/jpeg" }) },
         ],
         questions,
-        providerOptions: { safetyIdentifier: "user-1", promptCacheKey: "support-v1" },
+        native: { safetyIdentifier: "user-1", promptCacheKey: "support-v1" },
       })
       .pipe(
         Effect.tap((response) =>
@@ -573,13 +573,13 @@ describe("Decision", () => {
           ...questions.slice(0, 2),
           { ...questions[2], criteria: { true: "They want money back.", false: "Anything else." } },
         ],
-        providerOptions: { mediaResolution: "low", labels: { team: "support" } },
+        native: { mediaResolution: "low", labels: { team: "support" } },
       })
       .pipe(
         Effect.tap((response) =>
           Effect.sync(() => {
             expect(response.answers).toEqual(expectedAnswers)
-            expect(response.usage).toEqual(new DecisionUsage({ inputTokens: 147, outputTokens: 0, totalTokens: 147 }))
+            expect(response.usage).toEqual(new Usage({ inputTokens: 147, outputTokens: 0, totalTokens: 147 }))
             expect(response.providerMetadata?.google?.usage).toEqual({
               total_input_tokens: 147,
               input_tokens_by_modality: [{ modality: "text", tokens: 147 }],
@@ -652,7 +652,7 @@ describe("Decision", () => {
           { type: "media", media: Media.url("https://assets.test/clip.mp4", { mediaType: "video/mp4" }) },
         ],
         questions: [{ name: "match", type: "predicate", instructions: "Does the clip match the image?" }],
-        providerOptions: { mediaResolution: "ultra_high" },
+        native: { mediaResolution: "ultra_high" },
       })
       .pipe(
         Effect.provide(
