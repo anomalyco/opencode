@@ -53,6 +53,24 @@ describe("AntigravityCatalog", () => {
     }),
   )
 
+  it.effect("keeps each orchestrator as its own model", () =>
+    Effect.sync(() => {
+      const groups = AntigravityCatalog.group([
+        { slug: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+        { slug: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
+        { slug: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)" },
+        { slug: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+        { slug: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (XHigh)" },
+      ])
+      expect(groups.map((group) => [group.id, group.name, group.variants.map((variant) => variant.id)])).toEqual([
+        ["gemini-pro-orchestrator-neon", "Orchestrator (Neon)", ["default"]],
+        ["gemini-pro-orchestrator", "Orchestrator (Carbon)", ["default"]],
+        ["gemini-pro-orchestrator-argon", "Orchestrator (Argon)", ["default"]],
+        ["gemini-4-neon", "Gemini 4 Neon", ["high", "xhigh"]],
+      ])
+    }),
+  )
+
   it.effect("drops the effort suffix only when the model id ends with it", () =>
     Effect.gen(function* () {
       const groups = yield* Effect.sync(() => AntigravityCatalog.group(models))

@@ -38,8 +38,11 @@ export interface Group {
 export function group(entries: readonly AntigravityACP.Model[]): Group[] {
   const models = new Map<string, { name: string; variants: Variant[] }>()
   for (const entry of entries) {
-    const split = splitName(entry.name)
-    const effort = split.effort === undefined ? undefined : effortId(split.effort)
+    const named = splitName(entry.name)
+    const label = named.effort === undefined ? undefined : effortId(named.effort)
+    // "Orchestrator (Neon)" names a model, not an effort level: each orchestrator is its own model.
+    const effort = label !== undefined && EFFORTS.has(label) ? label : undefined
+    const split = effort === undefined ? { name: entry.name } : named
     const id = effort === undefined ? entry.slug : withoutSuffix(entry.slug, effort)
     const variant = { id: effort ?? "default", slug: entry.slug, name: entry.name }
     const model = models.get(id)
@@ -92,6 +95,9 @@ export function resolveSlug(groups: readonly Group[], modelID: string, effortID?
   const named = effortID === undefined ? undefined : model.variants.find((variant) => variant.id === effortID)
   return (named ?? defaultVariant(model))?.slug
 }
+
+/** The effort levels the CLI names in brackets. Any other bracket is part of the model's name. */
+const EFFORTS = new Set(["minimal", "low", "medium", "high", "xhigh", "max", "thinking"])
 
 function splitName(name: string) {
   const match = /^(.*?)\s*\(([^()]+)\)\s*$/.exec(name)
