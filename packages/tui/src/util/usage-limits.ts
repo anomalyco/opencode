@@ -102,13 +102,18 @@ export function goWindowName(limitName: string | undefined) {
   return limitName === "5 hour" ? "5-hour" : limitName
 }
 
-/** The label for a next step OpenCode Console offers on a Go refusal. */
-export function goActionLabel(kind: GoRefusal.ActionKind) {
+/** The plan a Go refusal names: Go Teams, or Go for Go and Go Plus. */
+export function goPlan(product: string | undefined) {
+  return product === "go-teams" ? "Go Teams" : "Go"
+}
+
+/** The label for a next step OpenCode Console offers on a Go refusal, naming `plan` where it renews or resumes. */
+export function goActionLabel(kind: GoRefusal.ActionKind, plan = "Go") {
   return {
-    renew: "Renew Go",
+    renew: `Renew ${plan}`,
     pay: "Pay for next month",
     update_payment: "Update payment method",
-    resume: "Resume Go",
+    resume: `Resume ${plan}`,
     extra_usage: "Turn on Extra Usage",
     upgrade: "Upgrade to Go Plus",
   }[kind]
