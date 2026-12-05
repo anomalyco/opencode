@@ -2,7 +2,6 @@ import { Show, createEffect, createMemo, on, onMount, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { ModelSelection } from "@/providers/models/selection"
 import type { ModelBadge } from "@/usage/limits"
-import type { UsageLimitsGo } from "@opencode/client/promise"
 import { LAB_MODEL, emptySessionDocument, pendingAndQueuedDocument } from "@opencode/session-ui/lab"
 import { Composer } from "./composer"
 import type { ComposerModel } from "./model"
@@ -66,7 +65,6 @@ function ComposerLab(props: {
   history?: boolean
   many?: boolean
   badge?: ModelBadge
-  go?: UsageLimitsGo
   /** File search waits for the page's "Return files" button, like a slow server. */
   fileSearch?: boolean
   suggestionBoundary?: () => HTMLElement | undefined
@@ -301,9 +299,6 @@ function ComposerLab(props: {
       get badge() {
         return props.badge
       },
-      get go() {
-        return props.go
-      },
     },
   } satisfies ComposerModel
 
@@ -398,7 +393,6 @@ type FlowArgs = {
   alternate: "none" | "queue" | "steer"
   many: boolean
   badge?: ModelBadge
-  go?: UsageLimitsGo
 }
 
 export default {
@@ -439,12 +433,6 @@ export const FreeModel = { args: { badge: { kind: "free" } } }
 export const LowBudget = { args: { badge: { kind: "left", left: 2.5, danger: false } } }
 
 export const AlmostOut = { args: { badge: { kind: "left", left: 0.5, danger: true } } }
-
-const goMeter = (percent: number, limited = false) => ({ percent, limited, resetsAt: Date.now() + 2 * 3_600_000 })
-
-export const GoUsage = { args: { go: { rolling: goMeter(35), weekly: goMeter(62), monthly: goMeter(41) } } }
-
-export const GoLimited = { args: { go: { rolling: goMeter(100, true), weekly: goMeter(78), monthly: goMeter(52) } } }
 
 export const TextDraft = { args: { prompt: text("Explain this change") } }
 

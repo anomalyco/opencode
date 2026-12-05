@@ -78,7 +78,6 @@ import { useWorkingDirectoryActions } from "../../ui/working-directory-actions"
 import { truncateFilePath } from "../../ui/file-path"
 import { PromptMetadataRow } from "./metadata"
 import { limitLabel, useUsageLimits } from "../usage"
-import { goUsageLabel } from "../../util/usage-limits"
 
 export type PromptProps = {
   sessionID?: string
@@ -1649,19 +1648,13 @@ export function Prompt(props: PromptProps) {
     },
   )
   // What the workspace's limits leave for the selected model, once it is running low. Only OpenCode Console limits
-  // models, so only a model it serves loads them. With the `go_usage` flag, an OpenCode Go model shows the Go
-  // allowance instead, always.
+  // models, so only a model it serves loads them.
   const limits = useUsageLimits()
-  const goSelected = () => local.model.current()?.providerID === "opencode-go" && limits.goEnabled()
   createEffect(() => {
     const selected = local.model.current()
-    if (selected && (limits.served(selected.providerID) || goSelected()) && limits.info() === undefined) limits.load()
+    if (selected && limits.served(selected.providerID) && limits.info() === undefined) limits.load()
   })
   const limit = createMemo(() => {
-    if (goSelected()) {
-      const go = limits.info()?.go
-      return go ? goUsageLabel(go) : undefined
-    }
     const selected = local.model.current()
     const model = limits
       .models()

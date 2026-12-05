@@ -14,7 +14,7 @@ export function PromptMetadataRow(props: {
   variant?: string
   /** The model's selected speed; unset at its standard speed. */
   speed?: string
-  /** What the workspace's limits leave for the model, once it is running low, or the OpenCode Go allowance used. */
+  /** What the workspace's limits leave for the model, once it is running low. */
   limit?: { readonly text: string; readonly danger: boolean }
   muted: boolean
   highlight: RGBA

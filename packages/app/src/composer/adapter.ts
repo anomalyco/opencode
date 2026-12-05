@@ -1,5 +1,5 @@
 import type { Data } from "@opencode/client/solid"
-import type { SessionMessageUser, UsageLimitsGo } from "@opencode/client/promise"
+import type { SessionMessageUser } from "@opencode/client/promise"
 import type { Accessor } from "solid-js"
 import type { ModelSelection } from "@/providers/models/selection"
 import type { ServerSDK } from "@/runtime/server/client"
@@ -23,8 +23,6 @@ export type ComposerControls = {
     paid: boolean
     /** What the model trigger says about the selected model's limits. */
     badge?: ModelBadge
-    /** The workspace's Go allowance beside an OpenCode Go model, while the `go_usage` flag is on. */
-    go?: UsageLimitsGo
     loading: boolean
     /** While loading, the expected model's names from a catalog already loaded for another Location. */
     preview?: {

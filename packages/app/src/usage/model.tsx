@@ -8,8 +8,7 @@ import { modelUsage, servedByConsole, type LimitedModel } from "./limits"
 
 /**
  * The member's Console usage limits for this location: undefined until loaded, null when signed out. Only OpenCode
- * Console limits models, so only a model it serves loads them, and an OpenCode Go model with the `go_usage` flag, for
- * its Go allowance. Spend moves with every request, so loaded limits reload
+ * Console limits models, so only a model it serves loads them. Spend moves with every request, so loaded limits reload
  * as the session's turns end.
  */
 export function createUsageLimits(input: {
@@ -20,14 +19,10 @@ export function createUsageLimits(input: {
   const location = useWorkspaceLocation()
   const limits = () => data.location.usage.limits(location().ref)
   const load = () => void data.location.usage.sync(location().ref).catch(() => undefined)
-
-  const goUsage = (model: LimitedModel) =>
-    model.provider.id === "opencode-go" && data.location.flag("go_usage", location().ref)
-
   createEffect(() => {
     const model = input.model()
 
-    if (model && (servedByConsole(model) || goUsage(model)) && limits() === undefined) load()
+    if (model && servedByConsole(model) && limits() === undefined) load()
   })
   onCleanup(
     data.on("session.execution.succeeded", (event) => {
@@ -37,15 +32,7 @@ export function createUsageLimits(input: {
     }),
   )
 
-  return {
-    limits,
-    /** The Go allowance beside an OpenCode Go model, while the `go_usage` flag is on. */
-    go: () => {
-      const model = input.model()
-
-      return model && goUsage(model) ? limits()?.go : undefined
-    },
-  }
+  return limits
 }
 
 /** What a paid model has left under the member's Console budgets, written for the model picker. */

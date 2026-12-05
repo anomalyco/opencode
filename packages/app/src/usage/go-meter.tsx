@@ -20,8 +20,8 @@ const HEIGHT = DASH_HEIGHT + 4
 
 /**
  * The OpenCode Go allowance on the model picker's OpenCode row: the 5-hour and weekly windows and the highest one in
- * words, opening every window and the way to the Usage dialog. The composer shows it too beside an OpenCode Go model,
- * while the `go_usage` flag is on.
+ * words, opening every window and the way to the Usage dialog. Settings › Providers shows it too on the connected
+ * OpenCode Go row, while the `go_usage` flag is on. It never shows in the composer.
  */
 export function GoMeter(props: { go: UsageLimitsGo; onViewAll: () => void }) {
   const language = useLanguage()

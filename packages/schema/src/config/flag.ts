@@ -36,7 +36,7 @@ export const registry = {
   browser_stream_tunnel:
     "Stream remote desktop browser TCP traffic over one prewarmed, ticket-authenticated binary WebSocket per live browser attachment instead of per-chunk RPC.",
   go_usage:
-    "Show the OpenCode Go allowance beside an OpenCode Go model in the TUI prompt and the desktop composer. Local and dev builds only.",
+    "Show the OpenCode Go allowance on the connected OpenCode Go row in desktop Settings › Providers and at the top of the TUI's /usage. Local and dev builds only.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 

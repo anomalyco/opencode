@@ -874,30 +874,3 @@ test.describe("mobile variant drawer", () => {
     })
   }
 })
-
-test("shows the Go allowance after the model's variant and opens every window", async ({ mount, page }) => {
-  const component = await mount("opencode-composer-flow--go-usage")
-  const meter = component.locator('[data-slot="go-meter-trigger"]')
-  const variant = component.getByRole("button", { name: "Choose model variant" })
-
-  await expect(meter).toHaveText("62% used")
-  await expect(meter).toHaveAttribute("data-state", "used")
-  const [meterBox, variantBox] = await Promise.all([meter.boundingBox(), variant.boundingBox()])
-  expect(meterBox!.x).toBeGreaterThan(variantBox!.x)
-
-  await meter.click()
-  const popover = page.locator('[data-slot="go-meter-popover"]')
-  await expect(popover).toContainText("5-hour")
-  await expect(popover).toContainText("35% used")
-  await expect(popover).toContainText("View all usage")
-})
-
-test("shows when Go serves again once a window is limited, and nothing without Go", async ({ mount }) => {
-  const limited = await mount("opencode-composer-flow--go-limited")
-  await expect(limited.locator('[data-slot="go-meter-trigger"]')).toHaveAttribute("data-state", "limited")
-  await expect(limited.locator('[data-slot="go-meter-trigger"]')).toContainText("Resets")
-
-  const plain = await mount("opencode-composer-flow--empty-draft")
-  await expect(plain.getByRole("button", { name: "Choose model variant" })).toBeVisible()
-  await expect(plain.locator('[data-slot="go-meter-trigger"]')).toHaveCount(0)
-})

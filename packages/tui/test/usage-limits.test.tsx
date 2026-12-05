@@ -161,7 +161,7 @@ test("shows what the workspace's limits leave and why a refused turn stopped", a
   expect(picker).not.toContain("per 1M")
 })
 
-test("shows the Go allowance beside an OpenCode Go model only while the go_usage flag is on", async () => {
+test("/usage lists the Go allowance above the Console limits only while the go_usage flag is on", async () => {
   const session = {
     id: "ses_go_usage",
     projectID: "proj_test",
@@ -173,10 +173,15 @@ test("shows the Go allowance beside an OpenCode Go model only while the go_usage
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     time: { created: 1, updated: 1 },
   }
-  const meter = (percent: number, limited = false) => ({ percent, limited, resetsAt: Date.parse("2026-11-01T00:00:00Z") })
-  const render = async (input: { flag: boolean; go: Record<"rolling" | "weekly" | "monthly", ReturnType<typeof meter>> }) => {
-    const state = await tmpdir()
-    const setup = await createAppFixture({
+  const resetsAt = Date.parse("2026-11-01T00:00:00Z")
+  const go = {
+    rolling: { percent: 100, limited: true, resetsAt },
+    weekly: { percent: 61.6, limited: false, resetsAt },
+    monthly: { percent: 30, limited: false, resetsAt },
+  }
+  const open = async (flag: boolean) => {
+    await using state = await tmpdir()
+    await using setup = await createAppFixture({
       width: 110,
       height: 30,
       state: state.path,
@@ -186,7 +191,10 @@ test("shows the Go allowance beside an OpenCode Go model only while the go_usage
         if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
         if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
         if (url.pathname === `/api/session/${session.id}/message`)
-          return json({ data: [{ id: "msg_user", type: "user", text: "Refactor the parser", time: { created: 1 } }], cursor: {} })
+          return json({
+            data: [{ id: "msg_user", type: "user", text: "Refactor the parser", time: { created: 1 } }],
+            cursor: {},
+          })
         if ([`/api/session/${session.id}/inbox`, `/api/session/${session.id}/permission`].includes(url.pathname))
           return json({ data: [] })
         if (url.pathname === "/api/agent")
@@ -195,13 +203,13 @@ test("shows the Go allowance beside an OpenCode Go model only while the go_usage
           return json({ location, data: [{ id: "opencode-go", integrationID: "opencode", name: "OpenCode Go" }] })
         if (url.pathname === "/api/model")
           return json({ location, data: [{ ...model("glm-5-go", "GLM-5", 1), providerID: "opencode-go" }] })
-        if (url.pathname === "/api/experimental/flag") return json({ location, data: { go_usage: input.flag } })
+        if (url.pathname === "/api/experimental/flag") return json({ location, data: { go_usage: flag } })
         if (url.pathname === "/api/experimental/usage/limits")
           return json({
             location,
             data: {
               workspace: { id: "wrk_1", name: "Acme", usageURL: "https://opencode.ai/wrk_1/activity/overview" },
-              go: input.go,
+              go,
               budgets: [],
             },
           })
@@ -209,25 +217,23 @@ test("shows the Go allowance beside an OpenCode Go model only while the go_usage
       },
     })
     await setup.ready
-    await setup.waitForFrame((frame) => frame.includes("Refactor the parser") && /GLM-5 +OpenCode Go/.test(frame))
-    return Object.assign(setup, { state })
+    await setup.waitForFrame((frame) => frame.includes("Refactor the parser"))
+    await setup.mockInput.typeText("/usage")
+    setup.mockInput.pressEnter()
+    await setup.waitForFrame((frame) => frame.includes("Workspace: Acme"))
+    return setup.captureCharFrame()
   }
 
-  {
-    await using setup = await render({ flag: true, go: { rolling: meter(12), weekly: meter(61.6), monthly: meter(30) } })
-    // The highest window, so the label never switches between windows.
-    await setup.waitForFrame((frame) => /GLM-5 OpenCode Go +62% used/.test(frame))
-    await setup.state[Symbol.asyncDispose]()
-  }
-  {
-    await using setup = await render({ flag: true, go: { rolling: meter(100, true), weekly: meter(80), monthly: meter(30) } })
-    await setup.waitForFrame((frame) => /GLM-5 OpenCode Go +Go resets Nov 1/.test(frame))
-    await setup.state[Symbol.asyncDispose]()
-  }
-  {
-    await using setup = await render({ flag: false, go: { rolling: meter(12), weekly: meter(61.6), monthly: meter(30) } })
-    await Bun.sleep(200)
-    expect(setup.captureCharFrame()).not.toContain("% used")
-    await setup.state[Symbol.asyncDispose]()
-  }
+  const on = await open(true)
+  expect(on).toContain("OpenCode Go")
+  expect(on).toMatch(/5-hour resets .+100% used/)
+  expect(on).toMatch(/Weekly resets .+62% used/)
+  expect(on).toMatch(/Monthly resets .+30% used/)
+  expect(on).not.toContain("No limits apply")
+  // The prompt stays as it was: the allowance shows only in /usage.
+  expect(on).not.toMatch(/OpenCode Go +\d+% used/)
+
+  const off = await open(false)
+  expect(off).not.toContain("5-hour")
+  expect(off).toContain("No limits apply to your models")
 })

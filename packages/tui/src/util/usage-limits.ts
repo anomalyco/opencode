@@ -1,4 +1,4 @@
-import type { UsageLimitsBudget, UsageLimitsGo, UsageLimitsInfo } from "@opencode/client"
+import type { UsageLimitsBudget, UsageLimitsInfo } from "@opencode/client"
 
 /** A model as the usage limits read it: its OpenCode IDs, its price and context window, and its provider. */
 export type LimitedModel = {
@@ -79,18 +79,6 @@ export function formatDollars(value: number) {
     minimumFractionDigits: Number.isInteger(value) ? 0 : 2,
     maximumFractionDigits: 2,
   }).format(value)
-}
-
-/**
- * What the prompt says about the OpenCode Go allowance: the highest window's share used, so the label never switches
- * between windows, or when Go serves requests again while any window is limited.
- */
-export function goUsageLabel(go: UsageLimitsGo) {
-  const windows = [go.rolling, go.weekly, go.monthly]
-  const limited = windows.filter((window) => window.limited)
-  if (limited.length > 0)
-    return { text: `Go resets ${formatReset(Math.max(...limited.map((window) => window.resetsAt)))}`, danger: true }
-  return { text: `${Math.round(Math.max(...windows.map((window) => window.percent)))}% used`, danger: false }
 }
 
 /** When limits reset: the day, with the time unless it is midnight here, or just the time when that is today. */

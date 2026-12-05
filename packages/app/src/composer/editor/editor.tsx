@@ -99,8 +99,6 @@ export type ComposerEditorProps = {
   borderUnderlay?: boolean
   class?: string
   modelControl?: JSX.Element
-  /** After the model's variant and speed, shown with them. */
-  usageControl?: JSX.Element
   modelControlsVisible?: boolean
   attachKeybind?: string[]
   attachShortcut?: string
@@ -566,7 +564,6 @@ export function ComposerEditor(props: ComposerEditorProps) {
                     </Show>
                   )}
                 </Show>
-                {props.usageControl}
               </Show>
             </div>
           </div>
