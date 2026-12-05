@@ -103,7 +103,7 @@ describe("Decision", () => {
 
       expect(response.answers).toEqual(expectedAnswers)
       expect(response.usage?.totalTokens).toBe(36)
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         typesafe: { model: "jev-1.14.0", usage: { input_tokens: 30, output_tokens: 6 } },
       })
     }).pipe(
@@ -182,7 +182,7 @@ describe("Decision", () => {
                 cost: { usd: 0.0004, source: "provider" },
               }),
             )
-            expect(response.providerMetadata).toEqual({
+            expect(response.native).toEqual({
               opencode: { model: "jev-1.13.0", usage: { input_tokens: 10, output_tokens: 2, cost: 0.0004 } },
             })
           }),
@@ -257,7 +257,7 @@ describe("Decision", () => {
         Effect.tap((response) =>
           Effect.sync(() => {
             expect(response.answers).toEqual([{ name: "red", type: "predicate", probability: 0.98 }])
-            expect(response.providerMetadata?.openrouter).toEqual({
+            expect(response.native?.openrouter).toEqual({
               model: "cloudflare/clef-omni-20261001",
               responseId: "gen-1",
               provider: "Cloudflare",
@@ -425,7 +425,7 @@ describe("Decision", () => {
           Effect.sync(() => {
             expect(response.answers).toEqual(expectedAnswers)
             expect(response.usage?.inputTokens).toBe(40)
-            expect(response.providerMetadata).toEqual({
+            expect(response.native).toEqual({
               openai: { model: "gpt-6-luna", usage: { input_tokens: 40, output_tokens: 0, total_tokens: 40 } },
             })
           }),
@@ -585,7 +585,7 @@ describe("Decision", () => {
           Effect.sync(() => {
             expect(response.answers).toEqual(expectedAnswers)
             expect(response.usage).toEqual(new Usage({ inputTokens: 147, outputTokens: 0, totalTokens: 147 }))
-            expect(response.providerMetadata?.google?.usage).toEqual({
+            expect(response.native?.google?.usage).toEqual({
               total_input_tokens: 147,
               input_tokens_by_modality: [{ modality: "text", tokens: 147 }],
               total_output_tokens: 0,
@@ -744,7 +744,7 @@ describe("Decision", () => {
         Effect.tap((response) =>
           Effect.sync(() => {
             expect(response.answers).toEqual([{ name: "refund", type: "predicate", probability: 0.98 }])
-            expect(response.providerMetadata).toEqual({
+            expect(response.native).toEqual({
               "vercel-ai-gateway": { model: "typesafe-ai/jev", usage: { input_tokens: 10, output_tokens: 0 } },
             })
           }),
@@ -858,7 +858,7 @@ describe("Decision", () => {
         Effect.tap((response) =>
           Effect.sync(() => {
             expect(response.answers).toEqual([{ name: "red", type: "predicate", probability: 0.9 }])
-            expect(response.providerMetadata).toEqual({ "cloudflare-workers-ai": { model: "clef-omni" } })
+            expect(response.native).toEqual({ "cloudflare-workers-ai": { model: "clef-omni" } })
           }),
         ),
         Effect.provide(

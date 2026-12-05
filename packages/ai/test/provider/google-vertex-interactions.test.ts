@@ -70,10 +70,10 @@ describe("Google Vertex Interactions", () => {
 
       expect(response.text).toBe("Hello.")
       expect(response.usage?.cacheReadInputTokens).toBe(4)
-      expect(response.usage?.providerMetadata).toEqual({
+      expect(response.usage?.native).toEqual({
         vertex: { total_input_tokens: 10, total_cached_tokens: 4, total_output_tokens: 2 },
       })
-      expect(response.events.at(-1)?.providerMetadata).toEqual({ vertex: { interactionId: "interaction_1" } })
+      expect(response.events.at(-1)?.native).toEqual({ vertex: { interactionId: "interaction_1" } })
     }),
   )
 
@@ -256,7 +256,7 @@ describe("Google Vertex Interactions", () => {
         ),
       )
       const call = response.toolCalls[0]
-      expect(call.providerMetadata).toEqual({ vertex: { interactionSignature: "tool_sig" } })
+      expect(call.native).toEqual({ vertex: { interactionSignature: "tool_sig" } })
       const prepared = yield* compileRequest(
         ai.request({
           model,
@@ -286,7 +286,7 @@ describe("Google Vertex Interactions", () => {
                 id: "call_signed",
                 name: "lookup",
                 input: { city: "Lyon" },
-                providerMetadata: { vertex: { interactionSignature: "sig_1" } },
+                native: { vertex: { interactionSignature: "sig_1" } },
               }),
               ToolCallPart.make({ id: "call_sibling", name: "lookup", input: { city: "Nice" } }),
             ]),

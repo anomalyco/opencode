@@ -313,7 +313,7 @@ const usage = (value: Schema.Schema.Type<typeof NativeUsage> | undefined, provid
           value.input_tokens_details?.image_tokens,
           value.output_tokens_details?.image_tokens,
         ),
-        providerMetadata: { [provider]: value },
+        native: { [provider]: value },
       })
 
 /** `size` echoes the rendered `WIDTHxHEIGHT`; `auto` or any other value leaves the dimensions unknown. */
@@ -389,7 +389,7 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
   return Effect.succeed([
     ImageFinishEvent.make({
       usage: usage(state.usage, provider),
-      providerMetadata: {
+      native: {
         [provider]: {
           outputFormat: state.format,
           size: state.size,

@@ -8,7 +8,7 @@ import {
   JsonSchema,
   type LanguageModel,
   type LanguageModelNativeOptions,
-  ProviderMetadata,
+  NativeMetadata,
   ReasoningEffort,
   type GenerationOptionsFields,
 } from "./options.js"
@@ -39,7 +39,7 @@ const textPartSchema = Schema.Struct({
   type: Schema.Literal("text"),
   text: Schema.String,
   cache: Schema.optional(CacheHint),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Content.Text" })
 export type TextPart = Schema.Schema.Type<typeof textPartSchema>
 
@@ -54,7 +54,7 @@ const mediaPartSchema = Schema.Struct({
   media: Media.AssetSchema,
   filename: Schema.optional(Schema.String),
   cache: Schema.optional(CacheHint),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Content.Media" })
 export type MediaPart = Schema.Schema.Type<typeof mediaPartSchema>
 
@@ -155,7 +155,7 @@ export const ToolCallPart = withStatics(
     input: Schema.Unknown,
     providerExecuted: Schema.optional(Schema.Boolean),
     cache: Schema.optional(CacheHint),
-    providerMetadata: Schema.optional(ProviderMetadata),
+    native: Schema.optional(NativeMetadata),
   }).annotate({ identifier: "AI.Content.ToolCall" }),
   {
     make: (input: Omit<ToolCallPart, "type">): ToolCallPart => ({ type: "tool-call", ...input }),
@@ -172,7 +172,7 @@ export const ToolResultPart = withStatics(
     result: ToolResultValue,
     providerExecuted: Schema.optional(Schema.Boolean),
     cache: Schema.optional(CacheHint),
-    providerMetadata: Schema.optional(ProviderMetadata),
+    native: Schema.optional(NativeMetadata),
   }).annotate({ identifier: "AI.Content.ToolResult" }),
   {
     make: (
@@ -188,7 +188,7 @@ export const ToolResultPart = withStatics(
       result: ToolResultValue.make(input.result, input.resultType),
       providerExecuted: input.providerExecuted,
       cache: input.cache,
-      providerMetadata: input.providerMetadata,
+      native: input.native,
     }),
   },
 )
@@ -199,7 +199,7 @@ const reasoningPartSchema = Schema.Struct({
   text: Schema.String,
   encrypted: Schema.optional(Schema.String),
   cache: Schema.optional(CacheHint),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Content.Reasoning" })
 export type ReasoningPart = Schema.Schema.Type<typeof reasoningPartSchema>
 
@@ -282,7 +282,7 @@ export class UserMessage extends Schema.Class<UserMessage>("AI.UserMessage")({
   id: Schema.optional(Schema.String),
   role: Schema.Literal("user"),
   content: Schema.Array(Schema.Union([TextPart, MediaPart]).pipe(Schema.toTaggedUnion("type"))),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }) {}
 
 export class AssistantMessage extends Schema.Class<AssistantMessage>("AI.AssistantMessage")({
@@ -293,7 +293,7 @@ export class AssistantMessage extends Schema.Class<AssistantMessage>("AI.Assista
       Schema.toTaggedUnion("type"),
     ),
   ),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }) {}
 
 export class ToolMessage extends Schema.Class<ToolMessage>("AI.ToolMessage")({

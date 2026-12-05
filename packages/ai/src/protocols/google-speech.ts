@@ -122,7 +122,7 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
   return SpeechStream.finish(route, state, {
     ...output,
     usage: GeminiGenerateContent.usage(state.usage),
-    providerMetadata: GeminiGenerateContent.providerMetadata(state),
+    native: GeminiGenerateContent.nativeMetadata(state),
     detail: `finish reason: ${state.finishReason}`,
   })
 }

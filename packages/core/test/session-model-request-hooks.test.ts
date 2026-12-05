@@ -1,10 +1,10 @@
 import { describe, expect } from "bun:test"
-import { LanguageModel, ToolDefinition } from "@opencode/ai/effect"
+import { LanguageModel, Message, ReasoningPart, TextPart, ToolDefinition } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
-import type { SessionRequestKind } from "@opencode/plugin/effect/session"
+import type { SessionRequestKind, SessionRequestMessage } from "@opencode/plugin/effect/session"
 import { Location } from "@opencode/core/location"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
@@ -236,6 +236,48 @@ describe("SessionModelRequest HTTP hooks", () => {
         ["id", "extra"],
       ])
       expect(inputSchema.required).toEqual(["id"])
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
+  it.effect("shows message hooks provider metadata as providerMetadata and sends their edits", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const seen: unknown[] = []
+      const hook = (event: { messages: Array<SessionRequestMessage> }) =>
+        Effect.sync(() => {
+          const [reasoning] = event.messages[0]?.content ?? []
+          seen.push(reasoning?.type === "reasoning" ? reasoning.providerMetadata : undefined)
+          event.messages = event.messages.map((message) =>
+            message.role === "assistant"
+              ? {
+                  ...message,
+                  content: message.content.map((part) =>
+                    part.type === "reasoning" ? { ...part, providerMetadata: { test: { signature: "edited" } } } : part,
+                  ),
+                }
+              : message,
+          )
+        })
+      yield* hooks.register("session", "context", hook)
+      yield* hooks.register("session", "compaction", hook)
+      yield* hooks.register("session", "generate", hook)
+      yield* hooks.register("session", "title", hook)
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const messages = [
+        Message.assistant([
+          ReasoningPart.make("Think", { native: { test: { signature: "stored" } } }),
+          TextPart.make("Answer"),
+        ]),
+      ]
+
+      for (const kind of KINDS) {
+        const prepared = yield* requests[kind]({ session, agent: Agent.ID.make("build"), model, system: [], messages })
+        expect(prepared.request.messages[0]?.content).toEqual([
+          ReasoningPart.make("Think", { native: { test: { signature: "edited" } } }),
+          TextPart.make("Answer"),
+        ])
+      }
+      expect(seen).toEqual(KINDS.map(() => ({ test: { signature: "stored" } })))
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 

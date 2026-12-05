@@ -152,7 +152,7 @@ describe("Decision recorded", () => {
       },
     ).pipe(
       Effect.map((response) => {
-        expect(response.providerMetadata?.openai).toMatchObject({ model: "gpt-6-luna", usage: { input_tokens: 430 } })
+        expect(response.native?.openai).toMatchObject({ model: "gpt-6-luna", usage: { input_tokens: 430 } })
         expect(response.usage?.outputTokens).toBe(0)
       }),
     ),
@@ -166,7 +166,7 @@ describe("Decision recorded", () => {
     ).pipe(
       Effect.map((response) => {
         expect(response.usage?.outputTokens).toBe(0)
-        expect(response.providerMetadata?.google?.usage).toMatchObject({ input_tokens_by_modality: expect.any(Array) })
+        expect(response.native?.google?.usage).toMatchObject({ input_tokens_by_modality: expect.any(Array) })
       }),
     ),
   )

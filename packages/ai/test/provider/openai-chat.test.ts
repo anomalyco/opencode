@@ -249,7 +249,7 @@ describe("OpenAI Chat route", () => {
               {
                 type: "reasoning",
                 text: "thinking",
-                providerMetadata: { openai: { reasoningField: "reasoning" } },
+                native: { openai: { reasoningField: "reasoning" } },
               },
               { type: "text", text: "Hello" },
             ]),
@@ -275,7 +275,7 @@ describe("OpenAI Chat route", () => {
               {
                 type: "reasoning",
                 text: "thinking",
-                providerMetadata: { openai: { reasoningField: "reasoning_text" } },
+                native: { openai: { reasoningField: "reasoning_text" } },
               },
               { type: "text", text: "Hello" },
             ]),
@@ -664,7 +664,7 @@ describe("OpenAI Chat route", () => {
                 id: "call_1",
                 name: "lookup",
                 input: { city: "Paris" },
-                providerMetadata: { openai: { extraContent: { google: { thought_signature: "sig_1" } } } },
+                native: { openai: { extraContent: { google: { thought_signature: "sig_1" } } } },
               }),
               ToolCallPart.make({ id: "call_2", name: "lookup", input: { city: "Tokyo" } }),
             ]),
@@ -1157,7 +1157,7 @@ describe("OpenAI Chat route", () => {
         cacheWriteInputTokens: 2,
         reasoningTokens: 0,
         totalTokens: 7,
-        providerMetadata: {
+        native: {
           openai: {
             prompt_tokens: 5,
             completion_tokens: 2,
@@ -1244,7 +1244,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.message.content).toEqual([
-        { type: "reasoning", text: "", providerMetadata: { openai: { reasoningDetails: [] } } },
+        { type: "reasoning", text: "", native: { openai: { reasoningDetails: [] } } },
         {
           type: "text",
           text: "I can't help with that.",
@@ -1294,7 +1294,7 @@ describe("OpenAI Chat route", () => {
 
         expect(response.reasoning).toBe("thinking")
         expect(response.text).toBe("Hello")
-        expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+        expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
           openai: { reasoningField: field },
         })
 
@@ -1319,7 +1319,7 @@ describe("OpenAI Chat route", () => {
               {
                 type: "reasoning",
                 text: "thinking",
-                providerMetadata: { openai: { reasoningField: "reasoning", reasoningDetails: details } },
+                native: { openai: { reasoningField: "reasoning", reasoningDetails: details } },
               },
               { type: "text", text: "Hello" },
             ]),
@@ -1344,7 +1344,7 @@ describe("OpenAI Chat route", () => {
               {
                 type: "reasoning",
                 text: "thinking",
-                providerMetadata: { openai: { reasoningField: "reasoning", reasoningDetails: details } },
+                native: { openai: { reasoningField: "reasoning", reasoningDetails: details } },
               },
               { type: "text", text: "Hello" },
             ]),
@@ -1369,7 +1369,7 @@ describe("OpenAI Chat route", () => {
               {
                 type: "reasoning",
                 text: "thinking",
-                providerMetadata: { openai: { reasoningField: "reasoning", reasoningDetails: details } },
+                native: { openai: { reasoningField: "reasoning", reasoningDetails: details } },
               },
               { type: "text", text: "Hello" },
             ]),
@@ -1485,10 +1485,10 @@ describe("OpenAI Chat route", () => {
         ),
       )
 
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         vendor: { reasoningField: "reasoning", reasoningDetails: details },
       })
-      expect(response.usage?.providerMetadata).toEqual({
+      expect(response.usage?.native).toEqual({
         vendor: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
       })
 
@@ -1519,10 +1519,10 @@ describe("OpenAI Chat route", () => {
         ),
       )
 
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         deepseek: { reasoningField: "reasoning_content" },
       })
-      expect(response.usage?.providerMetadata).toEqual({
+      expect(response.usage?.native).toEqual({
         deepseek: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
       })
 
@@ -1547,7 +1547,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("thinking")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "vendor_reasoning" },
       })
 
@@ -1589,7 +1589,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("thinking")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: details },
       })
 
@@ -1630,7 +1630,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("thinking")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningDetails: details },
       })
 
@@ -1657,7 +1657,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("thinking")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: [] },
       })
 
@@ -1704,7 +1704,7 @@ describe("OpenAI Chat route", () => {
         { index: 1, type: "encrypted", encrypted: "opaque" },
       ]
       expect(response.reasoning).toBe("Let me think")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "reasoning_content", reasoningDetails: stored },
       })
 
@@ -1766,7 +1766,7 @@ describe("OpenAI Chat route", () => {
               {
                 type: "reasoning",
                 text: "thinking",
-                providerMetadata: {
+                native: {
                   openai: {
                     reasoningField: "reasoning_content",
                     reasoningDetails: [
@@ -1836,7 +1836,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("Plan tools")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningDetails: merged },
       })
 
@@ -1861,7 +1861,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("thinking")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: details },
       })
     }),
@@ -1887,7 +1887,7 @@ describe("OpenAI Chat route", () => {
       expect(response.events.filter((event) => event.type === "reasoning-start")).toHaveLength(1)
       expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
       expect(response.message.content.filter((part) => part.type === "reasoning")).toHaveLength(1)
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: details },
       })
     }),
@@ -1913,7 +1913,7 @@ describe("OpenAI Chat route", () => {
       expect(response.events.filter((event) => event.type === "reasoning-start")).toHaveLength(1)
       expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
       expect(response.message.content.filter((part) => part.type === "reasoning")).toHaveLength(1)
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: details },
       })
     }),
@@ -1934,7 +1934,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningDetails: [] },
       })
 
@@ -1964,8 +1964,7 @@ describe("OpenAI Chat route", () => {
       const response = yield* ai.stream(request).pipe(
         Stream.tap((event) =>
           Effect.sync(() => {
-            if (event.type === "reasoning-end")
-              publishedEndMetadata.push(decodeJson(encodeJson(event.providerMetadata)))
+            if (event.type === "reasoning-end") publishedEndMetadata.push(decodeJson(encodeJson(event.native)))
           }),
         ),
         Stream.runCollect,
@@ -1984,7 +1983,7 @@ describe("OpenAI Chat route", () => {
 
       expect(response.reasoning).toBe("thinking")
       expect(response.message.content.filter((part) => part.type === "reasoning")).toHaveLength(1)
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: merged },
       })
       expect(response.events.filter((event) => event.type === "reasoning-start")).toHaveLength(1)
@@ -2021,7 +2020,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.message.content).toEqual([
-        { type: "reasoning", text: "", providerMetadata: { openai: { reasoningDetails: details } } },
+        { type: "reasoning", text: "", native: { openai: { reasoningDetails: details } } },
       ])
       expect(response.events.filter((event) => event.type === "reasoning-start")).toHaveLength(1)
       expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
@@ -2047,7 +2046,7 @@ describe("OpenAI Chat route", () => {
 
       expect(response.reasoning).toBe("summary")
       expect(response.message.content).toEqual([
-        { type: "reasoning", text: "summary", providerMetadata: { openai: { reasoningDetails: details } } },
+        { type: "reasoning", text: "summary", native: { openai: { reasoningDetails: details } } },
       ])
     }),
   )
@@ -2064,12 +2063,12 @@ describe("OpenAI Chat route", () => {
               {
                 type: "reasoning",
                 text: "first",
-                providerMetadata: { openai: { reasoningDetails: [first] } },
+                native: { openai: { reasoningDetails: [first] } },
               },
               {
                 type: "reasoning",
                 text: "second",
-                providerMetadata: { openai: { reasoningField: "reasoning", reasoningDetails: [second] } },
+                native: { openai: { reasoningField: "reasoning", reasoningDetails: [second] } },
               },
             ]),
           ],
@@ -2093,7 +2092,7 @@ describe("OpenAI Chat route", () => {
               {
                 type: "reasoning",
                 text: "A",
-                providerMetadata: { openai: { reasoningDetails: [detail] } },
+                native: { openai: { reasoningDetails: [detail] } },
               },
               { type: "reasoning", text: "B" },
             ]),
@@ -2123,7 +2122,7 @@ describe("OpenAI Chat route", () => {
       }).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events).toEqual([
-        { type: "tool-input-start", id: "call_1", name: "lookup", providerMetadata: undefined },
+        { type: "tool-input-start", id: "call_1", name: "lookup", native: undefined },
         { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
         {
           type: "tool-input-delta",
@@ -2132,14 +2131,14 @@ describe("OpenAI Chat route", () => {
           text: ':"weather"}',
           input: { query: "weather" },
         },
-        { type: "tool-input-end", id: "call_1", name: "lookup", providerMetadata: undefined },
+        { type: "tool-input-end", id: "call_1", name: "lookup", native: undefined },
         {
           type: "tool-call",
           id: "call_1",
           name: "lookup",
           input: { query: "weather" },
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
         { type: "finish", reason: "tool-calls", raw: "tool_calls", usage: undefined },
       ])
@@ -2180,7 +2179,7 @@ describe("OpenAI Chat route", () => {
           name: "lookup",
           input: { city: "Paris" },
           providerExecuted: undefined,
-          providerMetadata: { openai: { extraContent: { google: { thought_signature: "sig_1" } } } },
+          native: { openai: { extraContent: { google: { thought_signature: "sig_1" } } } },
         },
         {
           type: "tool-call",
@@ -2188,7 +2187,7 @@ describe("OpenAI Chat route", () => {
           name: "lookup",
           input: { city: "Tokyo" },
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
       ])
     }),
@@ -2210,9 +2209,9 @@ describe("OpenAI Chat route", () => {
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(
-        response.events.filter((event) => event.type === "tool-call").map((event) => event.providerMetadata),
-      ).toEqual([{ openai: { extraContent: { google: { thought_signature: "sig_1" } } } }])
+      expect(response.events.filter((event) => event.type === "tool-call").map((event) => event.native)).toEqual([
+        { openai: { extraContent: { google: { thought_signature: "sig_1" } } } },
+      ])
     }),
   )
 
@@ -2235,7 +2234,7 @@ describe("OpenAI Chat route", () => {
           id: "call_1",
           name: "lookup",
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
         {
           type: "tool-input-delta",
@@ -2282,7 +2281,7 @@ describe("OpenAI Chat route", () => {
           id: "call_1",
           name: "lookup",
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
         {
           type: "tool-input-delta",
@@ -2403,7 +2402,7 @@ describe("OpenAI Chat route", () => {
       const response = yield* generateResponse(input).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events).toEqual([
-        { type: "tool-input-start", id: "call_1", name: "lookup", providerMetadata: undefined },
+        { type: "tool-input-start", id: "call_1", name: "lookup", native: undefined },
         { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
         {
           type: "tool-input-delta",
@@ -2412,14 +2411,14 @@ describe("OpenAI Chat route", () => {
           text: ':"weather"}',
           input: { query: "weather" },
         },
-        { type: "tool-input-end", id: "call_1", name: "lookup", providerMetadata: undefined },
+        { type: "tool-input-end", id: "call_1", name: "lookup", native: undefined },
         {
           type: "tool-call",
           id: "call_1",
           name: "lookup",
           input: { query: "weather" },
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
         { type: "finish", reason: "tool-calls", usage: undefined },
       ])

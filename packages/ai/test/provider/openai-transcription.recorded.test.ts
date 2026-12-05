@@ -51,7 +51,7 @@ describe("OpenAI Transcription recorded", () => {
         inputTokens: expect.any(Number),
         outputTokens: expect.any(Number),
         audio: { input: { tokens: expect.any(Number) } },
-        providerMetadata: { openai: { input_token_details: { audio_tokens: expect.any(Number) } } },
+        native: { openai: { input_token_details: { audio_tokens: expect.any(Number) } } },
       })
     }),
   )

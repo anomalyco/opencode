@@ -154,7 +154,7 @@ describe("Transcription", () => {
         expect.objectContaining({
           type: "finish",
           text: "Hello there.",
-          usage: { audio: { input: { seconds: 2 } }, providerMetadata: { openai: { type: "duration", seconds: 2 } } },
+          usage: { audio: { input: { seconds: 2 } }, native: { openai: { type: "duration", seconds: 2 } } },
         }),
       ])
     }),
@@ -200,7 +200,7 @@ describe("Transcription", () => {
           type: "finish",
           text: "Hello there.",
           segments,
-          usage: { audio: { input: { seconds: 2 } }, providerMetadata: { openai: { type: "duration", seconds: 2 } } },
+          usage: { audio: { input: { seconds: 2 } }, native: { openai: { type: "duration", seconds: 2 } } },
         }),
       ])
     }),
@@ -249,7 +249,7 @@ describe("Transcription", () => {
         ],
         language: "english",
         durationSeconds: 1.25,
-        usage: { audio: { input: { seconds: 2 } }, providerMetadata: { openai: { type: "duration", seconds: 2 } } },
+        usage: { audio: { input: { seconds: 2 } }, native: { openai: { type: "duration", seconds: 2 } } },
       })
     }),
   )
@@ -345,7 +345,7 @@ describe("Transcription", () => {
       expect(response).toMatchObject({
         text: "Hello there.",
         usage: { audio: { input: { seconds: 2 } } },
-        providerMetadata: { deepgram: { requestId: "dg_1" } },
+        native: { deepgram: { requestId: "dg_1" } },
       })
     }),
   )
@@ -604,7 +604,7 @@ describe("Transcription", () => {
       ])
       expect(response.language).toBe("eng")
       expect(response.usage).toEqual({ audio: { input: { seconds: 2 } } })
-      expect(response.providerMetadata).toEqual({ elevenlabs: { transcriptionId: "tr_1" } })
+      expect(response.native).toEqual({ elevenlabs: { transcriptionId: "tr_1" } })
     }),
   )
 
@@ -655,7 +655,7 @@ describe("Transcription", () => {
 
       expect(truncated.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
       expect(partial.text).toBe("Hello")
-      expect(partial.providerMetadata?.google).toMatchObject({ finishReason: "MAX_TOKENS" })
+      expect(partial.native?.google).toMatchObject({ finishReason: "MAX_TOKENS" })
       expect(policy.reason).toMatchObject({ _tag: "ContentPolicy", body: withheld })
     }),
   )

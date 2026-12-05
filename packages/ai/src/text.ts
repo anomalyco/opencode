@@ -330,7 +330,7 @@ const stepStream = (
             ...ResponseFold.finish(finish),
             index,
             usage: finish.usage,
-            providerMetadata: finish.providerMetadata,
+            native: finish.native,
           })
           return Stream.concat(
             Stream.fromIterable(started ? [stepFinish] : [StreamEvent.stepStart({ index }), stepFinish]),

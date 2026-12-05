@@ -11,7 +11,6 @@ import {
   type LLMRequest,
   type Media,
   type MediaPart,
-  Message,
   SystemPart,
   ToolMessage,
   type ToolResultPart,
@@ -25,7 +24,6 @@ import type {
   SessionGenerate,
   SessionRequest,
   SessionRequestKind,
-  SessionRequestMessage,
   SessionTitle,
 } from "@opencode/plugin/effect/session"
 import type { Agent } from "@opencode/schema/agent"
@@ -42,6 +40,7 @@ import { PluginHooks } from "../plugin/hooks.js"
 import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
+import { SessionHookMessage } from "./hook-message.js"
 import { SessionModelTransport } from "./model-transport.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
@@ -90,7 +89,7 @@ export interface Input {
   readonly model: SessionRunnerModel.Resolved
   readonly tools?: Tool.Snapshot
   readonly system: Array<SystemPart>
-  readonly messages: Array<SessionRequestMessage>
+  readonly messages: Array<SessionHookMessage.RequestMessage>
   readonly toolChoice?: LLMRequestInput["toolChoice"]
   /** Only the durable runner may use a stateful WebSocket. */
   readonly webSocket?: "session"
@@ -116,9 +115,9 @@ export const baseTranscript = (input: {
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
 }) => {
-  const providerMetadataKey = Api.record(input.model.model.api).metadataKey ?? input.model.model.provider
+  const metadataKey = Api.record(input.model.model.api).metadataKey ?? input.model.model.provider
   return {
-    providerMetadataKey,
+    metadataKey,
     system: [
       SystemPart.make(
         input.agent.system
@@ -132,8 +131,8 @@ export const baseTranscript = (input: {
     ].filter((part) => part.text.length > 0),
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
     messages: input.messages.flatMap((message) =>
-      toLLMMessages([message], input.model.ref, providerMetadataKey).map(
-        (item): SessionRequestMessage =>
+      toLLMMessages([message], input.model.ref, metadataKey).map(
+        (item): SessionHookMessage.RequestMessage =>
           message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
       ),
     ),
@@ -331,7 +330,7 @@ export const layer = Layer.effect(
           sessionID: session.id,
           model: model.ref,
           system: input.system,
-          messages: input.messages,
+          messages: input.messages.map(SessionHookMessage.toHook),
           options:
             kind === "primary"
               ? { maxTokens: outputLimit(model.limit, input.inputTokens, WINDOW_HEADROOM) }
@@ -375,13 +374,9 @@ export const layer = Layer.effect(
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system: shaped.system,
-        // Strip the stored metadata hooks could read, so it never reaches the provider.
         messages: boundMedia(
           unsupportedParts(
-            shaped.messages.map((message) => {
-              const { metadata, ...rest } = message
-              return metadata === undefined ? message : Message.make(rest)
-            }),
+            shaped.messages.map(SessionHookMessage.fromHook),
             model.capabilities,
             model.model.provider,
             model.model.api.name,

@@ -150,7 +150,7 @@ for (const item of [
                     .map((part) => ({
                       type: "thinking",
                       thinking: part.text,
-                      signature: part.providerMetadata?.moonshot?.signature ?? "",
+                      signature: part.native?.moonshot?.signature ?? "",
                     })),
                 ),
               }),

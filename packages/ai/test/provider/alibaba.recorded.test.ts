@@ -147,7 +147,7 @@ function expectReasoning(
           expect.objectContaining({
             role: "assistant",
             content: expect.arrayContaining([
-              { type: "thinking", thinking: part.text, signature: part.providerMetadata?.alibaba?.signature ?? "" },
+              { type: "thinking", thinking: part.text, signature: part.native?.alibaba?.signature ?? "" },
             ]),
           }),
         ]),
@@ -158,7 +158,7 @@ function expectReasoning(
       expect.arrayContaining([
         expect.objectContaining({
           type: "reasoning",
-          id: part.providerMetadata?.alibaba?.itemId,
+          id: part.native?.alibaba?.itemId,
           summary: expect.arrayContaining([{ type: "summary_text", text: part.text }]),
         }),
       ]),

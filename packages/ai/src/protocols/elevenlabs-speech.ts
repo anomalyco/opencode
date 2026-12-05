@@ -175,7 +175,7 @@ const finish = Effect.fnUntraced(function* (state: State, context: MediaProtocol
     ...describeOutput(yield* outputFormat(context.request)),
     // `character-cost` is billed credits, not a character count (3 for 20 characters on `eleven_flash_v2_5`).
     usage: SpeechStream.headerUsage("planCredits", context.http.headers["character-cost"]),
-    providerMetadata: requestID === undefined ? undefined : { elevenlabs: { requestId: requestID } },
+    native: requestID === undefined ? undefined : { elevenlabs: { requestId: requestID } },
   })
 })
 

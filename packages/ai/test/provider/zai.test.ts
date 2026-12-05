@@ -272,7 +272,7 @@ it.effect("ZAI preserves unsigned and signed Messages reasoning", () =>
           Message.assistant([
             ReasoningPart.make("unsigned"),
             ReasoningPart.make("signed", {
-              providerMetadata: { zai: { signature: "opaque" } },
+              native: { zai: { signature: "opaque" } },
             }),
           ]),
         ],

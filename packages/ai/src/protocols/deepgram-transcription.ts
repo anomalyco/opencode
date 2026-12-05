@@ -156,7 +156,7 @@ const decodeResponse = Effect.fn("DeepgramTranscription.decodeResponse")(functio
     language: channel?.detected_language?.toLowerCase(),
     durationSeconds: duration,
     usage: duration === undefined ? undefined : new Usage({ audio: { input: { seconds: duration } } }),
-    providerMetadata: requestID === undefined ? undefined : { deepgram: { requestId: requestID } },
+    native: requestID === undefined ? undefined : { deepgram: { requestId: requestID } },
   })
 })
 

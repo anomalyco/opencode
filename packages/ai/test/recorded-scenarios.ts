@@ -211,11 +211,11 @@ const assistantMessageFromResponse = (response: LLMResponse, step: AssistantStep
   if (step.reasoning === "openai-encrypted") {
     const reasoning = response.events.find(
       (event): event is Extract<StreamEvent, { readonly type: "reasoning-end" }> =>
-        event.type === "reasoning-end" && typeof event.providerMetadata?.openai?.itemId === "string",
+        event.type === "reasoning-end" && typeof event.native?.openai?.itemId === "string",
     )
     if (!reasoning) throw new Error("OpenAI Responses did not return reasoning metadata")
-    expect(reasoning.providerMetadata?.openai?.reasoningEncryptedContent).toEqual(expect.any(String))
-    content.push({ type: "reasoning", text: response.reasoning, providerMetadata: reasoning.providerMetadata })
+    expect(reasoning.native?.openai?.reasoningEncryptedContent).toEqual(expect.any(String))
+    content.push({ type: "reasoning", text: response.reasoning, native: reasoning.native })
   }
 
   if (response.text.length > 0) content.push({ type: "text", text: response.text })

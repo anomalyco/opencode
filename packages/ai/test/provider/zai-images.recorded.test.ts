@@ -27,7 +27,7 @@ describe("Z.ai Images recorded", () => {
       expect(response.images[0].mediaType).toBe("application/octet-stream")
       expect(response.images[0].source.type).toBe("url")
       expect(response.images[0].source.type === "url" && response.images[0].source.url).toStartWith("https://")
-      expect(response.providerMetadata?.zai).toBeDefined()
+      expect(response.native?.zai).toBeDefined()
     }),
   )
 })

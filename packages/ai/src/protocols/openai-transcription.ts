@@ -243,13 +243,13 @@ const step = (state: State, frame: Frame) =>
 const usage = (value: Transcript["usage"]) => {
   if (value === undefined) return undefined
   if (value.type === "duration")
-    return new Usage({ audio: { input: { seconds: value.seconds } }, providerMetadata: { openai: value } })
+    return new Usage({ audio: { input: { seconds: value.seconds } }, native: { openai: value } })
   return new Usage({
     inputTokens: value.input_tokens,
     outputTokens: value.output_tokens,
     totalTokens: value.total_tokens,
     audio: ProviderShared.tokenFlow(value.input_token_details?.audio_tokens, undefined),
-    providerMetadata: { openai: value },
+    native: { openai: value },
   })
 }
 

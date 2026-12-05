@@ -38,7 +38,7 @@ describe("Z.ai Images", () => {
         url: "https://cdn.z.ai/generated.png",
         expiresAt: 30 * 24 * 60 * 60 * 1000,
       })
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         zai: {
           created: 1_760_335_349,
           id: "generation-1",

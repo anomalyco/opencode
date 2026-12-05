@@ -31,7 +31,7 @@ describe("Embedding", () => {
               [0.3, 0.4],
             ])
             expect(response.usage).toEqual(new Usage({ inputTokens: 4, totalTokens: 4 }))
-            expect(response.providerMetadata).toEqual({
+            expect(response.native).toEqual({
               openai: { model: "text-embedding-3-small", usage: { prompt_tokens: 4, total_tokens: 4 } },
             })
           }),
@@ -80,7 +80,7 @@ describe("Embedding", () => {
           Effect.sync(() => {
             expect(response.embeddings).toEqual([[1, -2]])
             expect(response.usage).toBeUndefined()
-            expect(response.providerMetadata).toEqual({ nvidia: {} })
+            expect(response.native).toEqual({ nvidia: {} })
           }),
         ),
         Effect.provide(
@@ -154,7 +154,7 @@ describe("Embedding", () => {
               [0.3, 0.4],
             ])
             expect(response.usage).toEqual(new Usage({ inputTokens: 260 }))
-            expect(response.providerMetadata).toEqual({ google: { usageMetadata: { promptTokenCount: 260 } } })
+            expect(response.native).toEqual({ google: { usageMetadata: { promptTokenCount: 260 } } })
           }),
         ),
         Effect.provide(
@@ -201,7 +201,7 @@ describe("Embedding", () => {
         Effect.tap((response) =>
           Effect.sync(() => {
             expect(response.usage).toBeUndefined()
-            expect(response.providerMetadata).toEqual({ google: {} })
+            expect(response.native).toEqual({ google: {} })
           }),
         ),
         Effect.provide(
@@ -248,7 +248,7 @@ describe("Embedding", () => {
       expect(sizes.toSorted((a, b) => a - b)).toEqual([5, 100])
       expect(response.embeddings).toEqual(Array.from({ length: 105 }, (_, index) => [index]))
       expect(response.usage).toEqual(new Usage({ inputTokens: 105 }))
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         google: {
           responses: [{ usageMetadata: { promptTokenCount: 100 } }, { usageMetadata: { promptTokenCount: 5 } }],
         },
@@ -299,7 +299,7 @@ describe("Embedding", () => {
       })
       expect(response.embeddings).toEqual([[1], [2]])
       expect(response.usage).toEqual(new Usage({ inputTokens: 6 }))
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         vertex: {
           responses: [
             { usageMetadata: { promptTokenCount: 3 }, truncated: false },
@@ -333,7 +333,7 @@ describe("Embedding", () => {
           Effect.sync(() => {
             expect(response.embeddings).toEqual([[0.1], [0.2]])
             expect(response.usage).toEqual(new Usage({ inputTokens: 5 }))
-            expect(response.providerMetadata).toEqual({
+            expect(response.native).toEqual({
               vertex: {
                 statistics: [
                   { token_count: 2, truncated: false },

@@ -177,17 +177,17 @@ const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: LLMR
       )
       const calls = source.content.filter((part) => part.type === "tool-call")
       const signature = parts
-        .map((part) => part.providerMetadata?.venice?.messageThoughtSignature)
+        .map((part) => part.native?.venice?.messageThoughtSignature)
         .find((value) => typeof value === "string")
       const raw = parts
-        .map((part) => part.providerMetadata?.venice?.encryptedReasoningContent)
+        .map((part) => part.native?.venice?.encryptedReasoningContent)
         .find((value) => typeof value === "string")
       return {
         ...message,
         ...(signature === undefined ? {} : { thought_signature: signature }),
         ...(raw === undefined ? {} : { reasoning_content: raw }),
         tool_calls: message.tool_calls?.map((call, index) => {
-          const signature = calls[index]?.providerMetadata?.venice?.thoughtSignature
+          const signature = calls[index]?.native?.venice?.thoughtSignature
           return { ...call, ...(typeof signature === "string" ? { thought_signature: signature } : {}) }
         }),
       }
@@ -315,18 +315,18 @@ const onHalt = Effect.fnUntraced(function* (state: State) {
     )
       return [event]
     const signature = event.type === "tool-call" || event.type === "tool-input-end" ? state.tools[event.id] : undefined
-    const providerMetadata = {
-      ...event.providerMetadata,
+    const native = {
+      ...event.native,
       venice: {
-        ...event.providerMetadata?.venice,
+        ...event.native?.venice,
         ...(state.signature ? { messageThoughtSignature: state.signature } : {}),
         ...(signature ? { thoughtSignature: signature } : {}),
         ...(event.type === "reasoning-end" && state.encrypted ? { encryptedReasoningContent: state.reasoning } : {}),
       },
     }
     if (event.type === "reasoning-end" && state.pending)
-      return [StreamEvent.reasoningDelta({ id: event.id, text: state.pending }), { ...event, providerMetadata }]
-    return [{ ...event, providerMetadata }]
+      return [StreamEvent.reasoningDelta({ id: event.id, text: state.pending }), { ...event, native }]
+    return [{ ...event, native }]
   })
 })
 

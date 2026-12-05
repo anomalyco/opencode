@@ -9,7 +9,7 @@ import {
   type TransportOptions,
   ModelID,
   ProviderID,
-  ProviderMetadata,
+  NativeMetadata,
   NativeOptions,
   Usage,
 } from "./schema/index.js"
@@ -140,7 +140,7 @@ export class EmbeddingResponse extends Schema.Class<EmbeddingResponse>("Embeddin
   /** One vector per value, in value order. */
   embeddings: Schema.Array(Schema.Array(Schema.Number)),
   usage: Schema.optional(Usage),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }) {}
 
 // ---------------------------------------------------------------------------

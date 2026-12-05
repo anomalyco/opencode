@@ -6,7 +6,7 @@ export {
   ToolCallID,
   JsonSchema,
   NativeOptions,
-  ProviderMetadata,
+  NativeMetadata,
   GenerationOptions,
   HttpTimeout,
   RequestEncoding,

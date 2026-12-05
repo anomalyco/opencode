@@ -19,7 +19,7 @@ import {
   type FinishDetails,
   type AIError,
   type LLMRequest,
-  type ProviderMetadata,
+  type NativeMetadata,
   type UsageInput,
 } from "./schema/index.js"
 import { Context, Deferred, Effect, Latch, Layer, Queue, Scope, Stream } from "effect"
@@ -62,7 +62,7 @@ export interface LayerOptions {
 export const complete = (
   options: FinishDetails & {
     readonly usage?: UsageInput
-    readonly providerMetadata?: ProviderMetadata
+    readonly native?: NativeMetadata
   },
   ...events: readonly StreamEvent[]
 ) => [...events, StreamEvent.finish(options)]

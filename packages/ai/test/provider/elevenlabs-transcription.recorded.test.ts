@@ -30,7 +30,7 @@ describe("ElevenLabs Transcription recorded", () => {
       expect(response.language).toBe("eng")
       expect(response.durationSeconds).toBeGreaterThan(0)
       expect(response.usage).toEqual({ audio: { input: { seconds: response.durationSeconds } } })
-      expect(response.providerMetadata?.elevenlabs?.transcriptionId).toEqual(expect.any(String))
+      expect(response.native?.elevenlabs?.transcriptionId).toEqual(expect.any(String))
 
       const events = Array.from(yield* Stream.runCollect(Transcription.stream(request)))
       expect(events.map((event) => event.type)).toEqual(["finish"])

@@ -159,7 +159,7 @@ describe("Media", () => {
       const asset = Media.url("https://cdn.example.test/generated", {
         expiresAt: 42,
         headers: { authorization: "Bearer media" },
-        providerMetadata: { example: { id: "gen_1" } },
+        native: { example: { id: "gen_1" } },
       })
       const program = Effect.gen(function* () {
         const first = yield* asset.bytes()
@@ -176,7 +176,7 @@ describe("Media", () => {
         expect(owned.mediaType).toBe("image/png")
         expect(owned.kind).toBe("image")
         expect(owned.expiresAt).toBeUndefined()
-        expect(owned.providerMetadata).toEqual({ example: { id: "gen_1" } })
+        expect(owned.native).toEqual({ example: { id: "gen_1" } })
         expect(yield* owned.materialize()).toBe(owned)
 
         const seen = yield* Ref.get(requests)

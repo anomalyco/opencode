@@ -214,7 +214,7 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
       })
       expect(response.videos[0].info).toEqual({ durationSeconds: 4 })
       expect(response.usage).toEqual({ video: { output: { seconds: 4 } } })
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         minimax: {
           taskId: "task_1",
           model: "MiniMax-H3-Lite",

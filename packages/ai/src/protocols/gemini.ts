@@ -13,7 +13,7 @@ import {
   type FinishReason,
   type LLMRequest,
   type MediaPart,
-  type ProviderMetadata,
+  type NativeMetadata,
   type NativeOptions,
   type TextPart,
   type ToolCallPart,
@@ -234,7 +234,7 @@ type GeminiEvent = Schema.Schema.Type<typeof GeminiEvent>
 
 interface ParserState {
   readonly route: string
-  readonly providerMetadataKey: string
+  readonly metadataKey: string
   readonly finishReason?: string
   readonly hasToolCalls: boolean
   readonly promptFeedback?: GeminiPromptFeedback
@@ -274,19 +274,19 @@ const lowerContentPart = Effect.fnUntraced(function* (part: TextPart | MediaPart
   return yield* GeminiGenerateContent.mediaPart("Gemini", part.media)
 })
 
-const providerMetadata = (key: string, metadata: Record<string, unknown>): ProviderMetadata => ({ [key]: metadata })
+const nativeMetadata = (key: string, metadata: Record<string, unknown>): NativeMetadata => ({ [key]: metadata })
 
 const signatureMetadata = (key: string, signature: string | undefined) =>
-  signature ? providerMetadata(key, { thoughtSignature: signature }) : undefined
+  signature ? nativeMetadata(key, { thoughtSignature: signature }) : undefined
 
-const thoughtSignature = (metadata: ProviderMetadata | undefined, key: string) => {
+const thoughtSignature = (metadata: NativeMetadata | undefined, key: string) => {
   const value = metadata?.[key]
   return typeof value?.thoughtSignature === "string" ? value.thoughtSignature : undefined
 }
 
 const lowerToolCall = (part: ToolCallPart, omitIds: boolean, metadataKey: string) => ({
   functionCall: { ...(omitIds ? {} : { id: part.id }), name: part.name, args: part.input },
-  thoughtSignature: thoughtSignature(part.providerMetadata, metadataKey),
+  thoughtSignature: thoughtSignature(part.native, metadataKey),
 })
 
 const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
@@ -336,20 +336,20 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
             "media",
           ])
         if (part.type === "text") {
-          parts.push({ text: part.text, thoughtSignature: thoughtSignature(part.providerMetadata, metadataKey) })
+          parts.push({ text: part.text, thoughtSignature: thoughtSignature(part.native, metadataKey) })
           continue
         }
         // Generated images replay as model-role inline data so multi-turn image editing keeps the prior output.
         if (part.type === "media") {
           const lowered = yield* lowerContentPart(part)
-          parts.push({ ...lowered, thoughtSignature: thoughtSignature(part.providerMetadata, metadataKey) })
+          parts.push({ ...lowered, thoughtSignature: thoughtSignature(part.native, metadataKey) })
           continue
         }
         if (part.type === "reasoning") {
           parts.push({
             text: part.text,
             thought: true,
-            thoughtSignature: thoughtSignature(part.providerMetadata, metadataKey),
+            thoughtSignature: thoughtSignature(part.native, metadataKey),
           })
           continue
         }
@@ -505,7 +505,7 @@ const mapUsage = (
     reasoningTokens: thoughts,
     totalTokens: ProviderShared.totalTokens(promptTokens, outputTokens, usage.totalTokenCount ?? undefined),
     cost: usage.cost == null ? undefined : ProviderShared.charged(usage.cost),
-    providerMetadata: providerMetadata(metadataKey, metadata),
+    native: nativeMetadata(metadataKey, metadata),
   })
 }
 
@@ -574,26 +574,26 @@ const finish = (state: ParserState): ReadonlyArray<StreamEvent> => {
       lifecycle,
       events,
       state.reasoningId,
-      signatureMetadata(state.providerMetadataKey, state.reasoningSignature),
+      signatureMetadata(state.metadataKey, state.reasoningSignature),
     )
   if (state.textId !== undefined)
     lifecycle = Lifecycle.textEnd(
       lifecycle,
       events,
       state.textId,
-      signatureMetadata(state.providerMetadataKey, state.textSignature),
+      signatureMetadata(state.metadataKey, state.textSignature),
     )
   Lifecycle.finish(lifecycle, events, {
     reason: promptBlockReason === undefined ? mapFinishReason(finishReason, state.hasToolCalls) : "content-filter",
     raw: finishReason,
     usage:
       state.continuedUsage === undefined
-        ? mapUsage(state.usage, state.providerMetadataKey)
-        : mapContinuedUsage([...state.continuedUsage, state.usage ?? {}], state.providerMetadataKey),
-    providerMetadata:
+        ? mapUsage(state.usage, state.metadataKey)
+        : mapContinuedUsage([...state.continuedUsage, state.usage ?? {}], state.metadataKey),
+    native:
       state.promptFeedback === undefined
         ? undefined
-        : providerMetadata(state.providerMetadataKey, { promptFeedback: state.promptFeedback }),
+        : nativeMetadata(state.metadataKey, { promptFeedback: state.promptFeedback }),
   })
   return events
 }
@@ -655,7 +655,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
   let nextTextId = nextState.nextTextId
   // Supplier ids must be tracked across chunks of the same response, not just within one event's parts.
   const seenCallIds = new Set(nextState.seenCallIds)
-  const signed = (signature: string | undefined) => signatureMetadata(state.providerMetadataKey, signature)
+  const signed = (signature: string | undefined) => signatureMetadata(state.metadataKey, signature)
   const endReasoning = () => {
     if (reasoningId === undefined) return
     lifecycle = Lifecycle.reasoningEnd(lifecycle, events, reasoningId, signed(reasoningSignature))
@@ -695,7 +695,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
       events.push(
         StreamEvent.media({
           media: Media.base64(part.inlineData.data, part.inlineData.mimeType),
-          providerMetadata: signed(signature),
+          native: signed(signature),
         }),
       )
       continue
@@ -738,7 +738,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
           id,
           name: part.functionCall.name,
           input,
-          providerMetadata: signed(signature),
+          native: signed(signature),
         }),
       )
       hasToolCalls = true
@@ -873,7 +873,7 @@ export const protocol = Protocol.make({
     event: Schema.Union([Schema.instanceOf(NextRequest), GeminiEvent]),
     initial: (request): ParserState => ({
       route: `${request.model.provider}/${request.model.api.name}`,
-      providerMetadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
+      metadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
       hasToolCalls: false,
       lifecycle: Lifecycle.initial(),
       nextReasoningId: 0,

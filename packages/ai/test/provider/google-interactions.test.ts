@@ -679,19 +679,19 @@ describe("Google Interactions response continuation", () => {
       expect(result.text).toBe("One, two, three.")
       expect(result.reasoning).toBe("Plan.")
       expect(result.events.find((event) => event.type === "reasoning-end")).toMatchObject({
-        providerMetadata: { google: { interactionSignature: "signed-thought" } },
+        native: { google: { interactionSignature: "signed-thought" } },
       })
       expect(result.toolCalls).toMatchObject([
         {
           id: "call_1",
           input: { count: 3 },
-          providerMetadata: { google: { interactionSignature: "signed-tool" } },
+          native: { google: { interactionSignature: "signed-tool" } },
         },
       ])
       expect(result.events.filter((event) => event.type === "finish")).toHaveLength(1)
       expect(result.finish).toEqual({ reason: "tool-calls", raw: "completed" })
       expect(result.events.find((event) => event.type === "finish")).toMatchObject({
-        providerMetadata: { google: { interactionId: "final-hop" } },
+        native: { google: { interactionId: "final-hop" } },
       })
       expect(result.usage).toMatchObject({
         inputTokens: 10,
@@ -700,7 +700,7 @@ describe("Google Interactions response continuation", () => {
         outputTokens: 13,
         reasoningTokens: 6,
         totalTokens: 23,
-        providerMetadata: {
+        native: {
           google: {
             total_input_tokens: 27,
             total_cached_tokens: 13,

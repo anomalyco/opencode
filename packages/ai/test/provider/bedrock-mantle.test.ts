@@ -223,7 +223,7 @@ describe("Amazon Bedrock Mantle provider", () => {
         ai.request({ model, messages: [response.message, Message.user("Continue.")] }),
       )
 
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         mantle: { itemId: "msg_95d4d0af4350432a", reasoningEncryptedContent: "mantle-state" },
       })
       expect(prepared.body.input).toEqual([
@@ -317,8 +317,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
         expect(first.reasoning.length).toBeGreaterThan(0)
         expect(first.events.some((event) => event.type === "tool-input-delta")).toBe(true)
         const reasoningPart = first.message.content.find((part) => part.type === "reasoning")
-        const signature = (reasoningPart?.providerMetadata?.mantle as { readonly signature?: unknown } | undefined)
-          ?.signature
+        const signature = (reasoningPart?.native?.mantle as { readonly signature?: unknown } | undefined)?.signature
         expect(typeof signature).toBe("string")
 
         const followUp = {

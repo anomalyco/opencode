@@ -47,7 +47,7 @@ describe("Cloudflare Workers AI Images", () => {
       })
 
       expect(response.images[0].mediaType).toBe("image/png")
-      expect(response.providerMetadata).toEqual({ "cloudflare-workers-ai": { usage: { neurons: 12 } } })
+      expect(response.native).toEqual({ "cloudflare-workers-ai": { usage: { neurons: 12 } } })
     }).pipe(
       Effect.provide(
         AI.layer.pipe(
