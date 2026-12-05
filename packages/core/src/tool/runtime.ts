@@ -133,18 +133,49 @@ const validateInput = (
   })
 }
 
+const MAX_ISSUE_VALUE_LENGTH = 200
+const missing = Symbol("missing")
+
 const formatInputIssues = (tool: string, issues: ReadonlyArray<StandardSchemaV1.Issue>, value: unknown) => {
   const details = issues.slice(0, 5).map((issue) => {
-    const path =
-      issue.path?.reduce<string>((path, segment) => {
-        const key = typeof segment === "object" ? segment.key : segment
-        if (typeof key === "number") return `${path}[${key}]`
-        return path === "" ? String(key) : `${path}.${String(key)}`
-      }, "") || "root"
-    return `- ${path}: ${issue.message}`
+    const path = issue.path?.map((segment) => (typeof segment === "object" ? segment.key : segment)) ?? []
+    return `- ${formatIssuePath(path)}: ${formatIssueDetail(issue.message, path, value)}`
   })
   if (issues.length > 5) details.push(`- ...and ${issues.length - 5} more ${issues.length === 6 ? "issue" : "issues"}`)
-  return `Invalid arguments for tool "${tool}":\n${details.join("\n")}\n\nArguments provided:\n${JSON.stringify(value, null, 2)}\n\nUpdate the arguments and call the tool again.`
+  return `Invalid arguments for tool "${tool}":\n${details.join("\n")}\n\nUpdate the arguments and call the tool again.`
+}
+
+const formatIssuePath = (path: ReadonlyArray<PropertyKey>) =>
+  path.reduce<string>((path, key) => {
+    if (typeof key === "number") return `${path}[${key}]`
+    return path === "" ? String(key) : `${path}.${String(key)}`
+  }, "") || "root"
+
+/** The failing value, or the keys of its parent object when the key is missing. Never the whole input. */
+const formatIssueDetail = (message: string, path: ReadonlyArray<PropertyKey>, input: unknown) => {
+  const value = valueAt(input, path)
+  if (value !== missing) return `${message} (got ${formatIssueValue(value)})`
+  const parent = path.length === 0 ? missing : valueAt(input, path.slice(0, -1))
+  if (isRecord(parent)) return `${message} (the input has ${Object.keys(parent).join(", ") || "no keys"})`
+  return message
+}
+
+const valueAt = (input: unknown, path: ReadonlyArray<PropertyKey>) =>
+  path.reduce<unknown>((value, key) => {
+    if (value === missing) return missing
+    if (!isRecord(value) && !Array.isArray(value)) return missing
+    return Object.hasOwn(value, key) ? (value as Record<PropertyKey, unknown>)[key] : missing
+  }, input)
+
+const formatIssueValue = (value: unknown) => {
+  if (typeof value === "string") {
+    if (value.length <= MAX_ISSUE_VALUE_LENGTH) return JSON.stringify(value)
+    return `${JSON.stringify(value.slice(0, MAX_ISSUE_VALUE_LENGTH) + "…")}, ${value.length} characters`
+  }
+  const json = Result.try(() => JSON.stringify(value)).pipe(Result.getOrUndefined)
+  if (json === undefined) return String(value)
+  if (json.length <= MAX_ISSUE_VALUE_LENGTH) return json
+  return `${json.slice(0, MAX_ISSUE_VALUE_LENGTH)}…, ${json.length} characters`
 }
 
 const jsonSchema = (schema: JsonSchema.JsonSchema) => {
