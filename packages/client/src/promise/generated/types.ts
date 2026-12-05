@@ -166,12 +166,23 @@ export type SessionContextUsageReconcile =
 
 export type SessionContextUsageMediaDim = { width: number; height: number; mime: string }
 
+export type SessionContextUsagePromptSource = "live" | "estimated"
+
+export type SessionContextUsagePromptPart = {
+  label: string
+  source: string
+  chars: number
+  tokens: number
+  text?: string
+}
+
 export type SessionContextUsageBucketID =
   | "codemode"
   | "files"
   | "shell"
   | "agents"
   | "media"
+  | "compaction"
   | "skills"
   | "agents_global"
   | "agents_local"
@@ -802,6 +813,18 @@ export type SessionContextUsageMedia = {
   measuredTokens: number
   measuredCount: number
   dims: Array<SessionContextUsageMediaDim>
+}
+
+export type SessionContextUsagePrompt = {
+  available: boolean
+  source: SessionContextUsagePromptSource
+  systemChars: number
+  systemTokens: number
+  toolChars: number
+  toolTokens: number
+  toolCount: number
+  system: Array<SessionContextUsagePromptPart>
+  tools: Array<SessionContextUsagePromptPart>
 }
 
 export type SessionContextUsageStep = {
@@ -2688,6 +2711,7 @@ export type SessionContextUsageInfo = {
   reasoningNativeBytes: number
   reasoningDroppedOnTurn: boolean
   media: SessionContextUsageMedia
+  prompt: SessionContextUsagePrompt
   buckets: Array<SessionContextUsageBucket>
   steps: Array<SessionContextUsageStep>
 }
@@ -4394,6 +4418,7 @@ export type ExperimentalSessionWaitOutput = void
 export type ExperimentalSessionContextUsageInput = {
   readonly sessionID: string
   readonly topItems?: number | undefined
+  readonly includeText?: boolean | undefined
 }
 
 export type ExperimentalSessionContextUsageOutput = { data: SessionContextUsageInfo }["data"]

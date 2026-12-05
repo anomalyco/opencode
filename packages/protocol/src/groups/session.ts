@@ -586,6 +586,10 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           ).annotateKey({
             description: "Maximum number of top items returned per bucket (1-50). Defaults to 12.",
           }),
+          includeText: BooleanFromString.pipe(Schema.optional).annotateKey({
+            description:
+              "When true, include verbatim text/JSON bodies on prompt.system[] and prompt.tools[] entries. Defaults to false.",
+          }),
         }),
         success: Schema.Struct({ data: SessionContextUsage.Info }),
         error: SessionNotFoundError,

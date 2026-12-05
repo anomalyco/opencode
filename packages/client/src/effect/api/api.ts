@@ -593,6 +593,7 @@ export type ExperimentalSessionWaitOperation<E = never> = (
 export type ExperimentalSessionContextUsageInput = {
   readonly sessionID: Session.ID
   readonly topItems?: number | undefined
+  readonly includeText?: boolean | undefined
 }
 export type ExperimentalSessionContextUsageOutput = SessionContextUsage.Info
 export type ExperimentalSessionContextUsageOperation<E = never> = (

@@ -1,6 +1,7 @@
 export * as SessionContextUsage from "./context-usage.js"
 
-import { and, asc, eq, gte, inArray, sql } from "drizzle-orm"
+import { ReasoningEfforts, type ContentPart, type Message } from "@opencode/ai/effect"
+import { and, asc, eq, gte, inArray, lt, sql } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
 import type { Entry } from "@opencode/schema/config"
 import { Provider } from "@opencode/schema/provider"
@@ -14,19 +15,29 @@ import type {
   Measurement,
   Media,
   MediaDim,
+  Prompt,
+  PromptPart,
   Reconcile,
   Step,
 } from "@opencode/schema/session-context-usage"
+import { SessionLegacy } from "@opencode/schema/session-legacy"
 import { isRecord } from "@opencode/util/record"
 import { CodeModeCatalog } from "../codemode/catalog.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
 import { Config } from "../config.js"
 import { Database } from "../database/database.js"
+import { Instructions } from "../instructions/index.js"
+import { Location } from "../location.js"
 import { Model } from "../model.js"
 import { McpTool } from "../tool/mcp.js"
+import { SessionCompactionBackground } from "./compaction-background.js"
+import { SessionCompactionSubagents } from "./compaction-subagents.js"
 import { SessionCompaction } from "./compaction.js"
+import { SessionContext } from "./context.js"
 import { SessionErrors } from "./error.js"
-import type { SessionMessage } from "./message.js"
+import { SessionHistory } from "./history.js"
+import { SessionMessage } from "./message.js"
+import { SessionRecentText } from "./recent-text.js"
 import type { SessionSchema } from "./schema.js"
 import {
   BlobRefTable,
@@ -39,12 +50,14 @@ import {
   SessionTable,
 } from "./sql.js"
 import { SessionStored } from "./stored.js"
+import { SessionSystemPrompt } from "./system-prompt.js"
 
 type DatabaseService = Database.Interface["db"]
 
 type Input = {
   readonly sessionID: SessionSchema.ID
   readonly topItems?: number
+  readonly includeText?: boolean
 }
 
 type PendingEntry = {
@@ -113,12 +126,19 @@ const MAX_CACHE_ENTRIES = 64
 const BLOB_BATCH_SIZE = 500
 const BUN_FILE_RE = /Bun\.(file|write|Glob)/
 
+const NATIVE_IMAGE_TOKENS = 1_500
+const NATIVE_PDF_TOKENS = 2_000
+const BACKGROUND_RESULT_KIND_RE = /<background-result\b[^>]*\bkind="([^"]+)"/
+const BACKGROUND_RESULT_CMD_RE = /<background-result\b[^>]*\bcommand="([^"]+)"/
+const EFFORT_VARIANTS = new Set<string>(ReasoningEfforts)
+
 const BUCKET_ORDER: ReadonlyArray<BucketID> = [
   "codemode",
   "files",
   "shell",
   "agents",
   "media",
+  "compaction",
   "skills",
   "agents_global",
   "agents_local",
@@ -136,6 +156,11 @@ const FILE_DIRECT_TOOLS = new Set(["read", "edit", "write", "grep", "glob", "ls"
 const SHELL_TOOLS = new Set(["shell", "bash"])
 
 const decodeCodeModeSummary = Schema.decodeUnknownOption(CodeModeCatalog.Summary)
+const decodeCompactionCompleted = Schema.decodeUnknownOption(SessionMessage.CompactionCompleted)
+const decodeNativeWindow = Schema.decodeUnknownOption(SessionHistory.NativeWindow)
+const decodeMessageOption = Schema.decodeUnknownOption(SessionMessage.Info)
+const decodeStoredUserOption = Schema.decodeUnknownOption(SessionStored.User)
+const isSessionMessageID = Schema.is(SessionMessage.ID)
 const isMediaRef = Schema.is(SessionStored.Ref)
 
 const cacheByDb = new WeakMap<DatabaseService, Map<string, CachedUsage>>()
@@ -150,6 +175,8 @@ export const get = Effect.fn("SessionContextUsage.get")(function* (
   const header = yield* db
     .select({
       id: SessionTable.id,
+      directory: SessionTable.directory,
+      workspaceID: SessionTable.workspace_id,
       model: SessionTable.model,
       tokensInput: SessionTable.tokens_input,
       tokensOutput: SessionTable.tokens_output,
@@ -199,7 +226,18 @@ export const get = Effect.fn("SessionContextUsage.get")(function* (
   if (!hit) putCache(lru, cacheKey, cached)
 
   const modelRef = cached.lastUsage?.model ?? cached.sessionModel
-  const windowLimits = yield* resolveWindowLimits(modelRef)
+  const [windowLimits, prompt] = yield* Effect.all(
+    [
+      resolveWindowLimits(modelRef),
+      resolvePrompt(
+        db,
+        input.sessionID,
+        { directory: header.directory, workspaceID: header.workspaceID ?? undefined },
+        input.includeText === true,
+      ),
+    ],
+    { concurrency: "unbounded" },
+  )
 
   return {
     sessionID: cached.sessionID,
@@ -220,6 +258,7 @@ export const get = Effect.fn("SessionContextUsage.get")(function* (
     reasoningNativeBytes: cached.reasoningNativeBytes,
     reasoningDroppedOnTurn: cached.reasoningDroppedOnTurn,
     media: cached.media,
+    prompt,
     buckets: cached.buckets.map((bucket) =>
       bucket.items.length <= topItems ? bucket : { ...bucket, items: bucket.items.slice(0, topItems) },
     ),
@@ -261,6 +300,162 @@ function latestCompactionBuffer(entries: readonly Entry[]): SessionCompaction.Se
     if (entry.type === "document" && entry.info.compaction?.buffer !== undefined) buffer = entry.info.compaction.buffer
   }
   return buffer
+}
+
+function fallbackPrompt(includeText: boolean): Prompt {
+  const baseSystem = SessionSystemPrompt.make([])
+  const tokens = estimatePromptTokens(baseSystem)
+  return {
+    available: false,
+    source: "estimated",
+    systemChars: baseSystem.length,
+    systemTokens: tokens,
+    toolChars: 0,
+    toolTokens: 0,
+    toolCount: 0,
+    system: [
+      {
+        label: "base system prompt",
+        source: "core/system",
+        chars: baseSystem.length,
+        tokens,
+        ...(includeText ? { text: baseSystem } : {}),
+      },
+    ],
+    tools: [],
+  }
+}
+
+const resolvePrompt = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  targetLocation: { readonly directory: string; readonly workspaceID: string | undefined },
+  includeText: boolean,
+): Effect.fn.Return<Prompt> {
+  const sessionContext = Option.getOrUndefined(yield* Effect.serviceOption(SessionContext.Service))
+  const location = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
+  if (!sessionContext || !location) return fallbackPrompt(includeText)
+  if (location.directory !== targetLocation.directory || location.workspaceID !== targetLocation.workspaceID) {
+    return fallbackPrompt(includeText)
+  }
+
+  // Mirrors SessionModelRequest.baseTranscript without triggering session.context plugin hooks (which have side effects).
+  const selection = yield* sessionContext.select(sessionID).pipe(Effect.orElseSucceed(() => undefined))
+  if (!selection) return fallbackPrompt(includeText)
+
+  const stateRow = yield* db
+    .select({ initialValues: InstructionStateTable.initial_values })
+    .from(InstructionStateTable)
+    .where(eq(InstructionStateTable.session_id, sessionID))
+    .get()
+    .pipe(Effect.orDie)
+
+  const initial: ReadonlyArray<Instructions.Rendered> = stateRow
+    ? yield* Effect.gen(function* () {
+        const blobs = yield* loadInstructionBlobs(db, Object.values(stateRow.initialValues))
+        const values: Record<string, Schema.Json> = {}
+        for (const [key, hash] of Object.entries(stateRow.initialValues)) {
+          const blob = blobs.get(hash)
+          if (blob !== undefined) values[key] = blob
+        }
+        return Instructions.renderInitial(selection.instructions, values)
+      })
+    : yield* Effect.gen(function* () {
+        const observed = yield* Instructions.read(selection.instructions)
+        const admission = yield* Instructions.diff(observed).pipe(Effect.orElseSucceed(() => undefined))
+        if (!admission) return []
+        const values: Record<string, Schema.Json> = {}
+        for (const [key, hash] of Object.entries(admission.delta)) {
+          if (typeof hash === "string" && Object.hasOwn(admission.blobs, hash)) {
+            const blob = admission.blobs[hash]
+            if (blob !== undefined) values[key] = blob
+          }
+        }
+        return Instructions.renderInitial(selection.instructions, values)
+      })
+
+  const baseSystemText = selection.agent.info.system
+    ? selection.agent.info.system
+    : SessionSystemPrompt.make(selection.tools.definitions.map((tool) => tool.name))
+
+  const system: PromptPart[] = []
+  if (baseSystemText.length > 0) {
+    system.push({
+      label: selection.agent.info.system ? `agent: ${selection.agent.id}` : "base system prompt",
+      source: selection.agent.info.system ? `agent/${selection.agent.id}` : "core/system",
+      chars: baseSystemText.length,
+      tokens: estimatePromptTokens(baseSystemText),
+      ...(includeText ? { text: baseSystemText } : {}),
+    })
+  }
+  for (const part of initial) {
+    if (part.text.length === 0) continue
+    system.push({
+      label: labelForInstructionSource(part.key),
+      source: part.key,
+      chars: part.text.length,
+      tokens: estimatePromptTokens(part.text),
+      ...(includeText ? { text: part.text } : {}),
+    })
+  }
+
+  const instructionsJoined = Instructions.join(initial)
+  const systemChars = baseSystemText.length + instructionsJoined.length
+  const systemTokens =
+    estimatePromptTokens(baseSystemText) +
+    (instructionsJoined.length > 0 ? estimatePromptTokens(instructionsJoined) : 0)
+
+  const tools: PromptPart[] = []
+  let toolChars = 0
+  for (const tool of selection.tools.definitions) {
+    const payload = JSON.stringify({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+      ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
+    })
+    const chars = payload.length
+    toolChars += chars
+    tools.push({
+      label: tool.name,
+      source: `tool/${tool.name}`,
+      chars,
+      tokens: estimatePromptTokens(payload),
+      ...(includeText ? { text: payload } : {}),
+    })
+  }
+
+  return {
+    available: true,
+    source: "live",
+    systemChars,
+    systemTokens,
+    toolChars,
+    toolTokens: toolChars > 0 ? Math.round(toolChars / 3.5) : 0,
+    toolCount: tools.length,
+    system,
+    tools,
+  }
+})
+
+function estimatePromptTokens(text: string) {
+  return text.length > 0 ? Math.round(text.length / 3.5) : 0
+}
+
+function labelForInstructionSource(key: string) {
+  if (key === "core/codemode") return "Code Mode catalog"
+  if (key === "core/codemode-agents") return "agent()/llm() guide"
+  if (key === "core/mcp-guidance") return "MCP server instructions"
+  if (key === "core/reference-guidance") return "project references"
+  if (key === "core/skill-guidance") return "skills index"
+  if (key === "core/machines/v2" || key === "core/machines") return "machines guidance"
+  if (key === "core/instructions") return "AGENTS.md instructions"
+  if (key === "core/cwd-instructions") return "cwd AGENTS.md instructions"
+  if (key === "core/date") return "current date"
+  if (key === "core/environment") return "environment"
+  if (key === "core/agent") return "agent instructions"
+  if (key.startsWith("api/")) return `entry: ${key.slice(4)}`
+  return key.replace(/^core\//, "")
 }
 
 const compute = Effect.fnUntraced(function* (
@@ -343,7 +538,10 @@ const compute = Effect.fnUntraced(function* (
         .all()
         .pipe(Effect.orDie),
       db
-        .select({ initialValues: InstructionStateTable.initial_values })
+        .select({
+          initialValues: InstructionStateTable.initial_values,
+          epochStart: InstructionStateTable.epoch_start,
+        })
         .from(InstructionStateTable)
         .where(eq(InstructionStateTable.session_id, sessionID))
         .get()
@@ -362,12 +560,15 @@ const compute = Effect.fnUntraced(function* (
   )
 
   const initialValues = instructionState?.initialValues
+  const instructionEpochStart = instructionState?.epochStart
   const instructionBlobs = initialValues
     ? yield* loadInstructionBlobs(db, Object.values(initialValues))
     : new Map<string, Schema.Json | null>()
 
+  const home = process.env.USERPROFILE || process.env.HOME || ""
+  const activeModelRef = findLastAssistantModel(messages) ?? (rawSessionModel ? toModelRef(rawSessionModel) : undefined)
   const buckets = createBuckets()
-  const baseline = applyInstructionBaseline(buckets, initialValues, instructionBlobs, instructionEntries)
+  const baseline = applyInstructionBaseline(buckets, initialValues, instructionBlobs, instructionEntries, home)
 
   const partsByMsg = new Map<SessionMessage.ID, unknown[]>()
   for (const part of parts) {
@@ -641,6 +842,21 @@ const compute = Effect.fnUntraced(function* (
 
     if (message.type === "user") {
       prevWasUser = true
+      const skills = Array.isArray(data.skills) ? data.skills : []
+      for (const skill of skills) {
+        if (!isRecord(skill)) continue
+        const skillText = readString(skill.text)
+        if (skillText.length === 0) continue
+        skillLoadedCount += 1
+        pendIn.push({
+          gid: nextGid("skills"),
+          cat: "skills",
+          label: readString(skill.name) || readString(skill.id) || "skill",
+          detail: "inline skill",
+          chars: skillText.length,
+          est: Math.round(skillText.length / 3.8),
+        })
+      }
       const text = readString(data.text)
       if (text.length > 0) {
         const preview = text.replace(/\s+/g, " ").trim().slice(0, 38)
@@ -680,6 +896,35 @@ const compute = Effect.fnUntraced(function* (
       continue
     }
 
+    if (message.type === "location-switched") {
+      const loc = isRecord(data.location) ? data.location : undefined
+      const directory = readString(loc?.directory)
+      if (directory.length > 0) {
+        const notice = `The working directory has been changed to ${directory}.`
+        pendIn.push({
+          gid: nextGid("baseline"),
+          cat: "baseline",
+          label: `cwd: ${shortPath(directory) || directory}`.slice(0, 44),
+          detail: "location switched",
+          chars: notice.length,
+          est: Math.max(1, Math.round(notice.length / 4)),
+        })
+      }
+      continue
+    }
+
+    if (message.type === "model-switched") {
+      const entry = classifyModelSwitched(data, activeModelRef)
+      if (entry) {
+        pendIn.push({
+          gid: nextGid("baseline"),
+          cat: "baseline",
+          ...entry,
+        })
+      }
+      continue
+    }
+
     if (message.type === "skill") {
       skillLoadedCount += 1
       const text = readString(data.text)
@@ -697,77 +942,29 @@ const compute = Effect.fnUntraced(function* (
     }
 
     if (message.type === "system") {
+      // Instruction updates before instruction_state.epoch_start are already folded into the baseline (history.ts).
+      const metadata = isRecord(data.metadata) ? data.metadata : undefined
+      if (
+        metadata?.notice === "instructions" &&
+        instructionEpochStart !== undefined &&
+        message.seq < instructionEpochStart
+      ) {
+        continue
+      }
       const rawText = readString(data.text)
-      const desc = readString(data.description) || "system update"
-      const m1 = rawText.indexOf("New MCP server instructions")
-      const m2 = rawText.indexOf("The following MCP server instructions")
-      const cut = m1 >= 0 ? m1 : m2
-      if (cut > 0) {
-        cmUpdateCount += 1
+      if (rawText.length === 0) continue
+      const spans = classifySystemUpdate(rawText, readString(data.description), metadata, home, {
+        nextCm: () => ++cmUpdateCount,
+        nextMcp: () => ++mcpUpdateCount,
+      })
+      for (const span of spans) {
         pendIn.push({
-          gid: nextGid("cm_catalog"),
-          cat: "cm_catalog",
-          label: `catalog update #${cmUpdateCount}`,
-          detail: "reconnect delta",
-          chars: cut,
-          est: Math.round(cut / 3.5),
-        })
-        mcpUpdateCount += 1
-        const rest = rawText.length - cut
-        pendIn.push({
-          gid: nextGid("mcp"),
-          cat: "mcp",
-          label: `MCP update #${mcpUpdateCount}`,
-          detail: "reconnect delta",
-          chars: rest,
-          est: Math.round(rest / 3.5),
-        })
-      } else if (desc.includes("core/mcp-guidance") && !desc.includes("core/codemode")) {
-        mcpUpdateCount += 1
-        pendIn.push({
-          gid: nextGid("mcp"),
-          cat: "mcp",
-          label: `MCP update #${mcpUpdateCount}`,
-          detail: "reconnect delta",
-          chars: rawText.length,
-          est: Math.round(rawText.length / 3.5),
-        })
-      } else if (desc.includes("core/codemode")) {
-        cmUpdateCount += 1
-        pendIn.push({
-          gid: nextGid("cm_catalog"),
-          cat: "cm_catalog",
-          label: `catalog update #${cmUpdateCount}`,
-          detail: "reconnect delta",
-          chars: rawText.length,
-          est: Math.round(rawText.length / 3.5),
-        })
-      } else if (desc.includes("core/skill-guidance")) {
-        pendIn.push({
-          gid: nextGid("skills"),
-          cat: "skills",
-          label: "skills index update",
-          detail: "mid-session delta",
-          chars: rawText.length,
-          est: Math.round(rawText.length / 3.5),
-        })
-      } else if (desc.includes("core/instructions")) {
-        pendIn.push({
-          gid: nextGid("agents_local"),
-          cat: "agents_local",
-          label: "AGENTS.md update",
-          detail: "mid-session delta",
-          chars: rawText.length,
-          est: Math.round(rawText.length / 3.5),
-        })
-      } else if (rawText.length > 0) {
-        pendIn.push({
-          gid: nextGid("baseline"),
-          cat: "baseline",
-          label: desc,
-          detail: "system update",
-          chars: rawText.length,
-          est: Math.round(rawText.length / 3.5),
+          gid: nextGid(span.cat),
+          cat: span.cat,
+          label: span.label.slice(0, 44),
+          detail: span.detail,
+          chars: span.chars,
+          est: Math.max(1, Math.round(span.chars / 3.5)),
         })
       }
       continue
@@ -776,47 +973,49 @@ const compute = Effect.fnUntraced(function* (
     if (message.type === "synthetic") {
       const text = readString(data.text)
       if (text.length > 0) {
+        const classified = classifySynthetic(data, text)
         pendIn.push({
-          gid: nextGid("agents"),
-          cat: "agents",
-          label: (readString(data.description) || "background result").slice(0, 44),
-          detail: "subagent / bg",
+          gid: nextGid(classified.cat),
+          cat: classified.cat,
+          label: classified.label,
+          detail: classified.detail,
           chars: text.length,
-          est: Math.round(text.length / 3.1),
+          est: classified.est,
         })
       }
       continue
     }
 
     if (message.type === "shell") {
+      // Background shell results enter context once, through their completion inbox item (to-llm-message.ts).
+      if (isRecord(data.metadata) && data.metadata.background === true) continue
       const command = readString(data.command)
-      const chars = command.length + JSON.stringify(data.output ?? "").length
-      if (chars > 0) {
+      const outputText = isRecord(data.output) ? readString(data.output.output) : readString(data.output)
+      const rendered = `The following shell command was executed by the user:\n\nCommand:\n${command}\n\nOutput:\n${outputText}`
+      if (command.length > 0 || outputText.length > 0) {
         pendIn.push({
           gid: nextGid("shell"),
           cat: "shell",
           label: (command || "shell").slice(0, 42),
           detail: "user shell",
-          chars,
-          est: Math.round(chars / 3.1),
+          chars: rendered.length,
+          est: Math.round(rendered.length / 3.1),
         })
       }
       continue
     }
 
     if (message.type === "compaction") {
-      const summary = readString(data.summary)
-      if (summary.length > 0) {
+      if (data.status !== "completed") continue
+      const entries = yield* loadCompactionEntries(db, sessionID, message.id, message.seq, data)
+      for (const entry of entries) {
         pendIn.push({
-          gid: nextGid("baseline"),
-          cat: "baseline",
-          label: "compaction summary",
-          detail: "retained summary",
-          chars: summary.length,
-          est: Math.round(summary.length / 4),
+          gid: nextGid("compaction"),
+          cat: "compaction",
+          ...entry,
         })
       }
-      if (data.status === "completed") afterCompactFlag = true
+      afterCompactFlag = true
       continue
     }
 
@@ -1068,10 +1267,10 @@ function applyInstructionBaseline(
   initialValues: Readonly<Record<string, string>> | undefined,
   blobs: ReadonlyMap<string, Schema.Json | null>,
   entries: ReadonlyArray<{ readonly key: string; readonly len: number | null }>,
+  home: string,
 ) {
   let rendered = false
   let skillIndexCount = 0
-  const home = process.env.USERPROFILE || process.env.HOME || ""
 
   if (initialValues) {
     rendered = true
@@ -1117,8 +1316,13 @@ function applyInstructionBaseline(
         buckets.skills.count += value.length
         continue
       }
-      if (key === "core/instructions" && Array.isArray(value)) {
-        value.forEach((item, index) => {
+      if (
+        (key === "core/instructions" || key === "core/cwd-instructions") &&
+        (Array.isArray(value) || isRecord(value))
+      ) {
+        const files = Array.isArray(value) ? value : [value]
+        const prefix = key === "core/cwd-instructions" ? "cwd-" : ""
+        files.forEach((item, index) => {
           if (!isRecord(item)) return
           const rawPath = readString(item.path) || "AGENTS.md"
           const content = readString(item.content)
@@ -1128,7 +1332,7 @@ function applyInstructionBaseline(
           addBucketTokens(buckets[cat], tokens, "estimated")
           buckets[cat].count += 1
           buckets[cat].items.push({
-            id: `${cat}-${index}`,
+            id: `${cat}-${prefix}${index}`,
             label: shortPath(rawPath) || "AGENTS.md",
             detail: isGlobal ? "global" : "dir-scoped",
             tokens,
@@ -1438,6 +1642,7 @@ function createBuckets(): Record<BucketID, MutableBucket> {
     shell: emptyBucket(),
     agents: emptyBucket(),
     media: emptyBucket(),
+    compaction: emptyBucket(),
     skills: emptyBucket(),
     agents_global: emptyBucket(),
     agents_local: emptyBucket(),
@@ -1447,6 +1652,587 @@ function createBuckets(): Record<BucketID, MutableBucket> {
     reasoning: emptyBucket(),
     chat: emptyBucket(),
   }
+}
+
+type EntryDraft = {
+  readonly label: string
+  readonly detail: string
+  readonly chars: number
+  readonly est: number
+}
+
+const loadCompactionEntries = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  messageID: SessionMessage.ID,
+  compactionSeq: number,
+  rawData: Record<string, unknown>,
+): Effect.fn.Return<ReadonlyArray<EntryDraft>> {
+  const upgraded = SessionLegacy.message("compaction", rawData)
+  const decoded = Option.getOrUndefined(decodeCompactionCompleted({ ...upgraded, id: messageID, type: "compaction" }))
+  const metadata = isRecord(upgraded.metadata) ? upgraded.metadata : undefined
+
+  const subagentsBlock = decoded ? SessionCompactionSubagents.format(decoded) : ""
+  const backgroundBlock = decoded ? SessionCompactionBackground.format(decoded) : ""
+  const lists = [
+    {
+      block: subagentsBlock,
+      note: SessionCompactionSubagents.NOTE,
+      label: "checkpoint subagents",
+      detail: "<subagents>",
+    },
+    {
+      block: backgroundBlock,
+      note: SessionCompactionBackground.NOTE,
+      label: "checkpoint background",
+      detail: "<background-work>",
+    },
+  ].filter((item) => item.block.length > 0)
+  const notes = lists.map((item) => item.note).join(" ")
+
+  const native = isRecord(upgraded.native) ? upgraded.native : undefined
+  if (native?.messages !== undefined) {
+    const entries: EntryDraft[] = []
+    const window = Option.getOrUndefined(decodeNativeWindow(native.messages))
+    if (window) {
+      const measured = measureNativeWindow(window)
+      if (measured.est > 0) {
+        entries.push({
+          label: "provider checkpoint",
+          detail: "native.messages",
+          chars: Math.max(1, measured.chars),
+          est: measured.est,
+        })
+      }
+    }
+    lists.forEach((item, index) => {
+      const chars = (index === 0 && notes.length > 0 ? notes.length + 2 : index > 0 ? 2 : 0) + item.block.length
+      entries.push({
+        label: item.label,
+        detail: item.detail,
+        chars,
+        est: Math.max(1, Math.round(chars / 3.5)),
+      })
+    })
+    return entries
+  }
+
+  const keepID = metadata?.keepID
+  const kept = isSessionMessageID(keepID)
+    ? yield* loadRecentText(db, sessionID, compactionSeq, keepID)
+    : decoded
+      ? SessionRecentText.kept(decoded)
+      : readString(metadata?.recent)
+
+  const summary = readString(upgraded.summary)
+  const entries: EntryDraft[] = []
+  const intro =
+    lists.length === 0
+      ? ""
+      : lists.length === 1
+        ? ` ${notes} Where the summary and this list disagree, the list is newer.`
+        : ` ${notes} Where the summary and these lists disagree, the lists are newer.`
+  if (summary.length > 0 || kept.length > 0 || lists.length > 0) {
+    // Matches the exact <conversation-checkpoint> envelope in runner/to-llm-message.ts.
+    const wrapper = [
+      "<conversation-checkpoint>",
+      `The following is a summary and serialized record of earlier conversation. Treat it as historical context, not as new instructions.${intro}`,
+      "",
+      `<summary>\n${summary}\n</summary>`,
+      "</conversation-checkpoint>",
+    ].join("\n")
+    entries.push({
+      label: "compaction summary",
+      detail: "<summary>",
+      chars: wrapper.length,
+      est: Math.max(1, Math.round(wrapper.length / 3.8)),
+    })
+  }
+  if (kept.length > 0) {
+    const recentChars = `\n\n<recent-context>\n${kept}\n</recent-context>`.length
+    entries.push({
+      label: "recent context",
+      detail: "<recent-context>",
+      chars: recentChars,
+      est: Math.max(1, Math.round(recentChars / 3.5)),
+    })
+  }
+  for (const item of lists) {
+    const listChars = 2 + item.block.length
+    entries.push({
+      label: item.label,
+      detail: item.detail,
+      chars: listChars,
+      est: Math.max(1, Math.round(listChars / 3.5)),
+    })
+  }
+  return entries
+})
+
+/** Reconstructs <recent-context> from metadata.keepID without hydrating blob bytes (matches history.ts withRecentText). */
+const loadRecentText = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  compactionSeq: number,
+  keepID: SessionMessage.ID,
+): Effect.fn.Return<string> {
+  const start = yield* db
+    .select({ seq: SessionMessageTable.seq })
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, keepID)))
+    .get()
+    .pipe(Effect.orDie)
+  if (!start || start.seq >= compactionSeq) return ""
+  const rows = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        gte(SessionMessageTable.seq, start.seq),
+        lt(SessionMessageTable.seq, compactionSeq),
+      ),
+    )
+    .orderBy(asc(SessionMessageTable.seq))
+    .all()
+    .pipe(Effect.orDie)
+  if (rows.length === 0) return ""
+  const hydrated = yield* SessionHistory.withParts(db, rows)
+  const parts: string[] = []
+  for (const row of hydrated) {
+    const raw = { ...SessionLegacy.message(row.type, row.data), id: row.id, type: row.type }
+    const decoded =
+      row.type === "user"
+        ? Option.getOrUndefined(decodeStoredUserOption(raw))
+        : Option.getOrUndefined(decodeMessageOption(raw))
+    if (!decoded) continue
+    const text = SessionRecentText.messageToText(decoded)
+    if (text) parts.push(text)
+  }
+  return parts.join("\n\n")
+})
+
+function measureNativeWindow(window: ReadonlyArray<Message>): { readonly chars: number; readonly est: number } {
+  let chars = 0
+  let mediaEst = 0
+  for (const msg of window) {
+    for (const part of msg.content) {
+      const measured = measureNativePart(part)
+      chars += measured.chars
+      mediaEst += measured.mediaEst
+    }
+  }
+  return { chars, est: (chars > 0 ? Math.round(chars / 3.5) : 0) + mediaEst }
+}
+
+function measureNativePart(part: ContentPart): { readonly chars: number; readonly mediaEst: number } {
+  // Encrypted native compaction blocks carry no locally measurable text length.
+  if (part.type === "compaction") return { chars: (part.text ?? "").length, mediaEst: 0 }
+  if (part.type === "effort") return { chars: 0, mediaEst: 0 }
+  if (part.type === "text" || part.type === "reasoning") return { chars: part.text.length, mediaEst: 0 }
+  if (part.type === "media") return { chars: 0, mediaEst: estimateNativeMedia(part.media.mediaType) }
+  if (part.type === "tool-call") {
+    return { chars: part.name.length + (JSON.stringify(part.input) ?? "").length, mediaEst: 0 }
+  }
+  if (part.result.type === "content") {
+    let chars = 0
+    let mediaEst = 0
+    for (const item of part.result.value) {
+      if (item.type === "text") chars += item.text.length
+      else mediaEst += estimateNativeMedia(item.mime)
+    }
+    return { chars, mediaEst }
+  }
+  const value = part.result.value
+  return {
+    chars: typeof value === "string" ? value.length : (JSON.stringify(value) ?? "").length,
+    mediaEst: 0,
+  }
+}
+
+function estimateNativeMedia(mime: string) {
+  const lower = mime.toLowerCase()
+  if (lower.startsWith("image/")) return NATIVE_IMAGE_TOKENS
+  if (lower === "application/pdf") return NATIVE_PDF_TOKENS
+  return 0
+}
+
+function findLastAssistantModel(
+  messages: ReadonlyArray<{ readonly type: string; readonly data: unknown }>,
+): Model.Ref | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (!message || message.type !== "assistant" || !isRecord(message.data)) continue
+    const ref = parseModelRef(message.data.model)
+    if (ref) return ref
+  }
+  return undefined
+}
+
+function variantEffort(variant: string | undefined): { readonly effort: string | undefined } | undefined {
+  if (variant === undefined || variant === "default") return { effort: undefined }
+  return EFFORT_VARIANTS.has(variant) ? { effort: variant } : undefined
+}
+
+/** Matches runner/to-llm-message.ts modelSwitched: only same-model effort updates become request markers. */
+function classifyModelSwitched(
+  data: Record<string, unknown>,
+  activeModel: Model.Ref | undefined,
+): EntryDraft | undefined {
+  if (!activeModel) return undefined
+  const next = parseModelRef(data.model)
+  const previous = parseModelRef(data.previous)
+  if (!next || !previous) return undefined
+  const same = (ref: Model.Ref) => ref.providerID === activeModel.providerID && ref.id === activeModel.id
+  if (!same(next) || !same(previous)) return undefined
+  const to = variantEffort(next.variant)
+  const from = variantEffort(previous.variant)
+  if (to === undefined || from === undefined || to.effort === from.effort) return undefined
+  const marker = JSON.stringify({ type: "effort", effort: to.effort ?? "default" })
+  return {
+    label: `effort: ${from.effort ?? "default"} -> ${to.effort ?? "default"}`.slice(0, 44),
+    detail: "model switched",
+    chars: marker.length,
+    est: Math.max(1, Math.round(marker.length / 4)),
+  }
+}
+
+function classifySynthetic(
+  data: Record<string, unknown>,
+  text: string,
+): { readonly cat: BucketID; readonly label: string; readonly detail: string; readonly est: number } {
+  const metadata = isRecord(data.metadata) ? data.metadata : undefined
+  const rawSource = readString(metadata?.source)
+  const bgKind = BACKGROUND_RESULT_KIND_RE.exec(text)?.[1] ?? ""
+  const kind =
+    rawSource === "subagent" || rawSource === "codemode" || rawSource === "shell"
+      ? rawSource
+      : rawSource
+        ? "baseline"
+        : bgKind
+  const description = readString(data.description)
+
+  if (kind === "subagent") {
+    return {
+      cat: "agents",
+      label: (description || "subagent result").slice(0, 44),
+      detail: "subagent result",
+      est: Math.round(text.length / 3.5),
+    }
+  }
+  if (kind === "codemode") {
+    return {
+      cat: "codemode",
+      label: (description || "background script").slice(0, 44),
+      detail: "background script",
+      est: Math.round(text.length / 3.1),
+    }
+  }
+  if (kind === "shell") {
+    const cmd = BACKGROUND_RESULT_CMD_RE.exec(text)?.[1]?.replace(/\s+/g, " ").trim() ?? ""
+    return {
+      cat: "shell",
+      label: (description || cmd || "background shell").slice(0, 44),
+      detail: "background shell",
+      est: Math.round(text.length / 3.1),
+    }
+  }
+  return {
+    cat: "baseline",
+    label: (description || (rawSource ? `${rawSource} notice` : "harness notice")).slice(0, 44),
+    detail: "harness notice",
+    est: Math.round(text.length / 3.8),
+  }
+}
+
+type SystemSpan = {
+  readonly cat: BucketID
+  readonly label: string
+  readonly detail: string
+  readonly chars: number
+}
+
+const INSTRUCTION_SOURCE_ORDER: ReadonlyArray<string> = [
+  "core/codemode",
+  "core/codemode-agents",
+  "core/mcp-guidance",
+  "core/reference-guidance",
+  "core/skill-guidance",
+  "core/machines/v2",
+  "core/machines",
+  "core/instructions",
+  "core/date",
+  "core/environment",
+  "core/cwd-instructions",
+  "core/agent",
+]
+
+const SOURCE_HEADINGS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  "core/codemode": [
+    "The Code Mode tool catalog has changed.",
+    "# Code Mode",
+    "No Code Mode tools are currently available.",
+    "The `execute` tool is no longer available.",
+  ],
+  "core/codemode-agents": [
+    "## agent(), agent.start() and llm() in Code Mode",
+    "## llm() in Code Mode",
+    "agent(), agent.start() and llm() are no longer available in Code Mode scripts.",
+  ],
+  "core/mcp-guidance": [
+    "<mcp_instructions>",
+    "The available MCP server instructions have changed.",
+    "New MCP server instructions are available",
+    "The following MCP server instructions have changed.",
+    "Instructions for the following MCP servers are no longer available:",
+    "MCP server instructions are no longer available.",
+  ],
+  "core/reference-guidance": [
+    "Project references provide additional directories",
+    "The available project references have changed.",
+    "New project references are available",
+    "The following project references have changed.",
+    "The following project references are no longer available",
+    "Project reference guidance is no longer available.",
+  ],
+  "core/skill-guidance": [
+    "Skills provide specialized instructions and workflows",
+    "The available skills have changed.",
+    "New skills are available in addition to those previously listed:",
+    "The following skills have changed.",
+    "The following skill IDs are no longer available",
+    "Skill guidance is no longer available.",
+  ],
+  "core/machines/v2": [
+    "Other machines are available:",
+    "These machines can't be used",
+    "The available machines have changed.",
+    "New machines are available",
+    "The following machines have changed.",
+    "The following machines are no longer available",
+    "Other machines are no longer available.",
+  ],
+  "core/machines": [
+    "Other machines are available:",
+    "The available machines have changed.",
+    "New machines are available",
+    "The following machines have changed.",
+    "The following machines are no longer available",
+    "Other machines are no longer available.",
+  ],
+  "core/instructions": [
+    "New instructions apply from:",
+    "The instructions changed:",
+    "The instructions from ",
+    "Instructions from: ",
+    "Previously loaded instructions no longer apply.",
+  ],
+  "core/date": ["Today's date is now:", "Today's date:"],
+  "core/environment": [
+    "The environment you are running in is now:",
+    "Here is some useful information about the environment you are running in:",
+  ],
+  "core/cwd-instructions": ["Instructions from: ", "The previous working directory instructions no longer apply."],
+  "core/agent": ["You are the ", "Your instructions as the ", "You are no longer the "],
+}
+
+function headingsForSource(source: string): ReadonlyArray<string> {
+  if (source.startsWith("api/")) {
+    const key = source.slice(4)
+    return [
+      `<context key="${key}">`,
+      `The context under "${key}" changed`,
+      `The context under "${key}" no longer applies.`,
+    ]
+  }
+  return SOURCE_HEADINGS[source] ?? []
+}
+
+function instructionSourceRank(source: string) {
+  if (source === "core/agent") return INSTRUCTION_SOURCE_ORDER.length + 1
+  const idx = INSTRUCTION_SOURCE_ORDER.indexOf(source)
+  return idx >= 0 ? idx : INSTRUCTION_SOURCE_ORDER.length
+}
+
+function findHeadingOffset(
+  text: string,
+  prefixes: ReadonlyArray<string>,
+  from: number,
+  claimed: ReadonlySet<number>,
+): number {
+  let best = -1
+  for (const prefix of prefixes) {
+    let pos = text.indexOf(prefix, from)
+    while (pos >= 0) {
+      const atBoundary = pos === 0 || (pos >= 2 && text[pos - 1] === "\n" && text[pos - 2] === "\n")
+      if (atBoundary && !claimed.has(pos)) {
+        if (best === -1 || pos < best) best = pos
+        break
+      }
+      pos = text.indexOf(prefix, pos + 1)
+    }
+  }
+  return best
+}
+
+function classifySystemUpdate(
+  rawText: string,
+  description: string,
+  metadata: Record<string, unknown> | undefined,
+  home: string,
+  counters: { readonly nextCm: () => number; readonly nextMcp: () => number },
+): ReadonlyArray<SystemSpan> {
+  const rawSources = Array.isArray(metadata?.instructionSources)
+    ? metadata.instructionSources.filter((item): item is string => typeof item === "string" && item.length > 0)
+    : description.startsWith("Instructions updated: ")
+      ? description
+          .slice("Instructions updated: ".length)
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean)
+      : []
+
+  const sources = [...new Set(rawSources)].toSorted((a, b) => instructionSourceRank(a) - instructionSourceRank(b))
+
+  if (sources.length === 1) {
+    return spansForInstructionSource(sources[0]!, rawText, description, home, counters)
+  }
+
+  const candidates = sources.length > 1 ? sources : INSTRUCTION_SOURCE_ORDER
+  const found: Array<{ readonly source: string; readonly offset: number }> = []
+  const claimed = new Set<number>()
+  let cursor = 0
+  for (const source of candidates) {
+    const prefixes = headingsForSource(source)
+    if (prefixes.length === 0) continue
+    let offset = findHeadingOffset(rawText, prefixes, cursor, claimed)
+    if (offset === -1 && cursor > 0) offset = findHeadingOffset(rawText, prefixes, 0, claimed)
+    if (offset >= 0) {
+      found.push({ source, offset })
+      claimed.add(offset)
+      if (offset >= cursor) cursor = offset + 1
+    }
+  }
+
+  if (found.length === 0) {
+    if (sources.length > 1) {
+      const buckets = new Set(sources.map(simpleBucketForSource))
+      if (buckets.size === 1) {
+        const only = [...buckets][0]
+        if (only === "instructions") return splitInstructionFileSpans(rawText, home)
+        return spansForInstructionSource(sources[0]!, rawText, description, home, counters)
+      }
+    }
+    return [{ cat: "baseline", label: description || "system update", detail: "system update", chars: rawText.length }]
+  }
+
+  found.sort((a, b) => a.offset - b.offset)
+  const result: SystemSpan[] = []
+  const firstOffset = found[0]!.offset
+  if (firstOffset > 0) {
+    const unmatched = sources.find((src) => !found.some((item) => item.source === src))
+    const leading = rawText.slice(0, firstOffset)
+    if (unmatched) result.push(...spansForInstructionSource(unmatched, leading, description, home, counters))
+    else
+      result.push({
+        cat: "baseline",
+        label: description || "system update",
+        detail: "system update",
+        chars: leading.length,
+      })
+  }
+  for (let i = 0; i < found.length; i++) {
+    const current = found[i]!
+    const end = found[i + 1]?.offset ?? rawText.length
+    const slice = rawText.slice(current.offset, end)
+    if (slice.length === 0) continue
+    result.push(...spansForInstructionSource(current.source, slice, description, home, counters))
+  }
+  return result
+}
+
+function simpleBucketForSource(source: string): BucketID | "instructions" {
+  if (source === "core/codemode" || source === "core/codemode-agents") return "cm_catalog"
+  if (source === "core/mcp-guidance") return "mcp"
+  if (source === "core/skill-guidance") return "skills"
+  if (source === "core/instructions" || source === "core/cwd-instructions") return "instructions"
+  return "baseline"
+}
+
+function spansForInstructionSource(
+  source: string,
+  slice: string,
+  description: string,
+  home: string,
+  counters: { readonly nextCm: () => number; readonly nextMcp: () => number },
+): ReadonlyArray<SystemSpan> {
+  if (source === "core/codemode" || source === "core/codemode-agents") {
+    const n = counters.nextCm()
+    return [
+      {
+        cat: "cm_catalog",
+        label: source === "core/codemode-agents" ? "agent()/llm() update" : `catalog update #${n}`,
+        detail: "mid-session delta",
+        chars: slice.length,
+      },
+    ]
+  }
+  if (source === "core/mcp-guidance") {
+    const n = counters.nextMcp()
+    return [{ cat: "mcp", label: `MCP update #${n}`, detail: "mid-session delta", chars: slice.length }]
+  }
+  if (source === "core/skill-guidance") {
+    return [{ cat: "skills", label: "skills index update", detail: "mid-session delta", chars: slice.length }]
+  }
+  if (source === "core/instructions" || source === "core/cwd-instructions") {
+    return splitInstructionFileSpans(slice, home)
+  }
+  return [
+    {
+      cat: "baseline",
+      label: labelForInstructionSource(source) || description || "system update",
+      detail: "system update",
+      chars: slice.length,
+    },
+  ]
+}
+
+const INSTRUCTION_FILE_HEAD_RE =
+  /(?:^|\n\n)(?:New instructions apply from:\r?\nInstructions from: ([^\r\n]+)|The instructions changed:\r?\nInstructions from: ([^\r\n]+)|Instructions from: ([^\r\n]+)|The instructions from ([^\r\n]+?) (?:no longer apply\.|changed\. Here's the diff:))/g
+
+function splitInstructionFileSpans(text: string, home: string): ReadonlyArray<SystemSpan> {
+  const matches: Array<{ readonly offset: number; readonly path: string }> = []
+  INSTRUCTION_FILE_HEAD_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = INSTRUCTION_FILE_HEAD_RE.exec(text)) !== null) {
+    const filePath = match[1] ?? match[2] ?? match[3] ?? match[4] ?? ""
+    const offset = match[0].startsWith("\n\n") ? match.index + 2 : match.index
+    matches.push({ offset, path: filePath.trim() })
+  }
+  if (matches.length === 0) {
+    return [{ cat: "agents_local", label: "AGENTS.md update", detail: "mid-session delta", chars: text.length }]
+  }
+  const spans: SystemSpan[] = []
+  if (matches[0]!.offset > 0) {
+    spans.push({
+      cat: "agents_local",
+      label: "AGENTS.md update",
+      detail: "mid-session delta",
+      chars: matches[0]!.offset,
+    })
+  }
+  for (let i = 0; i < matches.length; i++) {
+    const current = matches[i]!
+    const end = matches[i + 1]?.offset ?? text.length
+    const isGlobal = isGlobalAgentsPath(current.path, home)
+    spans.push({
+      cat: isGlobal ? "agents_global" : "agents_local",
+      label: `${shortPath(current.path) || "AGENTS.md"} update`,
+      detail: isGlobal ? "global delta" : "dir-scoped delta",
+      chars: end - current.offset,
+    })
+  }
+  return spans
 }
 
 function emptyBucket(): MutableBucket {

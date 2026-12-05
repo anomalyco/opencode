@@ -524,6 +524,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           const read = SessionContextUsage.get({
             sessionID: ctx.params.sessionID,
             topItems: ctx.query.topItems,
+            includeText: ctx.query.includeText,
           }).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
           if (instances.live && !(yield* instances.live(info))) return { data: yield* read }
           return {

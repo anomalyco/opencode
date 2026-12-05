@@ -6,12 +6,14 @@ import { NonNegativeInt, optional } from "./schema.js"
 import { Session } from "./session.js"
 import { SessionMessage } from "./session-message.js"
 
+/** Category identifier for a context bucket (`"compaction"` represents the Checkpoint bucket). */
 export const BucketID = Schema.Literals([
   "codemode",
   "files",
   "shell",
   "agents",
   "media",
+  "compaction",
   "skills",
   "agents_global",
   "agents_local",
@@ -20,7 +22,10 @@ export const BucketID = Schema.Literals([
   "baseline",
   "reasoning",
   "chat",
-]).annotate({ identifier: "SessionContextUsage.BucketID" })
+]).annotate({
+  identifier: "SessionContextUsage.BucketID",
+  description: 'Context occupancy bucket identifier ("compaction" represents the Checkpoint bucket).',
+})
 export type BucketID = typeof BucketID.Type
 
 export const BucketGroup = Schema.Literals(["session", "setup"]).annotate({
@@ -86,6 +91,37 @@ export const Media = Schema.Struct({
 }).annotate({ identifier: "SessionContextUsage.Media" })
 export type Media = typeof Media.Type
 
+export const PromptSource = Schema.Literals(["live", "estimated"]).annotate({
+  identifier: "SessionContextUsage.PromptSource",
+})
+export type PromptSource = typeof PromptSource.Type
+
+export const PromptPart = Schema.Struct({
+  label: Schema.String,
+  source: Schema.String,
+  chars: NonNegativeInt,
+  tokens: NonNegativeInt,
+  text: Schema.String.pipe(optional),
+}).annotate({ identifier: "SessionContextUsage.PromptPart" })
+export type PromptPart = typeof PromptPart.Type
+
+export const Prompt = Schema.Struct({
+  available: Schema.Boolean,
+  source: PromptSource,
+  systemChars: NonNegativeInt,
+  systemTokens: NonNegativeInt,
+  toolChars: NonNegativeInt,
+  toolTokens: NonNegativeInt,
+  toolCount: NonNegativeInt,
+  system: Schema.Array(PromptPart),
+  tools: Schema.Array(PromptPart),
+}).annotate({
+  identifier: "SessionContextUsage.Prompt",
+  description:
+    "Assembled base system prompt parts and direct tool schema definitions (pre-hook baseTranscript). Verbatim text/JSON is populated when includeText=true.",
+})
+export type Prompt = typeof Prompt.Type
+
 export const BucketMeta = Schema.Struct({
   inTok: NonNegativeInt.pipe(optional),
   outTok: NonNegativeInt.pipe(optional),
@@ -146,6 +182,7 @@ export const Info = Schema.Struct({
   reasoningNativeBytes: NonNegativeInt,
   reasoningDroppedOnTurn: Schema.Boolean,
   media: Media,
+  prompt: Prompt,
   buckets: Schema.Array(Bucket),
   steps: Schema.Array(Step),
 }).annotate({ identifier: "SessionContextUsage.Info" })

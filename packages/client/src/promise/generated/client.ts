@@ -1190,7 +1190,7 @@ export function make(options: ClientOptions) {
             {
               method: "GET",
               path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/context/usage`,
-              query: { topItems: input["topItems"] },
+              query: { topItems: input["topItems"], includeText: input["includeText"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 404],
               empty: false,

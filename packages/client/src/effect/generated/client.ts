@@ -910,7 +910,7 @@ const EndpointExperimentalSessionContextUsage =
     preserveEffect<ExperimentalSessionContextUsageOutput>()(
       raw["session.contextUsage"]({
         params: { sessionID: input["sessionID"] },
-        query: { topItems: input["topItems"] },
+        query: { topItems: input["topItems"], includeText: input["includeText"] },
       }).pipe(
         Effect.mapError(mapClientError),
         Effect.map((value) => value.data),
