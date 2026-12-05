@@ -625,6 +625,10 @@ impl GroupView {
             // Only the Low summary keeps its line, as in TS (`toggle(event.currentTarget)`).
             inner.events.send(RowEvent::Toggled((kind == Kind::Activity).then_some(group)));
         }));
+        if level == 0 {
+            // Later than the header's, so both have this layout round's places.
+            inner.body.on_resize(bind!(inner, |inner, _, _| inner.events.send(RowEvent::Placed)));
+        }
         inner.header.on_hover(bind!(inner, |inner, _, hovered| {
             inner.hover.set(hovered);
             inner.paint_color();
