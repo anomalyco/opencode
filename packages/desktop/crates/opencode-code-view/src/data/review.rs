@@ -13,6 +13,7 @@ use serde_json::Value;
 /// A diff's file path as the folder's: the one `normalize_path`, owned by `opencode-search`.
 pub use opencode_search::file_rank::normalize_path;
 
+use crate::prepared::SentFileDiff;
 use crate::{DiffDocState, ExpandMode, PreparedDiffDoc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -95,6 +96,7 @@ pub struct ReviewFetchSpec {
 
 pub struct PreparedReview {
     pub diffs: PreparedDiffDoc,
+    pub cache_files: Vec<SentFileDiff>,
     pub meta: Vec<ReviewFileMeta>,
     pub listed: Vec<String>,
     pub tree: TreeModel<FileNode<ReviewFileMeta>>,
@@ -509,8 +511,10 @@ pub fn fetch_live_diff_only(server: &Server, spec: ReviewFetchSpec) -> FetchedDi
             active_path.as_deref(),
             spec.find_query,
         );
+        let cache_files = diffs.clone_files();
         PreparedReview {
             diffs,
+            cache_files,
             meta: parsed.meta,
             listed,
             tree,

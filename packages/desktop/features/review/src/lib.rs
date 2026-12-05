@@ -16,7 +16,8 @@ pub mod mobile;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use opencode_code_view::data::review::{FetchedDiffs, FetchedVcs, ReviewFileMeta, build_change_tree, collapsed_folders};
+use opencode_code_view::data::review::{FetchedDiffs, FetchedVcs, PreparedReview, ReviewFileMeta, build_change_tree, collapsed_folders};
+use opencode_code_view::prepared::{SentFileDiff, drop_off_ui};
 use opencode_code_view::{DiffDocState, ExpandMode};
 use opencode_kit::client::Server;
 use opencode_kit::wire_error::WireError;
@@ -186,18 +187,140 @@ impl SessionReview {
     /// Resets a session's diff state when switching to an uncached mode so the previous mode's
     /// rows do not linger while the new mode loads.
     pub(crate) fn clear_for_mode_switch(&mut self) {
-        self.meta.clear();
-        self.listed.clear();
-        self.folders.clear();
-        self.tree = TreeModel::new().key("review-tree");
-        self.diffs = DiffDocState::default();
-        self.narrow = mobile::NarrowReview::default();
+        let old_meta = std::mem::take(&mut self.meta);
+        let old_listed = std::mem::take(&mut self.listed);
+        let old_folders = std::mem::take(&mut self.folders);
+        let old_tree = std::mem::replace(&mut self.tree, TreeModel::new().key("review-tree"));
+        let old_diffs = std::mem::take(&mut self.diffs);
+        let old_narrow = std::mem::take(&mut self.narrow);
+        if !old_diffs.files().is_empty() || !old_meta.is_empty() {
+            drop_off_ui((old_diffs.into_prepared(), old_meta, old_listed, old_tree, old_folders, old_narrow.into_prepared()));
+        }
         self.root_count = 0;
         self.active_path = None;
         self.highlighted_filter_path = None;
         self.pending_focus = None;
         self.load.restart();
         self.stamp += 1;
+    }
+
+    /// Installs a freshly fetched `PreparedReview` onto `self`, or skips swapping state and
+    /// bumping `stamp` when identical. Displaced state is dropped off the UI thread.
+    pub(crate) fn apply_prepared(
+        &mut self,
+        mut prepared: PreparedReview,
+        target: (ChangeMode, u64, bool, bool),
+        branches: (Option<String>, Option<String>),
+        view: (DiffMode, ExpandMode, bool),
+    ) -> AppliedPrepared {
+        let (mode, revision, no_git, cacheable) = target;
+        let (branch_current, branch_default) = branches;
+        let (diff_mode, expand_mode, wrap) = view;
+        if self.matches_prepared(&prepared, mode, no_git, (&branch_current, &branch_default), view) {
+            let load_focus = self.load.landed(mode, revision, no_git);
+            let focus = self.pending_focus.take().or(load_focus);
+            let cache = cacheable.then(|| CachedReview {
+                files: std::mem::take(&mut prepared.cache_files),
+                meta: std::mem::take(&mut prepared.meta),
+                listed: std::mem::take(&mut prepared.listed),
+                folders: std::mem::take(&mut prepared.folders),
+                count: prepared.count,
+                no_git,
+                branch_current,
+                branch_default,
+                seq: 0,
+            });
+            drop_off_ui(prepared);
+            return AppliedPrepared { changed: false, reopen: Vec::new(), cache, focus };
+        }
+        self.branch_current = branch_current.clone();
+        self.branch_default = branch_default.clone();
+        let reopen: Vec<String> = prepared.folders.iter().filter(|p| self.tree.is_expanded(p)).cloned().collect();
+        self.generation += 1;
+        let mut next_diffs = prepared.diffs.into_state();
+        next_diffs.set_viewport([0.0, 0.0, self.diffs.view_width(), 0.0]);
+        next_diffs.carry_find_from(&self.diffs);
+        next_diffs.set_mode(diff_mode);
+        next_diffs.set_expand_mode(expand_mode);
+        next_diffs.keep_keys_rev(&self.diffs);
+        let folders_list = prepared.folders.clone();
+        let old_folders = std::mem::replace(
+            &mut self.folders,
+            prepared.folders.into_iter().map(|p| (p, folders::Listing::default())).collect(),
+        );
+        self.root_count = prepared.count;
+        let old_meta = std::mem::replace(&mut self.meta, prepared.meta);
+        let old_listed = std::mem::replace(&mut self.listed, prepared.listed);
+        let old_tree = std::mem::replace(&mut self.tree, prepared.tree);
+        let old_diffs = std::mem::replace(&mut self.diffs, next_diffs);
+        let mut next_narrow = mobile::NarrowReview::from_prepared(prepared.narrow);
+        next_narrow.set_wrap(wrap);
+        let old_narrow = std::mem::replace(&mut self.narrow, next_narrow);
+        self.active_path = prepared.active_path;
+        self.stamp += 1;
+        let cache = if cacheable {
+            Some(CachedReview {
+                files: prepared.cache_files,
+                meta: self.meta.clone(),
+                listed: self.listed.clone(),
+                folders: folders_list,
+                count: prepared.count,
+                no_git,
+                branch_current,
+                branch_default,
+                seq: 0,
+            })
+        } else {
+            if !prepared.cache_files.is_empty() {
+                drop_off_ui(prepared.cache_files);
+            }
+            None
+        };
+        if !old_diffs.files().is_empty() || !old_meta.is_empty() {
+            drop_off_ui((
+                old_diffs.into_prepared(),
+                old_meta,
+                old_listed,
+                old_tree,
+                old_folders,
+                old_narrow.into_prepared(),
+            ));
+        }
+        let load_focus = self.load.landed(mode, revision, no_git);
+        let focus = self.pending_focus.take().or(load_focus);
+        AppliedPrepared { changed: true, reopen, cache, focus }
+    }
+
+    /// Whether a freshly fetched `PreparedReview` is identical to this session's landed state
+    /// (load readiness/no-vcs, branches, counts, active file, metadata, untracked folders, wrap,
+    /// diff modes, hunk contents, sole sides, and full texts).
+    fn matches_prepared(
+        &self,
+        prepared: &PreparedReview,
+        mode: ChangeMode,
+        no_git: bool,
+        branches: (&Option<String>, &Option<String>),
+        view: (DiffMode, ExpandMode, bool),
+    ) -> bool {
+        let same_load = if no_git {
+            matches!(self.load, Load::NoVcs { mode: m, .. } if m == mode)
+        } else {
+            matches!(self.load, Load::Ready { mode: m, .. } if m == mode)
+        };
+        same_load
+            && self.branch_current == *branches.0
+            && self.branch_default == *branches.1
+            && self.root_count == prepared.count
+            && self.active_path == prepared.active_path
+            && !self.narrow.wraps_otherwise(view.2)
+            && self.meta == prepared.meta
+            && self.listed == prepared.listed
+            && self.folders.len() == prepared.folders.len()
+            && prepared.folders.iter().all(|p| {
+                matches!(self.folders.get(p), Some(folders::Listing::Unopened))
+                    && !self.tree.is_expanded(p)
+            })
+            && prepared.diffs.matches_state(&self.diffs, view.0, view.1)
     }
 
     /// Hydrates this session from a cached diff snapshot so reopen, same-directory session
@@ -219,7 +342,8 @@ impl SessionReview {
             .or_else(|| cached.branch_default.clone());
         self.root_count = cached.count;
         self.folders = cached.folders.iter().map(|p| (p.clone(), folders::Listing::default())).collect();
-        self.land(cached.files.clone(), cached.meta.clone(), cached.listed.clone(), diff_mode, expand_mode, wrap);
+        let files = cached.files.iter().map(|f| f.clone().into_diff().0).collect();
+        self.land(files, cached.meta.clone(), cached.listed.clone(), diff_mode, expand_mode, wrap);
         let no_git = vcs.map_or(cached.no_git, |v| v.lacks_provider && cached.count == 0);
         // Revision 0 marks the hydrated state ready to paint immediately while keeping it older
         // than `ReviewPane.revision` (>= 1) so `ensure_session` still refreshes in the background.
@@ -362,11 +486,18 @@ impl ReviewCacheKey {
     }
 }
 
+pub(crate) struct AppliedPrepared {
+    pub(crate) changed: bool,
+    pub(crate) reopen: Vec<String>,
+    pub(crate) cache: Option<CachedReview>,
+    pub(crate) focus: Option<(String, Option<Anchor>)>,
+}
+
 /// Last landed diff snapshot for one [`ReviewCacheKey`], used to paint reopen, same-directory
 /// session switches, and mode switches immediately while refreshing in the background.
 #[derive(Clone)]
 pub struct CachedReview {
-    pub files: Vec<FileDiff>,
+    pub files: Vec<SentFileDiff>,
     pub meta: Vec<ReviewFileMeta>,
     pub listed: Vec<String>,
     pub folders: Vec<String>,
@@ -462,12 +593,15 @@ impl ReviewPane {
     pub(crate) fn store_cache(&mut self, key: ReviewCacheKey, mut entry: CachedReview) {
         self.cache_seq += 1;
         entry.seq = self.cache_seq;
-        self.cache.insert(key, entry);
+        if let Some(replaced) = self.cache.insert(key, entry) {
+            drop_off_ui(replaced);
+        }
         while self.cache.len() > REVIEW_CACHE_CAP {
-            if let Some(oldest) = self.cache.iter().min_by_key(|(_, v)| v.seq).map(|(k, _)| k.clone()) {
-                self.cache.remove(&oldest);
-            } else {
+            let Some(oldest) = self.cache.iter().min_by_key(|(_, v)| v.seq).map(|(k, _)| k.clone()) else {
                 break;
+            };
+            if let Some(evicted) = self.cache.remove(&oldest) {
+                drop_off_ui(evicted);
             }
         }
     }
@@ -475,10 +609,19 @@ impl ReviewPane {
     /// Drops cached diffs and VCS records for sessions and directories no open tab or route keeps
     /// (`App::rest`), keeping memory bounded when windows rest.
     pub fn prune_cache(&mut self, keep_sessions: &HashSet<&str>, keep_dirs: &HashSet<String>) {
-        self.cache.retain(|k, _| match k {
-            ReviewCacheKey::Turn { session_id, .. } => keep_sessions.contains(session_id.as_str()),
-            ReviewCacheKey::Vcs { directory, .. } => keep_dirs.contains(directory),
-        });
+        let drop_keys: Vec<ReviewCacheKey> = self
+            .cache
+            .keys()
+            .filter(|k| match k {
+                ReviewCacheKey::Turn { session_id, .. } => !keep_sessions.contains(session_id.as_str()),
+                ReviewCacheKey::Vcs { directory, .. } => !keep_dirs.contains(directory),
+            })
+            .cloned()
+            .collect();
+        let evicted: Vec<CachedReview> = drop_keys.into_iter().filter_map(|k| self.cache.remove(&k)).collect();
+        if !evicted.is_empty() {
+            drop_off_ui(evicted);
+        }
         self.vcs_cache.retain(|(_, dir), _| keep_dirs.contains(dir));
         self.waiting.retain(|sid| self.sessions.contains_key(sid));
     }

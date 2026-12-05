@@ -296,7 +296,8 @@ fn build_band_keys(
 /// `Send` representation of [`rune_kit::diff::FileDiff`] after [`DiffDocState`]
 /// has extracted `full_texts`, so a [`PreparedDiffDoc`] built on a worker crosses to the UI
 /// thread without copying hunks.
-pub(crate) struct SentFileDiff {
+#[derive(Clone, PartialEq)]
+pub struct SentFileDiff {
     old_path: Option<String>,
     new_path: Option<String>,
     status: rune_kit::diff::FileStatus,
@@ -324,7 +325,7 @@ impl SentFileDiff {
         }
     }
 
-    fn into_diff(self) -> (rune_kit::diff::FileDiff, Option<rune_kit::diff::Side>) {
+    pub fn into_diff(self) -> (rune_kit::diff::FileDiff, Option<rune_kit::diff::Side>) {
         let mut f = rune_kit::diff::FileDiff::between(self.old_path, self.new_path, "", "");
         f.status = self.status;
         f.similarity = self.similarity;
@@ -333,6 +334,17 @@ impl SentFileDiff {
         f.binary = self.binary;
         f.hunks = self.hunks;
         (f, self.sole)
+    }
+
+    fn matches_diff(&self, other: &rune_kit::diff::FileDiff) -> bool {
+        self.old_path == other.old_path
+            && self.new_path == other.new_path
+            && self.status == other.status
+            && self.similarity == other.similarity
+            && self.old_mode == other.old_mode
+            && self.new_mode == other.new_mode
+            && self.binary == other.binary
+            && self.hunks == other.hunks
     }
 }
 
@@ -363,6 +375,32 @@ pub struct PreparedDiffDoc {
 }
 
 impl PreparedDiffDoc {
+    pub(crate) fn clone_files(&self) -> Vec<SentFileDiff> {
+        self.files.clone()
+    }
+
+    /// Whether `self` carries the same diff files, sole sides, full texts, and view modes as
+    /// `current`, so an unchanged live refresh can skip swapping state and bumping `stamp`.
+    pub fn matches_state(
+        &self,
+        current: &DiffDocState,
+        diff_mode: rune_kit::diff::DiffMode,
+        expand_mode: ExpandMode,
+    ) -> bool {
+        current.mode == diff_mode
+            && current.expand_mode == expand_mode
+            && self.only == current.only
+            && self.files.len() == current.files.len()
+            && self.files.len() == current.sole_sides.len()
+            && self.files.iter().zip(&current.sole_sides).all(|(a, &sole)| a.sole == sole)
+            && self.files.iter().zip(&current.files).all(|(a, b)| a.matches_diff(b))
+            && self.full_texts.len() == current.full_texts.len()
+            && self
+                .full_texts
+                .iter()
+                .all(|(k, v)| current.full_texts.get(k).is_some_and(|c| c.text() == v.text()))
+    }
+
     pub(crate) fn from_state(mut s: DiffDocState) -> Self {
         let files = std::mem::take(&mut s.files)
             .into_iter()

@@ -340,7 +340,7 @@ fn light<S: TimelineHost>(s: &S, p: &Pal, start: f64, end: bool) -> El {
         .h_full()
         .linear_gradient(if end { -FRAC_PI_2 } else { FRAC_PI_2 }, [(0.0, clear), (PEAK, peak), (1.0, clear)])
         .looping(slide);
-    el().key("light").absolute(0.0, 0.0).w_full().h_full().cycle(cycle(start, light_stops())).transition(fade_out(0.36)).child(beam)
+    el().key("light").absolute(0.0, 0.0).w_full().h_full().cycle(cycle(start, light_stops())).a11y_hidden().transition(fade_out(0.36)).child(beam)
 }
 
 /// "Compact" with its ending: "ing" rolls up and out, then "ed" rolls up into its place, in a box
@@ -385,6 +385,7 @@ fn quiet_label<S: TimelineHost>(s: &S, p: &Pal, running: bool, open: bool, start
             .key("glint")
             .absolute(0.0, 0.0)
             .cycle(cycle(start, glint_stops()))
+            .a11y_hidden()
             .transition(fade_out(0.2))
             .child(text(stem).font(UI).color(p.muted))
             .child(el().w(ending_w).h(16.0).child(text(ing).font(UI).color(p.muted).absolute(0.0, 0.0)));
