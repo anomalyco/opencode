@@ -3,6 +3,16 @@
 use opencode_ui::palette::{pal, token};
 use rune::Color;
 
+/// Decodes straight-alpha 8-bit sRGB channels into a linear [`rune::Color`].
+pub fn srgb_rgba8([r, g, b, a]: [u8; 4]) -> Color {
+    Color {
+        r: rune::color::srgb_decode(f32::from(r) / 255.0),
+        g: rune::color::srgb_decode(f32::from(g) / 255.0),
+        b: rune::color::srgb_decode(f32::from(b) / 255.0),
+        a: f32::from(a) / 255.0,
+    }
+}
+
 /// The contract's semantic tokens, as this app paints them (and `text`, `selected`, the names
 /// rune-psychoscript itself asks for: the default text and a selected row's fill). The text scale is
 /// Desktop's: `text-strong` .. `text-weaker` its `text-*` tokens (what plugin views such as

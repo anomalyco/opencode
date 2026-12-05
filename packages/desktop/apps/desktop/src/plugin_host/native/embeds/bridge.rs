@@ -61,25 +61,14 @@ const MAX_CAPTURE_PIXEL_BYTES: usize = 64 * 1024 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
 const MSG_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Resolves an embed's optional `ColorSpec` into a `rune::Color` for the active color scheme.
+/// Resolves an embed's optional `ColorSpec` into a linear `rune::Color` for the active color scheme.
 pub fn resolve_bg_color(spec: ColorSpec, dark: bool) -> rune::Color {
     match spec {
         ColorSpec::Token(tok) => {
             crate::plugin_host::vm::palette(tok.as_str(), dark).unwrap_or_else(|| crate::palette::pal(dark).bg_base)
         }
-        ColorSpec::Rgba([r, g, b, a]) => rune::Color {
-            r: f32::from(r) / 255.0,
-            g: f32::from(g) / 255.0,
-            b: f32::from(b) / 255.0,
-            a: f32::from(a) / 255.0,
-        },
+        ColorSpec::Rgba(rgba) => opencode_plugin_runtime::theme::srgb_rgba8(rgba),
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn color_to_css(c: rune::Color) -> String {
-    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b), byte(c.a))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -117,7 +106,7 @@ pub fn dispatch_remove_css(app: &mut App, tab_id: u64, css_key: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn dispatch_background_color(app: &mut App, tab_id: u64, color: ColorSpec) {
     let dark = app.plugins.dark.get();
-    let css = color_to_css(resolve_bg_color(color, dark));
+    let css = resolve_bg_color(color, dark).hex();
     let Ok(css_js) = serde_json::to_string(&css) else { return };
     let expr = format!(
         "(() => {{            const bg = {css_js};            if (document.documentElement && !document.documentElement.style.backgroundColor) {{                document.documentElement.style.backgroundColor = bg;            }}            return true;        }})()"

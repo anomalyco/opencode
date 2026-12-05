@@ -605,6 +605,20 @@ for (const m of allTracked.filter((f) => /^(apps|crates|features)\/[^/]+\/Cargo\
   }
 }
 
+// ── Prevent hand-rolled linear rune::Color -> #RRGGBB[AA] hex formatting ──────
+{
+  const rawHexColor = /format!\(\s*"#\{:02[xX]\}\{:02[xX]\}\{:02[xX]\}(?:\{:02[xX]\})?"[^;\n]*\.[rgb]\b/g;
+  for (const f of allTracked.filter((p) => p.endsWith(".rs") && /^(apps|crates|features)\//.test(p))) {
+    const code = stripRust(readText(f));
+    let m;
+    while ((m = rawHexColor.exec(code)) !== null) {
+      if (m[0].includes("srgb_encode")) continue;
+      const line = code.slice(0, m.index).split("\n").length;
+      errors.push(`${f}:${line}: do not format rune::Color linear channels directly into #hex; call Color::hex() instead`);
+    }
+  }
+}
+
 // ── Report ────────────────────────────────────────────────────────────────────
 
 for (const n of notes) console.log(`  NOTE   ${n}`);

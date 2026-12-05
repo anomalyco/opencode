@@ -451,14 +451,17 @@ pub(super) fn build_theme(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsR
         let color = arg_str(ctx, args, 0)?;
         let dark = with_app("Theme.Resolve", |app| Ok(app.plugins.dark.get()))?;
         let c = if color.starts_with('#') {
-            rune::color::hex(&color)
+            match opencode_plugin_spec::ColorSpec::parse(&color) {
+                Some(opencode_plugin_spec::ColorSpec::Rgba(rgba)) => {
+                    Some(opencode_plugin_runtime::theme::srgb_rgba8(rgba))
+                }
+                _ => None,
+            }
         } else {
             crate::plugin_host::vm::palette(&color, dark)
         };
         let c = c.unwrap_or(rune::Color::TRANSPARENT);
-        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let hex = format!("#{:02x}{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b), byte(c.a));
-        Ok(ctx.new_str(&hex))
+        Ok(ctx.new_str(&c.hex()))
     });
     method(ctx, obj, "Font", |ctx, args| {
         let family = arg_str(ctx, args, 0)?;
