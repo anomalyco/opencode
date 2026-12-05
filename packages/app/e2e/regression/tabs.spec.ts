@@ -2032,6 +2032,37 @@ test("⌘W in the side panel closes its last New tab with the panel, and only th
   await expect(alphaTab).toHaveCount(0)
 })
 
+test("the Windows titlebar stays at the safe-area origin in both app directions", async ({ page }) => {
+  await mockWorkspace(page, { name: "WindowsTitlebarDirection", sessions: [] })
+
+  for (const direction of ["ltr", "rtl"] as const) {
+    await page.goto(
+      `/e2e/utils/windows-menu.html?${new URLSearchParams({ server: SERVER, direction })}`,
+    )
+    await expect(page.locator("html")).toHaveAttribute("dir", direction)
+
+    const header = page.locator('[data-slot="titlebar-v2"]')
+    await expect(header).toBeVisible()
+
+    await expect
+      .poll(() =>
+        header.evaluate((element) => {
+          const computed = getComputedStyle(element)
+
+          return {
+            marginLeft: computed.marginLeft,
+            marginRight: computed.marginRight,
+          }
+        }),
+      )
+      .toEqual({ marginLeft: "0px", marginRight: expect.stringContaining("px") })
+
+    // In the browser fixture there is no Window Controls Overlay, so `titlebar-area-x` falls back to zero and the
+    // auto right margin must place the header at the left edge in both directions.
+    await expect.poll(() => header.evaluate((element) => Math.round(element.getBoundingClientRect().left))).toBe(0)
+  }
+})
+
 // Windows has no native menu bar: the titlebar menu owns Paste, which only the desktop edit action can perform.
 test("the Windows titlebar menu pastes through the desktop edit action", async ({ page }) => {
   await mockWorkspace(page, { name: "WindowsMenu", sessions: [] })
