@@ -136,6 +136,13 @@ Serve the manifest as JSON with status 200.
 When both `config` and `remote_config` are set, the remote config overrides matching settings. A manifest without
 `auth` is rejected, and `opencode auth login` fails with `No authentication method found`.
 
+The manifest is public, so anyone can read `config`. Most setups only need `config`: the gateway URL and policies
+aren't secret, and `{env:NAME}` fills in each developer's credential. Use `remote_config` when the config itself is
+private or differs per developer or team, since OpenCode fetches it with the developer's credential.
+
+The manifest and remote config change OpenCode's configuration on every machine that logs in, and the credential is
+sent to `remote_config.url`. Serve both over HTTPS from servers you control.
+
 ### Credentials
 
 OpenCode runs `auth.command` directly, without a shell or a terminal, so the command can't prompt for input.
