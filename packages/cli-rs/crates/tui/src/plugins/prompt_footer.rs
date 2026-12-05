@@ -1,10 +1,8 @@
 //! Prompt footer for session activity, hints, and status.
 
 use opencode_plugin::abi::interact::{Event, Handled};
-use opencode_plugin::abi::v2::{Node, Place, Surface};
-use opencode_plugin::abi::{
-    self, Absolute, Changed, Click, Layout, Placement, PromptInput, SlotInput, Span, Width, Wrap,
-};
+use opencode_plugin::abi::v2::{ContentRef, MountId, Node, Place, Source, Surface, SurfaceInput};
+use opencode_plugin::abi::{self, Absolute, Click, Layout, Placement, PromptInput, SlotInput, Span, Width, Wrap};
 use opencode_plugin::slot;
 use unicode_width::UnicodeWidthStr;
 
@@ -60,10 +58,11 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
     let hovered = Rc::new(Cell::new(false));
     let tip = hovered.clone();
     let footer: RefCell<Footer> = RefCell::default();
+    let pies: RefCell<Option<Pies>> = RefCell::default();
     let surface = Surface::new("footer", Place::Slot(Placement::append(slot::PROMPT_FOOTER)), move |cx| {
-        const NONE: SlotInput = SlotInput { session_id: None, prompt: None, width: 0, height: 0 };
-        let input = cx.input.slot.as_ref().unwrap_or(&NONE);
-        footer.borrow_mut().render(cx.read, input, &cx.input.changed, &shown, &open, tip.get())
+        let (read, surface) = (cx.read, cx.input);
+        let pies = Pies::sync(&mut pies.borrow_mut(), cx, Glyphs::read(read));
+        footer.borrow_mut().render(read, surface, &shown, &open, tip.get(), pies.as_deref())
     })
     .mounts()
     .on({
@@ -153,6 +152,8 @@ struct Model {
     hovered: bool,
     /// How the ring is drawn.
     glyphs: Glyphs,
+    /// The pixel pie of the context's percent, in place of the ring's glyph.
+    pie: Option<ContentRef>,
 }
 
 /// The glyph set the ring is drawn with.
@@ -161,20 +162,28 @@ enum Glyphs {
     #[default]
     Quarters,
     Slices,
+    /// A pixel pie of a cell this many pixels wide and tall; quarters wherever no image shows.
+    Pixels(u16, u16),
 }
 
 impl Glyphs {
     fn read(read: &dyn abi::Read) -> Self {
-        match read.setting(RING_STYLE).as_ref().and_then(serde_json::Value::as_str) {
-            Some("slices") => Glyphs::Slices,
-            _ => Glyphs::Quarters,
+        let setting = read.setting(RING_STYLE);
+        let cell = |value: &serde_json::Value| Some((value.get(0)?.as_u64()? as u16, value.get(1)?.as_u64()? as u16));
+        match setting.as_ref() {
+            Some(value) if value.as_str() == Some("slices") => Glyphs::Slices,
+            Some(value) => match value.get("pixels").and_then(cell) {
+                Some((width, height)) => Glyphs::Pixels(width, height),
+                None => Glyphs::Quarters,
+            },
+            None => Glyphs::Quarters,
         }
     }
 
     /// The glyph for `percent`, rounded to the nearest step the set has.
     fn glyph(self, percent: i64) -> char {
         match self {
-            Glyphs::Quarters => ring(percent),
+            Glyphs::Quarters | Glyphs::Pixels(..) => ring(percent),
             Glyphs::Slices => SLICES[((percent.clamp(0, 100) * 8 + 50) / 100) as usize],
         }
     }
@@ -191,12 +200,14 @@ impl Footer {
     fn render(
         &mut self,
         read: &dyn abi::Read,
-        input: &SlotInput,
-        changed: &Changed,
+        surface: &SurfaceInput,
         goals: &Goals,
         sidebars: &Sidebars,
         hovered: bool,
+        pies: Option<&[ContentRef]>,
     ) -> Node {
+        const NONE: SlotInput = SlotInput { session_id: None, prompt: None, width: 0, height: 0 };
+        let (input, changed) = (surface.slot.as_ref().unwrap_or(&NONE), &surface.changed);
         let same = |last: &SlotInput| last.session_id == input.session_id && last.prompt == input.prompt;
         let fresh = changed.all || !self.input.as_ref().is_some_and(same);
         if fresh {
@@ -243,6 +254,14 @@ impl Footer {
             cost: quiet && read.setting(COST) == Some(serde_json::Value::Bool(true)),
             hovered: quiet && hovered,
             glyphs: Glyphs::read(read),
+            // The pie takes the tokens' colour, lit on hover, and the percent's role near full.
+            pie: pies.zip(self.printed.and_then(|(usage, _)| usage?.percent)).map(|(pies, percent)| {
+                let role = match role(percent) {
+                    Some(role) => PIE_ROLES.iter().position(|known| *known == role).unwrap_or(0),
+                    None => usize::from(quiet && hovered),
+                };
+                pies[role * 101 + percent.clamp(0, 100) as usize]
+            }),
         };
         if !fresh && self.shown.as_ref() == Some(&model) {
             return kept(ROOT);
@@ -343,8 +362,27 @@ fn view(model: &Model, session: &str) -> Node {
             }
             // A click floats the sidebar over the transcript; the key docks it.
             let toggle = Click::command("session.sidebar.toggle").input("float");
-            let indicator = text(numbers).with_id(INDICATOR).hover_events();
-            status.push(indicator.fg("text.muted").hover_fg("text.base").on_click(toggle));
+            // A pixel pie takes the ring glyph's cell; the sidebar's ring-only state keeps the glyph.
+            match model.pie.filter(|_| !model.sidebar && numbers.len() > 1) {
+                Some(pie) => {
+                    let cell = Layout {
+                        width: Some(Width::Cells(1)),
+                        height: Some(Width::Cells(1)),
+                        shrink: Some(false),
+                        ..Layout::default()
+                    };
+                    // The pie and the tokens light together, so the hover is the row's.
+                    let image = Node::image(Source::Content(pie)).layout(cell);
+                    let rest = text(numbers[1..].to_vec()).fg(if model.hovered { "text.base" } else { "text.muted" });
+                    let hover = opencode_plugin::abi::interact::Interact { hover_events: true, ..Default::default() };
+                    let row = Node::row(vec![image, rest]).with_id(INDICATOR).interact(hover);
+                    status.push(row.on_click(toggle));
+                }
+                None => {
+                    let indicator = text(numbers).with_id(INDICATOR).hover_events();
+                    status.push(indicator.fg("text.muted").hover_fg("text.base").on_click(toggle));
+                }
+            }
             if let (true, Some((usage, cost))) = (model.hovered, model.usage) {
                 status.push(tip(words(usage, cost)));
             }
@@ -516,6 +554,137 @@ fn layout(width: i64, usage: &[String], shortcuts: &[String]) -> (bool, bool) {
         return (false, true);
     }
     (false, false)
+}
+
+/// The colours a pixel pie is drawn in: the tokens' at rest and on hover, then the percent's near full and full.
+const PIE_ROLES: [&str; 4] = ["text.muted", "text.base", "text.feedback.warning.base", "text.feedback.error.base"];
+
+/// The 101 pixel pies of one cell size in each of [`PIE_ROLES`], given to the host once per mount, so a new percent
+/// or colour shows at once.
+struct Pies {
+    mount: MountId,
+    key: (u16, u16, Vec<abi::Rgba>, Option<abi::Rgba>),
+    refs: Rc<[ContentRef]>,
+}
+
+impl Pies {
+    /// The pies for `glyphs` in the indicator's colour, made again when the mount, the cell or the colour changes;
+    /// `None` while no pixel pie shows.
+    fn sync(
+        pies: &mut Option<Pies>,
+        cx: &mut opencode_plugin::abi::v2::View<'_>,
+        glyphs: Glyphs,
+    ) -> Option<Rc<[ContentRef]>> {
+        let Glyphs::Pixels(width, height) = glyphs else {
+            if let Some(old) = pies.take().filter(|old| old.mount == *cx.mount) {
+                old.refs.iter().for_each(|handle| cx.release(*handle));
+            }
+            return None;
+        };
+        let colors: Vec<abi::Rgba> = PIE_ROLES.iter().map(|role| cx.read.color(role)).collect::<Option<_>>()?;
+        // OpenTUI clears an image's cell to the terminal's own background; an opaque page colour is drawn into the
+        // pie so the cell matches the text beside it.
+        let page = cx.read.color("background.base").filter(|page| page.a == 255);
+        let key = (width, height, colors.clone(), page);
+        let current = pies.as_ref().is_some_and(|pies| pies.mount == *cx.mount && pies.key == key && !cx.input.full);
+        if !current {
+            if let Some(old) = pies.take().filter(|old| old.mount == *cx.mount && !cx.input.full) {
+                old.refs.iter().for_each(|handle| cx.release(*handle));
+            }
+            let refs: Rc<[ContentRef]> = colors
+                .iter()
+                .flat_map(|color| (0..=100).map(move |percent| (*color, percent)))
+                .map(|(color, percent)| cx.content(pie_png(width, height, color, page, percent)))
+                .collect();
+            *pies = Some(Pies { mount: cx.mount.clone(), key, refs });
+        }
+        pies.as_ref().map(|pies| pies.refs.clone())
+    }
+}
+
+/// A PNG of the context pie at `percent` in a `width` × `height` cell: an outline ring and the sector inside it from
+/// 12 o'clock, clockwise, as ◔ draws it, in `color` on `page` or a transparent background, anti-aliased by 4×4
+/// samples.
+fn pie_png(width: u16, height: u16, color: abi::Rgba, page: Option<abi::Rgba>, percent: i64) -> Vec<u8> {
+    let (w, h) = (f64::from(width), f64::from(height));
+    let radius = w.min(h) * 0.45;
+    let stroke = (radius * 0.22).max(1.0);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let sweep = percent.clamp(0, 100) as f64 / 100.0 * std::f64::consts::TAU;
+    let mut rgba = Vec::with_capacity(usize::from(width) * usize::from(height) * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let mut inside = 0;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let dx = f64::from(x) + (f64::from(sx) + 0.5) / 4.0 - cx;
+                    let dy = f64::from(y) + (f64::from(sy) + 0.5) / 4.0 - cy;
+                    let distance = (dx * dx + dy * dy).sqrt();
+                    let angle = dx.atan2(-dy).rem_euclid(std::f64::consts::TAU);
+                    let ring = distance <= radius && distance > radius - stroke;
+                    let sector = distance <= radius - stroke && angle < sweep;
+                    inside += u32::from(ring || sector);
+                }
+            }
+            let alpha = u32::from(color.a) * inside / 16;
+            match page {
+                Some(page) => {
+                    let mix = |fg: u8, bg: u8| ((u32::from(fg) * alpha + u32::from(bg) * (255 - alpha)) / 255) as u8;
+                    rgba.extend([mix(color.r, page.r), mix(color.g, page.g), mix(color.b, page.b), 255]);
+                }
+                None => rgba.extend([color.r, color.g, color.b, alpha as u8]),
+            }
+        }
+    }
+    png(u32::from(width), u32::from(height), &rgba)
+}
+
+/// An RGBA image as an uncompressed PNG: zlib with stored deflate blocks, which every decoder reads.
+fn png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    fn crc(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 { 0xEDB8_8320 ^ (crc >> 1) } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend((data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend(kind);
+        out.extend(data);
+        let sum = crc(&out[start..]);
+        out.extend(sum.to_be_bytes());
+    }
+    let row = width as usize * 4;
+    let raw: Vec<u8> = rgba.chunks(row).flat_map(|line| std::iter::once(0).chain(line.iter().copied())).collect();
+    let mut zlib = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (index, block) in blocks.iter().enumerate() {
+        zlib.push(u8::from(index + 1 == blocks.len()));
+        let length = block.len() as u16;
+        zlib.extend(length.to_le_bytes());
+        zlib.extend((!length).to_le_bytes());
+        zlib.extend(*block);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in &raw {
+        a = (a + u32::from(*byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    zlib.extend(((b << 16) | a).to_be_bytes());
+    let mut header = Vec::new();
+    header.extend(width.to_be_bytes());
+    header.extend(height.to_be_bytes());
+    header.extend([8, 6, 0, 0, 0]);
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut out, b"IHDR", &header);
+    chunk(&mut out, b"IDAT", &zlib);
+    chunk(&mut out, b"IEND", &[]);
+    out
 }
 
 #[cfg(test)]

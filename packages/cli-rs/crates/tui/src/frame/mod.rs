@@ -380,7 +380,27 @@ pub(crate) fn context_ring(tui: &Tui) -> Value {
     let chosen = tui.config().info.session.as_ref().and_then(|session| session.context_ring);
     match chosen.unwrap_or(ContextRing::Quarters) {
         ContextRing::Slices => json!("slices"),
-        _ => json!("quarters"),
+        // A pixel pie needs kitty graphics outside a multiplexer, which OpenTUI places only there, and the cell's
+        // size in pixels to draw it at.
+        ContextRing::Pixels => {
+            use opentui::native::{CapabilityFlags, Multiplexer};
+            let session = tui.app.session();
+            let graphics = session.capabilities().is_ok_and(|capabilities| {
+                capabilities.flags.contains(CapabilityFlags::KITTY_GRAPHICS)
+                    && capabilities.multiplexer == Multiplexer::None
+            });
+            let (columns, rows) = tui.app.size();
+            let cell = session
+                .resolution()
+                .filter(|_| columns > 0 && rows > 0)
+                .map(|(width, height)| (width / u32::from(columns), height / u32::from(rows)))
+                .filter(|(width, height)| (1..=256).contains(width) && (1..=256).contains(height));
+            match cell.filter(|_| graphics) {
+                Some((width, height)) => json!({ "pixels": [width, height] }),
+                None => json!("quarters"),
+            }
+        }
+        ContextRing::Quarters => json!("quarters"),
     }
 }
 
