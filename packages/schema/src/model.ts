@@ -99,9 +99,8 @@ const kindOf = (type: string) => (type === "application/pdf" ? "pdf" : type.spli
 const isMime = (item: string) => item.includes("/") && ["text", "image", "audio", "video", "pdf"].includes(kindOf(item))
 
 /**
- * Lists the kind (`image`, `pdf`) of every exact MIME type just before it, so `includes("image")` keeps working:
- * `["text", "image/png", "application/pdf"]` becomes `["text", "image", "image/png", "pdf", "application/pdf"]`. Given the
- * list before an edit, a kind the edit removed stays removed, along with its MIME types, unless the edit added one.
+ * Puts each MIME type's kind before it (`["image/png"]` becomes `["image", "image/png"]`). A kind an edit removed from
+ * `previous` stays removed with its MIME types, unless the edit added one.
  */
 export function withKinds(list: ReadonlyArray<string>, previous: ReadonlyArray<string> = []) {
   const removed = (kind: string) =>
@@ -120,13 +119,7 @@ export function withKinds(list: ReadonlyArray<string>, previous: ReadonlyArray<s
   ]
 }
 
-/** The list without exact MIME types, as API responses return it by default. */
-export const kinds = (list: ReadonlyArray<string>) => list.filter((item) => !isMime(item))
-
-/**
- * Whether a capability list accepts `type`. A kind (`image`) must be listed. A MIME type (`image/gif`) needs its kind,
- * and must itself be listed when the list names any MIME type of that kind.
- */
+/** A MIME type needs its kind listed, and itself too when any MIME type of that kind is listed. */
 export function accepts(list: ReadonlyArray<string>, type: string) {
   const kind = kindOf(type)
   if (!list.includes(kind)) return false

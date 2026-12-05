@@ -32,12 +32,13 @@ export const ModelHandler = HttpApiBuilder.group(Api, "server.model", (handlers)
 
 // Clients built before exact MIME types expect only kinds in these lists.
 function withoutMime(model: Model.Info): Model.Info {
+  const kinds = (list: readonly string[]) => list.filter((item) => !item.includes("/"))
   return {
     ...model,
     capabilities: {
       ...model.capabilities,
-      input: Model.kinds(model.capabilities.input),
-      output: Model.kinds(model.capabilities.output),
+      input: kinds(model.capabilities.input),
+      output: kinds(model.capabilities.output),
     },
   }
 }

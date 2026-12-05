@@ -389,9 +389,8 @@ function index(providerID: ID, models: readonly Model.Info[]) {
         const own = model.providerID === providerID ? model : { ...model, providerID }
         const input = Model.withKinds(model.capabilities.input)
         const output = Model.withKinds(model.capabilities.output)
-        const same = (next: string[], list: readonly string[]) =>
-          next.length === list.length && next.every((item, index) => item === list[index])
-        if (same(input, model.capabilities.input) && same(output, model.capabilities.output)) return [model.id, own]
+        if (input.join() === model.capabilities.input.join() && output.join() === model.capabilities.output.join())
+          return [model.id, own]
         return [model.id, { ...own, capabilities: { ...model.capabilities, input, output } }]
       }),
     ),
