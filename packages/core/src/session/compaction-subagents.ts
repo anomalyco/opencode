@@ -35,9 +35,9 @@ export const collect = Effect.fnUntraced(function* (
   store: Pick<SessionStore.Interface, "list" | "get">,
   jobs: Pick<Job.Interface, "runningBackground">,
   sessionID: SessionSchema.ID,
-): Effect.fn.Return<readonly Entry[]> {
+): Effect.fn.Return<{ entries: readonly Entry[]; omittedRunning: number }> {
   const children = yield* store.list({ parentID: sessionID, archived: false, order: "desc" })
-  if (children.length === 0) return []
+  if (children.length === 0) return { entries: [], omittedRunning: 0 }
   // A child that went idle with its own shell or subagent still running has not finished its work.
   const outstanding = yield* SessionBackground.outstanding(jobs, store, sessionID)
   const working = new Set(
@@ -54,7 +54,9 @@ export const collect = Effect.fnUntraced(function* (
         delegated.has(child.id),
     )
     .map((child): Entry => {
-      const title = child.title ? SubagentCompletion.truncate(SubagentCompletion.clean(child.title), MAX_TITLE_CHARS) : ""
+      const title = child.title
+        ? SubagentCompletion.truncate(SubagentCompletion.clean(child.title), MAX_TITLE_CHARS)
+        : ""
       return {
         id: child.id,
         ...(child.agent ? { agent: child.agent } : {}),
@@ -64,7 +66,7 @@ export const collect = Effect.fnUntraced(function* (
     })
   const running = entries.filter((entry) => entry.status === "running")
   const idle = entries.filter((entry) => entry.status === "idle").slice(0, MAX_IDLE)
-  return [...running, ...idle].slice(0, MAX)
+  return { entries: [...running, ...idle].slice(0, MAX), omittedRunning: Math.max(0, running.length - MAX) }
 })
 
 /** Explains the `<subagents>` block. The tag holds only the list, so this goes beside it. */
@@ -75,7 +77,12 @@ export const NOTE =
 export const format = (message: SessionMessage.CompactionCompleted) => {
   const entries = Option.getOrElse(decodeEntries(message.metadata?.subagents), () => [])
   if (entries.length === 0) return ""
-  return ["<subagents>", ...entries.map(formatEntry), "</subagents>"].join("\n")
+  const omitted = message.metadata?.omittedRunningSubagents
+  const lines = entries.map(formatEntry)
+  if (typeof omitted === "number" && Number.isSafeInteger(omitted) && omitted > 0) {
+    lines.push(`(${omitted} additional running subagent${omitted === 1 ? "" : "s"} omitted from this list)`)
+  }
+  return ["<subagents>", ...lines, "</subagents>"].join("\n")
 }
 
 /** The direct child of `root` that `from` is or descends from, or undefined when `from` is `root` itself. */

@@ -953,14 +953,21 @@ export const layer = Layer.effect(
       }
 
       // Read when the compaction lands, not when its summary was written: a background summary may predate them.
-      const lists = (yield* flags.enabled("compaction_jobs"))
-        ? {
-            subagents: yield* SessionCompactionSubagents.collect(store, jobs, sessionID),
-            background: yield* SessionCompactionBackground.collect(jobs, sessionID),
+      let metadata = outcome.metadata
+      if (yield* flags.enabled("compaction_jobs")) {
+        const { entries, omittedRunning } = yield* SessionCompactionSubagents.collect(store, jobs, sessionID)
+        const background = yield* SessionCompactionBackground.collect(jobs, sessionID)
+        if (entries.length || background.length || metadata?.omittedRunningSubagents !== undefined) {
+          // A cached hook count can be stale. The live count describes only the built-in list.
+          const { omittedRunningSubagents: _previousCount, ...supplied } = metadata ?? {}
+          metadata = {
+            ...(entries.length ? { subagents: entries } : {}),
+            ...(omittedRunning && supplied.subagents === undefined ? { omittedRunningSubagents: omittedRunning } : {}),
+            ...(background.length ? { background } : {}),
+            ...supplied,
           }
-        : {}
-      const listed = Object.fromEntries(Object.entries(lists).filter(([, items]) => items.length > 0))
-      const metadata = Object.keys(listed).length > 0 ? { ...listed, ...outcome.metadata } : outcome.metadata
+        }
+      }
 
       yield* bus.publish(
         SessionEvent.Compaction.Ended,

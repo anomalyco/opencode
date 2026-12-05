@@ -1757,6 +1757,56 @@ flagged.effect("compaction lists running children first, then the newest idle di
         .toReversed()
         .map((id) => ({ id, status: "idle" })),
     ])
+    const history = yield* SessionStore.Service.use((store) => store.context(parent.id))
+    expect(JSON.stringify(toLLMMessages(history, resolved.ref))).not.toContain("additional running subagent")
+  }),
+)
+
+flagged.effect("compaction refreshes a cached hook overflow count with live children", () =>
+  Effect.gen(function* () {
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "compaction", (event) =>
+      Effect.sync(() => {
+        event.result = { summary: "cached summary", metadata: { omittedRunningSubagents: 7, source: "cache" } }
+      }),
+    )
+    for (const count of [0, SessionCompactionSubagents.MAX, SessionCompactionSubagents.MAX + 2]) {
+      const parent = yield* insertSession(Session.ID.make(`ses_cached_cap_${count}`))
+      yield* Effect.forEach(Array.from({ length: count }), (_, index) =>
+        child(parent.id, `ses_cached_cap_${count}_${index}`, index, { time_busy: index }),
+      )
+      const messages = [textUser("Question")]
+      yield* storeMessages(parent.id, messages)
+      expect(yield* compactManually(parent, messages)).toEqual({ status: "completed" })
+      const context = yield* SessionStore.Service.use((store) => store.context(parent.id))
+      expect(context[0].metadata?.source).toBe("cache")
+      expect(context[0].metadata?.omittedRunningSubagents).toBe(count > SessionCompactionSubagents.MAX ? 2 : undefined)
+      expect(JSON.stringify(toLLMMessages(context, resolved.ref)).includes("2 additional running subagents")).toBe(
+        count > SessionCompactionSubagents.MAX,
+      )
+    }
+  }),
+)
+
+flagged.effect("a hook's own subagent list does not inherit the built-in overflow count", () =>
+  Effect.gen(function* () {
+    const parent = yield* insertSession(Session.ID.make("ses_override_cap"))
+    yield* Effect.forEach(Array.from({ length: SessionCompactionSubagents.MAX + 1 }), (_, index) =>
+      child(parent.id, `ses_override_cap_${index}`, index, { time_busy: index }),
+    )
+    const entries = [{ id: "ses_override_cap_0", status: "running" }]
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "compaction", (event) =>
+      Effect.sync(() => {
+        event.result = { summary: "custom list", metadata: { subagents: entries } }
+      }),
+    )
+    const messages = [textUser("Question")]
+    yield* storeMessages(parent.id, messages)
+    expect(yield* compactManually(parent, messages)).toEqual({ status: "completed" })
+    const [checkpoint] = yield* SessionStore.Service.use((store) => store.context(parent.id))
+    expect(checkpoint?.metadata?.subagents).toEqual(entries)
+    expect(checkpoint?.metadata).not.toHaveProperty("omittedRunningSubagents")
   }),
 )
 
@@ -1770,6 +1820,19 @@ flagged.effect("compaction lists at most MAX subagents, even when more are runni
     yield* storeMessages(parent.id, messages)
     expect(yield* compactManually(parent, messages)).toEqual({ status: "completed" })
     expect(yield* subagentsOf(parent.id)).toHaveLength(SessionCompactionSubagents.MAX)
+    const history = yield* SessionStore.Service.use((store) => store.context(parent.id))
+    expect(JSON.stringify(toLLMMessages(history, resolved.ref))).toContain("1 additional running subagent")
+    expect(history[0].metadata?.omittedRunningSubagents).toBe(1)
+    const forkID = Session.ID.make("ses_subagents_cap_fork")
+    const bus = yield* Bus.Service
+    yield* bus.publish(SessionEvent.Forked, {
+      sessionID: forkID,
+      parentID: parent.id,
+      boundary: { type: "through", messageID: history[0].id },
+    })
+    const [forked] = yield* SessionStore.Service.use((store) => store.context(forkID))
+    expect(forked).toMatchObject({ type: "compaction" })
+    expect(forked?.metadata).not.toHaveProperty("omittedRunningSubagents")
   }),
 )
 
