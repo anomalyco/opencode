@@ -141,6 +141,22 @@ const toolResult = (tool: SessionMessage.AssistantTool, providerMetadata: Provid
   }
 }
 
+/**
+ * A hosted call ran inside the provider that made it, under a name only that provider knows (an agent
+ * provider's own tools, or a search tool), so another provider's API rejects it as a hosted call. The
+ * model that runs next still needs to know what was done, so it gets the call and its outcome as text.
+ */
+const hostedRecord = (tool: SessionMessage.AssistantTool, model: Model.Ref) => {
+  const output =
+    tool.state.status === "completed"
+      ? tool.state.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n")
+      : tool.state.status === "error"
+        ? JSON.stringify(tool.state.error)
+        : undefined
+  const record = JSON.stringify({ name: tool.name, input: toolInput(tool), status: tool.state.status, output })
+  return `<hosted-tool-call provider="${model.providerID}">\n${record}\n</hosted-tool-call>`
+}
+
 // Sessions migrated from V1 never recorded `time.ran`, so a completed call also counts as run.
 const ranTool = (item: SessionMessage.AssistantContent) =>
   item.type === "tool" && (item.time.ran !== undefined || item.state.status === "completed")
@@ -204,6 +220,7 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
     // Call-side metadata is model-scoped proof of generation (Gemini thought
     // signatures, OpenAI encrypted reasoning): only the producing model may
     // replay it.
+    if (item.executed === true && !sameProvider) return [{ type: "text", text: hostedRecord(item, message.model) }]
     const call = toolCall(item, sameModel ? providerMetadata(providerMetadataKey, item.native) : undefined)
     if (item.executed !== true) return [call]
     // Hosted tools (e.g. google_search) run inside the provider, so their
