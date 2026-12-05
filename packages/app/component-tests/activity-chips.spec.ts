@@ -45,3 +45,18 @@ test("opens a background shell's output in the menu and returns focus on the way
   await chip.click()
   await expect(panel).toHaveAttribute("data-view", "list")
 })
+
+test("shows each subagent's provider logo, model name, and non-default effort", async ({ mount, page }) => {
+  await mount("session-activity-chips--two-subagents", { args: { stage: "2", subagents: "3", shells: "0" } })
+
+  await page.locator('[data-slot="session-activity-chip"]').click()
+  const panel = page.locator('[data-slot="session-activity-panel"]')
+
+  await expect(panel.locator('[data-slot="session-activity-model"]')).toHaveText([
+    "Claude Opus 4.6 high",
+    "GPT-5.4 xhigh",
+    "DeepSeek R1",
+  ])
+  await expect(panel.locator('[data-slot="session-activity-model-variant"]')).toHaveText(["high", "xhigh"])
+  await expect(panel.locator('[data-slot="session-activity-model-icon"]')).toHaveCount(3)
+})

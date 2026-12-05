@@ -3,6 +3,7 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { Loader } from "@opencode/ui/loader"
 import { Menu } from "@opencode/ui/menu"
 import { MenuScroll } from "@opencode/ui/menu-scroll"
+import { hasProviderIcon, ProviderIcon } from "@opencode/ui/provider-icon"
 import { SessionProgressIndicatorV2 } from "@opencode/session-ui/v2/session-progress-indicator-v2"
 import type { ShellOutputInput, ShellOutputOutput } from "@opencode/client/promise"
 import { stripAnsi } from "@opencode/session-ui/tools/ansi"
@@ -16,6 +17,12 @@ import { createShellPanel, createShellTail } from "./shell-panel"
 import type { ShellEnd } from "./shell-panel-machine"
 import "./activity-chips.css"
 
+export type SessionActivityModel = {
+  providerIcon?: string
+  name: string
+  variant?: string
+}
+
 export type SessionActivityItem = {
   key: string
   label?: string
@@ -27,6 +34,7 @@ export type SessionActivityItem = {
   | {
       type: "subagent"
       sessionID: string
+      model?: SessionActivityModel
       // Running jobs in its tree, which its Stop cancels.
       jobs?: readonly string[]
     }
@@ -71,7 +79,7 @@ function sameActivityItem(a: SessionActivityItem, b: SessionActivityItem) {
 
   if (a.type !== "subagent" || b.type !== "subagent") return true
 
-  if (a.sessionID !== b.sessionID) return false
+  if (a.sessionID !== b.sessionID || !sameActivityModel(a.model, b.model)) return false
 
   const aJobs = a.jobs
   const bJobs = b.jobs
@@ -81,6 +89,14 @@ function sameActivityItem(a: SessionActivityItem, b: SessionActivityItem) {
   if (!aJobs || !bJobs || aJobs.length !== bJobs.length) return false
 
   return aJobs.every((job, index) => job === bJobs[index])
+}
+
+function sameActivityModel(a: SessionActivityModel | undefined, b: SessionActivityModel | undefined) {
+  if (a === b) return true
+
+  if (!a || !b) return false
+
+  return a.providerIcon === b.providerIcon && a.name === b.name && a.variant === b.variant
 }
 
 type DurationKey =
@@ -299,28 +315,92 @@ export function SessionActivityChips(props: {
                       {(item) => {
                         const handlers = row(item, true)
 
-                        return (
-                          <Menu.Item {...handlers}>
-                            <SessionProgressIndicatorV2 class="shrink-0 text-v2-icon-icon-muted" />
-                            <span class="shrink-0 font-[530]">
-                              <bdi>
-                                {(() => {
-                                  const agent = item().agent
+                        const model = () => {
+                          const current = item()
 
-                                  return agent
-                                    ? `${agent[0].toUpperCase()}${agent.slice(1)}`
-                                    : language.t("ui.tool.agent.default")
-                                })()}
-                              </bdi>
-                            </span>
-                            <span dir="auto" class="min-w-0 flex-1 truncate text-v2-text-text-muted">
-                              {item().label}
-                            </span>
+                          return current.type === "subagent" ? current.model : undefined
+                        }
+
+                        const variant = () => {
+                          const value = model()?.variant
+
+                          return value && value !== "default" ? value : undefined
+                        }
+
+                        const providerIcon = () => {
+                          const id = model()?.providerIcon
+
+                          return id && id !== "synthetic" && hasProviderIcon(id) ? id : undefined
+                        }
+
+                        return (
+                          <Menu.Item {...handlers} data-has-model={model() ? "" : undefined}>
+                            <SessionProgressIndicatorV2 class="shrink-0 text-v2-icon-icon-muted" />
+                            <div data-slot="session-activity-body" class="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <div data-slot="session-activity-headline" class="flex min-w-0 items-center gap-1.5">
+                                <span class="shrink-0 font-[530]">
+                                  <bdi>
+                                    {(() => {
+                                      const agent = item().agent
+
+                                      return agent
+                                        ? `${agent[0].toUpperCase()}${agent.slice(1)}`
+                                        : language.t("ui.tool.agent.default")
+                                    })()}
+                                  </bdi>
+                                </span>
+                                <span dir="auto" class="min-w-0 flex-1 truncate text-v2-text-text-muted">
+                                  {item().label}
+                                </span>
+                              </div>
+                              <Show when={model()}>
+                                {(info) => (
+                                  <div
+                                    data-slot="session-activity-model"
+                                    class="flex min-w-0 items-center gap-[5px] text-[12px] leading-4 text-v2-text-text-faint"
+                                  >
+                                    <Show when={providerIcon()}>
+                                      {(id) => (
+                                        <ProviderIcon
+                                          id={id()}
+                                          width={12}
+                                          height={12}
+                                          aria-hidden="true"
+                                          data-slot="session-activity-model-icon"
+                                        />
+                                      )}
+                                    </Show>
+                                    <span dir="auto" class="min-w-0 truncate">
+                                      {info().name}
+                                    </span>
+                                    {/* Like SubagentBar and message metadata: the effort follows the model name, dimmer, with no separator. */}
+                                    <Show when={variant()}>
+                                      {(effort) => (
+                                        <>
+                                          <span class="sr-only"> </span>
+                                          <span
+                                            data-slot="session-activity-model-variant"
+                                            class="shrink-0 capitalize opacity-[0.66]"
+                                          >
+                                            {effort()}
+                                          </span>
+                                        </>
+                                      )}
+                                    </Show>
+                                  </div>
+                                )}
+                              </Show>
+                            </div>
                             {end(item)}
                           </Menu.Item>
                         )
                       }}
                     </Key>
+                    <Show
+                      when={props.subagents.length > 0 && ((props.scripts?.length ?? 0) > 0 || props.shells.length > 0)}
+                    >
+                      <Menu.Separator />
+                    </Show>
                     <Key each={props.scripts} by="key">
                       {(item) => {
                         const handlers = row(item, false)

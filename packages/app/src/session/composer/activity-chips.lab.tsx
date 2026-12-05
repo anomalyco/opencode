@@ -18,9 +18,27 @@ const timelineDetail = timelinePresets[2].value
 
 // Ages in milliseconds, so the panel shows seconds, minutes and an hour-long run side by side.
 const subagents = [
-  { id: "ses_child_scroll", agent: "alpha", description: "Investigate Linux scroll jacking", age: 12_000 },
-  { id: "ses_child_audit", agent: "beta", description: "Audit the timeline projection", age: 65_000 },
-  { id: "ses_child_search", agent: "beta", description: "Search for shell metadata", age: 3_000 },
+  {
+    id: "ses_child_scroll",
+    agent: "explore",
+    description: "Investigate Linux scroll jacking",
+    age: 12_000,
+    model: { providerIcon: "anthropic", name: "Claude Opus 4.6", variant: "high" },
+  },
+  {
+    id: "ses_child_audit",
+    agent: "general",
+    description: "Audit the timeline projection",
+    age: 65_000,
+    model: { providerIcon: "openai", name: "GPT-5.4", variant: "xhigh" },
+  },
+  {
+    id: "ses_child_search",
+    agent: "explore",
+    description: "Search for shell metadata",
+    age: 3_000,
+    model: { providerIcon: "deepseek", name: "DeepSeek R1", variant: "default" },
+  },
 ]
 
 const shells = [
@@ -36,6 +54,7 @@ const subagentItem = (index: number): SessionActivityItem => {
     type: "subagent",
     label: value.description,
     agent: value.agent,
+    model: value.model,
     sessionID: value.id,
     target: value.id,
     started: Date.now() - value.age,
