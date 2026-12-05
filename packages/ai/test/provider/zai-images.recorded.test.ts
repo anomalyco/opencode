@@ -4,7 +4,7 @@ import { ai } from "../../src/effect.js"
 import { ZAI } from "../../src/providers/zai.js"
 import { recordedTests } from "../recorded-test.js"
 
-const model = ZAI.zai({ apiKey: process.env.ZAI_API_KEY ?? "fixture" }).model("cogview-4-250304", { api: "zai-images" })
+const model = ZAI.zai({ apiKey: process.env.ZAI_API_KEY ?? "fixture" }).image("cogview-4-250304", { api: "zai-images" })
 
 const recorded = recordedTests({
   prefix: "zai-images",

@@ -199,50 +199,50 @@ describe("public exports", () => {
     expect(openai({ apiKey: "fixture" }).model("gpt-5.4").api.name).toBe("responses")
     expect(cloudflareAIGateway({ accountId: "fixture", gatewayApiKey: "fixture" }).model).toBeFunction()
     expect(cloudflareWorkersAI({ accountId: "fixture", apiKey: "fixture" }).model).toBeFunction()
-    expect(typesafeAI().model("jev-latest").route.id).toBe("system-one")
+    expect(typesafeAI().decision("jev-latest").route.id).toBe("system-one")
     expect(opencode().decision("jev-latest").route.id).toBe("system-one")
-    expect(vercelAIGateway().model("typesafe-ai/jev", { api: "openai-decisions" }).route.id).toBe("openai-decisions")
-    expect(baseten().model("m", { api: "baseten-system-one" }).route.id).toBe("baseten-system-one")
-    expect(digitalocean().model("m", { api: "system-one" }).route.id).toBe("system-one")
-    expect(openrouter().model("m", { api: "system-one" }).route.id).toBe("system-one")
-    expect(openai().model("gpt-6-luna", { api: "openai-decisions" }).route.id).toBe("openai-decisions")
+    expect(vercelAIGateway().decision("typesafe-ai/jev", { api: "openai-decisions" }).route.id).toBe("openai-decisions")
+    expect(baseten().decision("m", { api: "baseten-system-one" }).route.id).toBe("baseten-system-one")
+    expect(digitalocean().decision("m", { api: "system-one" }).route.id).toBe("system-one")
+    expect(openrouter().decision("m", { api: "system-one" }).route.id).toBe("system-one")
+    expect(openai().decision("gpt-6-luna", { api: "openai-decisions" }).route.id).toBe("openai-decisions")
     const grok = xai({ apiKey: "fixture" })
     expect(grok.model("grok-4.3").api.name).toBe("responses")
     expect(grok.model("grok-4.3", { api: "chat-completions" }).api.name).toBe("chat-completions")
-    expect(grok.model("grok-imagine-image", { api: "xai-images" }).route.id).toBe("xai-images")
-    expect(grok.model("grok-imagine-video-1.5", { api: "xai-video" }).route.id).toBe("xai-video")
+    expect(grok.image("grok-imagine-image", { api: "xai-images" }).route.id).toBe("xai-images")
+    expect(grok.video("grok-imagine-video-1.5", { api: "xai-video" }).route.id).toBe("xai-video")
     const gpt = openai({ apiKey: "fixture" })
-    expect(gpt.model("gpt-image-2", { api: "openai-images" }).route.id).toBe("openai-images")
-    expect(gpt.model("gpt-4o-mini-tts", { api: "openai-speech" }).route.id).toBe("openai-speech")
-    expect(gpt.model("gpt-transcribe", { api: "openai-transcription" }).route.kind).toBe("stream")
+    expect(gpt.image("gpt-image-2", { api: "openai-images" }).route.id).toBe("openai-images")
+    expect(gpt.speech("gpt-4o-mini-tts", { api: "openai-speech" }).route.id).toBe("openai-speech")
+    expect(gpt.transcription("gpt-transcribe", { api: "openai-transcription" }).route.kind).toBe("stream")
     const gemini = google({ apiKey: "fixture" })
-    expect(gemini.model("imagen-4.0-generate-001", { api: "google-images" }).route.id).toBe("google-images")
-    expect(gemini.model("gemini-2.5-flash-preview-tts", { api: "google-speech" }).route.id).toBe("google-speech")
-    expect(gemini.model("gemini-3.5-transcribe", { api: "google-transcription" }).route.kind).toBe("stream")
-    expect(meta({ apiKey: "fixture" }).model("muse-image", { api: "meta-images" }).route.id).toBe("meta-images")
-    expect(zai({ apiKey: "fixture" }).model("glm-image", { api: "zai-images" }).route.id).toBe("zai-images")
-    expect(minimax({ apiKey: "fixture" }).model("image-01", { api: "minimax-images" }).route.id).toBe("minimax-images")
+    expect(gemini.image("imagen-4.0-generate-001", { api: "google-images" }).route.id).toBe("google-images")
+    expect(gemini.speech("gemini-2.5-flash-preview-tts", { api: "google-speech" }).route.id).toBe("google-speech")
+    expect(gemini.transcription("gemini-3.5-transcribe", { api: "google-transcription" }).route.kind).toBe("stream")
+    expect(meta({ apiKey: "fixture" }).image("muse-image", { api: "meta-images" }).route.id).toBe("meta-images")
+    expect(zai({ apiKey: "fixture" }).image("glm-image", { api: "zai-images" }).route.id).toBe("zai-images")
+    expect(minimax({ apiKey: "fixture" }).image("image-01", { api: "minimax-images" }).route.id).toBe("minimax-images")
     expect(
-      alibaba({ region: "ap-southeast-1", apiKey: "fixture" }).model("qwen-image-2.0", {
+      alibaba({ region: "ap-southeast-1", apiKey: "fixture" }).image("qwen-image-2.0", {
         api: "alibaba-images",
       }).route.id,
     ).toBe("alibaba-images")
-    expect(vercelAIGateway({ apiKey: "fixture" }).model("meta/muse-image-1.0", { api: "openai-images" }).route.id).toBe(
+    expect(vercelAIGateway({ apiKey: "fixture" }).image("meta/muse-image-1.0", { api: "openai-images" }).route.id).toBe(
       "openai-images",
     )
     expect(
-      cloudflareWorkersAI({ accountId: "fixture", apiKey: "fixture" }).model("@cf/black-forest-labs/flux-1-schnell", {
+      cloudflareWorkersAI({ accountId: "fixture", apiKey: "fixture" }).image("@cf/black-forest-labs/flux-1-schnell", {
         api: "cloudflare-workers-ai-images",
       }).route.id,
     ).toBe("cloudflare-workers-ai-images")
     const eleven = elevenlabs({ apiKey: "fixture" })
-    expect(eleven.model("eleven_flash_v2_5").route.id).toBe("elevenlabs-speech")
-    expect(eleven.model("scribe_v2", { api: "elevenlabs-transcription" }).route.kind).toBe("inline")
-    expect(cartesia({ apiKey: "fixture" }).model("sonic-3").route.id).toBe("cartesia-speech")
+    expect(eleven.speech("eleven_flash_v2_5").route.id).toBe("elevenlabs-speech")
+    expect(eleven.transcription("scribe_v2", { api: "elevenlabs-transcription" }).route.kind).toBe("inline")
+    expect(cartesia({ apiKey: "fixture" }).speech("sonic-3").route.id).toBe("cartesia-speech")
     const aura = deepgram({ apiKey: "fixture" })
-    expect(aura.model("aura-2-thalia-en").route.id).toBe("deepgram-speech")
-    expect(aura.model("nova-3", { api: "deepgram-transcription" }).route.kind).toBe("inline")
-    expect(assemblyai({ apiKey: "fixture" }).model("universal-3-5-pro").route.kind).toBe("queued")
+    expect(aura.speech("aura-2-thalia-en").route.id).toBe("deepgram-speech")
+    expect(aura.transcription("nova-3", { api: "deepgram-transcription" }).route.kind).toBe("inline")
+    expect(assemblyai({ apiKey: "fixture" }).transcription("universal-3-5-pro").route.kind).toBe("queued")
   })
 
   test("provider kind accessors build each kind's model on its first API unless one is named", () => {

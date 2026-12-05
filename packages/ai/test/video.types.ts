@@ -43,7 +43,7 @@ ai.video.start({
 })
 ai.video.start({ model: custom, prompt: "A kitten", duration: 2.5, aspect: "auto", resolution: "2k" })
 
-const xai = XAI.xai({ apiKey: "test" }).model("grok-imagine-video-1.5", { api: "xai-video" })
+const xai = XAI.xai({ apiKey: "test" }).video("grok-imagine-video-1.5", { api: "xai-video" })
 ai.video.start({
   model: xai,
   prompt: "Waves",
@@ -66,7 +66,7 @@ ai.video.start({ model: custom, prompt: "A kitten", native: { personGeneration: 
 ai.video.start({ model: Anthropic.anthropic({ apiKey: "test" }).model("claude-sonnet-4-5"), prompt: "A kitten" })
 ai.video.start({
   // @ts-expect-error Image models cannot be used for video requests.
-  model: OpenAI.openai({ apiKey: "test" }).model("gpt-image-2", { api: "openai-images" }),
+  model: OpenAI.openai({ apiKey: "test" }).image("gpt-image-2", { api: "openai-images" }),
   prompt: "A kitten",
 })
 

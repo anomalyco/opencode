@@ -90,7 +90,7 @@ describe("Decision", () => {
           baseURL: "https://typesafe.test/v1/",
           headers: { "x-default": "yes" },
           body: { deployment: "test" },
-        }).model("jev-latest", { api: "system-one" }),
+        }).decision("jev-latest", { api: "system-one" }),
         input: [
           { type: "text", text: "Ticket:" },
           { type: "json", value: { ticket: "Please refund the duplicate charge." } },
@@ -151,7 +151,7 @@ describe("Decision", () => {
   it.effect("sends a lone input object as the System One state and maps boolean choices back", () =>
     ai.decision
       .generate({
-        model: OpenCode.opencode({ apiKey: "opencode-key", baseURL: "https://opencode.test/v1" }).model("jev-1.13", {
+        model: OpenCode.opencode({ apiKey: "opencode-key", baseURL: "https://opencode.test/v1" }).decision("jev-1.13", {
           api: "system-one",
         }),
         input: { ticket: "hello" },
@@ -226,7 +226,7 @@ describe("Decision", () => {
     Effect.gen(function* () {
       const error = yield* ai.decision
         .generate({
-          model: TypeSafeAI.typesafeAI().model("jev-latest", { api: "system-one" }),
+          model: TypeSafeAI.typesafeAI().decision("jev-latest", { api: "system-one" }),
           input: { ticket: "hello" },
           questions: [
             { name: "ok", type: "choice", instructions: "OK?", choices: [{ value: true }, { value: "true" }] },
@@ -241,7 +241,7 @@ describe("Decision", () => {
   it.effect("places media in the OpenRouter state and downloads URL media first", () =>
     ai.decision
       .generate({
-        model: OpenRouter.openrouter({ apiKey: "openrouter-key", baseURL: "https://openrouter.test/api/v1" }).model(
+        model: OpenRouter.openrouter({ apiKey: "openrouter-key", baseURL: "https://openrouter.test/api/v1" }).decision(
           "cloudflare/clef-omni",
           { api: "system-one" },
         ),
@@ -300,7 +300,7 @@ describe("Decision", () => {
   it.effect("sends PDFs as file parts and audio by its OpenRouter format name in the OpenRouter state", () =>
     ai.decision
       .generate({
-        model: OpenRouter.openrouter({ apiKey: "openrouter-key", baseURL: "https://openrouter.test/api/v1" }).model(
+        model: OpenRouter.openrouter({ apiKey: "openrouter-key", baseURL: "https://openrouter.test/api/v1" }).decision(
           "google/gemini-decision-1",
           { api: "system-one" },
         ),
@@ -328,7 +328,7 @@ describe("Decision", () => {
   it.effect("returns a System One host's refusals as per-question errors", () =>
     ai.decision
       .generate({
-        model: OpenRouter.openrouter({ apiKey: "openrouter-key", baseURL: "https://openrouter.test/api/v1" }).model(
+        model: OpenRouter.openrouter({ apiKey: "openrouter-key", baseURL: "https://openrouter.test/api/v1" }).decision(
           "openai/gpt-6-luna-decisions",
           { api: "system-one" },
         ),
@@ -363,7 +363,7 @@ describe("Decision", () => {
   it.effect("puts media in a user message inside the Baseten state", () =>
     ai.decision
       .generate({
-        model: Baseten.baseten({ apiKey: "baseten-key" }).model("decision-models/baseten-mammoth-27b-latest", {
+        model: Baseten.baseten({ apiKey: "baseten-key" }).decision("decision-models/baseten-mammoth-27b-latest", {
           api: "baseten-system-one",
         }),
         input: [
@@ -409,7 +409,7 @@ describe("Decision", () => {
           apiKey: "openai-key",
           baseURL: "https://openai.test/v1",
           queryParams: { api: "v1" },
-        }).model("gpt-6-luna", { api: "openai-decisions" }),
+        }).decision("gpt-6-luna", { api: "openai-decisions" }),
         input: [
           { type: "text", text: "Ticket:" },
           { type: "json", value: { ticket: "Please refund the duplicate charge." } },
@@ -509,7 +509,7 @@ describe("Decision", () => {
   it.effect("returns OpenAI refusals as per-question errors", () =>
     ai.decision
       .generate({
-        model: OpenAI.openai({ apiKey: "openai-key" }).model("gpt-6-luna", { api: "openai-decisions" }),
+        model: OpenAI.openai({ apiKey: "openai-key" }).decision("gpt-6-luna", { api: "openai-decisions" }),
         input: [{ type: "text", text: "hello" }],
         questions: [
           { name: "greeting", type: "predicate", instructions: "Is this a greeting?" },
@@ -548,7 +548,7 @@ describe("Decision", () => {
     Effect.gen(function* () {
       const error = yield* ai.decision
         .generate({
-          model: OpenAI.openai({ apiKey: "openai-key" }).model("gpt-6-luna", { api: "openai-decisions" }),
+          model: OpenAI.openai({ apiKey: "openai-key" }).decision("gpt-6-luna", { api: "openai-decisions" }),
           input: [{ type: "media", media: Media.base64("AAAA", "audio/wav") }],
           questions: [{ name: "speech", type: "predicate", instructions: "Is someone speaking?" }],
         })
@@ -564,7 +564,7 @@ describe("Decision", () => {
         model: Google.google({
           apiKey: "google-key",
           baseURL: "https://google.test/v1beta",
-        }).model("gemini-decision-1", { api: "google-decisions" }),
+        }).decision("gemini-decision-1", { api: "google-decisions" }),
         input: [
           { type: "text", text: "Ticket:" },
           { type: "json", value: { ticket: "Please refund the duplicate charge." } },
@@ -651,7 +651,7 @@ describe("Decision", () => {
   it.effect("sends an ultra_high resolution to Google Decisions images but not video", () =>
     ai.decision
       .generate({
-        model: Google.google({ apiKey: "google-key" }).model("gemini-decision-1", { api: "google-decisions" }),
+        model: Google.google({ apiKey: "google-key" }).decision("gemini-decision-1", { api: "google-decisions" }),
         input: [
           { type: "media", media: png },
           { type: "media", media: Media.url("https://assets.test/clip.mp4", { mediaType: "video/mp4" }) },
@@ -676,7 +676,7 @@ describe("Decision", () => {
     Effect.gen(function* () {
       const error = yield* ai.decision
         .generate({
-          model: Google.google({ apiKey: "google-key" }).model("gemini-decision-1", { api: "google-decisions" }),
+          model: Google.google({ apiKey: "google-key" }).decision("gemini-decision-1", { api: "google-decisions" }),
           input: [{ type: "text", text: "blocked" }],
           questions: [{ name: "safe", type: "predicate", instructions: "Is this safe?" }],
         })
@@ -705,7 +705,7 @@ describe("Decision", () => {
 
   it.effect("rejects media Google Decisions can't read before network I/O", () =>
     Effect.gen(function* () {
-      const model = Google.google({ apiKey: "google-key" }).model("gemini-decision-1", { api: "google-decisions" })
+      const model = Google.google({ apiKey: "google-key" }).decision("gemini-decision-1", { api: "google-decisions" })
       const question = [{ name: "readable", type: "predicate", instructions: "Is it readable?" }] as const
       const csv = yield* ai.decision
         .generate({ model, input: [{ type: "media", media: Media.base64("YSxi", "text/csv") }], questions: question })
@@ -733,7 +733,7 @@ describe("Decision", () => {
   it.effect("decides through Vercel AI Gateway's OpenAI Decisions endpoint", () =>
     ai.decision
       .generate({
-        model: VercelAIGateway.vercelAIGateway({ apiKey: "gateway-key", baseURL: "https://gateway.test/v1/" }).model(
+        model: VercelAIGateway.vercelAIGateway({ apiKey: "gateway-key", baseURL: "https://gateway.test/v1/" }).decision(
           "typesafe-ai/jev",
           { api: "openai-decisions" },
         ),
@@ -773,7 +773,7 @@ describe("Decision", () => {
   it.effect("sends predicate criteria as System One criteria", () =>
     ai.decision
       .generate({
-        model: TypeSafeAI.typesafeAI({ apiKey: "test" }).model("jev-latest", { api: "system-one" }),
+        model: TypeSafeAI.typesafeAI({ apiKey: "test" }).decision("jev-latest", { api: "system-one" }),
         input: [{ type: "text", text: "I returned the sweater because I prefer green." }],
         questions: [defect],
       })
@@ -806,7 +806,7 @@ describe("Decision", () => {
   it.effect("appends predicate criteria to OpenAI Decisions instructions", () =>
     ai.decision
       .generate({
-        model: OpenAI.openai({ apiKey: "openai-key" }).model("gpt-6-luna", { api: "openai-decisions" }),
+        model: OpenAI.openai({ apiKey: "openai-key" }).decision("gpt-6-luna", { api: "openai-decisions" }),
         input: [{ type: "text", text: "I returned the sweater because I prefer green." }],
         questions: [defect, { ...defect, name: "only_true", criteria: { true: "The product is broken." } }],
       })
@@ -843,10 +843,10 @@ describe("Decision", () => {
   it.effect("puts media in Clef's top-level lists on Cloudflare Run", () =>
     ai.decision
       .generate({
-        model: CloudflareWorkersAI.cloudflareWorkersAI({ accountId: "test-account", apiKey: "cloudflare-key" }).model(
-          "@cf/cloudflare/clef-omni",
-          { api: "cloudflare-run-decisions" },
-        ),
+        model: CloudflareWorkersAI.cloudflareWorkersAI({
+          accountId: "test-account",
+          apiKey: "cloudflare-key",
+        }).decision("@cf/cloudflare/clef-omni", { api: "cloudflare-run-decisions" }),
         input: [
           { type: "text", text: "Compare:" },
           { type: "media", media: png },
@@ -884,10 +884,10 @@ describe("Decision", () => {
   it.effect("surfaces Cloudflare Run errors", () =>
     ai.decision
       .generate({
-        model: CloudflareWorkersAI.cloudflareWorkersAI({ accountId: "test-account", apiKey: "cloudflare-key" }).model(
-          "@cf/cloudflare/clef",
-          { api: "cloudflare-run-decisions" },
-        ),
+        model: CloudflareWorkersAI.cloudflareWorkersAI({
+          accountId: "test-account",
+          apiKey: "cloudflare-key",
+        }).decision("@cf/cloudflare/clef", { api: "cloudflare-run-decisions" }),
         input: [{ type: "text", text: "refund" }],
         questions: [{ name: "refund", type: "predicate", instructions: "Is a refund requested?" }],
       })
@@ -927,7 +927,7 @@ describe("Decision", () => {
   it.effect("fails the call when an answer picks an option that wasn't offered", () =>
     ai.decision
       .generate({
-        model: OpenAI.openai({ apiKey: "openai-key" }).model("gpt-6-luna", { api: "openai-decisions" }),
+        model: OpenAI.openai({ apiKey: "openai-key" }).decision("gpt-6-luna", { api: "openai-decisions" }),
         input: [{ type: "text", text: "refund" }],
         questions: [{ name: "tone", type: "choice", instructions: "Tone?", choices: [{ value: "calm" }] }],
       })
@@ -958,7 +958,7 @@ describe("Decision", () => {
   it.effect("fails the call when System One leaves a question unanswered", () =>
     ai.decision
       .generate({
-        model: TypeSafeAI.typesafeAI({ apiKey: "test" }).model("jev-latest", { api: "system-one" }),
+        model: TypeSafeAI.typesafeAI({ apiKey: "test" }).decision("jev-latest", { api: "system-one" }),
         input: [{ type: "text", text: "refund" }],
         questions: [
           { name: "refund", type: "predicate", instructions: "Refund?" },
@@ -980,7 +980,7 @@ describe("Decision", () => {
     Effect.gen(function* () {
       const error = yield* ai.decision
         .generate({
-          model: TypeSafeAI.typesafeAI().model("jev-latest", { api: "system-one" }),
+          model: TypeSafeAI.typesafeAI().decision("jev-latest", { api: "system-one" }),
           input: [{ type: "text", text: "hello" }],
           questions: [
             { name: "same", type: "predicate", instructions: "One?" },

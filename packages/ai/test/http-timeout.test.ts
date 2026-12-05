@@ -23,7 +23,7 @@ import { it } from "./lib/effect.js"
 
 const openai = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" })
 const model = openai.model("gpt-4.1-mini", { api: "chat-completions" })
-const video = BytePlus.byteplus({ baseURL: "https://api.byteplus.test/v3", apiKey: "test" }).model("seedance-1-5", {
+const video = BytePlus.byteplus({ baseURL: "https://api.byteplus.test/v3", apiKey: "test" }).video("seedance-1-5", {
   api: "seedance-video",
 })
 const SSE = { headers: { "content-type": "text/event-stream" } }

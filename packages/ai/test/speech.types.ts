@@ -8,7 +8,7 @@ type StreamItem<T> = T extends Stream.Stream<infer A, infer _E, infer _R> ? A : 
 type Equal<A, B> = [A, B] extends [B, A] ? true : false
 type Assert<T extends true> = T
 
-const elevenlabs = ElevenLabs.elevenlabs({ apiKey: "test" }).model("eleven_flash_v2_5", { api: "elevenlabs-speech" })
+const elevenlabs = ElevenLabs.elevenlabs({ apiKey: "test" }).speech("eleven_flash_v2_5", { api: "elevenlabs-speech" })
 const widenSpeech = <Options extends SpeechOptions>(model: SpeechModel<Options>): SpeechModel => model
 void widenSpeech
 
@@ -20,7 +20,7 @@ Speech.generate({
   native: { outputFormat: "future_format", voice_settings: { stability: 0.4 }, futureOption: true },
 })
 Speech.stream({
-  model: OpenAI.openai({ apiKey: "test" }).model("gpt-4o-mini-tts", { api: "openai-speech" }),
+  model: OpenAI.openai({ apiKey: "test" }).speech("gpt-4o-mini-tts", { api: "openai-speech" }),
   text: "Hi",
   voice: { id: "v" },
 })
@@ -31,12 +31,12 @@ Speech.generate({ model: elevenlabs, text: "Hello", native: { voice_settings: { 
 Speech.generate({ model: elevenlabs, text: "Hello", voice: { name: "George" } })
 Speech.request({
   // @ts-expect-error Image models cannot be used for speech requests.
-  model: OpenAI.openai({ apiKey: "test" }).model("gpt-image-2", { api: "openai-images" }),
+  model: OpenAI.openai({ apiKey: "test" }).image("gpt-image-2", { api: "openai-images" }),
   text: "Hello",
 })
 Speech.request({
   // @ts-expect-error Video models cannot be used for speech requests.
-  model: XAI.xai({ apiKey: "test" }).model("grok-imagine-video-1.5", { api: "xai-video" }),
+  model: XAI.xai({ apiKey: "test" }).video("grok-imagine-video-1.5", { api: "xai-video" }),
   text: "Hello",
 })
 

@@ -239,7 +239,7 @@ const generateFake = Effect.gen(function* () {
 // `Media.write` persists them through the Effect `FileSystem`.
 const generateImage = Effect.gen(function* () {
   const response = yield* ai.image.generate({
-    model: provider.model("gpt-image-1-mini", { api: "openai-images" }),
+    model: provider.image("gpt-image-1-mini", { api: "openai-images" }),
     prompt: "A flat black circle centered on a plain white background.",
     aspect: "1:1",
     // Exact pixel sizes and output formats are provider options.

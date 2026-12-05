@@ -48,9 +48,9 @@ const provider = Provider.make({
   },
 })()
 const chat: LanguageModel = provider.model("m")
-const providerImage: ImageModel<OpenAIImageOptions> = provider.model("m", { api: "openai-images" })
-const decision: DecisionModel = provider.model("m", { api: "openai-decisions" })
-const embedding: EmbeddingModel = provider.model("m", { api: "openai-embeddings" })
+const providerImage: ImageModel<OpenAIImageOptions> = provider.image("m", { api: "openai-images" })
+const decision: DecisionModel = provider.decision("m", { api: "openai-decisions" })
+const embedding: EmbeddingModel = provider.embedding("m", { api: "openai-embeddings" })
 
 // @ts-expect-error an image protocol is not a speech API
 Api.http({ name: "bad", kind: "speech", protocol: OpenAIImages.protocol, path: "/" })

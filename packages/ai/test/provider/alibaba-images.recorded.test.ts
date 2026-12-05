@@ -18,7 +18,7 @@ describe("Alibaba Images recorded", () => {
   recorded.effect("generates Qwen-Image images", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: alibaba.model("qwen-image-2.0", { api: "alibaba-images" }),
+        model: alibaba.image("qwen-image-2.0", { api: "alibaba-images" }),
         prompt: "A simple flat red circle centered on a plain white background.",
         n: 2,
         aspect: "1:1",
@@ -36,7 +36,7 @@ describe("Alibaba Images recorded", () => {
   recorded.effect("generates Wan images", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: alibaba.model("wan2.7-image", { api: "alibaba-images" }),
+        model: alibaba.image("wan2.7-image", { api: "alibaba-images" }),
         prompt: "A simple flat blue square centered on a plain white background.",
         n: 2,
         resolution: "0.75K",
@@ -54,7 +54,7 @@ describe("Alibaba Images recorded", () => {
     () =>
       Effect.gen(function* () {
         const response = yield* ai.image.generate({
-          model: alibaba.model("qwen-image-2.0", { api: "alibaba-images" }),
+          model: alibaba.image("qwen-image-2.0", { api: "alibaba-images" }),
           prompt: "Keep the simple shape and change it from black to bright purple.",
           images: [
             Media.bytes(

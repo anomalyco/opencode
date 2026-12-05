@@ -7,7 +7,7 @@ import { queuedPoll } from "./queued-recording.js"
 
 const model = OpenRouter.openrouter({
   apiKey: process.env.OPENROUTER_API_KEY ?? "fixture",
-}).model("x-ai/grok-imagine-video-1.5-lite", { api: "openrouter-video" })
+}).video("x-ai/grok-imagine-video-1.5-lite", { api: "openrouter-video" })
 
 const recorded = recordedTests({
   prefix: "openrouter-video",

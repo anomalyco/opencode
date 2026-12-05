@@ -7,7 +7,7 @@ import { recordedTests } from "../recorded-test.js"
 
 const model = XAI.xai({
   apiKey: process.env.XAI_API_KEY ?? "fixture",
-}).model("grok-imagine-image", { api: "xai-images" })
+}).image("grok-imagine-image", { api: "xai-images" })
 
 const recorded = recordedTests({
   prefix: "xai-images",

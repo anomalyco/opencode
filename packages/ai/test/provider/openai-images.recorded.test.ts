@@ -7,7 +7,7 @@ import { recordedTests } from "../recorded-test.js"
 
 const model = OpenAI.openai({
   apiKey: process.env.OPENAI_API_KEY ?? "fixture",
-}).model("gpt-image-1-mini", { api: "openai-images" })
+}).image("gpt-image-1-mini", { api: "openai-images" })
 
 const recorded = recordedTests({
   prefix: "openai-images",
