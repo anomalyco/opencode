@@ -533,20 +533,104 @@ pub fn in_turn(s: &mut App, f: impl FnOnce(&mut App)) {
     crate::servers::runtime::leave(s);
 }
 
+/// Merges adjacent `session.text.delta` or `session.reasoning.delta` events with the same
+/// non-empty `(sessionID, assistantMessageID)` and exact `(ordinal, partID)` across TCP reads
+/// queued between frames, preserving strict FIFO ordering and keeping the oldest `hubAt`.
+fn try_coalesce_delta(prev: &mut Incoming, next: &Incoming) -> bool {
+    let (
+        Incoming::Event { ty: prev_ty, data: prev_data },
+        Incoming::Event { ty: next_ty, data: next_data },
+    ) = (prev, next) else {
+        return false;
+    };
+    if prev_ty != next_ty || !matches!(prev_ty.as_str(), "session.text.delta" | "session.reasoning.delta") {
+        return false;
+    }
+    let (Some(pm), Some(nm)) = (prev_data.as_object_mut(), next_data.as_object()) else {
+        return false;
+    };
+    let same_id = |k: &str| {
+        pm.get(k).and_then(serde_json::Value::as_str).is_some_and(|s| !s.is_empty())
+            && pm.get(k) == nm.get(k)
+    };
+    if !same_id("sessionID")
+        || !same_id("assistantMessageID")
+        || pm.get("ordinal") != nm.get("ordinal")
+        || pm.get("partID") != nm.get("partID")
+    {
+        return false;
+    }
+    if let (Some(serde_json::Value::String(dst)), Some(serde_json::Value::String(src))) =
+        (pm.get_mut("delta"), nm.get("delta"))
+    {
+        dst.push_str(src);
+        return true;
+    }
+    false
+}
+
 /// `poll`: the stream's new events, applied to the copy once by whichever window polls first,
-/// then what this window hasn't reacted to yet, in order.
-pub fn heard(s: &mut App) -> Vec<Rc<Heard>> {
-    let Some(peer) = s.store.peer.clone() else { return Vec::new() };
-    let fresh: Vec<Incoming> = peer.stream.events.try_iter().collect();
+/// then what this window hasn't reacted to yet, in strict FIFO order. Returns `(items, has_more)`
+/// so live callers schedule an immediate wake whenever unread items remain after a slice budget.
+pub fn heard(s: &mut App) -> (Vec<Rc<Heard>>, bool) {
+    const MAX_RAW: usize = 512;
+    const MAX_COALESCED: usize = 64;
+    const MAX_REACT: usize = 64;
+    const SLICE: std::time::Duration = std::time::Duration::from_millis(4);
+    let Some(peer) = s.store.peer.clone() else { return (Vec::new(), false) };
+    let bounded = !crate::headless() || crate::harness_writes();
+    let token = s.store.token;
+    let already_queued = peer
+        .members
+        .borrow()
+        .iter()
+        .find(|m| m.token == token)
+        .map_or(0, |m| m.heard.len());
+    let mut more = false;
+    let mut fresh: Vec<Incoming> = Vec::new();
+    if !bounded || already_queued < MAX_REACT {
+        let started = rune::time::Instant::now();
+        let mut raw = 0usize;
+        loop {
+            if bounded
+                && (raw >= MAX_RAW
+                    || fresh.len() >= MAX_COALESCED
+                    || (!fresh.is_empty() && started.elapsed() >= SLICE))
+            {
+                more = true;
+                break;
+            }
+            let Ok(m) = peer.stream.events.try_recv() else { break };
+            raw += 1;
+            if let Some(prev) = fresh.last_mut() && try_coalesce_delta(prev, &m) {
+                continue;
+            }
+            fresh.push(m);
+        }
+    } else {
+        more = true;
+    }
     if !fresh.is_empty() {
         let applied: Vec<Rc<Heard>> = fresh.into_iter().map(|m| Rc::new(s.apply_shared(m))).collect();
-        let token = s.store.token;
         let wake: Vec<_> = peer.members.borrow_mut().iter_mut().filter_map(|m| {
             m.heard.extend(applied.iter().cloned());
             m.wake.clone().filter(|_| m.token != token)
         }).collect();
         wake.iter().for_each(|w| w());
     }
-    let token = s.store.token;
-    peer.members.borrow_mut().iter_mut().find(|m| m.token == token).map(|m| m.heard.drain(..).collect()).unwrap_or_default()
+    let out = peer
+        .members
+        .borrow_mut()
+        .iter_mut()
+        .find(|m| m.token == token)
+        .map(|m| {
+            if bounded && m.heard.len() > MAX_REACT {
+                more = true;
+                m.heard.drain(..MAX_REACT).collect()
+            } else {
+                m.heard.drain(..).collect()
+            }
+        })
+        .unwrap_or_default();
+    (out, more)
 }

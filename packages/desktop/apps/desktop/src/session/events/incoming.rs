@@ -11,16 +11,32 @@ use crate::{App, Route, attachments, fork, permission, reconnect, status_toast, 
 /// Takes what came in since the last poll. A delivered prompt has no entrance: no snapshot of
 /// the old transcript or queues is needed to render the new state.
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    const MAX_REPLIES: usize = 32;
+    const REPLY_SLICE: std::time::Duration = std::time::Duration::from_millis(4);
     let mut changed = false;
-    let replies: Vec<Incoming> = s.inbox.as_ref().map(|inbox| inbox.try_iter().collect()).unwrap_or_default();
-    if !replies.is_empty() {
-        // A reply only this window heard changes the data its server's windows share.
-        windows::peer::touch(s);
-    }
-    for m in replies {
+    let bounded = !crate::headless() || crate::harness_writes();
+    let started = rune::time::Instant::now();
+    let mut replied = 0usize;
+    let mut touched = false;
+    let mut has_more = false;
+    loop {
+        if bounded && (replied >= MAX_REPLIES || (replied >= 1 && started.elapsed() >= REPLY_SLICE)) {
+            has_more = true;
+            break;
+        }
+        let Some(m) = s.inbox.as_ref().and_then(|inbox| inbox.try_recv().ok()) else { break };
+        if !touched {
+            // A reply only this window heard changes the data its server's windows share.
+            windows::peer::touch(s);
+            touched = true;
+        }
         changed |= reply(s, m, tx);
+        replied += 1;
     }
-    let heard = windows::peer::heard(s);
+    let (heard, more_heard) = windows::peer::heard(s);
+    if has_more || more_heard {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
     for h in heard {
         let is_status = matches!(
             &*h,

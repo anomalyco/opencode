@@ -40,6 +40,19 @@ pub(crate) fn collect_thread_heap() {
     unsafe { mi_collect(true) }
 }
 
+/// Non-forced mimalloc thread-heap collection (`mi_collect(false)`) for active periodic sweeps:
+/// reclaims abandoned segments without synchronously purging OS pages or locking the Windows
+/// process heap on the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(unsafe_code)]
+pub(crate) fn purge_free_pages_soft() {
+    unsafe extern "C" {
+        fn mi_collect(force: bool);
+    }
+    // SAFETY: a plain call into the linked mimalloc for the calling thread's theap.
+    unsafe { mi_collect(false) }
+}
+
 /// `App::rest`: mimalloc collects this thread's heap and purges every free page now; on Windows
 /// the process heap compacts too. (On Linux/glibc, Rune's own rest trim reclaims C-library arenas
 /// off the UI thread via `App::trim_c_heap_at_rest(true)`.)

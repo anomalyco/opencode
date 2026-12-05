@@ -537,14 +537,16 @@ impl crate::App {
         }
     }
 
-    pub(crate) fn show_page(&mut self, page: &Page, tx: &mut rune::Tx) {
+    pub(crate) fn show_page(&mut self, page: &Page, tx: &mut rune::Tx) { self.show_page_with(page, None, tx); }
+
+    pub(super) fn show_page_with(&mut self, page: &Page, owned: Option<Vec<Message>>, tx: &mut rune::Tx) {
         self.tail_page(&page.key.id);
         let shown = Instant::now();
-        self.merge_page(page, tx);
+        self.merge_page(page, owned, tx);
         crate::telemetry::page(&page.key.id, page.history, &page.read, (shown, Instant::now()));
     }
 
-    pub(super) fn merge_joined(&mut self, page: &Page, tx: &mut rune::Tx) {
+    pub(super) fn merge_joined(&mut self, page: &Page, owned: Option<Vec<Message>>, tx: &mut rune::Tx) {
         if page.explicit_open && !page.history { self.pages.sync.server_read(&page.key.id); }
         // A page this window read goes into the server's copy, for its other windows too.
         crate::windows::peer::touch(self);
@@ -556,30 +558,30 @@ impl crate::App {
         self.composer_ext.attach.adopt(&page.images);
         let id = &page.key.id;
         let stale = self.page_key(id).updated > page.key.updated;
-        let added = page.messages.iter().filter(|m| !self.transcripts.get(id).is_some_and(|t| t.messages.iter().any(|old| old.id() == m.id()))).count();
+        let mut messages = owned.unwrap_or_else(|| page.messages.clone());
+        let raw_len = messages.len();
+        let added = messages.iter().filter(|m| !self.transcripts.get(id).is_some_and(|t| t.messages.iter().any(|old| old.id() == m.id()))).count();
         let cold = self.launch.cold_transcript.as_ref().is_some_and(|c| c.id == *id);
+        let first_raw = cold.then(|| messages.first().map(|m| m.id().to_owned())).flatten();
         let echoes = &mut self.composer_ext.attach.echoes;
         let gaps = &mut self.pages.gaps;
         let stream_gaps = &mut self.kernel.slots.get_mut(&crate::events::STREAM_GAPS).0;
         let (first, delivered) = self.transcript_edits.edit_or_insert(&mut self.transcripts, id, |t, first| {
-            let mut messages = page.messages.clone();
+            let island = if page.history { gaps.get(id.as_str()).cloned() } else { None };
+            let closed = island.as_deref().is_some_and(|isl| page.cursor.is_none() || messages.iter().any(|m| m.id() <= isl));
             // Memory and older history must never rewind a live delta or local echo.
             if page.history || stale { messages.retain(|m| !t.messages.iter().any(|old| old.id() == m.id())); }
             let before_reconcile = t.messages.len();
             crate::attachments::reconcile(echoes, t, &messages);
             let echo_dropped = t.messages.len() != before_reconcile;
             let delivered: Vec<_> = messages.iter().map(|m| m.id().to_owned()).collect();
-            if cold && !page.history && added == page.messages.len()
-                && let (Some(last), Some(next)) = (t.messages.last(), page.messages.first())
-                && next.id() > last.id()
-            {
+            if cold && !page.history && added == raw_len && let (Some(last), Some(next)) = (t.messages.last(), first_raw.as_deref()) && next > last.id() {
                 gaps.insert(id.clone(), last.id().to_owned());
             }
             let dirty = if page.history {
-                match gaps.get(id.as_str()).cloned() {
+                match island {
                     Some(island) => {
                         let under = t.messages.iter().position(|m| m.id() == island).map_or(0, |i| i + 1);
-                        let closed = page.cursor.is_none() || page.messages.iter().any(|m| m.id() <= island.as_str());
                         let (newer, mut older): (Vec<_>, Vec<_>) = messages.into_iter().partition(|m| m.id() > island.as_str());
                         t.messages.splice(under..under, newer);
                         older.append(&mut t.messages);
@@ -661,9 +663,13 @@ impl crate::App {
     }
 
     pub fn poll_pages(&mut self, tx: &mut rune::Tx) -> bool {
-        let (current_epoch, results): (u64, Vec<_>) = self.pages.pool.as_ref().map(|p| (p.epoch(), p.results.try_iter().collect())).unwrap_or_default();
+        let current_epoch = self.pages.pool.as_ref().map_or(0, Pages::epoch);
         let mut changed = self.read_shown_session(tx);
-        for (epoch, result) in results {
+        let (bounded, started, mut shown, mut seen) = (!crate::headless() || crate::harness_writes(), Instant::now(), 0usize, 0usize);
+        loop {
+            if bounded && (shown >= 2 || seen >= 32 || (shown >= 1 && started.elapsed() >= Duration::from_millis(3))) { tx.wake_after(Duration::ZERO); break; }
+            let Some((epoch, result)) = self.pages.pool.as_ref().and_then(|p| p.results.try_recv().ok()) else { break };
+            seen += 1;
             if epoch != current_epoch { changed |= self.discard_obsolete_page(result, tx); continue; }
             // A late speculative response cannot rewind a transcript reconciled by an
             // explicit read while the speculative lane was still in flight.
@@ -675,7 +681,7 @@ impl crate::App {
                 self.check_sends();
             }
             match result {
-                Ok(page) if self.route == crate::Route::here(page.key.id.clone()) || self.opening.as_ref().is_some_and(|o| o.id == page.key.id) || self.transcripts.contains_key(&page.key.id) => { self.show_page(&page, tx); changed = true; }
+                Ok(page) if self.route == crate::Route::here(page.key.id.clone()) || self.opening.as_ref().is_some_and(|o| o.id == page.key.id) || self.transcripts.contains_key(&page.key.id) => { self.show_page_arc(page, tx); shown += 1; changed = true; }
                 Err((key, bridge::ReadOf::Newest, _, error)) if self.opening.as_ref().is_some_and(|o| o.id == key.id) && error.status() == Some(404) => {
                     *self.opening = None;
                     if self.queue.starts.has(&key.id) { changed = true; } else { changed |= crate::session_state::missing(self, &key.id, tx); }

@@ -9,7 +9,7 @@ pub mod follow;
 pub mod tail;
 pub mod view;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
@@ -138,6 +138,7 @@ pub struct Shells {
     timers: Vec<(i64, Due)>,
     capsule_track: RefCell<CapsuleTrack>,
     followable: RefCell<FollowableCache>,
+    timer_wake: Cell<Option<(i64, f64)>>, clock_wake: Cell<Option<(i64, f64)>>,
 }
 
 const FOLLOWABLE_KEPT: usize = 8;
@@ -546,29 +547,34 @@ pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
         let effects = host.shells_mut().follow.sync(&shown);
         run_follow(host, effects);
     }
-    if let Some(next) = host.shells().timers.iter().map(|(at, _)| *at).min() {
-        tx.wake_after(Duration::from_millis((next - now).max(0) as u64));
+    let now_clock = host.clock();
+    match host.shells().timers.iter().map(|(at, _)| *at).min() {
+        Some(next) => arm_wake(&host.shells().timer_wake, next, now, now_clock, tx),
+        None => host.shells().timer_wake.set(None),
     }
     // The list's run times tick on whole seconds while it's open over running work. Writing only
     // the host's dedicated activity-clock slot keeps `SHELLS` (and the timeline) clean (ours.md §3.2).
     let work = &host.shells().work;
     if host.shells().activity.is_open() && (!work.shells.is_empty() || !work.scripts.is_empty() || !work.subagents.is_empty()) {
         let second = now.div_euclid(1000);
-        tx.wake_after(Duration::from_millis(((second + 1) * 1000 - now).max(0) as u64));
-        if host.activity_clock_sec() != second {
-            host.set_activity_clock_sec(second);
-            changed = true;
-        }
+        arm_wake(&host.shells().clock_wake, (second + 1) * 1000, now, now_clock, tx);
+        if host.activity_clock_sec() != second { host.set_activity_clock_sec(second); changed = true; }
+    } else {
+        host.shells().clock_wake.set(None);
     }
     changed || host.shells().activity != before
 }
 
+fn arm_wake(cell: &Cell<Option<(i64, f64)>>, due_ms: i64, now_ms: i64, now_clock: f64, tx: &mut Tx) {
+    let wait_ms = (due_ms - now_ms).max(0) as u64;
+    let wait_s = wait_ms as f64 / 1000.0;
+    if let Some((ms, clk)) = cell.get() && clk > now_clock + 1e-6 && clk - now_clock <= wait_s + 0.5 && ms <= due_ms { return; }
+    cell.set(Some((due_ms, now_clock + wait_s)));
+    tx.wake_after(Duration::from_millis(wait_ms));
+}
+
 fn assistant_step(m: &Message) -> Option<&Assistant> {
-    match m {
-        Message::Assistant(a) => Some(a),
-        Message::Note { step, .. } => Some(step),
-        _ => None,
-    }
+    match m { Message::Assistant(a) => Some(a), Message::Note { step, .. } => Some(step), _ => None }
 }
 
 /// The open shell consoles of the open session that read their shell, each
@@ -758,18 +764,11 @@ fn send_request(host: &mut dyn SubagentsHost, request: SubagentRequest) {
     host.spawn_shell_request(SubagentJob::Server { request, sync_if_headless: false });
 }
 
-fn location(directory: &str) -> String {
-    format!("location%5Bdirectory%5D={}", encode_component(directory))
-}
+fn location(directory: &str) -> String { format!("location%5Bdirectory%5D={}", encode_component(directory)) }
 
 /// Percent-encodes a URL path segment or query parameter value.
 fn encode_component(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 fn page_of(v: &Value) -> Page {

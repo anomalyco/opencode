@@ -133,6 +133,43 @@ pub fn heard_at(data: &serde_json::Value) -> Option<Instant> {
     Some(*EPOCH.get()? + Duration::from_micros(data[HUB_AT].as_u64()?))
 }
 
+/// Merges adjacent `session.text.delta` or `session.reasoning.delta` events that share the same
+/// non-empty `(sessionID, assistantMessageID)` and exact `(ordinal, partID)`, keeping `prev`'s
+/// `hubAt` timestamp so `stream.paint` latency reflects the oldest unshown delta.
+#[cfg(not(target_arch = "wasm32"))]
+fn try_coalesce_delta(prev: &mut Incoming, next: &Incoming) -> bool {
+    let (
+        Incoming::Event { ty: prev_ty, data: prev_data },
+        Incoming::Event { ty: next_ty, data: next_data },
+    ) = (prev, next) else {
+        return false;
+    };
+    if prev_ty != next_ty || !matches!(prev_ty.as_str(), "session.text.delta" | "session.reasoning.delta") {
+        return false;
+    }
+    let (Some(pm), Some(nm)) = (prev_data.as_object_mut(), next_data.as_object()) else {
+        return false;
+    };
+    let same_id = |k: &str| {
+        pm.get(k).and_then(serde_json::Value::as_str).is_some_and(|s| !s.is_empty())
+            && pm.get(k) == nm.get(k)
+    };
+    if !same_id("sessionID")
+        || !same_id("assistantMessageID")
+        || pm.get("ordinal") != nm.get("ordinal")
+        || pm.get("partID") != nm.get("partID")
+    {
+        return false;
+    }
+    if let (Some(serde_json::Value::String(dst)), Some(serde_json::Value::String(src))) =
+        (pm.get_mut("delta"), nm.get("delta"))
+    {
+        dst.push_str(src);
+        return true;
+    }
+    false
+}
+
 /// Every stream message to every subscriber still listening, each woken once per batch, until
 /// the hub closes; then the stream thread's next send fails and it ends too.
 #[cfg(not(target_arch = "wasm32"))]
@@ -140,13 +177,17 @@ fn fan_out(inbox: &Receiver<Incoming>, fan: &Mutex<Fan>) {
     let epoch = *EPOCH.get_or_init(Instant::now);
     while let Ok(first) = inbox.recv() {
         let heard = epoch.elapsed().as_micros() as u64;
-        let mut batch: Vec<Incoming> = std::iter::once(first).chain(inbox.try_iter()).collect();
-        for m in &mut batch {
-            if let Incoming::Event { data, .. } = m
+        let mut batch: Vec<Incoming> = Vec::new();
+        for mut m in std::iter::once(first).chain(inbox.try_iter()) {
+            if let Some(prev) = batch.last_mut() && try_coalesce_delta(prev, &m) {
+                continue;
+            }
+            if let Incoming::Event { data, .. } = &mut m
                 && let Some(map) = data.as_object_mut()
             {
                 map.insert(HUB_AT.into(), heard.into());
             }
+            batch.push(m);
         }
         let Fan::Open(subs) = &mut *fan.lock().unwrap_or_else(|e| e.into_inner()) else { return };
         subs.retain(|sub| sub.send(&batch));

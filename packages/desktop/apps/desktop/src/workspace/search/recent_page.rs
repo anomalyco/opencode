@@ -207,10 +207,50 @@ impl App {
     }
 
     pub(crate) fn poll_recent_reload(&mut self, tx: &mut rune::Tx) {
-        match self.recent_reload.step(Event::Poll, Instant::now()) {
-            Effect::Wake(delay) => tx.wake_after(delay),
-            Effect::Fetch => if let Source::Live { requests: Some(r), .. } = &*self.source { r.send(Request::Sessions).ok(); },
-            Effect::None => (),
+        thread_local! {
+            static ARMED_RELOAD: std::cell::RefCell<Vec<(String, u64, Instant, f64)>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let now = Instant::now();
+        let token = crate::windows::peer::token(self);
+        let target = match self.recent_reload {
+            Reload::Scheduled(at) if now < at => Some(at),
+            _ => None,
+        };
+        match self.recent_reload.step(Event::Poll, now) {
+            Effect::Wake(delay) => {
+                let clock = *self.clock;
+                let due = target.unwrap_or_else(|| now + delay);
+                let win = self.window.id.as_str();
+                let already = ARMED_RELOAD.with(|v| {
+                    let mut entries = v.borrow_mut();
+                    if let Some(slot) = entries.iter_mut().find(|(id, tok, _, _)| id == win && *tok == token) {
+                        if slot.2 == due && slot.3 > clock + 1e-3 && slot.3 - clock <= delay.as_secs_f64() + 0.5 {
+                            return true;
+                        }
+                        slot.2 = due;
+                        slot.3 = clock + delay.as_secs_f64();
+                        return false;
+                    }
+                    if entries.len() >= 16 {
+                        entries.retain(|(_, _, d, _)| *d > now);
+                    }
+                    entries.push((win.to_owned(), token, due, clock + delay.as_secs_f64()));
+                    false
+                });
+                if !already {
+                    tx.wake_after(delay);
+                }
+            }
+            Effect::Fetch => {
+                let win = self.window.id.as_str();
+                ARMED_RELOAD.with(|v| { let mut e = v.borrow_mut(); if !e.is_empty() { e.retain(|(id, tok, _, _)| !(id == win && *tok == token)); } });
+                if let Source::Live { requests: Some(r), .. } = &*self.source { r.send(Request::Sessions).ok(); }
+            }
+            Effect::None => {
+                let win = self.window.id.as_str();
+                ARMED_RELOAD.with(|v| { let mut e = v.borrow_mut(); if !e.is_empty() { e.retain(|(id, tok, _, _)| !(id == win && *tok == token)); } });
+            }
         }
     }
 }

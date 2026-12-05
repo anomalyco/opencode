@@ -77,6 +77,8 @@ pub struct Working {
     /// remounted sweeps always start from the current frame time without reading `s.clock()`
     /// (`Tracked<f64>`) inside view memos.
     poll_clock: std::cell::Cell<f64>,
+    /// Last armed `tx.wake_after` deadline on the app clock (deduplicates repeated polls).
+    wake_due: std::cell::Cell<Option<f64>>,
     /// Last retry `(attempt, at_ms, countdown_secs)` drawn on this window's open session (`turn_errors::poll`).
     pub(crate) retry_shown: Option<(u32, i64, i64)>,
     /// Monotonic counter incremented whenever the active session's `Working` state transitions
@@ -514,7 +516,18 @@ fn arm<S: TimelineHost>(s: &S, clock: f64, tx: &mut rune::Tx) {
     };
     let due = [w.fades.leaving_until(), pass_end(s, w), hold, settle].into_iter().flatten().fold(f64::INFINITY, f64::min);
     if due.is_finite() {
-        tx.wake_after(std::time::Duration::from_secs_f64((due - clock).max(0.0)));
+        let wait = (due - clock).max(0.0);
+        if let Some(armed) = w.wake_due.get()
+            && armed > clock + 1e-6
+            && armed <= due + 1e-6
+            && armed - clock <= wait + 0.5
+        {
+            return;
+        }
+        w.wake_due.set(Some(clock + wait));
+        tx.wake_after(std::time::Duration::from_secs_f64(wait));
+    } else {
+        w.wake_due.set(None);
     }
 }
 

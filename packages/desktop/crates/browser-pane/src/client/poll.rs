@@ -10,6 +10,9 @@ use super::{BrowserHost, BrowserTab, CdpEvent, MAX_QUEUED_CDP_EVENTS, MAX_TAB_FI
 
 /// Bounded host-authoritative hidden-tab snapshot LRU (evictions emit `HostMsg::DropHiddenFrame`).
 const MAX_RETAINED_HIDDEN_SURFACES: usize = 6;
+/// Per-poll sidecar message slice caps when a waker is installed so bursts yield cleanly to render.
+const MAX_MSGS_PER_POLL: usize = 64;
+const POLL_SLICE_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 
 impl BrowserTab {
     /// Last viewport `(width_pt, height_pt, scale)` sent to the engine when not device-emulated.
@@ -42,12 +45,20 @@ impl BrowserHost {
     }
 
     pub fn poll(&mut self) -> bool {
-        let (flushed, _) = self.tick_extensions(rune::time::Instant::now());
+        let started = rune::time::Instant::now();
+        let (flushed, _) = self.tick_extensions(started);
         let mut changed = flushed;
         self.flush_pending_opens();
         let mut mail = std::mem::take(&mut *self.held.borrow_mut());
         mail.extend(std::iter::from_fn(|| self.inbox_rx.try_recv().ok()));
-        for msg in mail {
+        let has_waker = self.message_waker.is_some() || self.waker.is_some();
+        let mut processed = 0usize;
+        while let Some(msg) = mail.pop_front() {
+            if has_waker && processed > 0 && (processed >= MAX_MSGS_PER_POLL || started.elapsed() >= POLL_SLICE_BUDGET) {
+                mail.push_front(msg);
+                break;
+            }
+            processed += 1;
             match msg {
                 EngineMsg::Ready {
                     downloads,
@@ -416,6 +427,16 @@ impl BrowserHost {
                 other => {
                     changed |= self.handle_extension_msg(other);
                 }
+            }
+        }
+        if !mail.is_empty() {
+            let mut held = self.held.borrow_mut();
+            while let Some(rest) = mail.pop_back() {
+                held.push_front(rest);
+            }
+            drop(held);
+            if let Some(wake) = self.message_waker() {
+                wake();
             }
         }
         #[cfg(feature = "engine")]

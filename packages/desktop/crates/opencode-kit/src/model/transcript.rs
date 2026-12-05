@@ -1,12 +1,12 @@
 //! Live session transcript state, page merging, gap barrier, and `/api/event` application.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use serde_json::Value;
 
 use super::{
-    Assistant, CompactionStatus, Message, Part, Retry, StepError, Tokens, ToolStatus, compaction,
+    Assistant, Compaction, CompactionStatus, Message, Part, Retry, StepError, Tokens, ToolStatus, compaction,
     keep_tool_error, keep_tool_output, keep_tool_ran, model_of, notice,
     parse_attachments, replace_tool_metadata, s, set_user_created, strings, tool, tool_title,
 };
@@ -120,57 +120,44 @@ impl Transcript {
     /// `usize::MAX` means every fetched copy was already superseded or the page was empty.
     pub fn merge_from(&mut self, fresh: Vec<Message>) -> usize {
         let mut changed = usize::MAX;
-        let mut prev: Option<String> = None;
+        let mut prev_idx: Option<usize> = None;
+        let mut index_map: Option<HashMap<String, usize>> = None;
         for mut m in fresh {
-            let id = m.id().to_owned();
             let is_assistant = matches!(m, Message::Assistant(_));
-            let after = prev.replace(id.clone()).and_then(|p| self.messages.iter().position(|o| o.id() == p));
-            if let Some(index) = self.messages.iter().position(|o| o.id() == m.id()) {
+            let after = prev_idx;
+            if let Some(index) = find_message_index(&self.messages, &mut index_map, m.id(), after) {
+                prev_idx = Some(index);
                 let slot = &mut self.messages[index];
                 let mut keep_streaming: Vec<(bool, usize)> = Vec::new();
                 // Keep live-streamed text when the fetched copy is behind.
                 if let (Message::Assistant(old), Message::Assistant(new)) = (&*slot, &mut m)
                     && new.completed.is_none()
                 {
-                    if old.parts.len() > new.parts.len() {
-                        continue;
-                    }
+                    if old.parts.len() > new.parts.len() { continue; }
                     let both_open = old.completed.is_none() && old.error.is_none() && new.error.is_none();
                     let (mut text_ord, mut reasoning_ord) = (0usize, 0usize);
                     // OpenCode writes a part's text when the part ends: a page read mid-reply has
                     // it empty or short, and taking it would wipe what streamed (and the deltas
                     // after would run on from nothing). Retain any existing streaming mark only
-                    // for unfinished parts whose local text survived intact, so a reload landing
-                    // between `*.started` and the first `*.delta` keeps accepting deltas while
-                    // parts opened mid-stream still wait for `*.ended` (`opencode#68097`).
+                    // for unfinished parts whose local text survived intact (#2482, `opencode#68097`).
                     new.parts.update_each(|idx, fresh_part| {
                         let shown = old.parts.get(idx);
                         match fresh_part {
                             Part::Text { text: f } => {
                                 let ord = text_ord;
                                 text_ord += 1;
-                                if let Some(Part::Text { text: o }) = shown
-                                    && o.starts_with(f.as_str())
-                                {
-                                    *f = o.clone();
-                                    if both_open {
-                                        keep_streaming.push((true, ord));
-                                    }
-                                    return true;
+                                if let Some(Part::Text { text: o }) = shown && o.starts_with(f.as_str()) {
+                                    if both_open { keep_streaming.push((true, ord)); }
+                                    if o.len() > f.len() { *f = o.clone(); return true; }
                                 }
                                 false
                             }
                             Part::Reasoning { text: f, completed: f_done, .. } => {
                                 let ord = reasoning_ord;
                                 reasoning_ord += 1;
-                                if let Some(Part::Reasoning { text: o, completed: o_done, .. }) = shown
-                                    && o.starts_with(f.as_str())
-                                {
-                                    *f = o.clone();
-                                    if both_open && f_done.is_none() && o_done.is_none() {
-                                        keep_streaming.push((false, ord));
-                                    }
-                                    return true;
+                                if let Some(Part::Reasoning { text: o, completed: o_done, .. }) = shown && o.starts_with(f.as_str()) {
+                                    if both_open && f_done.is_none() && o_done.is_none() { keep_streaming.push((false, ord)); }
+                                    if o.len() > f.len() { *f = o.clone(); return true; }
                                 }
                                 false
                             }
@@ -178,9 +165,7 @@ impl Transcript {
                         }
                     });
                     for &(idx, phase) in &old.text_phases {
-                        if new.text_phase(idx).is_none() {
-                            new.set_text_phase(idx, phase);
-                        }
+                        if new.text_phase(idx).is_none() { new.set_text_phase(idx, phase); }
                     }
                 }
                 // Nor rewind a compaction that ended to a copy read while it ran.
@@ -191,19 +176,23 @@ impl Transcript {
                     continue;
                 }
                 if is_assistant || matches!(*slot, Message::Assistant(_)) {
-                    retain_streaming_parts(&id, &keep_streaming);
+                    retain_streaming_parts(m.id(), &keep_streaming);
                 }
+                if message_eq(slot, &m) { continue; }
                 restamp_message(&mut m);
                 *slot = m;
                 changed = changed.min(index);
             } else {
-                if is_assistant {
-                    clear_streaming_message(&id);
-                }
+                if is_assistant { clear_streaming_message(m.id()); }
                 // After the page's previous message, so a steered prompt stays where the server put it.
                 let at = after.map_or_else(|| self.messages.partition_point(|o| o.id() < m.id()), |a| a + 1);
+                if let Some(map) = &mut index_map {
+                    for v in map.values_mut() { if *v >= at { *v += 1; } }
+                    map.insert(m.id().to_owned(), at);
+                }
                 restamp_message(&mut m);
                 self.messages.insert(at, m);
+                prev_idx = Some(at);
                 changed = changed.min(at);
             }
         }
@@ -660,6 +649,54 @@ fn slot(parts: &[Part], text: bool, ordinal: Option<usize>) -> Option<usize> {
     match ordinal {
         Some(o) => parts.iter().enumerate().filter(|(_, p)| kind(p)).nth(o).map(|(i, _)| i),
         None => parts.last().filter(|p| kind(p)).map(|_| parts.len() - 1),
+    }
+}
+
+fn find_message_index(messages: &[Message], index_map: &mut Option<HashMap<String, usize>>, id: &str, after: Option<usize>) -> Option<usize> {
+    if let Some(next) = after.map(|a| a + 1) && messages.get(next).is_some_and(|o| o.id() == id) { return Some(next); }
+    if let Some(map) = index_map.as_ref() { return map.get(id).copied(); }
+    let tail_start = messages.len().saturating_sub(64);
+    if let Some(off) = messages[tail_start..].iter().rposition(|o| o.id() == id) { return Some(tail_start + off); }
+    if tail_start == 0 { return None; }
+    let mut map = HashMap::with_capacity(messages.len());
+    for (i, m) in messages.iter().enumerate() { map.entry(m.id().to_owned()).or_insert(i); }
+    let found = map.get(id).copied();
+    *index_map = Some(map);
+    found
+}
+
+fn message_eq(a: &Message, b: &Message) -> bool {
+    match (a, b) {
+        (Message::User { id: ai, text: at }, Message::User { id: bi, text: bt }) => ai == bi && at == bt,
+        (Message::Assistant(a), Message::Assistant(b)) => assistant_eq(a, b),
+        (Message::Note { id: ai, text: at, failed: af, step: as_ }, Message::Note { id: bi, text: bt, failed: bf, step: bs }) => {
+            ai == bi && at == bt && af == bf && assistant_eq(as_, bs)
+        }
+        (
+            Message::Compaction(Compaction { id: ai, status: ast, manual: am, summary: asu, tokens: at, native: an, error: ae, created: ac }),
+            Message::Compaction(Compaction { id: bi, status: bst, manual: bm, summary: bsu, tokens: bt, native: bn, error: be, created: bc }),
+        ) => ai == bi && ast == bst && am == bm && asu == bsu && at == bt && an == bn && ae == be && ac == bc,
+        (Message::Notice(a), Message::Notice(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn assistant_eq(a: &Assistant, b: &Assistant) -> bool {
+    let Assistant { id: ai, completed: ac, parts: ap, text_phases: atp, cost: aco, tokens: at, error: ae, failure: af, retry: ar, created: acr, first_token: aft, streamed: as_, model: am, agent: aag, changed: ach } = a;
+    let Assistant { id: bi, completed: bc, parts: bp, text_phases: btp, cost: bco, tokens: bt, error: be, failure: bf, retry: br, created: bcr, first_token: bft, streamed: bs, model: bm, agent: bag, changed: bch } = b;
+    ai == bi && ac == bc && acr == bcr && aft == bft && as_ == bs && aco.to_bits() == bco.to_bits()
+        && atp == btp && at == bt && ae == be && af == bf && ar == br && am == bm && aag == bag && ach == bch
+        && ap.len() == bp.len() && ap.iter().zip(bp.iter()).all(|(x, y)| part_eq(x, y))
+}
+
+fn part_eq(a: &Part, b: &Part) -> bool {
+    match (a, b) {
+        (Part::Text { text: x }, Part::Text { text: y }) => x == y,
+        (Part::Reasoning { text: xt, started: xs, completed: xc }, Part::Reasoning { text: yt, started: ys, completed: yc }) => xt == yt && xs == ys && xc == yc,
+        (Part::Tool { id: xi, name: xn, status: xs, title: xt, input: xin, files: xf, metadata: xm }, Part::Tool { id: yi, name: yn, status: ys, title: yt, input: yin, files: yf, metadata: ym }) => {
+            xi == yi && xn == yn && xs == ys && xt == yt && xin == yin && xf == yf && xm == ym
+        }
+        _ => false,
     }
 }
 

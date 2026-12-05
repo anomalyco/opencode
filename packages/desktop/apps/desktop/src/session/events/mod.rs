@@ -4,7 +4,7 @@
 //! each shows and does itself: its view, plugins, notifications and sounds (each claimed
 //! once per event, [`Claim`]), its own sends and stops.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use opencode_kit::client::{Incoming, Request};
@@ -47,7 +47,11 @@ pub(crate) static TAIL_CHANGE: opencode_kernel::Slot<TailChange> = opencode_kern
 /// again only from whole text (`Transcript::apply_caught`, the catching-up barrier). Stored in
 /// `App::kernel.slots`.
 #[derive(Default)]
-pub(crate) struct StreamGaps(pub(crate) HashMap<String, HashSet<String>>);
+pub(crate) struct StreamGaps(
+    pub(crate) HashMap<String, HashSet<String>>,
+    /// Sessions with a new execution, prompt, or inbox delivery awaiting their next step's reload.
+    RefCell<HashSet<String>>,
+);
 
 pub(crate) static STREAM_GAPS: opencode_kernel::Slot<StreamGaps> = opencode_kernel::Slot::new();
 
@@ -526,9 +530,38 @@ impl App {
             }
         }
         if ty.starts_with("session.") && !sid.is_empty() {
-            // A step started in the open session may follow a prompt we haven't seen.
-            if ty == "session.step.started" && self.route == Route::here(sid.clone()) {
-                self.reload_session(&sid);
+            let reloads = &self.kernel.slots.untracked(&STREAM_GAPS).1;
+            if matches!(ty, "session.execution.started" | "session.inbox.delivered" | "session.prompted" | "session.user.message")
+                && (self.showing_here(&sid) || self.transcripts.contains_key(&sid))
+            {
+                let mut set = reloads.borrow_mut();
+                if set.len() >= 64 {
+                    set.retain(|id| self.transcripts.contains_key(id));
+                }
+                set.insert(sid.clone());
+            } else if ty == "session.deleted" {
+                let mut set = reloads.borrow_mut();
+                set.remove(&sid);
+                for del in &done.deleted {
+                    set.remove(del);
+                }
+            } else if matches!(ty, "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted")
+                && !(ty == "session.execution.interrupted" && data["reason"] == "shutdown")
+            {
+                reloads.borrow_mut().remove(&sid);
+            } else if ty == "session.step.started" && self.showing_here(&sid) {
+                // Re-read only on the first step after a new execution, prompt, or inbox delivery,
+                // or when not yet synced/running or recovering from a stream gap — avoiding full
+                // newest-page reload storms on every live tool step of a long turn.
+                let prompted = reloads.borrow_mut().remove(&sid);
+                if prompted
+                    || !self.running.contains(&sid)
+                    || !self.transcripts.contains_key(&sid)
+                    || !self.pages.sync.live(&sid)
+                    || self.kernel.slots.untracked(&STREAM_GAPS).0.contains_key(&sid)
+                {
+                    self.reload_session(&sid);
+                }
             }
         }
         if ty == "worktree.updated" && let Some(project) = data["projectID"].as_str() {

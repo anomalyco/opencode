@@ -26,6 +26,8 @@ pub struct Hold {
     pending: Vec<(usize, usize)>,
     // Bookkeeping only: advancing the clock must not invalidate the timeline's regions.
     last_poll: Cell<f64>,
+    /// Last armed `tx.wake_after` deadline on the app clock (deduplicates sub-frame polls).
+    wake_due: Cell<Option<f64>>,
     /// Keys that already completed a drip so switching tabs back to a live session never replays
     /// an already-settled short preamble from 0.
     seen: HashSet<PartKey>,
@@ -187,6 +189,7 @@ impl Hold {
 /// Advances Adaptive Drip for the active session's live turn with zero string clones.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     if !crate::experiments::drip(s.knobs()) {
+        s.line_hold().wake_due.set(None);
         s.line_hold_mut().poll = Poll::Unversioned;
         s.line_hold_mut().pending.clear();
         if s.line_hold().drip.is_empty() {
@@ -196,10 +199,12 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
         return true;
     }
     let Some(sid) = s.active_session_id().map(str::to_owned) else {
+        s.line_hold().wake_due.set(None);
         return false;
     };
     let live = s.is_session_live(&sid);
     if !live && s.line_hold().drip.is_empty() {
+        s.line_hold().wake_due.set(None);
         return false;
     }
     let reduced = s.reduced_motion();
@@ -212,6 +217,7 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     };
     if prior.is_some_and(|(v, _)| Some(v) == version) && s.line_hold().pending.is_empty() {
         s.line_hold().last_poll.set(now);
+        s.line_hold().wake_due.set(None);
         return false;
     }
     let from = prior.map_or(0, |(v, _)| {
@@ -283,10 +289,20 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
         _ => Poll::Unversioned,
     };
     hold.last_poll.set(now);
-    *s.line_hold_mut() = hold;
     if next.is_finite() {
-        tx.wake_after(std::time::Duration::from_secs_f64(next.max(0.0)));
+        let wait = next.max(0.0);
+        let due = now + wait;
+        let already = hold.wake_due.get().is_some_and(|armed| {
+            armed > now + 1e-6 && armed <= due + 1e-6 && armed - now <= wait + 0.5
+        });
+        if !already {
+            hold.wake_due.set(Some(due));
+            tx.wake_after(std::time::Duration::from_secs_f64(wait));
+        }
+    } else {
+        hold.wake_due.set(None);
     }
+    *s.line_hold_mut() = hold;
     changed
 }
 

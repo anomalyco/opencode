@@ -252,7 +252,11 @@ fn sweep_all(s: &mut App, full_rest: bool) {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    crate::purge_free_pages();
+    if full_rest {
+        crate::purge_free_pages();
+    } else if removed_any || !review_gone.is_empty() || !files_gone.is_empty() {
+        crate::purge_free_pages_soft();
+    }
 }
 
 fn sweep_current_server(s: &mut App, other_unreported: bool, full_rest: bool, is_initial: bool) -> (HashSet<String>, HashSet<String>, bool) {
