@@ -13,11 +13,39 @@ pub struct Experiment {
 }
 
 /// Experiments available in the settings dialog.
-pub const EXPERIMENTS: &[Experiment] = &[Experiment {
-    id: "client-mcp",
-    title: "TUI tools",
-    description: "Let the agent open terminals in this TUI (requires server support)",
-}];
+pub const EXPERIMENTS: &[Experiment] = &[
+    Experiment {
+        id: "client-mcp",
+        title: "TUI tools",
+        description: "Let the agent open terminals in this TUI (requires server support)",
+    },
+    Experiment {
+        id: "session-find",
+        title: "Find in session",
+        description: "Search the open session's messages with /find or <leader>f",
+    },
+    Experiment {
+        id: "model-picker",
+        title: "Model picker",
+        description: "Try the model picker changes in progress, such as search by model ID and provider/model",
+    },
+    Experiment {
+        id: "model-picker-collapse",
+        title: "Model picker: older versions",
+        description: "Collapse older model versions in the model picker; needs Model picker on too",
+    },
+    Experiment {
+        id: "automations",
+        title: "Automations",
+        description: "List the server's automations with /automations",
+    },
+    Experiment { id: "quiet-chrome", title: "Quiet chrome", description: "Show less around the prompt" },
+    Experiment {
+        id: "drawer-slide",
+        title: "Sliding drawers",
+        description: "Slide floating side panels in from their edge (with Quiet chrome)",
+    },
+];
 
 fn options(tui: &Tui) -> Vec<SelectOption<&'static str>> {
     EXPERIMENTS

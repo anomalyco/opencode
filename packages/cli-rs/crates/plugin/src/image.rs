@@ -268,7 +268,9 @@ pub(crate) fn size(bytes: &[u8]) -> Option<(u32, u32)> {
 pub enum Picture {
     /// Decoded, in the app's context.
     Ready(opentui::native::Image),
-    /// Admitted, and decoding on a worker; or bytes that did not decode, which show nothing.
+    /// Admitted, and decoding on a worker: an image this many pixels wide and tall.
+    Decoding(u32, u32),
+    /// Not admitted yet, or bytes that did not decode: nothing to show.
     Pending,
     /// Past a limit: the node shows a placeholder.
     Over,

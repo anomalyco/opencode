@@ -1,22 +1,19 @@
 import { Effect, Schema } from "effect"
 import {
   DecisionResponse,
-  DecisionUsage,
   type DecisionAnswer,
   type DecisionModelCompatibility,
   type DecisionPart,
   type DecisionQuestion,
   type DecisionRequest,
 } from "../decision.js"
+import { Api } from "../api.js"
 import type { Media } from "../media.js"
 import { DecisionRoute } from "../route/decision.js"
-import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, mergeJsonRecords } from "../schema/index.js"
+import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
 import { JsonObject, ProviderShared } from "./shared.js"
-
-export const DEFAULT_PATH = "/systemone"
 
 export const DEFAULT_BASE_URL = "https://api.typesafe.ai/v1"
 
@@ -66,7 +63,7 @@ const NAME = "System One"
 export const encodeBody = Effect.fn("SystemOne.encodeBody")(function* (request: DecisionRequest, fallback: MediaInput) {
   const questions = yield* encodeQuestions(request.questions)
   const placed = yield* placeMedia(request, request.model.compatibility?.mediaInput ?? fallback)
-  return { ...mergeJsonRecords(request.providerOptions, request.http?.body), ...placed, questions }
+  return { ...mergeJsonRecords(request.native, request.http?.body), ...placed, questions }
 })
 
 const encodeQuestions = (questions: ReadonlyArray<DecisionQuestion>) =>
@@ -227,7 +224,7 @@ const audioFormats: Readonly<Record<string, string>> = {
 export const toResponse = (
   data: Response,
   request: DecisionRequest,
-  providerMetadataKey: string,
+  metadataKey: string,
   invalid: (message: string) => AIError,
 ) => {
   const names = request.questions.map((question) => question.name)
@@ -239,19 +236,19 @@ export const toResponse = (
       usage:
         data.usage === undefined
           ? undefined
-          : new DecisionUsage({
+          : new Usage({
               inputTokens: data.usage.input_tokens,
               outputTokens: data.usage.output_tokens,
               totalTokens: ProviderShared.totalTokens(data.usage.input_tokens, data.usage.output_tokens, undefined),
-              cost: data.usage.cost,
+              cost: data.usage.cost === undefined ? undefined : ProviderShared.charged(data.usage.cost),
             }),
-      providerMetadata: {
-        [providerMetadataKey]: {
+      native: {
+        [metadataKey]: {
           model: data.model,
           ...(data.usage === undefined ? {} : { usage: data.usage }),
           ...(data.id === undefined ? {} : { responseId: data.id }),
           ...(data.provider === undefined ? {} : { provider: data.provider }),
-          ...data.provider_metadata?.[providerMetadataKey],
+          ...data.provider_metadata?.[metadataKey],
         },
       },
     }),
@@ -308,19 +305,17 @@ export const protocol = DecisionRoute.protocol({
   response: {
     decode: (response, context) =>
       decodeDocument(response).pipe(
-        Effect.flatMap((output) =>
-          toResponse(output.value, context.request, context.providerMetadataKey, output.invalid),
-        ),
+        Effect.flatMap((output) => toResponse(output.value, context.request, context.metadataKey, output.invalid)),
       ),
   },
 })
 
-/** TypeSafe's API, the reference System One host; other hosts change the endpoint and auth with `route.with(...)`. */
-export const route = DecisionRoute.make({
-  id: ID,
-  provider: "typesafe-ai",
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "system-one",
+  kind: "decision",
   protocol,
-  endpoint: Endpoint.path("/systemone", { baseURL: DEFAULT_BASE_URL }),
+  path: "/systemone",
 })
 
 export const SystemOne = {
@@ -331,5 +326,5 @@ export const SystemOne = {
   toAnswer,
   toResponse,
   protocol,
-  route,
+  api,
 } as const

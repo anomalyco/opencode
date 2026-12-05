@@ -42,6 +42,7 @@ export default defineApp({
     { click: [7, 6] },
     { checkpoint: "group", until: "Thought: Reading" },
     { click: [7, 8] },
-    { checkpoint: "open", until: "empty" },
+    // The reasoning's body pushes the summary above the view, so Rust copies it onto the first line (E08).
+    { checkpoint: "open", until: "empty", deviation: [{ file: "E08-sticky-group-header", cells: 96 }] },
   ],
 })

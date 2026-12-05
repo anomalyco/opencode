@@ -2,15 +2,14 @@ import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { ai } from "../../src/effect.js"
-import { Azure } from "../../src/providers.js"
-import { LLMClient } from "../../src/route/client.js"
+import { Azure } from "../../src/providers/azure.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 
-const send = (model: ReturnType<typeof Azure.messagesModel>) =>
+const send = (model: Parameters<typeof ai.request>[0]["model"]) =>
   Effect.gen(function* () {
     const seen: Array<Request> = []
-    yield* LLMClient.generate(ai.request({ model, prompt: "Hi" })).pipe(
+    yield* ai.generate(ai.request({ model, prompt: "Hi" })).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.gen(function* () {
@@ -27,7 +26,9 @@ const send = (model: ReturnType<typeof Azure.messagesModel>) =>
 describe("Azure Messages", () => {
   it.effect("sends Anthropic Messages to the Foundry resource with x-api-key", () =>
     Effect.gen(function* () {
-      const request = yield* send(Azure.messagesModel("claude-haiku-4-5", { resourceName: "fixture", apiKey: "key" }))
+      const request = yield* send(
+        Azure.azure({ resourceName: "fixture", apiKey: "key" }).model("claude-haiku-4-5", { api: "messages" }),
+      )
 
       expect(request.url).toBe("https://fixture.services.ai.azure.com/anthropic/v1/messages")
       expect(request.headers.get("x-api-key")).toBe("key")
@@ -39,7 +40,9 @@ describe("Azure Messages", () => {
   it.effect("uses a configured baseURL as is", () =>
     Effect.gen(function* () {
       const request = yield* send(
-        Azure.configure({ baseURL: "https://gateway.example/anthropic/v1/", apiKey: "key" }).messages("claude"),
+        Azure.azure({ baseURL: "https://gateway.example/anthropic/v1/", apiKey: "key" }).model("claude", {
+          api: "messages",
+        }),
       )
 
       expect(request.url).toBe("https://gateway.example/anthropic/v1/messages")

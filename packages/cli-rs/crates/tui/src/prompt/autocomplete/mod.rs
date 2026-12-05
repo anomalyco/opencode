@@ -544,6 +544,10 @@ impl State {
             }
             tui.keymap.sync_mode();
         }
+        for child in self.list.children() {
+            child.detach();
+        }
+        self.options.borrow_mut().clear();
         self.popup.visible(false);
         self.request_redraw();
     }
@@ -1241,10 +1245,7 @@ fn file_item(
             if let Some(end) = range.end {
                 uri.push_str(&format!("&end={end}"));
             }
-            match range.end {
-                Some(end) => format!("{path}#{}-{end}", range.start),
-                None => format!("{path}#{}", range.start),
-            }
+            format!("{path}{}", range.suffix())
         }
         None => path.to_owned(),
     };

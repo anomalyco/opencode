@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { Speech } from "../../src/experimental.js"
-import { Deepgram } from "../../src/providers.js"
+import { Speech } from "../../src/speech.js"
+import { Deepgram } from "../../src/providers/deepgram.js"
 import { recordedTests } from "../recorded-test.js"
 import { TEXT, collectSpeech } from "./speech-recording.js"
 
-const model = Deepgram.configure({
+const model = Deepgram.deepgram({
   apiKey: process.env.DEEPGRAM_API_KEY ?? "fixture",
-}).speech("aura-2-thalia-en")
+}).speech("aura-2-thalia-en", { api: "deepgram-speech" })
 
 const recorded = recordedTests({
   prefix: "deepgram-speech",
@@ -26,7 +26,7 @@ describe("Deepgram Speech recorded", () => {
       expect(response.audio.mediaType).toBe("audio/mpeg")
       expect(response.audio.info).toEqual({ format: "mp3" })
       expect((yield* response.audio.bytes()).length).toBeGreaterThan(0)
-      expect(response.usage).toEqual({ type: "characters", characters: expect.any(Number) })
+      expect(response.usage).toEqual({ experimental: { inputCharacters: expect.any(Number) } })
     }),
   )
 
@@ -35,7 +35,7 @@ describe("Deepgram Speech recorded", () => {
       const { finish } = yield* collectSpeech(Speech.stream({ model, text: TEXT, format: "pcm" }))
 
       expect(finish.audio.info).toMatchObject({ format: "pcm", encoding: "pcm_s16le", channels: 1 })
-      expect(finish.usage).toEqual({ type: "characters", characters: expect.any(Number) })
+      expect(finish.usage).toEqual({ experimental: { inputCharacters: expect.any(Number) } })
     }),
   )
 })

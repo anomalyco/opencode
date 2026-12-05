@@ -20,10 +20,9 @@ import { WorktreeTable } from "./worktree/sql.js"
 import { canonical, DirectoryUnavailableError } from "./worktree/directory.js"
 import type { EffectDrizzleSqlite } from "./database/drizzle.js"
 import { ProjectTable } from "./project/sql.js"
-import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { AppProcess } from "@opencode/util/process"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { EnvironmentUnavailable } from "./environment/unavailable.js"
+import { ChildProcess } from "effect/process"
+import { EnvironmentHost } from "./environment/host.js"
 import { WorktreeStrategies } from "./worktree/strategies.js"
 
 export type { Strategy, Editor } from "./worktree/strategies.js"
@@ -113,8 +112,8 @@ const layer = Layer.effect(
     const db = database.db
     const bus = yield* Bus.Service
     const processService = yield* AppProcess.Service
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const local = spawner !== EnvironmentUnavailable.spawner
+    const host = yield* EnvironmentHost.Service
+    const local = host.available
     const locations = yield* LocationServiceMap.Service
     const unavailable = () => new Worktree.OperationError({ message: "Worktrees require a local environment" })
     const project = Effect.fnUntraced(function* (projectID: Project.ID) {
@@ -255,7 +254,15 @@ const layer = Layer.effect(
               shell: windows,
             }),
           )
-          .pipe(Effect.flatMap(AppProcess.requireSuccess))
+          .pipe(
+            Effect.flatMap(AppProcess.requireSuccess),
+            Effect.tapError(() =>
+              Effect.gen(function* () {
+                yield* selected.remove({ directory: result.directory, force: true }).pipe(Effect.ignore)
+                yield* changed(input.projectID, yield* ops.remove(input.projectID, result.directory))
+              }),
+            ),
+          )
       }
       return result
     }, Effect.scoped)
@@ -266,14 +273,36 @@ const layer = Layer.effect(
       const worktreeDirectory = yield* canonical(fs, input.directory)
       const stored = yield* ops.find(input.projectID, worktreeDirectory)
       if (!stored?.strategy) return yield* new InvalidDirectoryError({ directory: worktreeDirectory })
+      // Without the project checkout, or a repository the strategy can still find, git can neither check the worktree
+      // for changes nor remove it: like a dirty worktree, only a forced removal deletes the folder and its row.
+      const discard = Effect.fnUntraced(function* () {
+        if (!input.force)
+          return yield* new Worktree.OperationError({
+            message: `Cannot check ${worktreeDirectory} for changes because its repository is missing`,
+            forceRequired: true,
+          })
+        yield* fs
+          .remove(worktreeDirectory, { recursive: true, force: true })
+          .pipe(Effect.mapError((error) => new Worktree.OperationError({ message: error.message })))
+        yield* changed(input.projectID, yield* ops.remove(input.projectID, worktreeDirectory))
+      })
+      if (!(yield* fs.isDir(row.worktree))) return yield* discard()
       const settings = yield* load(row.worktree, current)
       const strategy = yield* getStrategy(stored.strategy, settings.strategies)
-      yield* strategy
+      const removed = yield* strategy
         .remove({
           directory: worktreeDirectory,
           force: input.force,
         })
-        .pipe(Effect.mapError((error) => operationError(strategy.id, "remove", error)))
+        .pipe(
+          Effect.as(true),
+          Effect.catchIf(
+            (error) => error instanceof DirectoryUnavailableError,
+            () => Effect.succeed(false),
+          ),
+          Effect.mapError((error) => operationError(strategy.id, "remove", error)),
+        )
+      if (!removed) return yield* discard()
       yield* changed(input.projectID, yield* ops.remove(input.projectID, worktreeDirectory))
     }, Effect.scoped)
 
@@ -282,14 +311,16 @@ const layer = Layer.effect(
       current?: WorktreeStrategies.Interface,
     ) {
       const row = yield* project(input.projectID)
-      const settings = yield* load(row.worktree, current)
+      if (!local) return yield* unavailable()
+      // A missing project checkout has no strategies to discover with; still prune the rows that are gone.
+      const settings = (yield* fs.isDir(row.worktree)) ? yield* load(row.worktree, current) : undefined
       const stored = yield* ops.list(input.projectID)
       const checked = yield* Effect.forEach(
         stored,
         (item) => fs.isDir(item.directory).pipe(Effect.map((exists) => ({ ...item, exists }))),
         { concurrency: "unbounded" },
       )
-      const strategies = Array.from(settings.strategies.values()).toReversed()
+      const strategies = settings ? Array.from(settings.strategies.values()).toReversed() : []
       const discovered = new Map<AbsolutePath, StoredInput>()
       // Unowned rows are checkout/discovery roots. Managed children are enumerated by their backend.
       const roots = new Set([
@@ -348,7 +379,7 @@ const layer = Layer.effect(
 export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.global> = Node.makeGlobalNode({
   service: Service,
   layer,
-  deps: [FSUtil.node, Bus.node, Database.node, AppProcess.node, CrossSpawnSpawner.node, LocationServiceMap.node],
+  deps: [FSUtil.node, Bus.node, Database.node, AppProcess.node, EnvironmentHost.node, LocationServiceMap.node],
 })
 
 function operationError(strategy: StrategyID, operation: string, error: unknown) {

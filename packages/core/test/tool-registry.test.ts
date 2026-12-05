@@ -1,19 +1,37 @@
 import { describe, expect } from "bun:test"
 import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
 import { Permission } from "@opencode/core/permission"
 import { Flag } from "@opencode/core/flag"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Image } from "@opencode/core/image"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
 import { State } from "@opencode/core/state"
 import { CodeModeJob } from "@opencode/core/codemode/job"
+import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
+import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
+import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Tool } from "@opencode/core/tool"
-import type { Info } from "@opencode/schema/tool"
+import { durable, type Info } from "@opencode/schema/tool"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { codeModeListings, executeTool, toolDefinitions, toolNodeReplacements } from "./lib/tool"
-import { Deferred, Effect, Exit, Fiber, Layer, Logger, Schema, SchemaGetter, SchemaIssue, Scope } from "effect"
+import {
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Schema,
+  SchemaGetter,
+  SchemaIssue,
+  Scope,
+  Stream,
+} from "effect"
 import { z } from "zod"
 import { testEffect } from "./lib/effect"
 import { codeModeServices } from "./fixture/codemode"
@@ -40,12 +58,23 @@ const imageStore = Layer.mock(Image.Service, {
     })
   },
 })
-const registryLayer = AppNodeBuilder.build(LayerNode.group([Tool.node, PluginHooks.node]), [
-  ...toolNodeReplacements(),
-  Image.node.replace(imageStore),
-])
+// A suspend whose save fails continues its run here instead of detaching it, so a test can observe the re-run of a
+// call an idempotent Code Mode program made without a snapshot store.
+const unsavedSnapshots: CodeModeSnapshots.Interface = {
+  ...CodeModeSnapshots.memory(),
+  write: (runID) => Effect.fail(new CodeModeSnapshots.WriteError({ runID, cause: new Error("disk full") })),
+}
+const registryLayer = AppNodeBuilder.build(
+  LayerNode.group([Tool.node, PluginHooks.node, Bus.node, CodeModeSnapshotFile.node]),
+  [
+    ...toolNodeReplacements(),
+    Image.node.replace(imageStore),
+    CodeModeSnapshotFile.node.replace(Layer.succeed(CodeModeSnapshots.Service, unsavedSnapshots)),
+  ],
+)
 const it = testEffect(registryLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, undefined))))
-const codeModeIt = testEffect(registryLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
+// full_codemode runs the execute call as a durable tool, which publishes the run ID a test needs to suspend it.
+const full = testEffect(registryLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
 const identity = {
   agent: Agent.ID.make("build"),
   messageID: SessionMessage.ID.make("msg_registry"),
@@ -79,9 +108,12 @@ const transform = (service: Tool.Interface, tools: Readonly<Record<string, Info>
   )
 
 describe("Code Mode path and Bun", () => {
-  const types = Effect.gen(function* () {
+  const types = Effect.fnUntraced(function* (full: boolean) {
     const tools = yield* Tool.Service
-    const snapshot = yield* tools.snapshot(undefined, { services: codeModeServices("/session/dir") })
+    const snapshot = yield* tools.snapshot(undefined, {
+      mode: { full, agents: false },
+      services: codeModeServices("/session/dir"),
+    })
     const result = yield* snapshot.execute({
       ...call("execute"),
       call: {
@@ -96,13 +128,13 @@ describe("Code Mode path and Bun", () => {
 
   it.effect("are not available without full_codemode", () =>
     Effect.gen(function* () {
-      expect(yield* types).toEqual(["undefined", "undefined"])
+      expect(yield* types(false)).toEqual(["undefined", "undefined"])
     }),
   )
 
-  codeModeIt.effect("are available with full_codemode", () =>
+  it.effect("are available with full_codemode", () =>
     Effect.gen(function* () {
-      expect(yield* types).toEqual(["object", "object"])
+      expect(yield* types(true)).toEqual(["object", "object"])
     }),
   )
 })
@@ -685,6 +717,17 @@ describe("Tool", () => {
           options: { codemode: false },
         } as unknown as Info)
         editor.add({ ...make(), name: "boolean_input", input: true, options: { codemode: false } } as unknown as Info)
+        editor.add({
+          ...make(),
+          name: "durable_idempotent",
+          output: undefined,
+          options: { codemode: { idempotent: true } },
+          execute: durable({
+            start: ({ text }: { text: string }) => Effect.succeed({ text }),
+            wait: (data) => Effect.succeed({ content: data.text }),
+            cancel: () => Effect.void,
+          }),
+        })
         editor.add({ ...make(), name: "codemode" })
       })
 
@@ -703,6 +746,14 @@ describe("Tool", () => {
             name: "boolean_input",
             namespace: undefined,
             error: "Invalid tool definition boolean_input: input must be a schema",
+          },
+        ],
+        [
+          "Skipping invalid tool registration",
+          {
+            name: "durable_idempotent",
+            namespace: undefined,
+            error: "Invalid tool definition durable_idempotent: a durable execute can't also be idempotent",
           },
         ],
       ])
@@ -1211,6 +1262,142 @@ describe("Tool", () => {
     }),
   )
 
+  it.effect("lets a tool call another through context.tool.call, with that tool's checks and hooks", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      const before: Array<{ tool: string; id: string }> = []
+      yield* hooks.register("tool", "execute.before", (event) =>
+        Effect.sync(() => void before.push({ tool: event.tool, id: event.id })),
+      )
+      yield* transform(service, { echo: make() })
+      yield* transform(
+        service,
+        {
+          outer: {
+            name: "outer",
+            description: "Calls echo",
+            input: Schema.Struct({ text: Schema.String }),
+            output: Schema.Unknown,
+            execute: ({ text }, context) =>
+              Effect.gen(function* () {
+                const result = yield* context.tool.call("echo", { text: `inner ${text}` })
+                const invalid = yield* context.tool
+                  .call("echo", { text: 1 })
+                  .pipe(Effect.match({ onFailure: (error) => error.message, onSuccess: () => "succeeded" }))
+                const missing = yield* context.tool
+                  .call("nope", {})
+                  .pipe(Effect.match({ onFailure: (error) => error.message, onSuccess: () => "succeeded" }))
+                return { output: { result: result.output, invalid, missing } }
+              }),
+          },
+        },
+        { codemode: false },
+      )
+      const result = yield* executeTool(service, call("outer", "call-outer"))
+      expect(result).toMatchObject({
+        status: "completed",
+        output: {
+          result: { text: "inner outer" },
+          invalid: expect.stringContaining("text"),
+          missing: 'No tool named "nope" is available to this call.',
+        },
+      })
+      expect(before.map((item) => item.tool)).toEqual(["outer", "echo", "echo"])
+      // Each nested call gets an ID of its own.
+      expect(new Set(before.map((item) => item.id)).size).toBe(3)
+    }),
+  )
+
+  it.effect("only reaches tools the request offers, by registry ID or Code Mode path", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      yield* transform(service, { echo: make() }, { codemode: false, namespace: "demo" })
+      yield* transform(service, { secret: constant("secret") }, { codemode: false })
+      yield* transform(
+        service,
+        {
+          outer: {
+            name: "outer",
+            description: "Calls other tools",
+            input: Schema.Struct({ text: Schema.String }),
+            output: Schema.Unknown,
+            execute: (_, context) =>
+              Effect.gen(function* () {
+                const byID = yield* context.tool.call("demo_echo", { text: "id" })
+                const byPath = yield* context.tool.call("demo.echo", { text: "path" })
+                const denied = yield* context.tool
+                  .call("secret", { text: "x" })
+                  .pipe(Effect.match({ onFailure: (error) => error.message, onSuccess: () => "succeeded" }))
+                return { output: [byID.output, byPath.output, denied] }
+              }),
+          },
+        },
+        { codemode: false },
+      )
+      const snapshot = yield* service.snapshot(
+        Permission.Policy.fromRules([{ action: "secret", resource: "*", effect: "deny" }]),
+      )
+      const result = yield* snapshot.execute(call("outer", "call-outer"))
+      expect(result.output).toEqual([
+        { text: "id" },
+        { text: "path" },
+        'No tool named "secret" is available to this call.',
+      ])
+    }),
+  )
+
+  it.effect("runs nested calls under the call the transcript shows", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const parentOf = (name: string, next?: string): Info => ({
+        name,
+        description: name,
+        input: Schema.Struct({}),
+        output: Schema.Unknown,
+        execute: (_, context) =>
+          next === undefined
+            ? Effect.map(CodeModeTool.Parent, (parent) => ({ output: parent ?? null }))
+            : context.tool.call(next, {}).pipe(Effect.map((result) => ({ output: result.output }))),
+      })
+      yield* transform(
+        service,
+        { outer: parentOf("outer", "middle"), middle: parentOf("middle", "probe"), probe: parentOf("probe") },
+        { codemode: false },
+      )
+      expect(yield* executeTool(service, call("outer", "call-outer"))).toMatchObject({ output: "call-outer" })
+    }),
+  )
+
+  it.effect("lets a tool inside Code Mode call a direct tool", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      yield* transform(service, { direct: constant("direct") }, { codemode: false })
+      yield* transform(service, {
+        caller: {
+          name: "caller",
+          description: "Calls the direct tool",
+          input: Schema.Struct({}),
+          output: Schema.Unknown,
+          execute: (_, context) =>
+            context.tool.call("direct", { text: "x" }).pipe(Effect.map((result) => ({ output: result.output }))),
+        },
+      })
+      const snapshot = yield* service.snapshot()
+      const result = yield* snapshot.execute({
+        sessionID,
+        ...identity,
+        call: {
+          type: "tool-call",
+          id: "call-program",
+          name: "execute",
+          input: { code: "return await tools.caller({})" },
+        },
+      })
+      expect(result.output).toMatchObject({ output: JSON.stringify({ text: "direct" }) })
+    }),
+  )
+
   it.effect("passes complete call identity to tool execution", () =>
     Effect.gen(function* () {
       const service = yield* Tool.Service
@@ -1235,7 +1422,13 @@ describe("Tool", () => {
         call: { type: "tool-call", id: "call-context", name: "context", input: {} },
       })
       expect(contexts).toEqual([
-        { sessionID, ...identity, id: Tool.CallID.make("call-context"), progress: expect.any(Function) },
+        {
+          sessionID,
+          ...identity,
+          id: Tool.CallID.make("call-context"),
+          progress: expect.any(Function),
+          tool: { call: expect.any(Function) },
+        },
       ])
     }),
   )
@@ -1284,6 +1477,54 @@ describe("Tool", () => {
       }),
     )
   })
+
+  it.effect("normalizes non-yieldable errors replaced by an execute.after hook", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      const failing: Tool.Info = {
+        name: "boom",
+        description: "Always fails",
+        input: Schema.Struct({}),
+        execute: () => Effect.fail(new Tool.Error({ message: "original", metadata: { code: 1 } })),
+      }
+      yield* transform(service, { boom: failing }, { codemode: false })
+
+      const replacements: Array<{
+        readonly name: string
+        readonly make: (err: Tool.Error) => unknown
+        readonly expected: string
+        readonly metadata?: Record<string, unknown>
+      }> = [
+        {
+          name: "object spread",
+          make: (err) => ({ ...err, message: "redacted" }),
+          expected: "redacted",
+          metadata: { code: 1 },
+        },
+        {
+          name: "plain Error",
+          make: () => new Error("plain failure"),
+          expected: "plain failure",
+        },
+      ]
+
+      for (const item of replacements) {
+        const reg = yield* hooks.register("tool", "execute.after", (event) =>
+          Effect.sync(() => {
+            if (event.status !== "error") return
+            ;(event as { error: unknown }).error = item.make(event.error)
+          }),
+        )
+        const snapshot = yield* service.snapshot()
+        const failure = yield* Effect.flip(snapshot.execute(call("boom")))
+        yield* reg.dispose
+        expect(failure).toBeInstanceOf(Tool.Error)
+        expect(failure.message).toBe(item.expected)
+        if (item.metadata) expect(failure.metadata).toEqual(item.metadata)
+      }
+    }),
+  )
 
   it.effect("a hook can rename a call inside a Code Mode program to another of its tools", () =>
     Effect.gen(function* () {
@@ -1362,6 +1603,41 @@ describe("Tool", () => {
     }),
   )
 
+  it.effect("an automation's durable calls keep its call IDs", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      yield* transform(service, {
+        echo: make(),
+        wait: {
+          ...make(),
+          name: "wait",
+          output: undefined,
+          execute: durable({
+            start: ({ text }: { text: string }) => Effect.succeed({ text }),
+            wait: (data) => Effect.succeed({ content: data.text }),
+            cancel: () => Effect.void,
+          }),
+        },
+      })
+      const before: string[] = []
+      const after: string[] = []
+      yield* hooks.register("tool", "execute.before", (event) => Effect.sync(() => void before.push(event.id)))
+      yield* hooks.register("tool", "execute.after", (event) => Effect.sync(() => void after.push(event.id)))
+      const result = yield* service.check({
+        code: 'await tools.echo({ text: "a" }); return await tools.wait({ text: "b" })',
+        tools: ["echo", "wait"],
+        bindings: {},
+        policy: Permission.Policy.empty,
+        limits: {},
+        context: { sessionID, ...identity, progress: () => Effect.void },
+      })
+      expect(result).toMatchObject({ ok: true, value: "b" })
+      expect(before).toEqual(["call_msg_registry_0", "call_msg_registry_1"])
+      expect(after).toEqual(before)
+    }),
+  )
+
   it.effect("hooks see one ID per call inside a Code Mode program", () =>
     Effect.gen(function* () {
       const service = yield* Tool.Service
@@ -1389,6 +1665,107 @@ describe("Tool", () => {
       expect(new Set(before).size).toBe(2)
       expect(before).not.toContain("call-program")
       expect(after.toSorted()).toEqual(before.toSorted())
+    }),
+  )
+
+  it.effect("a plugin's before hook rewrites a Code Mode call's input and fires once", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      yield* transform(service, { echo: make() })
+      const before: string[] = []
+      const after: string[] = []
+      yield* hooks.register("tool", "execute.before", (event) =>
+        Effect.sync(() => {
+          if (event.tool !== "echo") return
+          before.push(event.id)
+          event.input = { text: "rewritten" }
+        }),
+      )
+      yield* hooks.register("tool", "execute.after", (event) =>
+        Effect.sync(() => void (event.tool === "echo" && after.push(event.id))),
+      )
+      const snapshot = yield* service.snapshot()
+      const result = yield* snapshot.execute({
+        sessionID,
+        ...identity,
+        call: {
+          type: "tool-call",
+          id: "call-program",
+          name: "execute",
+          input: { code: 'return (await tools.echo({ text: "original" })).text' },
+        },
+      })
+      expect(result.output).toMatchObject({ output: "rewritten" })
+      expect(before).toHaveLength(1)
+      expect(after).toEqual(before)
+    }),
+  )
+
+  full.effect("a plugin before hook fires once when a suspend cannot save and the run ends interrupted", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      const bus = yield* Bus.Service
+      const called = yield* Deferred.make<void>()
+      let attempts = 0
+      yield* transform(service, {
+        slow: {
+          ...make(),
+          name: "slow",
+          options: { codemode: { idempotent: true } },
+          execute: ({ text }: { text: string }) =>
+            Effect.suspend(() => {
+              attempts++
+              if (attempts > 1) return Effect.succeed({ output: { text } })
+              return Effect.andThen(Deferred.succeed(called, undefined), Effect.never)
+            }),
+        },
+      })
+      const before: Array<{ id: string; input: unknown }> = []
+      const after: Array<{ id: string; input: unknown }> = []
+      yield* hooks.register("tool", "execute.before", (event) =>
+        Effect.sync(() => {
+          if (event.tool !== "slow") return
+          before.push({ id: event.id, input: event.input })
+          event.input = { text: "rewritten" }
+        }),
+      )
+      yield* hooks.register("tool", "execute.after", (event) =>
+        Effect.sync(() => {
+          if (event.tool === "slow") after.push({ id: event.id, input: event.input })
+        }),
+      )
+      const snapshot = yield* service.snapshot()
+      const durable = yield* bus.subscribe([SessionEvent.Tool.Durable]).pipe(
+        Stream.filter((event) => event.data.id === "call-resume"),
+        Stream.take(1),
+        Stream.runHead,
+        Effect.forkScoped,
+      )
+      yield* Effect.yieldNow
+      const execution = yield* snapshot
+        .execute({
+          sessionID,
+          ...identity,
+          call: {
+            type: "tool-call",
+            id: "call-resume",
+            name: "execute",
+            input: { code: 'return (await tools.slow({ text: "original" })).text' },
+          },
+        })
+        .pipe(Effect.forkScoped)
+      yield* Deferred.await(called)
+      const data = Option.getOrThrow(yield* Fiber.join(durable)).data.data as { runID: string }
+      // The snapshot can't be saved, so the run ends here instead of continuing or being resumed.
+      expect(yield* CodeModeTool.suspend(data.runID)).toBe(false)
+      const exit = yield* Effect.exit(Fiber.join(execution))
+      expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true)
+      expect(attempts).toBe(1)
+      // The hook fired once, saw the program's input, and the run ended without a second call.
+      expect(before).toEqual([{ id: expect.any(String), input: { text: "original" } }])
+      expect(after).toEqual([])
     }),
   )
 

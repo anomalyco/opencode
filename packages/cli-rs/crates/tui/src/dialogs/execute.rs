@@ -13,7 +13,11 @@ use opentui::input::strip_ansi_sequences;
 use crate::prelude::*;
 
 pub struct Live {
-    part: RefCell<SessionMessageAssistantTool>,
+    part: RefCell<Option<SessionMessageAssistantTool>>,
+    /// A body and output given whole, such as an automation's, shown in place of the tool call's.
+    given: Option<Shown>,
+    /// What escape and the close label run in place of closing, to go back to the dialog this one opened from.
+    back: Option<Rc<dyn Fn()>>,
     copied: Cell<Option<Copied>>,
     draw: RefCell<Option<Rc<dyn Fn()>>>,
 }
@@ -26,11 +30,19 @@ enum Copied {
 
 impl Live {
     pub fn set(&self, part: SessionMessageAssistantTool) {
-        if *self.part.borrow() == part {
+        if self.part.borrow().as_ref() == Some(&part) {
             return;
         }
-        *self.part.borrow_mut() = part;
+        *self.part.borrow_mut() = Some(part);
         self.redraw();
+    }
+
+    fn shown(&self) -> Shown {
+        match (&self.given, self.part.borrow().as_ref()) {
+            (Some(given), _) => given.clone(),
+            (None, Some(part)) => Shown::new(part),
+            (None, None) => unreachable!("a dialog holds a tool call or a given body"),
+        }
     }
 
     fn redraw(&self) {
@@ -43,7 +55,58 @@ impl Live {
 
 /// Opens the dialog for `part` in place of any open dialog. The handle lives while the dialog is open.
 pub fn show(tui: &Tui, part: SessionMessageAssistantTool) -> Weak<Live> {
-    let live = Rc::new(Live { part: RefCell::new(part), copied: Cell::new(None), draw: RefCell::default() });
+    open(
+        tui,
+        Live {
+            part: RefCell::new(Some(part)),
+            given: None,
+            back: None,
+            copied: Cell::new(None),
+            draw: RefCell::default(),
+        },
+    )
+}
+
+/// A body and its output given whole, for [`show_given`].
+#[derive(Clone)]
+pub struct Given {
+    pub title: String,
+    pub status: String,
+    /// The body's heading, such as `Code` or `Prompt`.
+    pub label: &'static str,
+    /// The body's language; prose, such as a prompt, has none and wraps by word.
+    pub filetype: Option<&'static str>,
+    pub body: String,
+    pub output: Option<String>,
+    pub failed: bool,
+}
+
+/// Opens the dialog for `given`, such as an automation's script and last output. Escape runs `back`.
+pub fn show_given(tui: &Tui, given: Given, back: Rc<dyn Fn()>) {
+    let text = given.output.filter(|text| !text.trim().is_empty());
+    let shown = Shown {
+        highlighted: text.as_deref().and_then(highlighted),
+        code: Some(given.body).filter(|body| !body.is_empty()),
+        text,
+        failed: given.failed,
+        completed: true,
+        status: given.status,
+        title: given.title,
+        label: given.label,
+        filetype: given.filetype,
+    };
+    let live = Live {
+        part: RefCell::new(None),
+        given: Some(shown),
+        back: Some(back),
+        copied: Cell::new(None),
+        draw: RefCell::default(),
+    };
+    open(tui, live);
+}
+
+fn open(tui: &Tui, live: Live) -> Weak<Live> {
+    let live = Rc::new(live);
     let handle = Rc::downgrade(&live);
     let weak = tui.weak();
     let keep = live.clone();
@@ -65,7 +128,7 @@ fn view(cx: &Rc<DialogCx>, tui: Weak<Tui>, live: &Rc<Live>, page: Theme) -> View
         let (tui, live) = (tui.clone(), Rc::downgrade(live));
         Rc::new(move |kind| {
             let (Some(tui), Some(live)) = (tui.upgrade(), live.upgrade()) else { return };
-            let shown = Shown::new(&live.part.borrow());
+            let shown = live.shown();
             let Some(text) = (match kind {
                 Copied::Code => shown.code,
                 Copied::Output => shown.text,
@@ -83,13 +146,19 @@ fn view(cx: &Rc<DialogCx>, tui: Weak<Tui>, live: &Rc<Live>, page: Theme) -> View
         })
     };
 
-    let title = Text::new(app, "execute").fg(cx.theme.text.base).bold().grow(1.0);
-    let status = Text::new(app, "");
+    let (label, title) = {
+        let shown = live.shown();
+        (shown.label, shown.title)
+    };
+    let title =
+        Text::new(app, title).fg(cx.theme.text.base).bold().grow(1.0).min_width(0).wrap(WrapMode::None).truncate(true);
+    let status = Text::new(app, "").shrink(0.0);
     let head = header(
         cx,
         HeaderProps {
-            title_view: Some(View::new(app).row().gap(2).grow(1.0).child(&title).child(&status).as_any()),
+            title_view: Some(View::new(app).row().gap(2).grow(1.0).min_width(0).child(&title).child(&status).as_any()),
             gap: Some(2),
+            on_close: live.back.clone(),
             ..HeaderProps::default()
         },
     );
@@ -106,7 +175,7 @@ fn view(cx: &Rc<DialogCx>, tui: Weak<Tui>, live: &Rc<Live>, page: Theme) -> View
         let (status, scroll, foot, copy) = (status.clone(), scroll.clone(), foot.clone(), copy.clone());
         Rc::new(move || {
             let (Some(cx), Some(live)) = (cx.upgrade(), live.upgrade()) else { return };
-            let shown = Shown::new(&live.part.borrow());
+            let shown = live.shown();
             status.set_text(shown.status.clone());
             status.fg(if shown.failed { cx.theme.text.feedback.error.base } else { cx.theme.text.muted });
             let width = cx
@@ -123,21 +192,24 @@ fn view(cx: &Rc<DialogCx>, tui: Weak<Tui>, live: &Rc<Live>, page: Theme) -> View
             foot.add(&footer(
                 &cx,
                 FooterProps {
-                    primary: [(Copied::Code, "copy code", "c"), (Copied::Output, "copy output", "o")]
-                        .into_iter()
-                        .map(|(kind, title, key)| {
-                            let mut action = if live.copied.get() == Some(kind) {
-                                let mut action = FooterAction::new("✓ copied");
-                                action.color = Some(cx.theme.text.feedback.success.base);
-                                action
-                            } else {
-                                FooterAction::new(title).key(key)
-                            };
-                            let copy = copy.clone();
-                            action.on_trigger = Some(Rc::new(move || copy(kind)));
+                    primary: [
+                        (Copied::Code, format!("copy {}", label.to_lowercase()), "c"),
+                        (Copied::Output, "copy output".to_owned(), "o"),
+                    ]
+                    .into_iter()
+                    .map(|(kind, title, key)| {
+                        let mut action = if live.copied.get() == Some(kind) {
+                            let mut action = FooterAction::new("✓ copied");
+                            action.color = Some(cx.theme.text.feedback.success.base);
                             action
-                        })
-                        .collect(),
+                        } else {
+                            FooterAction::new(title).key(key)
+                        };
+                        let copy = copy.clone();
+                        action.on_trigger = Some(Rc::new(move || copy(kind)));
+                        action
+                    })
+                    .collect(),
                     ..FooterProps::default()
                 },
             ));
@@ -174,14 +246,26 @@ fn view(cx: &Rc<DialogCx>, tui: Weak<Tui>, live: &Rc<Live>, page: Theme) -> View
         })
         .title("Scroll to output")
         .group("Execute"),
-        TuiCommand::inline("c", copy_command(Copied::Code)).title("Copy code").group("Execute"),
+        TuiCommand::inline("c", copy_command(Copied::Code))
+            .title(format!("Copy {}", label.to_lowercase()))
+            .group("Execute"),
         TuiCommand::inline("o", copy_command(Copied::Output)).title("Copy output").group("Execute"),
     ]));
+    if let Some(back) = live.back.clone() {
+        cx.layer(KeymapLayer::new(vec![
+            TuiCommand::inline("escape", move |_, _| back()).title("Back").group("Dialog"),
+        ]));
+    }
 
     opencode_ui::dialog::layout_view(cx, &head, &body, Some(&foot), DIALOG_INSET, 0)
 }
 
+#[derive(Clone)]
 struct Shown {
+    title: String,
+    /// The body's heading and language.
+    label: &'static str,
+    filetype: Option<&'static str>,
     code: Option<String>,
     text: Option<String>,
     /// The output split into its JSON result and the warnings and logs after it.
@@ -238,6 +322,9 @@ impl Shown {
             _ => format!("Completed{took}"),
         };
         Self {
+            title: "execute".to_owned(),
+            label: "Code",
+            filetype: Some("typescript"),
             highlighted: text.as_deref().and_then(highlighted),
             code,
             text,
@@ -271,10 +358,11 @@ fn content(app: &App, theme: &Theme, syntax: &Arc<SyntaxTheme>, shown: &Shown, w
     let digits = shown.digits();
     let code_width = width.saturating_sub(digits + 1).max(1);
     let heading = |label: &str| Text::new(app, label).fg(theme.text.muted).bold();
-    let code = View::new(app).column().child(&heading("Code"));
-    match &shown.code {
-        Some(value) => code.add(&guttered(app, theme, syntax, value, "typescript", digits, code_width)),
-        None => code.add(&Text::new(app, "Waiting for code…").fg(theme.text.muted)),
+    let code = View::new(app).column().child(&heading(shown.label));
+    match (&shown.code, shown.filetype) {
+        (Some(value), Some(filetype)) => code.add(&guttered(app, theme, syntax, value, filetype, digits, code_width)),
+        (Some(value), None) => code.add(&Text::new(app, value.clone()).fg(theme.text.base).wrap(WrapMode::Word)),
+        (None, _) => code.add(&Text::new(app, "Waiting for code…").fg(theme.text.muted)),
     };
     let output = View::new(app).column().child(&heading("Output"));
     let text_fg = if shown.failed { theme.text.feedback.error.base } else { theme.text.base };
@@ -303,7 +391,7 @@ fn content(app: &App, theme: &Theme, syntax: &Arc<SyntaxTheme>, shown: &Shown, w
 
 /// `GutteredCode`: highlighted code, wrapped by character, after one left-aligned gutter of line numbers
 /// that leaves continuation rows unnumbered.
-fn guttered(
+pub(crate) fn guttered(
     app: &App,
     theme: &Theme,
     syntax: &Arc<SyntaxTheme>,

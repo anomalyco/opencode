@@ -176,7 +176,7 @@ fn markdown_math_renders() {
         ("Energy is $E=mc^2$ here.", "Energy is E = mc² here."),
         ("Then \\(\\alpha \\le \\frac{1}{2}\\) holds.", "Then α ≤ 1/2 holds."),
         ("A root $\\sqrt{x+1}$, a sum $\\sum_{i=1}^n i$.", "A root √(x + 1), a sum ∑ⁿᵢ₌₁ i."),
-        ("Broken $\\frac{1}{x$ here.", "Broken \\frac{1}{x here."),
+        ("Broken $\\frac{1}{x$ here.", "Broken $\\frac{1}{x$ here."),
         ("cost \\$5 and $x^2$ now", "cost $5 and x² now"),
         ("Text $x \\$ y$ after", "Text x$y after"),
         ("an $open formula", "an $open formula"),
@@ -215,7 +215,8 @@ fn streaming_inline_math_shows_once_closed() {
         assert!(frame.contains("Energy E = mc² now"), "{frame}");
     }
     assert!(frames[4].contains("and $x^"), "{}", frames[4]);
-    assert!(frames[5].contains("and x^ too"), "{}", frames[5]);
+    // TeX that does not render keeps its delimiters, as in TS.
+    assert!(frames[5].contains("and $x^$ too"), "{}", frames[5]);
 }
 
 fn stream(chunks: &[&str], stop: bool) -> Vec<String> {

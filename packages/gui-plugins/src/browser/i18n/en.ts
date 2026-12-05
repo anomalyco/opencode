@@ -48,6 +48,7 @@ export default {
   suspended: "The browser is paused. Click anywhere to bring it back.",
   "home.title": "Open a page",
   "home.description": "Preview your app, read docs, or browse the web.",
+  "home.session": "From this session",
   "home.recent": "Recent",
   "action.reload": "Reload",
   "site.info": "Site information",

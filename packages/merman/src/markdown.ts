@@ -46,7 +46,9 @@ interface PreparedDiagram {
   readonly kind: DiagramKind
   readonly source: string
   readonly text: StyledText
+  readonly width: number
   readonly height: number
+  readonly layoutMaxWidth: number
 }
 
 export interface MermaidMarkdownRendererOptions {
@@ -64,7 +66,15 @@ function color(value: ColorInput | undefined): RGBA | undefined {
 }
 
 class StaticDiagramRenderable extends TextRenderable {
-  constructor(ctx: RenderContext, prepared: PreparedDiagram) {
+  prepared: PreparedDiagram
+  viewportWidth: number | undefined
+
+  constructor(
+    ctx: RenderContext,
+    prepared: PreparedDiagram,
+    private readonly options: MermaidMarkdownRendererOptions,
+    private readonly configuredMaxWidth: number,
+  ) {
     super(ctx, {
       content: prepared.text,
       width: "100%",
@@ -106,6 +116,37 @@ class StaticDiagramRenderable extends TextRenderable {
       event.preventDefault()
       event.stopPropagation()
     }
+    this.prepared = prepared
+  }
+
+  // The renderer width is only a first guess: Markdown usually sits beside a sidebar or inside padding, so the
+  // diagram is laid out again once its own width is known.
+  protected override onResize(width: number, height: number): void {
+    super.onResize(width, height)
+    if (width <= 0) return
+    this.viewportWidth = width
+    const layoutMaxWidth = Math.min(this.configuredMaxWidth, Math.trunc(width))
+    const current = this.prepared
+    if (layoutMaxWidth === current.layoutMaxWidth) return
+    if (layoutMaxWidth < current.layoutMaxWidth && current.width <= layoutMaxWidth) return
+    const next = relayoutDiagram(current, this.options, layoutMaxWidth)
+    if (!next) return
+    this.prepared = next
+    this.content = next.text
+    this.height = next.height
+  }
+}
+
+function relayoutDiagram(
+  current: PreparedDiagram,
+  options: MermaidMarkdownRendererOptions,
+  layoutMaxWidth: number,
+): PreparedDiagram | undefined {
+  try {
+    return prepareDiagram(current.kind, current.source, options, layoutMaxWidth)
+  } catch (error) {
+    if (error instanceof DiagramCanvasSizeError) return undefined
+    throw error
   }
 }
 
@@ -141,7 +182,9 @@ function prepareDiagram(
           }),
           { label: color(colors.labelBackground) },
         ),
+        width: size.width,
         height: size.height,
+        layoutMaxWidth,
       }
     }
     case "gitGraph": {
@@ -160,7 +203,9 @@ function prepareDiagram(
             text: color(colors.text),
           }),
         ),
+        width: size.width,
         height: size.height,
+        layoutMaxWidth,
       }
     }
     case "gantt": {
@@ -182,7 +227,9 @@ function prepareDiagram(
             done: color(colors.muted),
           }),
         ),
+        width: size.width,
         height: size.height,
+        layoutMaxWidth,
       }
     }
     case "sequence": {
@@ -205,7 +252,9 @@ function prepareDiagram(
             noteBg: color(colors.noteBackground ?? colors.background),
           }),
         ),
+        width: size.width,
         height: size.height,
+        layoutMaxWidth,
       }
     }
     case "state": {
@@ -232,7 +281,9 @@ function prepareDiagram(
           }),
           { label: color(colors.labelBackground) },
         ),
+        width: size.width,
         height: size.height,
+        layoutMaxWidth,
       }
     }
     case "timeline": {
@@ -251,7 +302,9 @@ function prepareDiagram(
             event: color(colors.primary),
           }),
         ),
+        width: size.width,
         height: size.height,
+        layoutMaxWidth,
       }
     }
   }
@@ -269,7 +322,7 @@ export function createMermaidCodeBlockRenderer(
   ctx: RenderContext,
   input: MermaidMarkdownRendererOptions | (() => MermaidMarkdownRendererOptions) = {},
 ): MarkdownCodeBlockRenderer {
-  const lastGood = new Map<string, PreparedDiagram>()
+  const lastGood = new Map<string, StaticDiagramRenderable>()
   return (token, context) => {
     const kind = detectMermaidDiagram(token.text)
     if (!kind) return undefined
@@ -278,21 +331,20 @@ export function createMermaidCodeBlockRenderer(
     const options = typeof input === "function" ? input() : input
     const configuredMaxWidth =
       options.layoutMaxWidth === undefined ? 120 : Math.max(1, Math.trunc(options.layoutMaxWidth))
-    const layoutMaxWidth = Math.min(configuredMaxWidth, Math.max(1, Math.trunc(ctx.width)))
+    const previous = key ? lastGood.get(key) : undefined
+    // Streaming replaces the block on every update; reuse the width the previous block measured.
+    const layoutMaxWidth = Math.min(configuredMaxWidth, Math.max(1, Math.trunc(previous?.viewportWidth ?? ctx.width)))
+    const create = (prepared: PreparedDiagram) => {
+      const diagram = new StaticDiagramRenderable(ctx, prepared, options, configuredMaxWidth)
+      if (key) claimLastGood(key, diagram, lastGood)
+      return diagram
+    }
 
     try {
-      const prepared = prepareDiagram(kind, token.text, options, layoutMaxWidth)
-      const diagram = new StaticDiagramRenderable(ctx, prepared)
-      if (key) claimLastGood(key, prepared, diagram, lastGood)
-      return diagram
+      return create(prepareDiagram(kind, token.text, options, layoutMaxWidth))
     } catch (error) {
       if (error instanceof MermaidSyntaxError) {
-        const previous = key ? lastGood.get(key) : undefined
-        if (previous?.kind === kind) {
-          const diagram = new StaticDiagramRenderable(ctx, previous)
-          claimLastGood(key!, previous, diagram, lastGood)
-          return diagram
-        }
+        if (previous?.prepared.kind === kind) return create(previous.prepared)
 
         const lines = token.text.split("\n")
         if (error.lineNumber <= 2 || lines.slice(error.lineNumber).some((line) => line.trim())) return undefined
@@ -305,9 +357,7 @@ export function createMermaidCodeBlockRenderer(
             layoutMaxWidth,
           )
           if (!prepared.height) return undefined
-          const diagram = new StaticDiagramRenderable(ctx, prepared)
-          if (key) claimLastGood(key, prepared, diagram, lastGood)
-          return diagram
+          return create(prepared)
         } catch (error) {
           if (error instanceof MermaidSyntaxError || error instanceof DiagramCanvasSizeError) return undefined
           throw error
@@ -319,18 +369,12 @@ export function createMermaidCodeBlockRenderer(
   }
 }
 
-function claimLastGood(
-  key: string,
-  value: PreparedDiagram,
-  owner: StaticDiagramRenderable,
-  cache: Map<string, PreparedDiagram>,
-): void {
-  const claim = { ...value }
-  cache.set(key, claim)
+function claimLastGood(key: string, owner: StaticDiagramRenderable, cache: Map<string, StaticDiagramRenderable>): void {
+  cache.set(key, owner)
   owner.once(RenderableEvents.DESTROYED, () => {
     // Reconciliation destroys the old block before synchronously creating its replacement.
     queueMicrotask(() => {
-      if (cache.get(key) === claim) cache.delete(key)
+      if (cache.get(key) === owner) cache.delete(key)
     })
   })
 }

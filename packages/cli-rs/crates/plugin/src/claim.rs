@@ -590,7 +590,7 @@ impl Core {
     ) -> Result<(), crate::reconcile::Refused> {
         let owner = self.claim.owner.clone();
         let act: Act = Rc::new(move |action| crate::node::act(&owner, action));
-        let slot = |_: &View, path: &str| {
+        let slot = |path: &str| {
             log::warn!("claim {} cannot show slot {path}: a part has no slots", self.id.surface);
             None
         };
@@ -710,10 +710,10 @@ impl Shows for Core {
         &self.claim.host_time
     }
 
-    fn show(&self, key: ImageKey, image: &opentui::native::Image) {
-        self.state.borrow().tree.each_image(&mut |source, view| {
+    fn show(&self, key: ImageKey, image: Option<&opentui::native::Image>) {
+        self.state.borrow().tree.each_image(&mut |source, node| {
             if ImageKey::of(source) == Some(key) {
-                view.image(Some(image.clone()));
+                node.set(image.cloned());
             }
         });
     }

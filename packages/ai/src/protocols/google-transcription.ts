@@ -1,6 +1,6 @@
 import { Effect, Schema, SchemaGetter } from "effect"
+import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import {
   TranscriptionFinishEvent,
@@ -102,7 +102,7 @@ const fromRequest = Effect.fn("GoogleTranscription.fromRequest")(function* (requ
               diarization: request.diarize === true ? true : undefined,
             },
           },
-          request.providerOptions,
+          request.native,
         ),
       },
       request.http?.body,
@@ -158,7 +158,7 @@ const step = Effect.fnUntraced(function* (state: State, frame: string) {
     state.text.length + delta.length === 0 ? GeminiGenerateContent.withheld(route.name, chunk, frame) : undefined
   if (withheld !== undefined) return yield* withheld
   const events: ReadonlyArray<TranscriptionEvent> = [
-    ...(delta.length === 0 ? [] : [TranscriptionTextDeltaEvent.make({ delta })]),
+    ...(delta.length === 0 ? [] : [TranscriptionTextDeltaEvent.make({ text: delta })]),
     ...segments.map((segment) => TranscriptionSegmentEvent.make({ segment })),
   ]
   return [{ ...GeminiGenerateContent.track(state, chunk), text: state.text + delta }, events] as const
@@ -172,7 +172,7 @@ const finish = (state: State) => {
       segments: state.segments.length === 0 ? undefined : state.segments,
       words: state.words.length === 0 ? undefined : state.words,
       usage: GeminiGenerateContent.usage(state.usage),
-      providerMetadata: GeminiGenerateContent.providerMetadata(state),
+      native: GeminiGenerateContent.nativeMetadata(state),
     }),
   ])
 }
@@ -190,17 +190,15 @@ export const protocol = MediaProtocol.stream<Request, TranscriptionEvent, string
   finish,
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  TranscriptionModel.fromRoute<GoogleTranscriptionOptions, string, State>(
-    {
-      protocol,
-      baseURL: DEFAULT_BASE_URL,
-      path: ({ request }) => GeminiGenerateContent.path(request.model.id, request.mode),
-    },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "google-transcription",
+  kind: "transcription",
+  protocol,
+  path: ({ request }) => GeminiGenerateContent.path(request.model.id, request.mode),
+})
 
 export const GoogleTranscription = {
   protocol,
-  model,
+  api,
 } as const

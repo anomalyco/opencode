@@ -66,6 +66,19 @@ impl Pipe {
         });
     }
 
+    /// Waits until a round of [`Pipe::settle`] crosses nothing but its ping and the answer, with no dropped command left
+    /// to retire: what the app sent before was answered, and what the JS host sent of its own came before that answer.
+    /// A settle alone returns on the first answer that finds nothing waiting, though its last turns may have sent more
+    /// (a mount's input, an adoption, a snapshot) whose answers and follow-ups are still on their way (flakes-z).
+    pub fn quiet(&self) {
+        self.until("nothing but a ping crossed the pipe", || {
+            let before = opencode_plugin::pipe::crossed();
+            self.settle();
+            let after = opencode_plugin::pipe::crossed();
+            (after.sent - before.sent, after.received - before.received) == (1, 1) && !self.scripts().retiring()
+        });
+    }
+
     /// Waits until plugin `id` is active.
     pub fn active(&self, id: &str) {
         let entries = || {
@@ -140,6 +153,18 @@ fn mount_server(root: opencode_util::temp::TempDir, config: Config, server: supp
     let external = External { config_dir: root.path().join("config"), cwd: root.path().to_path_buf() };
     external_with(&harness.tui, external, Some(config));
     Pipe { harness, root }
+}
+
+/// Saves `text` to `path` at once, as an editor that writes a new file and renames it into place. A walk of a running
+/// plugin's directory then reads the old file or the new one, never one truncated and half written: that would load a
+/// build nobody saved, then the saved one (flakes-z). The new file is written in the temporary directory every test's
+/// tree is under, so the rename stays on one file system and no walk sees the file before it.
+pub fn save(path: &Path, text: impl AsRef<[u8]>) {
+    static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let saves = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let next = std::env::temp_dir().join(format!(".save-{}-{saves}", std::process::id()));
+    std::fs::write(&next, text).unwrap();
+    std::fs::rename(&next, path).unwrap();
 }
 
 /// Copies the plugin directory `from` to `to`, its hidden files left out.
@@ -587,12 +612,11 @@ fn a_plugin_that_throws_fails_alone_with_no_effects() {
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert!(shown[0].starts_with("Plugin failed: example.probe"), "{shown:?}");
     assert!(failed(&pipe, PROBE).is_some_and(|error| error.contains("run-command threw: the probe threw")));
-    // The error shows the message; the log has the stack, down to the plugin's line (dx-fresh).
-    let stderr = pipe.scripts().stderr();
-    assert!(
-        stderr.iter().any(|line| line.trim_start().starts_with("at ") && line.contains("probe/tui.ts:")),
-        "{stderr:?}"
-    );
+    // The error shows the message; the log has the stack, down to the plugin's line (dx-fresh). The JS host writes it
+    // to its standard error, which a thread of its own reads, not to the pipe a settle waits on: it may come after the
+    // settle (flakes-z).
+    let stack = |line: &String| line.trim_start().starts_with("at ") && line.contains("probe/tui.ts:");
+    pipe.until("the log has the plugin's stack", || pipe.scripts().stderr().iter().any(stack));
     pipe.harness.tui.keymap.dispatch("twin.bump", Some("1"));
     pipe.settle();
     assert!(pipe.harness.app.text().contains("twin 2"), "{}", pipe.harness.app.text());
@@ -1088,7 +1112,7 @@ fn a_changed_module_reloads_and_the_running_one_stays_meanwhile() {
         "setup(api: any) {",
         &format!("setup(api: any) {{\n    require(\"node:fs\").writeFileSync({:?}, \"\")", mark.to_string_lossy()),
     );
-    std::fs::write(&file, source).unwrap();
+    save(&file, source);
     let begun = Instant::now();
     let mut reloaded = false;
     while begun.elapsed() < Duration::from_secs(10) && !reloaded {
@@ -1202,7 +1226,7 @@ impl Project {
         let file = self.dir.join("tui.ts");
         let source = std::fs::read_to_string(&file).unwrap();
         let source = source.split("\n// build").next().unwrap().to_owned();
-        std::fs::write(&file, format!("{source}\n// build {build}\n")).unwrap();
+        save(&file, format!("{source}\n// build {build}\n"));
         opencode_tui::plugins::host::reconcile(&self.pipe.harness.tui);
         self.settle();
     }
@@ -1666,23 +1690,19 @@ fn a_reload_is_fresh_and_a_candidate_never_answers_for_the_running_one() {
         pipe.settle();
     };
     assert_eq!(say(), vec!["v1".to_owned()]);
-    std::fs::write(dir.join("label.ts"), "export function label() {\n  return \"v2\"\n}\n").unwrap();
+    save(&dir.join("label.ts"), "export function label() {\n  return \"v2\"\n}\n");
     reload();
     assert_eq!(say(), vec!["v2".to_owned()], "an edit of the helper alone did not run");
     let source = std::fs::read_to_string(dir.join("tui.ts")).unwrap();
-    std::fs::write(
-        dir.join("tui.ts"),
-        source.replace("setup(api: any) {", "setup(api: any) {\n    throw new Error(\"no\")"),
-    )
-    .unwrap();
+    save(&dir.join("tui.ts"), source.replace("setup(api: any) {", "setup(api: any) {\n    throw new Error(\"no\")"));
     reload();
     assert_eq!(say(), vec!["v2".to_owned()], "a failed replacement took the running one down");
     let slow = source.replace(
         "setup(api: any) {",
         "async setup(api: any) {\n    await new Promise((done) => setTimeout(done, 400))",
     );
-    std::fs::write(dir.join("label.ts"), "export function label() {\n  return \"v3\"\n}\n").unwrap();
-    std::fs::write(dir.join("tui.ts"), slow).unwrap();
+    save(&dir.join("label.ts"), "export function label() {\n  return \"v3\"\n}\n");
+    save(&dir.join("tui.ts"), slow);
     opencode_tui::plugins::host::reconcile(&pipe.harness.tui);
     pipe.harness.tui.keymap.dispatch("reloader.say", None);
     quietly(&pipe, "the command was answered", || pipe.harness.tui.toasts.current().is_some());
@@ -2010,7 +2030,7 @@ fn a_new_version_that_ends_the_js_host_starts_it_once() {
     let started = pipe::crossed().started;
     let file = pipe.root.path().join("config/plugins/reloader/tui.ts");
     let source = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, format!("process.exit(7)\n{source}")).unwrap();
+    save(&file, format!("process.exit(7)\n{source}"));
     opencode_tui::plugins::host::reconcile(&pipe.harness.tui);
     quietly(&pipe, "the reloader failed", || failed(&pipe, "example.reloader").is_some());
     pipe.settle();
@@ -2047,7 +2067,7 @@ export default {{ id: "example.saved", setup(api) {{
     // Two saves while the JS host reads nothing: each walk answers a new build, so two loads wait, one behind the
     // other. Both would import the same files, whose first line ends the host.
     for build in 0..2 {
-        std::fs::write(plugin.join("tui.ts"), format!("process.exit({build})\n{module}")).unwrap();
+        save(&plugin.join("tui.ts"), format!("process.exit({build})\n{module}"));
         let sent = pipe::crossed().sent;
         opencode_tui::plugins::host::reconcile(&h.tui);
         walked(h, &scripts);
@@ -2453,7 +2473,8 @@ export default {{ id: "example.ending", setup(api) {{
     std::fs::write(plugin.join("tui.ts"), module).unwrap();
     let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (server_gate, seen) = (open.clone(), asked.clone());
+    let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (server_gate, seen, served) = (open.clone(), asked.clone(), answered.clone());
     let server = support::Fake::new(move |request| match request.path.as_str() {
         "/api/held" => {
             seen.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -2461,6 +2482,7 @@ export default {{ id: "example.ending", setup(api) {{
             while !server_gate.load(std::sync::atomic::Ordering::SeqCst) && begun.elapsed() < Duration::from_secs(20) {
                 std::thread::sleep(Duration::from_millis(2));
             }
+            served.store(true, std::sync::atomic::Ordering::SeqCst);
             (200, serde_json::json!({ "held": true }))
         }
         "/api/session" => (200, serde_json::json!({ "data": [], "cursor": {} })),
@@ -2501,10 +2523,8 @@ export default {{ id: "example.ending", setup(api) {{
     assert_eq!(scripts.overflow_bytes(), 0, "the overflow drained");
     until(h, "the fetch settled", || std::fs::read_to_string(&log).is_ok_and(|text| text.ends_with('\n')));
     open.store(true, std::sync::atomic::Ordering::SeqCst);
-    for _ in 0..200 {
-        h.app.advance(Duration::from_millis(2));
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    // The fetch the deactivation refused is answered at last: it settles once, and its late answer appends nothing.
+    until(h, "the server answered the refused fetch", || answered.load(std::sync::atomic::Ordering::SeqCst));
     pipe.settle();
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "settled Err\n", "settled once, refused");
 }
@@ -2559,6 +2579,10 @@ export default {{ id: "example.quota", setup(api) {{
     assert_eq!(bytes, 32_779);
     h.tui.keymap.dispatch("quota.stall", None);
     until(h, "the JS host stalled", || stalled.exists());
+    // The JS host's input stays queued, as for one that reads nothing: a wake that moved the overflow into the queue
+    // would leave the read room before it is pushed, and its refusal would depend on the OS socket's buffer and on
+    // when the writer thread ran (overflow-read).
+    scripts.hold_input(true);
     // A backlog that leaves the overflow less room than the read.
     for _ in 0..10_000 {
         if scripts.overflow_bytes() > (64 << 10) - bytes / 2 {
@@ -2574,6 +2598,7 @@ export default {{ id: "example.quota", setup(api) {{
     until(h, "the read was refused", || pipe::crossed().refused_sends > refused);
     // A failed read holds nothing, as one past the frame: what is left is the neighbour's.
     assert_eq!(limits::held(id).content, null, "the refused read is still charged");
+    scripts.hold_input(false);
     std::fs::write(&gate, "").unwrap();
     pipe.settle();
     // The queue drained: the read goes again, and holds its room.
@@ -3145,7 +3170,8 @@ fn new_build_registers_and_fetches(early: bool, notices: usize, manifest_first: 
     if early {
         scripts.hold_answers(true);
     }
-    std::fs::write(plugin.join("tui.ts"), module("two")).unwrap();
+    // A walk of the plugin's directory may still run as the build is saved, and the row lets one load through.
+    save(&plugin.join("tui.ts"), module("two"));
     opencode_tui::plugins::host::reconcile(&h.tui);
     if early {
         // The loader sets the build up once it read what the load described: that goes on, what follows is held.

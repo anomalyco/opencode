@@ -192,13 +192,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     [data-slot="session-compaction-line"]::before {
-      opacity: 1;
       transition: none;
-    }
-
-    [data-slot="session-compaction-light"],
-    [data-slot="session-compaction-glint"] {
-      display: none;
     }
 
     &[data-enter] [data-slot="session-compaction-divider"] {

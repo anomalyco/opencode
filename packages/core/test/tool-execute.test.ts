@@ -5,7 +5,7 @@ import { CodeModeDiffs } from "@opencode/core/codemode/diffs"
 import { CodeModeApi } from "@opencode/core/codemode/api"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { ai, LanguageModel } from "@opencode/ai/effect"
-import { OpenAI } from "@opencode/ai/providers"
+import { openai } from "@opencode/ai/providers"
 import { compileRequest } from "@opencode/ai/testing"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -16,13 +16,14 @@ import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { Info } from "@opencode/schema/tool"
-import { Context, Deferred, Effect, Fiber, Schema } from "effect"
+import { Cause, Context, Deferred, Effect, Fiber, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { codeModeServices } from "./fixture/codemode"
 import { location } from "./fixture/location"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionService } from "./lib/permission"
+import { noToolCalls } from "./lib/tool"
 
 const context = {
   sessionID: Session.ID.make("ses_execute"),
@@ -30,6 +31,7 @@ const context = {
   messageID: SessionMessage.ID.make("msg_execute"),
   id: Tool.CallID.make("call_execute"),
   progress: () => Effect.void,
+  tool: noToolCalls,
 }
 
 const allowAll = permissionService({ assert: () => Effect.void })
@@ -40,7 +42,14 @@ const createCodeMode = (
   services?: Context.Context<CodeModeTool.Services>,
   api?: Context.Context<CodeModeTool.Api>,
 ) =>
-  CodeModeTool.create({ tools }, (_, tool, input, context) => execute(tool, input, context), permission, services, api)
+  CodeModeTool.create(
+    { tools },
+    { full: services !== undefined, agents: false },
+    (_, tool, input, context) => execute(tool, input, context),
+    permission,
+    services,
+    api,
+  )
 
 test("execute takes raw code as freeform text, and Code Mode calls freeform tools with a string", async () => {
   const input = Schema.Struct({ text: Schema.NonEmptyString })
@@ -66,10 +75,42 @@ test("execute takes raw code as freeform text, and Code Mode calls freeform tool
   )
   expect(JSON.parse(calls.output.output)).toEqual(["first", "second"])
   expect(calls.output.toolCalls.map((call) => call.input)).toEqual([{ text: "first" }, { text: "second" }])
+
+  const failed = await Effect.runPromise(
+    codeMode.execute({ code: 'await tools.send("first"); await tools.echo({ text: "" })' }, context),
+  )
+  expect(failed.output.output).toContain('Failed call: echo({"text":""})\nOther calls completed: 1.')
+})
+
+test("execute rows cap long input strings, and cut them to a preview once a script's rows hold 1M chars", async () => {
+  const input = Schema.Struct({ text: Schema.String })
+  const received: Array<number> = []
+  const echo = {
+    name: "echo",
+    description: "Echo text",
+    input,
+    output: Schema.String,
+    execute: ({ text }) => Effect.sync(() => received.push(text.length)).pipe(Effect.as({ output: "ok" })),
+  } satisfies Info<typeof input, typeof Schema.String>
+  const result = await Effect.runPromise(
+    createCodeMode(new Map([["echo", echo]])).execute(
+      {
+        code: 'for (let i = 0; i < 64; i++) await tools.echo({ text: "x".repeat(20000) })\nawait tools.echo({ text: "short" })',
+      },
+      context,
+    ),
+  )
+  const texts = result.output.toolCalls.map((call) => call.input?.text)
+  expect(received).toEqual([...Array(64).fill(20000), 5])
+  expect(texts[0]).toBe(`${"x".repeat(16000)}… [4000 more chars]`)
+  expect(texts[62]).toBe(texts[0])
+  expect(texts[63]).toBe(`${"x".repeat(200)}… [19800 more chars]`)
+  expect(texts[64]).toBe("short")
+  expect(result.metadata).toEqual({ toolCalls: result.output.toolCalls })
 })
 
 test("with full_codemode, raw-text models set execute's timeout and background on a first line", async () => {
-  const base = OpenAI.model("gpt-5.4", { apiKey: "test" })
+  const base = openai({ apiKey: "test" }).model("gpt-5.4")
   const model = LanguageModel.update(base, {
     capabilities: { ...base.capabilities, tools: { ...base.capabilities?.tools, freeform: ["text", "lark", "regex"] } },
   })
@@ -190,6 +231,47 @@ test("foreign typed failures settle as Tool.Error at the untrusted boundary", as
   const error = await Effect.runPromise(execute(lying, {}, context).pipe(Effect.flip))
   expect(error).toBeInstanceOf(Tool.Error)
   expect(error.message).toBe("transport died")
+})
+
+test("permission settlements keep their reason through tool error wrappers", async () => {
+  const settlements = [
+    new Permission.BlockedError({
+      rules: [],
+      permission: "skill",
+      resources: ["private"],
+      reason: "Blocked by Acme's policy",
+    }),
+    new Permission.CorrectedError({ feedback: "Use the docs site instead" }),
+  ]
+  for (const settlement of settlements) {
+    for (const failure of [settlement, new Tool.Error({ message: "Unable to load skill private", error: settlement })]) {
+      const tool: Info = {
+        name: "settled",
+        description: "Fails with a permission settlement",
+        input: Schema.Struct({}),
+        execute: () => Effect.fail(failure) as never,
+      }
+      const error = await Effect.runPromise(execute(tool, {}, context).pipe(Effect.flip))
+      expect(error).toBeInstanceOf(Tool.Error)
+      expect(error.message).toBe(settlement.message)
+      expect(error.error).toBe(settlement)
+    }
+  }
+})
+
+test("permission hard declines remain defects at the settlement boundary", async () => {
+  const decline = new Permission.DeclinedError()
+  const tool: Info = {
+    name: "declined",
+    description: "Dies with a permission decline",
+    input: Schema.Struct({}),
+    execute: () => Effect.die(decline) as never,
+  }
+
+  const exit = await Effect.runPromiseExit(execute(tool, {}, context))
+
+  expect(exit._tag).toBe("Failure")
+  if (exit._tag === "Failure") expect(exit.cause).toEqual(Cause.die(decline))
 })
 
 test("execute rejects filesystem fetches", async () => {
@@ -315,6 +397,29 @@ describe("Bun", () => {
     expect((await fs.readdir(tmp.path)).toSorted()).toEqual(
       ["bytes.bin", "copy.txt", "deep", "log.txt", "notes.txt"].toSorted(),
     )
+  })
+
+  test("Bun.file, Bun.write and Bun.Glob show as read, write and glob calls", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(path.join(tmp.path, "notes.txt"), "hello")
+    const result = await Effect.runPromise(
+      createCodeMode(new Map(), allowAll, codeModeServices(tmp.path)).execute(
+        {
+          code: `await Bun.file("notes.txt").text()
+          await Bun.write("copy.txt", Bun.file("notes.txt"))
+          await Bun.write("new.txt", "text")
+          new Bun.Glob("*.txt")`,
+        },
+        context,
+      ),
+    )
+    expect(result.output.toolCalls).toEqual([
+      { tool: "read", status: "completed", input: { path: "notes.txt" } },
+      { tool: "read", status: "completed", input: { path: "notes.txt" } },
+      { tool: "write", status: "completed", input: { path: "copy.txt", from: "notes.txt" } },
+      { tool: "write", status: "completed", input: { path: "new.txt" } },
+      { tool: "glob", status: "completed", input: { pattern: "*.txt" } },
+    ])
   })
 
   test("Bun.Glob scans for files, with dot files, folders and absolute paths on request", async () => {
@@ -505,7 +610,7 @@ describe("execute output", () => {
 
   test("a program that only warns shows just its warnings", async () => {
     expect(await run('const rejected = Promise.reject(new Error("boom"))')).toBe(
-      "Warnings:\n- [ExecutionFailure] Unhandled rejection from an un-awaited promise: Error: boom",
+      "Warnings:\n- [ExecutionFailure] Unhandled rejection from an un-awaited promise: Error: boom\n    at <program>:1:33",
     )
   })
 
@@ -942,10 +1047,20 @@ test("executions share the prepared runtime of an inventory while keeping per-ca
     execute: (input) => Effect.succeed({ content: (input as { value: string }).value }),
   }
   const inventory = { tools: new Map([["echo", echo]]) }
-  const codeMode = CodeModeTool.create(inventory, (_, tool, input, context) => execute(tool, input, context), allowAll)
+  const codeMode = CodeModeTool.create(
+    inventory,
+    CodeModeTool.plain,
+    (_, tool, input, context) => execute(tool, input, context),
+    allowAll,
+  )
   const run = (id: string) => {
     const progress: Array<Tool.Metadata> = []
-    return CodeModeTool.create(inventory, (_, tool, input, context) => execute(tool, input, context), allowAll)
+    return CodeModeTool.create(
+      inventory,
+      CodeModeTool.plain,
+      (_, tool, input, context) => execute(tool, input, context),
+      allowAll,
+    )
       .execute(
         { code: `return await tools.echo({ value: "${id}" })` },
         { ...context, id: Tool.CallID.make(id), progress: (update) => Effect.sync(() => progress.push(update)) },
@@ -972,7 +1087,7 @@ test("executions share the prepared runtime of an inventory while keeping per-ca
   await Effect.runPromise(
     createCodeMode(new Map(inventory.tools)).execute({ code: 'return await tools.echo({ value: "next" })' }, context),
   )
-  expect(conversions).toBe(2)
+  expect(conversions).toBe(1)
 })
 
 const progressCodeMode = (started: Deferred.Deferred<void>, wait: Effect.Effect<void>) =>

@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test"
-import { authFromToken, authTokenFromCredentials, createApiForServer, fileStreamUrl } from "./api"
+import {
+  authFromToken,
+  authTokenFromCredentials,
+  createApiForServer,
+  fileStreamUrl,
+  machineFileStreamUrl,
+  serverRelativeUrl,
+} from "./api"
 
 test.each([
   [btoa("opencode:secret"), { password: "secret" }],
@@ -21,6 +28,22 @@ test("fileStreamUrl never puts a credential in a media URL", () => {
   expect(fileStreamUrl({ url: "http://127.0.0.1:4096", password: "secret" }, input)).toBeUndefined()
   expect(fileStreamUrl({ url: "http://127.0.0.1:4096" }, input)).toBe(
     "http://127.0.0.1:4096/api/fs/read/clips/final%20cut.mp4?location%5Bdirectory%5D=%2Fwork%2Fapp",
+  )
+
+  const path = "win:C:/clips/final cut.mp4"
+  expect(machineFileStreamUrl({ url: "http://127.0.0.1:4096", password: "secret" }, path)).toBeUndefined()
+  expect(machineFileStreamUrl({ url: "http://127.0.0.1:4096" }, path)).toBe(
+    "http://127.0.0.1:4096/api/experimental/machine/file/read?path=win%3AC%3A%2Fclips%2Ffinal+cut.mp4",
+  )
+})
+
+test("serverRelativeUrl keeps the server's base path for a ticketed read", () => {
+  const url = "/api/experimental/machine/file/read?path=gpu%3A%2Fa.mp4&ticket=1.abc"
+  expect(serverRelativeUrl({ url: "https://host.example:4096", password: "secret" }, url)).toBe(
+    `https://host.example:4096${url}`,
+  )
+  expect(serverRelativeUrl({ url: "https://host.example/opencode", password: "secret" }, url)).toBe(
+    `https://host.example/opencode${url}`,
   )
 })
 
