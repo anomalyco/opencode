@@ -39,17 +39,17 @@ test("applies input binding edits to the focused textarea", async () => {
     if (!editor || !config) throw new Error("Expected a focused editor and config")
     editor.cursorOffset = 7
     app.mockInput.pressKey("HOME")
-    expect(editor.cursorOffset).toBe(0)
+    expect(editor.cursorOffset).toBe(4)
 
     await config.update((draft) => {
       draft.keybinds = {
-        "input.line.home": "home",
+        "input.buffer.home": "ctrl+shift+home",
         "input.buffer.end": "ctrl+end",
       }
     })
     editor.cursorOffset = 7
-    app.mockInput.pressKey("HOME")
-    expect(editor.cursorOffset).toBe(4)
+    app.mockInput.pressKey("HOME", { ctrl: true, shift: true })
+    expect(editor.cursorOffset).toBe(0)
     app.mockInput.pressKey("END", { ctrl: true })
     expect(editor.cursorOffset).toBe(10)
 
@@ -57,7 +57,7 @@ test("applies input binding edits to the focused textarea", async () => {
       delete draft.keybinds
     })
     app.mockInput.pressKey("HOME")
-    expect(editor.cursorOffset).toBe(0)
+    expect(editor.cursorOffset).toBe(4)
     expect(app.renderer.currentFocusedEditor).toBe(editor)
     expect(editor.plainText).toBe("aaa\nbbbccc")
   } finally {
@@ -330,6 +330,228 @@ test("unmatched leader sequences do not type into the focused input", async () =
     app.mockInput.typeText("z")
     expect(input.plainText).toBe("probe-z")
     expect(calls).toEqual(["leader"])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("navigation keys move the cursor in the focused textarea instead of scrolling", async () => {
+  const calls: string[] = []
+
+  function Harness() {
+    // Session-style global layers at priority 0 bind the same navigation keys; the textarea layer must win.
+    Keymap.createLayer(() => ({
+      mode: "global",
+      priority: 0,
+      commands: [
+        { id: "session.page.up", run: () => void calls.push("scroll-up") },
+        { id: "session.page.down", run: () => void calls.push("scroll-down") },
+        { id: "session.first", run: () => void calls.push("jump-first") },
+        { id: "session.last", run: () => void calls.push("jump-last") },
+      ],
+    }))
+    return <textarea focused initialValue={"first line\nsecond line\nthird line"} />
+  }
+
+  const app = await testRender(
+    () => (
+      <ConfigProvider config={createTuiResolvedConfig()}>
+        <Keymap.Provider>
+          <Harness />
+        </Keymap.Provider>
+      </ConfigProvider>
+    ),
+    { width: 80, height: 24, kittyKeyboard: true },
+  )
+  try {
+    const editor = app.renderer.currentFocusedEditor
+    if (!editor) throw new Error("Expected a focused editor")
+    const end = editor.plainText.length
+    editor.cursorOffset = 15
+
+    app.mockInput.pressKey("HOME")
+    expect(editor.cursorOffset).toBe(11)
+
+    app.mockInput.pressKey("HOME")
+    expect(editor.cursorOffset).toBe(0)
+
+    app.mockInput.pressKey("END")
+    expect(editor.cursorOffset).toBe(10)
+
+    app.mockInput.pressKey("END")
+    expect(editor.cursorOffset).toBe(end)
+
+    app.mockInput.pressKey("HOME", { ctrl: true })
+    expect(editor.cursorOffset).toBe(0)
+
+    app.mockInput.pressKey("END", { ctrl: true })
+    expect(editor.cursorOffset).toBe(end)
+
+    editor.cursorOffset = 4
+    await app.mockInput.pressKeys(["\x1B[6~"])
+    expect(editor.cursorOffset).toBe(15)
+
+    await app.mockInput.pressKeys(["\x1B[5~"])
+    expect(editor.cursorOffset).toBe(4)
+
+    expect(calls).toEqual([])
+    expect(app.renderer.currentFocusedEditor).toBe(editor)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("home and end count wide characters as one cursor stop", async () => {
+  const calls: string[] = []
+
+  function Harness() {
+    // Session-style global layers at priority 0 bind the same navigation keys; the textarea layer must win.
+    Keymap.createLayer(() => ({
+      mode: "global",
+      priority: 0,
+      commands: [
+        { id: "session.page.up", run: () => void calls.push("scroll-up") },
+        { id: "session.page.down", run: () => void calls.push("scroll-down") },
+        { id: "session.first", run: () => void calls.push("jump-first") },
+        { id: "session.last", run: () => void calls.push("jump-last") },
+      ],
+    }))
+    return <textarea focused initialValue={"中文字\nabcdef\nzzz"} />
+  }
+
+  const app = await testRender(
+    () => (
+      <ConfigProvider config={createTuiResolvedConfig()}>
+        <Keymap.Provider>
+          <Harness />
+        </Keymap.Provider>
+      </ConfigProvider>
+    ),
+    { width: 80, height: 24, kittyKeyboard: true },
+  )
+  try {
+    const editor = app.renderer.currentFocusedEditor
+    if (!editor) throw new Error("Expected a focused editor")
+    // 中文字 spans six display cells, so "abcdef" occupies cells 7 through 12 in cursor offsets.
+    editor.cursorOffset = 10
+
+    app.mockInput.pressKey("END")
+    expect(editor.cursorOffset).toBe(13)
+
+    app.mockInput.pressKey("END")
+    expect(editor.cursorOffset).toBe(17)
+
+    app.mockInput.pressKey("HOME")
+    expect(editor.cursorOffset).toBe(14)
+
+    app.mockInput.pressKey("HOME")
+    expect(editor.cursorOffset).toBe(0)
+
+    editor.cursorOffset = 10
+    app.mockInput.pressKey("HOME")
+    expect(editor.cursorOffset).toBe(7)
+
+    app.mockInput.pressKey("HOME")
+    expect(editor.cursorOffset).toBe(0)
+
+    app.mockInput.pressKey("END", { ctrl: true })
+    expect(editor.cursorOffset).toBe(17)
+
+    app.mockInput.pressKey("HOME", { ctrl: true })
+    expect(editor.cursorOffset).toBe(0)
+
+    // The case from the PTY report: typing after a single End from mid-line lands inside the same line.
+    editor.cursorOffset = 10
+    app.mockInput.pressKey("END")
+    app.mockInput.typeText("X")
+    expect(editor.plainText).toBe("中文字\nabcdefX\nzzz")
+
+    expect(calls).toEqual([])
+    expect(app.renderer.currentFocusedEditor).toBe(editor)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("explicit session keybinds keep priority over the input defaults", async () => {
+  const info: Info = {}
+  const service: Interface = {
+    get: async () => info,
+    update: async (update) => {
+      update(info)
+      return info
+    },
+  }
+  const calls: string[] = []
+  let config: ReturnType<typeof useConfig> | undefined
+
+  function Harness() {
+    config = useConfig()
+    // Session-style global layers at priority 0 bind the same navigation keys; the textarea layer must win.
+    Keymap.createLayer(() => ({
+      mode: "global",
+      priority: 0,
+      commands: [
+        { id: "session.page.up", run: () => void calls.push("scroll-up") },
+        { id: "session.page.down", run: () => void calls.push("scroll-down") },
+        { id: "session.first", run: () => void calls.push("jump-first") },
+        { id: "session.last", run: () => void calls.push("jump-last") },
+      ],
+    }))
+    return <textarea focused initialValue={"first line\nsecond line\nthird line"} />
+  }
+
+  const app = await testRender(
+    () => (
+      <ConfigProvider config={createTuiResolvedConfig()} service={service}>
+        <Keymap.Provider>
+          <Harness />
+        </Keymap.Provider>
+      </ConfigProvider>
+    ),
+    { width: 80, height: 24, kittyKeyboard: true },
+  )
+  try {
+    const editor = app.renderer.currentFocusedEditor
+    if (!editor || !config) throw new Error("Expected a focused editor and config")
+    const end = editor.plainText.length
+
+    // Defaults: the input owns home/end and the session layer never fires.
+    editor.cursorOffset = 15
+    app.mockInput.pressKey("HOME")
+    expect(editor.cursorOffset).toBe(11)
+    expect(calls).toEqual([])
+
+    // Explicit history bindings take both keys back.
+    await config.update((draft) => {
+      draft.keybinds = { "session.first": "home", "session.last": "end" }
+    })
+    editor.cursorOffset = 15
+    app.mockInput.pressKey("HOME")
+    expect(editor.cursorOffset).toBe(15)
+    app.mockInput.pressKey("END")
+    expect(editor.cursorOffset).toBe(15)
+    expect(calls).toEqual(["jump-first", "jump-last"])
+
+    // The keys the user did not claim keep working in the input.
+    app.mockInput.pressKey("HOME", { ctrl: true })
+    expect(editor.cursorOffset).toBe(0)
+    app.mockInput.pressKey("END", { ctrl: true })
+    expect(editor.cursorOffset).toBe(end)
+    editor.cursorOffset = 4
+    await app.mockInput.pressKeys(["\x1B[6~"])
+    expect(editor.cursorOffset).toBe(15)
+
+    // Removing the overrides restores the default input behavior.
+    calls.length = 0
+    await config.update((draft) => {
+      delete draft.keybinds
+    })
+    editor.cursorOffset = 15
+    app.mockInput.pressKey("HOME")
+    expect(editor.cursorOffset).toBe(11)
+    expect(calls).toEqual([])
+    expect(app.renderer.currentFocusedEditor).toBe(editor)
   } finally {
     app.renderer.destroy()
   }
