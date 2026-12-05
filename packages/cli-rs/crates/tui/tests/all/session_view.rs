@@ -12,6 +12,7 @@ use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
 use opencode_plugin::abi;
 use opencode_tui::{Deps, Tui};
+use opencode_ui::theme::TerminalColors;
 use opentui::prelude::*;
 use opentui::testing::TestApp;
 use serde_json::{Value, json};
@@ -596,8 +597,8 @@ fn a_session_view_lets_go_of_its_settings_listeners() {
 }
 
 /// A finished turn of 24 commands and an answer of `lines` paragraphs, summarized at Low verbosity, after `earlier`
-/// prompts.
-fn mount_tall(earlier: usize, lines: usize) -> Harness {
+/// prompts, in the system theme, whose page background is transparent, and with no toast on screen.
+fn mount_tall(earlier: usize, lines: usize, theme: Value) -> Harness {
     let mut content: Vec<Value> = (0..24)
         .map(|index| {
             json!({
@@ -625,7 +626,7 @@ fn mount_tall(earlier: usize, lines: usize) -> Harness {
         let id = format!("user-{index:02}");
         json!({ "type": "user", "id": id, "text": format!("Earlier {index}"), "time": { "created": index } })
     }));
-    let mut routes = location_routes("/a", None, 10.0);
+    let mut routes = location_routes("/a", None, 0.0);
     routes.extend([
         MemoryRoute::json(
             "GET",
@@ -637,8 +638,16 @@ fn mount_tall(earlier: usize, lines: usize) -> Harness {
         MemoryRoute::json("GET", "/api/session/ses_tall/message", 200, &json!({ "data": tall, "cursor": {} })),
         MemoryRoute::json("GET", "/api/session/ses_tall/inbox", 200, &json!({ "data": [] })),
         MemoryRoute::json("GET", "/api/session/ses_tall/permission", 200, &json!({ "data": [] })),
+        MemoryRoute::json("GET", "/api/experimental/migration/v1", 200, &json!({ "status": "completed" })),
     ]);
-    let h = mount_with(100, "ses_tall", json!({ "animations": false, "session": { "verbosity": "low" } }), routes);
+    let config = json!({ "animations": false, "theme": theme, "session": { "verbosity": "low" } });
+    let h = mount_with(100, "ses_tall", config, routes);
+    // The terminal's answer to the palette probe, which the system theme is built from.
+    let (background, foreground) = (Some("#101018".to_owned()), Some("#e0e0e0".to_owned()));
+    let colors =
+        TerminalColors { default_background: background, default_foreground: foreground, ..Default::default() };
+    h.tui.theme.borrow_mut().palette(colors);
+    h.tui.theme_changed();
     h.wait_for("Tall answer");
     h.wait_for("24 commands");
     h
@@ -648,7 +657,7 @@ fn mount_tall(earlier: usize, lines: usize) -> Harness {
 /// moves as the group opens, then a wheel step further down the screen each time. No position here clamps on closing.
 #[test]
 fn toggling_a_summary_never_moves_it() {
-    let h = mount_tall(48, 9);
+    let h = mount_tall(48, 9, json!({ "name": "system" }));
     for _ in 0..10 {
         let Some(at) = support::at(&h.app.text(), "+ 24 commands") else { return };
         for label in ["− 24 commands", "+ 24 commands"] {
@@ -661,9 +670,63 @@ fn toggling_a_summary_never_moves_it() {
     panic!("the summary never left the screen:\n{}", h.app.text());
 }
 
+/// Anywhere inside an open group whose header is above the view, the first line shows the header and a rule, nothing
+/// of the row beneath, on a background none of the rows below it has, also on a transparent page; and a click there
+/// closes the group with the header on that line. At the tail the header is on that line, and below it the rows fill
+/// the view exactly, so no offset here clamps on closing.
+#[test]
+fn an_open_group_shows_its_header_on_the_first_line() {
+    for theme in ["system", "opencode"] {
+        let h = mount_tall(48, 9, json!({ "name": theme }));
+        let (x, top) = support::at(&h.app.text(), "+ 24 commands").unwrap();
+        for steps in [1, 10, 30] {
+            h.app.click(x, top);
+            h.app.render();
+            (0..steps).for_each(|_| h.app.scroll(30, 10, true));
+            h.app.advance(Duration::from_millis(600));
+            let frame = h.app.render();
+            let first = frame.row(u32::from(top)).trim_end().to_owned();
+            let bg =
+                |col: u16, row: u16| frame.cell(col.into(), row.into()).map(|cell| (cell.bg.r, cell.bg.g, cell.bg.b));
+            let line = x - 3..first.chars().count() as u16;
+            let below: Vec<_> = (top + 1..top + 5).flat_map(|row| line.clone().map(move |col| bg(col, row))).collect();
+            assert!(line.clone().all(|col| !below.contains(&bg(col, top))), "{theme}: {}", frame.text());
+            let label = format!("{:1$}− 24 commands ", "", usize::from(x));
+            assert!(first.strip_prefix(&label).is_some_and(|rule| rule.chars().all(|c| c == '─')), "{}", frame.text());
+            h.app.click(x, top);
+            h.app.advance(Duration::from_millis(600));
+            let text = h.app.text();
+            assert!(support::at(&text, "+ 24 commands") == Some((x, top)) && !text.contains("tall step"), "{text}");
+        }
+    }
+}
+
+/// The pinned line follows the layout, not only the scroll: whatever changes the view's layout while the reader is
+/// inside an open group, the first frame after it shows the group's header on the first line, and the home screen
+/// shows none.
+#[test]
+fn a_layout_change_keeps_the_header_pinned() {
+    let h = mount_tall(48, 9, json!({ "name": "opencode" }));
+    let (x, top) = support::at(&h.app.text(), "+ 24 commands").unwrap();
+    h.app.click(x, top);
+    h.app.render();
+    (0..4).for_each(|_| h.app.scroll(30, 10, true));
+    let away = || {
+        h.tui.navigate(opencode_tui::Route::Home);
+        assert!(!h.app.text().contains("24 commands"), "{}", h.app.text());
+        h.tui.navigate(support::session_route("ses_tall"));
+    };
+    let changes: [&dyn Fn(); 3] = [&away, &|| h.app.resize(100, 20), &|| h.app.resize(70, 30)];
+    for change in changes {
+        change();
+        let line = h.app.render().row(u32::from(top));
+        assert!(line.contains("− 24 commands") && line.trim_end().ends_with('─'), "{}", h.app.text());
+    }
+}
+
 #[test]
 fn collapsing_details_that_no_longer_overflow_hides_jump_to_latest() {
-    let h = mount_tall(0, 1);
+    let h = mount_tall(0, 1, json!({ "name": "system" }));
     assert!(!h.app.text().contains("Jump to latest"), "{}", h.app.text());
 
     let click_group = || {
