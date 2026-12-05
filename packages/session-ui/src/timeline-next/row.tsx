@@ -1594,6 +1594,28 @@ export function createNextTimelineRowRenderer(input: {
       return i18n.t(keys.lineReset, { time })
     })
 
+    // With `go_notices`, OpenCode Go refusing for its subscription's standing reads as a status line; the composer's tray
+    // offers the step OpenCode Console sent.
+    const goAccess = createMemo(() => {
+      const kind = current().kind
+
+      if (!data.flag("go_notices")) return
+
+      if (kind === "go-ended") return i18n.t("ui.sessionTurn.goAccess.ended")
+
+      if (kind === "go-lapsed") return i18n.t("ui.sessionTurn.goAccess.lapsed")
+
+      if (kind !== "go-paused") return
+
+      const at = current().resetAt
+
+      if (at === undefined) return i18n.t("ui.sessionTurn.goAccess.pausedUndated")
+
+      return i18n.t("ui.sessionTurn.goAccess.paused", {
+        date: new Intl.DateTimeFormat(i18n.locale(), { month: "short", day: "numeric" }).format(at),
+      })
+    })
+
     // A budget pauses paid models, or only the ones it covers, until it resets at the start of a month.
     const budgetLimit = createMemo(() => {
       const kind = current().kind
@@ -1656,7 +1678,7 @@ export function createNextTimelineRowRenderer(input: {
                 </div>
               )}
             </Match>
-            <Match when={usageLimit()}>
+            <Match when={usageLimit() ?? goAccess()}>
               {(text) => (
                 <div
                   role="status"
