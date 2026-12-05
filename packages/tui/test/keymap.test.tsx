@@ -334,3 +334,48 @@ test("unmatched leader sequences do not type into the focused input", async () =
     app.renderer.destroy()
   }
 })
+
+test("page keys move the cursor in the focused textarea instead of scrolling", async () => {
+  const calls: string[] = []
+
+  function Harness() {
+    // Session-style global layers at priority 0 bind the same navigation keys; the textarea layer must win.
+    Keymap.createLayer(() => ({
+      mode: "global",
+      priority: 0,
+      commands: [
+        { id: "session.page.up", run: () => void calls.push("scroll-up") },
+        { id: "session.page.down", run: () => void calls.push("scroll-down") },
+        { id: "session.first", run: () => void calls.push("jump-first") },
+        { id: "session.last", run: () => void calls.push("jump-last") },
+      ],
+    }))
+    return <textarea focused initialValue={"first line\nsecond line\nthird line"} />
+  }
+
+  const app = await testRender(
+    () => (
+      <ConfigProvider config={createTuiResolvedConfig()}>
+        <Keymap.Provider>
+          <Harness />
+        </Keymap.Provider>
+      </ConfigProvider>
+    ),
+    { width: 80, height: 24, kittyKeyboard: true },
+  )
+  try {
+    const editor = app.renderer.currentFocusedEditor
+    if (!editor) throw new Error("Expected a focused editor")
+    editor.cursorOffset = 4
+    await app.mockInput.pressKeys(["\x1B[6~"])
+    expect(editor.cursorOffset).toBe(15)
+
+    await app.mockInput.pressKeys(["\x1B[5~"])
+    expect(editor.cursorOffset).toBe(4)
+
+    expect(calls).toEqual([])
+    expect(app.renderer.currentFocusedEditor).toBe(editor)
+  } finally {
+    app.renderer.destroy()
+  }
+})

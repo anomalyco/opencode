@@ -173,6 +173,8 @@ pub const DEFINITIONS: &[Definition] = &[
     Definition { name: "input.move.right", default: "\"right,ctrl+f\"", description: "Move cursor right in input" },
     Definition { name: "input.move.up", default: "\"up\"", description: "Move cursor up in input" },
     Definition { name: "input.move.down", default: "\"down\"", description: "Move cursor down in input" },
+    Definition { name: "input.page.up", default: "\"pageup\"", description: "Move up one page in input" },
+    Definition { name: "input.page.down", default: "\"pagedown\"", description: "Move down one page in input" },
     Definition { name: "input.select.left", default: "\"shift+left\"", description: "Select left in input" },
     Definition { name: "input.select.right", default: "\"shift+right\"", description: "Select right in input" },
     Definition { name: "input.select.up", default: "\"shift+up\"", description: "Select up in input" },

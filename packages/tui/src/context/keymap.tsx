@@ -124,6 +124,7 @@ function Provider(props: ParentProps<{ config?: KeymapConfig }>) {
         }}
       >
         <TextareaBindings />
+        <TextareaPageCommands />
         {props.children}
       </Context.Provider>
     </KeymapProvider>
@@ -178,6 +179,35 @@ function TextareaBindings() {
         "input.submit",
       ].flatMap((command) => config.keybinds.get(command)),
     ),
+  }))
+  return null
+}
+
+function TextareaPageCommands() {
+  const renderer = useRenderer()
+  const focusedEditor = () => {
+    const editor = renderer.currentFocusedEditor
+    return editor instanceof TextareaRenderable && !(editor instanceof InputRenderable) ? editor : undefined
+  }
+  const page = (direction: number) => {
+    const editor = focusedEditor()
+    if (!editor) return false
+    const rows = Math.max(1, Math.floor(editor.height))
+    for (let i = 0; i < rows; i++) {
+      if (direction < 0) editor.moveCursorUp()
+      else editor.moveCursorDown()
+    }
+  }
+  createLayer(() => ({
+    // Global: while the textarea is focused the mode is composer, so a base-mode layer would never match.
+    // Priority 1 beats the session layers, which bind the same navigation keys at priority 0.
+    mode: "global",
+    priority: 1,
+    enabled: () => focusedEditor() !== undefined,
+    commands: [
+      { id: "input.page.up", title: "Page up", description: "Move up one page in input", run: () => page(-1) },
+      { id: "input.page.down", title: "Page down", description: "Move down one page in input", run: () => page(1) },
+    ],
   }))
   return null
 }
