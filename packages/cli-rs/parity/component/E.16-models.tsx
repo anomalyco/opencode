@@ -1,3 +1,4 @@
+import { scriptPath } from "../../script/path.ts"
 /** @jsxImportSource @opentui/solid */
 // P-COMP fixtures for the model, agent, variant, speed, usage, model usage, and Go upsell dialogs (E.16):
 // crates/tui/tests/all/models.rs. Each dialog opens over the real TUI providers, LocalProvider included, against
@@ -161,7 +162,7 @@ export const preferences = {
   variant: {},
 }
 
-const out = (name: string) => new URL(`../fixtures/E.16/${name}`, import.meta.url).pathname
+const out = (name: string) => scriptPath(import.meta.url, `../fixtures/E.16/${name}`)
 await Bun.write(out("server.json"), JSON.stringify({ routes: server, preferences }, null, 2) + "\n")
 
 type Setup = Awaited<ReturnType<typeof testRender>>

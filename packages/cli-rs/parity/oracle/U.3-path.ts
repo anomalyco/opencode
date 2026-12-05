@@ -1,3 +1,4 @@
+import { scriptPath } from "../../script/path.ts"
 // P-ORACLE for crates/ui/src/path.rs: the TUI's formatPath and abbreviateHome (packages/tui/src/util/path-format.ts)
 // over POSIX and Windows paths. Writes parity/fixtures/U.3/path.json; crates/ui/tests/all/dialogs.rs expects the same
 // strings.
@@ -60,6 +61,6 @@ const cases = [posix, windows].flatMap((set) =>
   ),
 )
 
-const path = new URL("../fixtures/U.3/path.json", import.meta.url).pathname
+const path = scriptPath(import.meta.url, "../fixtures/U.3/path.json")
 await Bun.write(path, records(cases, ["[]"]))
 console.log(`oracle: U.3/path ${cases.length} cases`)

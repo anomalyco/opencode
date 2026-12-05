@@ -1,3 +1,4 @@
+import { scriptPath } from "../../script/path.ts"
 /** @jsxImportSource @opentui/solid */
 // P-COMP, TypeScript side: renders one TUI component in createTestRenderer at a fixed size and theme and
 // writes its cells to parity/fixtures/<fixture>.json (format in cells.ts). Run each component script
@@ -59,7 +60,7 @@ export async function renderComponent(options: ComponentOptions) {
       await settle(setup, ready)
     }
     const fixture = readCells(setup.renderer.currentRenderBuffer)
-    const path = new URL(`../fixtures/${options.fixture}.json`, import.meta.url).pathname
+    const path = scriptPath(import.meta.url, `../fixtures/${options.fixture}.json`)
     await writeFixture(path, fixture)
     console.log(`component: ${options.fixture} ${fixture.width}x${fixture.height}`)
     return fixture

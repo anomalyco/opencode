@@ -1,3 +1,4 @@
+import { scriptPath } from "../../script/path.ts"
 // P-ORACLE for the autocomplete's ranking (`rank` in crates/tui/src/prompt/autocomplete/mod.rs): runs fuzzysort.go
 // exactly as the `options` memo calls it (packages/tui/src/component/prompt/autocomplete.tsx:569-590), with its keys,
 // scoreFn, threshold, and limit, over a corpus of the 244 keybind definitions as `/` commands and `@` mentions.
@@ -41,6 +42,6 @@ function go(mode: "command" | "reference", search: string) {
 const cases = (["command", "reference"] as const).flatMap((mode) =>
   queries.map((query) => ({ mode, query, results: go(mode, query) })),
 )
-const path = new URL("../fixtures/E.3/fuzzy.json", import.meta.url).pathname
+const path = scriptPath(import.meta.url, "../fixtures/E.3/fuzzy.json")
 await Bun.write(path, records({ corpus, cases }, ["corpus.*[]", "cases[]"]))
 console.log(`oracle: E.3/fuzzy ${cases.length} cases`)
