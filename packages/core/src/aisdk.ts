@@ -40,6 +40,7 @@ import { FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/h
 import { AsyncLocalStorage } from "node:async_hooks"
 import type { ID, RuntimeInfo } from "./model.js"
 import { AISDKNative } from "./aisdk-native.js"
+import { AISDKV2 } from "./aisdk-v2.js"
 import { Provider } from "./provider.js"
 import { State } from "./state.js"
 import { stringify } from "./tool/runtime.js"
@@ -362,9 +363,9 @@ export const locationLayer = Layer.effect(
           })
         sdks.set(sdkKey, sdk)
         const result = yield* service.runLanguage({ model, sdk, options }).pipe(initError(model.providerID))
-        const language = yield* Effect.sync(() => result.language ?? sdk.languageModel(model.modelID ?? model.id)).pipe(
-          initError(model.providerID),
-        )
+        const language = yield* Effect.sync(() =>
+          AISDKV2.asLanguageModelV3(result.language ?? sdk.languageModel(model.modelID ?? model.id)),
+        ).pipe(initError(model.providerID))
         languages.set(key, language)
         return language
       }),
@@ -898,7 +899,7 @@ function usage(input: Extract<LanguageModelV3StreamPart, { type: "finish" }>["us
 }
 
 function finishReason(value: LanguageModelV3FinishReason): FinishReason {
-  return value.unified === "other" ? "unknown" : value.unified
+  return Schema.is(FinishReason)(value.unified) ? value.unified : "unknown"
 }
 
 function nativeMetadata(value: unknown) {
