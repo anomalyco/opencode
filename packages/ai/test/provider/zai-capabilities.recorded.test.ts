@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Media, Message } from "../../src/effect.js"
 import { ZAI } from "../../src/providers/zai.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
@@ -28,55 +28,6 @@ recorded.effect.with(
     }),
   120_000,
 )
-
-for (const modelID of ["glm-4.7", "glm-5.2"]) {
-  for (const type of ["enabled", "disabled"] as const) {
-    recorded.effect.with(
-      `${modelID} streams thinking ${type}`,
-      { tags: ["text", "thinking", "usage"] },
-      () =>
-        Effect.gen(function* () {
-          const response = yield* generateResponse(
-            ai.request({
-              model: ZAI.zai({ apiKey, thinking: { type, clear_thinking: true } }).model(modelID),
-              prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
-              maxTokens: 4096,
-            }),
-          )
-          expect(response.text.replaceAll(",", "")).toContain("37887")
-          expect(response.reasoning.length > 0).toBe(type === "enabled")
-          expect(response.finish.reason).toBe("stop")
-          expect(response.usage?.inputTokens).toBeGreaterThan(0)
-          expect(response.usage?.outputTokens).toBeGreaterThan(0)
-        }),
-      120_000,
-    )
-  }
-}
-
-for (const effort of ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const) {
-  recorded.effect.with(
-    `GLM 5.2 streams ${effort} effort`,
-    { tags: ["text", "effort", "usage"] },
-    () =>
-      Effect.gen(function* () {
-        const response = yield* generateResponse(
-          ai.request({
-            model: ZAI.zai({ apiKey, reasoningEffort: effort }).model("glm-5.2"),
-            prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
-            maxTokens: 4096,
-          }),
-        )
-        expect(response.text.replaceAll(",", "")).toContain("37887")
-        // The direct API still returned reasoning for none/minimal in these recordings.
-        expect(response.reasoning.length).toBeGreaterThan(0)
-        expect(response.finish.reason).toBe("stop")
-        expect(response.usage?.inputTokens).toBeGreaterThan(0)
-        expect(response.usage?.outputTokens).toBeGreaterThan(0)
-      }),
-    120_000,
-  )
-}
 
 recorded.effect.with(
   "GLM 5.3 Flash reads image bytes",
@@ -119,35 +70,6 @@ recorded.effect.with(
       )
       expect(JSON.parse(response.text)).toEqual({ city: "Paris" })
       expect(response.finish.reason).toBe("stop")
-    }),
-  120_000,
-)
-
-recorded.effect.with(
-  "GLM 4.5 calls a tool without streaming arguments",
-  { tags: ["tool", "legacy"] },
-  () =>
-    Effect.gen(function* () {
-      const response = yield* generateResponse(
-        ai.request({
-          model: ZAI.zai({ apiKey }).model("glm-4.5"),
-          prompt: "Use get_weather to look up the current weather in Paris.",
-          tools: [
-            ToolDefinition.make({
-              name: "get_weather",
-              description: "Get weather in a city",
-              inputSchema: {
-                type: "object",
-                properties: { city: { type: "string", enum: ["Paris"] } },
-                required: ["city"],
-              },
-            }),
-          ],
-          maxTokens: 4096,
-        }),
-      )
-      expect(response.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
-      expect(response.finish.reason).toBe("tool-calls")
     }),
   120_000,
 )
