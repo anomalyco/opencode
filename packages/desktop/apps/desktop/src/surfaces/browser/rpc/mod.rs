@@ -11,6 +11,7 @@ mod frames;
 mod hold;
 mod pending_previews;
 mod session;
+mod stamp;
 mod start_gate;
 mod suppression;
 pub(crate) mod diag_log;
@@ -125,6 +126,8 @@ pub struct BrowserRpcState {
     pub(super) active_trace_host: Option<u64>,
     holds: hold::RpcHoldManager,
     wake: std::cell::Cell<hold::RpcWake>,
+    reconcile_stamp: std::cell::Cell<Option<stamp::ReconcileStamp>>,
+    tabs_sync_stamp: std::cell::Cell<Option<stamp::TabsSyncStamp>>,
 }
 
 impl Default for BrowserRpcState {
@@ -149,6 +152,8 @@ impl Default for BrowserRpcState {
             active_trace_host: None,
             holds: hold::RpcHoldManager::default(),
             wake: std::cell::Cell::new(hold::RpcWake::Idle),
+            reconcile_stamp: std::cell::Cell::new(None),
+            tabs_sync_stamp: std::cell::Cell::new(None),
         }
     }
 }
@@ -464,13 +469,17 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     }
 
     // 4. Start newly fetched commands & step in-flight commands without blocking the UI thread.
+    let pre = stamp::step4_pre(app);
     if fetched_commands.is_empty() {
         let st = app.kernel.slots.untracked(&BROWSER_RPC);
-        if st.sessions.is_empty() && st.holds.is_idle() {
-            st.wake.set(hold::RpcWake::Idle);
+        if let Some(earliest) = stamp::step4_quiet(app, st, now, stamp::tabs_sync_stamp(app, pre.rpc_ver)) {
+            let mut wake = st.wake.get();
+            if let Some(delay) = wake.step(now, earliest) { tx.wake_after(delay); }
+            st.wake.set(wake);
             return changed;
         }
     }
+    let mut step4_mutated_state = !fetched_commands.is_empty();
     let (mut sessions, mut holds, mut ref_counter, waker) = {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         (std::mem::take(&mut st.sessions), std::mem::take(&mut st.holds), st.ref_counter, st.waker.clone())
@@ -509,34 +518,23 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         // (eliminating ghost tabs in `session_tabs` and side-panel UI).
         if !att.pending_close_tabs.is_empty() {
             let sid = att.session_id.clone();
-            for hid in std::mem::take(&mut att.pending_close_tabs) {
-                app.close_browser_tab_for_session(&sid, hid, tx);
-            }
+            for hid in std::mem::take(&mut att.pending_close_tabs) { app.close_browser_tab_for_session(&sid, hid, tx); }
             changed = true;
+            step4_mutated_state = true;
         }
-        let (cmd_changed, cmd_wake) =
-            exec::poll_commands(att, app, now, &mut ref_counter, waker.clone(), tx);
-        changed |= cmd_changed;
-        changed |= pending_previews::flush(att, app, tx);
-        if let Some(w) = cmd_wake {
-            earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w)));
-        }
-        if let Some(w) = exec::profile::poll_auto_stops(att, app, now) {
-            earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w)));
-        }
+        if !att.active_commands.is_empty() { step4_mutated_state = true; }
+        let (cmd_changed, cmd_wake) = exec::poll_commands(att, app, now, &mut ref_counter, waker.clone(), tx);
+        let prev_changed = pending_previews::flush(att, app, tx);
+        changed |= cmd_changed | prev_changed;
+        step4_mutated_state |= cmd_changed | prev_changed;
+        if let Some(w) = cmd_wake { earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w))); }
+        if let Some(w) = exec::profile::poll_auto_stops(att, app, now) { earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w))); }
         // Sync tab inventory changes while attached & bootstrap OOPIF/context CDP tracking.
         if att.attach.is_attached() {
             let (inv, hash) = att.sync_tabs(app);
             if app.workspace_panes.browser.host.engine_agent_tools() {
-                let to_boot: Vec<u64> = att
-                    .host_to_wire
-                    .keys()
-                    .copied()
-                    .filter(|hid| !att.cdp_bootstrapped.contains(hid))
-                    .collect();
-                for hid in to_boot {
-                    att.ensure_tab_cdp(app, hid);
-                }
+                let to_boot: Vec<u64> = att.host_to_wire.keys().copied().filter(|hid| !att.cdp_bootstrapped.contains(hid)).collect();
+                for hid in to_boot { att.ensure_tab_cdp(app, hid); }
             }
             let effs = att.attach.step(AttachEvent::StateChanged { hash }, now);
             if effs.iter().any(|e| matches!(e, AttachEffect::SendState { .. }))
@@ -548,61 +546,53 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         // Step attachment deadline / backoff timers.
         if let Some(deadline) = att.attach.next_deadline() {
             if now >= deadline {
+                step4_mutated_state = true;
                 let effs = att.attach.step(AttachEvent::Tick, now);
-                if !effs.is_empty() {
-                    tick_effects.push((key.clone(), effs));
-                    changed = true;
-                }
+                if !effs.is_empty() { tick_effects.push((key.clone(), effs)); changed = true; }
             } else {
                 earliest_wake = Some(earliest_wake.map_or(deadline, |cur| cur.min(deadline)));
             }
         }
     }
 
-    let active_root = app
-        .active_session_id()
-        .map(|sid| app.panel_root(sid).to_owned());
+    let active_root = app.active_session_id().map(|sid| app.panel_root(sid).to_owned());
     session::prune_idle_captures(&mut sessions, |sid| {
-        active_root.as_deref() == Some(app.panel_root(sid))
-            || app.session_busy(sid)
-            || app.subtree_busy(sid)
+        active_root.as_deref() == Some(app.panel_root(sid)) || app.session_busy(sid) || app.subtree_busy(sid)
     });
-    if let Some(w) = holds.sync(app, &mut sessions, now) {
-        earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w)));
-    }
+    if let Some(w) = holds.sync(app, &mut sessions, now) { earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w))); }
     {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         st.sessions = sessions;
         st.holds = holds;
         st.ref_counter = ref_counter;
     }
+    let had_tick_effects = !tick_effects.is_empty();
     apply_batch_effects(app, tick_effects, Some(tx));
-
-    let wake_cell = &app.kernel.slots.untracked(&BROWSER_RPC).wake;
-    let mut wake = wake_cell.get();
-    if let Some(delay) = wake.step(now, earliest_wake) {
-        tx.wake_after(delay);
-    }
-    wake_cell.set(wake);
+    stamp::finish_step4(app, pre, step4_mutated_state, had_tick_effects);
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let mut wake = st.wake.get();
+    if let Some(delay) = wake.step(now, earliest_wake) { tx.wake_after(delay); }
+    st.wake.set(wake);
     changed
 }
 
 fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
     if !app.live() || app.browser_unsupported() {
+        app.kernel.slots.untracked(&BROWSER_RPC).reconcile_stamp.set(None);
         return false;
     }
-    let Some(server) = live_server_clone(app) else {
-        return false;
-    };
+    {
+        let Source::Live { server, .. } = rune::Tracked::untracked(&app.source) else { return false };
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        if st.reconcile_stamp.get() == Some(stamp::reconcile_stamp(app, st, &server.base)) { return false; }
+    }
+    let Some(server) = live_server_clone(app) else { return false };
     let active_server = crate::servers::runtime::active(app).clone();
-
-    // Match official (`packages/gui-plugins/src/browser/model.ts`, `machine.ts`): a session attaches
-    // when it is routed on screen or runs in a tab nobody has opened, and stays attached while it
-    // stays open. Skip new-session starts until `POST /api/session` returns (`created_starts`).
+    // Skip new-session starts until `POST /api/session` returns (`created_starts`).
     let created_starts = {
-        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-        st.created_starts.retain(|(_, sid)| app.queue.starts.has(sid));
-        st.created_starts.clone()
+        let stale = app.kernel.slots.untracked(&BROWSER_RPC).created_starts.iter().any(|(_, sid)| !app.queue.starts.has(sid));
+        if stale { app.kernel.slots.get_mut(&BROWSER_RPC).created_starts.retain(|(_, sid)| app.queue.starts.has(sid)); }
+        app.kernel.slots.untracked(&BROWSER_RPC).created_starts.clone()
     };
     let pending_create = |sid: &str| {
         app.queue.starts.has(sid) && !created_starts.contains(&(active_server.clone(), sid.to_owned()))
@@ -662,19 +652,11 @@ fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         }
         for (key, dir) in wanted {
             let same_machine = key.0.is_sidecar() && server.is_local();
-            let scope_seed = {
-                st.next_diag_scope = st.next_diag_scope.saturating_add(1);
-                st.next_diag_scope
-            };
+            let next_scope = &mut st.next_diag_scope;
             let att = st.sessions.entry(key.clone()).or_insert_with(|| {
                 changed = true;
-                SessionAttachment::new(
-                    key.0.clone(),
-                    key.1.clone(),
-                    LocationRef::new(dir.clone(), None),
-                    server.clone(),
-                    scope_seed,
-                )
+                *next_scope = next_scope.saturating_add(1);
+                SessionAttachment::new(key.0.clone(), key.1.clone(), LocationRef::new(dir.clone(), None), server.clone(), *next_scope)
             });
             if att.location.directory != dir {
                 att.location.directory = dir;
@@ -706,6 +688,8 @@ fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
     sync_mcp_suppression(app);
     tunnel::sync_remote_tunnels(app);
     drain_start_waiters(app);
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    st.reconcile_stamp.set(Some(stamp::reconcile_stamp(app, st, &server.base)));
     changed
 }
 

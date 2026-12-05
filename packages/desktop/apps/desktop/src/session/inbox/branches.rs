@@ -163,6 +163,61 @@ impl Branches {
         )
     }
 
+    /// Read-only check matching [`Self::observe`]: `true` when `dir` is non-empty and not yet tracked.
+    pub(super) fn needs_observe(&self, server: &ServerKey, dir: &str) -> bool {
+        !dir.is_empty() && !self.by_dir.contains_key(&branch_key(server, dir))
+    }
+
+    /// Read-only check matching [`Self::enqueue_draft`]: `true` when `dir` would be queued.
+    pub(super) fn needs_draft(&self, server: &ServerKey, dir: Option<&str>) -> bool {
+        let Some(dir) = dir.filter(|d| !d.is_empty()) else { return false };
+        matches!(self.by_dir.get(&branch_key(server, dir)), None | Some(Branch::Observed | Branch::LocalReading))
+    }
+
+    /// Read-only check matching [`Self::poll`]: `true` when calling `poll` would mutate nothing,
+    /// arm no timer, spawn no worker, and return `false`.
+    pub(super) fn is_quiet(&self, server_key: &ServerKey, s: &Source, now: f64) -> bool {
+        if !self.landed.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+            return false;
+        }
+        let mut next_due = None::<f64>;
+        let mut note_due = |due: f64| next_due = Some(next_due.map_or(due, |d| d.min(due)));
+        for b in self.by_dir.values() {
+            match b {
+                Branch::Queued { since: None, .. } => return false,
+                Branch::Queued { since: Some(t), skeleton: false, .. } => {
+                    if now - *t >= CHECKOUT_PLACEHOLDER_DELAY { return false; }
+                    note_due(*t + CHECKOUT_PLACEHOLDER_DELAY);
+                }
+                Branch::Loading { since, skeleton: false, .. } => {
+                    if now - *since >= CHECKOUT_PLACEHOLDER_DELAY { return false; }
+                    note_due(*since + CHECKOUT_PLACEHOLDER_DELAY);
+                }
+                Branch::Retrying { due, since, skeleton, .. } => {
+                    if !*skeleton {
+                        if now - *since >= CHECKOUT_PLACEHOLDER_DELAY { return false; }
+                        note_due(*since + CHECKOUT_PLACEHOLDER_DELAY);
+                    }
+                    if *due <= now + 1e-9 { return false; }
+                    note_due(*due);
+                }
+                _ => {}
+            }
+        }
+        match (self.wake, next_due) {
+            (BranchWake::Idle, None) => {}
+            (BranchWake::Armed(prev), Some(due)) if prev > now + 1e-9 && prev <= due + 1e-9 => {}
+            _ => return false,
+        }
+        if !matches!(s, Source::Live { .. }) {
+            return self.queue.is_empty() && self.local_observed.is_empty();
+        }
+        if self.local_observed.iter().any(|((srv, _), _)| srv == server_key) {
+            return false;
+        }
+        !(self.loading() < BRANCH_BATCH && self.queue.iter().any(|((srv, _), _)| srv == server_key))
+    }
+
     /// Merely showing a row must not boot its server location: booting advances project recency.
     /// On a local server, [`poll`] resolves observed folders directly from `.git/HEAD` off-thread
     /// so Inbox and Home show the same branch mark as official without touching `/api/vcs`.

@@ -550,11 +550,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         rune::Tracked::untracked(&s.sidebar_inbox).tick_wake.set(TickWake::Idle);
         let archived = needs_archived(s) && load_archived(s, now, tx);
         if draft_dir.is_none() && hovered.is_none() && revealed.is_empty() { return archived; }
-        let server = crate::servers::runtime::active(s).clone();
-        s.sidebar_inbox.branches.enqueue_draft(&server, draft_dir);
-        s.sidebar_inbox.branches.observe(&server, hovered.into_iter().chain(revealed));
-        let waker = (*s.waker).clone();
-        return archived | s.sidebar_inbox.branches.poll(&server, &s.source, waker.as_ref(), now, tx);
+        return archived | sync_branches(s, draft_dir, hovered.into_iter().chain(revealed), now, tx);
     }
     // A working root's pending requests load in `session_status::poll`, so a run waiting on a
     // person shows in Needs attention rather than Working (`inbox-settle-machine`).
@@ -593,26 +589,62 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         wake_cell.set(TickWake::Armed { due_ms: next_due_ms, due_clock: now + wait_ms as f64 / 1000.0 });
         tx.wake_after(Duration::from_millis(wait_ms));
     }
+    changed | sync_branches(s, draft_dir, dirs.into_iter().chain(hovered).chain(revealed), now, tx)
+}
+
+/// Read-only guard around `s.sidebar_inbox.branches` so idle polls never take `DerefMut` on
+/// `s.sidebar_inbox` (which would invalidate the sidebar region every frame).
+fn sync_branches(
+    s: &mut App,
+    draft_dir: Option<String>,
+    observe_dirs: impl IntoIterator<Item = String>,
+    now: f64,
+    tx: &mut Tx,
+) -> bool {
+    let (needs_draft, to_observe, needs_poll) = {
+        let server = crate::servers::runtime::active(s);
+        let branches = &s.sidebar_inbox.branches;
+        let needs_draft = branches.needs_draft(server, draft_dir.as_deref());
+        let mut to_observe = Vec::new();
+        for dir in observe_dirs {
+            if branches.needs_observe(server, &dir) {
+                to_observe.push(dir);
+            }
+        }
+        let needs_poll = needs_draft || !to_observe.is_empty() || !branches.is_quiet(server, &s.source, now);
+        (needs_draft, to_observe, needs_poll)
+    };
+    if !needs_poll {
+        return false;
+    }
     let server = crate::servers::runtime::active(s).clone();
-    s.sidebar_inbox.branches.enqueue_draft(&server, draft_dir);
-    s.sidebar_inbox.branches.observe(&server, dirs.into_iter().chain(hovered).chain(revealed));
+    if needs_draft {
+        s.sidebar_inbox.branches.enqueue_draft(&server, draft_dir);
+    }
+    if !to_observe.is_empty() {
+        s.sidebar_inbox.branches.observe(&server, to_observe);
+    }
     let waker = (*s.waker).clone();
-    changed |= s.sidebar_inbox.branches.poll(&server, &s.source, waker.as_ref(), now, tx);
-    changed
+    s.sidebar_inbox.branches.poll(&server, &s.source, waker.as_ref(), now, tx)
 }
 
 /// Reads the newest archived root sessions once (`ARCHIVED_LIMIT`), retrying on failure with
 /// bounded backoff, and takes them in. True when they land.
 fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    let here = crate::servers::runtime::active(s).clone();
+    let here = crate::servers::runtime::active(s);
     // Read first: every poll comes here, and a write to the inbox draws the sidebar again.
-    let fetch = s.sidebar_inbox.archives.get(&here).map(|a| &a.fetch);
+    let fetch = s.sidebar_inbox.archives.get(here).map(|a| &a.fetch);
     let landed = match fetch {
         Some(ArchivedFetch::Loading { landed, .. }) => landed.lock().unwrap_or_else(|e| e.into_inner()).take(),
         _ => None,
     };
-    let resting = !matches!(fetch, None | Some(ArchivedFetch::Idle | ArchivedFetch::Retrying { .. }));
+    let resting = match fetch {
+        None | Some(ArchivedFetch::Idle) => false,
+        Some(ArchivedFetch::Retrying { due, .. }) => *due > now + 1e-9,
+        Some(ArchivedFetch::Loading { .. } | ArchivedFetch::Loaded | ArchivedFetch::Failed) => true,
+    };
     if let Some(result) = landed {
+        let here = here.clone();
         let archive = s.sidebar_inbox.archives.entry(here).or_default();
         return match archive.fetch.step(ArchivedEvent::Landed { result, now }) {
             Some(ArchivedEffect::Loaded { list, started_ms }) => {
@@ -628,7 +660,7 @@ fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     if resting { return false; }
     let Source::Live { server, requests: Some(_), .. } = &*s.source else { return false };
-    let (server, wake, now_ms) = (server.clone(), (*s.waker).clone(), *s.now_ms);
+    let (here, server, wake, now_ms) = (here.clone(), server.clone(), (*s.waker).clone(), *s.now_ms);
     let archive = s.sidebar_inbox.archives.entry(here).or_default();
     match archive.fetch.step(ArchivedEvent::Poll { now, now_ms }) {
         Some(ArchivedEffect::Spawn(slot)) => {
@@ -667,6 +699,9 @@ pub fn poll_branches(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let archived = needs_archived(s) && load_archived(s, now, tx);
     if archived { snap(s); }
     if s.tab_layout() != TabLayout::Inbox { return archived; }
+    if s.sidebar_inbox.branches.is_quiet(crate::servers::runtime::active(s), &s.source, now) {
+        return archived;
+    }
     let server = crate::servers::runtime::active(s).clone();
     let waker = (*s.waker).clone();
     archived | s.sidebar_inbox.branches.poll(&server, &s.source, waker.as_ref(), now, tx)

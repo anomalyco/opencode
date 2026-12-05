@@ -377,13 +377,36 @@ fn relative_age(at_ms: i64, now_ms: i64) -> String {
 }
 
 /// Sent-time tooltip on response duration (`SentTimeTooltip`, `message-content.tsx:130-163`, `opencode#67995`).
+/// Caches formatted absolute timestamps per `(at_minute, now_minute, locale)` so repeated row/tail
+/// builds within a minute skip `rune::LocalTime::at` (`localtime_r` / `tzsetwall_basic` on macOS)
+/// while still picking up OS timezone changes at the next minute boundary.
 fn sent_time_tooltip(at_ms: i64, now_ms: i64) -> String {
+    thread_local! {
+        static ABS_CACHE: std::cell::RefCell<(i64, String, std::collections::HashMap<i64, String>)> =
+            std::cell::RefCell::new((i64::MIN, String::new(), std::collections::HashMap::new()));
+    }
     let rel = relative_age(at_ms, now_ms);
-    let abs = opencode_i18n::date::format(
-        opencode_i18n::date::Style::MonthDayYearTime,
-        crate::turn_errors::moment(rune::LocalTime::at(at_ms)),
-    );
-    format!("{rel} \u{00b7} {abs}")
+    let at_min = at_ms.div_euclid(60_000);
+    let now_min = now_ms.div_euclid(60_000);
+    let locale_info = opencode_i18n::locale();
+    let locale = locale_info.id();
+    ABS_CACHE.with_borrow_mut(|(cached_min, cached_locale, map)| {
+        if *cached_min != now_min || cached_locale != locale || (map.len() >= 1024 && !map.contains_key(&at_min)) {
+            map.clear();
+            *cached_min = now_min;
+            if cached_locale != locale {
+                cached_locale.clear();
+                cached_locale.push_str(locale);
+            }
+        }
+        let abs = map.entry(at_min).or_insert_with(|| {
+            opencode_i18n::date::format(
+                opencode_i18n::date::Style::MonthDayYearTime,
+                crate::turn_errors::moment(rune::LocalTime::at(at_ms)),
+            )
+        });
+        format!("{rel} \u{00b7} {abs}")
+    })
 }
 
 pub(super) fn reply_meta<S: TimelineHost>(s: &S, t: &Transcript, message: usize) -> Vec<(String, bool, Option<String>)> {

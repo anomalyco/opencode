@@ -1,0 +1,168 @@
+//! Read-only version stamps and idle checks for `browser_rpc::poll` and `reconcile_sessions`, so
+//! unchanged frames do zero allocations and zero `get_mut(&BROWSER_RPC)` writes.
+
+use rune::Tracked;
+use rune::time::Instant;
+
+use super::{BROWSER_RPC, BrowserRpcState, is_base_connected};
+use crate::App;
+
+/// Matches `session::captures::MAX_GLOBAL_IDLE_CAPTURE_BYTES`.
+const MAX_IDLE_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
+
+#[inline]
+fn cell<T>(t: &Tracked<T>) -> (u32, u64) {
+    (Tracked::id(t), Tracked::version(t))
+}
+
+/// Exact tracked/flag input snapshot covering `reconcile_sessions` and its trailing helpers
+/// (`maybe_start_capability_probe`, `sync_mcp_suppression`, `sync_remote_tunnels`,
+/// `drain_start_waiters`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ReconcileStamp {
+    pub(super) rpc_ver: u64,
+    source: (u32, u64),
+    checkout: (u32, u64),
+    starts: (u32, u64),
+    tabs: (u32, u64),
+    route: (u32, u64),
+    sessions: (u32, u64),
+    running: (u32, u64),
+    launch: (u32, u64),
+    rune_mcp_ver: u64,
+    default_dir_ver: u64,
+    browser_remote_ver: u64,
+    flags: u8,
+}
+
+/// Exact tracked/flag input snapshot covering `SessionAttachment::sync_tabs`, `ensure_tab_cdp`,
+/// and `AttachEvent::StateChanged` for attached sessions in step 4 of `poll`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct TabsSyncStamp {
+    rpc_ver: u64,
+    browser: (u32, u64),
+    side_ver: u64,
+    checkout: (u32, u64),
+    tabs: (u32, u64),
+    route: (u32, u64),
+    sessions: (u32, u64),
+    launch: (u32, u64),
+    agent_tools: bool,
+}
+
+/// Pre-step-4 tracked versions used to verify neither `browser` nor `panels::SIDE` moved while
+/// iterating session attachments.
+#[derive(Clone, Copy)]
+pub(super) struct Step4Pre {
+    pub(super) rpc_ver: u64,
+    browser_ver: u64,
+    side_ver: u64,
+}
+
+pub(super) fn step4_pre(app: &App) -> Step4Pre {
+    Step4Pre {
+        rpc_ver: app.kernel.slots.version(&BROWSER_RPC),
+        browser_ver: Tracked::version(&app.workspace_panes.browser),
+        side_ver: app.kernel.slots.version(&crate::panels::SIDE),
+    }
+}
+
+/// Records `tabs_sync_stamp` only when neither `browser` nor `panels::SIDE` moved during step 4
+/// (otherwise clears it to `None` so one more settle pass runs next frame), and carries forward
+/// `reconcile_stamp.rpc_ver` on pure tab-inventory syncs to avoid step 2 <-> step 4 ping-pong.
+pub(super) fn finish_step4(app: &App, pre: Step4Pre, mutated_state: bool, had_tick_effects: bool) {
+    let post_rpc_ver = app.kernel.slots.version(&BROWSER_RPC);
+    let settled = pre.browser_ver == Tracked::version(&app.workspace_panes.browser)
+        && pre.side_ver == app.kernel.slots.version(&crate::panels::SIDE);
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    if !mutated_state
+        && !had_tick_effects
+        && settled
+        && let Some(mut rs) = st.reconcile_stamp.get()
+        && rs.rpc_ver == pre.rpc_ver
+    {
+        rs.rpc_ver = post_rpc_ver;
+        st.reconcile_stamp.set(Some(rs));
+    }
+    st.tabs_sync_stamp.set(settled.then(|| tabs_sync_stamp(app, post_rpc_ver)));
+}
+
+pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState, server_base: &str) -> ReconcileStamp {
+    let host = &Tracked::untracked(&app.workspace_panes.browser).host;
+    let any_remote = st.sessions.iter().any(|((k, _), att)| !(k.is_sidecar() && att.server.is_local()));
+    let flags = u8::from(host.engine_caps_known())
+        | (u8::from(host.engine_remote_proxy()) << 1)
+        | (u8::from(host.message_waker().is_some()) << 2)
+        | (u8::from(is_base_connected(server_base)) << 3)
+        | (u8::from(app.persists()) << 4);
+    ReconcileStamp {
+        rpc_ver: app.kernel.slots.version(&BROWSER_RPC),
+        source: cell(&app.source),
+        checkout: cell(&app.checkout),
+        starts: cell(&app.queue.starts),
+        tabs: cell(&app.tabs),
+        route: cell(&app.route),
+        sessions: cell(&app.sessions),
+        running: cell(&app.running),
+        launch: cell(&app.launch),
+        rune_mcp_ver: app.kernel.slots.version(&crate::rune_mcp::RUNE_MCP),
+        default_dir_ver: Tracked::version(&app.default_dir),
+        browser_remote_ver: if any_remote { Tracked::version(&app.workspace_panes.browser) } else { 0 },
+        flags,
+    }
+}
+
+pub(super) fn tabs_sync_stamp(app: &App, rpc_ver: u64) -> TabsSyncStamp {
+    TabsSyncStamp {
+        rpc_ver,
+        browser: cell(&app.workspace_panes.browser),
+        side_ver: app.kernel.slots.version(&crate::panels::SIDE),
+        checkout: cell(&app.checkout),
+        tabs: cell(&app.tabs),
+        route: cell(&app.route),
+        sessions: cell(&app.sessions),
+        launch: cell(&app.launch),
+        agent_tools: Tracked::untracked(&app.workspace_panes.browser).host.engine_agent_tools(),
+    }
+}
+
+/// Returns `Some(earliest_wake)` when step 4 of `poll` has zero pending work and can skip taking
+/// `get_mut(&BROWSER_RPC)`; returns `None` when step 4 must run.
+pub(super) fn step4_quiet(app: &App, st: &BrowserRpcState, now: Instant, tabs_stamp: TabsSyncStamp) -> Option<Option<Instant>> {
+    if !st.holds.is_idle() {
+        return None;
+    }
+    let tabs_synced = st.tabs_sync_stamp.get() == Some(tabs_stamp);
+    let mut earliest_wake: Option<Instant> = None;
+    let mut capture_bytes: usize = 0;
+    for att in st.sessions.values() {
+        if !att.bootstrap_frame_reqs.is_empty()
+            || !att.pending_close_tabs.is_empty()
+            || !att.active_commands.is_empty()
+            || att.pending_previews.has_queued()
+            || !att.hold_touched.is_empty()
+            || !att.heap_chunks.is_empty()
+            || att.trace_recording.as_ref().is_some_and(|r| r.auto_stopped.is_none())
+            || att.cpu_started.values().any(|r| r.auto_stopped.is_none())
+            || (att.attach.is_attached() && !tabs_synced)
+            || (att.agent_tab_id.is_some() && app.session_busy(&att.session_id))
+        {
+            return None;
+        }
+        if let Some(deadline) = att.attach.next_deadline() {
+            if now >= deadline {
+                return None;
+            }
+            earliest_wake = Some(earliest_wake.map_or(deadline, |cur| cur.min(deadline)));
+        }
+        for list in att.captures.values() {
+            for c in list {
+                capture_bytes = capture_bytes.saturating_add(c.bytes.len());
+                if capture_bytes > MAX_IDLE_CAPTURE_BYTES {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(earliest_wake)
+}

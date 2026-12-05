@@ -586,36 +586,61 @@ fn added(host: &mut dyn ProjectsHost) {
     run(host, fx, &mut Tx::default());
 }
 
+/// Read-only check matching `home_load::retarget`: `true` when `ContextChanged(target)` would
+/// transition state or emit effects, so idle Home frames never take `home_state_mut()`.
+fn needs_retarget(state: &home_load::State, target: Option<&Target>) -> bool {
+    use home_load::State;
+    if *state == State::Disposed { return false; }
+    let Some(target) = target else { return !matches!(state, State::Idle { .. }); };
+    let server = match state {
+        State::Connecting { server, .. } | State::Loading { server, .. } | State::Ready { server, .. }
+        | State::Refreshing { server, .. } | State::Unavailable { server, .. } | State::Error { server, .. } => Some(server),
+        State::Idle { .. } | State::Disposed => None,
+    };
+    if server != Some(&target.server) { return true; }
+    match (target.connection, state) {
+        (Connection::Connected, State::Connecting { .. } | State::Unavailable { .. }) => true,
+        (Connection::Connected, State::Ready { .. }) => !target.cached || target.stale,
+        (Connection::Connected, _) => false,
+        (Connection::Connecting, State::Unavailable { .. }) => true,
+        (Connection::Connecting, _) => false,
+        (Connection::Unavailable(_), State::Ready { .. }) => false,
+        (Connection::Unavailable(reason), State::Unavailable { reason: current, .. }) => *current != reason,
+        (Connection::Unavailable(_), _) => true,
+    }
+}
+
 /// Each poll: the servers' latest state reaches the selection whenever any Home input moved, and
 /// while Home shows, its list's phase follows the focused server. True when what Home shows changed.
 pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
     let landed = landing(host, tx);
+    let closed = remote_picker::poll(host, tx);
+    let needs_sync = host.home_state().sync_stamp != Some(sync_stamp(host)) || closed;
+    let shown = host.is_home_route() && !host.settings_open();
+    let next_target = (!needs_sync && shown).then(|| target(host));
+    let retarget = needs_sync || needs_retarget(&host.home_state().load, next_target.as_ref());
+    let now = host.clock();
+    let any_due = host.home_state().timers.iter().any(|t| matches!(t, Armed::At { due, .. } if *due <= now));
+    if !needs_sync && !retarget && !any_due {
+        for t in &host.home_state().timers {
+            if let Armed::At { due, .. } = t { tx.wake_at(*due); }
+        }
+        return landed;
+    }
     let snapshot = |h: &dyn ProjectsHost| {
         (
             selection(h),
-            h.home_state()
-                .servers
-                .iter()
-                .map(|v| (v.key.clone(), v.health.clone(), v.projects.len(), v.loaded))
-                .collect::<Vec<_>>(),
+            h.home_state().servers.iter().map(|v| (v.key.clone(), v.health.clone(), v.projects.len(), v.loaded)).collect::<Vec<_>>(),
             list_view(h),
         )
     };
     let before = snapshot(host);
-    let closed = remote_picker::poll(host, tx);
-    if host.home_state().sync_stamp != Some(sync_stamp(host)) || closed {
-        sync(host);
-    }
-    let shown = host.is_home_route() && !host.settings_open();
-    let next_target = shown.then(|| target(host));
-    // Every poll comes here: off Home with the load at rest, and with no timer due, the home
-    // state isn't written.
-    if next_target.is_some() || !matches!(host.home_state().load, home_load::State::Idle { .. }) {
+    if needs_sync { sync(host); }
+    let next_target = if needs_sync { shown.then(|| target(host)) } else { next_target };
+    if needs_retarget(&host.home_state().load, next_target.as_ref()) {
         let fx = home_load::step(&mut host.home_state_mut().load, home_load::Event::ContextChanged(next_target));
         run_load(host, fx, tx);
     }
-    let now = host.clock();
-    let any_due = host.home_state().timers.iter().any(|t| matches!(t, Armed::At { due, .. } if *due <= now));
     let due: Vec<home_load::Event> = if !any_due {
         Vec::new()
     } else {
