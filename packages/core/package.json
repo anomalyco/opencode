@@ -47,6 +47,10 @@
       "workerd": "./src/plugin/provider/claude-agent/claude/agent-sdk.workerd.ts",
       "default": "./src/plugin/provider/claude-agent/claude/agent-sdk.ts"
     },
+    "#acp-connection": {
+      "workerd": "./src/session/acp/connection.workerd.ts",
+      "default": "./src/session/acp/connection.ts"
+    },
     "#persistent-pty-binary": {
       "workerd": "./src/persistent-pty/binary.workerd.ts",
       "bun": "./src/persistent-pty/binary.bun.ts",
@@ -122,6 +126,7 @@
     "miniflare": "4.20260708.1"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "1.6.0",
     "@ai-sdk/provider": "3.0.19",
     "@effect/platform-node": "catalog:",
     "@effect/platform-node-shared": "catalog:",

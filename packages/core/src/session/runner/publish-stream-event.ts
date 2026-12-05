@@ -5,7 +5,7 @@ import type { Model } from "@opencode/schema/model"
 import type { RelativePath } from "@opencode/schema/schema"
 import type { Snapshot } from "@opencode/schema/snapshot"
 import type { TokenUsage } from "@opencode/schema/token-usage"
-import { Effect, Fiber, Iterable } from "effect"
+import { Effect, Fiber, Iterable, type Scope } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { Bus } from "../../bus.js"
 import { SessionEvent } from "../event.js"
@@ -26,6 +26,8 @@ type Input = {
   readonly providerMetadataKey: string
   /** The start snapshot, awaited before `Step.Started` so its capture can overlap the provider request. */
   readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
+  /** Stream lifetime when events arrive through separate callback fibers. */
+  readonly fragmentScope?: Scope.Scope
   readonly started: number
   readonly assistantMessageID: SessionMessage.ID
 }
@@ -217,7 +219,9 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
               current.timer = undefined
             }),
           ),
-          Effect.forkChild({ startImmediately: true }),
+          input.fragmentScope
+            ? Effect.forkIn(input.fragmentScope, { startImmediately: true })
+            : Effect.forkChild({ startImmediately: true }),
         )
       }
       return current.ordinal

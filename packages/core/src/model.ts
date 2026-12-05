@@ -316,7 +316,7 @@ const layer = Layer.effect(
         const enabled = (selected: { providerID: string; modelID: string } | undefined) => {
           const model =
             selected && value.byProvider.get(Provider.ID.make(selected.providerID))?.get(ID.make(selected.modelID))
-          return model?.enabled ? model : undefined
+          return model?.enabled && model.providerID !== Provider.ID.antigravity ? model : undefined
         }
         const configured = enabled(value.data.defaultModel)
         if (configured) return configured
@@ -331,7 +331,7 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
         return (
           enabled(recent?.model ? { providerID: recent.model.providerID, modelID: recent.model.id } : undefined) ??
-          value.available.find(supportsText)
+          value.available.find((model) => model.providerID !== Provider.ID.antigravity && supportsText(model))
         )
       }),
       small: Effect.fn("Model.small")(function* (providerID) {

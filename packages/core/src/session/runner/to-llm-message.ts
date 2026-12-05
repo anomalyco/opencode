@@ -18,6 +18,7 @@ import { SessionCompactionSubagents } from "../compaction-subagents.js"
 import { SessionHistory } from "../history.js"
 import { SessionRecentText } from "../recent-text.js"
 import type { FileAttachment } from "@opencode/schema/prompt"
+import { Provider } from "@opencode/schema/provider"
 
 const imageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 
@@ -152,7 +153,7 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
   // before them. Cutting after a local call's result keeps the retried request from ending on an assistant
   // reply; hosted calls after it are provider-side reads, so the retry can redo them.
   const kept =
-    message.error === undefined || message.error.type === "aborted"
+    message.error === undefined || message.error.type === "aborted" || message.model.providerID === Provider.ID.antigravity
       ? message.content
       : message.content.slice(
           0,
@@ -200,6 +201,14 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
         : item.text.length > 0
           ? [{ type: "reasoning", text: item.text }]
           : []
+    }
+    // ACP tools already ran in the external agent. Portable text preserves their outcome without
+    // sending another provider foreign tool-call IDs or asking it to execute the same tools.
+    if (message.model.providerID === Provider.ID.antigravity && !sameProvider && item.executed === true) {
+      const result = toolResult(item, undefined)
+      return result
+        ? [TextPart.make(`Antigravity tool ${item.name} result:\n${JSON.stringify(result.result.value)}`)]
+        : []
     }
     // Call-side metadata is model-scoped proof of generation (Gemini thought
     // signatures, OpenAI encrypted reasoning): only the producing model may

@@ -1,0 +1,220 @@
+// A stateful ACP peer. Its first session is also used by catalog discovery, without a prompt.
+// State lives in the working directory so a killed process can be resumed like a real agent.
+import { createInterface } from "node:readline"
+import { join } from "node:path"
+
+const statePath = (id: string) => join(process.cwd(), `.acp-fixture-${id}.json`)
+const fresh = () => ({ sessionId: crypto.randomUUID(), transcript: [] as string[], invalid: false })
+let state = fresh()
+const writeState = () => Bun.write(statePath(state.sessionId), JSON.stringify(state))
+
+let model = ""
+let pending: string | number | undefined
+let permission: string | number | undefined
+const send = (message: object) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }))
+const reply = (id: string | number, result: object) => send({ id, result })
+const update = (update: object) => send({ method: "session/update", params: { sessionId: state.sessionId, update } })
+const text = (text: string) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } })
+
+for await (const line of createInterface({ input: process.stdin })) {
+  const request = JSON.parse(line)
+  if (request.id === "permission" && permission !== undefined) {
+    const accepted = request.result.outcome.optionId === "yes"
+    const result = {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "read",
+      status: "completed",
+      rawOutput: accepted ? "ACP_TOOL_RESULT" : "denied",
+    }
+    update(result)
+    update(result)
+    text(`permission:${accepted}`)
+    reply(permission, { stopReason: "end_turn" })
+    permission = undefined
+    continue
+  }
+  switch (request.method) {
+    case "initialize":
+      reply(request.id, {
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          promptCapabilities: { image: true },
+          sessionCapabilities: { resume: {} },
+        },
+      })
+      break
+    case "session/new":
+      state = fresh()
+      await writeState()
+      reply(request.id, {
+        sessionId: state.sessionId,
+        configOptions: [
+          {
+            id: "model",
+            type: "select",
+            category: "model",
+            name: "Model",
+            currentValue: "gemini-4-neon",
+            options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+          },
+          {
+            id: "thought_level",
+            type: "select",
+            category: "thought_level",
+            name: "Thinking Level",
+            currentValue: "high",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "high", name: "High" },
+              { value: "xhigh", name: "Extra" },
+            ],
+          },
+        ],
+        models: {
+          currentModelId: "gemini-one",
+          availableModels: [
+            { modelId: "gemini-one", name: "Gemini One" },
+            { modelId: "gemini-two", name: "Gemini Two" },
+            { modelId: "gemini-unavailable", name: "Unavailable After Discovery" },
+            { modelId: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)" },
+            { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+            { modelId: "gemini-4-neon-xhigh", name: "Unrelated Offering" },
+            { modelId: "new-model-high", name: "New Model (High)" },
+            { modelId: "new-model-low", name: "New Model (Low)" },
+          ],
+        },
+      })
+      break
+    case "session/resume":
+    case "session/load": {
+      const saved = await Bun.file(statePath(request.params.sessionId))
+        .json()
+        .catch(() => undefined)
+      if (!saved || saved.invalid) {
+        send({ id: request.id, error: { code: -32602, message: "Session not found" } })
+        break
+      }
+      state = saved
+      reply(request.id, {})
+      break
+    }
+    case "session/set_model":
+      if (state.invalid) {
+        send({ id: request.id, error: { code: -32602, message: "Session not found" } })
+        break
+      }
+      if (request.params.modelId === "gemini-unavailable") {
+        send({ id: request.id, error: { code: -32602, message: "The selected model is not available" } })
+        break
+      }
+      model = request.params.modelId
+      reply(request.id, {})
+      break
+    case "session/prompt": {
+      const input = request.params.prompt.map((part: { text?: string }) => part.text).join("\n")
+      state.transcript.push(input)
+      await writeState()
+      if (input.includes("Output only the summary.")) {
+        const behavior = await Bun.file(".acp-fixture-compaction")
+          .text()
+          .catch(() => "")
+        if (behavior === `disconnect:${state.sessionId}`) process.exit(17)
+        if (behavior === "truncate") {
+          text("ACP_PARTIAL_SUMMARY")
+          reply(request.id, { stopReason: "max_tokens" })
+          break
+        }
+        text(`ACP_COMPACTION_SUMMARY:${model}:${state.sessionId}`)
+        reply(request.id, { stopReason: "end_turn" })
+        break
+      }
+      if (input.includes("Reply with only a short title.")) {
+        if (input.includes("hang-title")) {
+          await Bun.write(".acp-fixture-title-pid", String(process.pid))
+          break
+        }
+        text("ACP Generated Title")
+        reply(request.id, { stopReason: "end_turn" })
+        break
+      }
+      text(`${model}:${state.sessionId}:${input}`)
+      if (
+        request.params.prompt.some(
+          (part: { type: string; mimeType?: string }) => part.type === "image" && part.mimeType === "image/png",
+        )
+      )
+        text("fixture received PNG")
+      if (input.endsWith("ask permission") || input.endsWith("ask permission before crash")) {
+        permission = request.id
+        send({
+          id: "permission",
+          method: "session/request_permission",
+          params: {
+            sessionId: state.sessionId,
+            toolCall: {
+              title: "Read fixture",
+              toolCallId: "read",
+              kind: "read",
+              rawInput: { fixturePID: process.pid },
+              locations: [{ path: process.cwd() }],
+            },
+            options: [
+              { kind: "allow_once", name: "Allow", optionId: "yes" },
+              { kind: "reject_once", name: "Reject", optionId: "no" },
+            ],
+          },
+        })
+        break
+      }
+      if (input.endsWith("recall")) text(`remembered:${state.transcript.join(" | ")}`)
+      if (input.endsWith("wait for cancel")) {
+        pending = request.id
+        break
+      }
+      if (input.endsWith("exit immediately")) process.exit(17)
+      if (input.endsWith("report usage and shell")) {
+        update({
+          sessionUpdate: "tool_call",
+          toolCallId: "cmd-1",
+          name: "run_command",
+          kind: "execute",
+          title: "echo hi",
+          rawInput: { CommandLine: "echo hi", toolSummary: "Say hi", WaitMsBeforeAsync: 5000 },
+        })
+        update({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cmd-1",
+          status: "completed",
+          rawOutput: { output: "hi\n", exit_code: 0 },
+        })
+        update({ sessionUpdate: "usage_update", used: 52000, size: 1048576 })
+        reply(request.id, {
+          stopReason: "end_turn",
+          usage: {
+            inputTokens: 10000,
+            outputTokens: 2000,
+            cachedReadTokens: 490000,
+            cachedWriteTokens: 0,
+            thoughtTokens: 500,
+            totalTokens: 502000,
+          },
+        })
+        break
+      }
+      if (input.endsWith("report high usage")) {
+        update({ sessionUpdate: "usage_update", used: 90000, size: 100000 })
+        reply(request.id, { stopReason: "end_turn" })
+        break
+      }
+      state.invalid = input.endsWith("expire after this")
+      await writeState()
+      reply(request.id, { stopReason: "end_turn" })
+      if (input.endsWith("exit after reply")) process.exit(0)
+      break
+    }
+    case "session/cancel":
+      if (pending !== undefined) reply(pending, { stopReason: "cancelled" })
+      break
+  }
+}

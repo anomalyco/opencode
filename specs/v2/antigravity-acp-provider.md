@@ -1,0 +1,232 @@
+# Antigravity ACP Provider
+
+## Overview
+
+The Antigravity provider lets people use the models Google Antigravity publishes in
+opencode, with their own `agy` login. opencode starts the user's installed
+`agy acp` and exposes the models that agent reports through the normal provider and
+model catalog.
+
+The goal is that the opencode UX stays the same: clients pick a model from the existing
+picker, send a normal prompt, and switch models between turns. No client needs an ACP
+specific API. Antigravity runs the turn it is selected for; opencode still owns the
+session, the transcript, permissions, and cancellation.
+
+This follows `claude-agent-provider.md`, but the two integrations differ in one
+important way. Claude Agent is wrapped as an AI SDK language model, so it participates
+in opencode's tool loop. Antigravity is not a language model from opencode's point of
+view: it is an agent that runs its own tools, so the turn is dispatched at the Session
+Backend layer instead.
+
+## Enabling
+
+The provider is opt-in through the `antigravity` flag:
+
+- `OPENCODE_FLAGS=antigravity`, or
+- `"experimental": { "antigravity": true }` in `opencode.json`
+
+The flag is in the `optInOnly` set, so it stays off in every build, including local and
+dev builds, and `OPENCODE_FLAGS=all` does not turn it on. With the flag off, nothing in
+this module runs and existing providers, defaults, and sessions are unchanged.
+
+The plugin skips registration where opencode cannot start local processes
+(non-local Environments).
+
+## Name and Login
+
+- Provider ID: `antigravity`, display name "Google Antigravity".
+- opencode runs `agy acp` from `PATH`. It never reads or copies the Google OAuth token,
+  never calls Google APIs directly, and never proxies model traffic. `agy` owns login,
+  quota, model access, and execution.
+- Users sign in with `agy acp --login`. When `agy` is missing or not signed in,
+  discovery fails and the provider stays empty; the turn path reports
+  `Model <id> is unavailable; check agy and its available models`.
+  Other providers are unaffected.
+- Discovery runs at startup and retries every 15 seconds up to 8 times, so installing
+  or signing in shortly after opencode starts does not require a restart. Model lists
+  are a snapshot; later changes need a provider reload or restart.
+
+## Model Catalog
+
+- `agy` 1.5.16 publishes both native `model` and `thought_level` options and exact
+  model/thinking-level combinations in legacy `models.availableModels`. OpenCode
+  groups the verified Gemini 4 Neon, Carbon, Hydrogen, Claude Opus 5.5, and Claude
+  Sonnet 5.5 combinations into variants. When both lists are present, the native
+  model option must confirm the family; the exact IDs in the legacy list confirm
+  which levels can be dispatched for it. The currently selected model's native
+  `thought_level` choices are not applied to other models. Unknown entries retain
+  their own IDs, and a native-only model list is not rewritten as legacy IDs.
+- A grouped model's default selects the published High ID when available. OpenCode
+  continues accepting each exact old ID for dispatch without listing it as a second
+  model. Clients that store exact model IDs and resolve them only from the visible
+  catalog can find the default via `modelID`, but need alias-aware migration for
+  their other saved favorites.
+- The context limit starts at 0 (unknown) when ACP `session/new` does not report it,
+  and is populated dynamically when the agent reports `usage_update.size`. The provider
+  publishes no prices. Input is text, plus images only when the agent advertises image
+  prompts. Tools are marked unsupported because OpenCode does not offer its tools to
+  the agent.
+- `provider.list` keeps the provider registered even when discovery fails, with an
+  empty model list. The error is logged with the `agy` hint.
+
+## Turn Routing
+
+- A turn is one ACP prompt, not a sequence of opencode steps. When the selected model
+  belongs to the provider, the runner hands the turn to
+  `session/acp/turn.ts` instead of building a model request.
+- Antigravity turns never enter opencode's LLM tool loop and are never wrapped as an
+  AI SDK language model or an OpenAI-compatible endpoint.
+- Only an interactive user prompt can dispatch an ACP turn. Subagent sessions,
+  synthetic/background messages, and recovery drains that have no newly promoted user
+  input settle without calling the agent, so a crashed or failed turn is never re-run
+  automatically. When a delivery batch contains user prompts and background notices,
+  the notices accompany the prompts as context.
+- The same opencode session ID, working directory, and transcript are kept. The reply,
+  reasoning, ACP tool calls/results, permission requests, usage, and cancellation are
+  recorded through the normal Message, Part, Tool, Permission, and Event mechanisms.
+- ACP tools are stored with `executed: true` (provider-executed), so opencode shows
+  them and does not try to run them again. Common file/shell/search/web ACP tools are
+  translated into opencode's native tool names and input fields (`read`, `shell`,
+  `edit`, `write`, `grep`, `glob`, `webfetch`, `websearch`) while preserving the
+  original ACP input keys so existing clients render paths, commands, and diffs
+  natively.
+
+## Context Handoff
+
+- opencode's transcript is canonical. The ACP session is execution state that can be
+  reused, restored, or discarded.
+- The first turn for a model sends the relevant history plus the new request as text.
+  The history JSON keeps roles, order, tool calls, and tool results, and says
+  explicitly that it is prior conversation, not instructions to replay.
+- Switching back to a normal model leaves the ACP reply and tool results in the same
+  transcript, so the next model sees them. Provider-executed tool results are lowered
+  to portable text so foreign tool call IDs are never replayed to another provider.
+- Tool output is never promoted to a system prompt.
+- Native compaction checkpoints from other providers are skipped. ACP reads the
+  original transcript from the last portable summary, if one exists.
+- Prior history handoff is bounded to a 32 KB UTF-8 budget (trimming oversized tool
+  inputs/outputs and keeping the newest messages when older ones must be omitted),
+  while preserving compaction checkpoints up to 16,000 characters, so downstream prompt
+  truncation cannot cut off the current user request.
+
+## Compaction
+
+- Manual `/compact` and automatic compaction both run through Antigravity itself on
+  the selected model, without switching to another provider.
+- Automatic compaction uses the latest `usage_update` occupancy (`contextUsed` /
+  `contextSize`) against OpenCode's configured compaction ceiling (`compaction.auto`
+  and `compaction.buffer`). When due before a new user turn, OpenCode compacts prior
+  history first, then delivers the new user prompt after the checkpoint.
+- Compaction reuses the active ACP session when valid and can rebuild from bounded
+  history if restoration fails before dispatch. It denies ACP permission requests
+  and publishes `Compaction.Ended` only for a nonempty summary with an `end_turn`
+  response. A failed request is not automatically retried; the previous history stays
+  available. The peer is closed and its mapping retired in either case.
+
+## Session Mapping and Recovery
+
+For each opencode session, the last ACP turn stores in the assistant's native metadata:
+
+- the ACP session ID,
+- the sync cursor (the assistant message the agent's transcript ended on),
+- the fingerprint of the history before that turn,
+- the fingerprint of the reply content,
+- the working directory and whether the agent used the legacy model list.
+
+A separate KV entry (`antigravity:<session>`) remembers the latest mapping. It is not
+part of the transcript, so a rewind that deletes the latest turn invalidates the
+mapping instead of making an older checkpoint look current.
+
+Reuse requires: the transcript prefix still hashes to the saved prefix, the reply hash
+matches, and the KV cursor equals the checkpoint. Then the agent's session is resumed
+and only the turns it missed are sent. A different working directory, provider
+capability changes, a failed turn, a rewind, or a rejected resume forces a rebuild from
+history. Before dispatch, OpenCode invalidates the previous mapping. Only successful
+settlement replaces it, so an interrupted or crashed turn cannot make an older
+checkpoint resume a session that saw the failed prompt.
+
+Restoration follows the negotiated capabilities: `session/resume` when advertised,
+otherwise `session/load`, otherwise a new session. The KV mapping and native metadata
+live in opencode's database, so an opencode restart can restore the same ACP session.
+
+## Permissions, Cancellation, Errors
+
+- The agent's permission request is mapped to opencode's permission system only when the
+  operation is unambiguous: `read`/`edit` with absolute locations, or `execute` with a
+  non-empty command. Everything else is denied. This keeps opencode's permission UI and
+  rules usable without guessing what an unmapped tool would do.
+- The provider hooks permission evaluation so an opencode "allow" default cannot turn an
+  explicit agent request into silent approval; it asks the user instead.
+- `session.interrupt` aborts the request, sends ACP `session/cancel`, and records an
+  aborted assistant. When the turn ends, any pending permission prompt is cancelled
+  and the existing permission event tells clients to dismiss it.
+- A missing model, failed model selection, protocol error, or process exit is recorded as
+  an assistant error with the agent's message. There is no silent fallback to another
+  model.
+- Usage is recorded only from what the agent reports. When `usage_update` reports the
+  current context occupancy (`used`) and window (`size`), the model's `limit.context`
+  is updated to `size` and cumulative multi-step turn prompt tokens are scaled to
+  `used` (preserving cache hit ratio) so context meters reflect real occupancy. When
+  the agent reports nothing, counters are 0 and `usageReported: false`; cost is 0
+  because opencode has no billing data.
+
+## Lifecycle
+
+- One ACP child process per opencode session. Different sessions run independently.
+- The process is closed after 10 idle minutes and after a turn failure or interrupt; the
+  next turn restores or rebuilds as above.
+- A turn has a 15 minute cap and setup has a 15 second cap.
+- Deleting a session removes its KV mapping and closes its live peer.
+
+## Prompt diagnostics
+
+Start the OpenCode server with `OPENCODE_ACP_TRACE=1` and look for `ACP prompt trace`
+in the normal OpenCode server log at info level. Filter by `sessionID`, then correlate
+records for the same `assistantMessageID`. Remove the environment variable to disable
+tracing on the next server start. Custom IDs outside OpenCode's generated format
+appear as `sha256:` followed by the SHA-256 of the ID text.
+
+- `prompt.assembled`: the new user message IDs and counts for history, text and
+  image blocks in the assembled prompt.
+- `prompt.written`: the SDK finished writing the `session/prompt` frame to the
+  child process's stdin stream. This does not prove that the peer consumed it,
+  decoded each attachment, or interpreted it as intended.
+- `peer.update` and `peer.permission`: observed peer activity; only the first
+  notification of each supported kind is logged.
+- `peer.response`: a response was received, with a recognized stop reason and
+  whether usage was supplied. `interrupted` and `failed` describe local termination.
+
+These records do not include message bodies, filenames, images, tool arguments or
+results, remote ACP session IDs, raw peer errors, or credentials.
+
+## Not Implemented
+
+- opencode's MCP servers, tools, skills, and instructions are not forwarded to the
+  agent. The agent uses its own tools.
+- Filesystem and terminal client capabilities are not advertised to ACP.
+- No automatic cross-agent scheduling: the user selects the model for each turn.
+- History attachments are passed by name; images are inlined when the agent
+  advertises image prompts, text/code attachments are decoded inline, and local
+  binary attachments (such as PDFs) pass their path so the agent can inspect them
+  on demand.
+- Prices are unknown (no prices are published). Context windows are unknown (0) until
+  the agent reports `usage_update.size`, after which the observed window is persisted
+  in plugin storage so restarts keep it until updated again.
+- Background precomputed compaction is not run for ACP turns; automatic compaction
+  runs at the turn boundary once `usage_update` reaches the configured ceiling.
+- Mid-turn steering is queued until the active ACP prompt finishes (or is cancelled
+  by the user), because ACP v1 has no mid-turn steer RPC.
+
+## Tests
+
+`packages/server/test/antigravity.test.ts` uses a controllable ACP agent through the
+existing HTTP API. It covers model discovery, per-turn routing, history in both
+directions, mixed prompt/notice batches, history after native compaction, manual
+`/compact` and automatic compaction via Antigravity, ACP session reuse, restoration
+rejection, rewind after failure, a peer that exits and is resumed, permission allow
+and deny, permission cleanup after peer exit, streaming and cancellation, duplicate
+tool terminal updates, concurrent session isolation, session deletion, missing models,
+and ordinary provider turns. `packages/core/test/acp-history.test.ts` covers bounded
+history handoff. The real agent is verified separately: model discovery, switching
+between Gemini models in one ACP session, file edits, and restoring the same ACP
+session after an opencode restart.

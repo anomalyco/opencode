@@ -1,0 +1,101 @@
+import { describe, expect, test } from "bun:test"
+import { DateTime } from "effect"
+import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
+import { SessionMessage } from "../src/session/message.js"
+import { content } from "../src/session/acp/history.js"
+
+const model = Model.Ref.make({ providerID: Provider.ID.antigravity, id: Model.ID.make("gemini-4-neon") })
+
+function userMessage(text: string): SessionMessage.Info {
+  return {
+    type: "user",
+    id: SessionMessage.ID.create(),
+    time: { created: DateTime.makeUnsafe(1) },
+    text,
+  }
+}
+
+describe("ACP history handoff", () => {
+  test("bounds oversized prior history to the newest entries and keeps the current user request intact", () => {
+    const history = [
+      userMessage(`oldest-entry ${"a".repeat(2_000)}`),
+      userMessage(`middle-entry ${"b".repeat(600)}`),
+      userMessage("latest-prior-entry"),
+    ]
+    const current = [userMessage("current-user-question")]
+    const result = content(history, current, model, false, 900)
+    const historyBlocks = result.blocks.slice(0, result.currentOffset)
+    const currentBlocks = result.blocks.slice(result.currentOffset)
+
+    expect(historyBlocks[0]).toEqual({
+      type: "text",
+      text: expect.stringContaining("omitted to fit ACP prompt size limit"),
+    })
+    const payload = historyBlocks[1]
+    expect(payload?.type).toBe("text")
+    if (payload?.type !== "text") throw new Error("expected text history payload")
+    expect(Buffer.byteLength(payload.text, "utf8")).toBeLessThanOrEqual(900)
+    expect(payload.text).toContain("latest-prior-entry")
+    expect(payload.text).not.toContain("oldest-entry")
+    expect(currentBlocks).toEqual([{ type: "text", text: "current-user-question" }])
+  })
+
+  test("trims oversized individual parts and enforces the default 32 KB ceiling", () => {
+    const history = Array.from({ length: 40 }, (_, index) => userMessage(`turn-${index}: ${"x".repeat(4_000)}`))
+    const current = [userMessage("must-survive-after-huge-history")]
+    const result = content(history, current, model, false)
+    const payload = result.blocks[1]
+    expect(payload?.type).toBe("text")
+    if (payload?.type !== "text") throw new Error("expected text history payload")
+    expect(Buffer.byteLength(payload.text, "utf8")).toBeLessThanOrEqual(32_000)
+    expect(payload.text).toContain("turn-39:")
+    expect(payload.text).toContain("truncated")
+    expect(payload.text).not.toContain("turn-0:")
+    expect(result.blocks.slice(result.currentOffset)).toEqual([
+      { type: "text", text: "must-survive-after-huge-history" },
+    ])
+  })
+
+  test("preserves local PDF path notes while still rejecting unlocated inline binaries", () => {
+    const localPdf: SessionMessage.Info = {
+      type: "user",
+      id: SessionMessage.ID.create(),
+      time: { created: DateTime.makeUnsafe(1) },
+      text: "read this pdf",
+      files: [
+        {
+          name: "spec.pdf",
+          mime: "application/pdf",
+          data: Buffer.from("%PDF-1.4").toString("base64"),
+          source: { type: "uri", uri: "file:///tmp/spec.pdf" },
+        },
+      ],
+    }
+    const localResult = content([], [localPdf], model, true)
+    expect(localResult.blocks).toEqual([
+      { type: "text", text: "read this pdf" },
+      { type: "text", text: "Attached file: /tmp/spec.pdf" },
+      {
+        type: "text",
+        text: "(spec.pdf [application/pdf] was not inlined for ACP; inspect the file at the path above if needed.)",
+      },
+    ])
+
+    const inlinePdf: SessionMessage.Info = {
+      type: "user",
+      id: SessionMessage.ID.create(),
+      time: { created: DateTime.makeUnsafe(1) },
+      text: "read inline pdf",
+      files: [
+        {
+          name: "inline.pdf",
+          mime: "application/pdf",
+          data: Buffer.from("%PDF-1.4").toString("base64"),
+          source: { type: "inline" },
+        },
+      ],
+    }
+    expect(() => content([], [inlinePdf], model, true)).toThrow("ACP agent cannot accept attachment inline.pdf")
+  })
+})
