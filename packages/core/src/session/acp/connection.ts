@@ -1,8 +1,10 @@
 import type { Client } from "@agentclientprotocol/sdk"
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { Writable } from "node:stream"
 
 export type Connect = typeof connect
+
+const CLOSE_TIMEOUT_MS = 2_000
 
 export async function connect(
   command: readonly [string, ...string[]],
@@ -26,8 +28,11 @@ export async function connect(
   // The child can exit while no request is outstanding.
   void exited.promise.catch(() => {})
   const stop = () => {
+    child.stdin.destroy()
+    child.stdout.destroy()
     if (!child.pid) return
     if (process.platform === "win32") {
+      execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {})
       child.kill("SIGKILL")
       return
     }
@@ -41,7 +46,18 @@ export async function connect(
   const close = () =>
     (closing ??= (async () => {
       stop()
-      await reaped
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          reaped,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, CLOSE_TIMEOUT_MS)
+            timer.unref()
+          }),
+        ])
+      } finally {
+        clearTimeout(timer)
+      }
     })())
   const stdout = new ReadableStream<Uint8Array>({
     start(controller) {
