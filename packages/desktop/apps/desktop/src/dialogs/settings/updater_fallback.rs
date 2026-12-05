@@ -89,7 +89,7 @@ fn auto_check_enabled() -> bool {
         .unwrap_or(true)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(target_os = "macos", windows))]
 fn install_on_quit_enabled() -> bool {
     crate::plugin_host::stores::text("updater", "plugin.updater", "installOnQuit")
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
@@ -193,33 +193,36 @@ fn view(app: &App, p: &Pal) -> El {
         let lit_auto = crate::settings::search::reveal_of(app, "settings-auto-check");
         rows.push(crate::settings::pages::revealed(p, lit_auto, 20.0, auto_row));
 
-        let quit_disabled = pref_disabled;
-        let quit_on = !quit_disabled && install_on_quit_enabled();
-        let quit_title = msg("installOnQuit.title", "Install updates on quit");
-        let quit_desc = msg(
-            "installOnQuit.description",
-            "Automatically install downloaded updates when you quit OpenCode",
-        );
-        let mut quit_sw = rune_kit::Switch::new(quit_on)
-            .web()
-            .disabled(quit_disabled)
-            .build(opencode_ui::palette::kit(p))
-            .key("install-on-quit-switch")
-            .padding(4.0)
-            .labelled_by("title")
-            .described_by("about");
-        if !quit_disabled {
-            quit_sw = quit_sw.on_press(move |s: &mut App| {
-                let next = !quit_on;
-                crate::plugin_host::stores::set("plugin.updater", "installOnQuit", format!("{{\"enabled\":{next}}}"));
-                crate::plugin_host::services::store::store_changed("updater", "installOnQuit");
-                opencode_feature_updater::set_install_on_quit(next);
-                rune::Tracked::touch(&s.plugins);
-            });
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let quit_disabled = pref_disabled || phase == Some("download-required");
+            let quit_on = !quit_disabled && install_on_quit_enabled();
+            let quit_title = msg("installOnQuit.title", "Install updates on quit");
+            let quit_desc = msg(
+                "installOnQuit.description",
+                "Automatically install downloaded updates when you quit OpenCode",
+            );
+            let mut quit_sw = rune_kit::Switch::new(quit_on)
+                .web()
+                .disabled(quit_disabled)
+                .build(opencode_ui::palette::kit(p))
+                .key("install-on-quit-switch")
+                .padding(4.0)
+                .labelled_by("title")
+                .described_by("about");
+            if !quit_disabled {
+                quit_sw = quit_sw.on_press(move |s: &mut App| {
+                    let next = !quit_on;
+                    crate::plugin_host::stores::set("plugin.updater", "installOnQuit", format!("{{\"enabled\":{next}}}"));
+                    crate::plugin_host::services::store::store_changed("updater", "installOnQuit");
+                    opencode_feature_updater::set_install_on_quit(next);
+                    rune::Tracked::touch(&s.plugins);
+                });
+            }
+            let quit_row = crate::settings::setting(p, "settings-install-on-quit", &quit_title, &quit_desc, quit_sw);
+            let lit_quit = crate::settings::search::reveal_of(app, "settings-install-on-quit");
+            rows.push(crate::settings::pages::revealed(p, lit_quit, 20.0, quit_row));
         }
-        let quit_row = crate::settings::setting(p, "settings-install-on-quit", &quit_title, &quit_desc, quit_sw);
-        let lit_quit = crate::settings::search::reveal_of(app, "settings-install-on-quit");
-        rows.push(crate::settings::pages::revealed(p, lit_quit, 20.0, quit_row));
     }
     rows.push(crate::settings::pages::revealed(p, lit_check, 20.0, check_row));
     let card = crate::settings::list(p, "settings-updates", rows);

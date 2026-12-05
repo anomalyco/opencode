@@ -5,8 +5,8 @@ const ui = require("@opencode/ui");
 
 const view = {};
 
-// Preferences > Updates: Release notes, desktop opt-in Install updates on quit (opencode#66501),
-// and Check for updates with the one action the state offers.
+// Preferences > Updates: Release notes, desktop automatic checks (opencode#68277), macOS/Windows
+// opt-in Install updates on quit (opencode#66501), and Check for updates.
 view.section = function (i18n, v, input) {
     const rows = [
         ui.settingsRow(
@@ -25,7 +25,7 @@ view.section = function (i18n, v, input) {
             })
         ),
     ];
-    if (input.showInstallOnQuit) {
+    if (input.showAutoCheck) {
         rows.push(
             ui.settingsRow(
                 {
@@ -44,6 +44,8 @@ view.section = function (i18n, v, input) {
                 })
             )
         );
+    }
+    if (input.showInstallOnQuit) {
         rows.push(
             ui.settingsRow(
                 {

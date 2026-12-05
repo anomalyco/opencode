@@ -12,10 +12,9 @@
 //!   Authenticode), stages it beside the install folder, and swaps the folders once the app exits
 //!   (`apply.rs`, the app's own executable as the helper) on Restart to update, or without
 //!   relaunching on quit when the opt-in "Install updates on quit" setting is on (`opencode#66501`).
-//! - **Linux** (`linux.rs`): AppImage, `.deb` and `.rpm` builds update in-app from the release
-//!   feed (downloading and verifying size and SHA-256 into a private `0700` staging directory,
-//!   then atomically replacing the AppImage or elevating `dpkg`/`apt`/`zypper`/`dnf`/`yum`/`rpm`
-//!   via `pkexec` and relaunching). Snap, Flatpak and distro packages disable the updater.
+//! - **Linux** (`linux.rs`): AppImage, `.deb` and `.rpm` builds check the release feed and open
+//!   the direct package download link via `xdg-open`, never staging or replacing packages in-app
+//!   or on quit. Snap, Flatpak, distro packages and bare binaries disable the updater.
 //!
 //! All follow the one channel this app ships on, `dev` (`https://anoma.ly/release/opencode/desktop-rune/dev.json`),
 //! and check ten seconds after launch and every ten minutes, also while an update is staged so a
