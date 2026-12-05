@@ -129,10 +129,8 @@ struct Model {
     hints: bool,
     /// The session pane owns the input; the hints read as disabled while a right pane has it.
     interactive: bool,
-    /// The `quiet-chrome` experiment: the compact usage, and the palette hint only before the first prompt.
+    /// The `quiet-chrome` experiment: the compact indicator, and the items parted by two spaces.
     quiet: bool,
-    /// The session has a user message.
-    prompted: bool,
     /// Quiet, the sidebar shows the session's usage, so the indicator keeps only its ring.
     sidebar: bool,
     /// Quiet, the user chose to see the session's cost beside the tokens.
@@ -195,7 +193,6 @@ impl Footer {
             hints: self.hints,
             interactive: read.interactive(),
             quiet,
-            prompted: last.is_some_and(|last| last.prompted),
             sidebar: quiet
                 && input.session_id.as_ref().is_some_and(|session| sidebars.borrow().contains(session))
                 && read
