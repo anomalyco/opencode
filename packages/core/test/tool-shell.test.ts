@@ -2004,6 +2004,30 @@ describe("ShellTool", () => {
     }),
   )
 
+  // cmd.exe reads its own command line: named with forward slashes it took the "/c" in "/cmd.exe" as its switch.
+  const cmdTest = isWindows ? it.live : it.live.skip
+  cmdTest(
+    "runs a command in cmd.exe configured with forward slashes",
+    () =>
+      withTempDir((tmp) =>
+        Effect.gen(function* () {
+          reset()
+          yield* withSession(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              const selection = yield* ShellSelect.Service
+              const cmd = (process.env.COMSPEC || "C:\\Windows\\System32\\cmd.exe").replaceAll("\\", "/")
+              yield* selection.transform((editor) => editor.configure(cmd))
+              const settled = yield* executeTool(registry, call({ command: "echo slash-ok" }, "call-cmd-slashes"))
+              expect(settled.status).toBe("completed")
+              expect(settled.metadata).toMatchObject({ exit: 0 })
+              expect(settled.content?.[0]).toMatchObject({ type: "text", text: expect.stringContaining("slash-ok") })
+            }),
+          )
+        }),
+      ),
+    { timeout: 15_000 },
+  )
+
   for (const shell of ["sh", "zsh"]) {
     const test = isWindows || !Bun.which(shell) ? it.live.skip : it.live
     test(
