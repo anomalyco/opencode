@@ -15,6 +15,8 @@ import type { AgentNotFoundError } from "./error.js"
 import { SessionHistory } from "./history.js"
 import { SessionModelRequest } from "./model-request.js"
 import { ModelRetry } from "../model-retry.js"
+import { SessionRunnerRetry } from "./runner/retry.js"
+import { toSessionError } from "./to-session-error.js"
 import type { Model } from "../model.js"
 import { Tool } from "@opencode/schema/tool"
 import type { Snapshot } from "../tool.js"
@@ -81,7 +83,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             messages: [Message.user(input.prompt)],
             ...(input.output === undefined ? {} : { toolChoice: { type: "tool", name: OUTPUT_TOOL } }),
           })
-          return { session: input.session, model, prepared: req }
+          return { session: input.session, agent, model, prepared: req }
         })
       : Effect.gen(function* () {
           const selection = yield* context.select(input.session.id)
@@ -115,33 +117,41 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             ],
             ...(input.output === undefined ? {} : { toolChoice: { type: "tool", name: OUTPUT_TOOL } }),
           })
-          return { session: selection.session, model, prepared: req }
+          return { session: selection.session, agent: selection.agent.id, model, prepared: req }
         })
     yield* Effect.logInfo("sending session generation request", {
       sessionID: prepared.session.id,
       providerID: prepared.model.ref.providerID,
       modelID: prepared.model.ref.id,
     })
-    const send = llm.generate(prepared.prepared.request, prepared.prepared.options).pipe(ModelRetry.retry)
+    const send = (request = prepared.prepared.request) =>
+      Effect.gen(function* () {
+        const policy = yield* SessionRunnerRetry.policy(prepared.session.id)
+        return yield* ModelRetry.retry(llm.generate(request, prepared.prepared.options), (input) =>
+          policy({
+            ...input,
+            error: toSessionError(input.cause),
+            agent: prepared.agent,
+            model: prepared.model.ref,
+            kind: "generate",
+            hook: prepared.prepared.retry,
+          }),
+        )
+      })
     // Providers or gateways that only accept tool_choice: "auto" reject named toolChoice (#45953). Fall back once to
     // "auto" with only the output tool offered, nudging the model to call it.
     const response = yield* input.output === undefined
-      ? send
-      : send.pipe(
+      ? send()
+      : send().pipe(
           Effect.catchIf(isToolChoiceRejected, () =>
-            llm
-              .generate(
-                {
-                  ...prepared.prepared.request,
-                  toolChoice: { type: "auto" },
-                  system: [
-                    ...prepared.prepared.request.system,
-                    SystemPart.make(`Return your answer by calling the \`${OUTPUT_TOOL}\` tool.`),
-                  ],
-                },
-                prepared.prepared.options,
-              )
-              .pipe(ModelRetry.retry),
+            send({
+              ...prepared.prepared.request,
+              toolChoice: { type: "auto" },
+              system: [
+                ...prepared.prepared.request.system,
+                SystemPart.make(`Return your answer by calling the \`${OUTPUT_TOOL}\` tool.`),
+              ],
+            }),
           ),
         )
     const usage = SessionUsage.record(response.usage, prepared.model.cost)
