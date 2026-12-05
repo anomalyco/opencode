@@ -95,8 +95,8 @@ A denied provider is removed even when someone has credentials for it. See [prov
 
 ## Serve config from your domain
 
-Send every developer's OpenCode through your internal AI gateway, such as LiteLLM, Portkey, or Kong AI Gateway, without
-the OpenCode Console. Host a manifest at `https://<company>/.well-known/opencode`, and each developer logs in once.
+Send every developer's OpenCode through your company's internal AI gateway, without the OpenCode Console. Host a
+manifest at `https://<company>/.well-known/opencode`, and each developer logs in once.
 
 ```bash
 opencode auth login https://ai.company.example
@@ -138,8 +138,7 @@ When both `config` and `remote_config` are set, the remote config overrides matc
 
 ### Credentials
 
-OpenCode's server runs `auth.command` directly, with the server's environment and without a shell or a terminal, so
-the command can't prompt for input.
+OpenCode runs `auth.command` directly, without a shell or a terminal, so the command can't prompt for input.
 
 - Its standard output, trimmed, becomes the credential.
 - Its standard error is shown to the developer while it runs.
@@ -201,57 +200,45 @@ developer logs in to.
 Use managed configuration for rules every machine must follow, and the endpoint to hand out gateway settings and
 per-developer keys from one place.
 
-### LiteLLM
+### Example
 
-This manifest sends OpenCode through a LiteLLM proxy and signs developers in with
-[LiteLLM's CLI sign-in](https://docs.litellm.ai/docs/proxy/cli_sso). Developers install the `lite` CLI on their `PATH`, and
-the proxy must run with `EXPERIMENTAL_UI_LOGIN=True`.
+This manifest sends OpenCode through a company's internal OpenAI-compatible gateway at `ai.company.example`.
+`company-ai token` stands in for your own tool that signs the developer in and prints their key.
 
 ```json title="https://ai.company.example/.well-known/opencode"
 {
   "auth": {
-    "command": [
-      "sh",
-      "-c",
-      "lite --base-url https://litellm.company.example login --pkce >&2 && lite --base-url https://litellm.company.example auth print-token"
-    ],
-    "env": "LITELLM_KEY"
+    "command": ["company-ai", "token"],
+    "env": "COMPANY_AI_KEY"
   },
   "config": {
-    "model": "litellm/claude-sonnet-5.5",
+    "model": "company/coder",
     "providers": {
-      "litellm": {
-        "name": "LiteLLM",
+      "company": {
+        "name": "Company AI",
         "package": "@opencode/ai/providers/openai-compatible",
         "settings": {
-          "baseURL": "https://litellm.company.example/v1",
-          "apiKey": "{env:LITELLM_KEY}"
+          "baseURL": "https://ai.company.example/v1",
+          "apiKey": "{env:COMPANY_AI_KEY}"
         },
         "models": {
-          "claude-sonnet-5.5": { "name": "Claude Sonnet 5.5" },
-          "gpt-6.1-sol": { "name": "GPT-6.1 Sol" }
+          "coder": { "name": "Coder" },
+          "fast": { "name": "Fast" }
         }
       }
     },
     "policies": [
       { "action": "provider.use", "resource": "*", "effect": "deny" },
-      { "action": "provider.use", "resource": "litellm", "effect": "allow" }
+      { "action": "provider.use", "resource": "company", "effect": "allow" }
     ]
   }
 }
 ```
 
-- `lite login --pkce` signs in through the browser, where the developer also picks a team, so it needs no terminal.
-  It needs a proxy version that supports PKCE sign-in.
-- `>&2` shows the login messages to the developer and keeps them out of the credential.
-- `lite auth print-token` prints only the key.
-- Each `models` key is a `model_name` from your LiteLLM config.
-- The key lasts `LITELLM_CLI_JWT_EXPIRATION_HOURS` on the proxy, 24 hours by default. After that, developers run
-  `opencode auth login` again.
-
-Other OpenAI-compatible gateways, such as Portkey and Kong AI Gateway, follow the same shape. Point a custom provider at
-the gateway and have `auth.command` print the developer's key. If the gateway reads the key from another header, set it
-in the provider's `headers` with `{env:NAME}`. See [gateways](/providers#gateways).
+- `company-ai token` prints only the key on standard output, and any progress on standard error.
+- Each `models` key is a model ID your gateway serves. See [gateways](/providers#gateways) for other provider fields.
+- The `policies` hide every other provider, and user and project configuration can't lift them.
+- If the gateway reads the key from another header, set it in the provider's `headers` with `{env:COMPANY_AI_KEY}`.
 
 ## Restrict MCP servers and tools
 
