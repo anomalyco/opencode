@@ -6,6 +6,7 @@ import { DocsDocument, docsI18n } from "./document"
 import type { DocsAssets } from "./layouts/DocsLayout"
 import { currentTranslation } from "./lib/heading-structure"
 import {
+  apiReferenceSlug,
   docsHref,
   docsLanguageAlternates,
   docsLocaleHref,
@@ -25,7 +26,7 @@ export { renderLlmsTxt } from "./lib/llms"
 export const docsSlugs = Object.fromEntries(
   docsSets.map((set) => [
     set.id,
-    [...docsContent.get(set.id)!.keys(), ...(set.id === "latest" ? ["api"] : [])].toSorted(),
+    [...docsContent.get(set.id)!.keys(), ...(set.id === "latest" ? [apiReferenceSlug] : [])].toSorted(),
   ]),
 ) as Record<DocsSet["id"], string[]>
 
