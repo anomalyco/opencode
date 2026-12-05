@@ -1337,4 +1337,67 @@ describe("ConfigProviderPlugin.Plugin", () => {
       }),
     ),
   )
+
+  it.effect("applies realtime protocol, transports, and auth from provider config", () =>
+    Effect.gen(function* () {
+      const models = yield* Model.Service
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              litellm: {
+                name: "LiteLLM",
+                settings: { baseURL: "https://litellm.example.com/v1", apiKey: "sk-test" },
+                models: {
+                  "vertex-gemini-live": {
+                    name: "Gemini Live (Vertex via LiteLLM)",
+                    type: "realtime",
+                    modelID: "vertex_ai/gemini-live-2.5-flash",
+                    realtime: {
+                      protocol: "openai-realtime",
+                      transports: ["websocket"],
+                      auth: "direct",
+                    },
+                  },
+                },
+              },
+              "local-voice": {
+                name: "Local Voice",
+                settings: { baseURL: "http://127.0.0.1:8000/v1" },
+                models: {
+                  voxtral: {
+                    type: "realtime",
+                    realtime: {
+                      protocol: "openai-realtime",
+                      transports: ["websocket"],
+                      auth: "none",
+                    },
+                  },
+                },
+              },
+            },
+          }),
+        }),
+      ])
+      const realtime = yield* models.available(["realtime"])
+      const gateway = required(
+        realtime.find((item) => item.providerID === "litellm" && item.id === "vertex-gemini-live"),
+      )
+      const local = required(realtime.find((item) => item.providerID === "local-voice" && item.id === "voxtral"))
+      expect(gateway.modelID).toBe(Model.ID.make("vertex_ai/gemini-live-2.5-flash"))
+      expect(gateway.settings).toEqual({ baseURL: "https://litellm.example.com/v1", apiKey: "sk-test" })
+      expect(gateway.realtime).toEqual({
+        protocol: "openai-realtime",
+        transports: ["websocket"],
+        auth: "direct",
+      })
+      expect(local.settings).toEqual({ baseURL: "http://127.0.0.1:8000/v1" })
+      expect(local.realtime).toEqual({
+        protocol: "openai-realtime",
+        transports: ["websocket"],
+        auth: "none",
+      })
+    }),
+  )
 })

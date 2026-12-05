@@ -77,11 +77,11 @@ const modelsDev = Layer.mock(ModelsDev.Service, {
 })
 
 // A realtime model the model service lists, as models.dev or config leaves it on.
-const realtime = (provider: string, id: string, name: string, baseURL = "https://opencode.ai/inference/openai/v1") => ({
+const realtime = (provider: string, id: string, name: string, baseURL?: string) => ({
   ...Model.Info.default(Provider.ID.make(provider), Model.ID.make(id)),
   type: "realtime",
   name,
-  settings: { baseURL },
+  ...(baseURL === undefined ? {} : { settings: { baseURL } }),
 })
 
 // Newest first, as the model service sorts each type.
@@ -91,7 +91,7 @@ const onModels = [
   realtime("openai", "gpt-realtime-2.1", "GPT-Realtime-2.1"),
   realtime("xai", "grok-voice-3.0", "Grok Voice 3.0"),
   realtime("google", "gemini-3.8-live", "Gemini 3.8 Live"),
-  realtime("opencode", "gpt-live-1", "GPT-Live 1"),
+  realtime("opencode", "gpt-live-1", "GPT-Live 1", "https://opencode.ai/inference/openai/v1"),
 ]
 
 const mockModels = (models: readonly Model.Info[] = onModels) =>
@@ -394,5 +394,208 @@ it.effect("offers hosted GPT-Live only while its config leaves it on, at the URL
     expect(yield* list([...others, dev])).toEqual(["gpt-live-1"])
     yield* start("gpt-live-1", opencode, requests, [...others, dev])
     expect(requests.map((req) => req.url)).toEqual(["https://console.dev.example/inference/openai/v1/live/sessions"])
+  }),
+)
+
+it.effect("offers and connects custom gateway and keyless local realtime models", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(1760000000_000)
+    const requests: HttpClientRequest.HttpClientRequest[] = []
+
+    const litellmDirect: Model.Info = {
+      ...Model.Info.default(Provider.ID.make("litellm"), Model.ID.make("vertex-gemini-live")),
+      modelID: Model.ID.make("vertex_ai/gemini-live-2.5-flash"),
+      type: "realtime",
+      name: "Gemini Live (Vertex via LiteLLM)",
+      realtime: { protocol: "openai-realtime", transports: ["websocket"], auth: "direct" },
+      settings: { baseURL: "https://litellm.example.com/v1", apiKey: "sk-litellm-virtual" },
+      headers: { "x-tenant": "acme" },
+    }
+
+    const litellmEphemeral: Model.Info = {
+      ...Model.Info.default(Provider.ID.make("litellm"), Model.ID.make("openai-realtime-proxy")),
+      modelID: Model.ID.make("gpt-realtime-2.1"),
+      type: "realtime",
+      name: "OpenAI Realtime (via LiteLLM)",
+      realtime: { protocol: "openai-realtime", transports: ["websocket"] },
+      settings: { baseURL: "https://litellm.example.com/v1", apiKey: "sk-litellm-virtual" },
+      headers: { "x-tenant": "acme" },
+    }
+
+    const localVllm: Model.Info = {
+      ...Model.Info.default(Provider.ID.make("vllm"), Model.ID.make("voxtral-realtime")),
+      modelID: Model.ID.make("mistralai/Voxtral-Mini-4B-Realtime-2602"),
+      type: "realtime",
+      name: "Voxtral Realtime (Local)",
+      realtime: { protocol: "openai-realtime", transports: ["websocket"], auth: "none" },
+      settings: { baseURL: "http://127.0.0.1:8000/v1", apiKey: "" },
+    }
+
+    const missingBaseURL: Model.Info = {
+      ...Model.Info.default(Provider.ID.make("custom"), Model.ID.make("no-url")),
+      type: "realtime",
+      name: "Missing Base URL",
+      realtime: { protocol: "openai-realtime", transports: ["websocket"], auth: "none" },
+    }
+
+    const missingKey: Model.Info = {
+      ...Model.Info.default(Provider.ID.make("custom"), Model.ID.make("needs-key")),
+      type: "realtime",
+      name: "Needs Key",
+      realtime: { protocol: "openai-realtime", transports: ["websocket"] },
+      settings: { baseURL: "https://custom.example.com/v1" },
+    }
+
+    const customModels = [litellmDirect, litellmEphemeral, localVllm, missingBaseURL, missingKey]
+    const layer = Voice.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          modelsDev,
+          mockModels(customModels),
+          mockIntegration(() => []),
+          Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(
+            Layer.provide(
+              Layer.succeed(
+                HttpClient.HttpClient,
+                HttpClient.make((req: HttpClientRequest.HttpClientRequest) =>
+                  Effect.sync(() => {
+                    requests.push(req)
+                    return HttpClientResponse.fromWeb(req, Response.json({ value: "ek_proxy", expires_at: 1760000060 }))
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    )
+
+    const listed = yield* Effect.flatMap(Voice.Service, (voice) => voice.models()).pipe(Effect.provide(layer))
+    expect(listed.default).toBe("litellm/vertex-gemini-live")
+    expect(
+      listed.models
+        .filter((item) => item.provider === "litellm" || item.provider === "vllm" || item.provider === "custom")
+        .map((item) => [item.model, item.engine, item.transports, item.available]),
+    ).toEqual([
+      ["litellm/vertex-gemini-live", "openai-realtime", ["websocket"], true],
+      ["litellm/openai-realtime-proxy", "openai-realtime", ["websocket"], true],
+      ["vllm/voxtral-realtime", "openai-realtime", ["websocket"], true],
+      ["custom/no-url", "openai-realtime", ["websocket"], false],
+      ["custom/needs-key", "openai-realtime", ["websocket"], false],
+    ])
+
+    const directTransport = yield* Effect.flatMap(Voice.Service, (voice) =>
+      voice.session({ model: "litellm/vertex-gemini-live", transport: { type: "websocket" } }),
+    ).pipe(Effect.provide(layer))
+    expect(directTransport).toEqual({
+      type: "websocket",
+      url: "wss://litellm.example.com/v1/realtime?model=vertex_ai%2Fgemini-live-2.5-flash",
+      token: "sk-litellm-virtual",
+      expiresAt: 1760003600,
+    })
+
+    const localTransport = yield* Effect.flatMap(Voice.Service, (voice) =>
+      voice.session({ model: "vllm/voxtral-realtime", transport: { type: "websocket" } }),
+    ).pipe(Effect.provide(layer))
+    expect(localTransport).toEqual({
+      type: "websocket",
+      url: "ws://127.0.0.1:8000/v1/realtime?model=mistralai%2FVoxtral-Mini-4B-Realtime-2602",
+      token: "",
+      expiresAt: 1760003600,
+    })
+    expect(requests).toHaveLength(0)
+
+    const ephemeralTransport = yield* Effect.flatMap(Voice.Service, (voice) =>
+      voice.session({ model: "litellm/openai-realtime-proxy", transport: { type: "websocket" } }),
+    ).pipe(Effect.provide(layer))
+    expect(ephemeralTransport).toEqual({
+      type: "websocket",
+      url: "wss://litellm.example.com/v1/realtime?model=gpt-realtime-2.1",
+      token: "ek_proxy",
+      expiresAt: 1760000060,
+    })
+    expect(requests.map((req) => [req.url, req.headers.authorization, req.headers["x-tenant"]])).toEqual([
+      ["https://litellm.example.com/v1/realtime/client_secrets", "Bearer sk-litellm-virtual", "acme"],
+    ])
+
+    const disallowedRtc = yield* Effect.flatMap(Voice.Service, (voice) =>
+      voice.session({ model: "litellm/vertex-gemini-live", transport: { type: "webrtc", sdp: "v=0" } }),
+    ).pipe(Effect.provide(layer), Effect.flip)
+    expect(disallowedRtc._tag).toBe("Voice.InvalidRequestError")
+
+    const noUrlError = yield* Effect.flatMap(Voice.Service, (voice) =>
+      voice.session({ model: "custom/no-url", transport: { type: "websocket" } }),
+    ).pipe(Effect.provide(layer), Effect.flip)
+    expect(noUrlError).toMatchObject({ _tag: "Voice.UnavailableError", service: "custom" })
+    expect(noUrlError.message).toContain("settings.baseURL")
+
+    const noKeyError = yield* Effect.flatMap(Voice.Service, (voice) =>
+      voice.session({ model: "custom/needs-key", transport: { type: "websocket" } }),
+    ).pipe(Effect.provide(layer), Effect.flip)
+    expect(noKeyError).toMatchObject({ _tag: "Voice.UnavailableError", service: "custom" })
+    expect(noKeyError.message).toContain("API key")
+
+    // OAuth credentials must never be forwarded under `auth: "direct"`.
+    const oauthDirectModel: Model.Info = {
+      ...Model.Info.default(Provider.ID.make("opencode"), Model.ID.make("gpt-live-1")),
+      type: "realtime",
+      name: "GPT-Live 1",
+      realtime: { protocol: "openai-live", transports: ["webrtc"], auth: "direct" },
+      settings: { baseURL: "https://opencode.ai/inference/openai/v1" },
+    }
+    const oauthDirectRejected = yield* start("gpt-live-1", { opencode: [credential("console", "oauth")] }, requests, [
+      oauthDirectModel,
+    ]).pipe(Effect.flip)
+    expect(oauthDirectRejected).toMatchObject({ _tag: "Voice.UnavailableError", service: "openai" })
+  }),
+)
+
+it.effect("forwards configured baseURL and headers for built-in voice providers", () =>
+  Effect.gen(function* () {
+    const requests: HttpClientRequest.HttpClientRequest[] = []
+    const proxiedOpenAI: Model.Info = {
+      ...realtime("openai", "gpt-realtime-2.1", "GPT-Realtime-2.1", "https://proxy.example.com/v1"),
+      headers: { "x-proxy": "yes" },
+    }
+    const result = yield* Effect.flatMap(Voice.Service, (voice) =>
+      voice.session({ model: "gpt-realtime-2.1", transport: { type: "websocket" } }),
+    ).pipe(
+      Effect.provide(
+        Voice.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              modelsDev,
+              mockModels([proxiedOpenAI]),
+              mockIntegration((id) => (id === "openai" ? [credential("active", "key")] : []), resolveCredential),
+              Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(
+                Layer.provide(
+                  Layer.succeed(
+                    HttpClient.HttpClient,
+                    HttpClient.make((req: HttpClientRequest.HttpClientRequest) =>
+                      Effect.sync(() => {
+                        requests.push(req)
+                        return HttpClientResponse.fromWeb(
+                          req,
+                          Response.json({ value: "ek_proxied", expires_at: 1760000060 }),
+                        )
+                      }),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    )
+    expect(result).toEqual({
+      type: "websocket",
+      url: "wss://proxy.example.com/v1/realtime?model=gpt-realtime-2.1",
+      token: "ek_proxied",
+      expiresAt: 1760000060,
+    })
+    expect(requests.map((req) => [req.url, req.headers.authorization, req.headers["x-proxy"]])).toEqual([
+      ["https://proxy.example.com/v1/realtime/client_secrets", "Bearer sk-active", "yes"],
+    ])
   }),
 )

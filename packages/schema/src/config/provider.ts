@@ -2,7 +2,7 @@ export * as ConfigProvider from "./provider.js"
 
 import { Schema, Struct } from "effect"
 import { Money } from "../money.js"
-import { Capabilities, Compatibility, Family, ID, Model, Type, VariantID } from "../model.js"
+import { Capabilities, Compatibility, Family, ID, Model, Realtime, Type, VariantID } from "../model.js"
 import { ProviderCompatibility } from "../model-compatibility.js"
 import { Provider } from "../provider.js"
 import { optional } from "../schema.js"
@@ -82,6 +82,7 @@ class ModelConfig extends Schema.Class<ModelConfig>("Config.Model")({
     .pipe(optional),
   compatibility: Compatibility.pipe(optional),
   package: Schema.String.pipe(optional),
+  realtime: Realtime.pipe(optional),
   ...ModelOverlays,
   // Partial: unset fields fall back to the base model's capabilities, then the defaults.
   capabilities: Capabilities.mapFields((fields) => ({
