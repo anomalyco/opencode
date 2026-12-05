@@ -504,7 +504,9 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     }
     let clock = panel_clock(host);
     let time_at = |started: i64| if started > 0 { elapsed(clock - started) } else { String::new() };
-    let width = |t: &str, style| rune::text::measure(t, &[], style, None).0;
+    // Parley shapes an empty string as a synthetic space for caret metrics (`full_width()` > 0),
+    // so an unguarded `measure("")` leaves `agent_w` > 0 and mounts a ghost column plus extra gap.
+    let width = |t: &str, style| if t.is_empty() { 0.0 } else { rune::text::measure(t, &[], style, None).0 };
     let agent_w = items.iter().map(|it| width(&subagent_name(it), UI_MED)).fold(0.0, f32::max);
     let times = items.iter().map(|it| it.started).chain(scripts.iter().map(|sc| sc.started)).chain(shell_items.iter().map(|sh| sh.started));
     let time_w = time_column(times.map(time_at), &width);
