@@ -170,12 +170,12 @@ const quirks: ReadonlyArray<{
     check: (place) =>
       Effect.gen(function* () {
         expect((yield* place.mcp.tools()).map(({ server: _, ...tool }) => tool)).toEqual([
-          { name: "bad-fields", inputSchema: { type: "object" } },
-          { name: "bad-required", inputSchema: { type: "object" } },
+          { name: "bad-fields", inputSchema: { type: "object", properties: {} } },
+          { name: "bad-required", inputSchema: { type: "object", properties: {} } },
           {
             name: "full",
             title: "Full",
-            inputSchema: { type: "object" },
+            inputSchema: { type: "object", properties: {} },
             outputSchema: { anyOf: [{ type: "object" }, { type: "string" }] },
             annotations: { readOnlyHint: true },
             _meta: { "example/key": 1 },
