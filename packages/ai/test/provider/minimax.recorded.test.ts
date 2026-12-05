@@ -1,24 +1,14 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, type LanguageModel, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
-import { LLMResponse } from "../../src/schema/index.js"
+import { ai, type LanguageModel, StreamEvent, Message } from "../../src/effect.js"
 import { MiniMax } from "../../src/providers/minimax.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
-import { generateResponse } from "../lib/response.js"
+import { expectUsage, generateResponse } from "../lib/response.js"
+import { parisWeatherTool } from "../recorded-scenarios.js"
 
 const apiKey = process.env.MINIMAX_API_KEY ?? "fixture"
 const minimax = MiniMax.minimax({ apiKey })
-const weather = ToolDefinition.make({
-  name: "get_weather",
-  description: "Get the current weather in a city",
-  inputSchema: {
-    type: "object",
-    properties: { city: { type: "string", enum: ["Paris"] } },
-    required: ["city"],
-    additionalProperties: false,
-  },
-})
 
 const textCases: ReadonlyArray<{
   name: string
@@ -121,7 +111,7 @@ describe("MiniMax recorded", () => {
           ai.request({
             model: minimax.model("MiniMax-M3"),
             prompt: "Use get_weather to look up the current weather in Paris.",
-            tools: [weather],
+            tools: [parisWeatherTool],
             toolChoice: { type: "tool", name: "get_weather" },
             maxTokens: 512,
           }),
@@ -173,7 +163,7 @@ describe("MiniMax recorded", () => {
             model: item.model,
             prompt:
               "Look up the current weather in Paris using get_weather before answering. After receiving the result, report the weather in one short sentence.",
-            tools: [weather],
+            tools: [parisWeatherTool],
             toolChoice: "auto",
             maxTokens: 1536,
           })
@@ -248,9 +238,3 @@ describe("MiniMax recorded", () => {
     )
   }
 })
-
-function expectUsage(response: LLMResponse) {
-  expect(response.usage?.inputTokens).toBeGreaterThan(0)
-  expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
-}
