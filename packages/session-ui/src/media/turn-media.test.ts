@@ -1,6 +1,6 @@
 import type { SessionMessageAssistant } from "@opencode/client/promise"
 import { expect, test } from "bun:test"
-import { turnMedia } from "./turn-media"
+import { sameMediaFile, turnMedia } from "./turn-media"
 
 const reply = (id: string, content: SessionMessageAssistant["content"]): SessionMessageAssistant => ({
   id,
@@ -22,4 +22,19 @@ test("gathers the media every reply of a turn names, each once, and nothing from
 
   expect(turnMedia(messages)).toEqual(["out/demo.mp4", "out/shot.png"])
   expect(turnMedia([])).toEqual([])
+
+  // What the last reply already shows is left out, however it spells the path.
+  expect(turnMedia(messages, "Captured `/work/app/out/shot.png`.")).toEqual(["out/demo.mp4"])
+  expect(turnMedia(messages, "`out/demo.mp4` and `out/shot.png`")).toEqual([])
+})
+
+test.each([
+  ["out/shot.png", "out/shot.png", true],
+  ["/work/app/out/shot.png", "out/shot.png", true],
+  ["shot.png", "C:\\work\\out\\shot.png", true],
+  ["./out/shot.png", "out/shot.png", true],
+  ["out/shot.png", "other/shot.png", false],
+  ["screenshot.png", "shot.png", false],
+])("%s and %s name one file: %s", (a, b, same) => {
+  expect(sameMediaFile(a, b)).toBe(same)
 })

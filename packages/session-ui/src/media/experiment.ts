@@ -43,6 +43,16 @@ const limit = motionTuning.choice<MediaLimit>("media.limit", {
   labels: { "2": "2", "3": "3", "4": "4", "6": "6", all: "All" },
 })
 
+// A file a turn would show more than once shows once: a tool's thumbnail gives way to the reply that names its file,
+// and the turn's gallery leaves out what its last reply already shows.
+const once = motionTuning.toggle("media.once", {
+  label: "Show each file once",
+  group: "Experiments",
+  subsection: "Media",
+  when: enabled,
+  value: true,
+})
+
 // A path with no file is also tried under the project, since agents re-root and repeat folders.
 const lookup = motionTuning.toggle("media.lookup", {
   label: "Look in the project",
@@ -81,6 +91,7 @@ const read = () => ({
   placement: placement(),
   turn: turn(),
   limit: limit() === "all" ? Infinity : Number(limit()),
+  once: once(),
   lookup: lookup(),
   gap: gap(),
   loneHeight: loneHeight(),

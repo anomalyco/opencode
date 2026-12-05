@@ -8,6 +8,8 @@ import { useData } from "../context"
 import { createAttachmentMedia } from "../message/attachment-media"
 import { resolveToolImageTarget } from "../message/attachment-media-machine"
 import type { currentToolImages } from "../message/current-tool-state"
+import { sameMediaFile } from "../media/turn-media"
+import { useTurnNamedMedia } from "../media/turn-named"
 
 export type ToolImage = ReturnType<typeof currentToolImages>[number]
 
@@ -16,9 +18,20 @@ export type ToolImage = ReturnType<typeof currentToolImages>[number]
  * open or not, so what the agent looked at stays in view.
  */
 export function ToolResultImages(props: { images: readonly ToolImage[]; onContentRendered?: () => void }) {
+  const named = useTurnNamedMedia()
+
+  // An image a reply of the turn names shows there, larger, so its thumbnail here would be a second copy.
+  const images = createMemo(() => {
+    const files = named?.() ?? []
+
+    if (files.length === 0) return props.images
+
+    return props.images.filter((image) => !image.name || !files.some((file) => sameMediaFile(file, image.name ?? "")))
+  })
+
   return (
-    <Show when={props.images.length > 0}>
-      <Strip images={props.images} onContentRendered={props.onContentRendered} />
+    <Show when={images().length > 0}>
+      <Strip images={images()} onContentRendered={props.onContentRendered} />
     </Show>
   )
 }

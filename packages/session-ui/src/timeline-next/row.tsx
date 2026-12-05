@@ -33,6 +33,7 @@ import { useSources } from "../context/sources"
 import { turnSources } from "../sources/sources"
 import { mediaExperiment } from "../media/experiment"
 import { turnMedia } from "../media/turn-media"
+import { TurnNamedMediaProvider } from "../media/turn-named"
 import { SessionReadToolGroup, SessionUserMessage } from "../message/current-message"
 import {
   FileChangeRuns,
@@ -79,6 +80,8 @@ import { ShellMessage } from "./tools/shell"
 import { ThoughtRow } from "./tools/thought"
 
 const emptyAssistantMessages: SessionMessageAssistant[] = []
+
+const emptyNamedMedia: readonly string[] = []
 
 // Past this many files, the rest of a turn's changes wait behind "Show all".
 const turnDiffFileLimit = 5
@@ -704,7 +707,15 @@ export function createNextTimelineRowRenderer(input: {
 
       if (!current || copyContentID(row().userMessageID) !== current.partID) return undefined
 
-      return turnMedia(input.projection.assistantMessagesByParent().get(row().userMessageID) ?? emptyAssistantMessages)
+      const item = content()
+
+      // The last reply shows its own media, so the turn's gallery only gathers what the earlier ones named.
+      const files = turnMedia(
+        input.projection.assistantMessagesByParent().get(row().userMessageID) ?? emptyAssistantMessages,
+        mediaExperiment.once && item?.type === "text" ? item.text : "",
+      )
+
+      return files.length > 0 ? files : undefined
     })
 
     const turnTokensPerSecond = createMemo(() => {
@@ -1697,21 +1708,32 @@ export function createNextTimelineRowRenderer(input: {
   }
 
   function Row(props: { row: Accessor<TimelineRow.TimelineRow>; onSizeChange?: () => void }) {
+    // What the turn's replies name, so a tool's thumbnail of one of those files gives way to the reply's own picture.
+    const named = createMemo(() =>
+      mediaExperiment.enabled && mediaExperiment.once
+        ? turnMedia(
+            input.projection.assistantMessagesByParent().get(props.row().userMessageID) ?? emptyAssistantMessages,
+          )
+        : emptyNamedMedia,
+    )
+
     return (
-      <Show
-        when={!flattenCodeMode()}
-        fallback={
-          <Show when={TimelineRow.key(props.row())} keyed>
-            {(_key) => render(props.row, props.onSizeChange)}
-          </Show>
-        }
-      >
-        <ScriptOutputProvider value={scriptPlacement}>
-          <Show when={TimelineRow.key(props.row())} keyed>
-            {(_key) => render(props.row, props.onSizeChange)}
-          </Show>
-        </ScriptOutputProvider>
-      </Show>
+      <TurnNamedMediaProvider named={named}>
+        <Show
+          when={!flattenCodeMode()}
+          fallback={
+            <Show when={TimelineRow.key(props.row())} keyed>
+              {(_key) => render(props.row, props.onSizeChange)}
+            </Show>
+          }
+        >
+          <ScriptOutputProvider value={scriptPlacement}>
+            <Show when={TimelineRow.key(props.row())} keyed>
+              {(_key) => render(props.row, props.onSizeChange)}
+            </Show>
+          </ScriptOutputProvider>
+        </Show>
+      </TurnNamedMediaProvider>
     )
   }
 

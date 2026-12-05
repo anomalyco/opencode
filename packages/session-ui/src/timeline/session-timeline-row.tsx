@@ -32,6 +32,7 @@ import { useSources } from "../context/sources"
 import { turnSources } from "../sources/sources"
 import { mediaExperiment } from "../media/experiment"
 import { turnMedia } from "../media/turn-media"
+import { TurnNamedMediaProvider } from "../media/turn-named"
 import { TimelineSeparator } from "../components/timeline-separator"
 import {
   SessionAssistantContent,
@@ -85,6 +86,8 @@ import {
 } from "./steer-arrival-machine"
 
 const emptyAssistantMessages: SessionMessageAssistant[] = []
+
+const emptyNamedMedia: readonly string[] = []
 
 // Past this many files, the rest of a turn's changes wait behind "Show all".
 const turnDiffFileLimit = 5
@@ -668,7 +671,15 @@ export function createSessionTimelineRowRenderer(input: {
 
       if (!current || copyContentID(row().userMessageID) !== current.partID) return undefined
 
-      return turnMedia(input.projection.assistantMessagesByParent().get(row().userMessageID) ?? emptyAssistantMessages)
+      const item = content()
+
+      // The last reply shows its own media, so the turn's gallery only gathers what the earlier ones named.
+      const files = turnMedia(
+        input.projection.assistantMessagesByParent().get(row().userMessageID) ?? emptyAssistantMessages,
+        mediaExperiment.once && item?.type === "text" ? item.text : "",
+      )
+
+      return files.length > 0 ? files : undefined
     })
 
     const turnTokensPerSecond = createMemo(() => {
@@ -1580,12 +1591,23 @@ export function createSessionTimelineRowRenderer(input: {
   }
 
   function Row(props: { row: Accessor<TimelineRow.TimelineRow>; onSizeChange?: () => void }) {
+    // What the turn's replies name, so a tool's thumbnail of one of those files gives way to the reply's own picture.
+    const named = createMemo(() =>
+      mediaExperiment.enabled && mediaExperiment.once
+        ? turnMedia(
+            input.projection.assistantMessagesByParent().get(props.row().userMessageID) ?? emptyAssistantMessages,
+          )
+        : emptyNamedMedia,
+    )
+
     return (
-      <ScriptOutputProvider value={scriptPlacement}>
-        <Show when={TimelineRow.key(props.row())} keyed>
-          {(_key) => render(props.row, props.onSizeChange)}
-        </Show>
-      </ScriptOutputProvider>
+      <TurnNamedMediaProvider named={named}>
+        <ScriptOutputProvider value={scriptPlacement}>
+          <Show when={TimelineRow.key(props.row())} keyed>
+            {(_key) => render(props.row, props.onSizeChange)}
+          </Show>
+        </ScriptOutputProvider>
+      </TurnNamedMediaProvider>
     )
   }
 
