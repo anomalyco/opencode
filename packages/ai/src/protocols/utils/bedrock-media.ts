@@ -1,34 +1,27 @@
-import { Effect, Schema } from "effect"
+import { Effect } from "effect"
 import { Base64 } from "effect/encoding"
 import type { MediaPart } from "../../schema/index.js"
 import { ProviderShared } from "../shared.js"
 
 // Bedrock Converse accepts image `format` as the file extension and
 // `source.bytes` as base64 in the JSON wire format.
-export const ImageFormat = Schema.Literals(["png", "jpeg", "gif", "webp"])
-export type ImageFormat = Schema.Schema.Type<typeof ImageFormat>
+export type ImageFormat = "png" | "jpeg" | "gif" | "webp"
 
-export const ImageBlock = Schema.Struct({
-  image: Schema.Struct({
-    format: ImageFormat,
-    source: Schema.Struct({ bytes: Schema.String }),
-  }),
-})
-export type ImageBlock = Schema.Schema.Type<typeof ImageBlock>
+export type ImageBlock = {
+  readonly image: { readonly format: ImageFormat; readonly source: { readonly bytes: string } }
+}
 
 // Bedrock document blocks require a user-facing name so the model can refer to
 // the uploaded document.
-export const DocumentFormat = Schema.Literals(["pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md"])
-export type DocumentFormat = Schema.Schema.Type<typeof DocumentFormat>
+export type DocumentFormat = "pdf" | "csv" | "doc" | "docx" | "xls" | "xlsx" | "html" | "txt" | "md"
 
-export const DocumentBlock = Schema.Struct({
-  document: Schema.Struct({
-    format: DocumentFormat,
-    name: Schema.String,
-    source: Schema.Struct({ bytes: Schema.String }),
-  }),
-})
-export type DocumentBlock = Schema.Schema.Type<typeof DocumentBlock>
+export type DocumentBlock = {
+  readonly document: {
+    readonly format: DocumentFormat
+    readonly name: string
+    readonly source: { readonly bytes: string }
+  }
+}
 
 const IMAGE_FORMATS = {
   "image/png": "png",

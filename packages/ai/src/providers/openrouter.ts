@@ -105,18 +105,9 @@ const Options = Schema.Struct({
 })
 const decodeOptions = Schema.decodeUnknownSync(Options)
 
-const OpenRouterBody = Schema.StructWithRest(
-  Schema.Struct({
-    ...OpenAIChat.bodyFields,
-    ...Options.fields,
-    usage: Schema.optional(JsonObject),
-  }),
-  [JsonObject],
-)
 const protocol = Protocol.make({
   id: "openrouter-chat",
   body: {
-    schema: OpenRouterBody,
     from: (request) =>
       OpenAIChat.fromRequest(request, {
         cacheControl: cacheControl(),
@@ -192,16 +183,11 @@ const sharedOptions = (known: typeof SharedOptions.Type) => ({
   ...(known.user !== undefined ? { user: known.user } : {}),
 })
 
-const OpenRouterResponsesBody = Schema.Struct({
-  ...OpenResponses.OpenResponsesBody.fields,
-  ...SharedOptions.fields,
-})
-type OpenRouterResponsesBody = Schema.Schema.Type<typeof OpenRouterResponsesBody>
+type OpenRouterResponsesBody = OpenResponses.OpenResponsesBody & ReturnType<typeof sharedOptions>
 
 const responsesProtocol = Protocol.make({
   id: "openrouter-responses",
   body: {
-    schema: OpenRouterResponsesBody,
     from: (request) =>
       OpenResponses.fromRequest(request).pipe(
         Effect.map((body) => ({ ...body, ...sharedOptions(decodeOptions(request.native ?? {})) })),

@@ -1,7 +1,7 @@
 import { Effect, Schema, Stream } from "effect"
 import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./generation.js"
 import { Media } from "./media.js"
-import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
+import { MediaModel, composeRoute, requestParser } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
 import { AIError, NativeMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
 import { AI } from "./ai.js"
@@ -156,14 +156,9 @@ export const request = <const Model extends ImageModel>(input: ImageRequestInput
   images: input.images?.map((image) => Media.make(image)),
 })
 
-const validate = Schema.decodeUnknownSync(ImageRequestSchema)
+const parseRequest = requestParser(ImageRequestSchema)
 
-const requestEffect = (input: ImageRequestInput) =>
-  tryRequest(() => {
-    const normalized = request(input)
-    validate(normalized)
-    return normalized
-  })
+const requestEffect = (input: ImageRequestInput) => parseRequest(() => request(input))
 
 export function generate<const Model extends ImageModel>(
   input: ImageRequestInput<Model>,

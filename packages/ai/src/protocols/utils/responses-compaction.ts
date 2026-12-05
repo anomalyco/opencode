@@ -19,7 +19,8 @@ import { Endpoint } from "../../route/endpoint.js"
 import { RequestExecutor } from "../../route/executor.js"
 import { HttpTransport } from "../../route/transport/http.js"
 import { OpenResponses } from "../open-responses.js"
-import { JsonObject, optionalNull, ProviderShared } from "../shared.js"
+import { JsonObject, optionalArray, optionalNull, ProviderShared } from "../shared.js"
+import { OpenResponsesOptions } from "./open-responses-options.js"
 import { Media } from "../../media.js"
 
 // /compact has a smaller wire contract than /responses; keep the request controls it accepts.
@@ -31,8 +32,8 @@ const Body = Schema.Struct({
   service_tier: optionalNull(Schema.String),
   reasoning: Schema.optional(JsonObject),
   text: Schema.optional(JsonObject),
-  include: OpenResponses.coreFields.include,
-  parallel_tool_calls: OpenResponses.coreFields.parallel_tool_calls,
+  include: optionalArray(OpenResponsesOptions.ResponseIncludableSchema),
+  parallel_tool_calls: Schema.optional(Schema.Boolean),
   tools: Schema.optional(Schema.Array(JsonObject)),
   prompt_cache_key: optionalNull(Schema.String),
   prompt_cache_retention: optionalNull(Schema.String),

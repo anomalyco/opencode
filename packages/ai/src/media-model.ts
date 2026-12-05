@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import type { DecisionModel, DecisionModelRoute, DecisionOptions } from "./decision.js"
 import type { EmbeddingModel, EmbeddingModelRoute, EmbeddingOptions } from "./embedding.js"
 import { Endpoint } from "./route/endpoint.js"
@@ -10,6 +10,7 @@ import {
   ModelID,
   ProviderID,
   type NativeOptions,
+  type RequestHttpOptions,
   type TransportOptions,
 } from "./schema/index.js"
 
@@ -153,3 +154,14 @@ export const tryRequest = <A>(make: () => A): Effect.Effect<A, AIError> =>
             }),
           }),
   })
+
+// `http` can carry `fetch`, so it passes through unchecked.
+const RequestHttp = Schema.declare((_: unknown): _ is RequestHttpOptions => true)
+
+/** Parse a normalized request on its schema's type side; models and assets are checked as instances and kept as is. */
+export const requestParser = <Fields extends Schema.Struct.Fields>(schema: Schema.Struct<Fields>) => {
+  const parse = Schema.decodeUnknownSync(
+    Schema.toType(Schema.Struct({ ...schema.fields, http: Schema.optional(RequestHttp) })),
+  )
+  return (normalize: () => unknown) => tryRequest(() => parse(normalize()))
+}

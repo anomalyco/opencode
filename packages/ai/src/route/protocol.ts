@@ -14,8 +14,7 @@ import type { ToolUpdateEncoding } from "../tool-updates.js"
  *
  * A `Protocol` owns the parts of a route that are intrinsic to "what does
  * this API look like": how a common `LLMRequest` becomes a provider-native
- * body, what schema that body must satisfy before it is JSON-encoded, and
- * how the streaming response decodes back into common `StreamEvent`s.
+ * body and how the streaming response decodes back into common `StreamEvent`s.
  *
  * Examples:
  *
@@ -34,8 +33,7 @@ import type { ToolUpdateEncoding } from "../tool-updates.js"
  *
  * The four type parameters reflect the pipeline:
  *
- * - `Body` — provider-native request body candidate. The text runtime
- *   validates and JSON-encodes it with `body.schema`.
+ * - `Body` — provider-native request body. The text runtime JSON-encodes it.
  * - `Frame` — one unit of the framed response stream. SSE: a JSON data
  *   string. AWS event stream: a parsed binary frame.
  * - `Event` — schema-decoded provider event produced from one frame.
@@ -45,7 +43,7 @@ import type { ToolUpdateEncoding } from "../tool-updates.js"
 export interface Protocol<Body, Frame, Event, State> {
   /** Stable id for the wire protocol implementation. */
   readonly id: ProtocolID
-  /** Request side: schema for the provider-native body and how to build it. */
+  /** Request side: how to build the provider-native body. */
   readonly body: ProtocolBody<Body>
   /** Response side: streaming state machine. */
   readonly stream: ProtocolStream<Frame, Event, State>
@@ -60,8 +58,6 @@ export interface Protocol<Body, Frame, Event, State> {
 }
 
 export interface ProtocolBody<Body> {
-  /** Schema for the validated provider-native body sent as the JSON request. */
-  readonly schema: Schema.Codec<Body, unknown>
   /** Build the provider-native body from a common `LLMRequest`. */
   readonly from: (request: LLMRequest) => Effect.Effect<Body, AIError>
 }
@@ -82,8 +78,7 @@ export interface ProtocolStream<Frame, Event, State> {
 /**
  * Construct a `Protocol` from its body and stream pieces:
  *
- * - `body.schema` infers the provider-native request body shape.
- * - `body.from` ties the common `LLMRequest` to the provider body.
+ * - `body.from` builds the provider body from the common `LLMRequest`.
  * - `stream.event` infers the decoded streaming event and the wire frame.
  * - `stream.initial`, `stream.step`, and `stream.onHalt` infer the parser state.
  *

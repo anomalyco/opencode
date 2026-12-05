@@ -1,7 +1,7 @@
 import { Effect, Schema, Stream } from "effect"
 import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./generation.js"
 import { Media } from "./media.js"
-import { MediaModel, composeQueuedRoute, tryRequest } from "./media-model.js"
+import { MediaModel, composeQueuedRoute, requestParser } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
 import { AIError, NativeMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
 import { AI } from "./ai.js"
@@ -131,14 +131,9 @@ export const request = <const Model extends VideoModel>(input: VideoRequestInput
   references: input.references?.map((reference) => Media.make(reference)),
 })
 
-const validate = Schema.decodeUnknownSync(VideoRequestSchema)
+const parseRequest = requestParser(VideoRequestSchema)
 
-const requestEffect = (input: VideoRequestInput) =>
-  tryRequest(() => {
-    const normalized = request(input)
-    validate(normalized)
-    return normalized
-  })
+const requestEffect = (input: VideoRequestInput) => parseRequest(() => request(input))
 
 /** Submit a generation, poll it until it finishes, and return the videos. */
 export function generate<const Model extends VideoModel>(
