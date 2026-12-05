@@ -1,5 +1,6 @@
 export { Api } from "./api.js"
 export { Auth } from "./route/auth.js"
+export { cacheHistory } from "./cache-policy.js"
 export { Endpoint } from "./route/endpoint.js"
 export { ProviderPackage } from "./provider-package.js"
 export { ProviderShared } from "./protocols/shared.js"

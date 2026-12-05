@@ -203,6 +203,24 @@ export const applyCachePolicy = (request: LLMRequest): LLMRequest => {
   return { ...request, tools, system, messages }
 }
 
+/**
+ * Keeps the conversation's cache breakpoint within the first `length` messages, for requests whose later messages are
+ * sent with this request only: a breakpoint on those would cache a prefix the next request no longer starts with.
+ * The breakpoint goes on the message itself, so it survives markers that compiling removes.
+ */
+export const cacheHistory = (request: LLMRequest, length: number): LLMRequest => {
+  if (!selectPolicy(request).messages) return request
+  // Anthropic sends a system update that user content follows after that content, so it can't end the prefix.
+  const index = request.messages.findLastIndex((message, i) => i < length && message.role !== "system")
+  const messages = markMessageAt(request.messages, index, makeHint(requestTTL(request)), { remaining: 1 })
+  if (messages === request.messages) return request
+  return {
+    ...request,
+    messages,
+    cache: { ...(typeof request.cache === "object" ? request.cache : {}), messages: false },
+  }
+}
+
 /** Whether the cache policy places inline markers, which then carry the requested lifetime. */
 export const placesMarkers = (request: LLMRequest) => {
   const policy = selectPolicy(request)

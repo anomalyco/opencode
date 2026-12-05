@@ -18,7 +18,7 @@ import {
   UserMessage,
   TextPart,
 } from "@opencode/ai/effect"
-import { Api, ProviderShared, type StreamOptions } from "@opencode/ai/internal"
+import { Api, cacheHistory, ProviderShared, type StreamOptions } from "@opencode/ai/internal"
 import type {
   SessionCompaction,
   SessionContext,
@@ -291,6 +291,7 @@ export const layer = Layer.effect(
           (t) => [{ description: t.description, input: JSON.parse(JSON.stringify(t.inputSchema)) }, t] as const,
         ),
       )
+      const passed = new Set(input.messages)
       // Hooks see the default output limit and may change or remove it. Titles and generate keep the provider default,
       // because their reasoning is hard to budget.
       const shaped = yield* shape(
@@ -322,8 +323,16 @@ export const layer = Layer.effect(
         entries.filter(([k]) => Object.hasOwn(GenerationOptions.fields, k)),
       ) as GenerationOptionsFields
       const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
+      // Messages a hook adds after the last one it was given are sent with this request only. Message cache breakpoints
+      // stay before them; otherwise every request caches a prefix the next one no longer starts with. A hook that
+      // rewrites given messages replaces them, so only as many trailing messages as the hook added count as new.
+      const history = Math.max(
+        shaped.messages.findLastIndex((message) => passed.has(message)) + 1,
+        // Hooks edit `input.messages` in place, so its length is read from the set taken before them.
+        passed.size,
+      )
       const affinity = SessionAffinity.get(session)
-      const base = ai.request({
+      const drafted = ai.request({
         model: model.model,
         http: {
           headers: {
@@ -358,6 +367,7 @@ export const layer = Layer.effect(
         ...generation,
         native: Object.keys(native).length === 0 ? undefined : native,
       })
+      const base = history < shaped.messages.length ? cacheHistory(drafted, history) : drafted
 
       const baseURL = ProviderShared.baseURL(base.model)
       const modelHook = yield* hooks.trigger("session", "model.request", {
