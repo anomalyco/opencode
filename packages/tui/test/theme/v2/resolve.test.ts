@@ -18,6 +18,7 @@ import {
   parseTheme,
   type ThemeDocumentSource,
 } from "../../../src/theme"
+import { generateSystem } from "../../../src/theme/system"
 
 const opencodeLight = selectTheme(getOpenCodeClassicTheme(), "light")
 const opencodeDark = selectTheme(getOpenCodeClassicTheme(), "dark")
@@ -138,6 +139,45 @@ test("draws paste chip text dark in dark mode and light in light mode", () => {
       const luminance = (color: RGBA) => 0.299 * color.r + 0.587 * color.g + 0.114 * color.b
       if (mode === "dark") expect(luminance(style.fg!)).toBeLessThan(luminance(style.bg!))
       else expect(luminance(style.fg!)).toBeGreaterThan(luminance(style.bg!))
+    } finally {
+      syntax.destroy()
+      owner.destroy()
+    }
+  }
+})
+
+test("draws system theme paste chip text in the terminal background color", () => {
+  // Catppuccin Mocha: a light foreground and a bright yellow on a dark background.
+  const colors = {
+    palette: [
+      "#45475a",
+      "#f38ba8",
+      "#a6e3a1",
+      "#f9e2af",
+      "#89b4fa",
+      "#f5c2e7",
+      "#94e2d5",
+      "#bac2de",
+      "#585b70",
+      "#f38ba8",
+      "#a6e3a1",
+      "#f9e2af",
+      "#89b4fa",
+      "#f5c2e7",
+      "#94e2d5",
+      "#a6adc8",
+    ],
+    defaultForeground: "#cdd6f4",
+    defaultBackground: "#1e1e2e",
+  } as Parameters<typeof generateSystem>[0]
+  for (const newDesigns of [false, true]) {
+    const theme = resolveThemeDocument(parseTheme(generateSystem(colors, "dark"), "system", { newDesigns }), "dark")
+    const owner = new ResourceContext({ objectCapacity: 1, renderCellsMax: 1 })
+    const syntax = generateSyntax(theme, owner)
+    try {
+      const style = syntax.getStyle("extmark.paste")!
+      expect(style.bg!.equals(RGBA.fromHex("#f9e2af"))).toBeTrue()
+      expect(style.fg!.equals(RGBA.fromHex("#1e1e2e"))).toBeTrue()
     } finally {
       syntax.destroy()
       owner.destroy()
