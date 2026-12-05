@@ -89,24 +89,132 @@ pub fn is_rich_text_paste(content: &ClipboardContent) -> bool {
                 .any(|t| t.eq_ignore_ascii_case("text/rtf") || t.eq_ignore_ascii_case("application/rtf")))
 }
 
+/// Plain/HTML clipboard text kept as a fallback while an async image format read runs.
+pub struct FallbackText {
+    pub text: String,
+    pub html: Option<String>,
+    pub own_pills: bool,
+}
+
+impl FallbackText {
+    /// Captures text and optional HTML when `content` carries non-empty plain text.
+    pub fn from_content(content: &ClipboardContent) -> Option<Self> {
+        (!content.text().is_empty()).then(|| Self {
+            text: content.text().to_owned(),
+            html: content.html().map(str::to_owned),
+            own_pills: content.has_own_pills(),
+        })
+    }
+
+    /// Inserts the saved text (or rich HTML, preserving Rune mention pills) at the caret.
+    pub fn apply<S: ComposerHost>(self, s: &mut S, tx: &mut Tx) {
+        let edit = s.composer_edit_mut();
+        match self.html.as_deref().filter(|_| edit.is_rich() && !edit.is_secure()) {
+            Some(html) if self.own_pills => {
+                edit.paste_html_with_pills(html, &self.text);
+            }
+            Some(html) => {
+                edit.paste_html(html, &self.text);
+            }
+            None => {
+                edit.paste(&self.text);
+            }
+        }
+        edit.mark_edited();
+        tx.instant();
+        s.composer_on_change(tx);
+    }
+}
+
+/// Supported inline image clipboard format names across Linux (MIME), macOS (UTI), and Windows
+/// (registered names), ordered from lossless/preferred to fallback.
+const IMAGE_FORMATS: &[(&[&str], &str, &str)] = &[
+    (&["image/png", "public.png", "png"], "image/png", "png"),
+    (&["image/webp", "org.webmproject.webp", "webp"], "image/webp", "webp"),
+    (&["image/jpeg", "image/jpg", "public.jpeg", "jfif"], "image/jpeg", "jpg"),
+    (&["image/gif", "com.compuserve.gif", "gif"], "image/gif", "gif"),
+];
+
+/// Picks the highest-priority natively attachable image format advertised in `offered`, returning
+/// `(raw_offered_name, canonical_mime, extension)`.
+pub fn clipboard_image_format(offered: &[String]) -> Option<(String, &'static str, &'static str)> {
+    for &(aliases, mime, ext) in IMAGE_FORMATS {
+        if let Some(found) = offered.iter().find(|entry| {
+            let ty = entry.split(';').next().unwrap_or_default().trim();
+            aliases.iter().any(|alias| ty.eq_ignore_ascii_case(alias))
+        }) {
+            return Some((found.clone(), mime, ext));
+        }
+    }
+    None
+}
+
+/// Validates size (`1..=MAX_BYTES`) and magic header bytes for raw clipboard image payloads.
+pub fn valid_image_bytes(mime: &str, bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+        return false;
+    }
+    match mime {
+        "image/png" => bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR",
+        "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
+/// Attaches decoded or raw clipboard image bytes as `pasted-image-N.<ext>`.
+pub fn attach_pasted_image<S: ComposerHost>(
+    s: &mut S,
+    mime: &str,
+    ext: &str,
+    bytes: impl Into<std::sync::Arc<[u8]>>,
+) -> bool {
+    let n = s.composer_attachments().len() + 1;
+    s.composer_paste_attachment(Attachment {
+        mime: mime.into(),
+        name: format!("pasted-image-{n}.{ext}"),
+        bytes: bytes.into(),
+        media: None,
+    })
+}
+
+/// Synchronously attaches files or a pre-decoded PNG image from `content`.
+pub fn paste_immediate<S: ComposerHost>(s: &mut S, content: &ClipboardContent) -> bool {
+    if !content.files().is_empty() && s.composer_paste_files(content.files()) {
+        return true;
+    }
+    let Some(img) = content.image() else { return false };
+    attach_pasted_image(s, "image/png", "png", img.png())
+}
+
 /// Pastes files or an image from the clipboard into the host's composer attachments.
-pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, _: &mut Tx) -> bool {
+pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, tx: &mut Tx) -> bool {
     // Word, Excel and other Office apps add RTF and a rendered image beside the text; let the
     // text field paste the text instead of attaching the rendered image (`opencode#68197`).
     if is_rich_text_paste(content) {
         return false;
     }
-    if !content.files().is_empty() && s.composer_paste_files(content.files()) {
+    if paste_immediate(s, content) {
         return true;
     }
-    let Some(img) = content.image() else { return false };
-    let n = s.composer_attachments().len() + 1;
-    s.composer_paste_attachment(Attachment {
-        mime: "image/png".into(),
-        name: format!("pasted-image-{n}.png"),
-        bytes: img.png().into(),
-        media: None,
-    })
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((raw_fmt, mime, ext)) = clipboard_image_format(content.offered_types()) {
+        let fallback = FallbackText::from_content(content);
+        tx.read_clipboard_format(raw_fmt, move |s: &mut S, data, tx| {
+            if let Some(bytes) = data.filter(|b| valid_image_bytes(mime, b)) {
+                if attach_pasted_image(s, mime, ext, bytes) {
+                    tx.instant();
+                }
+            } else if let Some(fb) = fallback {
+                fb.apply(s, tx);
+            }
+        });
+        return true;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = tx;
+    false
 }
 
 /// Deduplicating push helper for a host's `Vec<Attachment>`; returns `true` if inserted.

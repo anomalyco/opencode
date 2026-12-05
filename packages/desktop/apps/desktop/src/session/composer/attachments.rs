@@ -307,6 +307,8 @@ impl Feature<App> for ComposerInputFeature {
             .register_slot(&crate::prompt_history::PROMPTS)
             .register_slot(&crate::suggestions::SUGGEST)
             .register_slot(&crate::add_menu::ADD_MENU);
+        #[cfg(target_os = "windows")]
+        builder.register_slot(&crate::session::composer::win_clipboard::PENDING);
         builder.add_setup("composer_input.attach_waker", |s, waker| s.composer_ext.attach.set_waker(waker));
         builder.add_setup("composer_input.slash_waker", |s, waker| s.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.set_waker(waker));
         builder.schedule(
@@ -336,7 +338,14 @@ impl Feature<App> for ComposerInputFeature {
             .schedule(
                 crate::tick::stage::DERIVE_COMPOSER,
                 "composer_input.uploads",
-                |s, _, tx| s.poll_uploads(tx),
+                |s, _, tx| {
+                    let mut changed = s.poll_uploads(tx);
+                    #[cfg(target_os = "windows")]
+                    {
+                        changed |= crate::session::composer::win_clipboard::poll(s, tx);
+                    }
+                    changed
+                },
             )
             .after("session_menu.poll_delete");
         builder.schedule(crate::tick::stage::REACT_PANELS, "composer_input.attach", |s, _, _| {

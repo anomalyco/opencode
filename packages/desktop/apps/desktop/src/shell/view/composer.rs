@@ -208,6 +208,10 @@ impl ComposerHost for App {
         }
         true
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn composer_request_paste(&mut self, tx: &mut Tx) {
+        crate::type_to_compose::request_paste_menu(self, tx);
+    }
     fn composer_pick_attachment(&mut self, tx: &mut Tx) {
         self.pick_attachment(tx);
     }
@@ -379,7 +383,15 @@ impl ComposerHost for App {
             }
             return true;
         }
-        self.shortcut(ev, tx) || self.picker_key(ev, tx) || self.history_key(ev, tx)
+        if self.shortcut(ev, tx) || self.picker_key(ev, tx) || self.history_key(ev, tx) {
+            return true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::type_to_compose::is_paste_key(ev) {
+            crate::type_to_compose::request_paste_focused(self, tx);
+            return true;
+        }
+        false
     }
 }
 

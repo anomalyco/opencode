@@ -12,3 +12,5 @@ pub mod quote;
 pub mod slash;
 pub mod suggestions;
 pub mod undo;
+#[cfg(target_os = "windows")]
+pub(crate) mod win_clipboard;

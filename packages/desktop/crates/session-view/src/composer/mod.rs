@@ -261,6 +261,10 @@ pub trait ComposerHost: TimelineHost {
     fn composer_paste_files(&mut self, _files: &[std::path::PathBuf]) -> bool {
         false
     }
+    /// Reads the clipboard into the composer (used by the native context-menu Paste item).
+    fn composer_request_paste(&mut self, tx: &mut Tx) {
+        tx.request_paste();
+    }
     fn composer_pick_attachment(&mut self, _tx: &mut Tx) {}
 
     fn composer_path_attachments(&self) -> &[PathAttachment] {

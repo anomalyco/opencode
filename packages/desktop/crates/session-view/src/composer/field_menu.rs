@@ -10,6 +10,8 @@ use super::ComposerHost;
 
 const UNDO_ID: &str = "composer-undo";
 const REDO_ID: &str = "composer-redo";
+#[cfg(not(target_arch = "wasm32"))]
+const PASTE_ID: &str = "composer-paste";
 const PASTE_PLAIN_ID: &str = "composer-paste-plain";
 
 fn shortcut(spec: &str) -> Option<Shortcut> {
@@ -60,8 +62,12 @@ pub(super) fn build<S: ComposerHost>(s: &mut S, _ctx: &FieldMenuContext, base: P
             }
             PopupEntry::Item(item) if item.id() == "paste" => {
                 let can_paste = item.is_enabled();
+                #[cfg(not(target_arch = "wasm32"))]
+                let paste_item = PopupItem::new(PASTE_ID, t!("desktop.menu.paste")).enabled(can_paste);
+                #[cfg(target_arch = "wasm32")]
+                let paste_item = item.clone();
                 out = out
-                    .item(with_shortcut(item.clone(), shortcut("mod+v")))
+                    .item(with_shortcut(paste_item, shortcut("mod+v")))
                     .item(with_shortcut(
                         PopupItem::new(PASTE_PLAIN_ID, t!("rune.command.edit.pastePlain")).enabled(can_paste),
                         paste_plain_shortcut(),
@@ -111,6 +117,10 @@ pub(super) fn pick<S: ComposerHost>(s: &mut S, id: &str, _ctx: &FieldMenuContext
             e.mark_edited();
             tx.instant();
             s.composer_on_change(tx);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        PASTE_ID => {
+            s.composer_request_paste(tx);
         }
         PASTE_PLAIN_ID => {
             tx.read_clipboard(|s: &mut S, content, tx| {
