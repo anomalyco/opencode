@@ -428,7 +428,13 @@ function showStatus(bars: Status[]) {
   else text.setAttribute("aria-hidden", "true")
   $$("[data-slot=bars] > span", link).forEach((bar, index) => (bar.dataset.state = bars[index] ?? "unknown"))
 }
-const saved = JSON.parse(sessionStorage.getItem("docs-status-bars") ?? "null") as { bars: Status[]; at: number } | null
+const saved = (() => {
+  try {
+    return JSON.parse(sessionStorage.getItem("docs-status-bars") ?? "null") as { bars: Status[]; at: number } | null
+  } catch {
+    return null
+  }
+})()
 if (saved?.bars?.length === 6) showStatus(saved.bars)
 const footerStatus = $("[data-component=status]")
 if (footerStatus && (!saved || Date.now() - saved.at > 300_000)) {
