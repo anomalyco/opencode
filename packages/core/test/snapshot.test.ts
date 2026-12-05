@@ -452,6 +452,39 @@ describe("Snapshot", () => {
     { timeout: 15_000 },
   )
 
+  testEffect(Layer.empty).live("skips snapshots for a Git worktree at HOME", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const home = path.join(tmp.path, "home")
+        const data = path.join(tmp.path, "data")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(home)
+          await fs.writeFile(path.join(home, "tracked.txt"), "one\n")
+          await initGit(home)
+        })
+
+        const previous = process.env.HOME
+        process.env.HOME = home
+        try {
+          yield* Effect.gen(function* () {
+            const snapshot = yield* Snapshot.Service
+            expect(yield* snapshot.capture()).toBeUndefined()
+          }).pipe(Effect.provide(snapshotLayer(data, home)))
+        } finally {
+          if (previous === undefined) delete process.env.HOME
+          else process.env.HOME = previous
+        }
+        expect(yield* exists(path.join(data, "snapshot"))).toBe(false)
+
+        // The same worktree is still captured when HOME points elsewhere.
+        yield* Effect.gen(function* () {
+          const snapshot = yield* Snapshot.Service
+          expect(yield* snapshot.capture()).toBeDefined()
+        }).pipe(Effect.provide(snapshotLayer(data, home)))
+      }),
+    ),
+  )
+
   testEffect(Layer.empty).live("returns no-op results without touching disk when Environment.local is false", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
