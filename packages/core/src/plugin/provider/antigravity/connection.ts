@@ -21,11 +21,15 @@ export async function connectAntigravity(...args: Parameters<typeof connect>) {
     // agy publishes exact model/thinking-level combinations via the legacy model list.
     const published =
       "models" in peer.session && peer.session.models != null ? decodeModels(peer.session.models) : undefined
-    const legacy = published !== undefined || resume?.legacy === true
+    const hasNative = option?.type === "select"
+    // Prefer the current negotiated capability over a stale checkpoint flag; rebuild when capabilities change.
+    const legacy = published !== undefined ? true : hasNative ? false : resume?.legacy === true
+    if (resume && resume.legacy !== undefined && resume.legacy !== legacy)
+      throw new Error("ACP agent model selection capabilities changed since checkpoint")
     const nativeModels = choices(option).map((model) => ({ id: model.value, name: model.name }))
     const models = published?.availableModels.map((model) => ({ id: model.modelId, name: model.name })) ?? nativeModels
     if (!resume && !models.length) throw new Error("ACP agent returned no selectable models")
-    if (resume && !legacy && option?.type !== "select")
+    if (resume && !legacy && !hasNative)
       throw new Error("ACP restored session did not advertise a model selector")
     return {
       ...peer,
