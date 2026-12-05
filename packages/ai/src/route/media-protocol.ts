@@ -100,11 +100,6 @@ export interface PollContext<Token> {
    * on another origin than the route's base URL get neither, so credentials and hooks never leave the provider's host.
    */
   readonly credentials: (url: string) => Effect.Effect<Pick<Media.AssetOptions, "headers" | "middleware">, AIError>
-  /**
-   * A further GET with the same auth and headers, retried like the poll itself, for providers whose result needs a
-   * second lookup (MiniMax v1 answers with a file id that resolves to a download URL).
-   */
-  readonly get: (path: string) => Effect.Effect<HttpClientResponse.HttpClientResponse, AIError>
 }
 
 /**

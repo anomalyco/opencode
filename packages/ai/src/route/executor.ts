@@ -27,7 +27,6 @@ import {
   CurrentTls,
   headerDetails,
   httpError,
-  responseStream,
   rootCause,
   Service,
   type HttpMiddleware,
@@ -245,18 +244,6 @@ const withBodyTimeouts = (
     ),
   )
 }
-
-export const stream = (
-  executor: Interface,
-  request: HttpClientRequest.HttpClientRequest,
-  middleware?: HttpMiddleware,
-): Stream.Stream<Uint8Array, AIError> =>
-  Stream.unwrap(
-    Effect.gen(function* () {
-      const response = yield* executor.execute(request, middleware)
-      return responseStream(response)
-    }),
-  )
 
 export const layer: Layer.Layer<Service, never, HttpClient.HttpClient> = Layer.effect(
   Service,

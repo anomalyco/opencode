@@ -1,6 +1,6 @@
 import { Effect } from "effect"
 import { ai, AI, DecisionModel, type DecisionRequestInput } from "../src/effect.js"
-import type { DecisionModelRoute } from "../src/internal.js"
+import type { DecisionModelRoute } from "../src/decision.js"
 import { Baseten } from "../src/providers/baseten.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { OpenCode } from "../src/providers/opencode.js"

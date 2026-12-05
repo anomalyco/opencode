@@ -25,7 +25,6 @@ import * as Azure from "../../src/providers/azure.js"
 import * as OpenAI from "../../src/providers/openai.js"
 import * as XAI from "../../src/providers/xai.js"
 import { Meta } from "../../src/providers/meta.js"
-import { OpenAICompatibleResponses } from "../../src/protocols/openai-compatible-responses.js"
 import * as OpenAIResponses from "../../src/protocols/openai-responses.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { OpenResponsesContinuation } from "../../src/protocols/open-responses-continuation.js"
@@ -1938,7 +1937,7 @@ describe("OpenAI Responses route", () => {
       const custom = LanguageModel.make({
         id: "video-model",
         provider: "custom",
-        api: OpenAICompatibleResponses.api.with({ baseURL: "https://provider.example/v1" }),
+        api: OpenResponses.api.with({ baseURL: "https://provider.example/v1" }),
       })
       expect(
         (yield* compileRequest(ai.request({ model: custom, messages }))).body.input,
