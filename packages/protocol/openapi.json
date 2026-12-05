@@ -20425,6 +20425,9 @@
               "browser_stream_tunnel": {
                 "type": "boolean"
               },
+              "go_usage": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {

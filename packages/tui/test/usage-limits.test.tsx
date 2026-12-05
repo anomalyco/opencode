@@ -160,3 +160,74 @@ test("shows what the workspace's limits leave and why a refused turn stopped", a
   expect(picker).not.toContain("usage ctrl+u")
   expect(picker).not.toContain("per 1M")
 })
+
+test("shows the Go allowance beside an OpenCode Go model only while the go_usage flag is on", async () => {
+  const session = {
+    id: "ses_go_usage",
+    projectID: "proj_test",
+    location: { directory },
+    title: "Go usage",
+    agent: "build",
+    model: { providerID: "opencode-go", id: "glm-5-go" },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 1, updated: 1 },
+  }
+  const meter = (percent: number, limited = false) => ({ percent, limited, resetsAt: Date.parse("2026-11-01T00:00:00Z") })
+  const render = async (input: { flag: boolean; go: Record<"rolling" | "weekly" | "monthly", ReturnType<typeof meter>> }) => {
+    const state = await tmpdir()
+    const setup = await createAppFixture({
+      width: 110,
+      height: 30,
+      state: state.path,
+      args: { sessionID: session.id },
+      config: { animations: false, tabs: { mode: "off" }, experimental: { "new-designs": true } },
+      fetch: (url) => {
+        if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
+        if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+        if (url.pathname === `/api/session/${session.id}/message`)
+          return json({ data: [{ id: "msg_user", type: "user", text: "Refactor the parser", time: { created: 1 } }], cursor: {} })
+        if ([`/api/session/${session.id}/inbox`, `/api/session/${session.id}/permission`].includes(url.pathname))
+          return json({ data: [] })
+        if (url.pathname === "/api/agent")
+          return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
+        if (url.pathname === "/api/provider")
+          return json({ location, data: [{ id: "opencode-go", integrationID: "opencode", name: "OpenCode Go" }] })
+        if (url.pathname === "/api/model")
+          return json({ location, data: [{ ...model("glm-5-go", "GLM-5", 1), providerID: "opencode-go" }] })
+        if (url.pathname === "/api/experimental/flag") return json({ location, data: { go_usage: input.flag } })
+        if (url.pathname === "/api/experimental/usage/limits")
+          return json({
+            location,
+            data: {
+              workspace: { id: "wrk_1", name: "Acme", usageURL: "https://opencode.ai/wrk_1/activity/overview" },
+              go: input.go,
+              budgets: [],
+            },
+          })
+        return undefined
+      },
+    })
+    await setup.ready
+    await setup.waitForFrame((frame) => frame.includes("Refactor the parser") && /GLM-5 +OpenCode Go/.test(frame))
+    return Object.assign(setup, { state })
+  }
+
+  {
+    await using setup = await render({ flag: true, go: { rolling: meter(12), weekly: meter(61.6), monthly: meter(30) } })
+    // The highest window, so the label never switches between windows.
+    await setup.waitForFrame((frame) => /GLM-5 OpenCode Go +62% used/.test(frame))
+    await setup.state[Symbol.asyncDispose]()
+  }
+  {
+    await using setup = await render({ flag: true, go: { rolling: meter(100, true), weekly: meter(80), monthly: meter(30) } })
+    await setup.waitForFrame((frame) => /GLM-5 OpenCode Go +Go resets Nov 1/.test(frame))
+    await setup.state[Symbol.asyncDispose]()
+  }
+  {
+    await using setup = await render({ flag: false, go: { rolling: meter(12), weekly: meter(61.6), monthly: meter(30) } })
+    await Bun.sleep(200)
+    expect(setup.captureCharFrame()).not.toContain("% used")
+    await setup.state[Symbol.asyncDispose]()
+  }
+})

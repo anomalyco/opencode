@@ -14,6 +14,7 @@ import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useUsageFormat } from "@/usage/format"
+import { GoMeter } from "@/usage/go-meter"
 import type { ModelBadge } from "@/usage/limits"
 import type { ComposerModel } from "./model"
 import type { ComposerModelLabel } from "./model-label"
@@ -88,6 +89,11 @@ export function Composer(props: {
             onClose={props.model.restoreFocus}
             onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
           />
+        }
+        usageControl={
+          <Show when={!props.model.model.loading && props.model.model.go}>
+            {(go) => <GoMeter go={go()} onViewAll={() => command.trigger("usage.view", "palette")} />}
+          </Show>
         }
       />
     </div>

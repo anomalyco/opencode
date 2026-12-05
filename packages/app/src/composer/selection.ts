@@ -130,7 +130,8 @@ export function createComposerControls(input: { model?: ModelSelection; sessionI
           ),
         label: key && modelLabels().get(composerModelLabelKey(key.providerID, key.modelID)),
         paid: providers.paid().length > 0,
-        badge: modelBadge(current, { free: !!current && isFreeModel(current), info: usage() }),
+        badge: modelBadge(current, { free: !!current && isFreeModel(current), info: usage.limits() }),
+        go: usage.go(),
         // The session's model applies only to its agent, so resolve agents before showing a model.
         loading: loading(),
         preview: preview(),

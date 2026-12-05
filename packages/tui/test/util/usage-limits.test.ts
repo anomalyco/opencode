@@ -4,6 +4,7 @@ import {
   formatDollars,
   formatReset,
   goLimitLink,
+  goUsageLabel,
   limitScope,
   modelUsage,
   refusalReset,
@@ -150,5 +151,25 @@ describe("util.usage-limits", () => {
   test("a monthly Go limit keeps its reset weeks out", () => {
     expect(retryReset({ retryAfterMs: 25 * 86_400_000 }, RESET)).toBe(RESET + 25 * 86_400_000)
     expect(retryReset({ retryAfterMs: 60 * 86_400_000 }, RESET)).toBeUndefined()
+  })
+
+  test("the Go allowance reads its highest window, and when Go serves again once a window is limited", () => {
+    setSystemTime(new Date(2026, 9, 24, 12))
+    const meter = (percent: number, limited = false, resetsAt = new Date(2026, 9, 24, 17).getTime()) => ({
+      percent,
+      limited,
+      resetsAt,
+    })
+    expect(goUsageLabel({ rolling: meter(12.4), weekly: meter(61.6), monthly: meter(30) })).toEqual({
+      text: "62% used",
+      danger: false,
+    })
+    expect(
+      goUsageLabel({
+        rolling: meter(100, true),
+        weekly: meter(100, true, new Date(2026, 9, 31, 19).getTime()),
+        monthly: meter(40),
+      }),
+    ).toEqual({ text: "Go resets Oct 31, 7:00 PM", danger: true })
   })
 })
