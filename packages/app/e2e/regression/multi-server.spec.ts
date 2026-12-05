@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test, type Page, type Route } from "@playwright/test"
 import {
   NO_PROVIDER,
   REMOTE_SERVER,
@@ -349,6 +349,52 @@ test("an open session stays visible while its server stops answering", async ({ 
   await page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(sessionA.id)}"])`).click()
   await expectSessionTitle(page, sessionA.title)
   await expect(unreachable).toHaveCount(0)
+})
+
+test("retries a session in the same tab after a transport failure", async ({ page }) => {
+  const late = session({ id: "ses_server_a_retry", directory: directoryA, title: "Session to retry" })
+  const sessions = [sessionA]
+  await setup(page, { tabs: [sessionA.id, late.id], a: { sessions } })
+  await page.goto(sessionHref(sessionA.id))
+  await expectSessionTitle(page, sessionA.title)
+
+  const metadata = new RegExp(`/api/session/${late.id}(\\?|$)`)
+  const messages = new RegExp(`/api/session/${late.id}/message(\\?|$)`)
+  const stalled = await holdRoute(page, messages, { method: "GET" })
+  const disconnect = (route: Route) => route.abort("internetdisconnected")
+  await page.route(metadata, disconnect)
+  sessions.push(late)
+  await page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(late.id)}"])`).click()
+  await stalled.arrived
+  await page.unroute(messages)
+
+  const unreachable = page.getByText("Can't reach this server", { exact: true })
+  const retry = page.getByRole("button", { name: "Try again", exact: true })
+  await expect(unreachable).toBeVisible()
+  const navigations: string[] = []
+
+  page.on("request", (request) => {
+    if (request.isNavigationRequest()) navigations.push(request.url())
+  })
+  const history = page.waitForResponse(messages)
+  await retry.click()
+
+  try {
+    expect((await history).ok()).toBe(true)
+  } finally {
+    stalled.release()
+  }
+
+  await expect(retry).toBeEnabled()
+
+  await page.unroute(metadata, disconnect)
+  await retry.click()
+  await expectSessionTitle(page, late.title)
+  await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+  await expect(page.getByRole("region", { name: "scrollable content", exact: true })).toBeVisible()
+  await expect(page).toHaveURL(sessionHref(late.id))
+  await expect(unreachable).toHaveCount(0)
+  expect(navigations).toEqual([])
 })
 
 test("auto-accept responds for an unfocused server session and its child", async ({ page }) => {

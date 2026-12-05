@@ -1,4 +1,5 @@
 import { Predicate } from "effect"
+import type { ClientError } from "@opencode/client"
 
 export type ConfigInvalidError = {
   name: "ConfigInvalidError"
@@ -70,6 +71,16 @@ export function isSessionNotFoundError(cause: unknown, sessionID: string) {
     Predicate.hasProperty(unwrapped, "sessionID") &&
     unwrapped.sessionID === sessionID
   )
+}
+
+export function isSessionTransportError(error: ClientError) {
+  if (error.reason === "Transport") return true
+
+  if (error.reason !== "UnexpectedStatus" || !Predicate.hasProperty(error.cause, "status")) return false
+
+  const status = error.cause.status
+
+  return status === 408 || status === 502 || status === 503 || status === 504
 }
 
 function isConfigInvalidErrorLike(error: unknown): error is ConfigInvalidError {

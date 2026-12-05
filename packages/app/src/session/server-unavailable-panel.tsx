@@ -1,13 +1,19 @@
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
+import { Loader } from "@opencode/ui/loader"
 import { Show } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServer } from "@/runtime/server/current"
 import { selectServerVersion } from "@/runtime/server/health-machine"
 import { type ServerConnection, useServers } from "@/runtime/server/registry"
 
-export function ServerUnavailablePanel(props: { reason: "incompatible" | "unreachable"; onClose?: () => void }) {
+export function ServerUnavailablePanel(props: {
+  reason: "incompatible" | "unreachable"
+  onClose?: () => void
+  onRetry?: () => void
+  retrying?: boolean
+}) {
   const language = useLanguage()
   const server = useServer()
   const servers = useServers()
@@ -31,11 +37,25 @@ export function ServerUnavailablePanel(props: { reason: "incompatible" | "unreac
               : language.t("session.error.unreachable.description", { server: servers.label(server.conn) })}
           </div>
         </div>
-        <Show when={props.onClose}>
-          <Button variant="neutral" size="normal" icon="close" onClick={() => props.onClose?.()}>
-            {language.t("session.error.notFound.closeTab")}
-          </Button>
-        </Show>
+        <div class="flex flex-wrap justify-center gap-2" data-focus-scope>
+          <Show when={props.onRetry}>
+            <Button
+              variant={props.retrying ? "loading" : "neutral"}
+              aria-disabled={props.retrying || undefined}
+              onClick={() => props.onRetry?.()}
+            >
+              <Show when={props.retrying}>
+                <Loader class="size-4" />
+              </Show>
+              {language.t("common.retry")}
+            </Button>
+          </Show>
+          <Show when={props.onClose}>
+            <Button variant="neutral" size="normal" icon="close" onClick={() => props.onClose?.()}>
+              {language.t("session.error.notFound.closeTab")}
+            </Button>
+          </Show>
+        </div>
       </div>
     </div>
   )
