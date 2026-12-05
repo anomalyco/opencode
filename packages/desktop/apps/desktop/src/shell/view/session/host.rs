@@ -10,7 +10,7 @@ use crate::{
     narrow, palette, pickers, plugin_host, popup, queue, quote, rewind, send_failed, settings,
     speech, subagents, tool_open, working,
 };
-use crate::app::CODE_WRAP;
+use crate::app::{AGENT_HOVER, CODE_WRAP};
 
 impl session_view::TimelineHost for App {
     fn knobs(&self) -> &rune_knobs::Knobs {
@@ -314,10 +314,10 @@ impl session_view::TimelineHost for App {
         self.prefetch_session(child);
     }
     fn subagent_hover(&self) -> Option<&str> {
-        self.timeline_fx.agent_hover.as_deref()
+        self.kernel.slots.get(&AGENT_HOVER).as_deref()
     }
     fn set_subagent_hover(&mut self, call: Option<String>) {
-        *self.timeline_fx.agent_hover = call;
+        *self.kernel.slots.get_mut(&AGENT_HOVER) = call;
     }
     fn open_subagent(&mut self, parent: &str, child: &str, title: &str, agent: &str, tx: &mut Tx) {
         self.open_child(parent, child, title, agent, tx);

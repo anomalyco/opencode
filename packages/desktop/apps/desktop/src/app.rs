@@ -65,6 +65,8 @@ pub(crate) static MATH: opencode_kernel::Slot<rune_kit::math::Client> = opencode
 pub(crate) static FRAMED: opencode_kernel::Slot<bool> = opencode_kernel::Slot::new();
 /// Monotonic fixture send counter for synthetic reply/prompt IDs.
 pub(crate) static FIXTURE_SENDS: opencode_kernel::Slot<u32> = opencode_kernel::Slot::new();
+/// The subagent call whose row is under the pointer, its chevron slid in (`subagent_card`).
+pub(crate) static AGENT_HOVER: opencode_kernel::Slot<Option<String>> = opencode_kernel::Slot::new();
 
 #[derive(Default)]
 pub struct App {
@@ -127,8 +129,8 @@ pub struct App {
     pub search: rune::Tracked<TextEdit>,
     pub project_state: Box<projects::ProjectsState>,
     pub settings: rune::Tracked<settings::Settings>,
-    /// Server requests on their way back (`jobs`).
-    pub(crate) jobs: rune::Tracked<jobs::Jobs>,
+    /// Server requests on their way back (`jobs`); untracked imperative I/O queues and `picker_reads`.
+    pub(crate) jobs: jobs::Jobs,
     /// Prompts sent and not yet seen back, for rolling a failed one back (`send_failed.rs`).
     pub unsent: rune::Tracked<send_failed::Log>,
     /// Wall-clock milliseconds for relative times (fixture: its own fixed "now").

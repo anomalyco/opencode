@@ -297,8 +297,8 @@ impl Feature<App> for FreeLimitFeature {
 fn scene(s: &mut App, reset_at: Option<i64>) {
     crate::scenes::open_scene(s);
     // Keep only a free OpenCode model so `has_paid_provider()` stays false in the scene.
-    s.composer_ext.pickers.provider_order = vec!["opencode".into()];
-    s.composer_ext.pickers.models = vec![crate::pickers::Model {
+    s.composer_ext.pickers.catalog.provider_order = vec!["opencode".into()];
+    s.composer_ext.pickers.catalog.models = vec![crate::pickers::Model {
         key: "opencode:big-pickle".into(),
         id: "big-pickle".into(),
         provider: "opencode".into(),

@@ -86,7 +86,7 @@ impl ServerData {
         swap_with_app!(self, s);
     }
 
-    /// Bumps all whole `Tracked` cells in `self` on a permanent switch away from an unjoined server.
+    /// Bumps all 10 whole `Tracked` cells in `self` on a permanent switch away from a server.
     fn touch_tracked(&self) {
         let ServerData {
             recent_page, recent_reload: _, projects, sessions, transcripts, transcript_edits: _,
@@ -322,10 +322,21 @@ impl Link {
         }
     }
 
-    /// Bumps stashed local `Tracked` cells when permanently switching away from an unjoined server.
-    pub(crate) fn touch_local(&self) {
-        if self.peer.is_none() {
-            self.local.borrow().touch_tracked();
+    /// Bumps all 10 outgoing `ServerData` `Tracked` cells on a permanent switch away from either an
+    /// unjoined (`local`) or joined (`peer.vault`) server, so any view `region` reading only
+    /// `ServerData` cells invalidates immediately. For joined servers this bumps the shared vault
+    /// cells' versions without setting `Edit::Dirty` or calling `stale_others`: another open window
+    /// on the same server is not woken immediately and at most rebuilds once on its next draw.
+    pub(crate) fn touch_server_data(&self) {
+        match &self.peer {
+            Some(peer) => {
+                let vault = peer.vault.borrow();
+                debug_assert!(vault.at == At::Home, "touch_server_data called while peer vault is checked out");
+                if vault.at == At::Home {
+                    vault.data.touch_tracked();
+                }
+            }
+            None => self.local.borrow().touch_tracked(),
         }
     }
 }
@@ -344,6 +355,9 @@ fn next_token() -> u64 {
 /// Trades `App`'s disjoint server-data fields with an unjoined `Link`'s reusable `local` cells in
 /// place (mirroring `Vault::data` for joined peers): allocates and drops zero `Tracked` cell IDs
 /// and avoids taking `DerefMut` on `s.store`.
+///
+/// Invariant: `swap_local` is an involution (its own inverse), so [`stash`] and [`unstash`] must
+/// always run in balanced pairs around `Half::swap` while no peer vault is checked out.
 fn swap_local(s: &mut App) {
     let link = Tracked::untracked(&s.store);
     if link.peer.is_some() {

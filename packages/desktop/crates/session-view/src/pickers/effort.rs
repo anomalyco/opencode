@@ -32,14 +32,15 @@ impl Pickers {
     /// the model (opencode#66107).
     fn configured_effort(&self, agent: &str, key: &str, base: &str, draft: bool) -> Option<&str> {
         let names = |m: &&ModelRef| !m.variant.is_empty() && (m.key() == key || (draft && m.key() == base));
-        [self.agent_models.get(agent), self.configured.as_ref()].into_iter().flatten().find(names).map(|m| m.variant.as_str())
+        let cat = &*self.catalog;
+        [cat.agent_models.get(agent), cat.configured.as_ref()].into_iter().flatten().find(names).map(|m| m.variant.as_str())
     }
 
     /// The effort the model `key` runs with under `agent` when none was chosen, "" for its
     /// default (`variant.ts` `resolveModelVariant` for an inherited selection): the saved one
     /// before the configured one, and only an effort the model has.
     pub(crate) fn inherited_effort(&self, agent: &str, key: &str, draft: bool) -> String {
-        let Some(m) = self.models.iter().find(|m| m.key == key).filter(|m| !m.variants.is_empty()) else { return String::new() };
+        let Some(m) = self.catalog.models.iter().find(|m| m.key == key).filter(|m| !m.variants.is_empty()) else { return String::new() };
         let base = m.speed.as_ref().map_or_else(|| key.to_owned(), |s| format!("{}:{}", m.provider, s.base));
         let configured = self.configured_effort(agent, key, &base, draft);
         // A draft passes over a sibling speed's saved effort when one is configured
@@ -58,7 +59,7 @@ impl Pickers {
         if saved.is_some() || !siblings {
             return saved;
         }
-        self.models.iter()
+        self.catalog.models.iter()
             .filter(|m| m.speed.as_ref().is_some_and(|s| format!("{}:{}", m.provider, s.base) == base))
             .find_map(|m| self.prefs.variant(&m.key))
     }

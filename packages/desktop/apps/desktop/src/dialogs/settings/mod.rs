@@ -287,7 +287,7 @@ impl SettingsHost for App {
     }
 
     fn models(&self) -> &[Model] {
-        &self.composer_ext.pickers.models
+        &self.composer_ext.pickers.catalog.models
     }
 
     fn model_visible(&self, model: &Model) -> bool {
@@ -369,7 +369,7 @@ impl SettingsHost for App {
     fn commands_catalog(&self) -> Vec<CommandItem> {
         // Desktop registers the speed command only for a model that has speeds
         // (`composer/commands.tsx`): no row for it while the server offers none.
-        let speeds = self.composer_ext.pickers.models.iter().any(|m| m.speed.is_some());
+        let speeds = self.composer_ext.pickers.catalog.models.iter().any(|m| m.speed.is_some());
         self.catalog()
             .into_iter()
             .filter(|c| speeds || c.id != session_view::pickers::speed::CYCLE_COMMAND)

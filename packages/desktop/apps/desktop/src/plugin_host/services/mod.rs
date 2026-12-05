@@ -469,7 +469,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
                 sel.model.provider,
                 sel.model.id,
                 sel.model.variant,
-                app.composer_ext.pickers.models.len(),
+                app.composer_ext.pickers.catalog.models.len(),
                 app.composer_ext.pickers.open().map(crate::pickers::Kind::key),
                 crate::quote::QuoteHost::quote_session(app).is_some(),
             )

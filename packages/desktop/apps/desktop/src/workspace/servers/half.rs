@@ -44,9 +44,10 @@ fn swap_tracked<T>(a: &mut Tracked<T>, b: &mut Tracked<T>) {
     std::mem::swap(a, b);
 }
 
-/// A window's own part of one server, checked out while working against it. The nine fields that
-/// match a whole `Tracked` cell on `App` (or its split inner cells) keep their own `Tracked`
-/// wrappers (like `ServerData`) so temporary `with_server` swaps preserve `(id, version)`.
+/// A window's own part of one server, checked out while working against it. All ten reactive
+/// fields keep their own whole `Tracked` cells (like `ServerData`) so temporary `with_server`
+/// swaps preserve `(id, version)` with zero `Tracked` bumps, while `jobs` holds the untracked
+/// server-scoped job channel and catalog-fetch machine.
 #[derive(Default)]
 pub struct Half {
     pub(super) source: Tracked<Source>,
@@ -56,23 +57,19 @@ pub struct Half {
     pub(super) pages: Tracked<crate::session_pages::State>,
     pub(super) opening: Tracked<Option<crate::session_pages::Opening>>,
     pub(super) store: Tracked<Box<peer::Link>>,
-    pub(super) jobs: crate::jobs::Jobs,
+    pub(super) jobs: crate::jobs::ServerJobs,
     pub(super) request_reads: Tracked<crate::session_status::RequestReads>,
     pub(super) used: Tracked<Vec<String>>,
     /// The server's models, providers and agents (the pickers' catalog).
-    pub(super) pickers: crate::pickers::Pickers,
+    pub(super) pickers: Tracked<crate::pickers::PickerCatalog>,
     /// Its folders' git branches (the inbox's, the new-session page's).
     pub(super) branches: Tracked<crate::inbox_model::Branches>,
 }
 
 impl Half {
-    /// Trades places with the window's fields: no copies, and no `Tracked` version bumps on the
-    /// nine whole-cell fields (`source`, `media`, `inbox`, `pages`, `opening`, `store`,
-    /// `request_reads`, `used`, `branches`).
-    ///
-    /// Note: `jobs` and `pickers` remain partial-field swaps because their owning files
-    /// (`workspace/lifecycle/jobs.rs` and `crates/session-view/src/pickers/mod.rs`) are updated in
-    /// separate PRs.
+    /// Trades places with the window's fields: no copies and zero `Tracked` version bumps across
+    /// all ten whole-cell fields (`source`, `media`, `inbox`, `pages`, `opening`, `store`,
+    /// `request_reads`, `used`, `pickers`, `branches`) plus untracked `jobs`.
     pub(super) fn swap(&mut self, s: &mut App) {
         swap_tracked(&mut self.source, &mut s.source);
         swap_tracked(&mut self.media, &mut s.composer_ext.attach.store);
@@ -85,16 +82,16 @@ impl Half {
         swap_tracked(&mut self.pages, &mut s.pages);
         swap_tracked(&mut self.opening, &mut s.opening);
         swap_tracked(&mut self.store, &mut s.store);
-        self.jobs.swap_server(&mut s.jobs);
+        s.jobs.swap_server(&mut self.jobs);
         swap_tracked(&mut self.request_reads, &mut s.request_reads);
         swap_tracked(&mut self.used, &mut s.project_state.used);
         swap_tracked(&mut self.branches, &mut s.sidebar_inbox.branches);
-        self.pickers.swap_server_catalog(&mut s.composer_ext.pickers);
+        swap_tracked(&mut self.pickers, &mut s.composer_ext.pickers.catalog);
     }
 
-    /// Bumps swapped-out whole `Tracked` cells on a permanent switch (`enter`, `switch`) so view
-    /// `region`s that read the previous server rebuild. Also bumps stashed local `ServerData` cells
-    /// when the previous server was unjoined.
+    /// Bumps all swapped-out whole `Tracked` cells on a permanent switch (`enter`, `switch`) so
+    /// view `region`s that read the previous server rebuild, including all 10 outgoing `ServerData`
+    /// cells for both unjoined (`local`) and joined (`peer.vault`) servers.
     pub(super) fn touch_tracked(&self) {
         Tracked::touch(&self.source);
         Tracked::touch(&self.media);
@@ -102,9 +99,10 @@ impl Half {
         Tracked::touch(&self.pages);
         Tracked::touch(&self.opening);
         Tracked::touch(&self.store);
-        Tracked::untracked(&self.store).touch_local();
+        Tracked::untracked(&self.store).touch_server_data();
         Tracked::touch(&self.request_reads);
         Tracked::touch(&self.used);
+        Tracked::touch(&self.pickers);
         Tracked::touch(&self.branches);
     }
 }

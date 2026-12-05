@@ -23,13 +23,37 @@ const JOB_SLICE_BUDGET: Duration = Duration::from_millis(4);
 /// What a finished job does to the app.
 pub type Apply = Box<dyn FnOnce(&mut App, &mut Tx) + Send>;
 
-pub struct Jobs {
+/// Server-scoped half of [`Jobs`] (`picker_reads` and off-thread `job` reply channel/overflow),
+/// parked directly on each server [`crate::servers::runtime::Half`] without allocating unused
+/// window-scoped channels.
+pub(crate) struct ServerJobs {
     /// Picker reads belong to this server checkout; a new connection supersedes old replies.
     pub(crate) picker_reads: crate::connect::PickerReads,
     tx: Sender<Apply>,
     rx: Receiver<Apply>,
     /// FIFO overflow for server jobs snapshotted before execution so slice budgets preserve order.
     server_pending: RefCell<VecDeque<Apply>>,
+}
+
+impl Default for ServerJobs {
+    fn default() -> Self {
+        let (tx, rx) = channel();
+        ServerJobs {
+            picker_reads: Default::default(),
+            tx,
+            rx,
+            server_pending: RefCell::new(VecDeque::new()),
+        }
+    }
+}
+
+/// Purely imperative off-thread job queues, fairness toggle, and catalog-fetch machine
+/// (`picker_reads`, whose resolved outputs are projected into `s.composer_ext.pickers.catalog`).
+/// Kept untracked on [`App`] (like `recent_reload`, `transcript_edits`, `session_search`, and
+/// `inbox_focus`) so per-server checkout swaps, polling, and `job`/`later` enqueue calls never
+/// bump or subscribe reactive view regions.
+pub struct Jobs {
+    pub(crate) server: ServerJobs,
     /// Window-scoped deferred work (`later`, `deliverer`: plugin stores, server probes, dialogs),
     /// kept on the window rather than swapped or dropped with a server `Half`.
     window_tx: Sender<Apply>,
@@ -43,29 +67,22 @@ pub struct Jobs {
 
 impl Default for Jobs {
     fn default() -> Self {
-        let (tx, rx) = channel();
         let (window_tx, window_rx) = channel();
         Jobs {
-            tx,
-            rx,
-            server_pending: RefCell::new(VecDeque::new()),
+            server: ServerJobs::default(),
             window_tx,
             window_rx,
             window_pending: RefCell::new(VecDeque::new()),
             server_next: Cell::new(false),
-            picker_reads: Default::default(),
         }
     }
 }
 
 impl Jobs {
     /// Trades only the server-scoped half (`picker_reads` and `job` replies), keeping `window_*` on
-    /// the window across server checkouts and `401` `refit` drops.
-    pub(crate) fn swap_server(&mut self, other: &mut Self) {
-        std::mem::swap(&mut self.picker_reads, &mut other.picker_reads);
-        std::mem::swap(&mut self.tx, &mut other.tx);
-        std::mem::swap(&mut self.rx, &mut other.rx);
-        std::mem::swap(&mut self.server_pending, &mut other.server_pending);
+    /// the window across server checkouts and `401` `refit` drops. Zero `Tracked` bumps.
+    pub(crate) fn swap_server(&mut self, other: &mut ServerJobs) {
+        std::mem::swap(&mut self.server, other);
     }
 }
 
@@ -82,11 +99,11 @@ impl App {
         // one does: an answer asked inline holds the frame clock while the server moves on.
         if crate::headless() && !crate::harness_writes() {
             if delay.is_zero() {
-                self.jobs.tx.send(work(server)).ok();
+                self.jobs.server.tx.send(work(server)).ok();
             }
             return;
         }
-        let (server, out, wake) = (server.clone(), self.jobs.tx.clone(), (*self.waker).clone());
+        let (server, out, wake) = (server.clone(), self.jobs.server.tx.clone(), (*self.waker).clone());
         rune::task::spawn_after("opencode-job", delay, move || {
             out.send(work(&server)).ok();
             if let Some(w) = wake {
@@ -122,15 +139,14 @@ impl App {
     }
 
     fn drain_server_jobs(&mut self, tx: &mut Tx, bounded: bool, started: Instant) -> (bool, bool) {
-        // Snapshot channel before executing so newly enqueued work preserves strict next-poll FIFO
-        // without dirtying `Tracked<Jobs>` on poll.
+        // Snapshot channel before executing so newly enqueued work preserves strict next-poll FIFO.
         {
-            let jobs = rune::Tracked::untracked(&self.jobs);
-            if let Ok(first) = jobs.rx.try_recv() {
-                let mut q = jobs.server_pending.borrow_mut();
+            let srv = &self.jobs.server;
+            if let Ok(first) = srv.rx.try_recv() {
+                let mut q = srv.server_pending.borrow_mut();
                 q.push_back(first);
-                q.extend(jobs.rx.try_iter());
-            } else if jobs.server_pending.borrow().is_empty() {
+                q.extend(srv.rx.try_iter());
+            } else if srv.server_pending.borrow().is_empty() {
                 return (false, false);
             }
         }
@@ -138,7 +154,7 @@ impl App {
         let mut switched_with_more = false;
         loop {
             let (next, had_more) = {
-                let mut q = rune::Tracked::untracked(&self.jobs).server_pending.borrow_mut();
+                let mut q = self.jobs.server.server_pending.borrow_mut();
                 (q.pop_front(), !q.is_empty())
             };
             let Some(apply) = next else { break };
@@ -154,7 +170,7 @@ impl App {
                 break;
             }
         }
-        let more = switched_with_more || !rune::Tracked::untracked(&self.jobs).server_pending.borrow().is_empty();
+        let more = switched_with_more || !self.jobs.server.server_pending.borrow().is_empty();
         if more {
             tx.wake_after(Duration::ZERO);
         }
@@ -162,10 +178,9 @@ impl App {
     }
 
     fn drain_window_jobs(&mut self, tx: &mut Tx, bounded: bool, started: Instant) -> (bool, bool) {
-        // Snapshot before executing so callbacks invoking `self.later(...)` always land next poll,
-        // without dirtying `Tracked<Jobs>` on poll.
+        // Snapshot before executing so callbacks invoking `self.later(...)` always land next poll.
         let has_win = {
-            let jobs = rune::Tracked::untracked(&self.jobs);
+            let jobs = &self.jobs;
             if let Ok(first) = jobs.window_rx.try_recv() {
                 let mut q = jobs.window_pending.borrow_mut();
                 q.push_back(first);
@@ -180,7 +195,7 @@ impl App {
         }
         let mut ran = 0usize;
         loop {
-            let next = rune::Tracked::untracked(&self.jobs).window_pending.borrow_mut().pop_front();
+            let next = self.jobs.window_pending.borrow_mut().pop_front();
             let Some(apply) = next else { break };
             apply(self, tx);
             ran += 1;
@@ -188,7 +203,7 @@ impl App {
                 break;
             }
         }
-        let more = !rune::Tracked::untracked(&self.jobs).window_pending.borrow().is_empty();
+        let more = !self.jobs.window_pending.borrow().is_empty();
         if more {
             tx.wake_after(Duration::ZERO);
         }
@@ -208,7 +223,7 @@ impl App {
     pub(crate) fn poll_jobs(&mut self, tx: &mut Tx) -> bool {
         let bounded = !crate::headless() || crate::harness_writes();
         let started = Instant::now();
-        let prioritize_server = bounded && rune::Tracked::untracked(&self.jobs).server_next.replace(false);
+        let prioritize_server = bounded && self.jobs.server_next.replace(false);
         let mut any = if prioritize_server {
             let (srv_any, srv_more) = self.drain_server_jobs(tx, bounded, started);
             if srv_more {
@@ -217,14 +232,14 @@ impl App {
             } else {
                 let (win_any, win_more) = self.drain_window_jobs(tx, bounded, started);
                 if win_more {
-                    rune::Tracked::untracked(&self.jobs).server_next.set(true);
+                    self.jobs.server_next.set(true);
                 }
                 srv_any || win_any
             }
         } else {
             let (win_any, win_more) = self.drain_window_jobs(tx, bounded, started);
             if win_more {
-                rune::Tracked::untracked(&self.jobs).server_next.set(true);
+                self.jobs.server_next.set(true);
                 win_any
             } else {
                 let (srv_any, _) = self.drain_server_jobs(tx, bounded, started);
@@ -235,10 +250,10 @@ impl App {
         crate::connect::picker_reads::poll(self, now, tx);
         any |= crate::connect::picker_reads::sync_active(self, tx);
         // In headless mode (`!harness_writes()`), `job_after(Duration::ZERO, ...)` runs inline
-        // and pushes its reply straight into `self.jobs.rx`. Drain it once so the active
+        // and pushes its reply straight into `self.jobs.server.rx`. Drain it once so the active
         // directory's agents land in the same tick.
         if !bounded {
-            let inline: Vec<Apply> = self.jobs.rx.try_iter().collect();
+            let inline: Vec<Apply> = self.jobs.server.rx.try_iter().collect();
             if !inline.is_empty() {
                 any = true;
                 for apply in inline {

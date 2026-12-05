@@ -705,7 +705,7 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
         crate::windows::peer::set_waker(s, inbox_wake);
         // Home's provider tip waits for the default location's integrations (`home::tip`), which
         // are otherwise read only when Connect or Settings opens: with only the free models, read them now.
-        if !s.composer_ext.pickers.models.iter().any(|m| m.provider != "opencode") {
+        if !s.composer_ext.pickers.catalog.models.iter().any(|m| m.provider != "opencode") {
             s.sync_catalogs(None);
         }
         super::onboarding::first_launch(s, tx);

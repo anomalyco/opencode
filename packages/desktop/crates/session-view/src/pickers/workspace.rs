@@ -61,11 +61,12 @@ impl ConsoleGroup {
 /// provider's name is Console's display value (`<workspace> / OpenCode` today): it is shown as
 /// sent and never read to decide anything.
 pub fn console_provider_group(pk: &Pickers) -> Option<ConsoleGroup> {
-    let is_console = |id: &str| pk.provider_integrations.get(id).map(String::as_str) == Some(CONSOLE_INTEGRATION);
-    if !pk.providers.contains_key(CONSOLE_INTEGRATION) || !is_console(CONSOLE_INTEGRATION) {
+    let cat = &*pk.catalog;
+    let is_console = |id: &str| cat.provider_integrations.get(id).map(String::as_str) == Some(CONSOLE_INTEGRATION);
+    if !cat.providers.contains_key(CONSOLE_INTEGRATION) || !is_console(CONSOLE_INTEGRATION) {
         return None;
     }
-    let provider_ids = pk.providers.keys().filter(|id| is_console(id)).cloned().collect();
+    let provider_ids = cat.providers.keys().filter(|id| is_console(id)).cloned().collect();
     Some(ConsoleGroup { provider_ids })
 }
 

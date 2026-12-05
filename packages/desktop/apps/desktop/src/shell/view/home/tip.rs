@@ -49,7 +49,7 @@ pub fn dismiss(s: &mut App, tx: &mut Tx) {
 /// non-keyless model already confirms a connection), preventing a premature flash for Console/Go
 /// users while integrations are still loading.
 fn any_connection(s: &App) -> Option<bool> {
-    let models = &s.composer_ext.pickers.models;
+    let models = &s.composer_ext.pickers.catalog.models;
     let beyond_free = models.iter().any(|m| m.provider != "opencode");
     if beyond_free {
         return Some(true);

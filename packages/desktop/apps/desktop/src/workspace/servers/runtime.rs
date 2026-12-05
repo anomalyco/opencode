@@ -30,7 +30,7 @@ use rune::machine::Attempt;
 use rune::{Tracked, Tx};
 
 use super::half::{Listing, Meta};
-pub use super::half::{Boot, Checkout, CheckoutState, Half};
+pub use super::half::{Boot, Checkout, Half};
 use super::snap;
 use crate::windows::peer::{self, ServerPeer};
 use crate::{App, Route, Source};
@@ -450,6 +450,9 @@ struct RestoreCheckout<'a> {
 
 impl Drop for RestoreCheckout<'_> {
     fn drop(&mut self) {
+        if self.s.checkout.slot.active == self.back {
+            return;
+        }
         if self.run_snap && !std::thread::panicking() {
             snap::snap(self.s);
         }
@@ -478,7 +481,7 @@ fn with_server_inner<R>(s: &mut App, key: &ServerKey, run_snap: bool, f: impl Fn
     swap_to(s, key, false);
     set_current(key);
     peer::enter(s);
-    let mut guard = RestoreCheckout { s, back, run_snap };
+    let guard = RestoreCheckout { s, back, run_snap };
     let r = f(guard.s);
     drop(guard);
     Some(r)
@@ -486,8 +489,9 @@ fn with_server_inner<R>(s: &mut App, key: &ServerKey, run_snap: bool, f: impl Fn
 
 /// Moves the window's fields to `key`'s half (made for it when the window has none), parking the
 /// checked-out one. Nothing may be checked out of a peer. When `touch_old` is true (a permanent
-/// active-server switch), the parked half's whole `Tracked` cells (plus unjoined local cells) and
-/// `s.checkout.state` are bumped so view regions that read the previous server rebuild. Temporary
+/// active-server switch), the parked half's ten whole `Tracked` cells, outgoing `ServerData` cells
+/// (both unjoined `local` and joined `peer.vault`), and `s.checkout.state` are bumped so view
+/// regions that read the previous server rebuild. Temporary
 /// `with_server` swaps (`touch_old == false`) mutate only `s.checkout.slot`, leaving
 /// `s.checkout.state` untouched (unless a brand-new half was created).
 fn swap_to(s: &mut App, key: &ServerKey, touch_old: bool) {
@@ -539,7 +543,7 @@ fn new_half(s: &mut App, key: &ServerKey, adopt: bool) -> (Meta, Half) {
         source: Tracked::new(Source::Live { server, requests: None, writes: None, allow_send }),
         store, media: Tracked::default(), inbox: Tracked::default(), pages: Tracked::default(),
         opening: Tracked::default(), jobs: Default::default(), request_reads: Tracked::default(),
-        used: Tracked::default(), pickers: Default::default(), branches: Tracked::default(),
+        used: Tracked::default(), pickers: Tracked::default(), branches: Tracked::default(),
     })
 }
 

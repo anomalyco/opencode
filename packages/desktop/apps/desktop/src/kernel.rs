@@ -267,6 +267,8 @@ pub fn build() -> Kernel<App> {
         .register_slot(&crate::app::MATH)
         .register_slot(&crate::app::FRAMED)
         .register_slot(&crate::app::FIXTURE_SENDS)
+        .register_slot(&crate::app::AGENT_HOVER)
+        .register_slot(&crate::open_story::OPEN_DEMO)
         .register_slot(&crate::session_catalog::CATALOG)
         .register_slot(&crate::session::meta::flags::FLAGS)
         .register_slot(&crate::shell::view::sidebar::recent::HOVERED_HEADER)

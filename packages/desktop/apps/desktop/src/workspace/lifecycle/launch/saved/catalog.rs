@@ -34,7 +34,7 @@ const MODELS: usize = 16;
 
 /// Before the first frame of a window whose server answers after it: the saved catalog.
 pub(crate) fn restore(s: &mut App) {
-    if !s.persists() || !crate::servers::runtime::active(s).is_sidecar() || !s.composer_ext.pickers.models.is_empty() {
+    if !s.persists() || !crate::servers::runtime::active(s).is_sidecar() || !s.composer_ext.pickers.catalog.models.is_empty() {
         return;
     }
     let Some(saved) = crate::storage::json(GLOBAL, KEY).filter(|v| v["v"].as_u64() == Some(VERSION)) else { return };
@@ -52,7 +52,8 @@ pub(crate) fn restore(s: &mut App) {
 pub(crate) fn save(s: &App) {
     let own = crate::servers::runtime::active(s);
     let pickers = &s.composer_ext.pickers;
-    if !s.persists() || !own.is_sidecar() || s.launch.saved_list.is_some() || !matches!(s.launch.phase(own.as_str()), Some(super::super::Phase::Connected)) || pickers.models.is_empty() {
+    let catalog = &*pickers.catalog;
+    if !s.persists() || !own.is_sidecar() || s.launch.saved_list.is_some() || !matches!(s.launch.phase(own.as_str()), Some(super::super::Phase::Connected)) || catalog.models.is_empty() {
         return;
     }
     // The models on screen first: the open session's pick, the tabs' sessions', then what a new
@@ -70,15 +71,15 @@ pub(crate) fn save(s: &App) {
         }
     }
     pickers.fallback_model().into_iter().for_each(&mut want);
-    pickers.configured.iter().cloned().for_each(&mut want);
-    let mut agents: Vec<&String> = pickers.agent_models.keys().collect();
+    catalog.configured.iter().cloned().for_each(&mut want);
+    let mut agents: Vec<&String> = catalog.agent_models.keys().collect();
     agents.sort();
-    agents.into_iter().filter_map(|a| pickers.agent_models.get(a)).cloned().for_each(&mut want);
-    let paid = |m: &opencode_kit::model::Model| pickers.paid.contains(&m.key);
+    agents.into_iter().filter_map(|a| catalog.agent_models.get(a)).cloned().for_each(&mut want);
+    let paid = |m: &opencode_kit::model::Model| catalog.paid.contains(&m.key);
     let models: Vec<Value> = wanted
         .iter()
         .take(MODELS)
-        .filter_map(|m| pickers.models.iter().find(|x| x.id == m.id && x.provider == m.provider))
+        .filter_map(|m| catalog.models.iter().find(|x| x.id == m.id && x.provider == m.provider))
         .map(|m| {
             let mut v = json!({
                 "id": m.id,
@@ -89,7 +90,7 @@ pub(crate) fn save(s: &App) {
                 // whether its input does all that makes one of OpenCode's models free.
                 "cost": [{ "input": if paid(m) && !m.free { 1.0 } else { 0.0 }, "output": if paid(m) { 1.0 } else { 0.0 } }],
             });
-            if let Some(context) = pickers.limits.get(&m.key) {
+            if let Some(context) = catalog.limits.get(&m.key) {
                 v["limit"] = json!({ "context": context });
             }
             v
@@ -98,16 +99,16 @@ pub(crate) fn save(s: &App) {
     if models.is_empty() {
         return;
     }
-    let providers: Vec<Value> = pickers.provider_order.iter().map(|id| json!({ "id": id, "name": pickers.providers.get(id).unwrap_or(id) })).collect();
-    let agents: Vec<Value> = pickers
+    let providers: Vec<Value> = catalog.provider_order.iter().map(|id| json!({ "id": id, "name": catalog.providers.get(id).unwrap_or(id) })).collect();
+    let agents: Vec<Value> = catalog
         .agents
         .iter()
-        .map(|id| match pickers.agent_models.get(id) {
+        .map(|id| match catalog.agent_models.get(id) {
             Some(m) => json!({ "id": id, "model": { "id": m.id, "providerID": m.provider, "variant": m.variant } }),
             None => json!({ "id": id }),
         })
         .collect();
-    let config: Vec<Value> = pickers
+    let config: Vec<Value> = catalog
         .configured
         .iter()
         .map(|m| json!({ "type": "document", "info": { "model": { "providerID": m.provider, "model": m.id, "variant": m.variant } } }))

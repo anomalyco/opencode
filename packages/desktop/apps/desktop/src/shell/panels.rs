@@ -162,7 +162,7 @@ impl PanelsHost for App {
                 None => 0u8.hash(&mut h),
             }
         }
-        let pickers = Tracked::untracked(&self.composer_ext.pickers);
+        let pickers = self.composer_ext.pickers.catalog_untracked();
         (
             crate::plugin_host::surfaces_version(self),
             opencode_i18n::I18N.locale(),
@@ -654,7 +654,7 @@ fn plugin_watched_stamp(app: &App) -> u64 {
         stamp(slots.cell_id(&crate::plugin_host::services::app_meta::WINDOW_VISIBILITY), slots.version(&crate::plugin_host::services::app_meta::WINDOW_VISIBILITY)),
     ]
         .hash(&mut h);
-    let pickers = Tracked::untracked(&app.composer_ext.pickers);
+    let pickers = app.composer_ext.pickers.catalog_untracked();
     (pickers.models.len(), pickers.limits.len(), pickers.paid.len()).hash(&mut h);
     match Tracked::untracked(&app.source) {
         crate::Source::Live { server, .. } => (true, server.base.as_str()).hash(&mut h),

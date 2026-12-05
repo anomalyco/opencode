@@ -56,7 +56,7 @@ pub(crate) fn answered(s: &mut App, directory: String) {
     }
     // Retry empty model catalogs at most once per server on initial `DefaultDirectory` so a server
     // with zero configured models does not fire four catalog GETs on every reconnect.
-    if s.composer_ext.pickers.models.is_empty()
+    if s.composer_ext.pickers.catalog.models.is_empty()
         && s.kernel.slots.get_mut(&SERVER_DIRECTORIES).refreshed_empty.insert(server)
     {
         crate::connect::picker_reads::refresh(s);

@@ -472,7 +472,7 @@ pub(super) fn build_theme(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsR
 
 /// What the full model and provider catalog reads now, as a number (`Models.Changed`, `Dep::Models`).
 pub fn models_version(app: &App) -> u64 {
-    let p = &app.composer_ext.pickers;
+    let p = &app.composer_ext.pickers.catalog;
     let mut h = std::hash::DefaultHasher::new();
     (p.models.len(), p.limits.len(), p.paid.len(), p.providers.len()).hash(&mut h);
     for m in &p.models {
@@ -489,7 +489,7 @@ pub fn models_version(app: &App) -> u64 {
 
 /// What a model's record reads now, as a number.
 pub fn model_version(app: &App, provider: &str, model: &str) -> u64 {
-    let p = &app.composer_ext.pickers;
+    let p = &app.composer_ext.pickers.catalog;
     let key = format!("{provider}:{model}");
     let mut h = std::hash::DefaultHasher::new();
     (
@@ -511,7 +511,7 @@ pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> Js
             let mut h = std::hash::DefaultHasher::new();
             (
                 model_version(app, &provider, &model),
-                app.composer_ext.pickers.models.iter().any(|m| m.provider == provider),
+                app.composer_ext.pickers.catalog.models.iter().any(|m| m.provider == provider),
             )
                 .hash(&mut h);
             // Each server has its own catalog.
@@ -520,7 +520,7 @@ pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> Js
                 &format!("model:{}:{key}", server_id(crate::servers::runtime::active(app))),
                 h.finish(),
                 |ctx| {
-                    let p = &app.composer_ext.pickers;
+                    let p = &app.composer_ext.pickers.catalog;
                     let listed = p.models.iter().find(|m| m.provider == provider && m.id == model);
                     let provider_name = p
                         .providers
@@ -554,7 +554,7 @@ pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> Js
                 &format!("models:{}", server_id(crate::servers::runtime::active(app))),
                 ver,
                 |ctx| {
-                    let p = &app.composer_ext.pickers;
+                    let p = &app.composer_ext.pickers.catalog;
                     let infos = app.provider_infos(None).unwrap_or_default();
                     let entries: Vec<Val> = p
                         .models

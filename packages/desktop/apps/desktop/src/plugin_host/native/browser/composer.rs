@@ -72,6 +72,7 @@ pub fn composer(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> 
             let selection = app.selection();
             let found = app
                 .pickers()
+                .catalog
                 .models
                 .iter()
                 .find(|m| m.provider == selection.model.provider && m.id == selection.model.id);
@@ -169,6 +170,7 @@ pub fn composer(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> 
                 let known = s
                     .composer_ext
                     .pickers
+                    .catalog
                     .models
                     .iter()
                     .any(|m| m.provider == provider_id && m.id == model_id);
@@ -297,6 +299,7 @@ pub fn composer(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> 
             let Some(model) = app
                 .composer_ext
                 .pickers
+                .catalog
                 .models
                 .iter()
                 .find(|m| m.provider == selection.model.provider && m.id == selection.model.id)

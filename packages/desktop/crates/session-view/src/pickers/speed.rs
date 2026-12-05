@@ -33,7 +33,7 @@ pub(super) fn settle(models: &mut [Model]) {
 
 impl Pickers {
     fn model(&self, key: &str) -> Option<&Model> {
-        self.models.iter().find(|m| m.key == key)
+        self.catalog.models.iter().find(|m| m.key == key)
     }
 
     /// The model whose row stands for `key` in a list: itself, or the model it is a speed of.
@@ -54,7 +54,7 @@ impl Pickers {
     /// `orderedSpeeds`). None for a model with no other speed.
     pub fn speeds(&self, key: &str) -> Vec<(String, String)> {
         let base = self.standard_key(key);
-        let others: Vec<(&Model, &Speed)> = self.models.iter()
+        let others: Vec<(&Model, &Speed)> = self.catalog.models.iter()
             .filter_map(|m| m.speed.as_ref().filter(|s| format!("{}:{}", m.provider, s.base) == base).map(|s| (m, s)))
             .collect();
         if others.is_empty() {

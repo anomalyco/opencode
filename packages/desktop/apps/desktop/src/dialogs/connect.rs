@@ -148,7 +148,7 @@ impl ConnectHost for App {
     }
 
     fn models(&self) -> &[Model] {
-        &self.composer_ext.pickers.models
+        &self.composer_ext.pickers.catalog.models
     }
 
     fn load_providers(&mut self, list: &Value) {
@@ -173,7 +173,7 @@ impl ConnectHost for App {
     }
 
     fn apply_connected_model(&mut self, key: &str, variant: Option<&str>, scope: Option<&str>, tx: &mut Tx) {
-        let Some(m) = self.composer_ext.pickers.models.iter().find(|m| m.key == key).cloned() else { return };
+        let Some(m) = self.composer_ext.pickers.catalog.models.iter().find(|m| m.key == key).cloned() else { return };
         if scope.is_none() {
             self.close_settings();
             self.new_session(tx);
@@ -192,11 +192,11 @@ impl ConnectHost for App {
     }
 
     fn picker_reads(&self) -> &crate::connect::PickerReads {
-        &self.jobs.picker_reads
+        &self.jobs.server.picker_reads
     }
 
     fn picker_reads_mut(&mut self) -> &mut crate::connect::PickerReads {
-        &mut self.jobs.picker_reads
+        &mut self.jobs.server.picker_reads
     }
 
     fn before_dialog_open(&mut self) {
@@ -396,8 +396,8 @@ mod scenes {
 
     /// 25 models from Drive, the first of them picked.
     fn long_models(s: &mut App) {
-        s.composer_ext.pickers.models.retain(|m| m.provider != "drive");
-        s.composer_ext.pickers.models.extend((1..=25).map(|i| crate::pickers::Model {
+        s.composer_ext.pickers.catalog.models.retain(|m| m.provider != "drive");
+        s.composer_ext.pickers.catalog.models.extend((1..=25).map(|i| crate::pickers::Model {
             key: format!("drive:model-{i}"),
             id: format!("model-{i}"),
             provider: "drive".into(),
@@ -416,8 +416,8 @@ mod scenes {
 
     /// Single-provider models scene: keeps live Drive models when present, or seeds sample ones for fixture runs.
     fn single_models(s: &mut App) {
-        if !s.composer_ext.pickers.models.iter().any(|m| m.provider == "drive") {
-            s.composer_ext.pickers.models.extend([
+        if !s.composer_ext.pickers.catalog.models.iter().any(|m| m.provider == "drive") {
+            s.composer_ext.pickers.catalog.models.extend([
                 crate::pickers::Model { key: "drive:simulated".into(), id: "simulated".into(), provider: "drive".into(), group: "Drive".into(), name: "Drive Simulated".into(), variants: vec![], hidden: false, free: false, latest: false, inputs: vec![], tools: true, speed: None },
                 crate::pickers::Model { key: "drive:fast".into(), id: "fast".into(), provider: "drive".into(), group: "Drive".into(), name: "Drive Fast".into(), variants: vec![], hidden: false, free: false, latest: false, inputs: vec![], tools: true, speed: None },
             ]);
@@ -437,7 +437,7 @@ mod scenes {
                 ProviderInfo { id: "ws-anthropic".into(), name: "Acme / Anthropic".into(), integration: Some("opencode".into()) },
             ],
         );
-        s.composer_ext.pickers.models.extend([
+        s.composer_ext.pickers.catalog.models.extend([
             crate::pickers::Model { key: "ws-openai:gpt-5".into(), id: "gpt-5".into(), provider: "ws-openai".into(), group: "Acme / OpenAI".into(), name: "GPT-5".into(), variants: vec![], hidden: false, free: false, latest: false, inputs: vec![], tools: true, speed: None },
             crate::pickers::Model { key: "ws-anthropic:claude-sonnet".into(), id: "claude-sonnet".into(), provider: "ws-anthropic".into(), group: "Acme / Anthropic".into(), name: "Claude Sonnet".into(), variants: vec![], hidden: false, free: false, latest: false, inputs: vec![], tools: true, speed: None },
         ]);
@@ -556,8 +556,8 @@ mod scenes {
         }),
         ("unpaid-models", |s| {
             crate::scenes::open_scene(s);
-            s.composer_ext.pickers.provider_order = vec!["opencode".into()];
-            s.composer_ext.pickers.models = vec![
+            s.composer_ext.pickers.catalog.provider_order = vec!["opencode".into()];
+            s.composer_ext.pickers.catalog.models = vec![
                 crate::pickers::Model {
                     key: "opencode:big-pickle".into(),
                     id: "big-pickle".into(),
