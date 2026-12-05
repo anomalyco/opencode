@@ -592,6 +592,7 @@ export const make = Effect.gen(function* () {
     const hasPrevious = input.history.some((message) => message.type === "compaction" && message.status === "completed")
     const instruction = `${buildPrompt(hasPrevious, false, false)}\n\nDo not invoke any tools or modify any files. Output only the summary.`
     let task: Promise<{ text: string; response: Awaited<ReturnType<Peer["prompt"]>> }> | undefined
+    let compactionUsage: Awaited<ReturnType<Peer["prompt"]>>["usage"]
 
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
@@ -633,6 +634,7 @@ export const make = Effect.gen(function* () {
                   }).blocks
                   // A failed request may already have run tools, even if the agent never streamed text.
                   const response = await peer.prompt([...priorBlocks, { type: "text", text: instruction }])
+                  compactionUsage = response.usage
                   signal.throwIfAborted()
                   if (response.stopReason !== "end_turn")
                     throw new Error(`ACP compaction did not complete (${response.stopReason})`)
@@ -682,6 +684,14 @@ export const make = Effect.gen(function* () {
             inputID: input.inputID,
             error,
           })
+          if (compactionUsage != null) {
+            yield* bus.publish(SessionEvent.UsageRecorded, {
+              sessionID: input.sessionID,
+              source: "compaction",
+              cost: Money.USD.zero,
+              tokens: contextTokens(compactionUsage, undefined),
+            })
+          }
           return { status: "failed" as const, error, recoverable }
         }
         const tokens = contextTokens(result.value.response.usage, undefined)
