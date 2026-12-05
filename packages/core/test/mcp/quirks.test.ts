@@ -429,6 +429,7 @@ describe("MCP config boundary", () => {
     ["https://mcp.example.com/mcp?codemode=true", undefined, undefined],
     ["https://gmailmcp.googleapis.com/mcp", undefined, undefined],
     ["https://mcp.zohomcp.eu/mcp", undefined, undefined],
+    ["https://mcp.dropbox.com/mcp", undefined, undefined],
     ["http://127.0.0.1:3845/mcp", undefined, undefined],
   ] as const)("dials %s with codemode %s at %s", (url, codemode, dialed) => {
     expect(McpTarget.dialUrl(new URL(url), codemode)?.href).toBe(dialed)
