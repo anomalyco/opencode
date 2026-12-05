@@ -2806,8 +2806,9 @@ pub trait Read {
     /// `session.footer_cost` with whether the user's setting shows the session's cost in the prompt footer. For the
     /// built-in footer it answers `session.context_ring` with how this terminal can draw the context ring, and
     /// `session.context_ring.image.<percent>.<#rrggbbaa>` with the id of the ring image it has sent to the terminal
-    /// for a Unicode placeholder (a stopgap: that read sends the image). These are read-only: [`Host::set_setting`]
-    /// still refuses them. A change of any of them is a change of the host's own state ([`Changed::local`]).
+    /// for a Unicode placeholder, to the built-in footer only (a stopgap: that read sends the image). These are
+    /// read-only: [`Host::set_setting`] still refuses them. A change of any of them is a change of the host's own
+    /// state ([`Changed::local`]).
     fn setting(&self, _name: &str) -> Option<serde_json::Value> {
         None
     }

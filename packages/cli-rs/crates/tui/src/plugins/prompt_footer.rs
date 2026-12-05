@@ -12,8 +12,11 @@ use super::{hidden, kept};
 
 use crate::prelude::*;
 
+/// The footer's plugin ID; the host answers it reads it answers no other plugin.
+pub(crate) const ID: &str = "opencode.prompt.footer";
+
 pub fn plugin() -> abi::Plugin {
-    abi::Plugin { id: "opencode.prompt.footer", setup }
+    abi::Plugin { id: ID, setup }
 }
 
 const ROOT: &str = "footer";

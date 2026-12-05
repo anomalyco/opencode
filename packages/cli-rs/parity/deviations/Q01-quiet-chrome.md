@@ -100,8 +100,9 @@ session only: the home screen and the prompt box are as with it off. Delete this
     width (OSC 66) where the terminal takes it, kitty from 0.40, and kitty draws no placeholder inside one. A request
     is with OpenTUI's maintainers.
   - The footer learns an image's id by reading the setting `session.context_ring.image.<percent>.<#rrggbbaa>`, and
-    that read sends the image. It is a stopgap: the plugin interface has no way for a one-cell image node to ask the
-    host for a placeholder.
+    that read sends the image. The host answers it only to the built-in footer, which a call's scope names
+    (`Host::read_by`); any other plugin, an external one of the footer's ID included, reads nothing. It is a stopgap:
+    the plugin interface has no way for a one-cell image node to ask the host for a placeholder.
 - Reason: the quarters can be 12 points off; slices halve that, and the image shows the percent as it is.
 
 ## The vertical tabs can hide
