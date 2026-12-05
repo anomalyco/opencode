@@ -13,8 +13,9 @@ import { SessionStore } from "../store.js"
 import { permissionRequest } from "./output.js"
 
 /**
- * Checks an ACP permission request the way OpenCode's own tool for the same work would, so the user's rules,
- * external-directory approvals and saved "always" answers apply to Antigravity exactly as to native calls.
+ * Evaluates ACP permission requests emitted by Antigravity using OpenCode's native permission policy
+ * (rules, external-directory approvals, and saved "always" answers). Operations that Antigravity executes
+ * without requesting client permission remain governed by Antigravity's own permission and sandbox settings.
  */
 export const make = Effect.gen(function* () {
   const permission = yield* Permission.Service

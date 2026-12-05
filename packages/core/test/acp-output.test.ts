@@ -421,32 +421,81 @@ describe("ACP output translation", () => {
       files: [expect.objectContaining({ file: "src/a.ts", status: "modified", additions: 1, deletions: 1 })],
     })
     expect(
+      permissionRequest(
+        {
+          toolCallId: "edit-multi",
+          kind: "edit",
+          name: "replace_file_content",
+          locations: [{ path: "/repo/src/first.ts" }, { path: "/repo/src/target.ts" }],
+          rawInput: { TargetFile: "/repo/src/target.ts", TargetContent: "a\n", ReplacementContent: "b\n" },
+        },
+        "/repo",
+      ),
+    ).toEqual({
+      action: "edit",
+      paths: ["/repo/src/first.ts", "/repo/src/target.ts"],
+      files: [expect.objectContaining({ file: "src/target.ts", status: "modified", additions: 1, deletions: 1 })],
+    })
+    expect(
       permissionRequest({ toolCallId: "delete", kind: "delete", locations: [{ path: "/repo/a" }] }),
     ).toBeUndefined()
   })
 
-  test("answers with the agent's always option when once is missing and notes unsupported rejections", async () => {
+  test("never selects always options, cancels when once options are missing, and notes unsupported rejections", async () => {
     const completed: Array<{ text: string }> = []
     const asked: string[] = []
     const turn = output(
       () => {},
       async (request) => {
         asked.push(request.toolCall.toolCallId)
-        return request.toolCall.kind === "delete" ? "unsupported" : true
+        if (request.toolCall.kind === "delete") return "unsupported"
+        return request.toolCall.toolCallId !== "deny-only-always"
       },
       () => {},
       new AbortController().signal,
       { complete: (_id, _name, result) => completed.push(result) },
     )
-    const allowed = await turn.permission({
+    const onlyAlways = await turn.permission({
       sessionId: "s",
-      toolCall: { toolCallId: "run", kind: "execute", rawInput: { command: "ls" } },
+      toolCall: { toolCallId: "run-only-always", kind: "execute", rawInput: { command: "ls" } },
       options: [
         { kind: "allow_always", name: "Always", optionId: "always" },
         { kind: "reject_always", name: "Never", optionId: "never" },
       ],
     })
-    expect(allowed).toEqual({ outcome: { outcome: "selected", optionId: "always" } })
+    expect(onlyAlways).toEqual({ outcome: { outcome: "cancelled" } })
+
+    const allowAlwaysRejectOnce = await turn.permission({
+      sessionId: "s",
+      toolCall: { toolCallId: "run-reject-once", kind: "execute", rawInput: { command: "ls" } },
+      options: [
+        { kind: "allow_always", name: "Always", optionId: "always" },
+        { kind: "reject_once", name: "Reject", optionId: "no" },
+      ],
+    })
+    expect(allowAlwaysRejectOnce).toEqual({ outcome: { outcome: "selected", optionId: "no" } })
+
+    const onceAndAlways = await turn.permission({
+      sessionId: "s",
+      toolCall: { toolCallId: "run-once-and-always", kind: "execute", rawInput: { command: "ls" } },
+      options: [
+        { kind: "allow_always", name: "Always", optionId: "always" },
+        { kind: "allow_once", name: "Allow", optionId: "yes" },
+        { kind: "reject_always", name: "Never", optionId: "never" },
+        { kind: "reject_once", name: "Reject", optionId: "no" },
+      ],
+    })
+    expect(onceAndAlways).toEqual({ outcome: { outcome: "selected", optionId: "yes" } })
+
+    const denyOnlyAlways = await turn.permission({
+      sessionId: "s",
+      toolCall: { toolCallId: "deny-only-always", kind: "execute", rawInput: { command: "ls" } },
+      options: [
+        { kind: "allow_once", name: "Allow", optionId: "yes" },
+        { kind: "reject_always", name: "Never", optionId: "never" },
+      ],
+    })
+    expect(denyOnlyAlways).toEqual({ outcome: { outcome: "cancelled" } })
 
     const rejected = await turn.permission({
       sessionId: "s",
@@ -463,7 +512,7 @@ describe("ACP output translation", () => {
       status: "completed",
       rawOutput: { output: "denied" },
     })
-    expect(asked).toEqual(["run", "rm"])
+    expect(asked).toEqual(["run-once-and-always", "deny-only-always", "rm"])
     expect(completed.at(-1)?.text).toContain("no matching OpenCode permission")
   })
 

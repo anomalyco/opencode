@@ -119,7 +119,11 @@ The plugin skips registration where opencode cannot start local processes
   history if restoration fails before dispatch. It denies ACP permission requests
   and publishes `Compaction.Ended` only for a nonempty summary with an `end_turn`
   response. A failed request is not automatically retried; the previous history stays
-  available. The peer is closed and its mapping retired in either case.
+  available, and the peer is closed and its mapping retired in either case. When
+  automatic compaction fails with a recoverable ACP error (such as peer disconnect,
+  timeout, or a truncated/empty summary), OpenCode records `Compaction.Failed` and
+  continues promoting the waiting user prompt onto a fresh peer using bounded-history
+  rebuild; user cancellation and persistence/write failures still stop the turn.
 
 ## Session Mapping and Recovery
 
@@ -149,9 +153,11 @@ live in opencode's database, so an opencode restart can restore the same ACP ses
 
 ## Permissions, Cancellation, Errors
 
-- The agent's permission request is checked the way opencode's own tool for the same
-  work would check it, so rules, saved "always" answers and defaults apply exactly as
-  for native calls:
+- OpenCode evaluates permission requests emitted by Antigravity using its native
+  permission policy (rules, external-directory approvals, and saved "always" answers).
+  Operations that Antigravity executes without requesting client permission remain
+  governed by Antigravity's own permission and sandbox settings; OpenCode does not
+  act as a security sandbox for the external agent:
   - `execute` with a command in its raw input goes through the shell tool's checks:
     each subcommand against `shell` rules, directories it touches against
     `external_directory`, and "always" saved per command prefix. A command the scanner
@@ -163,8 +169,9 @@ live in opencode's database, so an opencode restart can restore the same ACP ses
   - `fetch` with a URL asks for `webfetch` on that URL.
   - Everything else (delete, move, other) is rejected without asking, and the tool's
     result says the action has no matching opencode permission.
-- When the agent offers no "once" option, its "always" option answers instead. opencode
-  still checks every request itself.
+- OpenCode owns persistent permission rules and only responds with `allow_once` or
+  `reject_once` (never `allow_always` or `reject_always`). When no matching single-use
+  option is offered, the request is cancelled (fail-closed).
 - `session.interrupt` aborts the request, sends ACP `session/cancel`, and records an
   aborted assistant. When the turn ends, any pending permission prompt is cancelled
   and the existing permission event tells clients to dismiss it.
@@ -226,6 +233,13 @@ results, remote ACP session IDs, raw peer errors, or credentials.
   runs at the turn boundary once `usage_update` reaches the configured ceiling.
 - Mid-turn steering is queued until the active ACP prompt finishes (or is cancelled
   by the user), because ACP v1 has no mid-turn steer RPC.
+- ACP elicitation (`clientCapabilities.elicitation`) is not advertised yet; on
+  `agy acp` 1.5.24, `ask_question` falls back to plain chat text, and any unmapped
+  permission requests fail closed (`cancelled`).
+- Default model selection (`Model.default()` and implicit agent/previous-model
+  fallback in `SessionRunnerModel`) excludes `antigravity` so subagents and
+  non-interactive callers cannot accidentally select an ACP model; users select
+  Antigravity explicitly on interactive sessions.
 
 ## Tests
 

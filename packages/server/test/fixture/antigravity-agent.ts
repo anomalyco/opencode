@@ -170,7 +170,9 @@ for await (const line of createInterface({ input: process.stdin })) {
             sessionId: state.sessionId,
             toolCall,
             options: [
+              { kind: "allow_always", name: "Always", optionId: "always" },
               { kind: "allow_once", name: "Allow", optionId: "yes" },
+              { kind: "reject_always", name: "Never", optionId: "never" },
               { kind: "reject_once", name: "Reject", optionId: "no" },
             ],
           },
@@ -194,7 +196,9 @@ for await (const line of createInterface({ input: process.stdin })) {
               locations: [{ path: join(process.cwd(), ".env") }],
             },
             options: [
+              { kind: "allow_always", name: "Always", optionId: "always" },
               { kind: "allow_once", name: "Allow", optionId: "yes" },
+              { kind: "reject_always", name: "Never", optionId: "never" },
               { kind: "reject_once", name: "Reject", optionId: "no" },
             ],
           },

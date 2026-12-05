@@ -263,7 +263,8 @@ export function permissionRequest(tool: ToolCallUpdate, cwd?: string) {
       : []
   if (!paths.length) return
   const targets = new Set(paths.map((file) => path.resolve(cwd ?? ".", file)))
-  if (typeof translated.input.path !== "string" || !targets.has(path.resolve(cwd ?? ".", translated.input.path))) return
+  const targetPath = translated.input.path
+  if (typeof targetPath !== "string" || !targets.has(path.resolve(cwd ?? ".", targetPath))) return
   if (tool.content?.some((item) => item.type === "diff" && !targets.has(path.resolve(cwd ?? ".", item.path)))) return
   if (tool.kind === "read") return { action: "read" as const, paths }
   const files = extractDiffs(tool.content, cwd)
@@ -274,7 +275,7 @@ export function permissionRequest(tool: ToolCallUpdate, cwd?: string) {
     files:
       files.length > 0 || typeof input.oldString !== "string" || typeof input.newString !== "string"
         ? files
-        : [fileDiff(relativeFile(paths[0]!, cwd), input.oldString, input.newString, "modified")],
+        : [fileDiff(relativeFile(targetPath, cwd), input.oldString, input.newString, "modified")],
   }
 }
 
@@ -498,13 +499,9 @@ export function output(
     async permission(request: RequestPermissionRequest) {
       if (signal.aborted) return cancelled()
       const options = request.options
-      // OpenCode checks every request itself, so an agent's "always" choice only stands in when "once" is missing.
-      const allow =
-        options.find((option) => option.kind === "allow_once") ??
-        options.find((option) => option.kind === "allow_always")
-      const reject =
-        options.find((option) => option.kind === "reject_once") ??
-        options.find((option) => option.kind === "reject_always")
+      // OpenCode owns persistent permission rules; never hand "always" decisions back to the agent.
+      const allow = options.find((option) => option.kind === "allow_once")
+      const reject = options.find((option) => option.kind === "reject_once")
       const entry = tool(request.toolCall)
       const translated = translateTool(entry.update)
       // A published tool call is immutable. Never approve a different operation under its ID.
