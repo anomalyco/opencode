@@ -27,9 +27,10 @@ export function serviceWorker(directory: string) {
         options.workbox = {
           ...options.workbox,
           navigateFallback: `${config.base}index.html`,
-          // Pairing links must reach the server so it can set the session cookie.
+          // Pairing links must reach the server so it can set the session cookie, and so must the sign-in callbacks
+          // of auth proxies in front of it (oauth2-proxy's `/oauth2/`, Cloudflare Access's `/cdn-cgi/`).
           navigateFallbackDenylist: [
-            new RegExp(`^${prefix}(?:api|auth)(?:/|$)`),
+            new RegExp(`^${prefix}(?:api|auth|oauth2|cdn-cgi)(?:/|$)`),
             new RegExp(`^${prefix}(?:_assets|assets)(?:/|$)`),
           ],
         }
