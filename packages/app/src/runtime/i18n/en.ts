@@ -697,6 +697,8 @@ export const dict = {
   "home.title": "Home",
   "home.projects": "Projects",
   "home.projects.all": "All projects",
+  "home.projects.search.placeholder": "Search projects",
+  "home.projects.search.noResults": "No projects found for {{query}}",
   "home.project.add": "Add project",
   "home.project.missing.title": "Project folder not found",
   "home.project.missing.description": "The folder for {{name}} no longer exists.",
