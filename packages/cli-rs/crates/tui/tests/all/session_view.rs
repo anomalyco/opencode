@@ -596,8 +596,8 @@ fn a_session_view_lets_go_of_its_settings_listeners() {
     assert_eq!(h.tui.settings.listener_count(), mounted);
 }
 
-/// A finished turn of 24 commands and an answer of `lines` paragraphs, summarized at Low verbosity, after `earlier`
-/// prompts, in the system theme, whose page background is transparent, and with no toast on screen.
+/// A finished turn of 24 commands and an answer of `lines` paragraphs, if any, summarized at Low verbosity, after
+/// `earlier` prompts, in the system theme, whose page background is transparent, and with no toast on screen.
 fn mount_tall(earlier: usize, lines: usize, theme: Value) -> Harness {
     let mut content: Vec<Value> = (0..24)
         .map(|index| {
@@ -613,7 +613,9 @@ fn mount_tall(earlier: usize, lines: usize, theme: Value) -> Harness {
             })
         })
         .collect();
-    content.push(json!({ "type": "text", "text": vec!["Tall answer"; lines].join("\n\n") }));
+    if lines > 0 {
+        content.push(json!({ "type": "text", "text": vec!["Tall answer"; lines].join("\n\n") }));
+    }
     let mut tall = vec![
         json!({
             "type": "assistant", "id": "assistant-tall", "agent": "build",
@@ -648,15 +650,23 @@ fn mount_tall(earlier: usize, lines: usize, theme: Value) -> Harness {
         TerminalColors { default_background: background, default_foreground: foreground, ..Default::default() };
     h.tui.theme.borrow_mut().palette(colors);
     h.tui.theme_changed();
-    h.wait_for("Tall answer");
+    h.wait_for(if lines > 0 { "Tall answer" } else { "Tall prompt" });
     h.wait_for("24 commands");
     h
 }
 
 /// Toggling the summary never moves it, wherever the view is: on the first line at the tail, where the window's start
 /// moves as the group opens, then a wheel step further down the screen each time. No position here clamps on closing.
+/// The one exception is a summary that ends the transcript: it opens at the bottom, still followed, and its header,
+/// ridden off the top, is pinned on the first line in that same frame.
 #[test]
 fn toggling_a_summary_never_moves_it() {
+    let h = mount_tall(48, 0, json!({ "name": "system" }));
+    let (x, y) = support::at(&h.app.text(), "+ 24 commands").unwrap();
+    h.app.click(x, y);
+    let text = h.app.render().text();
+    let pinned = text.lines().nth(1).is_some_and(|line| line.contains("− 24 commands") && line.ends_with('─'));
+    assert!(pinned && text.contains("tall step 23 output") && !text.contains("Jump to latest"), "{text}");
     let h = mount_tall(48, 9, json!({ "name": "system" }));
     for _ in 0..10 {
         let Some(at) = support::at(&h.app.text(), "+ 24 commands") else { return };
