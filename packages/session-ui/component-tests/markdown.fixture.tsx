@@ -6,7 +6,10 @@ import { Markdown } from "../src/components/markdown"
 import { preloadMarkdown } from "../src/components/markdown-cache"
 import { MarkdownProvider, type MarkdownLocalFileExists } from "../src/context/markdown"
 import { OpenCode } from "@opencode/client/promise"
+import { motionTuning } from "@opencode/ui/motion-tuning"
 import { readLocalImage } from "../../app/src/runtime/server/image"
+import type { MediaLimit, MediaPlacement } from "../src/media/experiment"
+import { TurnMediaGallery } from "../src/media/turn-gallery"
 
 export {
   getCachedMarkdown,
@@ -32,7 +35,22 @@ export async function mountMarkdown(options: {
   images?: boolean
   synchronousFiles?: boolean
   localFileExists?: MarkdownLocalFileExists
+  /** Turns the Media experiment on with this placement. Off, mentions show nothing. */
+  media?: MediaPlacement
+  /** How many files a gallery shows; all of them when omitted. */
+  mediaLimit?: MediaLimit
+  /** Files for a turn's gallery, shown under the Markdown. */
+  turnMedia?: string[]
 }) {
+  const knob = (id: string) => motionTuning.list().find((item) => item.id === id)!
+
+  // The placement first, so nothing mounted earlier shows media at the default placement in between.
+  if (options.media) motionTuning.set(knob("media.placement"), options.media)
+
+  motionTuning.set(knob("media.limit"), options.mediaLimit ?? "all")
+
+  motionTuning.set(knob("media.enabled"), !!options.media)
+
   if (options.cached) await preloadMarkdown(options.text, "markdown-test")
   const host = document.createElement("div")
   host.dataset.testid = "markdown-fixture"
@@ -75,7 +93,9 @@ export async function mountMarkdown(options: {
         >
           <MarkdownProvider
             readImage={(path, signal) =>
-              options.images ? readLocalImage(api, "C:/project", path, signal) : Promise.resolve(undefined)
+              options.images
+                ? readLocalImage(api, "C:/project", path, signal, { lookup: !!options.media })
+                : Promise.resolve(undefined)
             }
             localFileExists={(path) =>
               options.localFileExists?.(path) ??
@@ -89,6 +109,7 @@ export async function mountMarkdown(options: {
                 cacheKey={options.cached ? "markdown-test" : undefined}
                 deferUntilReady
               />
+              <Show when={options.turnMedia}>{(paths) => <TurnMediaGallery paths={paths()} />}</Show>
             </Show>
           </MarkdownProvider>
         </I18nProvider>
