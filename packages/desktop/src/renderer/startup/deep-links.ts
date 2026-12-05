@@ -1,20 +1,20 @@
 import type { ElectronAPI } from "../api-types"
 
-const deepLinkEvent = "opencode:deep-link"
+// Main holds links until a window takes them, so a window takes them when the app starts listening and again each
+// time main says more arrived. Only the first window to ask receives a link, and it never comes back on a reload.
+export function createDeepLinks(api: Pick<ElectronAPI, "takeDeepLinks" | "onDeepLink">) {
+  return (listener: (urls: string[]) => void) => {
+    const take = () =>
+      void api.takeDeepLinks().then(
+        (urls) => {
+          if (urls.length) listener(urls)
+        },
+        (error) => console.error("[deep-links] failed to take links", error),
+      )
 
-// Main sends each link to one renderer at a time and forgets it once acknowledged, so a reload or a new window
-// never handles it again.
-export function startDeepLinks(api: ElectronAPI) {
-  api.onDeepLink((delivery) => {
-    emitDeepLinks(delivery.urls)
-    api.acknowledgeDeepLinks(delivery.attempt)
-  })
-  api.readyDeepLinks()
-}
+    const stop = api.onDeepLink(take)
+    take()
 
-function emitDeepLinks(urls: string[]) {
-  if (urls.length === 0) return
-  window.__OPENCODE__ ??= {}
-  window.__OPENCODE__.deepLinks = [...(window.__OPENCODE__.deepLinks ?? []), ...urls]
-  window.dispatchEvent(new CustomEvent(deepLinkEvent, { detail: { urls } }))
+    return stop
+  }
 }

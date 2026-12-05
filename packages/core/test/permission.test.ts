@@ -1,14 +1,22 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Deferred, Effect, Fiber, Layer, Schema } from "effect"
 import { Agent } from "@opencode/core/agent"
+import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
+import { Document, Info } from "@opencode/schema/config"
+import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import path from "node:path"
 import { Bus } from "@opencode/core/bus"
+import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
+import { Machines } from "@opencode/core/machine/machines"
+import { Workspace } from "@opencode/core/workspace"
 import { Permission } from "@opencode/core/permission"
 import { PermissionTable } from "@opencode/core/permission/sql"
 import { PermissionSaved } from "@opencode/core/permission/saved"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -16,20 +24,44 @@ import { Session } from "@opencode/core/session"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { ShellParse } from "@opencode/core/shell/parse"
+import { Tool } from "@opencode/core/tool"
+import { Wildcard } from "@opencode/core/util/wildcard"
 import { eq } from "drizzle-orm"
 import { location } from "./fixture/location"
+import { makeWorker } from "./fixture/machine-worker"
 import { testEffect } from "./lib/effect"
 
 const current = Layer.succeed(
   Location.Service,
   Location.Service.of(location({ directory: AbsolutePath.make("/project") })),
 )
+const configTest = Config.testLayer()
 const it = testEffect(
-  AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, SessionStore.node, PermissionSaved.node, Agent.node, Permission.node]),
-    [Location.node.replace(current)],
+  Layer.merge(
+    AppNodeBuilder.build(
+      LayerNode.group([
+        Database.node,
+        Bus.node,
+        SessionStore.node,
+        PermissionSaved.node,
+        Agent.node,
+        PluginHooks.node,
+        Permission.node,
+      ]),
+      [Location.node.replace(current), Config.node.replace(configTest)],
+    ),
+    configTest,
   ),
 )
+
+const decodeConfig = Schema.decodeUnknownSync(Info)
+const setPolicies = (...policies: ConfigPolicy.Info[]) =>
+  Effect.gen(function* () {
+    const config = yield* Config.Test
+    yield* config.setEntries(
+      policies.length ? [new Document({ type: "document", info: decodeConfig({ policies }) })] : [],
+    )
+  })
 
 function setup(rules: Permission.Ruleset = [], sessionID = Session.ID.make("ses_test")) {
   return Effect.gen(function* () {
@@ -55,6 +87,7 @@ function setup(rules: Permission.Ruleset = [], sessionID = Session.ID.make("ses_
       .run()
       .pipe(Effect.orDie)
     yield* setRules(rules)
+    yield* setPolicies()
   })
 }
 
@@ -97,6 +130,141 @@ function waitForRequest(input: Partial<Permission.AssertInput> = {}) {
   })
 }
 
+test("Permission.site saves a web URL's site as written, and only the URL itself when its site isn't plain", () => {
+  expect(Permission.site("https://opencode.ai/docs/x?y#z")).toEqual(["https://opencode.ai", "https://opencode.ai/*"])
+  expect(Permission.site("HTTPS://OpenCode.ai:8443")).toEqual([
+    "HTTPS://OpenCode.ai:8443",
+    "HTTPS://OpenCode.ai:8443/*",
+  ])
+  // URL parsers end the site at a backslash, so this goes to evil.com.
+  expect(Permission.site("https://evil.com\\@opencode.ai/x")).toEqual(["https://evil.com", "https://evil.com/*"])
+  for (const url of ["https://opencode.ai@evil.com/x", "https://opencode.ai\t.evil.com/", "ftp://opencode.ai/x"])
+    expect(Permission.site(url)).toEqual([url])
+  for (const url of ["https://*/x", "https://*.com/x", "https://opencode.ai@evil.com/x?y"])
+    expect(Permission.site(url)).toEqual([])
+})
+
+describe("Permission.isActionDenied", () => {
+  const rule = (action: string, resource: string, effect: Permission.Rule["effect"]): Permission.Rule => ({
+    action,
+    resource,
+    effect,
+  })
+
+  test("never reports an action as denied when evaluate leaves a resource reachable", () => {
+    const cases = [
+      { action: "skill", witness: "any", rulesets: [[]] },
+      { action: "bash", witness: "abc", rulesets: [[rule("bash", "?", "deny")]] },
+      {
+        action: "skill",
+        witness: "browser",
+        rulesets: [[rule("skill", "*", "deny"), rule("skill", "browser", "ask")]],
+      },
+      {
+        action: "bash",
+        witness: "abcde",
+        rulesets: [[rule("bash", "*", "deny"), rule("bash", "ab*", "allow"), rule("bash", "ab?", "deny")]],
+      },
+      {
+        action: "skill",
+        witness: "browser",
+        rulesets: [[rule("skill", "*", "deny"), rule("skill", "browser", "deny")], [rule("skill", "browser", "allow")]],
+      },
+    ]
+
+    for (const item of cases) {
+      expect(Permission.evaluate(item.action, item.witness, ...item.rulesets).effect).not.toBe("deny")
+      expect(Permission.isActionDenied(item.action, ...item.rulesets)).toBe(false)
+    }
+  })
+
+  test("reports an action as denied when a blanket deny is only followed by narrow denies", () => {
+    const cases = [
+      {
+        action: "skill",
+        rules: [rule("skill", "*", "deny"), rule("browser", "*", "deny"), rule("skill", "browser", "deny")],
+      },
+      { action: "shell", rules: [rule("*", "*", "deny"), rule("shell", "git *", "deny")] },
+      { action: "skill", rules: [rule("skill", "browser", "allow"), rule("skill", "*", "deny")] },
+    ]
+
+    for (const item of cases) {
+      expect(Permission.isActionDenied(item.action, item.rules)).toBe(true)
+    }
+  })
+
+  test("composes override and fallback with sound algebraic laws", () => {
+    const base = Permission.Policy.fromRules([
+      rule("read", "*", "ask"),
+      rule("read", ".env", "deny"),
+      rule("read", "README.md", "allow"),
+    ])
+    const withSaved = Permission.Policy.fallback(base, Permission.Policy.fromRules([rule("read", "*", "allow")]))
+
+    // fallback settles ask, never overrides deny or allow
+    expect(Permission.Policy.evaluate(withSaved, "read", "src/index.ts").effect).toBe("allow")
+    expect(Permission.Policy.evaluate(withSaved, "read", ".env").effect).toBe("deny")
+    expect(Permission.Policy.evaluate(withSaved, "read", "README.md").effect).toBe("allow")
+
+    // evaluateAll follows the deny > ask > allow lattice
+    expect(Permission.Policy.evaluateAll(base, "read", ["README.md", "src/index.ts"])).toBe("ask")
+    expect(Permission.Policy.evaluateAll(base, "read", ["README.md", ".env"])).toBe("deny")
+    expect(Permission.Policy.evaluateAll(withSaved, "read", ["README.md", "src/index.ts"])).toBe("allow")
+
+    // fallback left/right identity & secondary denial reachability
+    const denyAll = Permission.Policy.fromRules([rule("*", "*", "deny")])
+    expect(
+      Permission.Policy.isActionDenied(Permission.Policy.fallback(Permission.Policy.empty, denyAll), "execute"),
+    ).toBe(true)
+    expect(
+      Permission.Policy.isActionDenied(
+        Permission.Policy.fallback(Permission.Policy.fromRules([rule("read", ".env", "deny")]), denyAll),
+        "read",
+      ),
+    ).toBe(true)
+
+    // universal wildcards (**, * *) behave like *
+    expect(Permission.Policy.isUniversalPattern("*")).toBe(true)
+    expect(Permission.Policy.isUniversalPattern("**")).toBe(true)
+    expect(Permission.Policy.isUniversalPattern("* *")).toBe(true)
+    expect(Permission.Policy.isUniversalPattern(" *")).toBe(false)
+    expect(Permission.Policy.isUniversalPattern("* **")).toBe(false)
+    expect(Permission.Policy.scopedRules(Permission.Policy.fromRules([rule("read", "**", "ask")]), "read")).toEqual([])
+
+    // hasDeny ignores overridden denies and unreachable fallback branches
+    expect(
+      Permission.Policy.hasDeny(
+        Permission.Policy.fromRules([rule("*", "*", "deny"), rule("shell", "*", "allow")]),
+        "shell",
+      ),
+    ).toBe(false)
+    expect(
+      Permission.Policy.hasDeny(
+        Permission.Policy.fallback(
+          Permission.Policy.fromRules([rule("shell", "*", "allow")]),
+          Permission.Policy.fromRules([rule("shell", "*", "deny")]),
+        ),
+        "shell",
+      ),
+    ).toBe(false)
+
+    // relevant does not put fallback.secondary after base, and scopedRules drops dead overridden scoped rules
+    const fallbackWithDeny = Permission.Policy.fallback(
+      Permission.Policy.fromRules([rule("read", ".env", "deny")]),
+      Permission.Policy.fromRules([rule("read", "*", "allow")]),
+    )
+    expect(Permission.evaluate("read", ".env", Permission.Policy.relevant(fallbackWithDeny, "read")).effect).toBe(
+      "deny",
+    )
+    expect(
+      Permission.Policy.scopedRules(
+        Permission.Policy.fromRules([rule("read", ".env", "deny"), rule("read", "*", "ask")]),
+        "read",
+      ),
+    ).toEqual([])
+  })
+})
+
 describe("Permission", () => {
   it.effect("returns the evaluated effect and only queues prompts", () =>
     Effect.gen(function* () {
@@ -110,6 +278,23 @@ describe("Permission", () => {
       yield* setRules([])
       expect(yield* service.ask(assertion())).toEqual({ id: Permission.ID.create("per_test"), effect: "ask" })
       expect(yield* service.get(Permission.ID.create("per_test"))).toBeDefined()
+    }),
+  )
+
+  it.effect("denies when Unattended is empty and an evaluate hook downgrades allow to ask", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "read", resource: "*", effect: "allow" }])
+      const hooks = yield* PluginHooks.Service
+      const service = yield* Permission.Service
+      yield* hooks.register("permission", "evaluate", (event) =>
+        Effect.sync(() => {
+          event.effect = "ask"
+        }),
+      )
+      const error = yield* service
+        .assert(assertion())
+        .pipe(Effect.provideService(Permission.Unattended, []), Effect.flip)
+      expect(error).toBeInstanceOf(Permission.BlockedError)
     }),
   )
 
@@ -179,6 +364,268 @@ describe("Permission", () => {
     expect(Permission.evaluate("external_directory", "C:/Users/x/proj/src/*", rules).effect).toBe("allow")
     expect(Permission.evaluate("external_directory", "C:/Users/x/other/*", rules).effect).toBe("ask")
   })
+
+  test("matches machine paths with the same rules as local paths", () => {
+    const allow = (resource: string): Permission.Ruleset => [{ action: "read", resource, effect: "allow" }]
+    const files = process.platform === "darwin" || process.platform === "win32"
+    expect(Permission.evaluate("read", "gpu:/work/a", allow("*")).effect).toBe("allow")
+    expect(Permission.evaluate("read", "gpu:/work/a", allow("**/work/*")).effect).toBe("allow")
+    expect(Permission.evaluate("read", "gpu:/work/a", allow("gpu:/work/*")).effect).toBe("allow")
+    expect(Permission.evaluate("read", "gpu:/work/a", allow("gpu:*")).effect).toBe("allow")
+    expect(Permission.evaluate("read", "cpu:/work/a", allow("gpu:/work/*")).effect).toBe("ask")
+    expect(Permission.evaluate("read", "/work/a", allow("gpu:/work/*")).effect).toBe("ask")
+    // The machine's name follows the same letter-case rule as the rest of a file rule.
+    expect(Permission.evaluate("read", "gpu:/work/a", allow("GPU:/work/*")).effect).toBe(files ? "allow" : "ask")
+    // A bare deny still reaches every machine.
+    expect(Permission.evaluate("edit", "gpu:/work/a", [{ action: "*", resource: "*", effect: "deny" }]).effect).toBe(
+      "deny",
+    )
+    // Local paths, drive letters included, match as before, and resources that are not files are untouched.
+    expect(Permission.evaluate("read", "/work/a", allow("*")).effect).toBe("allow")
+    expect(Permission.evaluate("read", "C:/work/a", allow("*")).effect).toBe("allow")
+    expect(Permission.evaluate("read", "C:\\work\\a", allow("C:/work/*")).effect).toBe("allow")
+    expect(Permission.evaluate("read", "C:/work/a", allow("**/work/*")).effect).toBe("allow")
+    expect(
+      Permission.evaluate("shell", "gpu:/bin/x", [{ action: "shell", resource: "*", effect: "allow" }]).effect,
+    ).toBe("allow")
+  })
+
+  test("matches file rules without case where file systems ignore it by default", () => {
+    const rules: Permission.Ruleset = [
+      { action: "*", resource: "*", effect: "allow" },
+      { action: "edit", resource: ".opencode/*", effect: "ask" },
+      { action: "read", resource: "*.env", effect: "deny" },
+      { action: "shell", resource: "git push*", effect: "ask" },
+    ]
+    const files = process.platform === "darwin" || process.platform === "win32"
+    expect(Permission.evaluate("edit", ".OPENCODE/plugins/guard.ts", rules).effect).toBe(files ? "ask" : "allow")
+    expect(Permission.evaluate("read", "Secrets.ENV", rules).effect).toBe(files ? "deny" : "allow")
+    // Commands and other resources keep their case outside Windows.
+    expect(Permission.evaluate("shell", "GIT PUSH origin dev", rules).effect).toBe(
+      process.platform === "win32" ? "ask" : "allow",
+    )
+    expect(Wildcard.match(".OPENCODE/x", ".opencode/*", true)).toBe(true)
+    expect(Wildcard.match(".OPENCODE/x", ".opencode/*", false)).toBe(false)
+    expect(Wildcard.match(".OPENCODE/x", ".opencode/*")).toBe(process.platform === "win32")
+  })
+
+  test("matches a Windows machine's file rules without case on any server", () => {
+    const rules: Permission.Ruleset = [
+      { action: "*", resource: "*", effect: "allow" },
+      { action: "read", resource: "win:C:/Windows/*", effect: "deny" },
+      { action: "read", resource: "win://server/share/*", effect: "deny" },
+      { action: "read", resource: "gpu:/work/*", effect: "deny" },
+    ]
+    expect(Permission.evaluate("read", "win:c:/windows/win.ini", rules).effect).toBe("deny")
+    expect(Permission.evaluate("read", "win://SERVER/Share/x", rules).effect).toBe("deny")
+    expect(Permission.evaluate("read", "win:\\\\SERVER\\Share\\x", rules).effect).toBe("deny")
+    // Local Windows paths match case-insensitively on any server platform.
+    const localWinRules: Permission.Ruleset = [
+      { action: "*", resource: "*", effect: "allow" },
+      { action: "read", resource: "C:/Users/Alice/*", effect: "deny" },
+      { action: "read", resource: "//server/share/*", effect: "deny" },
+    ]
+    expect(Permission.evaluate("read", "c:/users/alice/secret.txt", localWinRules).effect).toBe("deny")
+    expect(Permission.evaluate("read", "C:\\USERS\\ALICE\\secret.txt", localWinRules).effect).toBe("deny")
+    expect(Permission.evaluate("read", "//SERVER/Share/x", localWinRules).effect).toBe("deny")
+    expect(Permission.evaluate("read", "\\\\SERVER\\Share\\x", localWinRules).effect).toBe("deny")
+    // A POSIX machine's paths keep their case where this server's files do.
+    expect(Permission.evaluate("read", "gpu:/WORK/a", rules).effect).toBe(
+      process.platform === "darwin" || process.platform === "win32" ? "deny" : "allow",
+    )
+    // POSIX workspace sandboxes stay case-sensitive on every host; Windows sandboxes ignore case.
+    for (const action of ["read", "edit", "external_directory"] as const) {
+      const sandboxAllow: Permission.Ruleset = [{ action, resource: "wrk_abc:/workspace/secret/*", effect: "allow" }]
+      expect(Permission.evaluate(action, "wrk_abc:/workspace/secret/file", sandboxAllow).effect).toBe("allow")
+      expect(Permission.evaluate(action, "wrk_abc:/workspace/Secret/file", sandboxAllow).effect).toBe("ask")
+    }
+    expect(
+      Permission.evaluate("read", "wrk_abc:c:/windows/win.ini", [
+        { action: "read", resource: "wrk_abc:C:/Windows/*", effect: "deny" },
+      ]).effect,
+    ).toBe("deny")
+
+    const unprefixed = Permission.Policy.fromRules([{ action: "read", resource: "src/secret.ts", effect: "deny" }])
+    expect([
+      Permission.Policy.evaluate(unprefixed, "read", "src/SECRET.ts", { caseInsensitive: false }).effect,
+      Permission.Policy.evaluate(unprefixed, "read", "src/SECRET.ts", { caseInsensitive: true }).effect,
+    ]).toEqual(["ask", "deny"])
+
+    const machineRules = Permission.Policy.fromRules([
+      { action: "read", resource: "mac:/Users/x/.ssh/*", effect: "deny" },
+      { action: "read", resource: "box:/work/src/*", effect: "deny" },
+      { action: "read", resource: "box:/work/src/public/*", effect: "allow" },
+      { action: "read", resource: "mac:v2/public/*", effect: "allow" },
+    ])
+    const machineOptions: Permission.EvaluateOptions = {
+      caseInsensitive: false,
+      machineCaseInsensitive: (machine) => (machine === "mac" ? true : machine === "box" ? false : undefined),
+    }
+    expect([
+      Permission.Policy.evaluate(machineRules, "read", "mac:/Users/x/.SSH/id_rsa", machineOptions).effect,
+      Permission.Policy.evaluate(machineRules, "read", "box:/work/src/PUBLIC/secret.md", machineOptions).effect,
+      Permission.Policy.evaluate(machineRules, "read", "mac:v2/PUBLIC/secret.ts", machineOptions).effect,
+    ]).toEqual(["deny", "deny", "ask"])
+    expect([
+      Permission.ignoresCase("read", "mac:*", machineOptions),
+      Permission.ignoresCase("read", "box:*", machineOptions),
+      Permission.ignoresCase("read", "unknown:/work/a", machineOptions),
+    ]).toEqual([true, false, false])
+  })
+
+  it.effect("uses each paired machine's reported OS case-sensitivity across connects and transient disconnects", () =>
+    Effect.gen(function* () {
+      const bareLayer = AppNodeBuilder.build(
+        LayerNode.group([Database.node, Machines.node, PermissionSaved.node, Agent.node, Permission.node]),
+        [
+          Location.node.replace(current),
+          Environment.node.replace(Layer.succeed(Environment.Service, Environment.bare())),
+        ],
+      )
+      yield* Effect.gen(function* () {
+        yield* setup([
+          { action: "read", resource: "mac:/Users/x/.ssh/*", effect: "deny" },
+          { action: "read", resource: "box:/work/src/*", effect: "deny" },
+          { action: "read", resource: "box:/work/src/public/*", effect: "allow" },
+        ])
+        // Resolve Permission.Service before workers connect so dynamic lookup (not boot snapshot) is exercised.
+        const service = yield* Permission.Service
+        const machines = yield* Machines.Service
+        const pair = (name: string, os: "darwin" | "linux", home: string) =>
+          Effect.gen(function* () {
+            const id = yield* machines.add(name)
+            const worker = yield* makeWorker({ connect: (c) => machines.connect(id, c) }, undefined, { os, home })
+            yield* worker.restore
+            return worker
+          })
+        const macWorker = yield* pair("mac", "darwin", "/Users/x")
+        yield* pair("box", "linux", "/home/x")
+
+        expect((yield* service.ask(assertion({ resources: ["mac:/Users/x/.SSH/id_rsa"] }))).effect).toBe("deny")
+        yield* macWorker.cut
+        expect((yield* service.ask(assertion({ resources: ["mac:/Users/x/.SSH/id_rsa"] }))).effect).toBe("deny")
+        expect((yield* service.ask(assertion({ resources: ["box:/work/src/public/readme.md"] }))).effect).toBe("allow")
+        expect((yield* service.ask(assertion({ resources: ["box:/work/src/PUBLIC/secret.md"] }))).effect).toBe("deny")
+
+        const sandboxOpts = (options?: Environment.Driver["options"]) =>
+          Permission.evaluateOptions.pipe(
+            Effect.provideService(
+              Environment.Service,
+              Environment.workspace(Workspace.ID.make("wrk_1"), {
+                ...Environment.makeMemoryDriver(),
+                ...(options ? { options } : {}),
+              }),
+            ),
+          )
+        expect([
+          yield* sandboxOpts(),
+          yield* sandboxOpts({ path: path.win32 }),
+          yield* sandboxOpts({ caseInsensitive: true }),
+          yield* Permission.evaluateOptions.pipe(
+            Effect.provideService(
+              Location.Service,
+              Location.Service.of(
+                location({ directory: AbsolutePath.make("/work"), workspaceID: Workspace.ID.make("wrk_1") }),
+              ),
+            ),
+            Effect.provideService(
+              Environment.Service,
+              Environment.make(Environment.localID, Environment.makeMemoryDriver(), {
+                local: true,
+                caseInsensitive: true,
+              }),
+            ),
+          ),
+        ]).toEqual([
+          { caseInsensitive: false },
+          { caseInsensitive: true },
+          { caseInsensitive: true },
+          { caseInsensitive: false },
+        ])
+      }).pipe(Effect.provide(bareLayer))
+    }),
+  )
+
+  for (const action of ["read", "edit", "external_directory"]) {
+    it.effect(`asks for machine-specific ${action} rules`, () =>
+      Effect.gen(function* () {
+        yield* setup([
+          ...Agent.Info.default(Agent.ID.make("test")).permissions,
+          { action, resource: "gpu:*", effect: "ask" },
+        ])
+        const { service, fiber, request } = yield* waitForRequest({ action, resources: ["gpu:/work/a"] })
+        expect(request.resources).toEqual(["gpu:/work/a"])
+        expect(yield* service.list()).toHaveLength(1)
+        yield* service.reply({ requestID: request.id, reply: "once" })
+        yield* Fiber.join(fiber)
+      }),
+    )
+
+    it.effect(`refuses machine-specific ${action} rules`, () =>
+      Effect.gen(function* () {
+        yield* setup([
+          ...Agent.Info.default(Agent.ID.make("test")).permissions,
+          { action, resource: "gpu:*", effect: "deny" },
+        ])
+        const service = yield* Permission.Service
+        expect(
+          yield* service.assert(assertion({ action, resources: ["gpu:/work/a"] })).pipe(Effect.flip),
+        ).toBeInstanceOf(Permission.BlockedError)
+        expect(yield* service.list()).toEqual([])
+      }),
+    )
+  }
+
+  it.effect("applies default environment-file exceptions equally to local and machine paths", () =>
+    Effect.gen(function* () {
+      yield* setup(Agent.Info.default(Agent.ID.make("test")).permissions)
+      const service = yield* Permission.Service
+      for (const prefix of ["", "gpu:/work/"]) {
+        expect(yield* service.ask(assertion({ resources: [`${prefix}.env.production`] }))).toMatchObject({
+          effect: "ask",
+        })
+        yield* service.reply({ requestID: Permission.ID.create("per_test"), reply: "once" })
+        expect(yield* service.ask(assertion({ resources: [`${prefix}.env.example`] }))).toMatchObject({
+          effect: "allow",
+        })
+      }
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
+  for (const [action, resource] of [
+    ["edit", "gpu:/work/a"],
+    ["shell", "pwd"],
+  ])
+    it.effect(`preserves global ${action} asks and denies`, () =>
+      Effect.gen(function* () {
+        yield* setup([
+          ...Agent.Info.default(Agent.ID.make("test")).permissions,
+          { action, resource: "*", effect: "ask" },
+        ])
+        const { service, fiber, request } = yield* waitForRequest({ action, resources: [resource] })
+        expect(request.action).toBe(action)
+        yield* service.reply({ requestID: request.id, reply: "once" })
+        yield* Fiber.join(fiber)
+        yield* setRules([{ action, resource: "*", effect: "deny" }])
+        expect(yield* service.assert(assertion({ action, resources: [resource] })).pipe(Effect.flip)).toBeInstanceOf(
+          Permission.BlockedError,
+        )
+      }),
+    )
+
+  it.effect("applies saved broad approvals to machine paths with normal configured deny precedence", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "read", resource: "gpu:*", effect: "ask" }])
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "read", resources: ["*"] })
+      const service = yield* Permission.Service
+      expect(yield* service.ask(assertion({ resources: ["gpu:/work/a"] }))).toMatchObject({ effect: "allow" })
+      yield* setRules([{ action: "read", resource: "gpu:*", effect: "deny" }])
+      expect(yield* service.ask(assertion({ resources: ["gpu:/work/a"] }))).toMatchObject({ effect: "deny" })
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
 
   it.effect("allows managed output reads without granting external directory access", () =>
     Effect.gen(function* () {
@@ -320,6 +767,37 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("shows a nested call's request on its parent's row until the scope closes", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const source = { type: "tool" as const, messageID: "msg_test", id: "call_child" }
+      const ask = (id: string) => service.ask(assertion({ id: Permission.ID.create(id), source }))
+      yield* service
+        .nested(Tool.CallID.make("call_child"), Tool.CallID.make("call_parent"))
+        .pipe(Effect.andThen(ask("per_nested")), Effect.scoped)
+      yield* ask("per_after")
+      expect((yield* service.get(Permission.ID.create("per_nested")))?.source).toEqual({ ...source, id: "call_parent" })
+      expect((yield* service.get(Permission.ID.create("per_after")))?.source).toEqual(source)
+    }),
+  )
+
+  it.effect("shows a call nested two deep on the outermost call's row", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const source = { type: "tool" as const, messageID: "msg_test", id: "call_grandchild" }
+      yield* service
+        .nested(Tool.CallID.make("call_child"), Tool.CallID.make("call_parent"))
+        .pipe(
+          Effect.andThen(service.nested(Tool.CallID.make("call_grandchild"), Tool.CallID.make("call_child"))),
+          Effect.andThen(service.ask(assertion({ id: Permission.ID.create("per_deep"), source }))),
+          Effect.scoped,
+        )
+      expect((yield* service.get(Permission.ID.create("per_deep")))?.source).toEqual({ ...source, id: "call_parent" })
+    }),
+  )
+
   it.effect("drops undefined metadata values so pending requests encode as JSON", () =>
     Effect.gen(function* () {
       yield* setup()
@@ -327,9 +805,18 @@ describe("Permission", () => {
       const { service, request } = yield* waitForRequest({
         action: "glob",
         resources: ["/project"],
-        metadata: { root: "/project", path: undefined, hidden: undefined, limit: undefined },
+        metadata: {
+          root: "/project",
+          path: undefined,
+          hidden: undefined,
+          limit: undefined,
+          trigger: { type: "at", at: "2026-11-25T12:00:00.000Z", tz: undefined },
+        },
       })
-      expect(request.metadata).toStrictEqual({ root: "/project" })
+      expect(request.metadata).toStrictEqual({
+        root: "/project",
+        trigger: { type: "at", at: "2026-11-25T12:00:00.000Z" },
+      })
       expect(yield* service.forSession(request.sessionID)).toEqual([request])
       // HttpApi encodes JSON success bodies through Schema.toCodecJson, which rejects undefined values in Unknown.
       const encode = Schema.encodeEffect(Schema.toCodecJson(Schema.Struct({ data: Schema.Array(Permission.Request) })))
@@ -340,10 +827,31 @@ describe("Permission", () => {
             sessionID: request.sessionID,
             action: "glob",
             resources: ["/project"],
-            metadata: { root: "/project" },
+            metadata: {
+              root: "/project",
+              trigger: { type: "at", at: "2026-11-25T12:00:00.000Z" },
+            },
           },
         ],
       })
+    }),
+  )
+
+  it.effect("rejects a duplicate pending request ID without replacing the original", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const first = yield* service.ask(assertion({ id: Permission.ID.create("per_duplicate") }))
+      expect(first).toEqual({ id: Permission.ID.create("per_duplicate"), effect: "ask" })
+      const duplicate = yield* Effect.flip(service.ask(assertion({ id: Permission.ID.create("per_duplicate") })))
+      expect(duplicate).toMatchObject({
+        _tag: "Permission.AlreadyExistsError",
+        requestID: "per_duplicate",
+      })
+      expect((yield* service.list()).map((request) => request.id)).toEqual([Permission.ID.create("per_duplicate")])
+      expect((yield* service.get(Permission.ID.create("per_duplicate")))?.id).toBe(
+        Permission.ID.create("per_duplicate"),
+      )
     }),
   )
 
@@ -362,6 +870,25 @@ describe("Permission", () => {
           ),
         ).toBe(true)
       expect(yield* service.list()).toEqual([])
+    }),
+  )
+
+  it.effect("rejects sibling requests in the same step and leaves another step's request pending", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const ask = (call: string, messageID: string) =>
+        service.ask(
+          assertion({
+            id: Permission.ID.create(`per_${call}`),
+            source: { type: "tool", messageID, id: `call_${call}` },
+          }),
+        )
+      const first = yield* ask("first", "msg_one")
+      yield* ask("sibling", "msg_one")
+      const other = yield* ask("other", "msg_two")
+      yield* service.reply({ requestID: first.id, reply: "reject" })
+      expect((yield* service.list()).map((request) => request.id)).toEqual([other.id])
     }),
   )
 
@@ -764,10 +1291,7 @@ describe("shell scanner permission impact", () => {
       name: "assignment redirect prefix",
       shell: "bash",
       command: "FOO=bar > output; printf done",
-      grants: [
-        ["printf *"],
-        ["FOO=bar > *", "printf *"],
-      ],
+      grants: [["printf *"], ["FOO=bar > *", "printf *"]],
       repeat: [
         ["ask", "allow"],
         ["ask", "allow"],
@@ -779,10 +1303,7 @@ describe("shell scanner permission impact", () => {
       name: "PowerShell method prefix",
       shell: "pwsh",
       command: '[IO.File]::Delete("C:\\first")',
-      grants: [
-        ["[IO.File]::Delete(*"],
-        ["[IO.File]::Delete(*"],
-      ],
+      grants: [["[IO.File]::Delete(*"], ["[IO.File]::Delete(*"]],
       repeat: [
         ["allow", "allow"],
         ["allow", "allow"],
@@ -840,4 +1361,136 @@ describe("shell scanner permission impact", () => {
       }),
     )
   }
+
+  it.live("experimental.tool.auto deny requires a fresh decision and cannot be saved or auto-settled", () =>
+    Effect.gen(function* () {
+      yield* setup([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "read", resource: ".env", effect: "ask" },
+      ])
+      const service = yield* Permission.Service
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "shell", resources: ["git push *"] })
+      yield* setPolicies(
+        { action: "tool.use", resource: "shell:git push --force*", effect: "deny" },
+        { action: "tool.use", resource: "shell:git *", effect: "allow" },
+        { action: "experimental.tool.auto", resource: "shell:git push *", effect: "deny" },
+        { action: "experimental.tool.auto", resource: "shell:git push --dry-run*", effect: "allow" },
+      )
+
+      // Allowed exception lifts experimental.tool.auto deny.
+      expect((yield* service.ask(assertion({ action: "shell", resources: ["git push --dry-run"] }))).effect).toBe(
+        "allow",
+      )
+      // Earlier tool.use deny is never weakened by a later experimental.tool.auto deny.
+      yield* setPolicies(
+        { action: "tool.use", resource: "shell:git push --force*", effect: "deny" },
+        { action: "experimental.tool.auto", resource: "shell:git push *", effect: "deny" },
+        { action: "experimental.tool.auto", resource: "shell:git push --dry-run*", effect: "allow" },
+        { action: "tool.use", resource: "shell:git push origin*", effect: "allow" },
+      )
+      expect((yield* service.ask(assertion({ action: "shell", resources: ["git push --force"] }))).effect).toBe("deny")
+
+      // Matching command forces a required ask with save stripped, ignoring saved approvals.
+      const asked = yield* service.ask(
+        assertion({
+          id: Permission.ID.create("per_req"),
+          action: "shell",
+          resources: ["git push origin main"],
+          save: ["git push *"],
+        }),
+      )
+      expect(asked.effect).toBe("ask")
+      const pending = yield* service.get(Permission.ID.create("per_req"))
+      expect(pending?.metadata?.required).toBe(true)
+      expect(pending?.save).toBeUndefined()
+
+      // Required asks are not settled by another request's Always allow batch.
+      const other = yield* service.ask(
+        assertion({ id: Permission.ID.create("per_other"), action: "read", resources: [".env"], save: ["*"] }),
+      )
+      yield* service.reply({ requestID: other.id, reply: "always" })
+      expect(yield* service.get(Permission.ID.create("per_req"))).toBeDefined()
+      yield* service.reply({ requestID: asked.id, reply: "once" })
+
+      // assertNotDenied only checks hard denies; Unattended still blocks required calls.
+      yield* service.assertNotDenied(assertion({ action: "shell", resources: ["git push origin main"] }))
+      const unattended = yield* service
+        .ask(assertion({ action: "shell", resources: ["git push origin main"] }))
+        .pipe(Effect.provideService(Permission.Unattended, [{ action: "*", resource: "*", effect: "allow" }]))
+      expect(unattended.effect).toBe("deny")
+
+      // Unanalyzable shell commands also require approval when a shell experimental.tool.auto deny exists.
+      const opaque = yield* service.ask(
+        assertion({
+          id: Permission.ID.create("per_opaque"),
+          action: "shell",
+          resources: ["eval $CMD"],
+          metadata: { reason: "dynamic command" },
+        }),
+      )
+      expect(opaque.effect).toBe("ask")
+      expect((yield* service.get(Permission.ID.create("per_opaque")))?.metadata?.required).toBe(true)
+      yield* service.reply({ requestID: opaque.id, reply: "once" })
+
+      // Unanalyzable shell commands also require approval when only a shell deny policy exists.
+      yield* setPolicies({ action: "tool.use", resource: "shell:rm -rf *", effect: "deny" })
+      const opaqueDeny = yield* service.ask(
+        assertion({
+          id: Permission.ID.create("per_opaque_deny"),
+          action: "shell",
+          resources: ["eval $CMD"],
+          metadata: { reason: "dynamic command" },
+        }),
+      )
+      expect(opaqueDeny.effect).toBe("ask")
+      expect((yield* service.get(Permission.ID.create("per_opaque_deny")))?.metadata?.required).toBe(true)
+      yield* service.reply({ requestID: opaqueDeny.id, reply: "once" })
+
+      // A later broad allow lifts earlier shell denies for opaque commands too.
+      yield* setPolicies(
+        { action: "tool.use", resource: "shell:rm -rf *", effect: "deny" },
+        { action: "tool.use", resource: "shell:*", effect: "allow" },
+      )
+      expect(
+        (yield* service.ask(
+          assertion({ action: "shell", resources: ["eval $CMD"], metadata: { reason: "dynamic command" } }),
+        )).effect,
+      ).toBe("allow")
+    }),
+  )
+
+  it.live("experimental.permission.save deny blocks saving and saved replays without prompting allowed tools", () =>
+    Effect.gen(function* () {
+      yield* setup([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "shell", resource: "*", effect: "ask" },
+        { action: "external_directory", resource: "*", effect: "ask" },
+      ])
+      const service = yield* Permission.Service
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "shell", resources: ["ls *"] })
+      yield* saved.add({ projectID: Project.ID.global, action: "external_directory", resources: ["/other/*"] })
+      yield* setPolicies(
+        { action: "experimental.permission.save", resource: "*", effect: "deny" },
+        { action: "experimental.permission.save", resource: "external_directory:*", effect: "allow" },
+      )
+
+      // Already-allowed tools stay allowed silently.
+      expect((yield* service.ask(assertion({ action: "read", resources: ["src/index.ts"] }))).effect).toBe("allow")
+      // Scoped allow lets external_directory keep its saved replay.
+      expect(
+        (yield* service.ask(assertion({ action: "external_directory", resources: ["/other/file.ts"] }))).effect,
+      ).toBe("allow")
+      // Denied shell ignores prior saved approval and strips save, without marking required.
+      const asked = yield* service.ask(
+        assertion({ id: Permission.ID.create("per_nosave"), action: "shell", resources: ["ls -la"], save: ["ls *"] }),
+      )
+      expect(asked.effect).toBe("ask")
+      const pending = yield* service.get(Permission.ID.create("per_nosave"))
+      expect(pending?.save).toBeUndefined()
+      expect(pending?.metadata?.required).toBeUndefined()
+      yield* service.reply({ requestID: asked.id, reply: "once" })
+    }),
+  )
 })

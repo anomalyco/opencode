@@ -1,11 +1,12 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { ai, Message } from "../../src/effect.js"
-import { LLMClient } from "../../src/route/client.js"
-import { Anthropic, GoogleVertexMessages } from "../../src/providers/index.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
+import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { testEffect } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 for (const fixture of [
   {
@@ -37,6 +38,40 @@ for (const fixture of [
     usage: { iterations: [{ type: "message" }] },
     expected: { inputTokens: undefined, outputTokens: undefined, totalTokens: undefined, contextTokens: undefined },
   },
+  {
+    name: "server-side fallback keeps billed totals and reports answering attempt contextTokens",
+    usage: {
+      input_tokens: 150,
+      output_tokens: 220,
+      cache_read_input_tokens: 180_000,
+      cache_creation_input_tokens: 500,
+      iterations: [
+        {
+          type: "message",
+          input_tokens: 100,
+          cache_read_input_tokens: 90_000,
+          cache_creation_input_tokens: 500,
+          output_tokens: 20,
+        },
+        {
+          type: "fallback_message",
+          input_tokens: 50,
+          cache_read_input_tokens: 90_000,
+          cache_creation_input_tokens: 0,
+          output_tokens: 200,
+        },
+      ],
+    },
+    expected: {
+      inputTokens: 180_650,
+      nonCachedInputTokens: 150,
+      cacheReadInputTokens: 180_000,
+      cacheWriteInputTokens: 500,
+      outputTokens: 220,
+      totalTokens: 180_870,
+      contextTokens: 90_050,
+    },
+  },
 ]) {
   testEffect(
     fixedResponse(
@@ -48,9 +83,9 @@ for (const fixture of [
     ),
   ).effect(fixture.name, () =>
     Effect.gen(function* () {
-      const result = yield* LLMClient.generate(
+      const result = yield* ai.generate(
         ai.request({
-          model: Anthropic.configure({ apiKey: "test" }).model("claude-opus-4-6"),
+          model: Anthropic.anthropic({ apiKey: "test" }).model("claude-opus-4-6"),
           prompt: "hello",
         }),
       )
@@ -59,9 +94,72 @@ for (const fixture of [
   )
 }
 
+testEffect(
+  fixedResponse(
+    sseEvents(
+      {
+        type: "message_start",
+        message: {
+          usage: {
+            input_tokens: 100,
+            cache_read_input_tokens: 90_000,
+            cache_creation_input_tokens: 500,
+            output_tokens: 0,
+          },
+        },
+      },
+      {
+        type: "message_delta",
+        delta: { stop_reason: "end_turn" },
+        usage: {
+          input_tokens: 150,
+          output_tokens: 220,
+          cache_read_input_tokens: 180_000,
+          cache_creation_input_tokens: 500,
+          iterations: [
+            {
+              type: "message",
+              input_tokens: 100,
+              cache_read_input_tokens: 90_000,
+              cache_creation_input_tokens: 500,
+              output_tokens: 20,
+            },
+            {
+              type: "fallback_message",
+              input_tokens: 50,
+              cache_read_input_tokens: 90_000,
+              cache_creation_input_tokens: 0,
+              output_tokens: 200,
+            },
+          ],
+        },
+      },
+      { type: "message_stop" },
+    ),
+  ),
+).effect("streaming server-side fallback merges message_start usage with message_delta iterations", () =>
+  Effect.gen(function* () {
+    const result = yield* ai.generate(
+      ai.request({
+        model: Anthropic.anthropic({ apiKey: "test" }).model("claude-opus-4-6"),
+        prompt: "hello",
+      }),
+    )
+    expect(result.usage).toMatchObject({
+      inputTokens: 180_650,
+      nonCachedInputTokens: 150,
+      cacheReadInputTokens: 180_000,
+      cacheWriteInputTokens: 500,
+      outputTokens: 220,
+      totalTokens: 180_870,
+      contextTokens: 90_050,
+    })
+  }),
+)
+
 for (const model of [
-  Anthropic.configure({ apiKey: "test" }).model("claude-opus-4-6"),
-  GoogleVertexMessages.configure({ accessToken: "test", project: "test" }).model("claude-opus-4-6"),
+  Anthropic.anthropic({ apiKey: "test" }).model("claude-opus-4-6"),
+  GoogleVertex.googleVertex({ accessToken: "test", project: "test" }).model("claude-opus-4-6", { api: "messages" }),
 ]) {
   for (const summary of ["Summary of the conversation", null]) {
     const block = { type: "compaction", content: summary }
@@ -116,8 +214,8 @@ for (const model of [
           const request = ai.request({
             model,
             prompt: "hello",
-            headers: { "anthropic-beta": "existing-beta" },
-            providerOptions: {
+            http: { headers: { "anthropic-beta": "existing-beta" } },
+            native: {
               contextManagement: {
                 edits: [
                   {
@@ -129,8 +227,8 @@ for (const model of [
               },
             },
           })
-          const first = yield* LLMClient.generate(request)
-          expect(first.finishReason.raw).toBe("compaction")
+          const first = yield* generateResponse(request)
+          expect(first.finish.raw).toBe("compaction")
           expect(first.message.content).toEqual([{ type: "compaction", provider: model.provider, text: summary }])
           expect(first.text).toBe("")
           expect(first.usage?.inputTokens).toBe(51010)
@@ -139,9 +237,9 @@ for (const model of [
           expect(first.usage?.contextTokens).toBe(1000)
           const codec = Schema.fromJsonString(Message)
           const message = Schema.decodeSync(codec)(Schema.encodeSync(codec)(first.message))
-          yield* LLMClient.generate({
+          yield* ai.generate({
             ...request,
-            providerOptions: {},
+            native: {},
             messages: [...request.messages, message, Message.user("continue")],
           })
         }),
@@ -161,9 +259,11 @@ for (const events of [
     `rejects malformed compaction lifecycle: ${JSON.stringify(events)}`,
     () =>
       Effect.gen(function* () {
-        const error = yield* LLMClient.generate(
-          ai.request({ model: Anthropic.configure({ apiKey: "test" }).model("claude-opus-4-6"), prompt: "hello" }),
-        ).pipe(Effect.flip)
+        const error = yield* ai
+          .generate(
+            ai.request({ model: Anthropic.anthropic({ apiKey: "test" }).model("claude-opus-4-6"), prompt: "hello" }),
+          )
+          .pipe(Effect.flip)
         expect(error.reason._tag).toBe("InvalidProviderOutput")
         expect(error.reason.http?.status).toBe(200)
       }),

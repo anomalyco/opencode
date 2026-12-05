@@ -27,8 +27,8 @@ import {
   type ComposerInteractionState,
   type ComposerSavedDraft,
 } from "../suggestions/machine"
-import { getCursorPosition, setCursorPosition } from "./dom"
-import { clonePrompt, isAttachment, promptLength } from "../prompt-parts"
+import { getCursorPosition, setCursorPosition, setSelectionRange } from "./dom"
+import { clonePrompt, insertAttachmentMention, isAttachment, promptLength } from "../prompt-parts"
 import type { ComposerDelivery, ComposerQueue } from "../adapter"
 import { isCommentItem } from "../state"
 import { createQuoteCommentController, type QuoteCommentController } from "../quote-comment-machine"
@@ -59,6 +59,7 @@ export type ComposerEditorView = {
   }
   agent?: ComposerSelectControl
   variant?: ComposerSelectControl
+  speed?: ComposerSelectControl
   submit: {
     available?: Accessor<boolean>
     stopping: Accessor<boolean>
@@ -70,11 +71,10 @@ export type ComposerEditorView = {
     canSubmit?: Accessor<boolean>
     working?: Accessor<boolean>
     queue?: ComposerQueue
-    quote?: {
-      available: Accessor<boolean>
-      delivery: Accessor<ComposerDelivery | undefined>
-      onSubmit: (key: string, comment: string) => Promise<boolean>
-    }
+    /** The quote comment editor's Mod+Enter send, which takes the composer's Mod+Enter delivery. */
+    quote?: ComposerCommentSend
+    /** A plugin comment editor's send, which takes the follow-up behavior the composer's Enter uses. */
+    comment?: ComposerCommentSend
     onSubmit: (options?: { alternate?: boolean; first?: boolean }) => void
     onStop: () => void
   }
@@ -82,6 +82,13 @@ export type ComposerEditorView = {
     onOpen: () => void
     onClose: () => void
   }
+}
+
+/** Sends one attached part on its own; `delivery` is undefined while the session is idle. */
+export type ComposerCommentSend = {
+  available: Accessor<boolean>
+  delivery: Accessor<ComposerDelivery | undefined>
+  onSubmit: (key: string, comment: string) => Promise<boolean>
 }
 
 const DRAFT_EDITED: ComposerInteractionEvent = Object.freeze({ type: "draft.edited" })
@@ -115,24 +122,32 @@ export function createComposerEditor(input: {
   let editor: HTMLElement | undefined
   let fileInput: HTMLInputElement | undefined
   let focusFrame: number | undefined
-  let focusCursor: number | undefined
+  let focusRequest: { cursor: number; selectionEnd?: number } | undefined
 
   const cancelFocus = () => {
     if (focusFrame === undefined) return
     cancelAnimationFrame(focusFrame)
     focusFrame = undefined
-    focusCursor = undefined
+    focusRequest = undefined
   }
 
   const flushFocus = () => {
-    const cursor = focusCursor
+    const request = focusRequest
 
-    if (cursor === undefined) return
+    if (!request) return
     cancelFocus()
 
     if (!editor) return
+
     editor.focus()
-    setCursorPosition(editor, cursor)
+
+    if (request.selectionEnd !== undefined && request.selectionEnd > request.cursor) {
+      setSelectionRange(editor, request.cursor, request.selectionEnd)
+
+      return
+    }
+
+    setCursorPosition(editor, request.cursor)
   }
 
   onCleanup(cancelFocus)
@@ -196,14 +211,19 @@ export function createComposerEditor(input: {
           current: () => draft.state.prompt,
           cursor: () => draft.state.cursor,
           set: (prompt, cursor) => {
+            const inlineChanged = !sameInlineParts(draft.state.prompt, prompt)
             draft.setPrompt(prompt, cursor)
             dispatch(DRAFT_EDITED)
+
+            if (inlineChanged && cursor !== undefined && editor && document.activeElement === editor)
+              restoreFocus(cursor)
           },
         }),
         editor: () => editor,
         focusEditor: () => editor?.focus(),
         addPart,
         setDraggingType: (type) => dispatch({ type: type ? "drag.enter" : "drag.leave" }),
+        shouldMentionPaste: () => mode() === "normal",
       })
     : undefined
 
@@ -296,8 +316,12 @@ export function createComposerEditor(input: {
 
       const sessions = input.searchSessions?.(query) ?? []
 
-      // Only session titles contain spaces; fuzzy matches elsewhere would keep the popover over prose.
-      if (/\s/.test(query)) return sessions
+      // Only session titles and attachment filenames contain spaces; fuzzy matches elsewhere would keep the popover over prose.
+      if (/\s/.test(query)) {
+        const attachments = input.context().filter((item) => item.kind === "attachment" && item.label.includes(" "))
+
+        return [...attachments, ...sessions]
+      }
 
       const fixed = input.context().filter((item) => item.kind !== "file")
       const recent = input.context().filter((item) => item.kind === "file" && item.recent)
@@ -310,6 +334,8 @@ export function createComposerEditor(input: {
     filterKeys: ["label"],
     skipFilter: (item) => item.kind === "session" || (item.kind === "file" && !item.recent),
     groupBy: (item) => {
+      if (item.kind === "attachment") return "attachment"
+
       if (item.kind === "session") return "session"
 
       if (item.kind === "reference") return "reference"
@@ -325,7 +351,7 @@ export function createComposerEditor(input: {
       return "file"
     },
     sortGroupsBy: (a, b) => {
-      const order = ["skill", "agent", "session", "reference", "resource", "recent", "file"]
+      const order = ["attachment", "skill", "agent", "session", "reference", "resource", "recent", "file"]
 
       return order.indexOf(a.category) - order.indexOf(b.category)
     },
@@ -474,19 +500,6 @@ export function createComposerEditor(input: {
 
     flushFocus()
 
-    if (
-      mode() === "normal" &&
-      (event.metaKey || event.ctrlKey) &&
-      !event.altKey &&
-      !event.shiftKey &&
-      event.key.toLowerCase() === "u"
-    ) {
-      event.preventDefault()
-      attach()
-
-      return true
-    }
-
     const ctrl = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
     const open = isComposerPopoverOpen(readState())
 
@@ -537,18 +550,6 @@ export function createComposerEditor(input: {
       return true
     }
 
-    const stop =
-      (input.view.submit.working?.() || input.view.submit.held?.()) &&
-      ((event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "g") ||
-        event.key === "Escape")
-
-    if (stop) {
-      event.preventDefault()
-      input.view.submit.onStop()
-
-      return true
-    }
-
     if (
       !event.altKey &&
       !event.ctrlKey &&
@@ -583,9 +584,9 @@ export function createComposerEditor(input: {
     if (contextList.grouped.state === "ready" && contextList.flat().length === 0) dispatch({ type: "popover.close" })
   })
 
-  const restoreFocus = (cursor = draft.state.cursor ?? promptLength(draft.state.prompt)) => {
+  const restoreFocus = (cursor = draft.state.cursor ?? promptLength(draft.state.prompt), selectionEnd?: number) => {
     cancelFocus()
-    focusCursor = cursor
+    focusRequest = { cursor, selectionEnd }
     focusFrame = requestAnimationFrame(flushFocus)
   }
 
@@ -689,6 +690,22 @@ export function createComposerEditor(input: {
     openAttachment(attachment: ComposerAttachment, origin?: HTMLElement) {
       input.openAttachment?.(attachment, origin)
     },
+    mentionAttachment(attachment: ComposerAttachment) {
+      const current = draft.state.prompt
+
+      if (!current.some((part) => isAttachment(part) && part.id === attachment.id)) return
+      const cursor = Math.min(draft.state.cursor ?? promptLength(current), promptLength(current))
+      const currentPopover = readState().popover
+
+      const range =
+        currentPopover.type === "context" ? activeMentionRange(current, cursor, currentPopover.query) : undefined
+
+      const inserted = insertAttachmentMention(current, cursor, attachment, range)
+      draft.setPrompt(inserted.prompt, inserted.cursor)
+      dispatch({ type: "popover.close" })
+      dispatch(DRAFT_EDITED)
+      restoreFocus(inserted.cursor)
+    },
     /** The image an attachment shows, whether its bytes are in the draft store or in a file at its path. */
     previewAttachment(attachment: ComposerAttachment): Promise<string | undefined> {
       if (!attachment.mime.startsWith("image/")) return Promise.resolve(undefined)
@@ -724,6 +741,9 @@ export function createComposerEditor(input: {
     setEditor(element: HTMLElement) {
       editor = element
       input.onEditor?.(element)
+    },
+    restoreCaret() {
+      if (editor) setCursorPosition(editor, draft.state.cursor ?? promptLength(draft.state.prompt))
     },
     restoreFocus,
     onInput(value: string, prompt?: ComposerPersistedState["prompt"], cursor?: number) {
@@ -843,10 +863,43 @@ export function createComposerEditor(input: {
 
 export type ComposerEditorModel = ReturnType<typeof createComposerEditor>
 
-export function shouldHandlePasteAsAttachment(clipboard: DataTransfer | null, readClipboardImage: boolean) {
+function sameInlineParts(a: ComposerPersistedState["prompt"], b: ComposerPersistedState["prompt"]) {
+  const inlineA = a.filter((part) => !isAttachment(part))
+  const inlineB = b.filter((part) => !isAttachment(part))
+
+  if (inlineA.length !== inlineB.length) return false
+
+  return inlineA.every((part, index) => {
+    const other = inlineB[index]!
+
+    return part.type === other.type && part.content === other.content
+  })
+}
+
+function activeMentionRange(prompt: ComposerPersistedState["prompt"], cursor: number, query: string) {
+  const start = cursor - query.length - 1
+
+  if (start < 0) return undefined
+  const text = prompt.map((part) => (isAttachment(part) ? "" : part.content)).join("")
+
+  if (text.slice(start, cursor) !== `@${query}`) return undefined
+
+  return { start, end: cursor }
+}
+
+export function shouldHandlePasteAsAttachment(
+  clipboard: (Pick<DataTransfer, "types"> & { items: ArrayLike<Pick<DataTransferItem, "kind">> }) | null,
+  readClipboardImage: boolean,
+) {
+  const types = Array.from(clipboard?.types ?? [])
+
+  // Word, Excel and other Office apps add RTF and a rendered image beside the text; paste the text.
+  // Browsers' "Copy image" also puts text/plain and text/html next to the image, but never RTF.
+  if (types.includes("text/plain") && types.includes("text/rtf")) return false
+
   if (Array.from(clipboard?.items ?? []).some((item) => item.kind === "file")) return true
 
-  if (Array.from(clipboard?.types ?? []).some((type) => type.startsWith("text/"))) return false
+  if (types.some((type) => type.startsWith("text/"))) return false
 
   return readClipboardImage
 }

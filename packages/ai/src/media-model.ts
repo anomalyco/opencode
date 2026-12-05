@@ -1,4 +1,6 @@
 import { Effect } from "effect"
+import type { DecisionModel, DecisionModelRoute, DecisionOptions } from "./decision.js"
+import type { EmbeddingModel, EmbeddingModelRoute, EmbeddingOptions } from "./embedding.js"
 import { Endpoint } from "./route/endpoint.js"
 import { MediaRoute } from "./route/media.js"
 import type { MediaProtocol } from "./route/media-protocol.js"
@@ -7,44 +9,54 @@ import {
   InvalidRequestError,
   ModelID,
   ProviderID,
-  type HttpOptions,
-  type ProviderOptions,
+  type NativeOptions,
+  type TransportOptions,
 } from "./schema/index.js"
 
 /**
- * What every media model carries: ids, the configured route, and deployment `http` overlays. Modality classes
+ * What every media model carries: ids, the configured route, and deployment transport overlays. Modality classes
  * (`ImageModel`, `VideoModel`, `SpeechModel`, `TranscriptionModel`) extend it with their route type and a nominal
  * marker so one cannot stand in for the other in requests.
  */
-export class MediaModel<Route, Options> {
+export class MediaModel<Route extends MediaModel.Route, Options> {
   // As with `LanguageModel`, the route type is erased over `Options`; `fromRoute` and the constructor trust that the
   // route accepts every request this model's `Options` admit.
   declare protected readonly _Options: Options
+  /** Type only: the full route `routeOf` reads. */
+  declare protected readonly _Route: Route
   readonly id: ModelID
   readonly provider: ProviderID
-  readonly route: Route
-  readonly http?: HttpOptions
-  /** Defaults under each request's `providerOptions`, such as options a provider package reads from its settings. */
-  readonly providerOptions?: ProviderOptions
+  /** Its name and how it runs; how it encodes requests and reaches its host stays internal. */
+  readonly route: MediaModel.Route
+  /** Deployment `http` settings, below each request's own. */
+  readonly transport?: TransportOptions
+  /** Defaults under each request's `native`, such as options a provider package reads from its settings. */
+  readonly native?: NativeOptions
 
   constructor(input: MediaModel.Input<Route>) {
     this.id = ModelID.make(input.id)
     this.provider = ProviderID.make(input.provider)
     this.route = input.route
-    this.http = input.http
-    this.providerOptions = input.providerOptions
+    this.transport = input.transport
+    this.native = input.native
   }
 }
 
 export namespace MediaModel {
-  export type Options = ProviderOptions
+  export type Options = NativeOptions
+
+  /** A media model's route as public types show it. */
+  export interface Route {
+    readonly id: string
+    readonly kind: "inline" | "stream" | "queued"
+  }
 
   export interface Input<Route> {
     readonly id: string | ModelID
     readonly provider: string | ProviderID
     readonly route: Route
-    readonly http?: HttpOptions
-    readonly providerOptions?: ProviderOptions
+    readonly transport?: TransportOptions
+    readonly native?: NativeOptions
   }
 
   /** A protocol plus its canonical start path; `ModelInput.baseURL` overrides `baseURL` per deployment. */
@@ -77,6 +89,21 @@ export namespace MediaModel {
     | QueuedRouteInput<Request, Response, Token>
 }
 
+/**
+ * Type only: marks a model's public route view so only a route read off a built model can stand in for a full one;
+ * `{ id: "x" }` written by hand cannot.
+ */
+export declare const builtRoute: unique symbol
+
+/** The full route behind a model's `route`, for internal callers that run it. */
+export function routeOf<Options extends DecisionOptions>(model: DecisionModel<Options>): DecisionModelRoute<Options>
+export function routeOf<Options extends EmbeddingOptions>(model: EmbeddingModel<Options>): EmbeddingModelRoute<Options>
+export function routeOf<Route extends MediaModel.Route>(model: MediaModel<Route, unknown>): Route
+export function routeOf(model: { readonly route: unknown }) {
+  // Every model is built with its full route, so the view is the route itself.
+  return model.route
+}
+
 /** Compose a protocol route input with one deployment through `MediaRoute.inline`, `queued`, or `stream`. */
 export const composeRoute = <Request extends MediaRoute.MediaRequest, Event, Response, Frame, State, Token>(
   route: MediaModel.AnyRouteInput<Request, Event, Response, Frame, State, Token>,
@@ -101,8 +128,7 @@ const composition = <Request extends MediaRoute.MediaRequest, Protocol>(
   protocol: route.protocol,
   endpoint: Endpoint.path(route.path, { baseURL: input.baseURL ?? route.baseURL }),
   auth: input.auth,
-  headers:
-    route.headers === undefined && input.headers === undefined ? undefined : { ...route.headers, ...input.headers },
+  headers: route.headers,
 })
 
 const isStreamInput = <Request extends MediaRoute.MediaRequest, Event, Response, Frame, State, Token>(

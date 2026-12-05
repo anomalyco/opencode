@@ -16,7 +16,7 @@ export default {
   "onboarding.distroStatus.checking": "확인 중…",
   "onboarding.distroStatus.opencodeMissing": "OpenCode가 설치되지 않음",
   "onboarding.distroStatus.missingTools": "bash, curl 없음",
-  "onboarding.distroStatus.unsupported": "지원되지 않음 · WSL 2 사용",
+  "onboarding.distroStatus.unsupported": "지원되지 않음 · WSL 2를 사용하세요",
   "onboarding.needAnotherDistro": "다른 배포판이 필요하신가요?",
   "onboarding.needAnotherDistroHint": "WSL 카탈로그에서 Linux 배포판을 설치하세요",
   "onboarding.wslNotInstalled.title": "WSL이 설치되지 않음",
@@ -34,7 +34,7 @@ export default {
   "error.unavailable": "WSL을 사용할 수 없습니다",
   "error.listInstalled": "설치된 WSL 배포판 목록을 가져오지 못했습니다",
   "error.listOnline": "온라인 WSL 배포판 목록을 가져오지 못했습니다",
-  "error.executeDistro": "배포판에서 명령을 실행할 수 없습니다",
+  "error.executeDistro": "배포판에서 명령어를 실행할 수 없습니다",
   "error.installWsl": "WSL 설치 실패",
   "error.installDistro": "배포판 설치 실패: {{distro}}",
   "error.installOpencode": "OpenCode 설치 실패",
@@ -49,7 +49,8 @@ export default {
   "error.serverExitedBeforeHealthy":
     "WSL 서버가 정상 상태가 되기 전에 종료되었습니다(코드={{code}} 신호={{signal}}){{output}}",
   "error.healthTimeout": "{{distro}} 사이드카의 상태 확인이 {{timeout}}ms 후 시간 초과되었습니다",
-  "error.commandTimeout": "{{command}} {{args}} 명령이 {{timeout}}ms 후 시간 초과되었습니다",
+  "error.commandTimeout": "{{command}} {{args}} 명령어가 {{timeout}}ms 후 시간 초과되었습니다",
   "error.failedPort": "포트를 가져오지 못했습니다",
   "menu.remove": "제거",
+  "error.busy": "{{distro}} 배포판이 다른 작업을 처리 중입니다. 완료된 후 다시 시도하세요.",
 }

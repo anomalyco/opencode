@@ -3,8 +3,8 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { Effect, Ref, Schema } from "effect"
 import { FileSystem } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, AIError, Media, Message, ToolCallPart } from "../src/effect.js"
-import { OpenAI } from "../src/providers.js"
+import { ai, AIError, Media, Message, ToolCallPart, MediaPart } from "../src/effect.js"
+import { OpenAI } from "../src/providers/openai.js"
 import { compileRequest } from "../src/route/client.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, scriptedResponses } from "./lib/http.js"
@@ -42,7 +42,7 @@ describe("Media", () => {
 
   it.effect("rejects local file references as request errors without breaking construction or decoding", () =>
     Effect.gen(function* () {
-      const model = OpenAI.configure({ apiKey: "test" }).responses("video-model")
+      const model = OpenAI.openai({ apiKey: "test" }).model("video-model")
       const restored = yield* Schema.decodeUnknownEffect(Media.AssetSchema)({
         source: { type: "url", url: " FILE:/C:/clips/video.mp4", mediaType: "video/mp4" },
       })
@@ -51,7 +51,7 @@ describe("Media", () => {
         Media.ref("openai", "file:///Users/example/clip.mp4", "video/mp4"),
         restored,
       ]) {
-        const error = yield* compileRequest(ai.request({ model, prompt: [Message.media(asset)] })).pipe(Effect.flip)
+        const error = yield* compileRequest(ai.request({ model, prompt: [MediaPart.make(asset)] })).pipe(Effect.flip)
         expect(error.reason._tag).toBe("InvalidRequest")
         expect(error.message).toContain("Media.file(path)")
       }
@@ -110,6 +110,18 @@ describe("Media", () => {
       expect(Media.detectMediaType(new TextEncoder().encode("RIFF\0\0\0\0WAVEfmt "))).toBe("audio/wav")
       expect(Media.detectMediaType(new TextEncoder().encode("OggS\0\x02"))).toBe("audio/ogg")
       expect(Media.detectMediaType(new TextEncoder().encode("fLaC\0\0\0\x22"))).toBe("audio/flac")
+      expect(Media.detectMediaType(new TextEncoder().encode("FORM\0\0\0\0AIFFCOMM"))).toBe("audio/aiff")
+      expect(Media.detectMediaType(new TextEncoder().encode("RIFF\0\0\0\0AVI LIST"))).toBe("video/x-msvideo")
+      expect(
+        Media.detectMediaType(Buffer.from("1a45dfa39f4286810142f7810142f2810442f381084282847765626d", "hex")),
+      ).toBe("video/webm")
+      expect(
+        Media.detectMediaType(Buffer.from("1a45dfa3a34286810142f7810142f2810442f381084282886d6174726f736b61", "hex")),
+      ).toBe("video/x-matroska")
+      expect(Media.detectMediaType(Buffer.from(`OggS\0\x02${"\0".repeat(20)}\x01\x2a\x80theora`, "latin1"))).toBe(
+        "video/ogg",
+      )
+      expect(Media.detectMediaType(Uint8Array.from([0xff, 0xfe, 0x61, 0x00]))).toBeUndefined()
       expect(Media.bytes(PNG).mediaType).toBe("image/png")
       expect(Media.bytes(Uint8Array.from([1, 2, 3])).mediaType).toBe("application/octet-stream")
       expect(Media.bytes(Uint8Array.from([1, 2, 3]), "image/x-custom").mediaType).toBe("image/x-custom")
@@ -209,8 +221,8 @@ describe("Media", () => {
     Effect.sync(() => {
       const codec = Schema.fromJsonString(Message)
       const message = Message.user([
-        Message.media(Media.base64("AQID", "image/png", { info: { width: 1, height: 1 } }), { filename: "a.png" }),
-        Message.media(Media.url("https://example.test/b.pdf", { mediaType: "application/pdf", expiresAt: 7 })),
+        MediaPart.make(Media.base64("AQID", "image/png", { info: { width: 1, height: 1 } }), { filename: "a.png" }),
+        MediaPart.make(Media.url("https://example.test/b.pdf", { mediaType: "application/pdf", expiresAt: 7 })),
       ])
       const json = Schema.encodeSync(codec)(message)
       expect(json).not.toContain("null")

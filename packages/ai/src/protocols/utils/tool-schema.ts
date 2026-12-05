@@ -1,3 +1,4 @@
+import { Api } from "../../api.js"
 import { ToolDefinition, type JsonSchema, type LanguageModel, type LLMRequest } from "../../schema/index.js"
 import { isRecord } from "../../utils/record.js"
 import { GeminiJsonSchema } from "./gemini-json-schema.js"
@@ -87,7 +88,7 @@ const modelCompatibility = (schema: JsonSchema, model: LanguageModel): JsonSchem
   const root = objectRoot(schema)
   switch (
     model.compatibility?.sanitizer ??
-    model.route.sanitizer ??
+    Api.record(model.api).protocol.sanitizer ??
     MODEL_NAMES.find(([name]) => name.test(model.id))?.[1]
   ) {
     case "gemini":

@@ -4,10 +4,10 @@ import {
   ai,
   AssistantMessage,
   type ContentPart,
-  GENERATION_KEYS,
+  GenerationOptions,
   type GenerationOptionsFields,
   LanguageModel,
-  type LLM,
+  type LLMRequestInput,
   type LLMRequest,
   type Media,
   type MediaPart,
@@ -16,8 +16,9 @@ import {
   ToolMessage,
   type ToolResultPart,
   UserMessage,
+  TextPart,
 } from "@opencode/ai/effect"
-import type { StreamOptions } from "@opencode/ai/route"
+import { Api, ProviderShared, type StreamOptions } from "@opencode/ai/internal"
 import type {
   SessionCompaction,
   SessionContext,
@@ -35,6 +36,7 @@ import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "../app.js"
 import { Instructions } from "../instructions/index.js"
+import { Mime } from "../mime.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
 import { QuestionTool } from "../tool/plugin/question.js"
@@ -49,6 +51,10 @@ import type { SessionMessage } from "./message.js"
 
 const IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024 // 25 MiB
 const IMAGE_BYTES_TARGET = 15 * 1024 * 1024 // 15 MiB
+// Audio and video are larger and fewer, so they keep a few of the newest within a budget of their own. Together with the
+// image budget a request stays under Gemini's 100 MB inline limit.
+const AUDIO_VIDEO_TRIGGER = { bytes: 60 * 1024 * 1024, count: 4 }
+const AUDIO_VIDEO_TARGET = { bytes: 30 * 1024 * 1024, count: 2 }
 const IMAGE_REMOVED =
   "[This image was removed to reduce the request size and is no longer visible. Do not make claims about its contents from memory. If needed, retrieve it again with an available tool or ask the user to attach it again.]"
 // Used when the catalog has no output limit for the model.
@@ -85,7 +91,7 @@ export interface Input {
   readonly tools?: Tool.Snapshot
   readonly system: Array<SystemPart>
   readonly messages: Array<SessionRequestMessage>
-  readonly toolChoice?: LLM.LLMRequestInput["toolChoice"]
+  readonly toolChoice?: LLMRequestInput["toolChoice"]
   /** Only the durable runner may use a stateful WebSocket. */
   readonly webSocket?: "session"
   /** Prompt size, measured by the provider or estimated. The default output limit leaves room for it. */
@@ -110,7 +116,7 @@ export const baseTranscript = (input: {
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
 }) => {
-  const providerMetadataKey = input.model.model.route.providerMetadataKey ?? input.model.model.provider
+  const providerMetadataKey = Api.record(input.model.model.api).metadataKey ?? input.model.model.provider
   return {
     providerMetadataKey,
     system: [
@@ -128,9 +134,7 @@ export const baseTranscript = (input: {
     messages: input.messages.flatMap((message) =>
       toLLMMessages([message], input.model.ref, providerMetadataKey).map(
         (item): SessionRequestMessage =>
-          message.metadata === undefined || item.id !== message.id
-            ? item
-            : { ...item, metadata: message.metadata },
+          message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
       ),
     ),
   }
@@ -146,19 +150,28 @@ const mimeToModality = (mime: string) => {
 // xAI rejects any other image type (e.g. GIF) with invalid_image, and the stored image would fail every later turn.
 const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
+// Only Gemini's protocols carry audio and video; other protocols reject them, even for a model that lists the modality
+// (e.g. a Gemini model behind an OpenAI Chat-compatible route).
+const AUDIO_VIDEO_APIS = new Set(["generate-content", "interactions"])
+
 const unsupportedMedia = (
-  mime: string,
+  input: string,
   name: string | undefined,
   capabilities: Model.Capabilities,
   provider: string | undefined,
+  api: string | undefined,
 ) => {
+  // Stored media can carry any case or parameters (MCP servers report them as-is), so classify the bare type.
+  const mime = Mime.essence(input)
   const modality = mimeToModality(mime)
   if (!modality) return
-  const unsupported = !capabilities.input.some((item) => item.startsWith(modality))
-    ? modality
-    : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime.toLowerCase())
-      ? mime
-      : undefined
+  const unsupported =
+    !capabilities.input.some((item) => item.startsWith(modality)) ||
+    ((modality === "audio" || modality === "video") && api !== undefined && !AUDIO_VIDEO_APIS.has(api))
+      ? modality
+      : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
+        ? mime
+        : undefined
   if (!unsupported) return
   return `ERROR: Cannot read ${name ? `"${name}"` : modality} (this model does not support ${unsupported} input). Inform the user.`
 }
@@ -178,7 +191,7 @@ const replaceMedia = (
 ) => {
   const media = (part: MediaPart) => {
     const text = replace({ mime: part.media.mediaType, name: part.filename, bytes: () => mediaBytes(part.media) })
-    return text === undefined ? part : Message.text(text)
+    return text === undefined ? part : TextPart.make(text)
   }
   const toolResult = (part: ToolResultPart) => {
     if (part.result.type !== "content") return part
@@ -220,35 +233,57 @@ export const unsupportedParts = (
   messages: LLMRequest["messages"],
   capabilities: Model.Capabilities,
   provider?: string,
-) => replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, capabilities, provider))
+  api?: string,
+) => replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, capabilities, provider, api))
 
-export const boundImages = (messages: LLMRequest["messages"]) => {
-  const isImage = (mime: string) => mime.toLowerCase().startsWith("image/")
+/** Keeps the newest images, audio and video within their budgets and replaces older ones with a note to read them again. */
+export const boundMedia = (messages: LLMRequest["messages"]) =>
+  bound(
+    bound(messages, isImage, { bytes: IMAGE_BYTES_TRIGGER }, { bytes: IMAGE_BYTES_TARGET }, () => IMAGE_REMOVED),
+    isAudioVideo,
+    AUDIO_VIDEO_TRIGGER,
+    AUDIO_VIDEO_TARGET,
+    (media) =>
+      `[This ${media.mime.startsWith("audio/") ? "audio" : "video"} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`,
+  )
+
+const isImage = (mime: string) => mime.toLowerCase().startsWith("image/")
+const isAudioVideo = (mime: string) => /^(audio|video)\//i.test(mime)
+
+type Budget = { readonly bytes: number; readonly count?: number }
+
+const bound = (
+  messages: LLMRequest["messages"],
+  matches: (mime: string) => boolean,
+  trigger: Budget,
+  target: Budget,
+  removed: (media: { mime: string; name: string | undefined }) => string,
+) => {
   const sizes = messages.flatMap((message) =>
     message.content.flatMap((part) => {
-      if (part.type === "media") return isImage(part.media.mediaType) ? [mediaBytes(part.media)] : []
+      if (part.type === "media") return matches(part.media.mediaType) ? [mediaBytes(part.media)] : []
       if (part.type !== "tool-result" || part.result.type !== "content") return []
       return part.result.value.flatMap((item: Content) =>
-        item.type === "file" && isImage(item.mime) ? [item.uri.length] : [],
+        item.type === "file" && matches(item.mime) ? [item.uri.length] : [],
       )
     }),
   )
-  // Replay the images in order, dropping the oldest down to the target whenever the kept payload passes the trigger.
-  // A new image then moves the cut only every (trigger - target) bytes instead of on every request, so the replaced
-  // prefix, and with it the provider's prompt cache, stays the same between cuts.
+  // Replay the media in order, dropping the oldest down to the target whenever the kept payload passes the trigger.
+  // A new item then moves the cut only every (trigger - target) instead of on every request, so the replaced prefix,
+  // and with it the provider's prompt cache, stays the same between cuts.
   let cut = 0
   let kept = 0
-  for (const size of sizes) {
+  for (const [index, size] of sizes.entries()) {
     kept += size
-    if (kept <= IMAGE_BYTES_TRIGGER) continue
-    while (kept > IMAGE_BYTES_TARGET) kept -= sizes[cut++]!
+    if (kept <= trigger.bytes && index + 1 - cut <= (trigger.count ?? Infinity)) continue
+    while (kept > target.bytes || index + 1 - cut > (target.count ?? Infinity)) kept -= sizes[cut++]!
   }
   if (cut === 0) return messages
 
   let index = 0
   return replaceMedia(messages, (media) => {
-    if (!isImage(media.mime)) return
-    return index++ < cut ? IMAGE_REMOVED : undefined
+    if (!matches(media.mime)) return
+    return index++ < cut ? removed(media) : undefined
   })
 }
 
@@ -316,28 +351,32 @@ export const layer = Layer.effect(
         }),
       )
       const entries = Object.entries(shaped.options)
-      const generation = Object.fromEntries(entries.filter(([k]) => GENERATION_KEYS.has(k))) as GenerationOptionsFields
-      const providerOptions = Object.fromEntries(entries.filter(([k]) => !GENERATION_KEYS.has(k)))
+      const generation = Object.fromEntries(
+        entries.filter(([k]) => Object.hasOwn(GenerationOptions.fields, k)),
+      ) as GenerationOptionsFields
+      const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
       const base = ai.request({
         model: model.model,
-        headers: {
-          "x-opencode-session-id": session.id,
-          ...(session.parentID ? { "x-opencode-parent-session-id": session.parentID } : {}),
-          "x-session-affinity": affinity,
-          "X-Session-Id": affinity,
-          ...(session.parentID ? { "x-parent-session-id": session.parentID } : {}),
-          "User-Agent": App.useragent(app),
-          "x-opencode-project": session.projectID,
-          "x-opencode-session": affinity,
-          "x-opencode-client": app.name,
+        http: {
+          headers: {
+            "x-opencode-session-id": session.id,
+            ...(session.parentID ? { "x-opencode-parent-session-id": session.parentID } : {}),
+            "x-session-affinity": affinity,
+            "X-Session-Id": affinity,
+            ...(session.parentID ? { "x-parent-session-id": session.parentID } : {}),
+            "User-Agent": App.useragent(app),
+            "x-opencode-project": session.projectID,
+            "x-opencode-session": affinity,
+            "x-opencode-client": app.name,
+          },
         },
         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
-        promptCacheKey: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
+        affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system: shaped.system,
         // Strip the stored metadata hooks could read, so it never reaches the provider.
-        messages: boundImages(
+        messages: boundMedia(
           unsupportedParts(
             shaped.messages.map((message) => {
               const { metadata, ...rest } = message
@@ -345,32 +384,28 @@ export const layer = Layer.effect(
             }),
             model.capabilities,
             model.model.provider,
+            model.model.api.name,
           ),
         ),
-        tools: Array.from(hooked, ([name, t]) => ({
-          ...t,
-          name,
-          freeform: t.freeform && model.capabilities.freeform?.includes(t.freeform.type) ? t.freeform : undefined,
-        })),
+        tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
         toolChoice: input.toolChoice,
         ...generation,
-        providerOptions: Object.keys(providerOptions).length === 0 ? undefined : providerOptions,
+        native: Object.keys(native).length === 0 ? undefined : native,
       })
 
-      const baseURL = base.model.route.endpoint.baseURL
+      const baseURL = ProviderShared.baseURL(base.model)
       const modelHook = yield* hooks.trigger("session", "model.request", {
         ...scope,
         baseURL,
-        headers: { ...base.headers },
+        headers: { ...base.http?.headers },
       })
-      const route =
-        modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
-          ? base.model.route.with({ endpoint: { baseURL: modelHook.baseURL } })
-          : base.model.route
       const request = {
         ...base,
-        model: route === base.model.route ? base.model : LanguageModel.update(base.model, { route }),
-        headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers,
+        model:
+          modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
+            ? LanguageModel.update(base.model, { api: base.model.api.with({ baseURL: modelHook.baseURL }) })
+            : base.model,
+        http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
       }
       const hasHttpHooks =
         (yield* hooks.has("session", "http.request", model.ref.providerID)) ||
@@ -379,7 +414,12 @@ export const layer = Layer.effect(
         ? (req, handler) =>
             Effect.gen(function* () {
               const request = yield* HttpClientRequest.toWeb(req)
-              const before = yield* hooks.trigger("session", "http.request", { ...scope, request })
+              const before = yield* hooks.trigger("session", "http.request", { ...scope, request, response: undefined })
+              const reply = (sent: HttpClientRequest.HttpClientRequest, response: Response) =>
+                hooks
+                  .trigger("session", "http.response", { ...scope, request: before.request, response })
+                  .pipe(Effect.map((after) => HttpClientResponse.fromWeb(sent, after.response)))
+              if (before.response) return yield* reply(HttpClientRequest.fromWeb(before.request), before.response)
               // A hook that kept the request object cannot have replaced its body, so the original body is sent as is.
               // Reading it back would hold a second full copy of the request, screenshots included, for the whole call.
               const sent =
@@ -393,15 +433,11 @@ export const layer = Layer.effect(
                       )
                     : HttpClientRequest.fromWeb(before.request)
               const res = yield* handler(sent)
-              const after = yield* hooks.trigger("session", "http.response", {
-                ...scope,
-                request: before.request,
-                response: new Response(
-                  [204, 205, 304].includes(res.status) ? null : yield* Stream.toReadableStreamEffect(res.stream),
-                  { status: res.status, headers: res.headers },
-                ),
-              })
-              return HttpClientResponse.fromWeb(sent, after.response)
+              const response = new Response(
+                [204, 205, 304].includes(res.status) ? null : yield* Stream.toReadableStreamEffect(res.stream),
+                { status: res.status, headers: res.headers },
+              )
+              return yield* reply(sent, response)
             })
         : undefined
       // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides

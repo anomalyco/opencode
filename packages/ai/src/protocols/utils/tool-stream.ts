@@ -1,5 +1,5 @@
 import { Effect, Option } from "effect"
-import { AIError, LLMEvent, type ProviderMetadata, type ToolCall, type ToolInputError } from "../../schema/index.js"
+import { AIError, StreamEvent, type ProviderMetadata, type ToolCall, type ToolInputError } from "../../schema/index.js"
 import { eventError, parseToolInput, type ToolAccumulator } from "../shared.js"
 import { parse } from "./partial-json.js"
 
@@ -35,7 +35,7 @@ export type State<K extends StreamKey> = Partial<Record<K, PendingTool>>
 export interface AppendOutcome<K extends StreamKey> {
   readonly tools: State<K>
   readonly tool: PendingTool
-  readonly events: ReadonlyArray<LLMEvent>
+  readonly events: ReadonlyArray<StreamEvent>
 }
 
 /** Create empty accumulator state for one provider stream. */
@@ -52,7 +52,7 @@ const withoutTool = <K extends StreamKey>(tools: State<K>, key: K): State<K> => 
 }
 
 const inputStart = (tool: PendingTool) =>
-  LLMEvent.toolInputStart({
+  StreamEvent.toolInputStart({
     id: tool.id,
     name: tool.name,
     namespace: tool.namespace,
@@ -60,11 +60,11 @@ const inputStart = (tool: PendingTool) =>
     providerMetadata: tool.providerMetadata,
   })
 
-const inputDelta = (tool: PendingTool, text: string): LLMEvent => {
+const inputDelta = (tool: PendingTool, text: string): StreamEvent => {
   const raw = tool.input
   let parsed: unknown
   return {
-    ...LLMEvent.toolInputDelta({
+    ...StreamEvent.toolInputDelta({
       id: tool.id,
       name: tool.name,
       namespace: tool.namespace,
@@ -81,7 +81,7 @@ const toolCall = (route: string, tool: PendingTool, inputOverride?: string) => {
   return parseToolInput(route, tool.name, raw).pipe(
     Effect.map(
       (input): ToolCall =>
-        LLMEvent.toolCall({
+        StreamEvent.toolCall({
           id: tool.id,
           name: tool.name,
           namespace: tool.namespace,
@@ -93,13 +93,13 @@ const toolCall = (route: string, tool: PendingTool, inputOverride?: string) => {
     Effect.catch((error) =>
       tool.providerExecuted
         ? Effect.fail(error)
-        : Effect.succeed(LLMEvent.toolInputError({ id: tool.id, name: tool.name, namespace: tool.namespace, raw })),
+        : Effect.succeed(StreamEvent.toolInputError({ id: tool.id, name: tool.name, namespace: tool.namespace, raw })),
     ),
   )
 }
 
-const finishEvents = (tool: PendingTool, event: ToolCall | ToolInputError): ReadonlyArray<LLMEvent> => [
-  LLMEvent.toolInputEnd({
+const finishEvents = (tool: PendingTool, event: ToolCall | ToolInputError): ReadonlyArray<StreamEvent> => [
+  StreamEvent.toolInputEnd({
     id: tool.id,
     name: tool.name,
     namespace: tool.namespace,
@@ -115,7 +115,7 @@ const appendTool = <K extends StreamKey>(
   tool: PendingTool,
   text: string,
 ): AppendOutcome<K> => {
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   if (!tools[key]) events.push(inputStart(tool))
   if (text.length > 0) events.push(inputDelta(tool, text))
   return {

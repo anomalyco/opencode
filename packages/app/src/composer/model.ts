@@ -1,8 +1,8 @@
 import { ImagePreview } from "@opencode/ui/image-preview"
 import { useDialog } from "@opencode/ui/context/dialog"
-import type { ReferenceInfo } from "@opencode/client/promise"
+import type { ReferenceInfo, SessionInfo } from "@opencode/client/promise"
 import type { Links, MountedSession } from "@opencode/plugin/gui"
-import { createComponent, createEffect, createMemo, on, onCleanup } from "solid-js"
+import { createComponent, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { Predicate } from "effect"
 import type { ComposerSuggestion } from "./types"
 import { createComposerEditor, type ComposerEditorModel } from "./editor/interaction"
@@ -10,6 +10,7 @@ import { selectionFromLines, type SelectedLineRange, useFile } from "@/workspace
 import { useComments } from "@/composer/comments"
 import { useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
+import { orderedSpeeds } from "@/providers/models/speed"
 import { usePluginHost } from "@/runtime/plugin/host"
 import { usePluginAttachment } from "@/runtime/plugin/host-apis"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -27,14 +28,48 @@ import { createKnownServerSessions, createServerSessionEntries } from "@/shell/c
 import { rankSessionTitle } from "./session-match"
 import { useTabs } from "@/shell/tabs/tabs"
 import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
-import { isAttachment } from "./prompt-parts"
-import { isCommentItem } from "./state"
+import { attachmentMentionLabels, isAttachment } from "./prompt-parts"
+import { isCommentItem, type AttachmentMentionPart } from "./state"
+import type { ComposerAttachment } from "./types"
 import type { PromptHistoryComment } from "./history/entry"
 import { createComposerHistory } from "./history/store"
 import { createComposerSubmit } from "./submit"
 import { composerSubmitView } from "./machine"
+import { isComposerPopoverOpen } from "./suggestions/machine"
 import { useAttachmentDestination } from "./attachments/destination"
 import { parseClientSlashCommand } from "./client-slash-command"
+
+const NO_ATTACHMENTS: ComposerAttachment[] = []
+
+const NO_ATTACHMENT_MENTIONS: AttachmentMentionPart[] = []
+
+const NO_SUGGESTIONS: ComposerSuggestion[] = []
+
+function sameAttachments(a: readonly ComposerAttachment[], b: readonly ComposerAttachment[]) {
+  if (a.length !== b.length) return false
+
+  return a.every((item, index) => {
+    const other = b[index]!
+
+    if (
+      item.type !== other.type ||
+      item.id !== other.id ||
+      item.filename !== other.filename ||
+      item.mime !== other.mime
+    )
+      return false
+
+    return item.type === "path"
+      ? other.type === "path" && item.path === other.path
+      : other.type === "image" && item.sourcePath === other.sourcePath
+  })
+}
+
+function sameAttachmentMentions(a: readonly AttachmentMentionPart[], b: readonly AttachmentMentionPart[]) {
+  if (a.length !== b.length) return false
+
+  return a.every((item, index) => item.attachmentID === b[index]!.attachmentID && item.content === b[index]!.content)
+}
 
 export type ComposerModel = ComposerEditorModel & {
   readonly model: ComposerControls["model"]
@@ -73,6 +108,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     ),
   )
   let editor: HTMLDivElement | undefined
+  // The element `prompt.stop` binds its keys to.
+  const [editorElement, setEditorElement] = createSignal<HTMLDivElement>()
   // A path attachment's image is read through the server, which can see both local and uploaded paths.
   const pathImages = new Map<string, Promise<string | undefined>>()
   const pathImageReads = new AbortController()
@@ -91,7 +128,25 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     return active ? [active, ...all.filter((path) => path !== active)] : all
   })
 
-  const attachments = createMemo(() => prompt.current().filter(isAttachment))
+  const attachments = createMemo(
+    () => {
+      const items = prompt.current().filter(isAttachment)
+
+      return items.length ? items : NO_ATTACHMENTS
+    },
+    NO_ATTACHMENTS,
+    { equals: sameAttachments },
+  )
+
+  const attachmentPills = createMemo(
+    () => {
+      const items = prompt.current().filter((part): part is AttachmentMentionPart => part.type === "attachment")
+
+      return items.length ? items : NO_ATTACHMENT_MENTIONS
+    },
+    NO_ATTACHMENT_MENTIONS,
+    { equals: sameAttachmentMentions },
+  )
 
   const commentCount = createMemo(() => {
     if (mode() === "shell") return 0
@@ -201,6 +256,10 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
 
   const skills = createMemo(() => data.location.skill.list({ directory: sdk().directory }) ?? [])
 
+  // Keep searched sessions local until one is actually picked, so opening `@` does not flush the global session
+  // store once per search result across every open tab.
+  const searchedSessions = new Map<string, SessionInfo>()
+
   const sessions = createServerSessionEntries({
     server: server.key,
     known: createKnownServerSessions(() => server.ctx),
@@ -208,13 +267,13 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     projects: server.ctx.projects.list,
     load: async (search, signal) => {
       const page = await serverSDK.api.session.list({ parentID: null, search, archived: false, limit: 50 }, { signal })
-      page.data.forEach(data.session.remember)
+      page.data.forEach((session) => searchedSessions.set(session.id, session))
 
       return page
     },
     get: async (sessionID, signal) => {
       const session = await serverSDK.api.session.get({ sessionID }, { signal })
-      data.session.remember(session)
+      searchedSessions.set(session.id, session)
 
       return session
     },
@@ -224,7 +283,37 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     recentLimit: Number.POSITIVE_INFINITY,
   })
 
+  const attachedMentions = createMemo<ComposerSuggestion[]>(() => {
+    const items = attachments()
+
+    if (items.length === 0) return NO_SUGGESTIONS
+    const labels = attachmentMentionLabels(items, attachmentPills())
+
+    return items.map((attachment) => {
+      const label = labels.get(attachment.id) ?? attachment.filename
+      const detail = attachment.type === "path" ? attachment.path : attachment.sourcePath
+
+      return {
+        id: `attachment:${attachment.id}`,
+        kind: "attachment" as const,
+        label,
+        description: detail && detail !== label ? detail : undefined,
+        attachment,
+        mention: {
+          type: "attachment" as const,
+          attachmentID: attachment.id,
+          filename: attachment.filename,
+          mime: attachment.mime,
+          content: `@${label}`,
+          start: 0,
+          end: 0,
+        },
+      }
+    })
+  })
+
   const context = createMemo<ComposerSuggestion[]>(() => [
+    ...attachedMentions(),
     ...references(),
     ...skills().map((skill) => ({
       id: `skill:${skill.id}`,
@@ -311,6 +400,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       return (alternate ? queue.alternate() : queue.delivery()) ?? "steer"
     },
     queueFirst: (inboxID) => options?.queue?.first(inboxID),
+    ready: (sessionID) => plugins.ready(server.key, sessionID),
     notify: {
       missingSelection: () =>
         showToast({
@@ -330,6 +420,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     comments: {
       capture: historyComments,
       clear: comments.clear,
+      remove: comments.remove,
       restore: restoreHistoryComments,
     },
     clientCommand: (text) => {
@@ -345,6 +436,9 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   })
 
   const submitView = createMemo(() => composerSubmitView(submission.state()))
+
+  const commentSendable = () =>
+    available() && !adapter.controls().model.loading && submitView().canSubmit && !options?.queue?.undoing()
 
   const controller = createComposerEditor({
     store: prompt.store,
@@ -457,10 +551,19 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     onEditor(element) {
       // SAFETY: the editor's only `setEditor` call passes its editable root, a `<div>` (`editor/editor.tsx`).
       editor = element as HTMLDivElement
+      setEditorElement(editor)
 
       if (adapter.kind === "active-session") adapter.setEditor(editor)
     },
     onSuggestionSelect(item) {
+      if (item.kind === "session" && item.mention?.type === "session") {
+        const session = searchedSessions.get(item.mention.id)
+
+        if (session) data.session.remember(session)
+
+        return
+      }
+
       if (item.kind !== "command") return
       const selected = slashCommands().find((entry) => entry.id === item.id)
 
@@ -524,6 +627,19 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
         },
         keybind: () => command.keybindParts("model.variant.cycle"),
       },
+      speed: {
+        options: () =>
+          orderedSpeeds(adapter.controls().model.selection.speed?.list() ?? []).map((id) =>
+            id === undefined ? { id: "standard", label: language.t("composer.speed.standard") } : { id, label: id },
+          ),
+        current: () => adapter.controls().model.selection.speed?.current() ?? "standard",
+        onSelect: (value) => {
+          if (adapter.controls().model.loading) return
+
+          adapter.controls().model.selection.speed?.set(value === "standard" ? undefined : value)
+        },
+        keybind: () => command.keybindParts("model.speed.cycle"),
+      },
       submit: {
         available,
         stopping,
@@ -535,13 +651,18 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
         quote:
           adapter.kind === "active-session"
             ? {
-                available: () =>
-                  available() &&
-                  !adapter.controls().model.loading &&
-                  submitView().canSubmit &&
-                  !options?.queue?.undoing(),
+                available: commentSendable,
                 delivery: () => (adapter.working() ? (options?.queue?.alternate() ?? "steer") : undefined),
-                onSubmit: submission.submitQuote,
+                onSubmit: submission.submitComment,
+              }
+            : undefined,
+        comment:
+          adapter.kind === "active-session"
+            ? {
+                available: commentSendable,
+                delivery: () => (adapter.working() ? (options?.queue?.delivery() ?? "steer") : undefined),
+                onSubmit: (key: string, comment: string) =>
+                  submission.submitComment(key, comment, { alternate: false }),
               }
             : undefined,
         onSubmit: (submitOptions) => {
@@ -606,6 +727,20 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       category: language.t("command.category.session"),
       disabled: mode() === "normal",
       onSelect: () => void controller.dispatch({ type: "mode.normal" }),
+    },
+    {
+      id: "prompt.stop",
+      title: language.t("command.prompt.stop"),
+      category: language.t("command.category.session"),
+      keybind: "escape,ctrl+g",
+      editable: true,
+      target: editorElement,
+      disabled: !adapter.working() && !submitView().held,
+      // An open list, a queued prompt being edited and shell mode each take the key first in the editor.
+      skip: (event) =>
+        isComposerPopoverOpen(controller.state) ||
+        (event.key === "Escape" && (!!options?.queue?.editing() || mode() === "shell")),
+      onSelect: () => void submission.stop(),
     },
   ])
 

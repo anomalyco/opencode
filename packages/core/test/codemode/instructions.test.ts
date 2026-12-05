@@ -34,7 +34,7 @@ describe("CodeModeInstructions", () => {
       // The empty notice never explained Code Mode, so the first tools restate the whole catalog.
       const added = yield* readUpdate(CodeModeInstructions.make({ tools: [echo] }), initialized)
       expect(added.text).toContain("This catalog supersedes the previous Code Mode tool catalog.")
-      expect(added.text).toContain(echo.signature)
+      expect(added.text).toContain("- notes (1 tool, none shown)")
 
       expect(yield* readUpdate(CodeModeInstructions.make({ tools: [] }), { values: added.values })).toMatchObject({
         text:
@@ -48,15 +48,16 @@ describe("CodeModeInstructions", () => {
     Effect.gen(function* () {
       const initialized = yield* readInitial(CodeModeInstructions.make({ tools: [echo] }))
       expect(initialized.text).toContain(
-        "The tools listed below cannot be called directly: they only work as JavaScript inside the `execute` tool.",
+        "The tools listed below, and `search`, cannot be called directly: they only work as JavaScript inside the `execute` tool.",
       )
-      expect(initialized.text).toContain("The catalog is complete.")
+      expect(initialized.text).toContain("The catalog is partial.")
       expect(initialized.text).toContain("## Code Mode tools (call only inside `execute`)")
-      expect(initialized.text).toContain(`  - ${echo.signature} // Echo text`)
+      expect(initialized.text).toContain("- notes (1 tool, none shown)")
+      expect(initialized.text).not.toContain(echo.signature)
 
       const added = yield* readUpdate(CodeModeInstructions.make({ tools: [echo, lookup] }), initialized)
       expect(added.text).toBe(
-        `The Code Mode tool catalog has changed.\n\nNew tools are available:\n- orders (1 tool)\n  - ${lookup.signature} // Look up an order`,
+        "The Code Mode tool catalog has changed.\n\nNew tools are available:\n- orders (1 tool, none shown)",
       )
 
       const removed = yield* readUpdate(CodeModeInstructions.make({ tools: [echo] }), { values: added.values })
@@ -66,7 +67,7 @@ describe("CodeModeInstructions", () => {
       )
 
       expect(yield* readUpdate(CodeModeInstructions.make(), initialized)).toMatchObject({
-        text: "Code Mode tools are no longer available. Do not use any previously listed Code Mode tools.",
+        text: "The `execute` tool is no longer available. Permitted tools are now available as direct tool calls.",
       })
     }),
   )
@@ -115,7 +116,7 @@ describe("CodeModeInstructions", () => {
         }),
       )
 
-      expect(initialized.text).toContain("- tools (2 tools) // Project utilities")
+      expect(initialized.text).toContain("- tools (2 tools, none shown) // Project utilities")
       expect(reordered.changed).toBe(false)
       expect(reordered.text).toBe("")
     }).pipe(Effect.provide(layer))

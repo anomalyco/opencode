@@ -3,8 +3,11 @@ import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack }
 import { createSimpleContext } from "@opencode/ui/context"
 import { useLayout, type LayoutRoute } from "@/shell/state/layout"
 import { useTabs } from "@/shell/tabs/tabs"
+import { useProjectNavigation } from "@/shell/project-navigation"
 import { useServers } from "@/runtime/server/registry"
 import { useCommand } from "@/shell/commands/command"
+import { usePlatform } from "@/runtime/platform/platform"
+import { flushPersisted } from "@/runtime/persistence/persist"
 import { createSettingsPages } from "@/runtime/plugin/settings-pages"
 import { useSettingsServers } from "./servers/inventory"
 import {
@@ -49,9 +52,11 @@ export const { use: useSettingsSurface, provider: SettingsSurfaceProvider } = cr
     const navigate = useNavigate()
     const layout = useLayout()
     const command = useCommand()
+    const platform = usePlatform()
     const servers = useSettingsServers()
     const registry = useServers()
     const tabs = useTabs()
+    const projectNavigation = useProjectNavigation()
 
     const location = useLocation<{
       settings?: { route: Exclude<LayoutRoute, { type: "settings" }>; view?: SettingsTransientView }
@@ -74,6 +79,9 @@ export const { use: useSettingsSurface, provider: SettingsSurfaceProvider } = cr
     // The server of the tab settings opened from, which per-server pages show until another is selected.
     const sourceServer = createMemo(() => {
       const route = source()
+
+      if (projectNavigation() && open())
+        return tabs.restoreTab(route)?.server ?? tabs.lastTarget()?.server ?? layout.home.selection().server
 
       if (route.type === "session") return route.server
 
@@ -119,12 +127,16 @@ export const { use: useSettingsSurface, provider: SettingsSurfaceProvider } = cr
       const current = view()
 
       if (current.type === "root") {
-        command.trigger("common.goBack")
+        if (!platform.settingsWindow) command.trigger("common.goBack")
 
         return
       }
 
       show({ type: "root", tab: "projects", server: current.server })
+    }
+
+    const close = () => {
+      if (open() && !platform.settingsWindow) command.trigger("common.goBack")
     }
 
     const stop = () => {
@@ -284,8 +296,24 @@ export const { use: useSettingsSurface, provider: SettingsSurfaceProvider } = cr
         show({ ...view(), subtab, target: undefined })
       },
       back,
-      close() {
-        if (open()) command.trigger("common.goBack")
+      close,
+      canPopOut: () => !platform.settingsWindow && !!platform.openSettingsWindow,
+      async popOut(target?: SettingsView) {
+        if (platform.settingsWindow || !platform.openSettingsWindow) return false
+        const current = target ?? (open() ? view() : { type: "root", tab: "general" })
+
+        // Preserve the server shown on per-server pages when moving Settings into its own window.
+        const resolved =
+          current.type === "root" && !current.server && server()
+            ? { ...current, server: server()!.key }
+            : current
+
+        flushPersisted()
+        const opened = await platform.openSettingsWindow(settingsViewUrl(resolved))
+
+        if (opened && open()) close()
+
+        return opened
       },
     }
   },

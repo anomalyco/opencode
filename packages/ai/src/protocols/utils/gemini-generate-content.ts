@@ -3,23 +3,42 @@ import type { Tool } from "@opencode/schema/tool"
 import { Media } from "../../media.js"
 import { Framing } from "../../route/framing.js"
 import type { MediaProtocol } from "../../route/media-protocol.js"
-import {
-  AIError,
-  ContentPolicyError,
-  ProviderID,
-  tokenUsage,
-  type MediaUsage,
-  type ProviderMetadata,
-} from "../../schema/index.js"
-import { ProviderShared } from "../shared.js"
+import { AIError, ContentPolicyError, ProviderID, Usage, type ProviderMetadata } from "../../schema/index.js"
+import { knownString, lenient, ProviderShared } from "../shared.js"
 import { MediaInput } from "./media-input.js"
 
 const PROVIDER = ProviderID.make("google")
+
+export const SafetySetting = Schema.Struct({
+  category: knownString<
+    | "HARM_CATEGORY_UNSPECIFIED"
+    | "HARM_CATEGORY_HATE_SPEECH"
+    | "HARM_CATEGORY_DANGEROUS_CONTENT"
+    | "HARM_CATEGORY_HARASSMENT"
+    | "HARM_CATEGORY_SEXUALLY_EXPLICIT"
+    | "HARM_CATEGORY_CIVIC_INTEGRITY"
+  >(),
+  threshold: knownString<
+    | "HARM_BLOCK_THRESHOLD_UNSPECIFIED"
+    | "BLOCK_LOW_AND_ABOVE"
+    | "BLOCK_MEDIUM_AND_ABOVE"
+    | "BLOCK_ONLY_HIGH"
+    | "BLOCK_NONE"
+    | "OFF"
+  >(),
+})
+
+/** Gemini's per-modality token counts (`promptTokensDetails`, `candidatesTokensDetails`); malformed ones decode as absent. */
+export const ModalityTokenCounts = lenient(
+  Schema.Array(Schema.Struct({ modality: Schema.String, tokenCount: Schema.optional(Schema.Number) })),
+)
 
 const UsageMetadata = Schema.Struct({
   promptTokenCount: Schema.optional(Schema.Number),
   candidatesTokenCount: Schema.optional(Schema.Number),
   totalTokenCount: Schema.optional(Schema.Number),
+  promptTokensDetails: ModalityTokenCounts,
+  candidatesTokensDetails: ModalityTokenCounts,
 })
 type UsageMetadata = Schema.Schema.Type<typeof UsageMetadata>
 
@@ -106,15 +125,32 @@ export const withheld = (name: string, chunk: Chunk, frame: string) => {
   })
 }
 
-export const usage = (usage: UsageMetadata | undefined): MediaUsage | undefined =>
+export const usage = (usage: UsageMetadata | undefined) =>
   usage === undefined
     ? undefined
-    : tokenUsage({
-        input: usage.promptTokenCount,
-        output: usage.candidatesTokenCount,
-        total: ProviderShared.totalTokens(usage.promptTokenCount, usage.candidatesTokenCount, usage.totalTokenCount),
-        details: { google: usage },
+    : new Usage({
+        inputTokens: usage.promptTokenCount,
+        outputTokens: usage.candidatesTokenCount,
+        totalTokens: ProviderShared.totalTokens(
+          usage.promptTokenCount,
+          usage.candidatesTokenCount,
+          usage.totalTokenCount,
+        ),
+        ...modalityUsage(usage.promptTokensDetails, usage.candidatesTokensDetails),
+        providerMetadata: { google: usage },
       })
+
+type ModalityTokenCount = { readonly modality: string; readonly tokenCount?: number }
+
+/** Image, audio and video token meters from Gemini's per-modality prompt and candidate counts. */
+export const modalityUsage = (
+  prompt: ReadonlyArray<ModalityTokenCount> | undefined,
+  candidates: ReadonlyArray<ModalityTokenCount> | undefined,
+) =>
+  ProviderShared.modalityUsage(
+    prompt?.map((item) => ({ modality: item.modality, tokens: item.tokenCount })),
+    candidates?.map((item) => ({ modality: item.modality, tokens: item.tokenCount })),
+  )
 
 export const providerMetadata = (state: Metadata): ProviderMetadata => ({
   google: { finishReason: state.finishReason, modelVersion: state.modelVersion, responseId: state.responseId },

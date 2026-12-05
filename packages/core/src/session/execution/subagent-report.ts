@@ -1,5 +1,7 @@
 export * as SubagentReport from "./subagent-report.js"
 
+import { Automation } from "@opencode/schema/automation"
+import { CodeModeAgents } from "../../codemode/agents.js"
 import { Effect, Result } from "effect"
 import type { Job } from "../../job.js"
 import { SessionBackground } from "../background.js"
@@ -71,9 +73,27 @@ export const make = (deps: Deps) => {
     return undefined
   })
 
+  const hasInactiveWorkerAncestor = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+    const seen = new Set<SessionSchema.ID>()
+    let current: SessionSchema.ID | undefined = sessionID
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current)
+      if (CodeModeAgents.isStopping(current)) return true
+      const session: SessionSchema.Info | undefined = yield* deps.store.get(current)
+      if (!session) return false
+      if (CodeModeAgents.isClosedWorker(session.id, session.metadata)) return true
+      current = session.parentID
+    }
+    return false
+  })
+
   const deliverReport = Effect.fnUntraced(function* (report: Job.SubagentOutboxReport) {
     const parentID = report.recovery.parentSessionID
-    if (!(yield* deps.store.get(parentID))) {
+    if (
+      !(yield* deps.store.get(parentID)) ||
+      CodeModeAgents.isStopping(report.recovery.childSessionID) ||
+      (yield* hasInactiveWorkerAncestor(parentID))
+    ) {
       yield* deps.jobs.completeBackground(report.notificationID)
       return
     }
@@ -98,7 +118,7 @@ export const make = (deps: Deps) => {
       report,
     ).pipe(
       Effect.as(true),
-      // Retain the formatted outbox row: the conflict proves the notification ID is already
+      // Retain the outbox row: the conflict proves the notification ID is already
       // owned elsewhere, so deleting it would lose the report without admitting anything.
       Effect.catchTag("SessionInbox.LifecycleConflict", (conflict) =>
         Effect.logWarning("Subagent report notification ID conflicted in parent inbox", {
@@ -124,7 +144,7 @@ export const make = (deps: Deps) => {
     )
     if (!delivered) return
     const parent = yield* deps.store.get(parentID)
-    if (parent && !parent.revert) yield* deps.wake(parentID)
+    if (parent && !parent.revert && !(yield* hasInactiveWorkerAncestor(parentID))) yield* deps.wake(parentID)
   })
 
   const prepare = Effect.fnUntraced(function* (
@@ -135,9 +155,15 @@ export const make = (deps: Deps) => {
     periods.delete(sessionID)
     const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, period?.boundGeneration)
     const initial = yield* deps.store.get(sessionID)
-    if (!initial?.parentID && jobState.mode === "none") {
+    // An automation run's child or a Code Mode agent() child finishes quietly; only a follow-up the parent sent through a Job reports back.
+    if (
+      (!initial?.parentID ||
+        Automation.isRunSession(sessionID) ||
+        CodeModeAgents.sessionMarker(sessionID, initial.metadata) !== undefined) &&
+      jobState.mode === "none"
+    ) {
       return {
-        commit: () => deps.store.release(sessionID),
+        commit: () => deps.store.release(sessionID, period?.startedSeq),
         deliver: Effect.void,
       }
     }
@@ -152,10 +178,15 @@ export const make = (deps: Deps) => {
     const commit = () =>
       Effect.gen(function* () {
         box.postCommit = { type: "none" }
-        yield* deps.store.release(sessionID)
+        yield* deps.store.release(sessionID, period?.startedSeq)
         const child = yield* deps.store.get(sessionID)
         const parent = child?.parentID ? yield* deps.store.get(child.parentID) : undefined
-        if (!child?.parentID || !parent) {
+        if (
+          !child?.parentID ||
+          !parent ||
+          CodeModeAgents.isStopping(sessionID) ||
+          (yield* hasInactiveWorkerAncestor(parent.id))
+        ) {
           if (jobState.mode === "background") {
             yield* deps.jobs.deleteBackgroundRow(jobState.notificationID)
             box.postCommit = { type: "cleanup", notificationID: jobState.notificationID }
@@ -164,7 +195,6 @@ export const make = (deps: Deps) => {
         }
         const resolved = yield* resolveBody(sessionID, outcome, period?.startedSeq, jobState.mode)
         if (!resolved) return
-        const formatted = SubagentCompletion.formatBody(resolved.body, child.id, running)
         const recovery =
           jobState.mode === "background"
             ? jobState.recovery
@@ -177,9 +207,9 @@ export const make = (deps: Deps) => {
               }
         const report: Job.SubagentOutboxReport = {
           notificationID: jobState.mode === "background" ? jobState.notificationID : SessionMessage.ID.create(),
-          recovery,
+          recovery: { ...recovery, outstanding: running },
           status: resolved.status,
-          ...(resolved.status === "completed" ? { output: formatted } : { error: formatted }),
+          ...(resolved.status === "completed" ? { output: resolved.body } : { error: resolved.body }),
           ...(jobState.mode === "background" ? { startedAt: jobState.startedAt } : {}),
         }
         yield* deps.jobs.recordSubagentReport(report)

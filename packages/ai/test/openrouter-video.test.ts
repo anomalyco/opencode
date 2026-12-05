@@ -1,15 +1,16 @@
 import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
-import { Media, VideoClient, ai } from "../src/effect.js"
-import { OpenRouter } from "../src/providers.js"
+import { Effect, Layer, Stream } from "effect"
+import { AI, Media, ai } from "../src/effect.js"
+import { OpenRouter } from "../src/providers/openrouter.js"
+import { RequestExecutor, type HttpMiddleware } from "../src/route/executor.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call, type HandlerInput } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  VideoClient.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const openrouter = OpenRouter.configure({ apiKey: "test", baseURL: "https://openrouter.test/api/v1" })
-const model = openrouter.video("x-ai/grok-imagine-video-1.5-lite")
+const openrouter = OpenRouter.openrouter({ apiKey: "test", baseURL: "https://openrouter.test/api/v1" })
+const model = openrouter.model("x-ai/grok-imagine-video-1.5-lite", { api: "openrouter-video" })
 const id = "gen-vid-1-abc"
 const started = (input: HandlerInput) =>
   json(input, {
@@ -38,11 +39,11 @@ describe("ai.video.start / OpenRouter", () => {
           prompt: "A red balloon floats up",
           start: Media.image(Media.fromDataUrl("data:image/png;base64,AQID")),
           end: "https://example.test/last.png",
-          duration: "6 seconds",
+          duration: 6,
           aspect: "16:9",
           resolution: "4k",
           sound: false,
-          providerOptions: {
+          native: {
             provider: { only: ["seed"], options: { seed: { watermark: false } } },
             seed: 7,
           },
@@ -121,7 +122,7 @@ describe("ai.video.start / OpenRouter", () => {
     Effect.gen(function* () {
       const calls: Array<Call> = []
       yield* ai.video
-        .start({ model, prompt: "keep going", providerOptions: { previous_job_id: "gen-vid-1-prev" } })
+        .start({ model, prompt: "keep going", native: { previous_job_id: "gen-vid-1-prev" } })
         .pipe(Effect.provide(record(calls)))
       expect(JSON.parse(calls[0].body)).toMatchObject({ previous_job_id: "gen-vid-1-prev" })
     }),
@@ -154,14 +155,14 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
             .status(model, id)
             .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { id, status }))))),
       )
-      expect(statuses.map((value) => value.status)).toEqual([
-        "queued",
-        "running",
-        "completed",
-        "failed",
-        "cancelled",
-        "expired",
-        "running",
+      expect(statuses).toEqual([
+        { status: "running" },
+        { status: "running" },
+        { status: "completed" },
+        { status: "error", reason: "failed" },
+        { status: "error", reason: "cancelled" },
+        { status: "error", reason: "expired" },
+        { status: "running" },
       ])
     }),
   )
@@ -171,7 +172,7 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
       const calls: Array<Call> = []
       const response = yield* Effect.gen(function* () {
         const result = yield* ai.video.result(model, id)
-        expect(yield* result.video.bytes()).toEqual(Uint8Array.from([1, 2, 3]))
+        expect(yield* result.videos[0].bytes()).toEqual(Uint8Array.from([1, 2, 3]))
         return result
       }).pipe(
         Effect.provide(
@@ -190,22 +191,53 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
         "GET https://openrouter.test/api/v1/videos/gen-vid-1-abc/content?index=0",
       ])
       expect(calls[1].headers.get("authorization")).toBe("Bearer test")
-      expect(response.video.source).toEqual({
+      expect(response.videos[0].source).toEqual({
         type: "url",
         url: "https://openrouter.test/api/v1/videos/gen-vid-1-abc/content?index=0",
         mediaType: "video/mp4",
         expiresAt: 1794633487000,
       })
+      expect(response.usage).toEqual({ cost: 0.03 })
       expect(response.providerMetadata).toEqual({
         openrouter: { id: "gen-vid-1-abc", generationId: "gen-vid-1-abc", cost: 0.03, isByok: false },
       })
     }),
   )
 
+  it.effect("keeps the caller's scoped middleware for a download on the provider's host, and drops it on another", () =>
+    Effect.gen(function* () {
+      const hooked: Array<string> = []
+      const hook: HttpMiddleware = (input, next) =>
+        Effect.sync(() => hooked.push(input.url)).pipe(Effect.andThen(next(input)))
+      const cdn = "https://cdn.example.test/video.mp4"
+      const respond = (input: HandlerInput) => {
+        if (input.request.url.endsWith("/content?index=0") || input.request.url === cdn)
+          return input.respond(Uint8Array.from([1]), { headers: { "content-type": "video/mp4" } })
+        return json(input, input.request.url.endsWith("other") ? { ...completed, unsigned_urls: [cdn] } : completed)
+      }
+      yield* Effect.gen(function* () {
+        // Read inside the scope; downloaded after it ends, as a caller storing the result later would.
+        const own = yield* ai.video.result(model, id).pipe(RequestExecutor.withMiddleware(hook))
+        yield* own.videos[0].stream().pipe(Stream.runDrain)
+        // Downloaded inside the scope, but the URL isn't the provider's.
+        yield* Effect.gen(function* () {
+          const other = yield* ai.video.result(model, "other")
+          yield* other.videos[0].stream().pipe(Stream.runDrain)
+        }).pipe(RequestExecutor.withMiddleware(hook))
+      }).pipe(Effect.provide(layer((input) => Effect.succeed(respond(input)))))
+      expect(hooked).toEqual([
+        "https://openrouter.test/api/v1/videos/gen-vid-1-abc",
+        "https://openrouter.test/api/v1/videos/gen-vid-1-abc/content?index=0",
+        "https://openrouter.test/api/v1/videos/other",
+      ])
+    }),
+  )
+
   it.effect("attaches no credentials to a result URL on another host", () =>
     Effect.gen(function* () {
       const response = yield* ai.video.result(model, id)
-      expect(response.video.headers).toEqual({})
+      expect(response.videos[0].headers).toBeUndefined()
+      expect(response.videos[0].middleware).toBeUndefined()
     }).pipe(
       Effect.provide(
         layer((input) =>

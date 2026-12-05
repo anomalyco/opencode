@@ -27,8 +27,9 @@ function groupKey(entry: CommandPaletteEntry) {
   return entry.type === "session" ? "session" : `${entry.type}:${entry.category}`
 }
 
-export function DialogCommandPalette(props: { onOpenFile?: (path: string) => void }) {
-  const palette = createCommandPaletteModel(props)
+export function DialogCommandPalette() {
+  const palette = createCommandPaletteModel()
+  const file = palette.file
 
   const items = (q: string) => {
     if (!q) return [...palette.preferredCommandEntries(), ...palette.recentFileEntries(), ...palette.sessions.items("")]
@@ -40,20 +41,23 @@ export function DialogCommandPalette(props: { onOpenFile?: (path: string) => voi
     ]
   }
 
-  return (
-    <CommandPaletteView
-      placeholder={palette.language.t("palette.search.placeholder")}
-      items={items}
-      sources={[
-        palette.sessions.search,
-        async (query, signal) => {
+  const fileSources = file
+    ? [
+        async (query: string, signal: AbortSignal) => {
           if (!query) return palette.recentFileEntries()
-          const files = await palette.file.searchFiles(query, { signal })
+          const files = await file.searchFiles(query, { signal })
           const category = palette.language.t("palette.group.files")
 
           return files.map((path) => createCommandPaletteFileEntry(path, category))
         },
-      ]}
+      ]
+    : []
+
+  return (
+    <CommandPaletteView
+      placeholder={palette.language.t(file ? "palette.search.placeholder" : "palette.search.placeholder.home")}
+      items={items}
+      sources={[...palette.sessions.sources, ...fileSources]}
       highlight={palette.highlight}
       select={palette.select}
       close={palette.close}
@@ -71,6 +75,8 @@ export function CommandPaletteView(props: {
   /** The row whose selection is still in progress, such as an archived session being restored. */
   busyEntryID?: string
   unhide?: (entry: CommandPaletteEntry) => (() => void) | undefined
+  /** Drops the heading of a list that only ever has one category. */
+  bare?: boolean
 }) {
   const language = useLanguage()
   const tabs = useTabs()
@@ -91,7 +97,12 @@ export function CommandPaletteView(props: {
   })
 
   return (
-    <Dialog class="command-palette command-palette-compact" size="large" fit>
+    <Dialog
+      class="command-palette command-palette-compact"
+      classList={{ "command-palette-bare": props.bare }}
+      size="large"
+      fit
+    >
       <DialogBody class="command-palette-body">
         <SearchList
           query={store.query}

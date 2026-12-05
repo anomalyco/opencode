@@ -16,6 +16,8 @@ export type Platform = {
 export type Dependencies = {
   readonly currentVersion: string
   readonly platform?: Platform
+  /** Whether the updater checks on its own, at launch and every 10 minutes. A requested check always runs. */
+  readonly automaticChecks: () => boolean
   /** Prepares the app to quit, then runs the handoff; resets the quitting state if the handoff fails. */
   readonly restart: (handoff: Effect.Effect<void, unknown>) => Effect.Effect<void, unknown>
   readonly persistence: {
@@ -202,13 +204,15 @@ export const make = Effect.fn("Updater.make")(function* (dependencies: Dependenc
   const check = request<UpdaterState>(checks, "check.requested").pipe(Effect.orDie)
   const install = request<void>(installs, "install.requested")
 
+  // Read at each check, so turning automatic checks off or on applies from the next one.
+  const automatic = Effect.suspend(() =>
+    dependencies.automaticChecks() ? check : Effect.sync(() => ({ ...current.view })),
+  )
+
   init.effects.forEach(perform)
   yield* Effect.addFinalizer(() => Effect.sync(() => dispatch({ type: "disposed" })))
-  const starting = yield* check.pipe(Effect.forkScoped)
-  yield* Effect.gen(function* () {
-    yield* Effect.sleep("10 minutes")
-    yield* check
-  }).pipe(Effect.forever, Effect.forkScoped)
+  const starting = yield* automatic.pipe(Effect.forkScoped)
+  yield* Effect.sleep("10 minutes").pipe(Effect.andThen(automatic), Effect.forever, Effect.forkScoped)
 
   return {
     check,

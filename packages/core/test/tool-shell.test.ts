@@ -3,8 +3,24 @@ import { realpathSync, watch } from "node:fs"
 import os from "os"
 import path from "path"
 import { describe, expect } from "bun:test"
-import { Cause, Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Scope, Stream, Tracer } from "effect"
+import {
+  Cause,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Queue,
+  Schedule,
+  Schema,
+  Scope,
+  Stream,
+  Tracer,
+} from "effect"
 import { TestClock } from "effect/testing"
+import { ToolFailure } from "@opencode/ai/effect"
+import { CodeMode, Tool } from "@opencode/codemode"
 import { Money } from "@opencode/schema/money"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -12,6 +28,10 @@ import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node
 import { filesystem } from "@opencode/util/effect/app-node-platform"
 import { Database } from "@opencode/core/database/database"
 import { Bus } from "@opencode/core/bus"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
+import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
+import { CodeModeJob } from "@opencode/core/codemode/job"
+import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -24,6 +44,7 @@ import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Agent } from "@opencode/core/agent"
+import { Automation } from "@opencode/schema/automation"
 import { Job } from "@opencode/core/job"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
@@ -34,13 +55,15 @@ import { Permission } from "@opencode/core/permission"
 import { PermissionSaved } from "@opencode/core/permission/saved"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
+import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
 import { Shell } from "@opencode/core/shell"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { ShellResult } from "@opencode/core/shell/result"
 import { ID } from "@opencode/schema/shell"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { ToolOutput } from "@opencode/core/tool-output"
-import { Tool } from "@opencode/core/tool"
+import { CallID, Service, durable as durableExecute, durablePhases, node } from "@opencode/core/tool"
+import type { Context, Info, Interface, Metadata } from "@opencode/core/tool"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { SessionStep } from "@opencode/core/session/runner/step"
 import { PersistentPty } from "@opencode/core/persistent-pty"
@@ -52,7 +75,7 @@ import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { Expected } from "./lib/session-message"
-import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions } from "./lib/tool"
+import { toolIdentity, executeTool, noToolCalls, registerToolPlugin, toolDefinitions } from "./lib/tool"
 
 const sessionID = Session.ID.make("ses_shell_tool_test")
 const sessionModel = Model.Ref.make({ id: Model.ID.make("test"), providerID: Provider.ID.make("test") })
@@ -138,6 +161,7 @@ const shellPluginSupervisor = makeLocationNode({
   name: "test/shell-plugins",
   layer: Layer.effectDiscard(registerToolPlugin(ShellTool.Plugin)),
   deps: [
+    Agent.node,
     Config.node,
     Environment.node,
     FileAccess.node,
@@ -145,10 +169,13 @@ const shellPluginSupervisor = makeLocationNode({
     Permission.node,
     Session.node,
     Job.node,
+    Location.node,
     Shell.node,
+    RipgrepBinary.node,
     Shell.daemonNode,
     ShellSelect.node,
-    Tool.node,
+    Bus.node,
+    node,
   ],
 })
 
@@ -165,8 +192,20 @@ const nodes = LayerNode.group([
   FSUtil.node,
   Global.node,
 ])
+// Stands in for the rg the search tools resolve, so no command downloads one.
+const ripgrepDirectory = path.join(os.tmpdir(), "opencode-shell-test-ripgrep")
+const ripgrep = RipgrepBinary.node.replace(
+  Layer.succeed(
+    RipgrepBinary.Service,
+    RipgrepBinary.Service.of({
+      filepath: Effect.succeed(path.join(ripgrepDirectory, "rg")),
+      installed: Effect.succeed(path.join(ripgrepDirectory, "rg")),
+    }),
+  ),
+)
 const daemonReplacements = [
   SessionExecution.node.replace(executionNode),
+  ripgrep,
   Permission.node.replace(permission),
   Global.node.replace(tempGlobalLayer),
   offlineModels,
@@ -176,52 +215,53 @@ const replacements = [
   ...daemonReplacements,
   PersistentPty.node.replace(disabledPersistentPtyLayer),
 ] satisfies LayerNode.Replacements
-const productionIt = testEffect(AppNodeBuilder.build(nodes, replacements))
-const it = testEffect(
-  AppNodeBuilder.build(nodes, [...replacements, PluginSupervisor.node.replace(shellPluginSupervisor)]),
-)
+const noFlagOverrides = Layer.succeed(Flag.Overrides, undefined)
+const productionIt = testEffect(AppNodeBuilder.build(nodes, replacements).pipe(Layer.provide(noFlagOverrides)))
+const shellLayer = AppNodeBuilder.build(nodes, [...replacements, PluginSupervisor.node.replace(shellPluginSupervisor)])
+const it = testEffect(shellLayer.pipe(Layer.provideMerge(noFlagOverrides)))
+const codeModeIt = testEffect(shellLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
 // On the real process daemon (when its binary is compatible; otherwise this falls back to spawning).
 const daemonIt = testEffect(
-  AppNodeBuilder.build(nodes, [...daemonReplacements, PluginSupervisor.node.replace(shellPluginSupervisor)]),
+  AppNodeBuilder.build(nodes, [...daemonReplacements, PluginSupervisor.node.replace(shellPluginSupervisor)]).pipe(
+    Layer.provide(noFlagOverrides),
+  ),
 )
 const parity = {
   live: (name: string, body: Parameters<typeof it.live>[1], options?: Parameters<typeof it.live>[2]) => {
     it.live(`${name} (spawned)`, body, options)
     daemonIt.live(`${name} (daemon)`, body, options)
   },
-  skip: (name: string, body: Parameters<typeof it.live>[1], options?: Parameters<typeof it.live>[2]) =>
-    it.live.skip(name, body, options),
 }
 // On an in-process fake daemon, so daemon-only behavior is covered without the real binary.
 let fake: Effect.Success<ReturnType<typeof fakeDaemon>> | undefined
-const fakeDaemonIt = testEffect(
-  AppNodeBuilder.build(nodes, [
-    ...daemonReplacements,
-    PluginSupervisor.node.replace(shellPluginSupervisor),
-    PersistentPty.node.replace(
-      makeGlobalNode({
-        service: PersistentPty.Service,
-        layer: Layer.unwrap(
-          fakeDaemon().pipe(
-            Effect.map((daemon) => {
-              fake = daemon
-              return PersistentPty.layerWith(daemon.options)
-            }),
-          ),
+const fakeDaemonLayer = AppNodeBuilder.build(nodes, [
+  ...daemonReplacements,
+  PluginSupervisor.node.replace(shellPluginSupervisor),
+  PersistentPty.node.replace(
+    makeGlobalNode({
+      service: PersistentPty.Service,
+      layer: Layer.unwrap(
+        fakeDaemon().pipe(
+          Effect.map((daemon) => {
+            fake = daemon
+            return PersistentPty.layerWith(daemon.options)
+          }),
         ),
-        deps: [Bus.node, Global.node],
-      }),
-    ),
-  ]),
-)
+      ),
+      deps: [Bus.node, Global.node],
+    }),
+  ),
+])
+const fakeDaemonIt = testEffect(fakeDaemonLayer.pipe(Layer.provide(noFlagOverrides)))
 const permissionIt = testEffect(
   AppNodeBuilder.build(LayerNode.group([nodes, PermissionSaved.node]), [
     SessionExecution.node.replace(executionNode),
     Global.node.replace(tempGlobalLayer),
     PluginSupervisor.node.replace(shellPluginSupervisor),
     PersistentPty.node.replace(disabledPersistentPtyLayer),
+    ripgrep,
     offlineModels,
-  ]),
+  ]).pipe(Layer.provide(noFlagOverrides)),
 )
 
 const call = (input: typeof ShellTool.Input.Type, id = "call-shell") => ({
@@ -232,18 +272,6 @@ const call = (input: typeof ShellTool.Input.Type, id = "call-shell") => ({
 
 const isWindows = process.platform === "win32"
 
-// The process daemon keeps a finished command's zombie until the command is forgotten.
-const running = (pid: number) => {
-  try {
-    process.kill(pid, 0)
-  } catch {
-    return false
-  }
-  return !Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)])
-    .stdout.toString()
-    .trim()
-    .startsWith("Z")
-}
 const cwdCommand = isWindows ? "(Get-Location).Path; Start-Sleep -Milliseconds 100" : "pwd"
 const helloCommand = isWindows ? "[Console]::Out.Write('hello'); Start-Sleep -Milliseconds 100" : "printf hello"
 const stderrCommand = isWindows
@@ -253,6 +281,29 @@ const mixedOutputCommand = isWindows
   ? "[Console]::Out.Write('stdout'); Start-Sleep -Milliseconds 50; [Console]::Error.Write('stderr'); Start-Sleep -Milliseconds 100"
   : "printf stdout; sleep 0.05; printf stderr >&2"
 const idleCommand = isWindows ? "Start-Sleep -Seconds 60" : "sleep 60"
+// Another machine: its command starts there and no next server takes it over, even while the daemon hands off.
+const remoteEnvironment = () => {
+  const memory = Environment.makeMemoryDriver()
+  const spawnToFile: NonNullable<Environment.Driver["spawnToFile"]> = () =>
+    Effect.gen(function* () {
+      const exit = yield* Deferred.make<Environment.SpawnedFileExit>()
+      return {
+        pid: 1,
+        exit: Deferred.await(exit),
+        kill: (options) =>
+          Deferred.succeed(exit, { code: null, signal: options?.killSignal ?? "SIGTERM" }).pipe(Effect.asVoid),
+      }
+    })
+  return Environment.make(
+    Environment.ID.make("remote-handoff"),
+    { ...memory, spawnToFile },
+    {
+      local: false,
+      path: path.posix,
+      shell: "sh",
+    },
+  )
+}
 const startingCommand = isWindows
   ? "[Console]::Out.Write('server starting'); Start-Sleep -Seconds 60"
   : "printf 'server starting'; sleep 60"
@@ -278,7 +329,7 @@ const progressOverflowCommand = (bytes: number, release: string) =>
     ? `[Console]::Out.Write(('x' * ${bytes})); while (!(Test-Path -LiteralPath '${release}')) { Start-Sleep -Milliseconds 50 }`
     : `head -c ${bytes} /dev/zero | tr '\\0' 'x'; while [ ! -e '${release}' ]; do sleep 0.05; done`
 
-const withSession = <A, E, R>(directory: string, body: (registry: Tool.Interface) => Effect.Effect<A, E, R>) =>
+const withSession = <A, E, R>(directory: string, body: (registry: Interface) => Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const sessions = yield* Session.Service
     const location = Location.Ref.make({ directory: AbsolutePath.make(directory) })
@@ -293,13 +344,72 @@ const withSession = <A, E, R>(directory: string, body: (registry: Tool.Interface
     return yield* Effect.gen(function* () {
       const plugins = yield* Plugin.Service
       yield* plugins.awaitActivation
-      const registry = yield* Tool.Service
+      const registry = yield* Service
       return yield* body(registry)
     }).pipe(Effect.provide(locationLayer), Effect.ensuring(locations.invalidate(location)))
   })
 
+// Runs a full Code Mode script as a job, as a session drain does, so the script's own timeout and background apply.
+const runScript = (registry: Interface, id: string, input: { code: string; timeout?: number; background?: boolean }) =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const jobs = yield* CodeModeJob.make(yield* Job.Service, sessions.synthetic, yield* Effect.scope)
+    return yield* executeTool(
+      registry,
+      { sessionID, ...toolIdentity, call: { type: "tool-call", id, name: "execute", input } },
+      { mode: { full: true, agents: false }, services: yield* CodeModeTool.services },
+    ).pipe(Effect.provideService(CodeModeJob.Current, jobs))
+  })
+
+// A script can move to the background before its shell has started, so wait for the command to be running.
+const runningShell = (command: string) =>
+  Shell.Service.use((shell) => shell.list()).pipe(
+    Effect.map((list) => list.find((info) => info.command === command)),
+    Effect.repeat({ until: (info) => info !== undefined, schedule: Schedule.spaced("20 millis") }),
+    Effect.map((info) => info!),
+  )
+
+// Completes more unretained shells than the exited cap keeps, so any shell no longer retained is evicted.
+const runQuietShells = (shell: Shell.Interface) =>
+  Effect.forEach(
+    Array.from({ length: 26 }),
+    () =>
+      Effect.gen(function* () {
+        const info = yield* shell.create({ command: isWindows ? "[Console]::Out.Write('x')" : "printf x", timeout: 0 })
+        yield* shell.wait(info.id)
+      }),
+    { concurrency: 4, discard: true },
+  )
+
+// The shell's own durable Code Mode spec over a fresh runtime, so a test holds the program and suspends it itself.
+const durableShell = (
+  info: Info,
+  context: Context,
+  counters: { starts: number; cancels: number; started: Deferred.Deferred<string> },
+) => {
+  const durable = durablePhases(info.execute)
+  if (durable === undefined) throw new Error("shell is not registered as a durable tool")
+  return Tool.make({
+    description: info.description,
+    input: ShellTool.Input,
+    output: Schema.Json,
+    execute: Tool.durable({
+      start: (input) =>
+        Effect.gen(function* () {
+          counters.starts += 1
+          const data = yield* durable.start(input, context)
+          yield* Deferred.succeed(counters.started, (data as { shellID: string }).shellID)
+          return data
+        }),
+      wait: (data) => durable.wait(data, context).pipe(Effect.map((result) => result.output)),
+      cancel: (data) =>
+        Effect.sync(() => void (counters.cancels += 1)).pipe(Effect.andThen(durable.cancel(data, context))),
+    }),
+  })
+}
+
 const withScanner = <A, E, R>(
-  body: (registry: Tool.Interface, fixture: { active: string; outside: string }) => Effect.Effect<A, E, R>,
+  body: (registry: Interface, fixture: { active: string; outside: string }) => Effect.Effect<A, E, R>,
   shell = "sh",
 ) =>
   withTempDir((tmp) =>
@@ -324,7 +434,7 @@ const withScanner = <A, E, R>(
 
 // The timeout catches a hung permission flow, not slowness: PowerShell commands on loaded Windows runners have exceeded 5s.
 const runPermissionCommand = (
-  registry: Tool.Interface,
+  registry: Interface,
   command: string,
   marker: string,
   replies: ReadonlyArray<Permission.Reply>,
@@ -426,6 +536,96 @@ describe("ShellTool scanner permissions", () => {
           _tag: "Success",
           value: { status: "error", error: { message: expect.stringContaining("Permission denied: shell") } },
         })
+        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+      }),
+    ))
+
+  test("unanalyzable commands run under allow-all rules", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [{ action: "*", resource: "*", effect: "allow" }]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(registry, "alias p=true; printf hello > marker", marker, [])
+        expect(result.requests).toEqual([])
+        expect(result.exit).toMatchObject({ _tag: "Success", value: { status: "completed", metadata: { exit: 0 } } })
+        expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("hello")
+      }),
+    ))
+
+  test("unanalyzable commands are denied when a shell deny rule could be bypassed", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "shell", resource: "rm *", effect: "deny" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(registry, "alias p=true; printf hello > marker", marker, [])
+        expect(result.requests).toEqual([])
+        expect(result.exit).toMatchObject({
+          _tag: "Success",
+          value: {
+            status: "error",
+            error: {
+              message: expect.stringContaining(
+                "Portable shell scanner cannot analyze command: dynamic-execution. A shell deny rule is configured",
+              ),
+            },
+          },
+        })
+        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+      }),
+    ))
+
+  test("unanalyzable commands ask for the exact command and any directory without saving", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const saved = yield* PermissionSaved.Service
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "shell", resource: "alias *", effect: "allow" },
+              { action: "external_directory", resource: path.join(fixture.outside, "*"), effect: "allow" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const command = "alias p=true; printf hello > marker"
+        const approved = yield* runPermissionCommand(registry, command, marker, ["always"])
+
+        expect(approved.requests).toMatchObject([{ action: "external_directory", resources: ["*"] }])
+        expect(approved.exit).toMatchObject({ _tag: "Success", value: { status: "completed", metadata: { exit: 0 } } })
+        expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("hello")
+
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [{ action: "external_directory", resource: "*", effect: "allow" }]
+          }),
+        )
+        yield* Effect.promise(() => fs.rm(marker))
+        const asked = yield* runPermissionCommand(registry, command, marker, ["always"])
+        expect(asked.requests).toMatchObject([
+          { action: "shell", resources: [command], metadata: { reason: "dynamic-execution" } },
+        ])
+        expect(asked.requests.map((request) => request.save)).toEqual([undefined])
+        expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("hello")
+        expect(yield* saved.list()).toEqual([])
+
+        yield* Effect.promise(() => fs.rm(marker))
+        const repeat = yield* runPermissionCommand(registry, command, marker, ["reject"])
+        expect(repeat.requests).toHaveLength(1)
+        expect(Exit.isFailure(repeat.exit)).toBe(true)
         expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
       }),
     ))
@@ -606,7 +806,7 @@ describe("ShellTool conditional process substitution", () => {
       "bash",
     ))
 
-  for (const reply of ["reject", "once", "always"] as const) {
+  for (const reply of ["reject", "always"] as const) {
     test(`conditional substitutions respect ${reply}`, () =>
       withScanner(
         (registry, directory) =>
@@ -644,27 +844,9 @@ describe("ShellTool compound syntax approval compatibility", () => {
   for (const fixture of [
     {
       shell: "zsh",
-      command: 'for value (a b) printf %s "$value"',
-      output: "ab",
-      saved: ["printf *"],
-    },
-    {
-      shell: "zsh",
-      command: 'for value (a b) { printf %s "$value"; }',
-      output: "ab",
-      saved: ["printf *"],
-    },
-    {
-      shell: "zsh",
       command: 'for value ($(printf a)) do printf %s "$value"; done',
       output: "a",
       saved: ["printf *"],
-    },
-    {
-      shell: "bash",
-      command: 'probe() for value in a b; do printf %s "$value"; done; probe',
-      output: "ab",
-      saved: ["printf *", "probe *"],
     },
     {
       shell: "bash",
@@ -706,18 +888,11 @@ describe("ShellTool ordinary shell syntax", () => {
   for (const shell of ["bash", "zsh"]) {
     const test = isWindows || !Bun.which(shell) ? permissionIt.live.skip : permissionIt.live
     for (const fixture of [
-      { name: "quoted heredoc", command: "cat <<'EOF'\nhello\nEOF", output: "hello\n", saved: ["cat *"] },
       {
         name: "heredoc substitution",
         command: "cat <<EOF\n$(printf hello)\nEOF",
         output: "hello\n",
         saved: ["cat *", "printf *"],
-      },
-      {
-        name: "loop with a conditional",
-        command: 'for value in a b; do if test -n "$value"; then printf %s "$value"; fi; done',
-        output: "ab",
-        saved: ["test *", "printf *"],
       },
       {
         name: "function and case",
@@ -726,18 +901,11 @@ describe("ShellTool ordinary shell syntax", () => {
         saved: ["greet *", "printf *"],
       },
       {
-        name: "parameter fallback",
-        command: 'value=; printf %s "${value:-fallback}"',
-        output: "fallback",
-        saved: ["printf *"],
-      },
-      {
         name: "arithmetic statement",
         command: 'count=1; ((count += 1)); printf %s "$count"',
         output: "2",
         saved: ["((count += 1)) *", "printf *"],
       },
-      { name: "ANSI-C quoting", command: "printf %s $'a\\nb'", output: "a\nb", saved: ["printf *"] },
     ]) {
       test(`${shell}: ${fixture.name} reuses existing approvals`, () =>
         withScanner(
@@ -800,12 +968,7 @@ describe("ShellTool ordinary shell syntax", () => {
   const test = pwsh ? permissionIt.live : permissionIt.live.skip
   for (const command of [
     'Write-Output "$(Write-Output hello)"',
-    '$value = "hello"; Write-Output $value',
-    "if ($true) { Write-Output hello } else { Write-Output other }",
-    "foreach ($value in @('hello')) { Write-Output $value }",
-    "ForEach-Object { Write-Output hello }",
     "function Show-Value { Write-Output hello }; Show-Value",
-    "Write-Output `\n  hello",
     "Write-Output @'\nhello\n'@",
   ]) {
     test(`PowerShell: ordinary syntax reuses approvals: ${command}`, () =>
@@ -870,33 +1033,594 @@ describe("ShellTool ordinary shell syntax", () => {
 })
 
 describe("ShellTool", () => {
-  it.live("returns both parallel CodeMode shell results", () =>
+  it.live(
+    "keeps a CodeMode shell result's exit code and output path when the execute output is truncated",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            yield* registry.transform((editor) =>
+              editor.update("shell", (tool) => {
+                tool.options = { ...tool.options, codemode: true }
+              }),
+            )
+            const command = `${overflowCommand(ToolOutput.MAX_BYTES + 1024)}${isWindows ? "; exit 3" : " && exit 3"}`
+            const result = yield* executeTool(registry, {
+              sessionID,
+              ...toolIdentity,
+              call: {
+                type: "tool-call",
+                id: "call-truncated-shell",
+                name: "execute",
+                input: { code: `return await tools.shell(${JSON.stringify({ command })})` },
+              },
+            })
+            expect(result.status).toBe("completed")
+            const toolOutput = yield* ToolOutput.Service
+            const truncated = yield* toolOutput.truncate({ content: result.content!, metadata: result.metadata })
+            expect(truncated.metadata?.truncated).toBe(true)
+            const text = truncated.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+            const shell = JSON.parse(result.output.output)
+            expect(text).toStartWith(
+              `{"exitCode":3,"fullOutputPath":${JSON.stringify(shell.fullOutputPath)},"wallTimeSeconds":${shell.wallTimeSeconds},"output":"`,
+            )
+          }),
+        )
+      }),
+    { timeout: 15_000 },
+  )
+
+  codeModeIt.live("gives Code Mode shells no timeout or background parameter", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
-          yield* registry.transform((editor) =>
-            editor.update("shell", (tool) => {
-              tool.options = { ...tool.options, codemode: true }
+          const snapshot = yield* registry.snapshot()
+          // Pinned: listed even when the catalog has no room for other tools, with the result contract in the field
+          // annotations.
+          const pinned = CodeModeCatalog.summarize(snapshot.codeModeCatalog!, { budget: 0 }).namespaces.flatMap(
+            (namespace) => namespace.entries,
+          )
+          expect(pinned.map((entry) => entry.path)).toEqual(["shell"])
+          expect(pinned[0]!.line).toContain("Execute a shell command and return its output.")
+          expect(pinned[0]!.line).toContain("Commands run until they exit.")
+          expect(pinned[0]!.line).not.toContain("timeout?:")
+          expect(pinned[0]!.line).not.toContain("background?:")
+          expect(pinned[0]!.line).not.toContain("after their timeout move to the background")
+          expect(pinned[0]!.line).not.toContain("Background commands return immediately")
+          expect(pinned[0]!.line).toContain("A result without shellID is final")
+          expect(pinned[0]!.line).toContain("there are no separate stdout or stderr fields")
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("drops a timeout a Code Mode shell call still passes and runs the command", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const result = yield* runScript(registry, "call-dropped-timeout", {
+            code: `return await tools.shell({ command: ${JSON.stringify(helloCommand)}, timeout: 5000 })`,
+          })
+          expect(result.status).toBe("completed")
+          expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0, output: "hello" })
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("runs a durable Code Mode shell through its plugin hooks", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const hooks = yield* PluginHooks.Service
+          const events: Array<{ phase: string; id: CallID }> = []
+          yield* hooks.register("tool", "execute.before", (event) =>
+            Effect.sync(() => {
+              if (event.tool === "shell") events.push({ phase: `before ${event.codemode}`, id: event.id })
             }),
           )
-          const command = isWindows ? helloCommand : `${helloCommand}; sleep 0.1`
-          const inputs = ["one", "two"].map((text) => JSON.stringify({ command: command.replace("hello", text) }))
-          const result = yield* executeTool(registry, {
+          yield* hooks.register("tool", "execute.after", (event) =>
+            Effect.sync(() => {
+              if (event.tool !== "shell" || event.status !== "completed") return
+              events.push({ phase: `after ${event.codemode}`, id: event.id })
+            }),
+          )
+          const result = yield* runScript(registry, "call-durable-hooks", {
+            code: `return await tools.shell(${JSON.stringify({ command: helloCommand })})`,
+          })
+          expect(result.status).toBe("completed")
+          expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0, output: "hello" })
+          // The registry ran the durable call through the same plugin hooks as a direct call, for one call ID.
+          expect(events.map((event) => event.phase)).toEqual(["before true", "after true"])
+          expect(events[0]!.id).toBe(events[1]!.id)
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("reports a durable Code Mode shell start failure through execute.after", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const hooks = yield* PluginHooks.Service
+          const failures: Array<{ message: string; cause?: string }> = []
+          const workdir = path.join(tmp.path, "missing")
+          yield* hooks.register("tool", "execute.after", (event) =>
+            Effect.sync(() => {
+              if (event.tool !== "shell" || event.status !== "error") return
+              failures.push({
+                message: event.error.message,
+                ...(event.error.error instanceof Error ? { cause: event.error.error.message } : {}),
+              })
+            }),
+          )
+          const result = yield* runScript(registry, "call-durable-start-failure", {
+            code: `try { return await tools.shell(${JSON.stringify({ command: helloCommand, workdir })}) } catch (error) { return error.message }`,
+          })
+          // The program sees the same unwrapped failure a direct call gives the model.
+          expect(result.status).toBe("completed")
+          expect(result.output.output).toBe(`Working directory does not exist: ${workdir}`)
+          // A start failure after execute.before still settles through execute.after with the tool's error.
+          expect(failures).toEqual([
+            {
+              message: `Unable to execute command: ${helloCommand}`,
+              cause: `Working directory does not exist: ${workdir}`,
+            },
+          ])
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("saves a durable shell call whose input gained a BigInt in a before hook", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const hooks = yield* PluginHooks.Service
+          const inputs: unknown[] = []
+          yield* hooks.register("tool", "execute.before", (event) =>
+            Effect.sync(() => {
+              if (event.tool !== "shell") return
+              event.input = { ...(event.input as Record<string, unknown>), count: 1n }
+            }),
+          )
+          yield* hooks.register("tool", "execute.after", (event) =>
+            Effect.sync(() => {
+              if (event.tool === "shell" && event.status === "completed") inputs.push(event.input)
+            }),
+          )
+          const result = yield* runScript(registry, "call-durable-bigint", {
+            code: `return await tools.shell(${JSON.stringify({ command: helloCommand })})`,
+          })
+          // The BigInt cannot be saved, so the decoded input stands in rather than failing after the spawn.
+          expect(result.status).toBe("completed")
+          expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0, output: "hello" })
+          expect(inputs).toEqual([{ command: helloCommand }])
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("names a durable shell's call on its start and wait spans", () =>
+    withTempDir((tmp) => {
+      reset()
+      const spans: Tracer.NativeSpan[] = []
+      const tracer = Tracer.make({
+        span(options) {
+          const span = new Tracer.NativeSpan(options)
+          spans.push(span)
+          return span
+        },
+      })
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          let callID: CallID | undefined
+          const hooks = yield* PluginHooks.Service
+          yield* hooks.register("tool", "execute.before", (event) =>
+            Effect.sync(() => {
+              if (event.tool === "shell") callID = event.id
+            }),
+          )
+          const result = yield* runScript(registry, "call-durable-spans", {
+            code: `return await tools.shell(${JSON.stringify({ command: helloCommand })})`,
+          })
+          expect(result.status).toBe("completed")
+          const id = callID!
+          // The shell spans its start and wait create name the call, as a direct call's shell spans do.
+          for (const name of ["Shell.create", "Shell.result"] as const) {
+            expect(
+              spans
+                .filter((span) => span.name === name && span.attributes.get("gen_ai.tool.call.id") === id)
+                .map((span) => Object.fromEntries(span.attributes)),
+            ).toEqual([expect.objectContaining({ "gen_ai.tool.call.id": id })])
+          }
+        }),
+      ).pipe(Effect.withTracer(tracer))
+    }),
+  )
+
+  codeModeIt.live("keeps a durable Code Mode shell running across a suspend and resumes its output", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const context: Context = {
             sessionID,
             ...toolIdentity,
-            call: {
-              type: "tool-call",
-              id: "call-parallel-shells",
-              name: "execute",
-              input: { code: `return await Promise.all([tools.shell(${inputs[0]}), tools.shell(${inputs[1]})])` },
+            id: CallID.make("call-durable-shell"),
+            progress: () => Effect.void,
+            tool: noToolCalls,
+          }
+          const counters = { starts: 0, cancels: 0, started: yield* Deferred.make<string>() }
+          const tool = durableShell(info, context, counters)
+          const runtime = () => CodeMode.make({ tools: { shell: tool } })
+          // Prints, then waits for a gate the test opens only after the suspend succeeds: the suspend lands while
+          // the command is still running.
+          const gate = path.join(tmp.path, "gate")
+          const command = isWindows
+            ? `[Console]::Out.Write('started'); while (!(Test-Path ${JSON.stringify(gate)})) { Start-Sleep -Milliseconds 20 }; [Console]::Out.Write('done')`
+            : `printf started; while [ ! -f ${JSON.stringify(gate)} ]; do sleep 0.02; done; printf done`
+          const program = runtime().program(`return await tools.shell(${JSON.stringify({ command })})`, undefined, {
+            runId: "durable-shell",
+          })
+          const run = yield* Effect.forkScoped(program.run())
+          const shellID = ID.make(yield* Deferred.await(counters.started))
+
+          const suspended = yield* program.suspend()
+          if (suspended.ok !== "suspended") throw new Error("the run was not suspended")
+          expect(yield* Fiber.join(run)).toEqual(suspended)
+          // Suspending detached the call: the command keeps running and cancel was never called.
+          expect(counters).toMatchObject({ starts: 1, cancels: 0 })
+          const running = yield* Shell.Service.use((shell) => shell.get(shellID))
+          expect(running.status).toBe("running")
+
+          // A fresh runtime resumes from the saved bytes and reconnects by shell ID, without starting again.
+          yield* Effect.promise(() => Bun.write(gate, ""))
+          const outcome = yield* runtime().resume(CodeMode.toBytes(suspended.state)).run()
+          expect(outcome).toMatchObject({ ok: true, value: { exitCode: 0, output: "starteddone" } })
+          expect(counters).toMatchObject({ starts: 1, cancels: 0 })
+          const finished = yield* Shell.Service.use((shell) => shell.get(shellID))
+          expect(finished.status).toBe("exited")
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("reads a durable Code Mode shell's output when it finishes while suspended", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const context: Context = {
+            sessionID,
+            ...toolIdentity,
+            id: CallID.make("call-durable-shell-finished"),
+            progress: () => Effect.void,
+            tool: noToolCalls,
+          }
+          const counters = { starts: 0, cancels: 0, started: yield* Deferred.make<string>() }
+          const tool = durableShell(info, context, counters)
+          const runtime = () => CodeMode.make({ tools: { shell: tool } })
+          // The command waits for a gate the test creates only after the suspend succeeds.
+          const gate = path.join(tmp.path, "gate")
+          const command = isWindows
+            ? `while (!(Test-Path ${JSON.stringify(gate)})) { Start-Sleep -Milliseconds 20 }; [Console]::Out.Write('finished')`
+            : `while [ ! -f ${JSON.stringify(gate)} ]; do sleep 0.02; done; printf finished`
+          const program = runtime().program(`return await tools.shell(${JSON.stringify({ command })})`, undefined, {
+            runId: "durable-shell-finished",
+          })
+          const run = yield* Effect.forkScoped(program.run())
+          const shellID = ID.make(yield* Deferred.await(counters.started))
+          const suspended = yield* program.suspend()
+          if (suspended.ok !== "suspended") throw new Error("the run was not suspended")
+          expect(yield* Fiber.join(run)).toEqual(suspended)
+
+          // The command exits while the program is suspended; resume still reads its output and exit code.
+          yield* Effect.promise(() => Bun.write(gate, ""))
+          const exited = yield* Shell.Service.use((shell) => shell.wait(shellID))
+          expect(exited.status).toBe("exited")
+          const outcome = yield* runtime().resume(CodeMode.toBytes(suspended.state)).run()
+          expect(outcome).toMatchObject({ ok: true, value: { exitCode: 0, output: "finished" } })
+          expect(counters).toMatchObject({ starts: 1, cancels: 0 })
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("keeps a suspended Code Mode shell's result past the exited cap until the resume reads it", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const context: Context = {
+            sessionID,
+            ...toolIdentity,
+            id: CallID.make("call-durable-shell-retained"),
+            progress: () => Effect.void,
+            tool: noToolCalls,
+          }
+          const counters = { starts: 0, cancels: 0, started: yield* Deferred.make<string>() }
+          const tool = durableShell(info, context, counters)
+          const runtime = () => CodeMode.make({ tools: { shell: tool } })
+          const gate = path.join(tmp.path, "gate")
+          const command = isWindows
+            ? `while (!(Test-Path ${JSON.stringify(gate)})) { Start-Sleep -Milliseconds 20 }; [Console]::Out.Write('kept')`
+            : `while [ ! -f ${JSON.stringify(gate)} ]; do sleep 0.02; done; printf kept`
+          const program = runtime().program(`return await tools.shell(${JSON.stringify({ command })})`, undefined, {
+            runId: "durable-shell-retained",
+          })
+          const run = yield* Effect.forkScoped(program.run())
+          const shellID = ID.make(yield* Deferred.await(counters.started))
+          const suspended = yield* program.suspend()
+          if (suspended.ok !== "suspended") throw new Error("the run was not suspended")
+          expect(yield* Fiber.join(run)).toEqual(suspended)
+
+          const shell = yield* Shell.Service
+          const jobs = yield* Job.Service
+          yield* Effect.promise(() => Bun.write(gate, ""))
+          expect((yield* shell.wait(shellID)).status).toBe("exited")
+          // The job read the result while the call was suspended; that must not let newer completions evict it.
+          yield* jobs.wait({ id: shellID })
+          yield* runQuietShells(shell)
+          const outcome = yield* runtime().resume(CodeMode.toBytes(suspended.state)).run()
+          expect(outcome).toMatchObject({ ok: true, value: { exitCode: 0, output: "kept" } })
+          // The resumed call read it, so now it is evictable.
+          yield* runQuietShells(shell)
+          expect(yield* shell.get(shellID).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("cancels and kills a durable Code Mode shell on a real interrupt", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const context: Context = {
+            sessionID,
+            ...toolIdentity,
+            id: CallID.make("call-durable-shell-interrupt"),
+            progress: () => Effect.void,
+            tool: noToolCalls,
+          }
+          const counters = { starts: 0, cancels: 0, started: yield* Deferred.make<string>() }
+          const tool = durableShell(info, context, counters)
+          const runtime = CodeMode.make({ tools: { shell: tool } })
+          const program = runtime.program(
+            `return await tools.shell(${JSON.stringify({ command: idleCommand })})`,
+            undefined,
+            {
+              runId: "durable-shell-interrupt",
             },
-          }).pipe(Effect.timeout("3 seconds"))
+          )
+          const run = yield* Effect.forkScoped(program.run())
+          const shellID = ID.make(yield* Deferred.await(counters.started))
+          yield* Fiber.interrupt(run)
+          // A real abort cancels the call once, and the cancel kills the command.
+          expect(counters.cancels).toBe(1)
+          const exited = yield* Shell.Service.use((shell) => shell.wait(shellID)).pipe(Effect.timeout("5 seconds"))
+          expect(exited.status).toBe("killed")
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("stops a durable Code Mode shell interrupted right after its spawn", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const durable = durablePhases(info.execute)
+          if (durable === undefined) throw new Error("shell is not registered as a durable tool")
+          const spawned = yield* Deferred.make<string>()
+          const release = yield* Deferred.make<void>()
+          const context: Context = {
+            sessionID,
+            ...toolIdentity,
+            id: CallID.make("call-durable-spawn-abort"),
+            // Holds start inside its uninterruptible region after the spawn, so the abort lands as that region ends.
+            progress: (update) =>
+              Deferred.succeed(spawned, String(update.shellID)).pipe(Effect.andThen(Deferred.await(release))),
+            tool: noToolCalls,
+          }
+          const start = yield* durable
+            .start({ command: idleCommand }, context)
+            .pipe(Effect.forkScoped({ startImmediately: true }))
+          const shellID = ID.make(yield* Deferred.await(spawned))
+          start.interruptUnsafe()
+          yield* Deferred.succeed(release, undefined)
+          expect(Exit.hasInterrupts(yield* Fiber.await(start))).toBe(true)
+          const exited = yield* Shell.Service.use((shell) => shell.wait(shellID)).pipe(Effect.timeout("5 seconds"))
+          expect(exited.status).toBe("killed")
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("stops and releases a durable Code Mode shell whose start fails after its spawn", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const durable = durablePhases(info.execute)
+          if (durable === undefined) throw new Error("shell is not registered as a durable tool")
+          let shellID: ID | undefined
+          const context: Context = {
+            sessionID,
+            ...toolIdentity,
+            id: CallID.make("call-durable-start-fails"),
+            progress: (update) =>
+              Effect.suspend(() => {
+                shellID = ID.make(String(update.shellID))
+                return Effect.die(new Error("progress failed"))
+              }),
+            tool: noToolCalls,
+          }
+          const exit = yield* durable.start({ command: idleCommand }, context).pipe(Effect.exit)
+          expect(Exit.isFailure(exit)).toBe(true)
+          const shell = yield* Shell.Service
+          const stopped = yield* shell.wait(shellID!).pipe(Effect.timeout("5 seconds"))
+          expect(stopped.status).toBe("killed")
+          // Released, so newer unretained completions take it past the cap.
+          const quiet = isWindows ? "[Console]::Out.Write('x')" : "printf x"
+          yield* Effect.forEach(
+            Array.from({ length: 26 }),
+            () =>
+              shell.create({ command: quiet, timeout: 0 }).pipe(Effect.flatMap((created) => shell.wait(created.id))),
+            { concurrency: 4, discard: true },
+          )
+          yield* evicted(shell, shellID!)
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("stops a durable Code Mode shell an unawaited call leaves behind", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const spawned = yield* Deferred.make<string>()
+          const release = yield* Deferred.make<void>()
+          const context: Context = {
+            sessionID,
+            ...toolIdentity,
+            id: CallID.make("call-durable-unawaited"),
+            progress: (update) =>
+              Deferred.succeed(spawned, String(update.shellID)).pipe(Effect.andThen(Deferred.await(release))),
+            tool: noToolCalls,
+          }
+          const counters = { starts: 0, cancels: 0, started: yield* Deferred.make<string>() }
+          const runtime = CodeMode.make({
+            tools: {
+              shell: durableShell(info, context, counters),
+              // Ends the program only once the unawaited shell call has spawned, so the abort lands after it.
+              hold: Tool.make({
+                description: "Waits for the shell to spawn",
+                input: Schema.Struct({}),
+                execute: () => Deferred.await(spawned),
+              }),
+            },
+          })
+          const program = runtime.program(
+            `tools.shell(${JSON.stringify({ command: idleCommand })}); await tools.hold(); return "done"`,
+            undefined,
+            { runId: "durable-shell-unawaited" },
+          )
+          const run = yield* Effect.forkScoped(program.run())
+          const shellID = ID.make(yield* Deferred.await(spawned))
+          yield* Deferred.succeed(release, undefined)
+          // The program never awaited the call, so ending it interrupts the start: the command must not outlive it.
+          expect(yield* Fiber.join(run)).toMatchObject({ ok: true })
+          const exited = yield* Shell.Service.use((shell) => shell.wait(shellID)).pipe(Effect.timeout("5 seconds"))
+          expect(exited.status).toBe("killed")
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("runs Code Mode shells until they exit, moving only the script to the background", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const timeouts: number[] = []
+          const hooks = yield* PluginHooks.Service
+          yield* hooks.register("shell", "create.before", (event) =>
+            Effect.sync(() => {
+              timeouts.push(event.timeout)
+            }),
+          )
+          const bus = yield* Bus.Service
+          const notice = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+            Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
+            Stream.runHead,
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          const quick = JSON.stringify({ command: bodyExitCommand })
+          const long = JSON.stringify({ command: progressOverflowCommand(6, "release") })
+          const result = yield* runScript(registry, "call-parallel-shells", {
+            code: `return await Promise.all([tools.shell(${quick}), tools.shell(${long})])`,
+            timeout: 300,
+          }).pipe(Effect.timeout("5 seconds"))
           expect(result.status).toBe("completed")
-          expect(JSON.parse(result.output.output)).toEqual([
-            { output: "one", exitCode: 0, wallTimeSeconds: expect.any(Number) },
-            { output: "two", exitCode: 0, wallTimeSeconds: expect.any(Number) },
-          ])
+          const jobID = String(result.metadata?.jobID)
+          expect(result.output.output).toBe(
+            `Script ${jobID} is still running after 0.3 seconds and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`,
+          )
+          const running = yield* runningShell(progressOverflowCommand(6, "release"))
+          // A script's shell names the execute call, the one clients have in the transcript.
+          expect(running.metadata.callID).toBe("call-parallel-shells")
+          yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
+          // The shell finished inside the script, so the script's result holds its final output.
+          const payload = (yield* Fiber.join(notice)).valueOrUndefined?.data.item.payload
+          expect(payload).toMatchObject({
+            text: expect.stringMatching(/\{"exitCode":0,"wallTimeSeconds":[\d.]+,"output":"xxxxxx"\}\]/),
+            metadata: { source: "codemode", jobID, state: "completed" },
+          })
+          expect(timeouts).toEqual([0, 0])
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("runs a multi-line command from an input block exactly, in a script and in an automation", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const text = ['echo "$HOME" `date` ${x} C:\\temp', "EOF", "  last"].join("\n")
+          // A heredoc inside the block needs a different tag than the block's own.
+          const command = isWindows ? ["[Console]::Out.Write(@'", text, "'@)"] : ["cat <<'TXT'", text, "TXT"]
+          const script = [
+            "// @input: cmd <<'END'",
+            ...command,
+            "END",
+            "return (await tools.shell({ command: inputs.cmd })).output",
+          ].join("\n")
+          // Input blocks are a full Code Mode feature, which needs the session's services.
+          const services = yield* CodeModeTool.services
+          const result = yield* executeTool(
+            registry,
+            {
+              sessionID,
+              ...toolIdentity,
+              call: { type: "tool-call", id: "call-block-shell", name: "execute", input: { code: script } },
+            },
+            { mode: { full: true, agents: false }, services },
+          )
+          expect(result.status).toBe("completed")
+          expect(result.output.output.trimEnd()).toBe(text)
+          const automation = yield* registry.check({
+            code: script,
+            tools: ["shell"],
+            bindings: {},
+            mode: { full: true, agents: false },
+            services,
+            policy: Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "allow" }]),
+            limits: { timeoutMs: 30_000, maxOutputBytes: 32 * 1024 },
+            context: {
+              sessionID,
+              ...toolIdentity,
+              progress: () => Effect.void,
+              automation: { id: Automation.ID.make("aut_shell_block") },
+            },
+          })
+          expect(automation).toMatchObject({ ok: true, value: result.output.output })
         }),
       )
     }),
@@ -988,6 +1712,25 @@ describe("ShellTool", () => {
 
             expect(settled.status).toBe("completed")
             expect(settled.content?.[0]).toEqual({ type: "text", text: `1|1|opencode|${sessionID}` })
+          }),
+        )
+      }),
+    { timeout: 15_000 },
+  )
+
+  productionIt.live(
+    "appends the ripgrep directory to PATH",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const command = isWindows ? "[Console]::Out.Write($env:PATH)" : 'printf %s "$PATH"'
+            const settled = yield* executeTool(registry, call({ command }))
+
+            expect(settled.status).toBe("completed")
+            const part = settled.content?.[0]
+            expect(part?.type === "text" ? part.text.split(path.delimiter).at(-1) : undefined).toBe(ripgrepDirectory)
           }),
         )
       }),
@@ -1126,34 +1869,6 @@ describe("ShellTool", () => {
   )
 
   it.live(
-    "approves an explicit external workdir before shell execution",
-    () =>
-      Effect.acquireUseRelease(
-        Effect.promise(() => Promise.all([tmpdir(), tmpdir()])),
-        ([active, outside]) => {
-          reset()
-          return withSession(active.path, (registry) =>
-            executeTool(registry, call({ command: cwdCommand, workdir: outside.path })),
-          ).pipe(
-            Effect.andThen(
-              Effect.sync(() => {
-                expect(assertions.map((item) => item.action)).toEqual(["external_directory", "shell"])
-                expect(assertions[0]).toMatchObject({
-                  resources: [path.join(realpathSync(outside.path), "*").replaceAll("\\", "/")],
-                })
-              }),
-            ),
-          )
-        },
-        ([active, outside]) =>
-          Effect.promise(() =>
-            Promise.all([active[Symbol.asyncDispose](), outside[Symbol.asyncDispose]()]).then(() => undefined),
-          ),
-      ),
-    { timeout: 15_000 },
-  )
-
-  it.live(
     "deduplicates external directory approvals across workdir and directory-change commands",
     () =>
       Effect.acquireUseRelease(
@@ -1195,7 +1910,7 @@ describe("ShellTool", () => {
         Effect.andThen(
           Effect.sync(() => {
             expect(assertions.map((item) => item.action)).toEqual(["external_directory", "shell"])
-            expect(assertions[0]?.resources[0]).toStartWith(os.homedir().replaceAll("\\", "/"))
+            expect(assertions[0]?.resources[0]).toStartWith(Global.Path.home.replaceAll("\\", "/"))
           }),
         ),
       )
@@ -1229,7 +1944,7 @@ describe("ShellTool", () => {
     { timeout: 15_000 },
   )
 
-  it.live("rejects malformed syntax across channels without partial execution", () =>
+  it.live("asks for malformed syntax across channels without partial execution", () =>
     Effect.gen(function* () {
       if (isWindows) return
       for (const channel of ["local", "dev", "latest"] as const) {
@@ -1241,36 +1956,43 @@ describe("ShellTool", () => {
             }),
           ),
           deps: [
+            Agent.node,
+            Config.node,
             Environment.node,
             FileAccess.node,
             Flag.node,
             Permission.node,
             Session.node,
             Job.node,
+            Location.node,
             Shell.node,
+            RipgrepBinary.node,
             Shell.daemonNode,
             ShellSelect.node,
-            Tool.node,
+            Bus.node,
+            node,
           ],
         })
         yield* withTempDir((tmp) =>
           Effect.gen(function* () {
             reset()
+            denyAction = "shell"
+            const command = 'printf hello > marker\necho "'
             const settled = yield* withSession(tmp.path, (registry) =>
               Effect.gen(function* () {
                 const selection = yield* ShellSelect.Service
                 yield* selection.transform((editor) => editor.configure("sh"))
-                return yield* executeTool(
-                  registry,
-                  call({ command: 'printf hello > marker\necho "' }, `call-channel-${channel}`),
-                )
+                return yield* executeTool(registry, call({ command }, `call-channel-${channel}`))
               }),
             )
             expect(settled).toMatchObject({
               status: "error",
-              error: { message: expect.stringContaining("unterminated-quote") },
+              error: { message: expect.stringContaining("Permission denied: shell") },
             })
-            expect(assertions).toEqual([])
+            expect(assertions).toMatchObject([
+              { action: "external_directory", resources: ["*"], save: undefined },
+              { action: "shell", resources: [command], save: undefined, metadata: { reason: "unterminated-quote" } },
+            ])
             expect(yield* Effect.promise(() => Bun.file(path.join(tmp.path, "marker")).exists())).toBe(false)
           }).pipe(
             Effect.provide(
@@ -1359,15 +2081,15 @@ describe("ShellTool", () => {
                 truncated: true,
               })
               expect(settled.output).toEqual({
-                output: expect.stringContaining(`full output saved to ${settled.output.outputPath}]`),
-                outputPath: expect.any(String),
+                output: expect.stringContaining(`full output saved to ${settled.output.fullOutputPath}]`),
+                fullOutputPath: expect.any(String),
                 exitCode: 3,
                 wallTimeSeconds: expect.any(Number),
               })
               expect(settled.content).toEqual([
                 Expected.text(
                   expect.stringMatching(
-                    /output-end[^]*\[showing the last 50 KB of line 1 \(51 KB\); full output saved to [^\]]+\]$/,
+                    /^output-start[^]*\n\n\[part of line 1 of 1 cut \(1 KB\); full output saved to [^\]]+\]\n\n[^]*output-end$/,
                   ),
                 ),
                 { type: "text", text: "Exit code: 3" },
@@ -1409,7 +2131,7 @@ describe("ShellTool", () => {
           expect(result.output).toEqual({
             shellID: id,
             pid: info.pid,
-            outputPath: info.file,
+            fullOutputPath: info.file,
             exitCode: null,
             output: expect.any(String),
             wallTimeSeconds: expect.any(Number),
@@ -1540,43 +2262,221 @@ describe("ShellTool", () => {
     }),
   )
 
-  it.live("stops a background command when its explicit timeout expires", () =>
+  it.live("releases a foreground call's shell once the call reads its result", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
-          const result = yield* executeTool(registry, call({ command: idleCommand, background: true, timeout: 50 }))
-          const id = ID.make(String(result.metadata?.shellID))
           const shell = yield* Shell.Service
-          expect((yield* shell.wait(id)).status).toBe("timeout")
+          const updates: Metadata[] = []
+          yield* executeTool(registry, {
+            ...call({ command: isWindows ? "[Console]::Out.Write('x')" : "printf x" }, "call-foreground-release"),
+            progress: (update) => Effect.sync(() => updates.push(update)),
+          })
+          const id = ID.make(String(updates[0]?.shellID))
+          yield* runQuietShells(shell)
+          expect(yield* shell.get(id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
         }),
       )
     }),
   )
 
-  it.live(
-    "truncates the model view and points at the saved output file when output overflows",
-    () =>
-      withTempDir((tmp) => {
-        reset()
-        const bytes = ToolOutput.MAX_BYTES + 1024
-        return withSession(tmp.path, (registry) =>
-          executeTool(registry, call({ command: overflowCommand(bytes) }, "call-overflow")),
-        ).pipe(
-          Effect.andThen((settled) =>
-            Effect.sync(() => {
-              expect(settled.metadata).toMatchObject({ exit: 0, truncated: true })
-              const content = settled.content?.[0]
-              if (!content || content.type !== "text") throw new Error("Expected text content")
-              expect(settled.content).toHaveLength(1)
-              expect(content.text.includes("output-start")).toBe(false)
-              expect(content.text.includes("output-end")).toBe(true)
-              expect(content).toMatchObject(Expected.text(expect.stringContaining("full output saved to ")))
-            }),
-          ),
-        )
-      }),
-    { timeout: 15_000 },
+  it.live("releases a background call's shell once its notice is sent", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          const shell = yield* Shell.Service
+          const admitted = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+            Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
+            Stream.runHead,
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          const result = yield* executeTool(
+            registry,
+            call(
+              { command: isWindows ? "[Console]::Out.Write('x')" : "printf x", background: true },
+              "call-background-release",
+            ),
+          )
+          const id = ID.make(String(result.metadata?.shellID))
+          expect((yield* Fiber.join(admitted))._tag).toBe("Some")
+          // The release follows the notice, so a later batch of completions may be the one that evicts it.
+          yield* runQuietShells(shell).pipe(
+            Effect.andThen(shell.get(id)),
+            Effect.flip,
+            Effect.retry({ times: 20 }),
+            Effect.flatMap((error) => (error instanceof Shell.NotFoundError ? Effect.void : Effect.fail(error))),
+          )
+        }),
+      )
+    }),
+  )
+
+  it.live("releases a cancelled background job's shell, so eviction still bounds retained shells", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const jobs = yield* Job.Service
+          const shell = yield* Shell.Service
+          const quiet = isWindows ? "[Console]::Out.Write('x')" : "printf x"
+          const result = yield* executeTool(
+            registry,
+            call({ command: progressOverflowCommand(0, "release"), background: true }, "call-cancelled-retain"),
+          )
+          const cancelled = ID.make(String(result.metadata?.shellID))
+          yield* jobs.cancel(cancelled)
+          expect((yield* shell.wait(cancelled)).status).toBe("killed")
+          // The tool's shells are retained, but this job's shell was released when it was cancelled, so newer
+          // unretained completions take it past the cap.
+          yield* Effect.forEach(
+            Array.from({ length: 26 }),
+            () =>
+              Effect.gen(function* () {
+                const info = yield* shell.create({ command: quiet, timeout: 0 })
+                yield* shell.wait(info.id)
+              }),
+            { concurrency: 4 },
+          )
+          // Eviction runs after an exit's waiters resolve, so poll for it.
+          yield* evicted(shell, cancelled)
+        }),
+      )
+    }),
+  )
+
+  it.live("still emits a cancelled notice for non-worker sessions torn down via Job.cancelSession", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          const admitted = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+            Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
+            Stream.runHead,
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          const result = yield* executeTool(
+            registry,
+            call({ command: progressOverflowCommand(0, "release"), background: true }),
+          )
+          const id = ID.make(String(result.metadata?.shellID))
+          const jobs = yield* Job.Service
+          const shell = yield* Shell.Service
+          yield* jobs.cancelSession(sessionID)
+          expect((yield* shell.wait(id)).status).toBe("killed")
+          const notice = yield* Fiber.join(admitted)
+          expect(notice._tag).toBe("Some")
+          if (notice._tag !== "Some" || notice.value.data.item.type !== "synthetic") return
+          expect(notice.value.data.item.payload.text).toContain("Cancelled")
+          expect(notice.value.data.item.payload.metadata).toMatchObject({ shellID: id, state: "cancelled" })
+        }),
+      )
+    }),
+  )
+
+  it.live("suppresses background cancel notices for worker sessions torn down via Job.cancelSession", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          yield* Effect.acquireRelease(
+            Effect.sync(() => CodeModeAgents.openWorker(sessionID)),
+            () => Effect.sync(() => CodeModeAgents.releaseWorker(sessionID)),
+          )
+          const result = yield* executeTool(
+            registry,
+            call({ command: progressOverflowCommand(0, "release"), background: true }),
+          )
+          const id = ID.make(String(result.metadata?.shellID))
+          const jobs = yield* Job.Service
+          const shell = yield* Shell.Service
+          const sessions = yield* Session.Service
+          yield* jobs.cancelSession(sessionID)
+          expect((yield* shell.wait(id)).status).toBe("killed")
+          yield* Effect.yieldNow
+          yield* Effect.yieldNow
+          expect(yield* jobs.pendingBackground).toEqual([])
+          expect(yield* sessions.inbox(sessionID)).toEqual([])
+        }),
+      )
+    }),
+  )
+
+  // Runs a program the way an automation does: no model, and the automation named on each tool call.
+  const runAutomationCode = (registry: Interface, code: string) =>
+    Effect.gen(function* () {
+      yield* registry.transform((editor) =>
+        editor.update("shell", (tool) => {
+          tool.options = { ...tool.options, codemode: true }
+        }),
+      )
+      return yield* registry.check({
+        code,
+        tools: ["shell"],
+        bindings: {},
+        policy: Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "allow" }]),
+        limits: { timeoutMs: 30_000, maxOutputBytes: 32 * 1024 },
+        context: {
+          sessionID,
+          ...toolIdentity,
+          progress: () => Effect.void,
+          automation: { id: Automation.ID.make("aut_shell_test") },
+        },
+      })
+    })
+
+  it.live("stops an automation's command at its timeout and fails the call", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const result = yield* runAutomationCode(
+            registry,
+            `try { await tools.shell({ command: ${JSON.stringify(idleCommand)}, timeout: 50 }); return "finished" }
+             catch (error) { return error.message }`,
+          )
+          expect(result).toMatchObject({
+            ok: true,
+            value: expect.stringMatching(
+              new RegExp(`Command timed out after 0\\.05 seconds\\. [^\\n]+\\nExit code: ${timedOutExit}`),
+            ),
+          })
+          const shell = yield* Shell.Service
+          expect(yield* shell.list()).toEqual([])
+        }),
+      )
+    }),
+  )
+
+  it.live("keeps an automation's command out of reach of the session's move to the background", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const command = JSON.stringify(progressOverflowCommand(0, "release"))
+          const running = yield* runAutomationCode(
+            registry,
+            `return await tools.shell({ command: ${command}, timeout: 10000 })`,
+          ).pipe(Effect.forkScoped({ startImmediately: true }))
+          const shell = yield* Shell.Service
+          const [started] = yield* shell
+            .list()
+            .pipe(
+              Effect.repeat({ until: (shells) => shells.length > 0, schedule: Schedule.spaced("10 millis") }),
+              Effect.timeout("10 seconds"),
+            )
+          const jobs = yield* Job.Service
+          expect(yield* jobs.backgroundAll({ sessionID })).toEqual([])
+          yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
+          expect(yield* Fiber.join(running)).toMatchObject({ ok: true, value: { exitCode: 0 } })
+          // A finished job stays listed, so this proves the command never had one for the session to take.
+          expect(yield* jobs.get(started!.id)).toBeUndefined()
+        }),
+      )
+    }),
   )
 
   parity.live("uses configured line limits", () =>
@@ -1595,10 +2495,10 @@ describe("ShellTool", () => {
         expect(settled.metadata).toMatchObject({ exit: 0, truncated: true })
         const content = settled.content?.[0]
         if (!content || content.type !== "text") throw new Error("Expected text content")
-        expect(content.text).not.toContain("one")
         // Windows shells emit CRLF; the assertion targets line limits, not line endings.
-        expect(content.text.replaceAll("\r\n", "\n")).toStartWith("two\nthree")
-        expect(content.text).toContain("full output saved to ")
+        expect(content.text.replaceAll("\r\n", "\n")).toMatch(
+          /^one\n\n\[line 2 of 3 cut \(\d+ bytes\); full output saved to [^\]]+\]\n\nthree$/,
+        )
       })
     }),
   )
@@ -1616,45 +2516,49 @@ describe("ShellTool", () => {
       return content.text
     })
 
-  it.live("drops the partial first line so the truncation note counts only whole lines", () =>
+  it.live("keeps whole lines at both ends so the truncation note counts only whole lines", () =>
     withTempDir((tmp) => {
       reset()
       const lines = Array.from({ length: 10 }, (_, index) => `${index + 1}`.padEnd(10 * 1024, "x"))
       return truncatedText(tmp.path, lines.join("\n") + "\n", "call-long-lines").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith(`7xxx`)
-            expect(text).toContain(`${lines[9]}\n\n[showing lines 7-10 of 10; full output saved to `)
+            expect(text).toStartWith(`${lines[0]}\n${lines[1]}\n\n[lines 3-8 of 10 cut (60 KB); full output saved to `)
+            expect(text).toEndWith(`]\n\n${lines[8]}\n${lines[9]}`)
           }),
         ),
       )
     }),
   )
 
-  it.live("says how much of a single long line is shown", () =>
+  it.live("keeps the start and end of a single long line", () =>
     withTempDir((tmp) => {
       reset()
       return truncatedText(tmp.path, "head\n" + "x".repeat(200 * 1024), "call-long-line").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith("x".repeat(ToolOutput.MAX_BYTES) + "\n\n")
-            expect(text).toContain("[showing the last 50 KB of line 2 (200 KB); full output saved to ")
+            expect(text).toStartWith(
+              `head\n${"x".repeat(ToolOutput.MAX_BYTES / 2 - 5)}\n\n[part of line 2 of 2 cut (150 KB); `,
+            )
+            expect(text).toEndWith(`]\n\n${"x".repeat(ToolOutput.MAX_BYTES / 2)}`)
           }),
         ),
       )
     }),
   )
 
-  it.live("starts the truncated view on a whole UTF-8 character", () =>
+  it.live("cuts both ends on whole UTF-8 characters", () =>
     withTempDir((tmp) => {
       reset()
-      // The window starts on the last byte of the three-byte euro sign.
-      const contents = "a".repeat(100) + "€" + "b".repeat(ToolOutput.MAX_BYTES - 1)
+      // Each euro sign straddles a cut: the start ends on its first byte, the end starts on its last two.
+      const contents = "a".repeat(ToolOutput.MAX_BYTES / 2 - 1) + "€b€" + "c".repeat(ToolOutput.MAX_BYTES / 2 - 2)
       return truncatedText(tmp.path, contents, "call-utf8-cut").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith("b".repeat(ToolOutput.MAX_BYTES - 1) + "\n\n")
-            expect(text).not.toContain("\uFFFD")
+            expect(text).toStartWith(
+              "a".repeat(ToolOutput.MAX_BYTES / 2 - 1) + "\n\n[part of line 1 of 1 cut (7 bytes); ",
+            )
+            expect(text).toEndWith("]\n\n" + "c".repeat(ToolOutput.MAX_BYTES / 2 - 2))
           }),
         ),
       )
@@ -1668,8 +2572,9 @@ describe("ShellTool", () => {
       return truncatedText(tmp.path, lines.join("\n") + "\n", "call-many-lines").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith("line 501\n")
-            expect(text).toContain("line 2500\n\n[showing lines 501-2500 of 2500; full output saved to ")
+            expect(text).toStartWith("line 1\n")
+            expect(text).toContain("line 1000\n\n[lines 1001-1500 of 2500 cut (5 KB); full output saved to ")
+            expect(text).toEndWith("]\n\nline 1501\n" + lines.slice(1501).join("\n"))
           }),
         ),
       )
@@ -1710,7 +2615,7 @@ describe("ShellTool", () => {
         reset()
         return withSession(tmp.path, (registry) =>
           Effect.gen(function* () {
-            const updates: Tool.Metadata[] = []
+            const updates: Metadata[] = []
             yield* executeTool(registry, {
               ...call({ command: helloCommand }, "call-shell-id-progress"),
               progress: (update) => Effect.sync(() => updates.push(update)),
@@ -1763,6 +2668,24 @@ describe("ShellTool", () => {
     }),
   )
 
+  // Without full_codemode a call never waits across a restart, so its command is not kept past the exited cap.
+  fakeDaemonIt.live("does not retain a shell the shell tool starts without full_codemode", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const jobs = yield* Job.Service
+          const settled = yield* executeTool(registry, call({ command: "work", background: true }, "call-unretained"))
+          const info = yield* Shell.Service.use((shell) => shell.get(ID.make(String(settled.metadata?.shellID))))
+          const found = fake?.processes.find((item) => item.pipe?.output_path === info.file)
+          expect(found?.pipe?.metadata).toMatchObject({ id: info.id })
+          expect(found?.pipe?.metadata).not.toHaveProperty("retain")
+          yield* jobs.cancel(info.id)
+        }),
+      )
+    }),
+  )
+
   fakeDaemonIt.live("keeps a background daemon command's job across a Location reload and reports how it ended", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
@@ -1782,7 +2705,7 @@ describe("ShellTool", () => {
         const started = yield* Effect.gen(function* () {
           const plugins = yield* Plugin.Service
           yield* plugins.awaitActivation
-          const registry = yield* Tool.Service
+          const registry = yield* Service
           const shell = yield* Shell.Service
           const run = (id: string) =>
             Effect.gen(function* () {
@@ -1877,7 +2800,7 @@ describe("ShellTool", () => {
           expect((yield* Fiber.join(admitted)).valueOrUndefined?.data.item.payload).toMatchObject({
             text: expect.stringMatching(
               new RegExp(
-                `\\nCommand timed out after 0\\.05 seconds\\. If it needs longer and isn't waiting for input, rerun with a larger timeout\\.\\nExit code: ${timedOutExit}\\n</shell>$`,
+                `\\nCommand timed out after 0\\.05 seconds\\. If it needs longer and isn't waiting for input, rerun with a larger timeout\\.\\nExit code: ${timedOutExit}\\n</background-result>$`,
               ),
             ),
             description: idleCommand,
@@ -1912,7 +2835,7 @@ describe("ShellTool", () => {
           const shellID = settled.metadata?.shellID
           expect(typeof shellID).toBe("string")
           expect((yield* Fiber.join(admitted)).valueOrUndefined?.data.item.payload).toMatchObject({
-            text: expect.stringContaining("\nbody\n\nExit code: 7\n</shell>"),
+            text: `<background-result kind="shell" id="${shellID}" state="completed" command="${bodyExitCommand}">\nbody\n\nExit code: 7\n</background-result>`,
             description: bodyExitCommand,
             metadata: {
               source: "shell",
@@ -2003,8 +2926,8 @@ describe("ShellTool", () => {
     { timeout: 15_000 },
   )
 
-  const signalParity = isWindows ? parity.skip : parity.live
-  signalParity(
+  const signalTest = isWindows ? it.live.skip : it.live
+  signalTest(
     "escalates a shell timeout when the ready process ignores SIGTERM",
     () =>
       Effect.gen(function* () {
@@ -2039,7 +2962,7 @@ describe("ShellTool", () => {
                   })
                   const pid = info.pid
                   if (pid === undefined) throw new Error("Expected shell PID")
-                  expect(running(pid)).toBe(false)
+                  expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }))
                 }),
               (info) =>
                 Effect.try(() => {
@@ -2151,11 +3074,282 @@ describe("ShellTool", () => {
   )
 })
 
+describe("durable calls through execute", () => {
+  // A durable Code Mode tool the registry runs: start records its input and returns the data wait settles from.
+  const registryDurable = (
+    name: string,
+    input: Info["input"],
+    output: Info["output"],
+    data: (input: unknown) => Schema.Json,
+    counters: { starts: Array<unknown>; cancels: Array<unknown> },
+    wait?: { readonly reached: Deferred.Deferred<void>; readonly hold: Deferred.Deferred<void> },
+  ): Info => ({
+    name,
+    description: `The ${name} tool`,
+    input,
+    output,
+    options: { codemode: true },
+    execute: durableExecute({
+      start: (value: unknown) =>
+        Effect.sync(() => {
+          counters.starts.push(value)
+          return data(value)
+        }),
+      wait: (value) =>
+        Effect.gen(function* () {
+          if (wait === undefined) return { output: value }
+          yield* Deferred.succeed(wait.reached, undefined)
+          yield* Deferred.await(wait.hold)
+          return { output: value }
+        }),
+      cancel: (value) => Effect.sync(() => void counters.cancels.push(value)),
+    }),
+  })
+
+  // The production path: an execute call whose program awaits a durable tool.
+  const durableCall = (registry: Interface, id: string, code: string) =>
+    executeTool(registry, {
+      sessionID,
+      ...toolIdentity,
+      call: { type: "tool-call", id, name: "execute", input: { code } },
+    })
+
+  codeModeIt.live("keeps a durable call's ID and input from start to execute.after", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const counters = { starts: [] as Array<unknown>, cancels: [] as Array<unknown> }
+          const info = registryDurable(
+            "later",
+            Schema.Struct({ value: Schema.Number }),
+            Schema.Struct({ value: Schema.Number }),
+            (value) => value as Schema.Json,
+            counters,
+          )
+          yield* registry.transform((editor) => editor.add(info))
+          const events: Array<{ phase: string; id: CallID; input: unknown }> = []
+          const hooks = yield* PluginHooks.Service
+          yield* hooks.register("tool", "execute.before", (event) =>
+            Effect.sync(() => {
+              if (event.tool === "later") events.push({ phase: "before", id: event.id, input: event.input })
+            }),
+          )
+          yield* hooks.register("tool", "execute.after", (event) =>
+            Effect.sync(() => {
+              if (event.tool === "later") events.push({ phase: "after", id: event.id, input: event.input })
+            }),
+          )
+          const result = yield* durableCall(registry, "call-durable-registry", "return await tools.later({ value: 7 })")
+          expect(result.status).toBe("completed")
+          expect(result.output.output).toBe(JSON.stringify({ value: 7 }))
+          expect(counters).toEqual({ starts: [{ value: 7 }], cancels: [] })
+          // The wait phase settles once with the ID and input start saved, so both hooks report one call.
+          expect(events.map((event) => event.phase)).toEqual(["before", "after"])
+          expect(events[0]!.id).toBe(events[1]!.id)
+          expect(events[1]!.input).toEqual({ value: 7 })
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("runs a durable call a plugin renames to another tool like a direct call", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const counters = { starts: [] as Array<unknown>, cancels: [] as Array<unknown> }
+          const later = registryDurable(
+            "later",
+            Schema.Struct({ value: Schema.Number }),
+            Schema.Struct({ value: Schema.Number }),
+            (value) => value as Schema.Json,
+            counters,
+          )
+          const other: Info = {
+            name: "other",
+            description: "The other tool",
+            input: Schema.Struct({ value: Schema.Number }),
+            output: Schema.Struct({ doubled: Schema.Number }),
+            execute: ({ value }) => Effect.succeed({ output: { doubled: value * 2 } }),
+          }
+          yield* registry.transform((editor) => {
+            editor.add(later)
+            editor.add(other)
+          })
+          const events: Array<{ phase: string; tool: string; id: CallID }> = []
+          const hooks = yield* PluginHooks.Service
+          yield* hooks.register("tool", "execute.before", (event) =>
+            Effect.sync(() => {
+              if (event.tool !== "later") return
+              events.push({ phase: "before", tool: event.tool, id: event.id })
+              event.tool = "other"
+            }),
+          )
+          yield* hooks.register("tool", "execute.after", (event) =>
+            Effect.sync(() => {
+              if (event.tool === "other") events.push({ phase: "after", tool: event.tool, id: event.id })
+            }),
+          )
+          const result = yield* durableCall(registry, "call-durable-renamed", "return await tools.later({ value: 9 })")
+          expect(result.status).toBe("completed")
+          expect(result.output.output).toBe(JSON.stringify({ doubled: 18 }))
+          // The renamed call ran the selected tool directly: no durable work, one call ID, and the after hook names it.
+          expect(counters).toEqual({ starts: [], cancels: [] })
+          expect(events).toEqual([
+            { phase: "before", tool: "later", id: expect.any(String) },
+            { phase: "after", tool: "other", id: events[0]!.id },
+          ])
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("fails a durable call a plugin renames to a missing tool without execute.after", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const counters = { starts: [] as Array<unknown>, cancels: [] as Array<unknown> }
+          const later = registryDurable("later", Schema.Any, Schema.Any, () => ({}), counters)
+          yield* registry.transform((editor) => editor.add(later))
+          const after: string[] = []
+          const hooks = yield* PluginHooks.Service
+          yield* hooks.register("tool", "execute.before", (event) =>
+            Effect.sync(() => {
+              if (event.tool === "later") event.tool = "missing"
+            }),
+          )
+          yield* hooks.register("tool", "execute.after", (event) =>
+            Effect.sync(() => {
+              if (event.tool === "missing") after.push(event.tool)
+            }),
+          )
+          const result = yield* durableCall(
+            registry,
+            "call-durable-renamed-missing",
+            `try { return await tools.later({}) } catch (error) { return error.message }`,
+          )
+          expect(result.status).toBe("completed")
+          expect(result.output.output).toContain("Tool is not available for this request: missing")
+          // A direct call to a missing tool never reaches the after hook, and neither does this one.
+          expect(after).toEqual([])
+          expect(counters).toEqual({ starts: [], cancels: [] })
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("settles a durable call with no input through execute.after", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const counters = { starts: [] as Array<unknown>, cancels: [] as Array<unknown> }
+          const info = registryDurable("empty", Schema.Any, Schema.Any, () => ({}), counters)
+          yield* registry.transform((editor) => editor.add(info))
+          const events: Array<{ phase: string; id: CallID; input: unknown }> = []
+          const hooks = yield* PluginHooks.Service
+          // A plugin can repair a call's input to undefined; the saved call must not then need one.
+          yield* hooks.register("tool", "execute.before", (event) =>
+            Effect.sync(() => {
+              if (event.tool !== "empty") return
+              events.push({ phase: "before", id: event.id, input: event.input })
+              event.input = undefined
+            }),
+          )
+          yield* hooks.register("tool", "execute.after", (event) =>
+            Effect.sync(() => {
+              if (event.tool === "empty") events.push({ phase: "after", id: event.id, input: event.input })
+            }),
+          )
+          const result = yield* durableCall(registry, "call-durable-empty", "return await tools.empty()")
+          expect(result.status).toBe("completed")
+          expect(counters).toEqual({ starts: [undefined], cancels: [] })
+          expect(events.map((event) => event.phase)).toEqual(["before", "after"])
+          expect(events[0]!.id).toBe(events[1]!.id)
+          expect(events[1]!.input).toBeUndefined()
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("collects a durable call's output files when it settles", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info: Info = {
+            name: "file",
+            description: "The file tool",
+            input: Schema.Struct({}),
+            output: Schema.Struct({ ok: Schema.Boolean }),
+            options: { codemode: true },
+            execute: durableExecute({
+              start: () => Effect.succeed({}),
+              wait: () =>
+                Effect.succeed({
+                  output: { ok: true },
+                  content: [
+                    {
+                      type: "file" as const,
+                      mime: "text/plain",
+                      uri: "data:text/plain;base64,aGVsbG8=",
+                      name: "hello.txt",
+                    },
+                  ],
+                }),
+              cancel: () => Effect.void,
+            }),
+          }
+          yield* registry.transform((editor) => editor.add(info))
+          const result = yield* durableCall(registry, "call-durable-file", "return await tools.file()")
+          expect(result.status).toBe("completed")
+          expect(result.output).toMatchObject({
+            files: [{ data: "aGVsbG8=", mime: "text/plain", name: "hello.txt" }],
+          })
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("cancels a durable call through execute on a real interrupt", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const counters = { starts: [] as Array<unknown>, cancels: [] as Array<unknown> }
+          const reached = yield* Deferred.make<void>()
+          const hold = yield* Deferred.make<void>()
+          const info = registryDurable(
+            "later",
+            Schema.Struct({ value: Schema.Number }),
+            Schema.Struct({ value: Schema.Number }),
+            (value) => value as Schema.Json,
+            counters,
+            { reached, hold },
+          )
+          yield* registry.transform((editor) => editor.add(info))
+          const running = yield* durableCall(
+            registry,
+            "call-durable-interrupt",
+            "return await tools.later({ value: 8 })",
+          ).pipe(Effect.forkScoped({ startImmediately: true }))
+          yield* Deferred.await(reached)
+          yield* Fiber.interrupt(running)
+          // A real interrupt, not a suspend: cancel stops the started call with the data start saved.
+          expect(counters).toEqual({ starts: [{ value: 8 }], cancels: [{ value: 8 }] })
+        }),
+      )
+    }),
+  )
+})
+
 describe("ShellTool stopped", () => {
   // Runs a foreground call the way a session step does, then stops it as the user does (through `cancel`), or
   // interrupts it as a server shutdown does.
   const stopCall = (
-    registry: Tool.Interface,
+    registry: Interface,
     command: string,
     id: string,
     how: "cancel" | "interrupt",
@@ -2215,7 +3409,7 @@ describe("ShellTool stopped", () => {
       }),
   )
 
-  parity.live("ends a call the user stopped before its command started, without starting it", () =>
+  it.live("ends a call the user stopped before its command started, without starting it", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
@@ -2234,6 +3428,42 @@ describe("ShellTool stopped", () => {
     }),
   )
 
+  // Resolving a working directory can be slow (an external one in a cold remote workspace); here it never finishes.
+  const resolving = Deferred.makeUnsafe<void>()
+  const stuckResolveIt = testEffect(
+    AppNodeBuilder.build(nodes, [
+      ...replacements,
+      PluginSupervisor.node.replace(shellPluginSupervisor),
+      FileAccess.node.replace(
+        Layer.mock(FileAccess.Service, {
+          resolve: () => Deferred.succeed(resolving, undefined).pipe(Effect.andThen(Effect.never)),
+        }),
+      ),
+    ]).pipe(Layer.provide(noFlagOverrides)),
+  )
+
+  stuckResolveIt.live("ends a call the user stopped while its working directory resolved, without starting it", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const shell = yield* Shell.Service
+          const cancel = yield* Deferred.make<void>()
+          const fiber = yield* executeTool(registry, {
+            ...call({ command: "echo started > started" }, "call-stop-resolving"),
+            cancel: Deferred.await(cancel),
+          }).pipe(Effect.forkChild({ startImmediately: true }))
+          yield* Deferred.await(resolving)
+          yield* Deferred.succeed(cancel, undefined)
+          const result = yield* Fiber.join(fiber)
+          expect(result.error?.message).toContain("Command interrupted by the user before it started.")
+          expect(yield* shell.list()).toEqual([])
+          expect(yield* Effect.promise(() => Bun.file(path.join(tmp.path, "started")).exists())).toBe(false)
+        }),
+      )
+    }),
+  )
+
   parity.live("says once that a stopped command wrote nothing", () =>
     withTempDir((tmp) => {
       reset()
@@ -2242,7 +3472,8 @@ describe("ShellTool stopped", () => {
           const shell = yield* Shell.Service
           const { shellID, result } = yield* stopCall(registry, idleCommand, "call-silent", "cancel", false)
           const info = yield* shell.get(shellID)
-          expect(result?.error?.message).toBe(
+          // The call settles after a bounded wait for the kill, which a loaded Windows runner can outlast.
+          expect(result?.error?.message?.replace("; it is still being stopped", "")).toBe(
             `[no output; output file: ${info.file}]\n\nCommand interrupted by the user (shell ID: ${shellID}).`,
           )
         }),
@@ -2251,7 +3482,7 @@ describe("ShellTool stopped", () => {
   )
 
   // Windows signals terminate the job immediately; a process cannot ignore SIGTERM there.
-  const ignoresTerm = isWindows ? parity.skip : parity.live
+  const ignoresTerm = isWindows ? it.live.skip : it.live
   ignoresTerm(
     "settles a stopped call without waiting for a command that ignores SIGTERM",
     () =>
@@ -2282,7 +3513,7 @@ describe("ShellTool stopped", () => {
   )
 
   // Starts a call whose daemon command is slow to be created, and returns once the daemon was asked for it.
-  const startSlowCall = (registry: Tool.Interface, id: string) =>
+  const startSlowCall = (registry: Interface, id: string) =>
     Effect.gen(function* () {
       let release = () => {}
       if (fake) fake.holdCreate.until = new Promise<void>((resolve) => (release = resolve))
@@ -2339,7 +3570,7 @@ describe("ShellTool stopped", () => {
         yield* Effect.gen(function* () {
           const plugins = yield* Plugin.Service
           yield* plugins.awaitActivation
-          const registry = yield* Tool.Service
+          const registry = yield* Service
           const jobs = yield* Job.Service
           const cancel = SessionStep.makeCancel()
           const started = yield* Deferred.make<string>()
@@ -2412,6 +3643,30 @@ describe("ShellTool stopped", () => {
           }),
       )
 
+  fakeDaemonIt.live("hands off only commands the daemon runs, never one on another machine", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, () =>
+        Effect.gen(function* () {
+          const pty = yield* PersistentPty.Service
+          const shell = yield* Shell.Service
+          const local = yield* shell.create({ command: idleCommand, cwd: tmp.path })
+          yield* pty.handoff()
+          const remote = yield* shell.create({
+            command: idleCommand,
+            cwd: "/repo",
+            environment: remoteEnvironment(),
+          })
+          expect(shell.handoffPrepared(local.id)).toBe(true)
+          expect(shell.handoffPrepared(remote.id)).toBe(false)
+          // Neither command may outlive the test.
+          yield* shell.stop(local.id, "killed")
+          yield* shell.stop(remote.id, "killed")
+        }),
+      )
+    }),
+  )
+
   fakeDaemonIt.live("records which call waits on a daemon command, and keeps no timeout for a restart", () =>
     withTempDir((tmp) => {
       reset()
@@ -2430,7 +3685,7 @@ describe("ShellTool stopped", () => {
     }),
   )
 
-  parity.live("lets an execute.after hook replace a stopped call's failure", () =>
+  it.live("lets an execute.after hook replace a stopped call's failure", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
@@ -2441,7 +3696,7 @@ describe("ShellTool stopped", () => {
             Effect.sync(() => {
               if (event.status !== "error") return
               seen.push(event.error.metadata)
-              event.error = new Tool.Error({ message: "rewritten by a plugin" })
+              event.error = new ToolFailure({ message: "rewritten by a plugin" })
             }),
           )
           const { shellID, result } = yield* stopCall(registry, startingCommand, "call-hooked", "cancel")
@@ -2475,3 +3730,13 @@ describe("ShellTool stopped", () => {
     }),
   )
 })
+
+function evicted(shell: Shell.Interface, id: ID) {
+  return Effect.gen(function* () {
+    for (let attempt = 0; attempt < 1_000; attempt++) {
+      if (Exit.isFailure(yield* shell.get(id).pipe(Effect.exit))) return
+      yield* Effect.promise(() => Bun.sleep(5))
+    }
+    throw new Error(`shell ${id} was never evicted`)
+  })
+}

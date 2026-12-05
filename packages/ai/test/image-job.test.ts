@@ -1,29 +1,22 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
-import {
-  ai,
-  ImageClient,
-  ImageModel,
-  ImageResponse,
-  Media,
-  type GenerationStatus,
-  type ImageRequest,
-} from "../src/effect.js"
-import { Google } from "../src/providers.js"
-import { Auth, MediaProtocol } from "../src/route.js"
+import { AI, ai, ImageModel, ImageResponse, Media, type ImageRequest } from "../src/effect.js"
+import { Google } from "../src/providers/google.js"
+import { Auth } from "../src/route/auth.js"
+import { MediaProtocol } from "../src/route/media-protocol.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, settle, type Call } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  ImageClient.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 // No shipped image protocol is queued, so this test-only one exercises the job calls over the real route machinery.
 const route = MediaProtocol.identity({ id: "test-queued-image", name: "Queued Image", provider: "test" })
 
 const STATUS = { pending: "running", done: "completed", failed: "failed" } as const satisfies Record<
   string,
-  GenerationStatus
+  MediaProtocol.State
 >
 
 const decodeJob = route.decodeJson(
@@ -34,13 +27,12 @@ const decodeJob = route.decodeJson(
   }),
 )
 
-const decodeStatus = (response: HttpClientResponse.HttpClientResponse, context: MediaProtocol.PollContext<string>) =>
+const decodeStatus = (response: HttpClientResponse.HttpClientResponse) =>
   decodeJob(response).pipe(
-    Effect.map((output) => ({
-      id: context.token,
-      status: MediaProtocol.status(STATUS, output.value.status),
-      progress: output.value.progress,
-    })),
+    Effect.map((output) => {
+      const status = MediaProtocol.status(STATUS, output.value.status)
+      return status.status === "running" ? { ...status, progress: output.value.progress } : status
+    }),
   )
 
 const decodeResult = Effect.fn("QueuedImage.decodeResult")(function* (
@@ -48,7 +40,7 @@ const decodeResult = Effect.fn("QueuedImage.decodeResult")(function* (
   context: MediaProtocol.PollContext<string>,
 ) {
   const output = yield* decodeJob(response)
-  const status = MediaProtocol.status(STATUS, output.value.status)
+  const status = MediaProtocol.state(STATUS, output.value.status)
   if (status === "running") return yield* output.pending(context.token)
   if (status === "failed") return yield* output.ended("failed", `${route.name} generation failed`)
   if (output.value.url === undefined) return yield* output.invalid(`${route.name} completed without an image URL`)
@@ -64,7 +56,7 @@ const protocol = (cancel: boolean) =>
       body: { from: (request) => Effect.succeed(MediaProtocol.json({ prompt: request.prompt })) },
       decode: route.decodeStarted(Schema.Struct({ id: Schema.String }), (value) => ({
         token: value.id,
-        snapshot: { id: value.id, status: "queued" },
+        status: { status: "running" },
       })),
     },
     status: { path: jobPath, decode: decodeStatus },
@@ -109,10 +101,7 @@ describe("ai.image.start / status / result / cancel", () => {
           ),
         ),
       )
-      expect(statuses).toEqual([
-        { status: "running", progress: 0.4 },
-        { status: "completed", progress: undefined },
-      ])
+      expect(statuses).toEqual([{ status: "running", progress: 0.4 }, { status: "completed" }])
       expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
         "GET https://queued.test/jobs/job%2F1",
         "GET https://queued.test/jobs/job%2F1",
@@ -185,7 +174,7 @@ describe("ai.image.start / status / result / cancel", () => {
 
   it.effect("every job call fails with UnsupportedOperation on an inline route before sending", () =>
     Effect.gen(function* () {
-      const inline = Google.configure({ apiKey: "test" }).image("gemini-3.1-flash-image")
+      const inline = Google.google({ apiKey: "test" }).model("gemini-3.1-flash-image", { api: "google-images" })
       const errors = yield* Effect.all(
         [
           ai.image.start({ model: inline, prompt: "A lighthouse" }),

@@ -1,81 +1,128 @@
 export * as Workspace from "./workspace.js"
 
-import { Workspace } from "@opencode/schema/workspace"
+import { CreateConflict, Info, NotFound, Workspace } from "@opencode/schema/workspace"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { eq } from "drizzle-orm"
-import { Clock, Context, Deferred, Duration, Effect, Exit, FiberSet, Layer, Ref, Schedule, Schema, Scope } from "effect"
-import { systemError } from "effect/PlatformError"
-import { make } from "effect/process/ChildProcessSpawner"
-import type { EnvironmentDriver } from "./environment/driver.js"
-import { makeFiles } from "./environment/exec-defaults.js"
-import { Failed, type Files, type FilesImpl } from "./environment/files.js"
+import {
+  Cause,
+  Clock,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  FiberSet,
+  Layer,
+  Option,
+  Schedule,
+  Schema,
+  Scope,
+  Semaphore,
+} from "effect"
 import { Database } from "./database/database.js"
 import { KeyedMutex } from "./effect/keyed-mutex.js"
+import { EnvironmentDriver } from "./environment/driver.js"
+import { WorkspaceConnector } from "./environment/workspace-connector.js"
+import { KV } from "./kv.js"
+import { Identity } from "./machine/identity.js"
 import { WorkspaceDriver } from "./workspace/driver.js"
+import { WorkspaceProvider } from "./workspace/provider.js"
 import { WorkspaceTable } from "./workspace/sql.js"
 
 export const ID = Workspace.ID
 export type ID = Workspace.ID
 
-export class Info extends Schema.Class<Info>("Workspace.Info")({
-  id: ID,
-  provider: Schema.String,
-  binding: WorkspaceDriver.Binding,
-  createdAt: Schema.Number,
-  lastUsedAt: Schema.Number,
-}) {}
+const isWorkspaceID = Schema.is(ID)
 
-export class NotFound extends Schema.TaggedError<NotFound>()("Workspace.NotFound", { workspaceID: ID }) {}
+/** Disjoint from Machines.Name (which disallows underscores) and from "local". */
+export const isID = (value: string): value is ID => isWorkspaceID(value)
 
-export class CreateConflict extends Schema.TaggedError<CreateConflict>()("Workspace.CreateConflict", {
-  workspaceID: ID,
-  provider: Schema.String,
-  existingProvider: Schema.String,
-}) {}
+const IDLE_PREFIX = "workspace.idle:"
+const idleKey = (workspaceID: ID) => `${IDLE_PREFIX}${workspaceID}`
+const parseDeadline = (value: KV.Value | undefined) =>
+  typeof value === "number" && Number.isFinite(value) ? value : undefined
+
+export { CreateConflict, Info, NotFound }
 
 export interface Interface {
   /** Instantly commits a logical workspace ID. No provider work happens here. */
   readonly create: (input: {
     readonly id?: ID
     readonly provider: string
-  }) => Effect.Effect<ID, CreateConflict | WorkspaceDriver.ProviderNotFound>
+  }) => Effect.Effect<ID, CreateConflict | WorkspaceProvider.ProviderNotFound>
+  /**
+   * Registers an already-provisioned workspace binding without calling `provider.create()`.
+   *
+   * Re-attaching an existing ID for the same provider replaces the stored binding (the caller owns
+   * teardown of any previously bound resource), drops any cached connection, and clears any stale
+   * idle deadline.
+   */
+  readonly attach: (input: {
+    readonly id?: ID
+    readonly provider: string
+    readonly binding: WorkspaceProvider.Binding
+  }) => Effect.Effect<ID, CreateConflict | WorkspaceProvider.ProviderNotFound>
   /** Starts or joins the shared attempt that makes the backing resource real, then returns it. */
   readonly provision: (
     workspaceID: ID,
-  ) => Effect.Effect<Info, NotFound | WorkspaceDriver.Error | WorkspaceDriver.ProviderNotFound>
-  readonly connect: (
-    workspaceID: ID,
-  ) => Effect.Effect<EnvironmentDriver.Driver, NotFound | WorkspaceDriver.Error | WorkspaceDriver.ProviderNotFound>
+  ) => Effect.Effect<Info, NotFound | WorkspaceProvider.Error | WorkspaceProvider.ProviderNotFound>
+  /** Returns a lazy driver at once; each operation wakes the workspace and fails on its own if that fails. */
+  readonly connect: (workspaceID: ID) => Effect.Effect<EnvironmentDriver.Driver>
+  /** Whether a logical workspace row exists; never wakes or provisions the backing resource. */
+  readonly exists: (workspaceID: ID) => Effect.Effect<boolean>
+  /** Whether the workspace currently holds a live connection in memory; never wakes or provisions it. */
+  readonly connected: (workspaceID: ID) => Effect.Effect<boolean>
+  /**
+   * Suspends any workspaces past `idleThreshold` (closing warm connections past `keepWarm`),
+   * re-arms `onIdleScheduled` for the next pending deadline, and returns the IDs suspended in this pass.
+   */
+  readonly suspendIdle: () => Effect.Effect<ReadonlyArray<ID>>
   /** Makes the workspace absent; reports whether this call destroyed an existing workspace. */
   readonly destroy: (
     workspaceID: ID,
-  ) => Effect.Effect<Workspace.DestroyResult, WorkspaceDriver.Error | WorkspaceDriver.ProviderNotFound>
+  ) => Effect.Effect<Workspace.DestroyResult, WorkspaceProvider.Error | WorkspaceProvider.ProviderNotFound>
 }
 
 export interface Options {
   readonly idleThreshold?: Duration.Input
-  readonly pollInterval?: Duration.Input
+  /**
+   * How long to keep an open connection warm after its last active operation completes.
+   * Set to `0` on serverless runtimes (such as Cloudflare Durable Objects) to close connections
+   * immediately when idle so the isolate can hibernate at zero idle cost. Intermediate values
+   * between `0` and `idleThreshold` are enforced on each `suspendIdle` pass (periodic poll or alarm).
+   * Defaults to `idleThreshold`.
+   */
+  readonly keepWarm?: Duration.Input
+  /**
+   * Background idle-poll interval, or `null` to disable background polling (e.g. Durable Objects driven by `alarm()`).
+   * Defaults to 1 minute.
+   */
+  readonly pollInterval?: Duration.Input | null
+  /** Called with the earliest pending idle-suspend epoch timestamp whenever deadlines change (e.g. `storage.setAlarm`). */
+  readonly onIdleScheduled?: (atMs: number) => Effect.Effect<void, unknown>
+  /** Called when no idle-suspend deadlines remain so any previously armed external timer can be cleared (e.g. `storage.deleteAlarm`). */
+  readonly onIdleCleared?: () => Effect.Effect<void, unknown>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Workspace") {}
 
 interface Connection {
-  readonly driver: WorkspaceDriver.Interface
+  readonly provider: WorkspaceProvider.Interface
   readonly environment: EnvironmentDriver.Driver
-  readonly files: Files
-  readonly saveBinding: (binding: WorkspaceDriver.Binding) => Effect.Effect<void>
-  readonly lastActivity: Ref.Ref<number>
-  readonly active: Ref.Ref<number>
+  /** Mutated only while holding `locks.withLock(workspaceID)`. */
+  lastActivity: number
+  /** Mutated only while holding `locks.withLock(workspaceID)`. */
+  active: number
   readonly scope: Scope.Closeable
 }
 
-type ReadinessError = NotFound | WorkspaceDriver.Error | WorkspaceDriver.ProviderNotFound
+type ReadinessError = NotFound | WorkspaceProvider.Error | WorkspaceProvider.ProviderNotFound
 
 export const configured = (options: Options = {}) =>
   makeGlobalNode({
     service: Service,
     layer: layer(options),
-    deps: [Database.node, WorkspaceDriver.node],
+    deps: [Database.node, KV.node, Identity.node, WorkspaceProvider.node],
   })
 
 const layer = (options: Options) =>
@@ -83,14 +130,41 @@ const layer = (options: Options) =>
     Service,
     Effect.gen(function* () {
       const db = (yield* Database.Service).db
-      const registry = yield* WorkspaceDriver.RegistryService
+      const kv = yield* KV.Service
+      const hostIdentity = yield* Identity.Service
+      // Workspace providers receive only publicKey + sign; the raw private seed never crosses this boundary.
+      const signer: WorkspaceProvider.HostIdentity = {
+        publicKey: hostIdentity.publicKey,
+        sign: hostIdentity.sign,
+      }
+      const providers = yield* WorkspaceProvider.RegistryService
+      const legacy = Option.getOrUndefined(yield* Effect.serviceOption(WorkspaceDriver.RegistryService))
+      const registry: WorkspaceProvider.Registry = legacy
+        ? {
+            get: (provider) =>
+              providers
+                .get(provider)
+                .pipe(
+                  Effect.catchTag("WorkspaceDriver.ProviderNotFound", () =>
+                    Effect.map(legacy.get(provider), WorkspaceDriver.toProvider),
+                  ),
+                ),
+          }
+        : providers
       const lifetime = yield* Scope.Scope
       const connections = new Map<ID, Connection>()
+      // Remember the last resolved home per workspace so `wrk_...:~/...` stays stable across idle drops and `keepWarm: 0`.
+      const homes = new Map<ID, string>()
       // Destroy cancels the racing provision body by settling the deferred.
       const attempts = new Map<ID, Deferred.Deferred<Info, ReadinessError>>()
       const locks = KeyedMutex.makeUnsafe<ID>()
+      // Lock order: locks(workspaceID) -> idleAlarmSemaphore -> db semaphore.
+      const idleAlarmSemaphore = Semaphore.makeUnsafe(1)
       const fork = yield* FiberSet.makeRuntime<never, void, never>()
       const idleThreshold = Duration.toMillis(options.idleThreshold ?? Duration.minutes(20))
+      const keepWarm = options.keepWarm === undefined ? idleThreshold : Duration.toMillis(options.keepWarm)
+      // Mutated only while holding `idleAlarmSemaphore`.
+      let scheduledIdleAt: number | undefined
 
       const find = (workspaceID: ID) =>
         db.select().from(WorkspaceTable).where(eq(WorkspaceTable.id, workspaceID)).get().pipe(Effect.orDie)
@@ -101,10 +175,48 @@ const layer = (options: Options) =>
         return row
       })
 
-      const saveBinding = (workspaceID: ID, binding: WorkspaceDriver.Binding) =>
+      const assertProvider = (workspaceID: ID, provider: string, existingProvider: string) =>
+        existingProvider === provider
+          ? Effect.void
+          : Effect.fail(new CreateConflict({ workspaceID, provider, existingProvider }))
+
+      const insertRow = (workspaceID: ID, provider: string, binding: WorkspaceProvider.Binding | null, now: number) =>
+        db
+          .insert(WorkspaceTable)
+          .values({ id: workspaceID, provider, binding, created_at: now, last_used_at: now })
+          .onConflictDoNothing()
+          .returning({ id: WorkspaceTable.id })
+          .get()
+          .pipe(
+            Effect.map((inserted) => inserted !== undefined),
+            Effect.orDie,
+          )
+
+      const saveBinding = (workspaceID: ID, binding: WorkspaceProvider.Binding) =>
         db.update(WorkspaceTable).set({ binding }).where(eq(WorkspaceTable.id, workspaceID)).run().pipe(Effect.orDie)
 
-      const info = (row: typeof WorkspaceTable.$inferSelect, binding: WorkspaceDriver.Binding) =>
+      const touch = (workspaceID: ID, lastUsedAt: number) =>
+        db
+          .update(WorkspaceTable)
+          .set({ last_used_at: lastUsedAt })
+          .where(eq(WorkspaceTable.id, workspaceID))
+          .run()
+          .pipe(Effect.orDie)
+
+      const closeScope = (scope: Scope.Closeable) =>
+        Scope.close(scope, Exit.void).pipe(
+          Effect.catchCause((cause) => Effect.logError("workspace connection close failed", cause)),
+        )
+
+      const dropConnection = (workspaceID: ID) =>
+        Effect.suspend(() => {
+          const connection = connections.get(workspaceID)
+          if (!connection) return Effect.void
+          connections.delete(workspaceID)
+          return closeScope(connection.scope)
+        })
+
+      const info = (row: typeof WorkspaceTable.$inferSelect, binding: WorkspaceProvider.Binding) =>
         new Info({
           id: row.id,
           provider: row.provider,
@@ -112,6 +224,70 @@ const layer = (options: Options) =>
           createdAt: row.created_at,
           lastUsedAt: row.last_used_at,
         })
+
+      const readIdleDue = (workspaceID: ID) => Effect.map(kv.get(idleKey(workspaceID)), parseDeadline)
+
+      const listPendingIdle = () =>
+        Effect.map(KV.scanAll(kv, IDLE_PREFIX, 1000), (entries) =>
+          entries.flatMap((entry) => {
+            const id = entry.key.slice(IDLE_PREFIX.length)
+            const dueAt = parseDeadline(entry.value)
+            return isID(id) && dueAt !== undefined ? [{ id, dueAt }] : []
+          }),
+        )
+
+      const earliestWarmDropAt = () => {
+        if (keepWarm <= 0 || keepWarm >= idleThreshold) return undefined
+        let earliest: number | undefined
+        for (const connection of connections.values()) {
+          if (connection.active > 0) continue
+          const dropAt = connection.lastActivity + keepWarm
+          earliest = earliest === undefined ? dropAt : Math.min(earliest, dropAt)
+        }
+        return earliest
+      }
+
+      const scheduleNextIdle = (force = false) => {
+        if (!options.onIdleScheduled && !options.onIdleCleared) return Effect.void
+        return idleAlarmSemaphore.withPermits(1)(
+          Effect.gen(function* () {
+            const pending = yield* listPendingIdle()
+            const warmDropAt = earliestWarmDropAt()
+            if (pending.length === 0 && warmDropAt === undefined) {
+              if (!options.onIdleCleared) {
+                scheduledIdleAt = undefined
+                return
+              }
+              if (!force && scheduledIdleAt === undefined) return
+              yield* options.onIdleCleared().pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    scheduledIdleAt = undefined
+                  }),
+                ),
+                Effect.catchCause((cause) => Effect.logError("workspace idle clearing failed", cause)),
+              )
+              return
+            }
+            if (!options.onIdleScheduled) return
+            const earliestIdle = pending.reduce((min, entry) => Math.min(min, entry.dueAt), Number.POSITIVE_INFINITY)
+            const earliest = warmDropAt === undefined ? earliestIdle : Math.min(earliestIdle, warmDropAt)
+            if (!force && earliest === scheduledIdleAt) return
+            yield* options.onIdleScheduled(earliest).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  scheduledIdleAt = earliest
+                }),
+              ),
+              Effect.catchCause((cause) =>
+                Effect.sync(() => {
+                  scheduledIdleAt = undefined
+                }).pipe(Effect.andThen(Effect.logError("workspace idle scheduling failed", cause))),
+              ),
+            )
+          }),
+        )
+      }
 
       const provision = Effect.fn("Workspace.provision")((workspaceID: ID) =>
         Effect.suspend(() => {
@@ -126,8 +302,8 @@ const layer = (options: Options) =>
                 Effect.gen(function* () {
                   const row = yield* load(workspaceID)
                   if (row.binding) return info(row, row.binding)
-                  const driver = yield* registry.get(row.provider)
-                  const result = yield* driver.create({ workspaceID })
+                  const provider = yield* registry.get(row.provider)
+                  const result = yield* provider.create({ workspaceID, hostIdentity: signer })
                   yield* saveBinding(workspaceID, result.binding)
                   return info(row, result.binding)
                 }),
@@ -150,169 +326,248 @@ const layer = (options: Options) =>
 
       const open = Effect.fn("Workspace.open")(function* (workspaceID: ID) {
         const existing = connections.get(workspaceID)
-        if (existing) return existing
+        if (existing) {
+          existing.lastActivity = yield* Clock.currentTimeMillis
+          existing.active += 1
+          return existing
+        }
 
         const row = yield* load(workspaceID)
-        // Bindings are persisted before provision resolves and never nulled; a raced
-        // destroy deletes the whole row and surfaces as NotFound from load above.
-        if (!row.binding) return yield* Effect.die(`workspace ${workspaceID} has no binding after provision`)
-        const driver = yield* registry.get(row.provider)
-        const persistBinding = (binding: WorkspaceDriver.Binding) => saveBinding(workspaceID, binding)
+        // Unbound (fresh create, or destroy+create raced while waiting): caller provisions outside the lock.
+        if (!row.binding) return undefined
+        const provider = yield* registry.get(row.provider)
         const scope = yield* Scope.fork(lifetime)
-        const environment = yield* driver
-          .connect({ workspaceID, binding: row.binding, saveBinding: persistBinding })
+        const environment = yield* provider
+          .connect({
+            workspaceID,
+            binding: row.binding,
+            saveBinding: (binding) => saveBinding(workspaceID, binding),
+            hostIdentity: signer,
+          })
           .pipe(
             Effect.provideService(Scope.Scope, scope),
             Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))),
           )
         const now = yield* Clock.currentTimeMillis
+        // Start with `active: 1` for the acquiring caller so `scheduleNextIdle()` below does not arm a premature
+        // `keepWarm` drop alarm while the first operation is still running.
         const connection: Connection = {
-          driver,
+          provider,
           environment,
-          files: makeFiles(environment),
-          saveBinding: persistBinding,
-          lastActivity: yield* Ref.make(now),
-          active: yield* Ref.make(0),
+          lastActivity: now,
+          active: 1,
           scope,
         }
         connections.set(workspaceID, connection)
-        yield* db
-          .update(WorkspaceTable)
-          .set({ last_used_at: now })
-          .where(eq(WorkspaceTable.id, workspaceID))
-          .run()
-          .pipe(Effect.orDie)
+        yield* Effect.gen(function* () {
+          if (!(provider.options && "home" in provider.options) && environment.options?.home) {
+            const resolved = yield* environment.options.home.pipe(Effect.catchCause(() => Effect.undefined))
+            if (resolved !== undefined) homes.set(workspaceID, resolved)
+          }
+          yield* touch(workspaceID, now)
+          // Arm a durable idle deadline on open so even a hard crash/eviction mid-operation suspends the sandbox later.
+          yield* kv.set(idleKey(workspaceID), now + idleThreshold)
+          yield* scheduleNextIdle()
+        }).pipe(Effect.onError(() => dropConnection(workspaceID)))
         return connection
       })
 
-      yield* Effect.gen(function* () {
+      const suspendIdle = Effect.fn("Workspace.suspendIdle")(function* () {
         const now = yield* Clock.currentTimeMillis
-        yield* Effect.forEach(
-          [...connections.entries()],
-          ([workspaceID, expected]) =>
+        const pending = yield* listPendingIdle()
+        const candidates = new Set<ID>([...connections.keys(), ...pending.map((entry) => entry.id)])
+
+        const results = yield* Effect.forEach(
+          candidates,
+          (workspaceID) =>
             locks.withLock(workspaceID)(
               Effect.gen(function* () {
                 const connection = connections.get(workspaceID)
-                if (connection !== expected || (yield* Ref.get(connection.active)) > 0) return
-                const lastActivity = yield* Ref.get(connection.lastActivity)
-                if (now - lastActivity < idleThreshold) return
-                const row = yield* load(workspaceID)
-                if (!row.binding) return
+                const dueAt = yield* readIdleDue(workspaceID)
+
+                if (connection && connection.active > 0) {
+                  // Push past deadlines forward while an operation is still running so external schedulers never tight-loop.
+                  if (dueAt !== undefined && now >= dueAt) {
+                    yield* kv.set(idleKey(workspaceID), now + idleThreshold)
+                  }
+                  return undefined
+                }
+
+                const lastActivity = connection?.lastActivity
+                const suspendAt = dueAt ?? (lastActivity !== undefined ? lastActivity + idleThreshold : undefined)
+
+                if (suspendAt === undefined || now < suspendAt) {
+                  if (lastActivity !== undefined && now - lastActivity >= keepWarm) {
+                    if (dueAt === undefined) yield* kv.set(idleKey(workspaceID), lastActivity + idleThreshold)
+                    yield* dropConnection(workspaceID)
+                    yield* touch(workspaceID, lastActivity)
+                  }
+                  return undefined
+                }
+
+                const row = yield* find(workspaceID)
+                if (!row || !row.binding) {
+                  yield* dropConnection(workspaceID)
+                  yield* kv.remove(idleKey(workspaceID))
+                  return undefined
+                }
+
+                const provider = connection?.provider ?? (yield* registry.get(row.provider))
                 // Deliberate: a racing spawn blocks, then wakes cleanly. Unlocking mid-suspend could reattach a sandbox being terminated.
-                yield* connection.driver.suspendForIdle({
+                yield* provider.suspendForIdle({
                   workspaceID,
                   binding: row.binding,
-                  saveBinding: connection.saveBinding,
+                  saveBinding: (binding) => saveBinding(workspaceID, binding),
                 })
-                yield* db
-                  .update(WorkspaceTable)
-                  .set({ last_used_at: lastActivity })
-                  .where(eq(WorkspaceTable.id, workspaceID))
-                  .run()
-                  .pipe(Effect.orDie)
-                connections.delete(workspaceID)
-                yield* Scope.close(connection.scope, Exit.void)
-              }).pipe(Effect.catchCause((cause) => Effect.logError("workspace idle suspension failed", cause))),
+                yield* dropConnection(workspaceID)
+                yield* touch(workspaceID, lastActivity ?? row.last_used_at)
+                yield* kv.remove(idleKey(workspaceID))
+                return workspaceID
+              }).pipe(
+                Effect.catchCause((cause) =>
+                  Cause.hasInterruptsOnly(cause)
+                    ? Effect.interrupt
+                    : Effect.logError("workspace idle suspension failed", cause).pipe(
+                        // Evict any cached connection so a broken or half-suspended handle is not reused.
+                        Effect.andThen(dropConnection(workspaceID)),
+                        // Back off so a broken/missing provider never spams retries on every poll or scheduled wake.
+                        Effect.andThen(
+                          Effect.flatMap(Clock.currentTimeMillis, (failedAt) =>
+                            kv.set(idleKey(workspaceID), failedAt + idleThreshold),
+                          ),
+                        ),
+                        Effect.as(undefined),
+                      ),
+                ),
+              ),
             ),
-          { concurrency: "unbounded", discard: true },
+          { concurrency: "unbounded" },
         )
-      }).pipe(Effect.repeat(Schedule.spaced(options.pollInterval ?? Duration.minutes(1))), Effect.forkScoped)
+
+        // Force re-arm because firing a one-shot external timer consumes its scheduled slot.
+        yield* scheduleNextIdle(true)
+        return results.filter((id): id is ID => id !== undefined)
+      })
+
+      // Re-arm any persisted idle deadlines at startup in case a prior schedule call failed or the isolate restarted.
+      yield* scheduleNextIdle()
+
+      if (options.pollInterval !== null) {
+        yield* suspendIdle().pipe(
+          Effect.asVoid,
+          Effect.repeat(Schedule.spaced(options.pollInterval ?? Duration.minutes(1))),
+          Effect.forkScoped,
+        )
+      }
 
       return Service.of({
         create: Effect.fn("Workspace.create")(function* (input) {
           const workspaceID = input.id ?? ID.create()
-          const existing = yield* db
-            .select({ provider: WorkspaceTable.provider })
-            .from(WorkspaceTable)
-            .where(eq(WorkspaceTable.id, workspaceID))
-            .get()
-            .pipe(Effect.orDie)
-          if (existing) {
-            if (existing.provider === input.provider) return workspaceID
-            return yield* new CreateConflict({
-              workspaceID,
-              provider: input.provider,
-              existingProvider: existing.provider,
-            })
-          }
+          return yield* locks.withLock(workspaceID)(
+            Effect.gen(function* () {
+              const existing = yield* find(workspaceID)
+              if (existing) {
+                yield* assertProvider(workspaceID, input.provider, existing.provider)
+                return workspaceID
+              }
+              yield* registry.get(input.provider)
+              if (yield* insertRow(workspaceID, input.provider, null, yield* Clock.currentTimeMillis))
+                return workspaceID
+              const row = yield* load(workspaceID).pipe(Effect.orDie)
+              yield* assertProvider(workspaceID, input.provider, row.provider)
+              return workspaceID
+            }),
+          )
+        }),
+        attach: Effect.fn("Workspace.attach")(function* (input) {
           yield* registry.get(input.provider)
-          const now = yield* Clock.currentTimeMillis
-          const inserted = yield* db
-            .insert(WorkspaceTable)
-            .values({ id: workspaceID, provider: input.provider, binding: null, created_at: now, last_used_at: now })
-            .onConflictDoNothing()
-            .returning({ id: WorkspaceTable.id })
-            .get()
-            .pipe(Effect.orDie)
-          if (inserted) return workspaceID
-          const row = yield* load(workspaceID).pipe(Effect.orDie)
-          if (row.provider !== input.provider)
-            return yield* new CreateConflict({
-              workspaceID,
-              provider: input.provider,
-              existingProvider: row.provider,
-            })
-          return workspaceID
+          const workspaceID = input.id ?? ID.create()
+          return yield* locks.withLock(workspaceID)(
+            Effect.gen(function* () {
+              const now = yield* Clock.currentTimeMillis
+              if (yield* insertRow(workspaceID, input.provider, input.binding, now)) return workspaceID
+
+              const existing = yield* load(workspaceID).pipe(Effect.orDie)
+              yield* assertProvider(workspaceID, input.provider, existing.provider)
+              homes.delete(workspaceID)
+              const old = connections.get(workspaceID)
+              if (old) {
+                connections.delete(workspaceID)
+                // If an op is still running on the old binding, let its last release close the old scope cleanly.
+                if (old.active === 0) yield* closeScope(old.scope)
+              }
+              yield* db
+                .update(WorkspaceTable)
+                .set({ binding: input.binding, last_used_at: now })
+                .where(eq(WorkspaceTable.id, workspaceID))
+                .run()
+                .pipe(Effect.orDie)
+              yield* kv.remove(idleKey(workspaceID))
+              yield* scheduleNextIdle(true)
+              return workspaceID
+            }),
+          )
         }),
         provision,
         connect: Effect.fn("Workspace.connect")(function* (workspaceID) {
+          const row = yield* find(workspaceID)
+          const providerOptions = row
+            ? yield* registry.get(row.provider).pipe(
+                Effect.map((provider) => provider.options),
+                Effect.catchTag("WorkspaceDriver.ProviderNotFound", () => Effect.undefined),
+              )
+            : undefined
+          const home =
+            providerOptions !== undefined && "home" in providerOptions
+              ? providerOptions.home
+              : Effect.suspend(() => {
+                  const cached = homes.get(workspaceID)
+                  if (cached !== undefined) return Effect.succeed(cached)
+                  return connections.get(workspaceID)?.environment.options?.home ?? Effect.undefined
+                })
           const acquire = Effect.acquireRelease(
-            // A live connection implies the binding is already persisted, so skip the provision hop.
-            Effect.suspend(() => (connections.has(workspaceID) ? Effect.void : provision(workspaceID))).pipe(
-              Effect.andThen(
-                locks.withLock(workspaceID)(
+            Effect.gen(function* () {
+              while (true) {
+                const connection = yield* locks.withLock(workspaceID)(
                   Effect.gen(function* () {
-                    const connection = yield* open(workspaceID)
-                    yield* Ref.set(connection.lastActivity, yield* Clock.currentTimeMillis)
-                    yield* Ref.update(connection.active, (active) => active + 1)
-                    return connection
+                    return yield* open(workspaceID)
                   }),
-                ),
-              ),
-            ),
+                )
+                if (connection) return connection
+                // Provision takes the same lock. Release it first, then recheck in case destroy/create raced again.
+                yield* provision(workspaceID)
+              }
+            }),
             (connection) =>
               locks.withLock(workspaceID)(
                 Effect.gen(function* () {
-                  yield* Ref.update(connection.active, (active) => active - 1)
-                  yield* Ref.set(connection.lastActivity, yield* Clock.currentTimeMillis)
+                  connection.active -= 1
+                  const now = yield* Clock.currentTimeMillis
+                  connection.lastActivity = now
+                  if (connection.active > 0) return
+                  // Connection was detached by re-attach or destroy while this op ran: close only its own scope.
+                  if (connections.get(workspaceID) !== connection) return yield* closeScope(connection.scope)
+                  yield* touch(workspaceID, now)
+                  yield* kv.set(idleKey(workspaceID), now + idleThreshold)
+                  if (keepWarm === 0) yield* dropConnection(workspaceID)
+                  yield* scheduleNextIdle()
                 }),
               ),
           )
-          const spawner = make((command) =>
-            acquire.pipe(
-              Effect.mapError((cause) =>
-                systemError({
-                  _tag: "Unknown",
-                  module: "Workspace",
-                  method: "spawn",
-                  description: `Failed to wake workspace ${workspaceID}`,
-                  cause,
-                }),
-              ),
-              Effect.flatMap((connection) => connection.environment.spawner.spawn(command)),
-            ),
+          return EnvironmentDriver.lazy(
+            Effect.map(acquire, (connection) => connection.environment),
+            {
+              module: "Workspace",
+              spawnDescription: `Failed to wake workspace ${workspaceID}`,
+              options: { ...providerOptions, home },
+            },
           )
-          const withFiles = <A, E>(
-            path: string,
-            use: (files: Files) => Effect.Effect<A, E>,
-          ): Effect.Effect<A, E | Failed> =>
-            Effect.scoped(
-              acquire.pipe(
-                Effect.mapError((cause) => new Failed({ path, cause })),
-                Effect.flatMap((connection) => use(connection.files)),
-              ),
-            )
-          const overrides: FilesImpl = {
-            read: (path, range) => withFiles(path, (files) => files.read(path, range)),
-            write: (path, bytes) => withFiles(path, (files) => files.write(path, bytes)),
-            stat: (path) => withFiles(path, (files) => files.stat(path)),
-            list: (path) => withFiles(path, (files) => files.list(path)),
-            remove: (path) => withFiles(path, (files) => files.remove(path)),
-            move: (from, to) => withFiles(from, (files) => files.move(from, to)),
-            mkdir: (path) => withFiles(path, (files) => files.mkdir(path)),
-          }
-          return { spawner, overrides }
         }),
+        exists: Effect.fn("Workspace.exists")(function* (workspaceID) {
+          return (yield* find(workspaceID)) !== undefined
+        }),
+        connected: (workspaceID) => Effect.sync(() => connections.has(workspaceID)),
+        suspendIdle,
         destroy: Effect.fn("Workspace.destroy")(function* (workspaceID) {
           // Settling the shared attempt cancels its racing provision body and fails
           // waiters with NotFound before teardown commits. Accepted tradeoffs: if the
@@ -328,20 +583,21 @@ const layer = (options: Options) =>
             Effect.gen(function* () {
               const row = yield* find(workspaceID)
               if (!row) return { destroyed: false }
-              const connection = connections.get(workspaceID)
-              connections.delete(workspaceID)
-              if (connection) yield* Scope.close(connection.scope, Exit.void)
+              homes.delete(workspaceID)
+              yield* dropConnection(workspaceID)
               // Null binding still reaches the driver: an interrupted or crashed
               // provision may have created a resource that was never persisted. A
               // provider missing from the registry cannot block deleting a
               // never-provisioned row.
               yield* registry.get(row.provider).pipe(
-                Effect.flatMap((driver) => driver.destroy({ workspaceID, binding: row.binding })),
+                Effect.flatMap((provider) => provider.destroy({ workspaceID, binding: row.binding })),
                 Effect.catchTag("WorkspaceDriver.ProviderNotFound", (error) =>
                   row.binding ? Effect.fail(error) : Effect.void,
                 ),
               )
               yield* db.delete(WorkspaceTable).where(eq(WorkspaceTable.id, workspaceID)).run().pipe(Effect.orDie)
+              yield* kv.remove(idleKey(workspaceID))
+              yield* scheduleNextIdle(true)
               return { destroyed: true }
             }),
           )
@@ -352,10 +608,21 @@ const layer = (options: Options) =>
 
 export const node = configured()
 
+/** Connects workspace placements through the host's workspace registry. */
+export const connectorNode = makeGlobalNode({
+  service: WorkspaceConnector.Service,
+  layer: Layer.effect(
+    WorkspaceConnector.Service,
+    Effect.map(Service, (workspaces) => WorkspaceConnector.Service.of({ connect: workspaces.connect })),
+  ),
+  deps: [node],
+})
+
 // TODO(workspace-plan): add the boot janitor and ~23h safety snapshot rotation in a later PR.
 // TODO(workspace-plan): make cold wake interruptible with a re-pin loop against janitor races.
 // TODO(workspace-plan): consider extracting a keyed shared-attempt helper (join/cancel, drop-on-settle) beside
 // KeyedMutex at end-of-series consolidation; filesystem/search.ts and session/run-coordinator.ts hand-roll the same
 // shape. Audited stdlib alternatives (rc.111): RcMap fails twice (refcount release cancels in-flight work when the
 // last waiter leaves, and one finalizer path cannot express idle-suspend vs destroy); Cache interrupts the shared
-// lookup when its last awaiter is interrupted and cannot fail waiters with NotFound on invalidation.
+// lookup when the last consumer leaves and cannot fail waiters with NotFound on invalidation; Semaphore is
+// single-key. Revisit if Effect adds a keyed join/cancel primitive.

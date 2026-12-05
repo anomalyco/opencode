@@ -1,38 +1,33 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LanguageModel, LLMEvent, LLMResponse } from "../../src/effect.js"
+import { ai, StreamEvent } from "../../src/effect.js"
+import { LLMResponse } from "../../src/schema/index.js"
 import * as OpenAICompatible from "../../src/providers/openai-compatible.js"
 import * as OpenRouter from "../../src/providers/openrouter.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { expectWeatherToolLoop, goldenWeatherToolLoopRequest, runWeatherToolLoop } from "../recorded-scenarios.js"
+import { generateResponse } from "../lib/response.js"
 
 const cases = [
   {
     name: "OpenRouter",
-    model: LanguageModel.update(
-      OpenRouter.configure({
-        apiKey: process.env.OPENROUTER_API_KEY ?? "fixture",
-        providerOptions: { reasoning: { max_tokens: 1024 } },
-      }).model("anthropic/claude-sonnet-4.6"),
-      { compatibility: { reasoningField: "reasoning" } },
-    ),
+    model: OpenRouter.openrouter({
+      apiKey: process.env.OPENROUTER_API_KEY ?? "fixture",
+      reasoning: { max_tokens: 1024 },
+    }).model("anthropic/claude-sonnet-4.6"),
     requires: ["OPENROUTER_API_KEY"],
     cassette: "openrouter-reasoning",
     structured: true,
   },
   {
     name: "Vercel AI Gateway",
-    model: LanguageModel.update(
-      OpenAICompatible.configure({
-        provider: "vercel-ai-gateway",
-        baseURL: "https://ai-gateway.vercel.sh/v1",
-        apiKey: process.env.AI_GATEWAY_API_KEY ?? "fixture",
-        http: { body: { reasoning: { enabled: true, max_tokens: 1024 } } },
-      }).model("anthropic/claude-sonnet-4.6"),
-      { compatibility: { reasoningField: "reasoning" } },
-    ),
+    model: OpenAICompatible.openaiCompatible({
+      provider: "vercel-ai-gateway",
+      baseURL: "https://ai-gateway.vercel.sh/v1",
+      apiKey: process.env.AI_GATEWAY_API_KEY ?? "fixture",
+      body: { reasoning: { enabled: true, max_tokens: 1024 } },
+    }).model("anthropic/claude-sonnet-4.6"),
     requires: ["AI_GATEWAY_API_KEY"],
     cassette: "vercel-ai-gateway-reasoning",
     structured: true,
@@ -55,7 +50,7 @@ for (const item of cases) {
       { cassette: item.cassette },
       () =>
         Effect.gen(function* () {
-          const response = yield* LLMClient.generate(
+          const response = yield* generateResponse(
             ai.request({
               model: item.model,
               system: "Think through the arithmetic, then reply with only the final integer.",
@@ -67,9 +62,9 @@ for (const item of cases) {
 
           expect(response.text.replaceAll(",", "").trim()).toBe("37887")
           expect(response.reasoning.length).toBeGreaterThan(0)
-          expect(response.events.some(LLMEvent.is.reasoningDelta)).toBe(true)
+          expect(response.events.some((event) => event.type === "reasoning-delta")).toBe(true)
           const metadata = response.message.content.find((part) => part.type === "reasoning")?.providerMetadata?.[
-            item.model.route.providerMetadataKey ?? String(item.model.provider)
+            item.model.api.metadataKey ?? String(item.model.provider)
           ]
           expect(metadata?.reasoningField).toBe(item.structured ? "reasoning" : "reasoning_content")
           expect(Array.isArray(metadata?.reasoningDetails)).toBe(item.structured)
@@ -92,7 +87,7 @@ for (const item of cases) {
             {
               role: "assistant",
               content:
-                item.model.route.id === "openrouter"
+                item.model.provider === "openrouter"
                   ? [{ type: "text", text: response.text, cache_control: { type: "ephemeral" } }]
                   : response.text,
               reasoning: response.reasoning,
@@ -120,7 +115,6 @@ for (const item of cases) {
         Effect.gen(function* () {
           const events = yield* runWeatherToolLoop(
             goldenWeatherToolLoopRequest({
-              id: `${item.cassette}-tool-loop`,
               model: item.model,
               maxTokens: 1536,
               temperature: false,
@@ -130,15 +124,14 @@ for (const item of cases) {
           expectWeatherToolLoop(events)
           expect(
             LLMResponse.text({
-              events: events.slice(events.findIndex(LLMEvent.is.stepFinish) + 1),
+              events: events.slice(events.findIndex((event) => event.type === "step-finish") + 1),
             }).trim(),
           ).toMatch(/^Paris is sunny\.?$/)
           const details = events
-            .filter(LLMEvent.is.reasoningEnd)
+            .filter((event) => event.type === "reasoning-end")
             .map(
               (event) =>
-                event.providerMetadata?.[item.model.route.providerMetadataKey ?? String(item.model.provider)]
-                  ?.reasoningDetails,
+                event.providerMetadata?.[item.model.api.metadataKey ?? String(item.model.provider)]?.reasoningDetails,
             )
             .find(Array.isArray)
           expect(Array.isArray(details)).toBe(item.structured)

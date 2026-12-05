@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, CacheHint, GENERATION_KEYS, LLMEvent, LLMResponse, ToolEntry, ToolNamespace } from "../src/effect.js"
-import { OpenAI } from "../src/providers.js"
+import {
+  ai,
+  CacheHint,
+  GenerationOptions,
+  type LLMRequestInput,
+  StreamEvent,
+  ToolEntry,
+  ToolNamespace,
+} from "../src/effect.js"
+import { OpenAI } from "../src/providers/openai.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
 import {
@@ -9,21 +17,21 @@ import {
   LanguageModel,
   SystemMessage,
   ToolCallPart,
-  ToolChoice,
   ToolDefinition,
   ToolResultPart,
   UserMessage,
+  LLMResponse,
 } from "../src/schema/index.js"
 import { fixedResponse } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 
-const chatRoute = OpenAIChat.route
-const responsesRoute = OpenAIResponses.route
+const chatApi = OpenAIChat.api
+const responsesApi = OpenAIResponses.api
 
 describe("llm constructors", () => {
   test("normalizes recursive tool namespaces", () => {
     const request = ai.request({
-      model: LanguageModel.make({ id: "fake-model", provider: "fake", route: responsesRoute }),
+      model: LanguageModel.make({ id: "fake-model", provider: "fake", api: responsesApi }),
       prompt: "Hello",
       tools: [
         {
@@ -70,8 +78,7 @@ describe("llm constructors", () => {
 
   test("normalizes ergonomic input into a plain request", () => {
     const request = ai.request({
-      id: "req_1",
-      model: LanguageModel.make({ id: "fake-model", provider: "fake", route: chatRoute }),
+      model: LanguageModel.make({ id: "fake-model", provider: "fake", api: chatApi }),
       system: "You are concise.",
       prompt: "Say hello.",
     })
@@ -87,8 +94,7 @@ describe("llm constructors", () => {
 
   test("edits requests with a spread or by passing them back to ai.request", () => {
     const base = ai.request({
-      id: "req_1",
-      model: LanguageModel.make({ id: "fake-model", provider: "fake", route: chatRoute }),
+      model: LanguageModel.make({ id: "fake-model", provider: "fake", api: chatApi }),
       prompt: "Say hello.",
     })
     const updated = {
@@ -97,7 +103,6 @@ describe("llm constructors", () => {
       messages: [...base.messages, Message.assistant("Hi.")],
     }
 
-    expect(updated.id).toBe("req_1")
     expect(updated.model).toBe(base.model)
     expect(updated.maxTokens).toBe(20)
     expect(updated.messages.map((message) => message.role)).toEqual(["user", "assistant"])
@@ -114,7 +119,7 @@ describe("llm constructors", () => {
   })
 
   test("lists the portable knobs", () => {
-    expect([...GENERATION_KEYS]).toEqual([
+    expect(Object.keys(GenerationOptions.fields)).toEqual([
       "maxTokens",
       "temperature",
       "topP",
@@ -131,35 +136,39 @@ describe("llm constructors", () => {
       model: LanguageModel.make({
         id: "fake-model",
         provider: "fake",
-        route: chatRoute.with({
-          maxTokens: 100,
-          temperature: 1,
-          providerOptions: { store: false, metadata: { model: true } },
-          http: { body: { metadata: { model: true } }, headers: { "x-shared": "model" }, query: { model: "1" } },
+        api: chatApi.with({
+          options: {
+            maxTokens: 100,
+            temperature: 1,
+            native: { store: false, metadata: { model: true } },
+            http: { body: { metadata: { model: true } }, headers: { "x-shared": "model" }, query: { model: "1" } },
+          },
         }),
       }),
       prompt: "Say hello.",
       temperature: 0,
-      providerOptions: { store: true, metadata: { request: true } },
-      headers: { "x-shared": "request" },
-      http: { body: { metadata: { request: true } }, query: { request: "1" } },
+      native: { store: true, metadata: { request: true } },
+      http: { headers: { "x-shared": "request" }, body: { metadata: { request: true } }, query: { request: "1" } },
     })
 
     expect(request.temperature).toBe(0)
     expect(request.maxTokens).toBeUndefined()
-    expect(request.providerOptions).toEqual({ store: true, metadata: { request: true } })
-    expect(request.headers).toEqual({ "x-shared": "request" })
-    expect(request.http).toEqual({ body: { metadata: { request: true } }, query: { request: "1" } })
+    expect(request.native).toEqual({ store: true, metadata: { request: true } })
+    expect(request.http).toEqual({
+      headers: { "x-shared": "request" },
+      body: { metadata: { request: true } },
+      query: { request: "1" },
+    })
   })
 
   test("updates canonical models from the model datatype", () => {
     const base = LanguageModel.make({
       id: "fake-model",
       provider: "fake",
-      route: chatRoute,
+      api: chatApi,
     })
     const updated = LanguageModel.update(base, {
-      route: responsesRoute,
+      api: responsesApi,
       options: { maxTokens: 20 },
       compatibility: { sanitizer: "gemini", requireFinishReason: false },
     })
@@ -167,7 +176,7 @@ describe("llm constructors", () => {
 
     expect(updated).toBeInstanceOf(LanguageModel)
     expect(String(updated.id)).toBe("fake-model")
-    expect(updated.route).toBe(responsesRoute)
+    expect(updated.api).toBe(responsesApi)
     expect(updated.options?.maxTokens).toBe(20)
     expect(updated.compatibility).toEqual({ sanitizer: "gemini", requireFinishReason: false })
     expect(updatedInput.options).toBe(updated.options)
@@ -177,12 +186,14 @@ describe("llm constructors", () => {
   })
 
   test("carries model defaults and compatibility through route model selection", () => {
-    const model = chatRoute.model({
+    const model = LanguageModel.make({
       id: "kimi-k2",
+      provider: "openai",
+      api: chatApi,
       options: {
         maxTokens: 1_024,
         stop: ["END"],
-        providerOptions: { parallelToolCalls: false },
+        native: { parallelToolCalls: false },
         http: { body: { extra_body: true } },
       },
       compatibility: { sanitizer: "moonshot" },
@@ -190,38 +201,25 @@ describe("llm constructors", () => {
     const request = ai.request({ model, prompt: "Say hello." })
 
     expect(request.model.options).toMatchObject({ maxTokens: 1_024, stop: ["END"] })
-    expect(request.model.options?.providerOptions).toEqual({ parallelToolCalls: false })
+    expect(request.model.options?.native).toEqual({ parallelToolCalls: false })
     expect(request.model.options?.http).toEqual({ body: { extra_body: true } })
     expect(request.model.compatibility).toEqual({ sanitizer: "moonshot" })
     expect(request.maxTokens).toBeUndefined()
-    expect(request.providerOptions).toBeUndefined()
+    expect(request.native).toBeUndefined()
     expect(request.http).toBeUndefined()
   })
 
-  test("builds tool choices from names and tools", () => {
-    const tool = ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })
+  test("reads tool choice strings only as modes", () => {
+    const model = LanguageModel.make({ id: "fake-model", provider: "fake", api: chatApi })
+    const choose = (toolChoice: LLMRequestInput["toolChoice"]) =>
+      ai.request({ model, prompt: "Use tools if needed.", toolChoice }).toolChoice
 
-    expect(tool).toBeInstanceOf(ToolDefinition)
-    expect(ToolChoice.make("lookup")).toEqual(new ToolChoice({ type: "tool", name: "lookup" }))
-    expect(ToolChoice.named("required")).toEqual(new ToolChoice({ type: "tool", name: "required" }))
-    expect(ToolChoice.make(tool)).toEqual(new ToolChoice({ type: "tool", name: "lookup" }))
-  })
-
-  test("builds tool choice modes from reserved strings", () => {
-    expect(ToolChoice.make("auto")).toEqual(new ToolChoice({ type: "auto" }))
-    expect(ToolChoice.make("none")).toEqual(new ToolChoice({ type: "none" }))
-    expect(ToolChoice.make("required")).toEqual(new ToolChoice({ type: "required" }))
-    expect(
-      ai.request({
-        model: LanguageModel.make({
-          id: "fake-model",
-          provider: "fake",
-          route: chatRoute,
-        }),
-        prompt: "Use tools if needed.",
-        toolChoice: "required",
-      }).toolChoice,
-    ).toEqual(new ToolChoice({ type: "required" }))
+    expect(choose("auto")).toEqual({ type: "auto" })
+    expect(choose("none")).toEqual({ type: "none" })
+    expect(choose("required")).toEqual({ type: "required" })
+    expect(choose({ type: "tool", name: "required" })).toEqual({ type: "tool", name: "required" })
+    // @ts-expect-error a string is always a mode
+    expect(() => choose("lookup")).toThrow('force a tool with { type: "tool", name: "lookup" }')
   })
 
   test("builds assistant tool calls and tool result messages", () => {
@@ -239,7 +237,7 @@ describe("llm constructors", () => {
       { type: "text", text: "Use parameterized SQL.", cache: new CacheHint({ type: "ephemeral" }) },
     ])
     const request = ai.request({
-      model: LanguageModel.make({ id: "fake-model", provider: "fake", route: chatRoute }),
+      model: LanguageModel.make({ id: "fake-model", provider: "fake", api: chatApi }),
       system: "Initial operator prompt.",
       messages: [Message.user("Review this."), update],
     })
@@ -254,7 +252,9 @@ describe("llm constructors", () => {
   })
 
   test("generates and streams from input or a prebuilt request", async () => {
-    const model = OpenAI.configure({ apiKey: "test", baseURL: "https://openai.test/v1" }).chat("gpt-4o-mini")
+    const model = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" }).model("gpt-4o-mini", {
+      api: "chat-completions",
+    })
     const layer = fixedResponse(
       sseEvents({ choices: [{ delta: { content: "Hello" } }] }, { choices: [{ delta: {}, finish_reason: "stop" }] }),
     )
@@ -262,14 +262,14 @@ describe("llm constructors", () => {
     const request = ai.request(input)
     const generated = await Effect.runPromise(ai.generate(input).pipe(Effect.provide(layer)))
     const generatedFromRequest = await Effect.runPromise(ai.generate(request).pipe(Effect.provide(layer)))
-    expect(generated.text).toBe("Hello")
-    expect(generatedFromRequest.text).toBe(generated.text)
+    expect(Message.text(generated.message)).toBe("Hello")
+    expect(Message.text(generatedFromRequest.message)).toBe(Message.text(generated.message))
 
     const streamed = await Effect.runPromise(ai.stream(input).pipe(Stream.runCollect, Effect.provide(layer)))
     const streamedFromRequest = await Effect.runPromise(
       ai.stream(request).pipe(Stream.runCollect, Effect.provide(layer)),
     )
-    expect(Array.from(streamed).some(LLMEvent.is.textDelta)).toBe(true)
+    expect(Array.from(streamed).some((event) => event.type === "text-delta")).toBe(true)
     expect(streamedFromRequest).toEqual(streamed)
   })
 
@@ -278,7 +278,7 @@ describe("llm constructors", () => {
       LLMResponse.text({
         events: [
           { type: "text-delta", id: "text-0", text: "hi" },
-          { type: "finish", reason: { normalized: "stop" } },
+          { type: "finish", reason: "stop" },
         ],
       }),
     ).toBe("hi")

@@ -3,7 +3,7 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { Button } from "@opencode/ui/button"
 import { DialogFooter, DialogHeader, DialogTitleGroup, Dialog } from "@opencode/ui/dialog"
 import { prefersReducedMotion } from "@opencode/ui/motion"
-import { hashKey, onlineManager, useQueryClient } from "@tanstack/solid-query"
+import { hashKey, onlineManager, useQuery, useQueryClient } from "@tanstack/solid-query"
 import {
   type Accessor,
   createEffect,
@@ -15,14 +15,7 @@ import {
   untrack,
 } from "solid-js"
 import { notifySessionTabsRemoved } from "@/shell/titlebar/session-events"
-import { useCommand } from "@/shell/commands/command"
-import {
-  HOME_SESSION_INDEX_LIMIT,
-  HOME_SESSION_LIMIT,
-  mergeHomeSessionIndex,
-  retainHomeSessions,
-} from "@/home/sessions/index"
-import type { LocalProject } from "@/shell/state/layout"
+import { HOME_SESSION_LIMIT, mergeHomeSessionIndex, retainHomeSessions } from "@/home/sessions/index"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
@@ -32,6 +25,7 @@ import { useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
 import { sessionTreeIDs } from "@/session/requests/session-request-tree"
 import { pathKey } from "@/workspaces/path-key"
 import { createSessionExporter } from "@/session/commands/export-session"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import {
   createSessionDeleteState,
   selectSessionDeleteView,
@@ -44,7 +38,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { sessionLabel, sessionTitle } from "@/session/title"
 import { showToast } from "@/shell/notifications/toast"
 import { archiveHomeSession } from "./archive"
-import { homeSessionsQuery } from "./queries"
+import { homeSessionsQuery, lookupHomeSession, projectSessionDirectories, projectSessionsQuery } from "./queries"
 import {
   HOME_SESSIONS_STALE_MS,
   INITIAL_HOME_SESSIONS_LOAD_STATE,
@@ -71,7 +65,6 @@ export type OpenSessionOptions = { background?: boolean }
 
 export function createHomeSessionsController(home: HomeController) {
   const tabs = useTabs()
-  const command = useCommand()
   const dialog = useDialog()
   const language = useLanguage()
   const platform = usePlatform()
@@ -84,7 +77,7 @@ export function createHomeSessionsController(home: HomeController) {
     if (!selected) return
     const project = home.project.selected()
 
-    return project ? directories(project) : [selected]
+    return project ? projectSessionDirectories(project) : [selected]
   })
 
   const [load, setLoad] = createSignal(INITIAL_HOME_SESSIONS_LOAD_STATE)
@@ -234,42 +227,9 @@ export function createHomeSessionsController(home: HomeController) {
     return (conn && queryClient.getQueryData<SessionInfo[]>(["home-sessions", conn])) || []
   })
 
-  // The shared index holds one bounded page of the newest sessions. A project scoped to older history asks the server
-  // for that directory's newest sessions directly, so selecting a quiet project still lists its sessions.
-  const [scopedSessions, setScopedSessions] = createSignal<SessionInfo[]>([])
-  let scopedKey: string | undefined
-
-  createEffect(() => {
-    const directories = projectDirectories()
-    const conn = home.server.focused()
-    const ctx = home.server.focusedContext()
-
-    if (!directories || !conn || !ctx) {
-      scopedKey = undefined
-      setScopedSessions([])
-
-      return
-    }
-
-    const key = `${ServerConnection.key(conn)}\0${directories.map(pathKey).join("\0")}`
-
-    if (key === scopedKey) return
-    scopedKey = key
-    const controller = new AbortController()
-    setScopedSessions([])
-    void Promise.allSettled(
-      directories.map((directory) =>
-        ctx.sdk.api.session.list(
-          { directory, limit: HOME_SESSION_INDEX_LIMIT, order: "desc", parentID: null },
-          { signal: controller.signal },
-        ),
-      ),
-    ).then((results) => {
-      if (controller.signal.aborted) return
-      setScopedSessions(results.flatMap((result) => (result.status === "fulfilled" ? result.value.data : [])))
-    })
-    onCleanup(() => controller.abort())
-  })
+  const scoped = useQuery(() =>
+    projectSessionsQuery(home.server.focused(), home.server.focusedContext(), projectDirectories()),
+  )
 
   const indexedSessions = createMemo(() => {
     const ctx = home.server.focusedContext()
@@ -278,9 +238,14 @@ export function createHomeSessionsController(home: HomeController) {
     if (!ctx || !conn) return []
 
     return retainHomeSessions(
-      ctx.data.session.apply(
-        mergeHomeSessionIndex([...fetchedSessions(), ...scopedSessions()], ctx.data.session.known()),
-      ),
+      ctx.data.session
+        .apply(
+          mergeHomeSessionIndex(
+            [...fetchedSessions(), ...(scoped.isPending ? [] : (scoped.data?.().sessions ?? []))],
+            ctx.data.session.known(),
+          ),
+        )
+        .filter((session) => session.time.archived === undefined),
       HOME_SESSION_LIMIT,
       Date.now(),
     )
@@ -343,39 +308,6 @@ export function createHomeSessionsController(home: HomeController) {
       })
   })
 
-  command.register("palette", () => [
-    {
-      id: "command.palette",
-      title: language.t("command.palette"),
-      hidden: true,
-      onSelect: async () => {
-        const conn = home.server.focused()
-
-        if (!conn) return
-        const ctx = home.server.focusedContext()
-
-        if (!ctx) return
-        const { HomeCommandPalette } = await import("../start/command-palette")
-        void dialog.show(() => (
-          <HomeCommandPalette
-            server={conn}
-            onSelectSession={(entry) => {
-              if (!entry.sessionID || !entry.directory || !entry.server) return
-              const sessionID = entry.sessionID
-              const server = entry.server
-              const directory = entry.project?.worktree ?? entry.directory
-              ctx.projects.touch(directory)
-              void startTransition(() => {
-                const tab = tabs.addSessionTab({ server, sessionId: sessionID })
-                tabs.select(tab)
-              })
-            }}
-          />
-        ))
-      },
-    },
-  ])
-
   // A save the caller cancelled still updates the list if the server took it.
   const rename = async (server: ServerConnection.Key, session: SessionInfo, title: string, signal?: AbortSignal) => {
     const conn = home.server.list().find((item) => ServerConnection.key(item) === server)
@@ -409,6 +341,7 @@ export function createHomeSessionsController(home: HomeController) {
   }
 
   const exporter = createSessionExporter()
+  const titleRegenerator = useSessionTitleRegenerator()
 
   const serverContext = (server: ServerConnection.Key) => {
     const conn = home.server.list().find((item) => ServerConnection.key(item) === server)
@@ -547,9 +480,9 @@ export function createHomeSessionsController(home: HomeController) {
         const ctx = home.server.focusedContext()
 
         if (!ctx) return
-        const result = await ctx.sdk.api.session.get({ sessionID }, { signal })
+        const result = await lookupHomeSession(ctx, sessionID, signal)
 
-        if (result.time.archived) return
+        if (!result) return
 
         return buildHomeSessionRecords({
           sessions: () => [result],
@@ -602,6 +535,10 @@ export function createHomeSessionsController(home: HomeController) {
         })
       },
       rename,
+      regenerateTitle: (server: ServerConnection.Key, session: SessionInfo) =>
+        titleRegenerator.regenerate({ server, sessionID: session.id, previousTitle: session.title }),
+      regeneratingTitle: (server: ServerConnection.Key, session: SessionInfo) =>
+        titleRegenerator.regenerating({ server, sessionID: session.id }),
       export: (server: ServerConnection.Key, session: SessionInfo) =>
         exporter.export({ server, sessionID: session.id }),
       exporting: (server: ServerConnection.Key, session: SessionInfo) =>
@@ -617,10 +554,6 @@ export function createHomeSessionsController(home: HomeController) {
       },
     },
   }
-}
-
-function directories(project: LocalProject) {
-  return [project.worktree, ...(project.sandboxes ?? [])]
 }
 
 const HOME_ROW_SELECTOR = '[data-component="home-session-row-container"]'

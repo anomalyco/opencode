@@ -1,32 +1,15 @@
-import { Effect, Schema } from "effect"
+import {
+  type DirEntry,
+  Failed,
+  type FileError,
+  type FileInfo,
+  FileType,
+  NotFound,
+  WrongKind,
+} from "@opencode/schema/environment"
+import { Effect, Option, Stream } from "effect"
 
-export const FileType = Schema.Literals(["file", "directory", "symlink", "other"])
-export type FileType = typeof FileType.Type
-
-export interface FileInfo {
-  readonly type: FileType
-  readonly size: number
-  readonly mtimeMs: number
-}
-
-export interface DirEntry {
-  readonly name: string
-  readonly type: FileType
-}
-
-export class NotFound extends Schema.TaggedError<NotFound>()("Environment.NotFound", {
-  path: Schema.String,
-}) {}
-
-export class WrongKind extends Schema.TaggedError<WrongKind>()("Environment.WrongKind", {
-  path: Schema.String,
-  actual: FileType,
-}) {}
-
-export class Failed extends Schema.TaggedError<Failed>()("Environment.Failed", {
-  path: Schema.String,
-  cause: Schema.Defect(),
-}) {}
+export { type DirEntry, Failed, type FileError, type FileInfo, FileType, NotFound, WrongKind }
 
 export interface FilesImpl {
   /**
@@ -47,9 +30,27 @@ export interface FilesImpl {
   readonly remove: (path: string) => Effect.Effect<void, Failed>
   readonly move: (from: string, to: string) => Effect.Effect<void, NotFound | Failed>
   readonly mkdir: (path: string) => Effect.Effect<void, Failed>
+  /** Adds bytes to the end of a file, creating it when missing. */
+  readonly append: (path: string, bytes: Uint8Array) => Effect.Effect<void, Failed>
 }
 
-export interface Files extends FilesImpl {}
+export interface Files extends FilesImpl {
+  /**
+   * Canonicalizes symlinks when the backend enforces host symlink containment (currently `makeLocalDriver`).
+   * Remote environments enforce isolation at the sandbox or worker boundary instead.
+   */
+  readonly realpath?: (path: string) => Effect.Effect<string, NotFound | Failed>
+  /**
+   * Streams bytes over one open handle when the backend supports it (currently `makeLocalDriver`).
+   * Callers fall back to chunked `read` pagination when absent.
+   */
+  readonly stream?: (path: string, options?: StreamOptions) => Stream.Stream<Uint8Array, NotFound | WrongKind | Failed>
+  /**
+   * Atomically writes `chunks` to `path` through a private sibling temporary file, preserving an existing regular
+   * file's mode when replacing it (currently `makeLocalDriver`).
+   */
+  readonly writeStream?: <E>(path: string, chunks: Stream.Stream<Uint8Array, E>) => Effect.Effect<void, E | Failed>
+}
 
 /**
  * Derives a follow-stat kind from the lstat-like Files contract. A dangling
@@ -73,5 +74,89 @@ export const exists = (files: Files, path: string) =>
     Effect.as(true),
     Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
   )
+
+export interface StreamOptions {
+  readonly offset?: number
+  readonly bytesToRead?: number
+}
+
+const REMOTE_CHUNK_BYTES = 4 * 1024 * 1024
+
+export const paginate = <E>(
+  options: StreamOptions | undefined,
+  chunkBytes: number,
+  read: (offset: number, length: number) => Effect.Effect<Uint8Array, E>,
+): Stream.Stream<Uint8Array, E> => {
+  const start = Math.max(0, options?.offset ?? 0)
+  const end = options?.bytesToRead === undefined ? Infinity : start + Math.max(0, options.bytesToRead)
+  if (end <= start) return Stream.empty
+  return Stream.paginate(start, (offset) => {
+    const length = Math.min(chunkBytes, end - offset)
+    return Effect.map(read(offset, length), (bytes) => {
+      const next = offset + bytes.length
+      const done = bytes.length < length || next >= end
+      return [bytes.length > 0 ? [bytes] : [], done ? Option.none() : Option.some(next)] as const
+    })
+  })
+}
+
+const FIRST_CHUNK_BYTES = 256 * 1024
+const READS_AHEAD = 3
+
+/**
+ * Like `paginate`, for a backend whose reads cross a link: the first read is small and goes alone, so the first bytes
+ * go out after one round trip instead of sharing the link with the reads behind it. Each next read doubles up to
+ * `REMOTE_CHUNK_BYTES`, with up to `READS_AHEAD` in flight at once, emitted in order, so the link stays busy without
+ * reading further ahead of a slow consumer. Ends at the first short read; reads still in flight then are interrupted.
+ * With `inFlight`, reads are halved until `READS_AHEAD` of them fit in that many bytes.
+ */
+export const readAhead = <E>(
+  options: StreamOptions | undefined,
+  read: (offset: number, length: number) => Effect.Effect<Uint8Array, E>,
+  inFlight = Infinity,
+): Stream.Stream<Uint8Array, E> => {
+  const start = Math.max(0, options?.offset ?? 0)
+  const end = options?.bytesToRead === undefined ? Infinity : start + Math.max(0, options.bytesToRead)
+  if (end <= start) return Stream.empty
+  let largest = REMOTE_CHUNK_BYTES
+  while (largest > 1 && largest * READS_AHEAD > inFlight) largest /= 2
+  const first = Math.min(FIRST_CHUNK_BYTES, largest, end - start)
+  const rest = function* () {
+    let offset = start + first
+    let size = Math.min(FIRST_CHUNK_BYTES * 2, largest)
+    while (offset < end) {
+      const length = Math.min(size, end - offset)
+      yield { offset, length }
+      offset += length
+      size = Math.min(size * 2, largest)
+    }
+  }
+  const reads = (ranges: Iterable<{ offset: number; length: number }>, concurrency: number) =>
+    Stream.fromIterable(ranges, { chunkSize: 1 }).pipe(
+      Stream.mapEffect(
+        (range) =>
+          Effect.map(read(range.offset, range.length), (bytes) => ({ bytes, short: bytes.length < range.length })),
+        { concurrency },
+      ),
+    )
+  return reads([{ offset: start, length: first }], 1).pipe(
+    Stream.concat(reads(rest(), READS_AHEAD)),
+    Stream.takeUntil((chunk) => chunk.short),
+    Stream.map((chunk) => chunk.bytes),
+    Stream.filter((bytes) => bytes.length > 0),
+  )
+}
+
+/** Streams a file using the backend's native handle stream when available, or chunked `read` pagination otherwise. */
+export const stream = (
+  files: Files,
+  path: string,
+  options?: StreamOptions,
+): Stream.Stream<Uint8Array, NotFound | WrongKind | Failed> =>
+  files.stream
+    ? files.stream(path, options)
+    : paginate(options, REMOTE_CHUNK_BYTES, (offset, length) =>
+        Effect.map(files.read(path, { offset, length }), (result) => result.bytes),
+      )
 
 export * as EnvironmentFiles from "./files.js"

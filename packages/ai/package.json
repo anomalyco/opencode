@@ -1,8 +1,9 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "version": "2.3.0",
+  "version": "2.4.5",
   "name": "@opencode/ai",
   "type": "module",
+  "sideEffects": false,
   "license": "MIT",
   "scripts": {
     "setup:recording-env": "bun run script/setup-recording-env.ts",
@@ -18,9 +19,11 @@
   "exports": {
     ".": "./src/index.ts",
     "./effect": "./src/effect.ts",
+    "./apis": "./src/apis.ts",
     "./testing": "./src/testing.ts",
     "./experimental": "./src/experimental.ts",
-    "./route": "./src/route.ts",
+    "./internal": "./src/internal.ts",
+    "./internal/protocols": "./src/internal/protocols.ts",
     "./providers": "./src/providers.ts",
     "./providers/alibaba": "./src/providers/alibaba.ts",
     "./providers/alibaba/chat": "./src/providers/alibaba/chat.ts",
@@ -143,30 +146,7 @@
     "./providers/zai-coding-plan/messages": "./src/providers/zai-coding-plan/messages.ts",
     "./providers/zai-coding-plan/responses": "./src/providers/zai-coding-plan/responses.ts",
     "./providers/zai/chat": "./src/providers/zai/chat.ts",
-    "./providers/zai/images": "./src/providers/zai/images.ts",
-    "./protocols": "./src/protocols.ts",
-    "./protocols/alibaba-images": "./src/protocols/alibaba-images.ts",
-    "./protocols/cloudflare-run-decisions": "./src/protocols/cloudflare-run-decisions.ts",
-    "./protocols/cloudflare-workers-ai-images": "./src/protocols/cloudflare-workers-ai-images.ts",
-    "./protocols/deepgram-transcription": "./src/protocols/deepgram-transcription.ts",
-    "./protocols/google-decisions": "./src/protocols/google-decisions.ts",
-    "./protocols/google-images": "./src/protocols/google-images.ts",
-    "./protocols/google-interactions-video": "./src/protocols/google-interactions-video.ts",
-    "./protocols/google-speech": "./src/protocols/google-speech.ts",
-    "./protocols/google-transcription": "./src/protocols/google-transcription.ts",
-    "./protocols/openai-chat": "./src/protocols/openai-chat.ts",
-    "./protocols/openai-decisions": "./src/protocols/openai-decisions.ts",
-    "./protocols/openai-embeddings": "./src/protocols/openai-embeddings.ts",
-    "./protocols/openai-images": "./src/protocols/openai-images.ts",
-    "./protocols/openrouter-video": "./src/protocols/openrouter-video.ts",
-    "./protocols/openai-responses": "./src/protocols/openai-responses.ts",
-    "./protocols/openai-speech": "./src/protocols/openai-speech.ts",
-    "./protocols/openai-transcription": "./src/protocols/openai-transcription.ts",
-    "./protocols/seedance-video": "./src/protocols/seedance-video.ts",
-    "./protocols/system-one": "./src/protocols/system-one.ts",
-    "./protocols/xai-images": "./src/protocols/xai-images.ts",
-    "./protocols/xai-video": "./src/protocols/xai-video.ts",
-    "./protocols/zai-images": "./src/protocols/zai-images.ts"
+    "./providers/zai/images": "./src/providers/zai/images.ts"
   },
   "devDependencies": {
     "@clack/prompts": "1.0.0-alpha.1",
@@ -175,7 +155,10 @@
     "@tsconfig/bun": "catalog:",
     "@types/bun": "catalog:",
     "@typescript/native": "catalog:",
-    "typescript": "catalog:"
+    "@valibot/to-json-schema": "1.8.0",
+    "typescript": "catalog:",
+    "valibot": "1.5.0",
+    "zod": "catalog:"
   },
   "dependencies": {
     "@aws-sdk/credential-providers": "3.1057.0",
@@ -184,7 +167,7 @@
     "@opencode/schema": "workspace:*",
     "aws4fetch": "1.0.20",
     "effect": "catalog:",
-    "google-auth-library": "10.5.0"
+    "google-auth-library": "10.9.1"
   },
   "repository": {
     "type": "git",

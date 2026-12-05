@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import {
+  NO_PROVIDER,
   REMOTE_SERVER,
   SERVER,
   T0,
@@ -189,33 +190,8 @@ test("a remote session whose server signed the app out asks to sign in again, th
   await expect(signedOut).toHaveCount(0)
 })
 
-// The session route waits this long for an uncached session before it calls the server unreachable.
-const RESOLUTION_TIMEOUT_MS = 30_000
-
 // How often the app checks each server's health.
 const SERVER_HEALTH_POLL_MS = 10_000
-
-test("a session its server never answers for says the server is unreachable, then opens", async ({ page }) => {
-  const late = session({ id: "ses_server_a_late", directory: directoryA, title: "Late session" })
-  const sessions = [sessionA]
-  await setup(page, { tabs: [], a: { sessions } })
-  const metadata = await holdRoute(page, new RegExp(`/api/session/${late.id}(\\?|$)`), { method: "GET" })
-  await page.clock.install()
-  await page.goto(sessionHref(late.id))
-  await metadata.arrived
-  const unreachable = page.getByText("Can't reach this server", { exact: true })
-  await expect(unreachable).toHaveCount(0)
-
-  await page.clock.fastForward(RESOLUTION_TIMEOUT_MS)
-  await expect(unreachable).toBeVisible()
-  await expect(page.getByRole("button", { name: "Close Tab", exact: true })).toBeVisible()
-
-  // The request that hung still fills the cache when it answers.
-  sessions.push(late)
-  metadata.release()
-  await expectSessionTitle(page, late.title)
-  await expect(unreachable).toHaveCount(0)
-})
 
 // The inbox shows what it has once this long passes, even while a server still has not answered.
 const INBOX_SETTLE_TIMEOUT_MS = 10_000
@@ -240,6 +216,118 @@ test("one server that never answers the inbox index does not hide the other serv
   await page.clock.fastForward(INBOX_SETTLE_TIMEOUT_MS)
   await expect(inbox).toHaveAttribute("aria-busy", "false")
   await expect(row).toBeVisible()
+})
+
+test("adding a new server sets its own inbox cutoff so its older sessions do not flood the inbox", async ({ page }) => {
+  const localOld = session({
+    id: "ses_local_old",
+    directory: directoryA,
+    title: "Local existing session",
+    time: { created: T0, updated: T0, idle: T0, viewed: T0 },
+  })
+
+  const remoteOldSettled = session({
+    id: "ses_remote_old_settled",
+    directory: directoryB,
+    title: "Old remote settled session",
+    time: { created: T0, updated: T0, idle: T0, viewed: T0 },
+  })
+
+  const remoteOldArchived = session({
+    id: "ses_remote_old_archived",
+    directory: directoryB,
+    title: "Old remote archived session",
+    time: { created: T0, updated: T0, idle: T0, viewed: T0, archived: T0 },
+  })
+
+  const remoteWorking = session({
+    id: "ses_remote_working",
+    directory: directoryB,
+    title: "Remote working session",
+    time: { created: T0, updated: T0 + 1, busy: T0 },
+  })
+
+  const remoteWaiting = session({
+    id: "ses_remote_waiting",
+    directory: directoryB,
+    title: "Remote waiting session",
+    time: { created: T0, updated: T0 + 2, busy: T0 },
+  })
+
+  await mockServers(page, {
+    [SERVER]: {
+      directory: directoryA,
+      project: project({ id: "proj_local_cutoff", directory: directoryA }),
+      provider: NO_PROVIDER,
+      sessions: [localOld],
+      pageMessages: () => ({ items: [] }),
+    },
+    [REMOTE_SERVER]: {
+      directory: directoryB,
+      project: project({ id: "proj_remote_cutoff", directory: directoryB }),
+      provider: NO_PROVIDER,
+      sessions: [remoteOldSettled, remoteOldArchived, remoteWorking, remoteWaiting],
+      pageMessages: () => ({ items: [] }),
+      sessionStatus: {
+        [remoteWorking.id]: { type: "running" },
+        [remoteWaiting.id]: { type: "running" },
+      },
+      sessionPermissions: {
+        [remoteWaiting.id]: [pending("perm_remote_cutoff", remoteWaiting.id)],
+      },
+    },
+  })
+
+  // Start with only the local server connected.
+  await seed(page, {
+    settings: { appearance: { tabLayout: "inbox" } },
+    tabs: [],
+    storage: { "opencode.global.dat:sidebar.inbox": { workingExpanded: true } },
+  })
+
+  await page.goto("/")
+
+  const inbox = page.locator('[data-slot="sidebar-inbox"]')
+  const rows = inbox.locator('[data-slot="sidebar-inbox-item"]')
+  await expect(rows).toHaveText([/Local existing session/])
+
+  // Add the remote server through Settings → Server.
+  await page.keyboard.press("Control+,")
+  const settings = page.getByTestId("settings-screen")
+  await settings.getByRole("tab", { name: /^Servers?$/ }).click()
+  await settings.getByRole("button", { name: "Add server" }).click()
+  const editor = page.getByRole("dialog", { name: "Add server" })
+  await editor.getByRole("button", { name: "Use password", exact: true }).click()
+  await editor.getByLabel("Server address", { exact: true }).fill(REMOTE_SERVER)
+  await editor.getByRole("button", { name: "Add server", exact: true }).click()
+  await expect(editor).toHaveCount(0)
+
+  // Close settings and return to Home.
+  await settings.getByRole("button", { name: "Back to app", exact: true }).click()
+  await expect(settings).toHaveCount(0)
+
+  // Working and Needs attention sessions from the new server appear, while its older settled and archived ones do not.
+  const needs = inbox.getByRole("group", { name: "Needs attention", exact: true }).locator('[data-slot="sidebar-inbox-item"]')
+  const recent = inbox.getByRole("group", { name: "Recent", exact: true }).locator('[data-slot="sidebar-inbox-item"]')
+  const shelf = inbox.locator('[data-slot="sidebar-inbox-working"] [data-slot="sidebar-inbox-item"]')
+
+  await expect(needs).toHaveText([/Remote waiting session/])
+  await expect(shelf).toHaveText([/Remote working session/])
+  await expect(recent).toHaveText([/Local existing session/])
+  await expect(rows.filter({ hasText: "Old remote settled session" })).toHaveCount(0)
+  await expect(inbox.getByRole("button", { name: "Archived", exact: true })).toHaveCount(0)
+
+  // Reloading keeps the persisted per-server cutoff.
+  await page.reload()
+  await expect(needs).toHaveText([/Remote waiting session/])
+  await expect(shelf).toHaveText([/Remote working session/])
+  await expect(recent).toHaveText([/Local existing session/])
+  await expect(rows.filter({ hasText: "Old remote settled session" })).toHaveCount(0)
+
+  // Opening an older session from the new server still shows it while selected.
+  await page.goto(sessionHref(remoteOldSettled.id, REMOTE_SERVER))
+  await expectSessionTitle(page, remoteOldSettled.title)
+  await expect(rows.filter({ hasText: "Old remote settled session" })).toHaveCount(1)
 })
 
 test("an open session stays visible while its server stops answering", async ({ page }) => {

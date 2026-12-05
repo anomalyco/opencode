@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { existsSync, readdirSync, realpathSync } from "node:fs"
-import { mkdir, rm, utimes, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, rm, utimes, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Context, Effect, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
@@ -17,7 +17,9 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppProcess } from "@opencode/util/process"
 import { hostEnvironmentLayer } from "./fixture/environment"
-import { location } from "./fixture/location"
+import { tempGlobalLayer } from "./fixture/global"
+import { location, tempLocationLayer } from "./fixture/location"
+import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
 import { daemonShells, until } from "./fixture/shell-daemon"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { binaryPath } from "@opencode/pty"
@@ -103,6 +105,68 @@ describe("Shell on the process daemon", () => {
     }),
   )
 
+  it.live("pages shell output at UTF-8 boundaries with byte cursors", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      yield* env.withShell(env.directory, (shell) =>
+        Effect.gen(function* () {
+          const info = yield* shell.create({ shell: "/bin/sh", command: "pages" })
+          const prefix = "a".repeat(65535)
+          for (const char of ["é", "€", "😀"]) {
+            const text = `${prefix}${char}\uFEFFz`
+            yield* Effect.promise(() => writeFile(info.file, text))
+            const page = yield* shell.output(info.id)
+            expect(page.cursor).toBe(prefix.length)
+            expect(page.size).toBe(Buffer.byteLength(text))
+            const rest = yield* shell.output(info.id, { cursor: page.cursor })
+            expect(page.output + rest.output).toBe(text)
+            expect(rest.cursor).toBe(page.size)
+            const tiny = yield* shell.output(info.id, { cursor: page.cursor, limit: 1 })
+            expect(tiny).toEqual({
+              output: char,
+              cursor: page.cursor + Buffer.byteLength(char),
+              size: page.size,
+              truncated: false,
+            })
+            const tail = yield* shell.output(info.id, { cursor: page.cursor + 1 })
+            expect(tail.output).toBe("\uFEFFz")
+            expect(tail.cursor).toBe(page.size)
+          }
+          expect(yield* shell.output(info.id, { cursor: 65536, limit: 0 })).toMatchObject({ output: "", cursor: 65536 })
+        }),
+      )
+    }),
+  )
+
+  it.live("retries an incomplete live character and consumes malformed bytes at exit", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      yield* env.withShell(env.directory, (shell) =>
+        Effect.gen(function* () {
+          const info = yield* shell.create({ shell: "/bin/sh", command: "partial" })
+          yield* Effect.promise(() => writeFile(info.file, Buffer.from([0xff, 0xf0, 0x9f])))
+          const page = yield* shell.output(info.id)
+          expect(page).toEqual({ output: "�", cursor: 1, size: 3, truncated: false })
+          expect(yield* shell.output(info.id, { cursor: page.cursor, limit: 1 })).toMatchObject({
+            output: "",
+            cursor: 1,
+          })
+          yield* Effect.promise(() => appendFile(info.file, Buffer.from([0x98, 0x80, 0xe0, 0x80, 0xe2])))
+          const rest = yield* shell.output(info.id, { cursor: page.cursor })
+          expect(rest).toEqual({ output: "😀��", cursor: 7, size: 8, truncated: false })
+          env.daemon.exit(1, 0)
+          yield* shell.wait(info.id)
+          expect(yield* shell.output(info.id, { cursor: rest.cursor })).toEqual({
+            output: "�",
+            cursor: 8,
+            size: 8,
+            truncated: false,
+          })
+        }),
+      )
+    }),
+  )
+
   it.live("counts lines like the spawner and reads only what reached the file after a write error", () =>
     Effect.gen(function* () {
       const env = yield* daemonShells()
@@ -112,8 +176,8 @@ describe("Shell on the process daemon", () => {
           env.daemon.output(1, lines(3000))
           env.daemon.exit(1, 0)
           const result = yield* shell.result(long)
-          expect(result.capture?.output).toEndWith(
-            `line 3000\n\n[showing lines 1001-3000 of 3000; full output saved to ${long.file}]`,
+          expect(result.capture?.output).toContain(
+            `line 1000\n\n[lines 1001-2000 of 3000 cut (10 KB); full output saved to ${long.file}]\n\nline 2001\n`,
           )
 
           const failed = yield* shell.create({ shell: "/bin/sh", command: "failed" })
@@ -128,12 +192,31 @@ describe("Shell on the process daemon", () => {
             },
           })
 
-          // A single line longer than the window is sized from the file, which the daemon does not track.
-          const wide = yield* shell.create({ shell: "/bin/sh", command: "wide" })
-          env.daemon.output(3, `short\n${"x".repeat(60 * 1024)}\n`)
+          // The start ends just before a line break, so its line is whole.
+          const exact = yield* shell.create({ shell: "/bin/sh", command: "exact" })
+          env.daemon.output(3, `${"a".repeat(25 * 1024)}\n${"b".repeat(100)}\n${"c".repeat(25 * 1024 - 1)}\n`)
           env.daemon.exit(3, 0)
+          expect((yield* shell.result(exact)).capture?.output).toContain(
+            `a\n\n[line 2 of 3 cut (101 bytes); full output saved to ${exact.file}]\n\nc`,
+          )
+
+          // A blank first and last line stay, and CRLF line ends are trimmed whole next to the note.
+          const crlf = yield* shell.create({ shell: "/bin/sh", command: "crlf" })
+          env.daemon.output(4, `\n${"line\r\n".repeat(3000)}\n`)
+          env.daemon.exit(4, 0)
+          const ends = (yield* shell.result(crlf)).capture?.output
+          expect(ends).toStartWith("\nline\r\n")
+          expect(ends).toContain(
+            `line\n\n[lines 1001-2002 of 3002 cut (6 KB); full output saved to ${crlf.file}]\n\nline\r\n`,
+          )
+          expect(ends).toEndWith("line\r\n")
+
+          // A line longer than both ends together keeps its start and its end.
+          const wide = yield* shell.create({ shell: "/bin/sh", command: "wide" })
+          env.daemon.output(5, `short\n${"x".repeat(60 * 1024)}\n`)
+          env.daemon.exit(5, 0)
           expect((yield* shell.result(wide)).capture?.output).toEndWith(
-            `\n\n[showing the last 50 KB of line 2 (60 KB); full output saved to ${wide.file}]`,
+            `x\n\n[part of line 2 of 2 cut (10 KB); full output saved to ${wide.file}]\n\n${"x".repeat(25 * 1024 - 1)}`,
           )
         }),
       )
@@ -148,23 +231,9 @@ describe("Shell on the process daemon", () => {
           // Still running, so the daemon has not reported a line count, and the file is too big to count quickly.
           const big = yield* shell.create({ shell: "/bin/sh", command: "big" })
           env.daemon.output(1, `${"y".repeat(17 * 1024 * 1024)}\n${lines(10)}`)
-          expect((yield* shell.result(big, { wait: 0 })).capture?.output).toEndWith(
-            `line 10\n\n[showing the last 10 lines; full output saved to ${big.file}]`,
-          )
-
-          // A cut-off line that started too far back to look for.
-          const wide = yield* shell.create({ shell: "/bin/sh", command: "wide" })
-          env.daemon.output(2, `short\n${"x".repeat(2 * 1024 * 1024)}`)
-          expect((yield* shell.result(wide, { wait: 0 })).capture?.output).toEndWith(
-            `\n\n[showing the last 50 KB of line 2 (over 1024 KB); full output saved to ${wide.file}]`,
-          )
-
-          // The same, ending with a newline: the line's start is still too far back to know.
-          const ended = yield* shell.create({ shell: "/bin/sh", command: "ended" })
-          env.daemon.output(3, `short\n${"x".repeat(2 * 1024 * 1024)}\n`)
-          expect((yield* shell.result(ended, { wait: 0 })).capture?.output).toEndWith(
-            `\n\n[showing the last 50 KB of line 2 (over 1024 KB); full output saved to ${ended.file}]`,
-          )
+          const output = (yield* shell.result(big, { wait: 0 })).capture?.output
+          expect(output).toContain(`y\n\n[17.0 MB cut; full output saved to ${big.file}]\n\ny`)
+          expect(output).toEndWith("line 10")
         }),
       )
     }),
@@ -188,7 +257,7 @@ describe("Shell on the process daemon", () => {
     }),
   )
 
-  it.live("stops what a failed command left in its group, and leaves a successful one's", () =>
+  it.live("records successful and failed exits without signalling a finished command", () =>
     Effect.gen(function* () {
       const env = yield* daemonShells()
       yield* env.withShell(env.directory, (shell) =>
@@ -200,8 +269,28 @@ describe("Shell on the process daemon", () => {
           env.daemon.exit(2, 3)
           expect(yield* shell.wait(failed.id)).toMatchObject({ status: "exited", exit: 3 })
           expect(yield* shell.wait(succeeded.id)).toMatchObject({ status: "exited", exit: 0 })
-          expect(env.signals(2)).toEqual(["SIGTERM"])
+          expect(env.signals(2)).toEqual([])
           expect(env.signals(1)).toEqual([])
+        }),
+      )
+    }),
+  )
+
+  it.live("recreates the output directory removed while the Location is open", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      yield* env.withShell(env.directory, (shell) =>
+        Effect.gen(function* () {
+          yield* shell.create({ shell: "/bin/sh", command: "echo first" })
+          yield* Effect.promise(() => rm(path.join(env.data, Shell.DIRECTORY), { recursive: true }))
+          const info = yield* shell.create({ shell: "/bin/sh", command: "echo second" })
+          expect(env.created().map((request) => request.output_path)).toContain(info.file)
+          env.daemon.output(2, "second")
+          env.daemon.exit(2, 0)
+          expect(yield* shell.result(info)).toMatchObject({
+            info: { status: "exited", exit: 0 },
+            capture: { output: "second" },
+          })
         }),
       )
     }),
@@ -242,7 +331,7 @@ describe("Shell on the process daemon", () => {
           expect(env.daemon.processes[0]?.pipe?.metadata).not.toHaveProperty("timeoutDeadline")
           expect(yield* shell.result(info)).toMatchObject({
             info: { status: "timeout" },
-            capture: { output: "(no output)" },
+            capture: { output: "" },
           })
           // Like a spawned command, it records how the stopped process ended.
           expect((yield* shell.result(info)).info).toMatchObject({ signal: "SIGKILL" })
@@ -253,7 +342,7 @@ describe("Shell on the process daemon", () => {
     }),
   )
 
-  it.live("forgets a command in the daemon before deleting its file, on remove and on eviction", () =>
+  it.live("forgets a command in the daemon before deleting its file on remove, and keeps the file on eviction", () =>
     Effect.gen(function* () {
       const env = yield* daemonShells()
       yield* env.withShell(env.directory, (shell) =>
@@ -275,11 +364,10 @@ describe("Shell on the process daemon", () => {
               return info
             }),
           )
-          // Waiters resolve before retention runs, which forgets the process and then deletes its file.
-          yield* until(() => !existsSync(finished[0]!.file))
+          // Waiters resolve before retention runs, which forgets the process but keeps its file.
+          yield* until(() => !env.daemon.processes.some((process) => process.id === 2))
           expect(yield* shell.get(finished[0]!.id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
-          expect(existsSync(finished[0]!.file)).toBe(false)
-          expect(env.daemon.processes.map((process) => process.id)).not.toContain(2)
+          expect(existsSync(finished[0]!.file)).toBe(true)
           expect(existsSync(finished[1]!.file)).toBe(true)
         }),
       )
@@ -490,6 +578,31 @@ describe("Shell on the process daemon", () => {
     }),
   )
 })
+
+it.live("the spawner recreates the output directory removed while the Location is open", () =>
+  Effect.gen(function* () {
+    const shell = yield* Shell.Service
+    const global = yield* Global.Service
+    const program = windows ? (Bun.which("pwsh") ?? "powershell.exe") : "/bin/sh"
+    const run = (output: string) =>
+      shell
+        .create({ shell: program, command: windows ? `[Console]::Out.Write('${output}')` : `printf '${output}'` })
+        .pipe(Effect.flatMap((info) => shell.result(info)))
+    yield* run("first")
+    yield* Effect.promise(() => rm(path.join(global.data, Shell.DIRECTORY), { recursive: true }))
+    expect(yield* run("second")).toMatchObject({ info: { status: "exited", exit: 0 }, capture: { output: "second" } })
+  }).pipe(
+    Effect.provide(
+      AppNodeBuilder.build(LayerNode.group([Shell.node, Global.node]), [
+        Location.node.replace(tempLocationLayer),
+        Global.node.replace(tempGlobalLayer),
+        Config.node.replace(Config.testLayer()),
+        Environment.node.replace(hostEnvironmentLayer),
+        PersistentPty.node.replace(disabledPersistentPtyLayer),
+      ]),
+    ),
+  ),
+)
 
 // Against the real opencode-pty, like server/test/persistent-pty.test.ts.
 const binary = process.env.OPENCODE_PTY_BIN ?? binaryPath

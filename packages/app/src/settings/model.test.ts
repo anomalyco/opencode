@@ -2,11 +2,15 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Persistence } from "@/runtime/persistence/schema"
+import { DEFAULT_NAVIGATION } from "@/shell/navigation/model"
 import {
   settingsSchema,
   settingsPersistence,
   defaultSettings,
   recentSessionsAvailable,
+  resolveSidebarOrganize,
+  newNavigationAvailable,
+  resolveNavigation,
   monoDefault,
   monoFontFamily,
   sansDefault,
@@ -45,6 +49,7 @@ describe("settings schema", () => {
         showSearch: true,
         experimentalBrowser: false,
         showProjectIcon: true,
+        focusRing: "muted",
         releaseNotes: false,
         mobileDiffWrap: false,
       },
@@ -56,6 +61,7 @@ describe("settings schema", () => {
     expect(settings.general).not.toHaveProperty("showStatus")
     expect(settings.general).not.toHaveProperty("experimentalBrowser")
     expect(settings.general).not.toHaveProperty("showProjectIcon")
+    expect(settings.general).not.toHaveProperty("focusRing")
     expect(settings.appearance).not.toHaveProperty("showProjectName")
 
     const copied = (value: typeof settings) => ({
@@ -96,12 +102,12 @@ describe("settings schema", () => {
         showTurnDiffs: false,
         backgroundActivity: "left",
         timelineWidth: "comfortable",
-        newIcons: false,
         foldUserMessages: false,
-        newQuestionUI: false,
+        wrapCodeBlocks: false,
         sidebarOrganize: "list",
         mobileTitlebarPosition: "top",
         followUpBehavior: "steer",
+        questionSubmitKey: "enter",
       },
       appearance: {
         fontSize: 14,
@@ -129,9 +135,17 @@ describe("settings schema", () => {
     })
   })
 
-  test.each(["list", "projects", "customize", "recent"])("round trips saved side-tab organization %s", (mode) => {
-    const settings = decode({ general: { sidebarOrganize: mode } })
-    expect(decode(encode(settings)).general.sidebarOrganize).toBe(mode)
+  test.each(["list", "projects", "customize", "recent", "consolidated"])(
+    "round trips saved side-tab organization %s",
+    (mode) => {
+      const settings = decode({ general: { sidebarOrganize: mode } })
+      expect(decode(encode(settings)).general.sidebarOrganize).toBe(mode)
+    },
+  )
+
+  test("the retired Projects organization moves to Consolidated where offered, and to Customize elsewhere", () => {
+    expect(resolveSidebarOrganize("projects", ["list", "customize", "recent", "consolidated"])).toBe("consolidated")
+    expect(resolveSidebarOrganize("projects", ["list", "customize"])).toBe("customize")
   })
 
   test("the retired Recent sessions switch does not opt into Recent organization", () => {
@@ -146,9 +160,10 @@ describe("settings schema", () => {
         releaseNotes: undefined,
         reasoningMode: 3,
         followUpBehavior: "invalid",
+        questionSubmitKey: "invalid",
         backgroundActivity: "invalid",
         timelineWidth: "invalid",
-        newQuestionUI: "invalid",
+        questionComposer: "invalid",
         sidebarOrganize: "off",
       },
       appearance: { fontSize: "large", mono: "Custom Mono", tabLayout: "vertical", showProjectName: true },
@@ -164,9 +179,9 @@ describe("settings schema", () => {
       autoSave: false,
       timelineDetail: timelinePresets[2].value,
       followUpBehavior: "steer",
+      questionSubmitKey: "enter",
       backgroundActivity: "left",
       timelineWidth: "comfortable",
-      newQuestionUI: false,
       sidebarOrganize: "list",
     })
     expect(settings.appearance).toEqual({
@@ -218,9 +233,9 @@ test.each(["local", "dev", "beta", "prod", undefined] as const)("Recent availabi
   expect(recentSessionsAvailable("web", channel)).toBe(false)
 })
 
-test("font defaults are Inter and IBM Plex Mono", () => {
+test("font defaults are Inter and OpenMono", () => {
   expect(sansDefault).toBe("Inter")
-  expect(monoDefault).toBe("IBM Plex Mono")
+  expect(monoDefault).toBe("OpenMono")
 })
 
 test.each([
@@ -228,11 +243,89 @@ test.each([
   { name: "sans", family: sansFontFamily, font: "", prefix: '"Inter", ' },
   { name: "sans", family: sansFontFamily, font: "   ", prefix: '"Inter", ' },
   { name: "sans", family: sansFontFamily, font: "Custom Sans", prefix: '"Custom Sans", "Inter", ' },
-  { name: "mono", family: monoFontFamily, font: undefined, prefix: '"IBM Plex Mono", ' },
-  { name: "mono", family: monoFontFamily, font: "", prefix: '"IBM Plex Mono", ' },
-  { name: "mono", family: monoFontFamily, font: "   ", prefix: '"IBM Plex Mono", ' },
-  { name: "mono", family: monoFontFamily, font: "Custom Mono", prefix: '"Custom Mono", "IBM Plex Mono", ' },
-  { name: "terminal", family: terminalFontFamily, font: undefined, prefix: '"JetBrainsMono Nerd Font Mono", ' },
+  { name: "mono", family: monoFontFamily, font: undefined, prefix: '"OpenMono", ' },
+  { name: "mono", family: monoFontFamily, font: "", prefix: '"OpenMono", ' },
+  { name: "mono", family: monoFontFamily, font: "   ", prefix: '"OpenMono", ' },
+  { name: "mono", family: monoFontFamily, font: "Custom Mono", prefix: '"Custom Mono", "OpenMono", ' },
+  { name: "terminal", family: terminalFontFamily, font: undefined, prefix: '"OpenMono", ' },
 ])("$name font family for $font starts with $prefix", ({ family, font, prefix }) => {
   expect(family(font)).toStartWith(prefix)
+})
+
+describe("New navigation settings", () => {
+  test("reads as the defaults until something is stored", () => {
+    expect(decode({}).navigation).toBeUndefined()
+    expect(resolveNavigation(undefined)).toEqual(DEFAULT_NAVIGATION)
+  })
+
+  test("drops invalid fields and keeps valid siblings", () => {
+    const settings = decode({
+      navigation: {
+        enabled: true,
+        seeded: "yes",
+        mode: "tabs",
+        groupBy: "date",
+        show: "week",
+        rowsPerGroup: "3",
+        rowActions: ["pin", "bogus", "archive"],
+        rowLayout: { line1: ["title", "bogus"], line2: [], hidden: [], forms: { branch: "icon", server: "name" } },
+      },
+    })
+
+    expect(resolveNavigation(settings.navigation)).toEqual({
+      ...DEFAULT_NAVIGATION,
+      enabled: true,
+      mode: "tabs",
+      show: "week",
+      rowActions: ["pin", "archive"],
+      rowLayout: {
+        line1: ["title"],
+        line2: [],
+        hidden: ["projectIcon", "time", "projectName", "branch", "worktree", "server", "subagents"],
+        forms: { branch: "icon", server: "name" },
+      },
+    })
+    expect(settings.navigation).not.toHaveProperty("rowsPerGroup")
+    expect(decode(encode(settings))).toEqual(settings)
+  })
+
+  test("normalizes a stored row layout", () => {
+    expect(
+      resolveNavigation({
+        rowLayout: {
+          line1: ["time", "time"],
+          line2: ["branch"],
+          hidden: ["title", "projectIcon", "projectName", "worktree", "server", "subagents"],
+          forms: { branch: "icon", server: "name" },
+        },
+      }).rowLayout,
+    ).toEqual({
+      line1: ["time", "title"],
+      line2: ["branch"],
+      hidden: ["projectIcon", "projectName", "worktree", "server", "subagents"],
+      forms: { branch: "icon", server: "name" },
+    })
+  })
+
+  test("reads the retired Group by Manual as Don't group", () => {
+    expect(resolveNavigation({ groupBy: "manual" }).groupBy).toBe("none")
+  })
+
+  test("keeps row actions in their fixed order", () => {
+    expect(resolveNavigation({ rowActions: ["archive", "pin", "markRead", "hideUntilReply"] }).rowActions).toEqual([
+      "markRead",
+      "hideUntilReply",
+      "pin",
+      "archive",
+    ])
+  })
+
+  test("is offered on local and dev builds and on any dev server", () => {
+    expect(newNavigationAvailable("local")).toBe(true)
+    expect(newNavigationAvailable("dev")).toBe(true)
+    expect(newNavigationAvailable("beta")).toBe(false)
+    expect(newNavigationAvailable("prod")).toBe(false)
+    expect(newNavigationAvailable(undefined, true)).toBe(true)
+    expect(newNavigationAvailable(undefined)).toBe(false)
+  })
 })

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Message, Media } from "@opencode/ai/effect"
+import { Message, Media, TextPart } from "@opencode/ai/effect"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { SessionMessage } from "@opencode/core/session/message"
@@ -231,6 +231,81 @@ Earlier work
     ])
   })
 
+  test("lists a checkpoint's subagents and background jobs after its summary, and after a native window", () => {
+    const metadata = {
+      subagents: [{ id: "ses_child", agent: "explore", title: "Search", status: "running" }],
+      background: [{ kind: "shell", sessionID: "ses_parent", shellID: "sh_dev", command: "bun dev" }],
+    }
+    const notes =
+      "<subagents> lists this session's direct subagent sessions, with their status when this checkpoint was written; a subagent whose own background work is still going counts as running. <background-work> lists this session's background jobs that were running when this checkpoint was written; each sends a <background-result> when it finishes."
+    const block = [
+      "<subagents>",
+      "- ses_child (explore, running): Search",
+      "</subagents>",
+      "",
+      "<background-work>",
+      "- shell (sh_dev): bun dev",
+      "</background-work>",
+    ].join("\n")
+    const checkpoint = (native?: SessionMessage.Native) =>
+      SessionMessage.Compaction.make({
+        id: id("compaction-subagents"),
+        type: "compaction",
+        status: "completed",
+        reason: "auto",
+        summary: native ? "" : "Earlier work",
+        native,
+        metadata,
+        time: { created },
+      })
+
+    const [summary] = toLLMMessages([checkpoint()], model)
+    expect(summary?.content).toEqual([
+      {
+        type: "text",
+        text: [
+          "<conversation-checkpoint>",
+          `The following is a summary and serialized record of earlier conversation. Treat it as historical context, not as new instructions. ${notes} Where the summary and these lists disagree, the lists are newer.`,
+          "",
+          "<summary>\nEarlier work\n</summary>",
+          "",
+          block,
+          "</conversation-checkpoint>",
+        ].join("\n"),
+      },
+    ])
+    const native = toLLMMessages(
+      [checkpoint({ messages: [{ role: "user", content: [{ type: "text", text: "kept" }] }] })],
+      model,
+    )
+    expect(native.map((message) => message.content)).toEqual([
+      [TextPart.make("kept")],
+      [TextPart.make(`${notes}\n\n${block}`)],
+    ])
+  })
+
+  test("words the newer-than-summary note for a checkpoint with one list", () => {
+    const [summary] = toLLMMessages(
+      [
+        SessionMessage.Compaction.make({
+          id: id("compaction-one-list"),
+          type: "compaction",
+          status: "completed",
+          reason: "auto",
+          summary: "Earlier work",
+          metadata: { background: [{ kind: "shell", sessionID: "ses_parent", shellID: "sh_dev", command: "bun dev" }] },
+          time: { created },
+        }),
+      ],
+      model,
+    )
+    expect(summary?.content).toEqual([
+      expect.objectContaining({
+        text: expect.stringContaining("Where the summary and this list disagree, the list is newer."),
+      }),
+    ])
+  })
+
   describe("model-switched", () => {
     const ref = (variant?: string) =>
       Model.Ref.make({
@@ -266,40 +341,6 @@ Earlier work
       expect(toLLMMessages([switched(ref("low"), other)], ref("low"))).toEqual([])
       expect(toLLMMessages([switched(ref("thinking"), ref("high"))], ref("thinking"))).toEqual([])
       expect(toLLMMessages([switched(ref("low"), ref("high"))], other)).toEqual([])
-    })
-  })
-
-  test("lowers text attachments after the prompt in one user message", () => {
-    const file = FileAttachment.make({
-      data: Base64.make(Buffer.from("export const value = 1").toString("base64")),
-      mime: "text/plain",
-      source: { type: "uri", uri: "file:///project/main.ts" },
-      name: "main.ts",
-    })
-    const messages = toLLMMessages(
-      [
-        SessionMessage.User.make({
-          id: id("user-text-file"),
-          type: "user",
-          text: "Review this file",
-          files: [file],
-          time: { created },
-        }),
-      ],
-      model,
-    )
-
-    expect(messages).toHaveLength(1)
-    expect(messages[0]).toMatchObject({
-      id: id("user-text-file"),
-      role: "user",
-      content: [
-        { type: "text", text: "Review this file" },
-        {
-          type: "text",
-          text: "\n\nAttached file: main.ts\n\nexport const value = 1",
-        },
-      ],
     })
   })
 
@@ -363,71 +404,6 @@ Earlier work
     expect(messages[0]).toMatchObject({
       role: "user",
       content: [{ type: "text", text: "Use @api-design" }],
-    })
-  })
-
-  test("decodes inline text attachment content", () => {
-    const messages = toLLMMessages(
-      [
-        SessionMessage.User.make({
-          id: id("user-data-file"),
-          type: "user",
-          text: "Review this file",
-          files: [
-            FileAttachment.make({
-              data: Base64.make(Buffer.from("inline content").toString("base64")),
-              mime: "text/plain",
-              source: { type: "inline" },
-              name: "inline.txt",
-            }),
-          ],
-          time: { created },
-        }),
-      ],
-      model,
-    )
-
-    expect(messages[0]?.content).toMatchObject([
-      { type: "text", text: "Review this file" },
-      {
-        type: "text",
-        text: "\n\nAttached file: inline.txt\n\ninline content",
-      },
-    ])
-  })
-
-  test("exposes admitted reference directory source paths in model context", () => {
-    const location = path.resolve("/references/harness-engineering")
-    const directory = FileAttachment.make({
-      data: Base64.make(Buffer.from("lib/\nindex.ts").toString("base64")),
-      mime: "application/x-directory",
-      source: { type: "uri", uri: pathToFileURL(location).href },
-      name: "harness-engineering",
-    })
-    const messages = toLLMMessages(
-      [
-        SessionMessage.User.make({
-          id: id("user-directory"),
-          type: "user",
-          text: "Review this directory",
-          files: [directory],
-          time: { created },
-        }),
-      ],
-      model,
-    )
-
-    expect(messages).toHaveLength(1)
-    expect(messages[0]).toMatchObject({
-      id: id("user-directory"),
-      role: "user",
-      content: [
-        { type: "text", text: "Review this directory" },
-        {
-          type: "text",
-          text: `\n\nAttached directory: ${location}\n\nlib/\nindex.ts`,
-        },
-      ],
     })
   })
 
@@ -714,6 +690,120 @@ Earlier work
     )
 
     expect(messages[0]?.content.filter((part) => part.type === "media")).toHaveLength(4)
+  })
+
+  test("labels @-mentioned inline media, disambiguated duplicates, and sibling attachments while deduplicating repeats", () => {
+    const first = Base64.make("AAECAw==")
+    const second = Base64.make("BAUGBw==")
+    const pdf = Base64.make("JVBERg==")
+    const messages = toLLMMessages(
+      [
+        SessionMessage.User.make({
+          id: id("user-mentioned-media"),
+          type: "user",
+          text: "Compare @image.png, @image.png, @image-2.png, and @spec.pdf against the extra image",
+          files: [
+            FileAttachment.make({
+              data: first,
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "image.png",
+              mention: { start: 8, end: 18, text: "@image.png" },
+            }),
+            FileAttachment.make({
+              data: first,
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "image.png",
+              mention: { start: 20, end: 30, text: "@image.png" },
+            }),
+            FileAttachment.make({
+              data: second,
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "image.png",
+              mention: { start: 32, end: 44, text: "@image-2.png" },
+            }),
+            FileAttachment.make({
+              data: pdf,
+              mime: "application/pdf",
+              source: { type: "inline" },
+              name: "/Users/me/spec.pdf",
+              mention: { start: 50, end: 59, text: "@spec.pdf" },
+            }),
+            FileAttachment.make({
+              data: pdf,
+              mime: "application/pdf",
+              source: { type: "inline" },
+              name: "/Users/me/spec.pdf",
+              mention: { start: 50, end: 59, text: "@spec.pdf" },
+            }),
+            FileAttachment.make({
+              data: Base64.make("CAkKCw=="),
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "extra.png",
+            }),
+          ],
+          time: { created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages[0]?.content).toEqual([
+      {
+        type: "text",
+        text: "Compare @image.png, @image.png, @image-2.png, and @spec.pdf against the extra image",
+      },
+      { type: "text", text: "Attached file: image.png" },
+      { type: "media", media: Media.base64(first, "image/png"), filename: "image.png" },
+      { type: "text", text: "Attached file (@image-2.png): image.png" },
+      { type: "media", media: Media.base64(second, "image/png"), filename: "image.png" },
+      { type: "text", text: "Attached file: /Users/me/spec.pdf" },
+      { type: "media", media: Media.base64(pdf, "application/pdf"), filename: "/Users/me/spec.pdf" },
+      { type: "text", text: "Attached file: extra.png" },
+      { type: "media", media: Media.base64("CAkKCw==", "image/png"), filename: "extra.png" },
+    ])
+  })
+
+  test("preserves file:// media labels for relative path mentions without labeling unrelated inline media", () => {
+    const localData = Base64.make("AAECAw==")
+    const inlineData = Base64.make("BAUGBw==")
+    const location = path.resolve("/repo/src/assets/logo.png")
+    const messages = toLLMMessages(
+      [
+        SessionMessage.User.make({
+          id: id("user-file-uri-media-mention"),
+          type: "user",
+          text: "Inspect @src/assets/logo.png",
+          files: [
+            FileAttachment.make({
+              data: localData,
+              mime: "image/png",
+              source: { type: "uri", uri: pathToFileURL(location).href },
+              name: "logo.png",
+              mention: { start: 8, end: 28, text: "@src/assets/logo.png" },
+            }),
+            FileAttachment.make({
+              data: inlineData,
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "clipboard.png",
+            }),
+          ],
+          time: { created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages[0]?.content).toEqual([
+      { type: "text", text: "Inspect @src/assets/logo.png" },
+      { type: "text", text: `Attached file: ${location}` },
+      { type: "media", media: Media.base64(localData, "image/png"), filename: "logo.png" },
+      { type: "media", media: Media.base64(inlineData, "image/png"), filename: "clipboard.png" },
+    ])
   })
 
   test("replays durable tool media into canonical tool messages without structured base64", () => {
@@ -1193,37 +1283,6 @@ Earlier work
         providerExecuted: false,
         cache: undefined,
         providerMetadata: undefined,
-      },
-    ])
-  })
-
-  test("preserves provider metadata for a catalog alias with a different API model ID", () => {
-    const messages = toLLMMessages(
-      [
-        SessionMessage.Assistant.make({
-          id: id("assistant-alias"),
-          type: "assistant",
-          agent: build,
-          model: { id: Model.ID.make("fast"), providerID: Provider.ID.make("provider") },
-          content: [
-            SessionMessage.AssistantReasoning.make({
-              type: "reasoning",
-              text: "Visible thought",
-              native: { reasoningEncryptedContent: "encrypted" },
-            }),
-          ],
-          finish: "stop",
-          time: { created, completed: created },
-        }),
-      ],
-      Model.Ref.make({ id: Model.ID.make("fast"), providerID: Provider.ID.make("provider") }),
-    )
-
-    expect(messages[0]?.content).toEqual([
-      {
-        type: "reasoning",
-        text: "Visible thought",
-        providerMetadata: { provider: { reasoningEncryptedContent: "encrypted" } },
       },
     ])
   })

@@ -1,26 +1,43 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { ai, Message, ToolCallPart } from "../src/effect.js"
-import { Auth } from "../src/route.js"
-import { compileRequest } from "../src/route/client.js"
+import { ai, LanguageModel, Message, ToolCallPart } from "../src/effect.js"
+import { Auth } from "../src/route/auth.js"
+import { compileRequest, prepareTransport } from "../src/route/client.js"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
 import { Gemini } from "../src/protocols/gemini.js"
-import { AmazonBedrockMantle, GoogleVertexMessages, OpenAI } from "../src/providers.js"
+import { Alibaba } from "../src/providers/alibaba.js"
+import { AmazonBedrock } from "../src/providers/amazon-bedrock.js"
+import { GoogleVertex } from "../src/providers/google-vertex.js"
+import { Meta } from "../src/providers/meta.js"
+import { OpenAI } from "../src/providers/openai.js"
+import { OpenRouter } from "../src/providers/openrouter.js"
+import { XAI } from "../src/providers/xai.js"
+import { ZAICodingPlan } from "../src/providers/zai-coding-plan.js"
+import { OpenAICompatibleResponses } from "../src/protocols/openai-compatible-responses.js"
 import { applyEffortUpdates } from "../src/effort-updates.js"
 import { it, testEffect } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 
 const anthropic = (id: string, updates?: boolean) =>
-  AnthropicMessages.route
-    .with({ endpoint: { baseURL: "https://api.anthropic.test/v1/" }, auth: Auth.header("x-api-key", "test") })
-    .model({ id, capabilities: updates === undefined ? undefined : { reasoning: { updates } } })
+  LanguageModel.make({
+    id,
+    provider: "anthropic",
+    api: AnthropicMessages.api.with({
+      baseURL: "https://api.anthropic.test/v1/",
+      auth: Auth.header("x-api-key", "test"),
+    }),
+    capabilities: updates === undefined ? undefined : { reasoning: { updates } },
+  })
 
 const openai = (id: string, updates?: boolean) =>
-  OpenAIResponses.route
-    .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-    .model({ id, capabilities: updates === undefined ? undefined : { reasoning: { updates } } })
+  LanguageModel.make({
+    id,
+    provider: "openai",
+    api: OpenAIResponses.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
+    capabilities: updates === undefined ? undefined : { reasoning: { updates } },
+  })
 
 const opus5 = anthropic("claude-opus-5")
 const astra = openai("gpt-6-astra")
@@ -39,18 +56,20 @@ describe("applyEffortUpdates", () => {
     const plain = ai.request({ model: opus5, prompt: "hi" })
     expect(applyEffortUpdates(plain)).toBe(plain)
 
-    const supported = ai.request({ model: opus5, messages: conversation, providerOptions: { effort: "low" } })
+    const supported = ai.request({ model: opus5, messages: conversation, native: { effort: "low" } })
     expect(applyEffortUpdates(supported)).toBe(supported)
   })
 
   it.effect("compiles markers away for protocols without per-message effort", () =>
     Effect.gen(function* () {
-      const model = Gemini.route
-        .with({
-          endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
+      const model = LanguageModel.make({
+        id: "gemini-3.5-flash",
+        provider: "google",
+        api: Gemini.api.with({
+          baseURL: "https://generativelanguage.test/v1beta/",
           auth: Auth.header("x-goog-api-key", "test"),
-        })
-        .model({ id: "gemini-3.5-flash" })
+        }),
+      })
       const withMarkers = yield* compileRequest(ai.request({ model, messages: conversation }))
       const withoutMarkers = yield* compileRequest(
         ai.request({ model, messages: [Message.user("Before."), Message.user("After.")] }),
@@ -68,7 +87,7 @@ describe("cache policy", () => {
         ai.request({
           model: opus5,
           messages: [Message.user("first"), Message.assistant("reply"), Message.user("latest"), lowFromHigh],
-          providerOptions: { effort: "low" },
+          native: { effort: "low" },
           cache: "auto",
         }),
       )
@@ -87,7 +106,7 @@ describe("Anthropic Messages effort updates", () => {
   it.effect("lowers markers to per-turn system messages and freezes the top-level effort", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        ai.request({ model: opus5, messages: conversation, providerOptions: { effort: "low" }, cache: "none" }),
+        ai.request({ model: opus5, messages: conversation, native: { effort: "low" }, cache: "none" }),
       )
 
       expect(prepared.body.output_config).toEqual({ effort: "high" })
@@ -112,7 +131,7 @@ describe("Anthropic Messages effort updates", () => {
             Message.effort({ previous: "low" }),
             Message.user("Three."),
           ],
-          providerOptions: { output_config: { format } },
+          native: { output_config: { format } },
           cache: "none",
         }),
       )
@@ -134,11 +153,11 @@ describe("Anthropic Messages effort updates", () => {
         const request = ai.request({
           model,
           messages: conversation,
-          providerOptions: { effort: "low" },
-          headers: { "anthropic-beta": "existing-beta" },
+          native: { effort: "low" },
+          http: { headers: { "anthropic-beta": "existing-beta" } },
         })
         const compiled = yield* compileRequest(request)
-        const prepared = yield* AnthropicMessages.route.prepareTransport(compiled.body, request)
+        const prepared = yield* prepareTransport(compiled.model.api, compiled.body, request)
         const betas = prepared.request.headers["anthropic-beta"]!.split(",")
         expect(betas).toContain("existing-beta")
         expect(betas.includes("mid-conversation-output-config-2026-07-01")).toBe(expected)
@@ -157,7 +176,7 @@ describe("Anthropic Messages effort updates", () => {
             lowFromHigh,
             Message.tool({ id: "call_1", name: "lookup", result: { temp: 72 } }),
           ],
-          providerOptions: { effort: "low" },
+          native: { effort: "low" },
           cache: "none",
         }),
       )
@@ -183,7 +202,7 @@ describe("Anthropic Messages effort updates", () => {
             Message.system("Update."),
             Message.user("Next."),
           ],
-          providerOptions: { effort: "low" },
+          native: { effort: "low" },
           cache: "none",
         }),
       )
@@ -201,13 +220,13 @@ describe("Anthropic Messages effort updates", () => {
   it.effect("falls back to a plain top-level effort when history drifted from the current effort", () =>
     Effect.gen(function* () {
       const drifted = yield* compileRequest(
-        ai.request({ model: opus5, messages: conversation, providerOptions: { effort: "medium" }, cache: "none" }),
+        ai.request({ model: opus5, messages: conversation, native: { effort: "medium" }, cache: "none" }),
       )
       const plain = yield* compileRequest(
         ai.request({
           model: opus5,
           messages: [Message.user("Before."), Message.user("After.")],
-          providerOptions: { effort: "medium" },
+          native: { effort: "medium" },
           cache: "none",
         }),
       )
@@ -237,7 +256,7 @@ describe("Anthropic Messages effort updates", () => {
     it.effect(`${supported ? "lowers" : "strips"} markers for ${id}`, () =>
       Effect.gen(function* () {
         const prepared = yield* compileRequest(
-          ai.request({ model: anthropic(id), messages: conversation, providerOptions: { effort: "low" } }),
+          ai.request({ model: anthropic(id), messages: conversation, native: { effort: "low" } }),
         )
 
         expect(systemMessages(prepared.body)).toHaveLength(supported ? 1 : 0)
@@ -252,14 +271,14 @@ describe("Anthropic Messages effort updates", () => {
         ai.request({
           model: anthropic("claude-sonnet-5", true),
           messages: conversation,
-          providerOptions: { effort: "low" },
+          native: { effort: "low" },
         }),
       )
       const disabled = yield* compileRequest(
         ai.request({
           model: anthropic("claude-opus-5", false),
           messages: conversation,
-          providerOptions: { effort: "low" },
+          native: { effort: "low" },
         }),
       )
 
@@ -275,7 +294,7 @@ describe("Anthropic Messages effort updates", () => {
         ai.request({
           model: sonnet,
           messages: conversation,
-          providerOptions: { thinking: { type: "between_tools" }, effort: "low" },
+          native: { thinking: { type: "between_tools" }, effort: "low" },
         }),
       )
 
@@ -286,19 +305,19 @@ describe("Anthropic Messages effort updates", () => {
 
   it.effect("strips markers for Opus 5.0 on Bedrock Mantle Messages while lowering Opus 5.5", () =>
     Effect.gen(function* () {
-      const mantle = AmazonBedrockMantle.configure({ apiKey: "test", region: "us-east-1" })
+      const mantle = AmazonBedrock.amazonBedrock({ apiKey: "test", region: "us-east-1" })
       const opus50 = yield* compileRequest(
         ai.request({
-          model: mantle.messages("anthropic.claude-opus-5"),
+          model: mantle.model("anthropic.claude-opus-5", { api: "messages" }),
           messages: conversation,
-          providerOptions: { effort: "low" },
+          native: { effort: "low" },
         }),
       )
       const opus55 = yield* compileRequest(
         ai.request({
-          model: mantle.messages("anthropic.claude-opus-5-5"),
+          model: mantle.model("anthropic.claude-opus-5-5", { api: "messages" }),
           messages: conversation,
-          providerOptions: { effort: "low" },
+          native: { effort: "low" },
         }),
       )
 
@@ -311,19 +330,19 @@ describe("Anthropic Messages effort updates", () => {
 
   it.effect("lowers markers on the Vertex Anthropic route for models that support them", () =>
     Effect.gen(function* () {
-      const vertex = GoogleVertexMessages.configure({ accessToken: "test", location: "global", project: "test" })
+      const vertex = GoogleVertex.googleVertex({ accessToken: "test", location: "global", project: "test" })
       const opus5 = yield* compileRequest(
         ai.request({
-          model: vertex.model("claude-opus-5"),
+          model: vertex.model("claude-opus-5", { api: "messages" }),
           messages: conversation,
-          providerOptions: { effort: "low" },
+          native: { effort: "low" },
         }),
       )
       const opus48 = yield* compileRequest(
         ai.request({
-          model: vertex.model("claude-opus-4-8"),
+          model: vertex.model("claude-opus-4-8", { api: "messages" }),
           messages: conversation,
-          providerOptions: { effort: "low" },
+          native: { effort: "low" },
         }),
       )
 
@@ -339,7 +358,7 @@ describe("OpenAI Responses effort updates", () => {
   it.effect("lowers markers to configuration_update items and freezes reasoning.effort", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        ai.request({ model: astra, messages: conversation, providerOptions: { reasoningEffort: "low" } }),
+        ai.request({ model: astra, messages: conversation, native: { reasoningEffort: "low" } }),
       )
 
       expect(prepared.body.reasoning).toEqual({ effort: "high" })
@@ -362,7 +381,7 @@ describe("OpenAI Responses effort updates", () => {
             Message.effort({ effort: "xhigh", previous: "low" }),
             Message.user("After."),
           ],
-          providerOptions: { reasoningEffort: "xhigh" },
+          native: { reasoningEffort: "xhigh" },
         }),
       )
 
@@ -401,13 +420,13 @@ describe("OpenAI Responses effort updates", () => {
   it.effect("falls back to a plain top-level effort when history drifted from the current effort", () =>
     Effect.gen(function* () {
       const drifted = yield* compileRequest(
-        ai.request({ model: astra, messages: conversation, providerOptions: { reasoningEffort: "xhigh" } }),
+        ai.request({ model: astra, messages: conversation, native: { reasoningEffort: "xhigh" } }),
       )
       const plain = yield* compileRequest(
         ai.request({
           model: astra,
           messages: [Message.user("Before."), Message.user("After.")],
-          providerOptions: { reasoningEffort: "xhigh" },
+          native: { reasoningEffort: "xhigh" },
         }),
       )
 
@@ -422,7 +441,7 @@ describe("OpenAI Responses effort updates", () => {
         ai.request({
           model: astra,
           messages: conversation,
-          providerOptions: { reasoningEffort: "low", contextManagement: [{ type: "compaction" }] },
+          native: { reasoningEffort: "low", contextManagement: [{ type: "compaction" }] },
         }),
       )
 
@@ -436,11 +455,9 @@ describe("OpenAI Responses effort updates", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: OpenAI.configure({ apiKey: "fixture", http: { body: { reasoning: { mode: "pro" } } } }).responses(
-            "gpt-6-sol",
-          ),
+          model: OpenAI.openai({ apiKey: "fixture", body: { reasoning: { mode: "pro" } } }).model("gpt-6-sol"),
           messages: conversation,
-          providerOptions: { reasoningEffort: "low" },
+          native: { reasoningEffort: "low" },
         }),
       )
 
@@ -453,9 +470,9 @@ describe("OpenAI Responses effort updates", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: OpenAI.configure({ apiKey: "fixture" }).responses("gpt-6-sol"),
+          model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-6-sol"),
           messages: conversation,
-          providerOptions: { reasoningEffort: "low", reasoningMode: "pro" },
+          native: { reasoningEffort: "low", reasoningMode: "pro" },
         }),
       )
 
@@ -493,7 +510,7 @@ describe("OpenAI Responses effort updates", () => {
     it.effect(`${supported ? "lowers" : "strips"} markers for ${id}`, () =>
       Effect.gen(function* () {
         const prepared = yield* compileRequest(
-          ai.request({ model: openai(id), messages: conversation, providerOptions: { reasoningEffort: "low" } }),
+          ai.request({ model: openai(id), messages: conversation, native: { reasoningEffort: "low" } }),
         )
 
         expect(updates(prepared.body)).toHaveLength(supported ? 1 : 0)
@@ -508,14 +525,14 @@ describe("OpenAI Responses effort updates", () => {
         ai.request({
           model: openai("gpt-5.5", true),
           messages: conversation,
-          providerOptions: { reasoningEffort: "low" },
+          native: { reasoningEffort: "low" },
         }),
       )
       const disabled = yield* compileRequest(
         ai.request({
           model: openai("gpt-6-astra", false),
           messages: conversation,
-          providerOptions: { reasoningEffort: "low" },
+          native: { reasoningEffort: "low" },
         }),
       )
 
@@ -526,9 +543,9 @@ describe("OpenAI Responses effort updates", () => {
 
   const checkpoint = { type: "compaction", id: "cmp_1", encrypted_content: "opaque" }
   const compactRequest = ai.request({
-    model: OpenAI.configure({ apiKey: "fixture" }).responses("gpt-6-astra"),
+    model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-6-astra"),
     messages: conversation,
-    providerOptions: { reasoningEffort: "low" },
+    native: { reasoningEffort: "low" },
   })
 
   testEffect(
@@ -571,4 +588,106 @@ describe("OpenAI Responses effort updates", () => {
       expect(result.replacement.map((message) => message.content[0]?.type)).toEqual(["compaction"])
     }),
   )
+})
+
+describe("Open Responses effort updates", () => {
+  const compatible = (updates?: boolean) =>
+    LanguageModel.make({
+      id: "gpt-6.2-sol",
+      provider: "github-copilot",
+      api: OpenAICompatibleResponses.api.with({
+        baseURL: "https://api.githubcopilot.test",
+        auth: Auth.bearer("test"),
+      }),
+      capabilities: updates === undefined ? undefined : { reasoning: { updates } },
+    })
+
+  it.effect("lowers markers to configuration_update items and freezes reasoning.effort for opted-in models", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({ model: compatible(true), messages: conversation, native: { reasoningEffort: "low" } }),
+      )
+
+      expect(prepared.body.reasoning).toEqual({ effort: "high" })
+      expect(prepared.body.input).toEqual([
+        { type: "message", role: "user", content: [{ type: "input_text", text: "Before." }] },
+        { type: "configuration_update", reasoning: { effort: "low" } },
+        { type: "message", role: "user", content: [{ type: "input_text", text: "After." }] },
+      ])
+    }),
+  )
+
+  it.effect("strips markers unless the model opts in", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({ model: compatible(), messages: conversation, native: { reasoningEffort: "low" } }),
+      )
+
+      expect(updates(prepared.body)).toEqual([])
+      expect(prepared.body.reasoning).toEqual({ effort: "low" })
+    }),
+  )
+})
+
+describe("APIs built on the Anthropic Messages and Open Responses formats", () => {
+  // Each of these APIs makes its own protocol from a shared body; the effort update support must come along.
+  const settings = { baseURL: "https://api.example.test/v1", apiKey: "test" }
+  const wrapped = [
+    Alibaba.alibaba(settings).model("test-model", { api: "messages" }),
+    Alibaba.alibaba(settings).model("test-model", { api: "responses" }),
+    Meta.meta(settings).model("test-model", { api: "messages" }),
+    Meta.meta(settings).model("test-model", { api: "responses" }),
+    OpenRouter.openrouter(settings).model("test-model", { api: "responses" }),
+    XAI.xai(settings).model("test-model", { api: "responses" }),
+    ZAICodingPlan.zaiCodingPlan(settings).model("test-model", { api: "messages" }),
+    ZAICodingPlan.zaiCodingPlan(settings).model("test-model", { api: "responses" }),
+  ]
+
+  test("covers every wrapping API", () => {
+    expect(wrapped.map((base) => `${base.provider}/${base.api.name}`).toSorted()).toEqual([
+      "alibaba/messages",
+      "alibaba/responses",
+      "meta/messages",
+      "meta/responses",
+      "openrouter/responses",
+      "xai/responses",
+      "zai-coding-plan/messages",
+      "zai-coding-plan/responses",
+    ])
+  })
+
+  for (const base of wrapped) {
+    const label = `${base.provider}/${base.api.name}`
+    const model = (updates?: boolean) =>
+      LanguageModel.make({
+        id: "test-model",
+        provider: base.provider,
+        api: base.api.with({ baseURL: "https://api.example.test/v1", auth: Auth.bearer("test") }),
+        capabilities: updates === undefined ? undefined : { reasoning: { updates } },
+      })
+    const messages = base.api.name === "messages"
+
+    it.effect(`${label} sends effort updates only for models that opt in`, () =>
+      Effect.gen(function* () {
+        const send = (updates?: boolean) =>
+          compileRequest(
+            ai.request({
+              model: model(updates),
+              messages: conversation,
+              native: messages ? { effort: "low" } : { reasoningEffort: "low" },
+              cache: "none",
+            }),
+          ).pipe(
+            Effect.map((prepared) => {
+              const body = prepared.body as { messages?: Array<{ role: string }>; input?: Array<{ type?: string }> }
+              return messages
+                ? (body.messages ?? []).some((message) => message.role === "system")
+                : (body.input ?? []).some((item) => item.type === "configuration_update")
+            }),
+          )
+        expect(yield* send(true)).toBe(true)
+        expect(yield* send()).toBe(false)
+      }),
+    )
+  }
 })

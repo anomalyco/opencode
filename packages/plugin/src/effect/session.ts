@@ -96,6 +96,7 @@ export interface SessionHttpRequest {
   readonly model: Model.Ref
   readonly kind: SessionRequestKind
   request: Request
+  response?: Response
 }
 
 export interface SessionHttpResponse {
@@ -161,6 +162,7 @@ export interface SessionRetry {
  * the Session that owns the job: the idle Session itself, or a descendant such as a subagent child.
  */
 export type SessionIdleBackground =
+  | { readonly kind: "codemode"; readonly sessionID: Session.ID; readonly jobID: string }
   | {
       readonly kind: "shell"
       readonly sessionID: Session.ID
@@ -179,6 +181,11 @@ export type SessionIdleBackground =
       readonly sessionID: Session.ID
       readonly path: string
       readonly model: string
+    }
+  | {
+      readonly kind: "video"
+      readonly sessionID: Session.ID
+      readonly path: string
     }
 
 /**
@@ -233,6 +240,7 @@ export type SessionDomain = Pick<
   | "update"
   | "move"
   | "context"
+  | "form"
 > &
   Pick<ExperimentalSessionApi<unknown>, "wait" | "instructions"> & {
     readonly hook: ModelHooks<SessionHooks>

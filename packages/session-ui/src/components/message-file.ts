@@ -1,39 +1,32 @@
 import { getFilename } from "@opencode/util/path"
 import type { PromptAttachment } from "@opencode/client/promise"
 
-export const MIN_IMAGE_PLACEHOLDER_PX = 96
+export function attached(file: PromptAttachment) {
+  const source = file.source
+  const inline = !source || source.type === "inline" || source.uri.startsWith("data:") || source.uri.startsWith("blob:")
 
-export function imageAttachmentPlaceholderStyle(input: {
-  readonly width?: number
-  readonly height?: number
-  readonly loaded: boolean
-}) {
-  if (input.width && input.height && input.loaded) return { "aspect-ratio": `${input.width} / ${input.height}` }
+  if (!inline) return false
 
-  if (input.width && input.height) {
-    return {
-      "aspect-ratio": `${input.width} / ${input.height}`,
-      "min-width": `${Math.min(input.width, MIN_IMAGE_PLACEHOLDER_PX)}px`,
-      "min-height": `${Math.min(input.height, MIN_IMAGE_PLACEHOLDER_PX)}px`,
-    }
-  }
+  if (!file.mention) return true
 
-  return input.loaded
-    ? undefined
-    : {
-        "min-width": `${MIN_IMAGE_PLACEHOLDER_PX}px`,
-        "min-height": `${MIN_IMAGE_PLACEHOLDER_PX}px`,
-      }
+  return file.mime.startsWith("image/") || file.mime === "application/pdf"
 }
 
-export function attached(file: PromptAttachment) {
-  if (file.mention) return false
+export function deduplicateAttached<T extends PromptAttachment>(files: readonly T[]) {
+  const seen = new Map<string, Set<string>>()
 
-  const source = file.source
+  return files.filter((file) => {
+    if (!file.mention?.text) return true
+    const metadata = JSON.stringify([file.mime, file.name ?? null, file.description ?? null, file.mention.text])
+    const payload = "uri" in file ? file.uri : file.source.type === "uri" ? file.source.uri : file.data
+    const payloads = seen.get(metadata) ?? new Set<string>()
 
-  if (!source || source.type === "inline") return true
+    if (payloads.has(payload)) return false
+    payloads.add(payload)
+    seen.set(metadata, payloads)
 
-  return source.uri.startsWith("data:") || source.uri.startsWith("blob:")
+    return true
+  })
 }
 
 // Display names for common source extensions; any other extension is shown in upper case.
