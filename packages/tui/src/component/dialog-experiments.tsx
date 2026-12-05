@@ -1,7 +1,7 @@
 import { createMemo, createSignal } from "solid-js"
 import type { ConfigFlag } from "@opencode/schema/config/flag"
 import { useConfig, useNewDesigns } from "../config"
-import { flagEnabled } from "../config/flag"
+import { flagEnabled, flagState } from "../config/flag"
 import { useTuiApp } from "../context/runtime"
 import { DIALOG_LIST_INSET } from "../ui/dialog"
 import { DialogSelect } from "../ui/dialog-select"
@@ -76,6 +76,11 @@ export function DialogExperiments() {
   async function change(experiment = selected()) {
     if (saving()) return
     if (!experiment) return
+    if (experiment.flag && flagState(experiment.flag, config.data.experimental, app.channel).source === "env")
+      return toast.show({
+        message: `OPENCODE_FLAGS sets ${experiment.title}, so this setting cannot change it`,
+        variant: "warning",
+      })
     const next = !enabled(experiment)
     setSaving(true)
     await config

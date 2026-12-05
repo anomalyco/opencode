@@ -9,11 +9,16 @@ import { useConfig } from "."
  * `experimental` settings rather than the server's config, so the TUI and the server can differ.
  */
 export function flagEnabled(key: ConfigFlag.Key, experimental: Record<string, boolean> | undefined, channel: string) {
+  return flagState(key, experimental, channel).enabled
+}
+
+/** As {@link flagEnabled}, with what decided it: `env` when `OPENCODE_FLAGS` did, which no setting overrides. */
+export function flagState(key: ConfigFlag.Key, experimental: Record<string, boolean> | undefined, channel: string) {
   return FlagResolve.resolve({
     entries: [{ type: "document", info: { experimental } }],
     channel,
     overrides: process.env.OPENCODE_FLAGS,
-  })[key].enabled
+  })[key]
 }
 
 /** Reactive accessor for the `rich_media` feature flag. */
