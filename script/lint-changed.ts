@@ -17,10 +17,11 @@ type Diagnostic = {
 const committed = process.argv.includes("--committed")
 const base = await resolveBase(process.argv.slice(2).find((arg) => !arg.startsWith("--")) ?? process.env.LINT_BASE)
 // -M100% reports only exact moves as renames, so a moved file is linted only once its content changes.
+// -z keeps every path raw: git's default output quotes and octal-escapes unusual names and cannot carry a newline.
 const tracked = (
-  await $`git diff --name-only -M100% --diff-filter=ACM ${base} ${committed ? ["HEAD"] : []}`.text()
-).split("\n")
-const untracked = committed ? [] : (await $`git ls-files --others --exclude-standard`.text()).split("\n")
+  await $`git diff --name-only -z -M100% --diff-filter=ACM ${base} ${committed ? ["HEAD"] : []}`.text()
+).split("\0")
+const untracked = committed ? [] : (await $`git ls-files --others --exclude-standard -z`.text()).split("\0")
 // The packages .oxlintrc.json applies the anti-slop rules to.
 const packages = [
   "packages/app/",
