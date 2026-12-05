@@ -44,12 +44,7 @@ export const commit = Effect.fn("InstructionState.commit")(function* (
   if (!observation.initial && Object.keys(observation.delta).length === 0) return
   // The rendered text is frozen into the durable event because re-rendering it
   // later would require the original Location-scoped instruction sources.
-  const parts = observation.initial ? [] : yield* renderUpdateParts(db, instructions, observation)
-  const text = Instructions.join(parts)
-  const spans =
-    Object.keys(observation.delta).length > 1 && parts.length > 0
-      ? Object.fromEntries(parts.map((part) => [part.key, part.text.length]))
-      : undefined
+  const text = observation.initial ? "" : yield* renderUpdateText(db, instructions, observation)
   yield* bus.publish(
     SessionEvent.InstructionsUpdated,
     {
@@ -59,17 +54,13 @@ export const commit = Effect.fn("InstructionState.commit")(function* (
     },
     {
       // Initial sync establishes the baseline; unlike later deltas it is not chronological history.
-      ...(observation.initial
-        ? { metadata: { instructions: { initial: true } } }
-        : spans
-          ? { metadata: { instructions: { spans } } }
-          : {}),
+      ...(observation.initial ? { metadata: { instructions: { initial: true } } } : {}),
       commit: () => insertBlobs(db, observation.blobs),
     },
   )
 })
 
-const renderUpdateParts = Effect.fnUntraced(function* (
+const renderUpdateText = Effect.fnUntraced(function* (
   db: DatabaseService,
   instructions: Instructions.List,
   observation: Observation,
@@ -83,7 +74,7 @@ const renderUpdateParts = Effect.fnUntraced(function* (
   const admitted = new Map(
     Object.entries(observation.blobs).map(([hash, value]) => [Instructions.Hash.make(hash), value]),
   )
-  return Instructions.renderUpdateParts(instructions, previous, dereferenceDelta(observation.delta, admitted))
+  return Instructions.renderUpdate(instructions, previous, dereferenceDelta(observation.delta, admitted))
 })
 
 export const prepare = Effect.fn("InstructionState.prepare")(function* (

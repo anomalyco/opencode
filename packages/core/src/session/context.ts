@@ -43,8 +43,12 @@ import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
 import { ThinkingSignature } from "./thinking-signature.js"
 
-/** Canonical render order matching `Instructions.combine` in `SessionContext.select`. */
-export const INSTRUCTION_SOURCE_ORDER: ReadonlyArray<string> = [
+/**
+ * Canonical render order for built-in instruction sources, ordered from most to least shared across
+ * sessions so the baseline stays a reusable prompt-cache prefix. Dynamic `api/*` entries render
+ * immediately before `core/agent`, which changes whenever the user switches agents.
+ */
+export const INSTRUCTION_SOURCE_ORDER = [
   "core/codemode",
   "core/codemode-agents",
   "core/mcp-guidance",
@@ -56,7 +60,27 @@ export const INSTRUCTION_SOURCE_ORDER: ReadonlyArray<string> = [
   "core/environment",
   "core/cwd-instructions",
   "core/agent",
-]
+] as const
+
+export type InstructionSourceKey = (typeof INSTRUCTION_SOURCE_ORDER)[number]
+
+const INSTRUCTION_SOURCE_RANK = new Map<string, number>(INSTRUCTION_SOURCE_ORDER.map((key, index) => [key, index]))
+
+/** Returns the render rank for an instruction source key; dynamic/unknown keys sort just before `core/agent`. */
+export const instructionSourceRank = (key: string) => {
+  if (key === "core/agent") return INSTRUCTION_SOURCE_ORDER.length
+  return INSTRUCTION_SOURCE_RANK.get(key) ?? INSTRUCTION_SOURCE_ORDER.length - 1
+}
+
+const orderInstructionSources = (
+  sources: Record<Exclude<InstructionSourceKey, "core/date" | "core/environment">, Instructions.List> & {
+    readonly builtins: Instructions.List
+  },
+  entries: Instructions.List,
+): Instructions.List =>
+  Instructions.combine([...Object.values(sources), entries]).toSorted(
+    (a, b) => instructionSourceRank(a.key) - instructionSourceRank(b.key),
+  )
 
 export interface Selection {
   readonly session: SessionSchema.Info
@@ -239,26 +263,24 @@ const layer = Layer.effect(
       return {
         session,
         agent: { ...agent, info: agent.info },
-        // Ordered from most to least shared across sessions so the baseline stays a reusable
-        // prompt-cache prefix: user-level catalog and guidance, then project instructions, then
-        // the date and environment, which vary by day and directory.
-        instructions: Instructions.combine([
-          CodeModeInstructions.make(tools.codeModeCatalog),
-          CodeModeAgents.instructions(
-            codeModeAgents && tools.codeModeCatalog !== undefined,
-            !Permission.Policy.isActionDenied(policy, "subagent"),
-          ),
-          loaded.mcp,
-          loaded.references,
-          loaded.skills,
-          loaded.machines,
-          loaded.discovery,
-          loaded.builtins,
-          loaded.cwd,
+        instructions: orderInstructionSources(
+          {
+            "core/codemode": CodeModeInstructions.make(tools.codeModeCatalog),
+            "core/codemode-agents": CodeModeAgents.instructions(
+              codeModeAgents && tools.codeModeCatalog !== undefined,
+              !Permission.Policy.isActionDenied(policy, "subagent"),
+            ),
+            "core/mcp-guidance": loaded.mcp,
+            "core/reference-guidance": loaded.references,
+            "core/skill-guidance": loaded.skills,
+            "core/machines/v2": loaded.machines,
+            "core/instructions": loaded.discovery,
+            builtins: loaded.builtins,
+            "core/cwd-instructions": loaded.cwd,
+            "core/agent": AgentInstructions.make(agent.info),
+          },
           loaded.entries,
-          // Last: it changes whenever the user switches agents, so the sources above stay cached.
-          AgentInstructions.make(agent.info),
-        ]),
+        ),
         tools,
         ...(mode.repl === true ? { replModeKey: CodeModeRepl.modeKey(mode.agents) } : {}),
       }
