@@ -3,11 +3,11 @@
     <picture>
       <source srcset=".github/assets/logo-ornate-dark.svg" media="(prefers-color-scheme: dark)">
       <source srcset=".github/assets/logo-ornate-light.svg" media="(prefers-color-scheme: light)">
-      <img src=".github/assets/logo-ornate-light.svg" alt="OpenCode logo">
+      <img src=".github/assets/logo-ornate-light.svg" alt="لوگوی OpenCode">
     </picture>
   </a>
 </p>
-<p align="center">The open source AI coding agent.</p>
+<p align="center">ایجنت کدنویسی هوش مصنوعی متن‌باز.</p>
 <p align="center">
   <a href="https://opencode.ai/discord"><img alt="Discord" src="https://img.shields.io/discord/1391832426048651334?style=flat-square&label=discord" /></a>
   <a href="https://www.npmjs.com/package/@opencode/cli"><img alt="npm" src="https://img.shields.io/npm/v/@opencode/cli?style=flat-square" /></a>
@@ -44,72 +44,72 @@
 
 ---
 
-### Installation
+### نصب
 
 ```bash
 # YOLO
 curl -fsSL https://opencode.ai/v2/install | bash
 
-# Package managers
-npm i -g @opencode/cli@latest      # or bun/pnpm/yarn
-brew install anomalyco/tap/opencode-v2 # macOS and Linux (recommended, always up to date)
-brew install opencode              # macOS and Linux (official brew formula, updated less)
-sudo pacman -S opencode            # Arch Linux (Stable)
-paru -S opencode-beta              # Arch Linux (Latest from AUR)
-mise use -g opencode               # Any OS
+# مدیران بسته
+npm i -g @opencode/cli@latest      # یا bun/pnpm/yarn
+brew install anomalyco/tap/opencode-v2 # macOS و Linux (توصیه‌شده، همیشه به‌روز)
+brew install opencode              # macOS و Linux (فرمول رسمی brew، کمتر به‌روز می‌شود)
+sudo pacman -S opencode            # Arch Linux (پایدار)
+paru -S opencode-beta              # Arch Linux (آخرین نسخه از AUR)
+mise use -g opencode               # هر سیستم‌عاملی
 nix run github:anomalyco/opencode  # Nix
 ```
 
 > [!TIP]
-> Remove versions older than 0.1.x before installing.
+> پیش از نصب، نسخه‌های قدیمی‌تر از 0.1.x را حذف کنید.
 
-### Desktop App (BETA)
+### اپلیکیشن دسکتاپ (BETA)
 
-OpenCode is also available as a desktop application. Download it from [opencode.ai/download](https://opencode.ai/download).
+OpenCode همچنین به‌صورت یک اپلیکیشن دسکتاپ در دسترس است. آن را از [opencode.ai/download](https://opencode.ai/download) دانلود کنید.
 
-| Platform              | Download                           |
+| پلتفرم               | دانلود                             |
 | --------------------- | ---------------------------------- |
 | macOS (Apple Silicon) | `opencode-desktop-mac-arm64.dmg`   |
 | macOS (Intel)         | `opencode-desktop-mac-x64.dmg`     |
 | Windows               | `opencode-desktop-win-x64.exe`     |
-| Linux                 | `.deb`, `.rpm`, or `.AppImage`     |
+| Linux                 | `.deb`، `.rpm` یا `.AppImage`      |
 
 ```bash
 # macOS (Homebrew)
 brew install --cask opencode-desktop
 ```
 
-#### Installation Directory
+#### پوشه نصب
 
-The install script installs OpenCode to `$HOME/.opencode/bin`.
+اسکریپت نصب، OpenCode را در `$HOME/.opencode/bin` نصب می‌کند.
 
 ### Agents
 
-OpenCode includes two built-in agents you can switch between with the `Tab` key.
+OpenCode دو ایجنت داخلی دارد که می‌توانید با کلید `Tab` بین آن‌ها جابه‌جا شوید.
 
-- **build** - Default, full-access agent for development work
-- **plan** - Read-only agent for analysis and code exploration
-  - Denies file edits by default
-  - Asks permission before running bash commands
-  - Ideal for exploring unfamiliar codebases or planning changes
+- **build** - ایجنت پیش‌فرض با دسترسی کامل برای کارهای توسعه
+- **plan** - ایجنت فقط‌خواندنی برای تحلیل و کاوش کد
+  - به‌طور پیش‌فرض ویرایش فایل را رد می‌کند
+  - پیش از اجرای فرمان‌های bash اجازه می‌گیرد
+  - ایده‌آل برای کاوش در کدبیس‌های ناآشنا یا برنامه‌ریزی تغییرات
 
-Also included is a **general** subagent for complex searches and multistep tasks.
-This is used internally and can be invoked using `@general` in messages.
+همچنین یک ساب‌ایجنت **general** برای جست‌وجوهای پیچیده و کارهای چندمرحله‌ای در نظر گرفته شده است.
+این ایجنت به‌صورت داخلی استفاده می‌شود و می‌توان آن را با نوشتن `@general` در پیام‌ها فراخوانی کرد.
 
-Learn more about [agents](https://opencode.ai/docs/agents).
+درباره [agents](https://opencode.ai/docs/agents) بیشتر بدانید.
 
-### Documentation
+### مستندات
 
-For more info on how to configure OpenCode, [**head over to our docs**](https://opencode.ai/docs).
+برای اطلاعات بیشتر درباره نحوه پیکربندی OpenCode، [**به مستندات ما مراجعه کنید**](https://opencode.ai/docs).
 
-### Contributing
+### مشارکت
 
-If you're interested in contributing to OpenCode, please read our [contributing docs](./CONTRIBUTING.md) before submitting a pull request.
+اگر به مشارکت در OpenCode علاقه‌مند هستید، لطفاً پیش از ارسال pull request، [مستندات مشارکت](./CONTRIBUTING.md) ما را بخوانید.
 
-### Building on OpenCode
+### ساخت روی OpenCode
 
-If you are working on a project that's related to OpenCode and is using "opencode" as part of its name, for example "opencode-dashboard" or "opencode-mobile", please add a note to your README to clarify that it is not built by the OpenCode team and is not affiliated with us in any way.
+اگر روی پروژه‌ای کار می‌کنید که به OpenCode مرتبط است و از «opencode» به‌عنوان بخشی از نام خود استفاده می‌کند، برای نمونه «opencode-dashboard» یا «opencode-mobile»، لطفاً یادداشتی در README خود اضافه کنید تا روشن شود که این پروژه توسط تیم OpenCode ساخته نشده و به هیچ شکلی وابسته به ما نیست.
 
 ---
 
-**Join our community** [Discord](https://discord.gg/opencode) | [X.com](https://x.com/opencode)
+**به جامعه ما بپیوندید** [Discord](https://discord.gg/opencode) | [X.com](https://x.com/opencode)
