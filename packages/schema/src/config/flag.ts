@@ -33,6 +33,8 @@ export const registry = {
     "Build an SQLite full-text index of session titles and message text in the background, and enable the opencode.session.search and opencode.session.read tools. The index covers every session in the database and starts while any loaded location enables it; SQLite keeps it current from then on, also after this is turned off.",
   google_ai_plan:
     "Offer Sign in with Google (AI Ultra), which runs Gemini models on the user's Google AI plan instead of an API key.",
+  litellm:
+    "Offer LiteLLM in /connect and load the models a LiteLLM proxy's key can use, with their limits, tool and image support from the proxy's model info.",
   browser_stream_tunnel:
     "Stream remote desktop browser TCP traffic over one prewarmed, ticket-authenticated binary WebSocket per live browser attachment instead of per-chunk RPC.",
 } as const satisfies Record<string, string>

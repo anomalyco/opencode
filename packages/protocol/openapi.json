@@ -20422,6 +20422,9 @@
               "google_ai_plan": {
                 "type": "boolean"
               },
+              "litellm": {
+                "type": "boolean"
+              },
               "browser_stream_tunnel": {
                 "type": "boolean"
               },

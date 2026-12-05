@@ -2,7 +2,8 @@
 import { InputRenderable, TextareaRenderable } from "@opentui/core"
 import type { FormFields, LocationRef } from "@opencode/client"
 import { testRender } from "@opentui/solid"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
+import * as Open from "@opencode/util/open"
 import { onMount } from "solid-js"
 import { DialogIntegration } from "../../../src/component/dialog-integration"
 import { ConfigProvider } from "../../../src/config"
@@ -528,7 +529,33 @@ test("keeps the OAuth paste prompt layout without new designs", async () => {
   expect(frame.split("Authorize opensend in your browser.").length).toBe(2)
 })
 
-async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
+test("opens the browser on a local server and keeps the paste fallback behind an action", async () => {
+  // A test must not launch the system browser.
+  using openSpy = spyOn(Open, "openUrl").mockResolvedValue(undefined as never)
+  await using fixture = await renderOAuth({ paste: true, newDesigns: true, localServer: true, url: longURL })
+  const frame = await fixture.app.waitForFrame((frame) => frame.includes("Opening your browser"))
+
+  expect(openSpy).toHaveBeenCalledWith(longURL)
+  expect(frame).not.toContain("Redirect URL")
+  expect(frame).toContain("paste URL")
+  // The authorize URL takes one row however long it is.
+  expect(frame.split("\n").filter((line) => line.includes("opensend.example.com")).length).toBe(1)
+
+  fixture.app.mockInput.pressKey("p")
+  await fixture.app.waitForFrame((frame) => frame.includes("Redirect URL"))
+})
+
+test("offers the paste prompt when the browser can't open on a local server", async () => {
+  using openSpy = spyOn(Open, "openUrl").mockRejectedValue(new Error("no browser"))
+  await using fixture = await renderOAuth({ paste: true, newDesigns: true, localServer: true })
+  await fixture.app.waitForFrame((frame) => frame.includes("Redirect URL"))
+
+  expect(openSpy).toHaveBeenCalledTimes(1)
+})
+
+const longURL = `https://opensend.example.com/authorize?response_type=code&client_id=llm_dcrc_${"x".repeat(220)}&redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Fcallback&state=${"s".repeat(43)}&code_challenge=${"c".repeat(43)}&code_challenge_method=S256`
+
+async function renderOAuth(input: { paste?: true; newDesigns: boolean; localServer?: boolean; url?: string }) {
   const calls = createFetch(async (url, request) => {
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
     const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
@@ -550,7 +577,7 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
         location,
         data: {
           attemptID: "att_test",
-          url: "https://opensend.example.com/api/auth/oauth2/authorize?response_type=code",
+          url: input.url ?? "https://opensend.example.com/api/auth/oauth2/authorize?response_type=code",
           instructions: "Authorize opensend in your browser. This window will close automatically.",
           mode: "auto",
           ...(input.paste ? { paste: true } : {}),
@@ -577,7 +604,7 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
 
   const app = await testRender(
     () => (
-      <TestTuiContexts>
+      <TestTuiContexts localServer={input.localServer}>
         <ConfigProvider config={createTuiResolvedConfig({ experimental: { "new-designs": input.newDesigns } })}>
           <Keymap.Provider>
             <ToastProvider>
