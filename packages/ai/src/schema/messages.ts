@@ -69,7 +69,7 @@ const textPartSchema = Schema.Struct({
   cache: Schema.optional(CacheHint),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Content.Text" })
-export type TextPart = Schema.Schema.Type<typeof textPartSchema>
+export type TextPart = Schema.Schema.Type<typeof textPartSchema> & DeprecatedNative
 
 export const TextPart: Schema.Codec<TextPart, typeof textPartSchema.Encoded & DeprecatedNative> & {
   readonly make: (text: string, options?: Omit<TextPart, "type" | "text"> & DeprecatedNative) => TextPart
@@ -88,7 +88,7 @@ const mediaPartSchema = Schema.Struct({
   cache: Schema.optional(CacheHint),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Content.Media" })
-export type MediaPart = Schema.Schema.Type<typeof mediaPartSchema>
+export type MediaPart = Schema.Schema.Type<typeof mediaPartSchema> & DeprecatedNative
 
 /** A media part as input: `media` may be plain data, with `mediaType` naming its type when the content can't. */
 export type MediaPartInput = Omit<MediaPart, "media"> &
@@ -189,7 +189,7 @@ const toolCallPartSchema = Schema.Struct({
   cache: Schema.optional(CacheHint),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Content.ToolCall" })
-export type ToolCallPart = Schema.Schema.Type<typeof toolCallPartSchema>
+export type ToolCallPart = Schema.Schema.Type<typeof toolCallPartSchema> & DeprecatedNative
 
 export const ToolCallPart = withStatics(decodesProviderMetadata(toolCallPartSchema), {
   make: (input: Omit<ToolCallPart, "type"> & DeprecatedNative): ToolCallPart => ({
@@ -208,7 +208,7 @@ const toolResultPartSchema = Schema.Struct({
   cache: Schema.optional(CacheHint),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Content.ToolResult" })
-export type ToolResultPart = Schema.Schema.Type<typeof toolResultPartSchema>
+export type ToolResultPart = Schema.Schema.Type<typeof toolResultPartSchema> & DeprecatedNative
 
 export const ToolResultPart = withStatics(decodesProviderMetadata(toolResultPartSchema), {
   make: (
@@ -236,7 +236,7 @@ const reasoningPartSchema = Schema.Struct({
   cache: Schema.optional(CacheHint),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Content.Reasoning" })
-export type ReasoningPart = Schema.Schema.Type<typeof reasoningPartSchema>
+export type ReasoningPart = Schema.Schema.Type<typeof reasoningPartSchema> & DeprecatedNative
 
 export const ReasoningPart: Schema.Codec<ReasoningPart, typeof reasoningPartSchema.Encoded & DeprecatedNative> & {
   readonly make: (text: string, options?: Omit<ReasoningPart, "type" | "text"> & DeprecatedNative) => ReasoningPart

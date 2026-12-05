@@ -1,15 +1,13 @@
 export * as ClaudeSessionHooks from "./session.js"
 
+import { AssistantMessage, ToolMessage, type ToolResultPart } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
-import type { SessionRequestMessage } from "@opencode/plugin/effect/session"
 import { Effect, Schema } from "effect"
 import { RequestKind } from "./language-model/request-kind.js"
 import { ClaudeProvider } from "./provider.js"
 
 // OpenCode records stopped tools (including a plain permission rejection) with this structured error.
 const isAborted = Schema.is(Schema.Struct({ error: Schema.Struct({ type: Schema.Literal("aborted") }) }))
-
-type ToolResultPart = Extract<SessionRequestMessage["content"][number], { readonly type: "tool-result" }>
 
 const flagToolError = (part: ToolResultPart): ToolResultPart => {
   if (part.result.type !== "error") return part
@@ -42,10 +40,11 @@ export const register = Effect.fn("ClaudeSessionHooks.register")(function* (ctx:
         delete event.options.maxTokens
         // Preserve tool error status before the AI SDK bridge flattens error results to plain text.
         event.messages = event.messages.map((message) => {
-          if (message.role === "tool") return { ...message, content: message.content.map(flagToolError) }
+          if (message.role === "tool")
+            return new ToolMessage({ ...message, content: message.content.map(flagToolError) })
           if (message.role !== "assistant") return message
           const content = message.content.map((part) => (part.type === "tool-result" ? flagToolError(part) : part))
-          return { ...message, content }
+          return new AssistantMessage({ ...message, content })
         })
       }),
     { providerID: ClaudeProvider.ID },

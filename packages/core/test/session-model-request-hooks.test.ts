@@ -257,7 +257,7 @@ describe("SessionModelRequest HTTP hooks", () => {
         : message,
     ) as Array<SessionRequestMessage>
 
-  it.effect("lets message hooks read and edit the deprecated providerMetadata as before", () =>
+  it.effect("lets message hooks read and edit providerMetadata as before", () =>
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service
       const seen: unknown[] = []
@@ -287,7 +287,7 @@ describe("SessionModelRequest HTTP hooks", () => {
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 
-  it.effect("lets message hooks edit native and rebuild messages with AI constructors", () =>
+  it.effect("lets message hooks set native and rebuild messages with AI constructors", () =>
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service
       const edits = [
