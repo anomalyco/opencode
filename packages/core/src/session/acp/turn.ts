@@ -4,7 +4,6 @@ import type { Client } from "@agentclientprotocol/sdk"
 import type { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import type { Model } from "@opencode/schema/model"
-import { Provider } from "@opencode/schema/provider"
 import { Tool } from "@opencode/schema/tool"
 import { Cause, Clock, Effect, Exit, Option, Schema, Stream } from "effect"
 import { createHash } from "node:crypto"
@@ -20,17 +19,15 @@ import { createStreamEventPublisher } from "../runner/publish-stream-event.js"
 import type { SessionSchema } from "../schema.js"
 import { KV } from "../../kv.js"
 import { SessionStore } from "../store.js"
-import { antigravityTools } from "../../plugin/provider/antigravity/tools.js"
-import { connectAntigravity } from "../../plugin/provider/antigravity/connection.js"
+import type { AcpBackend, Peer } from "./backend.js"
 import { orderedWrites } from "./writes.js"
 import { checkpoint, content, fingerprint } from "./history.js"
 import { Mapping, mappingKey } from "./mapping.js"
 import { cancelled, output } from "./output.js"
 import { SessionAcpPermission } from "./permission.js"
 
-type Peer = Awaited<ReturnType<typeof connectAntigravity>>
 type Input = {
-  readonly command: readonly [string, ...string[]]
+  readonly backend: AcpBackend.Descriptor
   readonly cwd: string
   readonly sessionID: SessionSchema.ID
   readonly agent: Agent.ID
@@ -43,7 +40,7 @@ type Input = {
 }
 
 type CompactInput = {
-  readonly command: readonly [string, ...string[]]
+  readonly backend: AcpBackend.Descriptor
   readonly cwd: string
   readonly sessionID: SessionSchema.ID
   readonly model: Model.Ref
@@ -96,10 +93,10 @@ function contextTokens(usage: Awaited<ReturnType<Peer["prompt"]>>["usage"], snap
 }
 
 type TitleInput = {
-  readonly command: readonly [string, ...string[]]
+  readonly backend: AcpBackend.Descriptor
   readonly cwd: string
   readonly sessionID: SessionSchema.ID
-  readonly modelID: string
+  readonly modelID?: string
   readonly text: string
 }
 
@@ -138,7 +135,7 @@ const traceID = (id: string) =>
 
 const invalidSession = (error: unknown) =>
   error instanceof Error &&
-  /session.*(?:not found|expired|invalid|unknown|closed|does not exist)|(?:unknown|invalid|no such) session|acp exited|connection closed/i.test(
+  /session.*(?:not found|expired|invalid|unknown|closed|does not exist)|(?:unknown|invalid|no such) session|acp agent exited|connection closed/i.test(
     error.message,
   )
 
@@ -152,6 +149,7 @@ export const make = Effect.gen(function* () {
     string,
     {
       cwd: string
+      backendID: string
       peer: Peer
       client: Client
       closed: boolean
@@ -178,13 +176,14 @@ export const make = Effect.gen(function* () {
       ...input,
       assistantMessageID,
       started,
-      providerMetadataKey: Provider.ID.antigravity,
+      providerMetadataKey: input.backend.providerID,
+      assistantMetadata: { acpBackend: input.backend.id },
       pendingSnapshot: Effect.succeed(start),
       fragmentScope: yield* Effect.scope,
     })
-    const key = mappingKey(input.sessionID)
+    const key = mappingKey(input.sessionID, input.backend.id)
     const mapping = Schema.decodeUnknownOption(Mapping)(yield* kv.get(key))
-    const saved = checkpoint(input.prior, input.model, input.cwd, input.sessionID, Option.getOrUndefined(mapping))
+    const saved = checkpoint(input.prior, input.backend.id, input.cwd, input.sessionID, Option.getOrUndefined(mapping))
     const context = yield* Effect.context<never>()
     const runEffect = Effect.runPromiseWith(context)
     const trace =
@@ -219,10 +218,12 @@ export const make = Effect.gen(function* () {
               // no wall-clock cap; user cancellation and child-process exit remain the terminal bounds.
               const signal = AbortSignal.any([interrupt, writes.signal])
               task = (async () => {
-                if (!input.modelID) throw new Error(input.unavailable ?? "ACP model could not be resolved")
+                if (input.unavailable) throw new Error(input.unavailable)
                 const modelID = input.modelID
+                const tools = await input.backend.loadTools()
+                signal.throwIfAborted()
                 let owner = sessions.get(input.sessionID)
-                if (owner?.closed) {
+                if (owner && (owner.closed || owner.backendID !== input.backend.id)) {
                   await remove(input.sessionID, owner)
                   owner = undefined
                 }
@@ -232,8 +233,8 @@ export const make = Effect.gen(function* () {
                 }
                 const client: Client = { requestPermission: cancelled, sessionUpdate: () => {} }
                 const open = async (resume?: { sessionId: string; legacy: boolean }) => {
-                  const peer = await connectAntigravity(
-                    input.command,
+                  const peer = await input.backend.connect(
+                    input.backend.command,
                     input.cwd,
                     {
                       requestPermission: (request) => client.requestPermission(request),
@@ -242,7 +243,7 @@ export const make = Effect.gen(function* () {
                     AbortSignal.any([signal, AbortSignal.timeout(SETUP_MS)]),
                     resume,
                   )
-                  const entry = { cwd: input.cwd, peer, client, closed: false }
+                  const entry = { cwd: input.cwd, backendID: input.backend.id, peer, client, closed: false }
                   sessions.set(input.sessionID, entry)
                   void peer.closed
                     .then(() => {
@@ -267,6 +268,8 @@ export const make = Effect.gen(function* () {
                 clearTimeout(owner.idle)
                 const selected = async (peer: Peer) => {
                   signal.throwIfAborted()
+                  if (modelID === undefined) return
+                  if (!peer.select) throw new Error("ACP agent does not provide model selection")
                   const limit = AbortSignal.any([signal, AbortSignal.timeout(SETUP_MS)])
                   let onAbort: (() => void) | undefined
                   try {
@@ -316,7 +319,7 @@ export const make = Effect.gen(function* () {
                 const permissionSignal = AbortSignal.any([signal, permissionLifetime.signal])
                 const pendingPermissions = new Set<ReturnType<Client["requestPermission"]>>()
                 const turn = output(
-                  antigravityTools,
+                  tools,
                   (event) => enqueue(publisher.publish(event)),
                   async (request, tool, id, signal) => {
                     await writes.drain()
@@ -324,7 +327,7 @@ export const make = Effect.gen(function* () {
                       authorize(
                         request,
                         tool,
-                        Provider.ID.antigravity,
+                        input.backend.id,
                         {
                           sessionID: input.sessionID,
                           agent: input.agent,
@@ -392,7 +395,9 @@ export const make = Effect.gen(function* () {
                 const stopListening = cancelOnAbort(peer, signal)
                 try {
                   signal.throwIfAborted()
-                  const prompt = content(input.prior.slice(offset), input.current, input.model, peer.image)
+                  const prompt = content(input.prior.slice(offset), input.current, input.model, peer.image, {
+                    backendID: input.backend.id,
+                  })
                   if (trace) {
                     const current = prompt.blocks.slice(prompt.currentOffset)
                     trace("prompt.assembled", {
@@ -456,10 +461,10 @@ export const make = Effect.gen(function* () {
           const aborted = Exit.hasInterrupts(result)
           const error = aborted
             ? ({ type: "aborted", message: "ACP turn interrupted" } as const)
-            : ({ type: "unknown", message: `Antigravity: ${causeMessage(result.cause)}` } as const)
+            : ({ type: "unknown", message: `${input.backend.name}: ${causeMessage(result.cause)}` } as const)
           yield* publisher.failUnsettledTools(error)
           yield* publisher.failAssistant(error)
-          yield* publisher.publishStepFailure({ snapshot: end, files })
+          yield* publisher.publishStepFailure({ native: { acpBackend: input.backend.id }, snapshot: end, files })
           if (aborted) return yield* Effect.interrupt
           return yield* new StepFailedError({ error })
         }
@@ -483,12 +488,13 @@ export const make = Effect.gen(function* () {
                 : "length",
           rawFinish: response.stopReason,
           native: {
+            acpBackend: input.backend.id,
             acp:
               recorded?.type === "assistant"
                 ? {
                     sessionId: peer.sessionId,
                     openCodeSessionID: input.sessionID,
-                    legacy: peer.legacy,
+                    legacy: peer.legacy ?? false,
                     cwd: input.cwd,
                     cursor: assistantMessageID,
                     prefix: fingerprint([...input.prior, ...input.current]),
@@ -510,7 +516,7 @@ export const make = Effect.gen(function* () {
   }, Effect.scoped)
 
   const compact = Effect.fn("SessionAcpTurn.compact")(function* (input: CompactInput) {
-    const key = mappingKey(input.sessionID)
+    const key = mappingKey(input.sessionID, input.backend.id)
     const hasHistory = input.history.some(
       (message) => message.type === "user" || message.type === "assistant" || message.type === "compaction",
     )
@@ -533,7 +539,13 @@ export const make = Effect.gen(function* () {
       })
     }
     const mapping = Schema.decodeUnknownOption(Mapping)(yield* kv.get(key))
-    const saved = checkpoint(input.history, input.model, input.cwd, input.sessionID, Option.getOrUndefined(mapping))
+    const saved = checkpoint(
+      input.history,
+      input.backend.id,
+      input.cwd,
+      input.sessionID,
+      Option.getOrUndefined(mapping),
+    )
     const context = yield* Effect.context<never>()
     const runEffect = Effect.runPromiseWith(context)
     const writes = orderedWrites()
@@ -550,10 +562,10 @@ export const make = Effect.gen(function* () {
             try: (interrupt) => {
               const signal = AbortSignal.any([interrupt, writes.signal])
               task = (async () => {
-                if (!input.modelID) throw new Error(input.unavailable ?? "ACP model could not be resolved")
+                if (input.unavailable) throw new Error(input.unavailable)
                 const modelID = input.modelID
                 let owner = sessions.get(input.sessionID)
-                if (owner?.closed) {
+                if (owner && (owner.closed || owner.backendID !== input.backend.id)) {
                   await remove(input.sessionID, owner)
                   owner = undefined
                 }
@@ -563,8 +575,8 @@ export const make = Effect.gen(function* () {
                 }
                 const client: Client = { requestPermission: cancelled, sessionUpdate: () => {} }
                 const open = async (resume?: { sessionId: string; legacy: boolean }) => {
-                  const peer = await connectAntigravity(
-                    input.command,
+                  const peer = await input.backend.connect(
+                    input.backend.command,
                     input.cwd,
                     {
                       requestPermission: (request) => client.requestPermission(request),
@@ -573,7 +585,7 @@ export const make = Effect.gen(function* () {
                     AbortSignal.any([signal, AbortSignal.timeout(SETUP_MS)]),
                     resume,
                   )
-                  const entry = { cwd: input.cwd, peer, client, closed: false }
+                  const entry = { cwd: input.cwd, backendID: input.backend.id, peer, client, closed: false }
                   sessions.set(input.sessionID, entry)
                   void peer.closed
                     .then(() => {
@@ -585,6 +597,8 @@ export const make = Effect.gen(function* () {
                 }
                 const selectModel = async (peer: Peer) => {
                   signal.throwIfAborted()
+                  if (modelID === undefined) return
+                  if (!peer.select) throw new Error("ACP agent does not provide model selection")
                   const limit = AbortSignal.any([signal, AbortSignal.timeout(SETUP_MS)])
                   let onAbort: (() => void) | undefined
                   try {
@@ -644,7 +658,9 @@ export const make = Effect.gen(function* () {
                 const stopListening = cancelOnAbort(peer, signal)
                 try {
                   signal.throwIfAborted()
-                  const priorBlocks = content(input.history.slice(offset), [], input.model, false).blocks
+                  const priorBlocks = content(input.history.slice(offset), [], input.model, false, {
+                    backendID: input.backend.id,
+                  }).blocks
                   // A failed request may already have run tools, even if the agent never streamed text.
                   const response = await peer.prompt([...priorBlocks, { type: "text", text: instruction }])
                   signal.throwIfAborted()
@@ -686,7 +702,10 @@ export const make = Effect.gen(function* () {
             return yield* Effect.interrupt
           }
           const recoverable = !writes.signal.aborted && !Cause.hasDies(result.cause)
-          const error = { type: "compaction.failed" as const, message: `Antigravity: ${causeMessage(result.cause)}` }
+          const error = {
+            type: "compaction.failed" as const,
+            message: `${input.backend.name}: ${causeMessage(result.cause)}`,
+          }
           yield* bus.publish(SessionEvent.Compaction.Failed, {
             sessionID: input.sessionID,
             reason: input.reason,
@@ -745,8 +764,8 @@ export const generateTitle = Effect.fn("SessionAcpTurn.generateTitle")(function*
   async function generate(signal: AbortSignal) {
     let outputText = ""
     const client: Client = { requestPermission: cancelled, sessionUpdate: () => {} }
-    const peer = await connectAntigravity(
-      input.command,
+    const peer = await input.backend.connect(
+      input.backend.command,
       input.cwd,
       {
         requestPermission: (request) => client.requestPermission(request),
@@ -763,7 +782,10 @@ export const generateTitle = Effect.fn("SessionAcpTurn.generateTitle")(function*
     signal.addEventListener("abort", abort, { once: true })
     try {
       signal.throwIfAborted()
-      await peer.select(input.modelID)
+      if (input.modelID !== undefined) {
+        if (!peer.select) throw new Error("ACP agent does not provide model selection")
+        await peer.select(input.modelID)
+      }
       signal.throwIfAborted()
       await peer.prompt([{ type: "text", text: prompt }])
       signal.throwIfAborted()

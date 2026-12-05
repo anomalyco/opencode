@@ -25,9 +25,25 @@ import { SessionSchema } from "@opencode/core/session/schema"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { Permission } from "@opencode/schema/permission"
+import { AcpBackend } from "@opencode/core/session/acp/backend"
+import { mappingKey } from "@opencode/core/session/acp/mapping"
+import { unmappedTools } from "@opencode/core/session/acp/tool"
+import { antigravityBackend } from "../../core/src/plugin/provider/antigravity/backend"
+import { connect } from "../../core/src/session/acp/connection"
 import { withEnv } from "../../core/test/fixture/env"
 
 // The fixture shadows the official executable via a POSIX shebang.
+const fixedAgent: AcpBackend.Descriptor = {
+  id: "fixed-agent",
+  name: "Fixed ACP fixture",
+  providerID: Provider.ID.make("fixed-acp"),
+  command: [process.execPath, path.join(import.meta.dir, "fixture", "acp-fixed-agent.ts")],
+  connect,
+  loadTools: async () => unmappedTools,
+  resolve: (catalog, model) =>
+    catalog.some((entry) => entry.providerID === model.providerID && entry.id === model.id) ? {} : undefined,
+}
+
 const test = process.platform === "win32" ? it.live.skip : it.live
 test("switches providers through the session API and preserves ACP context", () => {
   const logs: unknown[][] = []
@@ -83,6 +99,11 @@ test("switches providers through the session API and preserves ACP context", () 
           JSON.stringify({
             experimental: { antigravity: true, machines: true },
             providers: {
+              [fixedAgent.providerID]: {
+                package: "aisdk:@ai-sdk/openai-compatible",
+                settings: { apiKey: "fixture", baseURL: regular.url.href },
+                models: { fixed: {} },
+              },
               regular: {
                 package: "aisdk:@ai-sdk/openai-compatible",
                 settings: { apiKey: "fixture", baseURL: regular.url.href },
@@ -92,12 +113,15 @@ test("switches providers through the session API and preserves ACP context", () 
           }),
         ),
       )
-      const server = yield* serveRoutes({
-        database: { path: ":memory:" },
-        config: { directory: tmp.path, claude: false },
-        fs: { filewatcher: false },
-        models: { fetch: false },
-      })
+      const server = yield* serveRoutes(
+        {
+          database: { path: ":memory:" },
+          config: { directory: tmp.path, claude: false },
+          fs: { filewatcher: false },
+          models: { fetch: false },
+        },
+        [AcpBackend.node.replace(AcpBackend.layer([...AcpBackend.builtins, fixedAgent]))],
+      )
       const call = <T = unknown>(route: string, payload?: object) =>
         Effect.promise(async () => {
           const url = new URL(route, "http://opencode.local")
@@ -279,6 +303,7 @@ test("switches providers through the session API and preserves ACP context", () 
       yield* call(`${root}/interrupt`, {})
       yield* wait()
       expect((yield* assistant())?.error?.type).toBe("aborted")
+      expect((yield* assistant())?.native?.acpBackend).toBe(antigravityBackend.id)
       const hungPID = Number(yield* Effect.promise(() => Bun.file(path.join(tmp.path, ".acp-fixture-hung-pid")).text()))
       expect(() => process.kill(hungPID, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }))
       expect(JSON.stringify(yield* assistant())).not.toContain("late fixture output after cancel")
@@ -294,6 +319,7 @@ test("switches providers through the session API and preserves ACP context", () 
       yield* Effect.sync(() => process.kill(beforeCrash.metadata.input.fixturePID, "SIGKILL"))
       yield* wait()
       expect((yield* assistant())?.error?.message).toMatch(/ACP|acp/i)
+      expect((yield* assistant())?.native?.acpBackend).toBe(antigravityBackend.id)
       expect(yield* call(`${root}/permission`)).toEqual([])
       expect(yield* Fiber.join(cancelledPermission)).toMatchObject({ value: { data: { reply: "reject" } } })
       yield* send("antigravity", "gemini-unavailable", "must not send")
@@ -344,6 +370,29 @@ test("switches providers through the session API and preserves ACP context", () 
       expect(recalled.split(":")[1]).toBe(remembered)
       const savedMapping = kv.get(`antigravity:${session.id}`)
       expect(yield* savedMapping).toMatchObject({ sessionId: remembered })
+
+      // The two peers intentionally report the same remote ID, so only backend ownership
+      // distinguishes their live connections and persisted cursors.
+      yield* Effect.promise(() => Bun.write(path.join(tmp.path, ".acp-fixed-session-id"), remembered))
+      const fixedMapping = kv.get(mappingKey(sessionID, fixedAgent.id))
+      const agyBeforeSwitch = yield* savedMapping
+      yield* send(fixedAgent.providerID, "fixed", "first fixed prompt")
+      yield* wait()
+      expect(yield* last()).toBe("FIXED_REPLY:1")
+      const fixedReply = yield* assistant()
+      expect(fixedReply?.native?.acpBackend).toBe(fixedAgent.id)
+      expect(yield* fixedMapping).toEqual({ sessionId: remembered, cursor: fixedReply?.id })
+      expect(yield* savedMapping).toEqual(agyBeforeSwitch)
+
+      yield* send("antigravity", "gemini-two", "recall")
+      yield* wait()
+      expect(yield* acpSession()).toBe(remembered)
+      expect(yield* last()).toContain("remember acp-pineapple")
+      expect(yield* fixedMapping).toEqual({ sessionId: remembered, cursor: fixedReply?.id })
+
+      yield* send(fixedAgent.providerID, "fixed", "second fixed prompt")
+      yield* wait()
+      expect(yield* last()).toBe("FIXED_REPLY:2")
 
       yield* send("antigravity", "gemini-4-neon-low", "legacy fixture input")
       yield* wait()
@@ -701,7 +750,7 @@ test("switches providers through the session API and preserves ACP context", () 
           .compact({
             sessionID,
             model: Model.Ref.make({ providerID: Provider.ID.antigravity, id: Model.ID.make("gemini-one") }),
-            command: [executable, "acp"],
+            backend: { ...antigravityBackend, command: [executable, "acp"] },
             cwd: tmp.path,
             history: compactHistory,
             modelID: "gemini-one",
@@ -741,7 +790,7 @@ test("switches providers through the session API and preserves ACP context", () 
 
       yield* Effect.gen(function* () {
         const title = yield* generateTitle({
-          command: [executable, "acp"],
+          backend: { ...antigravityBackend, command: [executable, "acp"] },
           cwd: tmp.path,
           modelID: "gemini-one",
           text: "hang-title",
@@ -808,6 +857,7 @@ test("switches providers through the session API and preserves ACP context", () 
       )
       expect(deleted.status).toBe(204)
       expect(yield* savedMapping).toBeUndefined()
+      expect(yield* fixedMapping).toBeUndefined()
     }),
   ).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })), Effect.scoped)
 })

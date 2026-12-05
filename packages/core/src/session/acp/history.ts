@@ -4,7 +4,7 @@ import { Schema, Option } from "effect"
 import type { Model } from "@opencode/schema/model"
 import type { SessionMessage } from "../message.js"
 import { toLLMMessages } from "../runner/to-llm-message.js"
-import type { Mapping } from "./mapping.js"
+import { backendOf, type Mapping } from "./mapping.js"
 
 const Checkpoint = Schema.Struct({
   sessionId: Schema.String,
@@ -22,15 +22,13 @@ export const fingerprint = (messages: readonly unknown[]) =>
 
 export function checkpoint(
   messages: readonly SessionMessage.Info[],
-  model: Model.Ref,
+  backendID: string,
   cwd: string,
   sessionID: string,
   expected: Mapping | undefined,
 ) {
   if (!expected) return
-  const index = messages.findLastIndex(
-    (message) => message.type === "assistant" && message.model.providerID === model.providerID,
-  )
+  const index = messages.findLastIndex((message) => message.type === "assistant" && backendOf(message) === backendID)
   const reply = messages[index]
   if (reply?.type !== "assistant" || reply.error || !reply.finish) return
   const value = Option.getOrUndefined(Schema.decodeUnknownOption(Checkpoint)(reply.native?.acp))
@@ -124,12 +122,12 @@ export function content(
   current: readonly SessionMessage.Info[],
   model: Model.Ref,
   image: boolean,
-  maxHistoryBytes = MAX_HISTORY_BYTES,
+  options?: { backendID?: string; maxHistoryBytes?: number },
 ) {
   const blocks: ContentBlock[] = []
   const userMessageIDs: string[] = []
   const text = (value: string) => blocks.push({ type: "text", text: value })
-  const prior = toLLMMessages(history, model)
+  const prior = toLLMMessages(history, model, model.providerID, options?.backendID)
     .map((message) => ({
       role: message.role,
       content: message.content.flatMap((part): unknown[] => {
@@ -144,7 +142,7 @@ export function content(
     }))
     .filter((message) => message.content.length)
   if (prior.length) {
-    const { kept, omitted } = boundHistory(prior, maxHistoryBytes)
+    const { kept, omitted } = boundHistory(prior, options?.maxHistoryBytes ?? MAX_HISTORY_BYTES)
     const note =
       omitted > 0
         ? ` (${omitted} earlier ${omitted === 1 ? "message" : "messages"} omitted to fit ACP prompt size limit.)`

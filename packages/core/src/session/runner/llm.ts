@@ -1,7 +1,6 @@
 export * as SessionRunnerLLM from "./llm.js"
 
 import { Message } from "@opencode/ai/effect"
-import { Provider } from "@opencode/schema/provider"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer, Option, Schema } from "effect"
 import { Database } from "../../database/database.js"
@@ -50,8 +49,8 @@ import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { SessionAcpTurn } from "../acp/turn.js"
 import { splitInput, transcript } from "../acp/history.js"
-import { antigravityRoute, recordContextLimit } from "../../plugin/provider/antigravity/models.js"
-import { antigravityCommand } from "../../plugin/provider/antigravity/command.js"
+import { AcpBackend } from "../acp/backend.js"
+import { backendOf } from "../acp/mapping.js"
 
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
@@ -63,6 +62,7 @@ const AcpContextUsage = Schema.Struct({
 
 const shouldAutoCompactAcp = (
   messages: readonly SessionMessage.Info[],
+  backendID: string,
   autoCeiling: (contextSize: number) => number | undefined,
 ) => {
   const last = messages.at(-1)
@@ -71,10 +71,10 @@ const shouldAutoCompactAcp = (
   // just because the same assistant reply still reports high usage.
   const reply = messages.findLast(
     (message) =>
-      (message.type === "assistant" && message.model.providerID === Provider.ID.antigravity) ||
+      message.type === "assistant" ||
       (message.type === "compaction" && message.reason === "auto" && message.status === "failed"),
   )
-  if (reply?.type !== "assistant") return false
+  if (reply?.type !== "assistant" || backendOf(reply) !== backendID) return false
   const usage = Option.getOrUndefined(Schema.decodeUnknownOption(AcpContextUsage)(reply.native?.acp))
   if (!usage) return false
   const ceiling = autoCeiling(usage.contextSize)
@@ -102,6 +102,7 @@ const layer = Layer.effect(
     const steps = yield* SessionStep.make
     const acp = yield* SessionAcpTurn.make
     const models = yield* Model.Service
+    const backends = yield* AcpBackend.Service
     const environment = yield* Environment.Service
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
@@ -111,11 +112,12 @@ const layer = Layer.effect(
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
 
     // Completes an assistant whose step never published a terminal, so its row cannot stay open.
-    const settleAssistant = (sessionID: SessionSchema.ID, assistantMessageID: SessionMessage.ID) =>
+    const settleAssistant = (sessionID: SessionSchema.ID, assistantMessageID: SessionMessage.ID, backend?: string) =>
       bus.publish(SessionEvent.Step.Failed, {
         sessionID,
         assistantMessageID,
         error: { type: "aborted", message: "Step interrupted" },
+        ...(backend === undefined ? {} : { native: { acpBackend: backend } }),
       })
 
     // Each drain is one turn and starts its own trace, whatever fiber woke it.
@@ -186,14 +188,16 @@ const layer = Layer.effect(
                   Effect.gen(function* () {
                     yield* plugins.awaitActivation
                     const selected = yield* context.select(sessionID)
-                    if (selected.session.model?.providerID === Provider.ID.antigravity) {
-                      const target = yield* resolveAntigravity(selected, sessionID, selected.session.model)
+                    const model = selected.session.model
+                    const backend = model && backends.get(model.providerID)
+                    if (model && backend) {
+                      const target = yield* resolveAcp(selected, sessionID, model, backend)
                       const history = transcript(yield* store.context(sessionID, "local"))
                       return yield* acp.compact({
                         sessionID,
-                        model: selected.session.model,
+                        model,
+                        backend,
                         modelID: target.modelID,
-                        command: antigravityCommand,
                         cwd: target.cwd,
                         history,
                         reason: "manual",
@@ -201,12 +205,12 @@ const layer = Layer.effect(
                         unavailable: target.unavailable,
                       })
                     }
-                    const model = yield* context.resolveModel(selected.session, {
+                    const resolved = yield* context.resolveModel(selected.session, {
                       kind: "compaction",
                       agent: selected.agent.id,
                     })
                     // Preview updates without admitting them after the already-delivered compaction marker.
-                    const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model.ref)
+                    const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, resolved.ref)
                     return yield* compaction.compact({
                       reason: "manual",
                       inputID,
@@ -214,7 +218,7 @@ const layer = Layer.effect(
                         session: selected.session,
                         agent: selected.agent,
                         tools: selected.tools,
-                        model,
+                        model: resolved,
                         initial: history.initial,
                         messages: history.messages,
                       },
@@ -261,20 +265,23 @@ const layer = Layer.effect(
               const ready = yield* restore(
                 Effect.gen(function* () {
                   const selected = yield* prepareContext(sessionID)
+                  const model = selected.session.model
+                  const backend = model && backends.get(model.providerID)
                   if (
-                    selected.session.model?.providerID === Provider.ID.antigravity &&
+                    model &&
+                    backend &&
                     pending._tag === "Promote" &&
                     pending.items.some((item) => item.type === "user")
                   ) {
                     const priorMessages = transcript(yield* store.context(sessionID, "local"))
-                    if (shouldAutoCompactAcp(priorMessages, compaction.autoCeiling)) {
-                      const target = yield* resolveAntigravity(selected, sessionID, selected.session.model)
-                      if (target.enabled && target.modelID) {
+                    if (shouldAutoCompactAcp(priorMessages, backend.id, compaction.autoCeiling)) {
+                      const target = yield* resolveAcp(selected, sessionID, model, backend)
+                      if (!target.unavailable) {
                         const compacted = yield* acp.compact({
                           sessionID,
-                          model: selected.session.model,
+                          model,
+                          backend,
                           modelID: target.modelID,
-                          command: antigravityCommand,
                           cwd: target.cwd,
                           history: priorMessages,
                           reason: "auto",
@@ -294,8 +301,7 @@ const layer = Layer.effect(
                   )
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
-                  const model = selected.session.model
-                  if (model?.providerID === Provider.ID.antigravity) {
+                  if (model && backend) {
                     // Forced recovery can settle an interrupted transcript, but only new user
                     // input may dispatch an external agent that can have performed side effects.
                     if (!promoted) return DrainResult.Complete()
@@ -306,13 +312,12 @@ const layer = Layer.effect(
                       if (at._tag !== "BetweenTurns") at = { _tag: "Fresh", forced: false }
                       return undefined
                     }
-                    const target = yield* resolveAntigravity(selected, sessionID, model)
+                    const target = yield* resolveAcp(selected, sessionID, model, backend)
                     if (
                       promoted > 0 &&
                       !selected.session.parentID &&
                       SessionTitle.isUntitled(selected.session) &&
-                      target.enabled &&
-                      target.modelID
+                      !target.unavailable
                     ) {
                       const firstUser = batch.current.find((message) => message.type === "user")
                       if (firstUser?.type === "user" && firstUser.text.trim()) {
@@ -321,7 +326,7 @@ const layer = Layer.effect(
                           sessionID,
                           acp.title({
                             sessionID,
-                            command: antigravityCommand,
+                            backend,
                             cwd: target.cwd,
                             modelID: target.modelID,
                             text: firstUser.text,
@@ -338,10 +343,9 @@ const layer = Layer.effect(
                         agent: selected.agent.id,
                         model,
                         modelID: target.modelID,
-                        command: antigravityCommand,
+                        backend,
                         cwd: target.cwd,
-                        onContextLimit: (size: number) =>
-                          recordContextLimit(selected.session.location.directory, target.catalogModelID, size),
+                        onContextLimit: target.onContextLimit,
                         ...batch,
                         unavailable: target.unavailable,
                       },
@@ -377,37 +381,30 @@ const layer = Layer.effect(
       }
     })
 
-    const resolveAntigravity = Effect.fnUntraced(function* (
+    const resolveAcp = Effect.fnUntraced(function* (
       selected: Effect.Success<ReturnType<typeof context.select>>,
       sessionID: SessionSchema.ID,
       model: Model.Ref,
+      backend: AcpBackend.Descriptor,
     ) {
       const active = yield* cwd.current(sessionID)
       const enabled =
         !selected.session.parentID &&
         environment.local &&
         (!active || active.environment.local) &&
-        (yield* flags.enabled("antigravity"))
-      const available = enabled ? yield* models.available() : []
-      const modelID = enabled ? antigravityRoute(available, model) : undefined
-      const catalogModelID =
-        available.find(
-          (item) =>
-            item.providerID === model.providerID &&
-            (item.id === model.id || item.variants.some((variant) => variant.settings?.acpModelID === model.id)),
-        )?.id ?? model.id
-      const unavailable = !enabled
-        ? "ACP is only available for enabled, local, interactive Sessions"
-        : !modelID
-          ? `Model ${model.id}${model.variant ? `#${model.variant}` : ""} is unavailable; check agy and its available models`
-          : undefined
+        (!backend.flag || (yield* flags.enabled(backend.flag)))
+      const target = enabled
+        ? backend.resolve(yield* models.available(), model, selected.session.location.directory)
+        : undefined
       return {
-        enabled,
-        modelID,
-        catalogModelID,
+        ...target,
         active,
         cwd: active?.absolute ?? selected.session.location.directory,
-        unavailable,
+        unavailable: target
+          ? undefined
+          : enabled
+            ? (backend.unavailable?.(model) ?? `Model ${model.id} is unavailable for ${backend.name}`)
+            : "ACP is only available for enabled, local, interactive Sessions",
       }
     })
 
@@ -654,7 +651,7 @@ const layer = Layer.effect(
             executed: tool.executed === true,
           })
         }
-        yield* settleAssistant(sessionID, message.id)
+        yield* settleAssistant(sessionID, message.id, backendOf(message))
       }
     })
 
@@ -671,6 +668,7 @@ export const node = makeLocationNode({
     Bus.node,
     KV.node,
     Model.node,
+    AcpBackend.node,
     Permission.node,
     Environment.node,
     FileAccess.node,

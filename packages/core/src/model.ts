@@ -1,3 +1,4 @@
+import { AcpBackend } from "./session/acp/backend.js"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "./provider.js"
 import type { DeepMutable } from "./schema.js"
@@ -98,6 +99,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const providers = yield* Provider.Service
+    const backends = yield* AcpBackend.Service
     const bus = yield* Bus.Service
     const location = yield* Location.Service
     const { db } = yield* Database.Service
@@ -316,7 +318,7 @@ const layer = Layer.effect(
         const enabled = (selected: { providerID: string; modelID: string } | undefined) => {
           const model =
             selected && value.byProvider.get(Provider.ID.make(selected.providerID))?.get(ID.make(selected.modelID))
-          return model?.enabled && model.providerID !== Provider.ID.antigravity ? model : undefined
+          return model?.enabled && !backends.has(model.providerID) ? model : undefined
         }
         const configured = enabled(value.data.defaultModel)
         if (configured) return configured
@@ -331,7 +333,7 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
         return (
           enabled(recent?.model ? { providerID: recent.model.providerID, modelID: recent.model.id } : undefined) ??
-          value.available.find((model) => model.providerID !== Provider.ID.antigravity && supportsText(model))
+          value.available.find((model) => !backends.has(model.providerID) && supportsText(model))
         )
       }),
       small: Effect.fn("Model.small")(function* (providerID) {
@@ -354,7 +356,7 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Provider.node, Bus.node, Location.node, Database.node],
+  deps: [AcpBackend.node, Provider.node, Bus.node, Location.node, Database.node],
 })
 
 // Signed out, only free OpenCode models are enabled. Clients default to the first available model, so keep

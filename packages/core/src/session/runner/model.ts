@@ -1,5 +1,6 @@
 export * as SessionRunnerModel from "./model.js"
 
+import { AcpBackend } from "../acp/backend.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LanguageModel } from "@opencode/ai/effect"
 import { Model } from "@opencode/schema/model"
@@ -83,6 +84,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const resolver = yield* ModelResolver.Service
+    const backends = yield* AcpBackend.Service
     const agents = yield* Agent.Service
     const hooks = yield* PluginHooks.Service
     const store = yield* SessionStore.Service
@@ -101,12 +103,12 @@ const layer = Layer.effect(
         return yield* new ModelUnavailableError({ providerID: session.model.providerID, modelID: session.model.id })
       }
       const agent = (yield* agents.select(session.agent)).info?.model
-      const preferred = agent && agent.providerID !== Provider.ID.antigravity && (yield* find(agent))
+      const preferred = agent && !backends.has(agent.providerID) && (yield* find(agent))
       if (preferred) return { info: preferred, variant: agent.variant }
       // The server default follows the latest Session used anywhere, so a Session without a model stays on the model
       // its last step ran on instead of moving to a newer default mid-conversation.
       const ran = yield* store.lastModel(session.id)
-      const previous = ran && ran.providerID !== Provider.ID.antigravity && (yield* find(ran))
+      const previous = ran && !backends.has(ran.providerID) && (yield* find(ran))
       if (previous) return { info: previous, variant: ran.variant }
       const info = yield* resolver.fallback()
       if (info) return { info, variant: undefined }
@@ -141,5 +143,5 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Agent.node, PluginHooks.node, SessionStore.node],
+  deps: [AcpBackend.node, ModelResolver.node, Agent.node, PluginHooks.node, SessionStore.node],
 })

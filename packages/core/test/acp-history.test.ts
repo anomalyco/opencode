@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { DateTime } from "effect"
+import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { SessionMessage } from "../src/session/message.js"
-import { content } from "../src/session/acp/history.js"
+import { checkpoint, content, fingerprint } from "../src/session/acp/history.js"
 
 const model = Model.Ref.make({ providerID: Provider.ID.antigravity, id: Model.ID.make("gemini-4-neon") })
 
@@ -17,6 +18,35 @@ function userMessage(text: string): SessionMessage.Info {
 }
 
 describe("ACP history handoff", () => {
+  test("restores pre-descriptor Antigravity history without lending its cursor to another backend", () => {
+    const prior = [userMessage("remember this")]
+    const id = SessionMessage.ID.create()
+    const content = [SessionMessage.AssistantText.make({ type: "text", text: "remembered" })]
+    const mapping = { sessionId: "same-remote-id", cursor: id }
+    const reply = SessionMessage.Assistant.make({
+      id,
+      type: "assistant",
+      agent: Agent.ID.make("build"),
+      model,
+      finish: "stop",
+      time: { created: DateTime.makeUnsafe(1) },
+      content,
+      native: {
+        acp: {
+          ...mapping,
+          openCodeSessionID: "local",
+          cwd: "/repo",
+          legacy: true,
+          prefix: fingerprint(prior),
+          reply: fingerprint(content),
+        },
+      },
+    })
+    const history = [...prior, reply]
+    expect(checkpoint(history, Provider.ID.antigravity, "/repo", "local", mapping)?.offset).toBe(2)
+    expect(checkpoint(history, "fixed-agent", "/repo", "local", mapping)).toBeUndefined()
+  })
+
   test("bounds oversized prior history to the newest entries and keeps the current user request intact", () => {
     const history = [
       userMessage(`oldest-entry ${"a".repeat(2_000)}`),
@@ -24,7 +54,7 @@ describe("ACP history handoff", () => {
       userMessage("latest-prior-entry"),
     ]
     const current = [userMessage("current-user-question")]
-    const result = content(history, current, model, false, 900)
+    const result = content(history, current, model, false, { maxHistoryBytes: 900 })
     const historyBlocks = result.blocks.slice(0, result.currentOffset)
     const currentBlocks = result.blocks.slice(result.currentOffset)
 

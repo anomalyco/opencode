@@ -18,7 +18,7 @@ import { SessionCompactionSubagents } from "../compaction-subagents.js"
 import { SessionHistory } from "../history.js"
 import { SessionRecentText } from "../recent-text.js"
 import type { FileAttachment } from "@opencode/schema/prompt"
-import { Provider } from "@opencode/schema/provider"
+import { backendOf } from "../acp/mapping.js"
 
 const imageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 
@@ -146,14 +146,20 @@ const toolResult = (tool: SessionMessage.AssistantTool, providerMetadata: Provid
 const ranTool = (item: SessionMessage.AssistantContent) =>
   item.type === "tool" && (item.time.ran !== undefined || item.state.status === "completed")
 
-const assistant = (message: SessionMessage.Assistant, model: Model.Ref, providerMetadataKey: string) => {
-  const sameProvider = message.model.providerID === model.providerID
+const assistant = (
+  message: SessionMessage.Assistant,
+  model: Model.Ref,
+  providerMetadataKey: string,
+  backendID?: string,
+) => {
+  const acpBackend = backendOf(message)
+  const sameProvider = message.model.providerID === model.providerID && acpBackend === backendID
   const sameModel = sameProvider && message.model.id === model.id
   // A failed stream is retried from what had already happened: the local calls that ran and everything
   // before them. Cutting after a local call's result keeps the retried request from ending on an assistant
   // reply; hosted calls after it are provider-side reads, so the retry can redo them.
   const kept =
-    message.error === undefined || message.error.type === "aborted" || message.model.providerID === Provider.ID.antigravity
+    message.error === undefined || message.error.type === "aborted" || acpBackend !== undefined
       ? message.content
       : message.content.slice(
           0,
@@ -204,11 +210,9 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
     }
     // ACP tools already ran in the external agent. Portable text preserves their outcome without
     // sending another provider foreign tool-call IDs or asking it to execute the same tools.
-    if (message.model.providerID === Provider.ID.antigravity && !sameProvider && item.executed === true) {
+    if (acpBackend !== undefined && acpBackend !== backendID && item.executed === true) {
       const result = toolResult(item, undefined)
-      return result
-        ? [TextPart.make(`Antigravity tool ${item.name} result:\n${JSON.stringify(result.result.value)}`)]
-        : []
+      return result ? [TextPart.make(`ACP tool ${item.name} result:\n${JSON.stringify(result.result.value)}`)] : []
     }
     // Call-side metadata is model-scoped proof of generation (Gemini thought
     // signatures, OpenAI encrypted reasoning): only the producing model may
@@ -253,7 +257,12 @@ const modelSwitched = (message: SessionMessage.ModelSelected, model: Model.Ref):
   return [Message.effort({ effort: to.effort, previous: from.effort })]
 }
 
-function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, providerMetadataKey: string): Message[] {
+function toLLMMessage(
+  message: SessionMessage.Info,
+  model: Model.Ref,
+  providerMetadataKey: string,
+  backendID?: string,
+): Message[] {
   switch (message.type) {
     case "agent-switched":
     case "idle":
@@ -299,7 +308,7 @@ function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, providerMe
         }),
       ]
     case "assistant":
-      return assistant(message, model, providerMetadataKey)
+      return assistant(message, model, providerMetadataKey, backendID)
     case "compaction": {
       if (message.status !== "completed") return []
       const lists = [
@@ -347,4 +356,5 @@ export const toLLMMessages = (
   messages: readonly SessionMessage.Info[],
   model: Model.Ref,
   providerMetadataKey: string = model.providerID,
-) => messages.flatMap((message) => toLLMMessage(message, model, providerMetadataKey))
+  backendID?: string,
+) => messages.flatMap((message) => toLLMMessage(message, model, providerMetadataKey, backendID))

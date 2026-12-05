@@ -1,5 +1,6 @@
 export * as ModelResolver from "./model-resolver.js"
 
+import { AcpBackend } from "./session/acp/backend.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
   DecisionModel,
@@ -514,10 +515,11 @@ export const resolveModel = (
 export const hasPackage = (model: Info) => Boolean(model.package)
 
 /** Resolves catalog selections into runtime models for the current Location. */
-export const layer = Layer.effect(
+const resolverLayer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const providers = yield* Provider.Service
+    const backends = yield* AcpBackend.Service
     const models = yield* Model.Service
     const integrations = yield* Integration.Service
     const npm = yield* Npm.Service
@@ -540,12 +542,13 @@ export const layer = Layer.effect(
       return { provider, credential, runtimeInfo }
     })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
-      if (selected.providerID === Provider.ID.antigravity)
+      const backend = backends.get(selected.providerID)
+      if (backend)
         return yield* new ModelConfigurationError({
           providerID: selected.providerID,
           modelID: selected.id,
           package: "",
-          detail: "Antigravity is only available for interactive session turns",
+          detail: `${backend.name} is only available for interactive session turns`,
         })
       const { provider, credential, runtimeInfo } = yield* prepare(selected, variant)
       const model = yield* fromCatalogModel(runtimeInfo, credential, dependencies)
@@ -678,8 +681,10 @@ function usesAPIKeyAuth(packageName: string | undefined) {
   )
 }
 
+export const layer = resolverLayer.pipe(Layer.provide(AcpBackend.layer()))
+
 export const node = makeLocationNode({
   service: Service,
-  layer,
-  deps: [Provider.node, Model.node, Integration.node, Npm.node, AISDK.node],
+  layer: resolverLayer,
+  deps: [AcpBackend.node, Provider.node, Model.node, Integration.node, Npm.node, AISDK.node],
 })

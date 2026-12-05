@@ -24,6 +24,7 @@ type Input = {
   readonly agent: Agent.ID
   readonly model: Model.Ref
   readonly providerMetadataKey: string
+  readonly assistantMetadata?: SessionMessage.Assistant["metadata"]
   /** The start snapshot, awaited before `Step.Started` so its capture can overlap the provider request. */
   readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
   /** Stream lifetime when events arrive through separate callback fibers. */
@@ -138,14 +139,18 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     // Check again after the await, so the check and the mark below never straddle a yield.
     if (stepStarted) return assistantMessageID
     stepStarted = true
-    yield* bus.publish(SessionEvent.Step.Started, {
-      sessionID: input.sessionID,
-      agent: input.agent,
-      model: input.model,
-      assistantMessageID,
-      snapshot,
-      started: input.started,
-    })
+    yield* bus.publish(
+      SessionEvent.Step.Started,
+      {
+        sessionID: input.sessionID,
+        agent: input.agent,
+        model: input.model,
+        assistantMessageID,
+        snapshot,
+        started: input.started,
+      },
+      input.assistantMetadata === undefined ? undefined : { metadata: input.assistantMetadata },
+    )
     return assistantMessageID
   })
   const currentAssistantMessageID = () =>
@@ -430,6 +435,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   })
 
   const publishStepFailure = Effect.fnUntraced(function* (details?: {
+    readonly native?: SessionMessage.Native
     readonly cost?: Money.USD
     readonly tokens?: TokenUsage.Info
     readonly snapshot?: Snapshot.ID
