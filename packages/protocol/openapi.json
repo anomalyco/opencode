@@ -20419,9 +20419,6 @@
               "sqlite_fts": {
                 "type": "boolean"
               },
-              "google_ai_plan": {
-                "type": "boolean"
-              },
               "browser_stream_tunnel": {
                 "type": "boolean"
               },
