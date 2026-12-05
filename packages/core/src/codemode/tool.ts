@@ -1105,6 +1105,13 @@ function runtime(inventory: Inventory) {
 }
 
 /**
+ * The names a program `check` runs can use without declaring them: the runtime's globals in `mode`, the `bindings`
+ * passed to it, and `inputs` when the program has input blocks.
+ */
+export const checkGlobals = (mode: Mode, bindings: Iterable<string>, inputs: boolean): ReadonlySet<string> =>
+  new Set([...CodeMode.globals(runExtensions(mode)), ...bindings, ...(inputs ? ["inputs"] : [])])
+
+/**
  * Runs one program over `inventory` with no model step, binding `bindings` as outer globals.
  */
 export const check = (

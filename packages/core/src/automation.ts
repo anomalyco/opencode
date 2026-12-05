@@ -1133,7 +1133,7 @@ const layer = Layer.effect(
         case "code": {
           // Tool permissions are asked in, and checked against, the creating Session.
           if (owner === undefined) return yield* new InvalidError({ reason: "A code action needs a session" })
-          const code = { type: "code" as const, code: action.code, args: action.args }
+          const code = { type: "code" as const, code: AutomationCode.body(action.code), args: action.args }
           yield* AutomationCode.authorize(owner, input.name, trigger, code, invocation).pipe(
             inDirectory(directory),
             Effect.mapError((error) => (typeof error === "string" ? new InvalidError({ reason: error }) : error)),

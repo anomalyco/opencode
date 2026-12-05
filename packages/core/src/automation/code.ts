@@ -62,7 +62,64 @@ export type Outcome =
       readonly unavailable?: boolean
     }
 
-type ProgramScan = { readonly tools: ReadonlyArray<string>; readonly actions: ReadonlySet<string> }
+type ProgramScan = {
+  readonly tools: ReadonlyArray<string>
+  readonly actions: ReadonlySet<string>
+  /** Names the program uses without declaring them. */
+  readonly globals: ReadonlyArray<string>
+  readonly inputs: boolean
+}
+
+/** The Code Mode features a run gets. Creation checks the program against the same ones. */
+const runMode = Effect.map(Flag.enabled("full_codemode"), (full): CodeModeTool.Mode => ({ full, agents: false }))
+
+/** The run's values a program gets as globals, and all together as `input`. */
+function runBindings(action: Automation.CodeAction, input: Pick<RunInput, "state" | "now" | "runs" | "event">) {
+  const values = {
+    state: input.state,
+    now: input.now,
+    runs: input.runs,
+    args: action.args ?? null,
+    ...(input.event && { event: input.event }),
+  }
+  return { ...values, input: values }
+}
+
+/**
+ * A name the program uses that won't exist when it runs, such as a variable of the script that created it. The names a
+ * run has come from the same mode and bindings `run` uses, so a new binding or extension global is allowed here too.
+ */
+function unbound(
+  action: Automation.CodeAction,
+  scanned: ProgramScan,
+  trigger: Automation.Trigger,
+  mode: CodeModeTool.Mode,
+) {
+  // Only the binding names matter here, so the values are placeholders.
+  const bindings = runBindings(action, {
+    state: null,
+    now: 0,
+    runs: 0,
+    ...(trigger.type === "event" && { event: { id: "", timestamp: "", data: {} } }),
+  })
+  const bound = CodeModeTool.checkGlobals(mode, Object.keys(bindings), scanned.inputs)
+  return scanned.globals.find((name) => !bound.has(name))
+}
+
+/**
+ * The program a code action runs. A function's source, as Code Mode passes an inline `code: async (input) => { ... }`,
+ * becomes a program that calls it with the run's input.
+ */
+export function body(code: string) {
+  const compiled = CodeMode.compile(code)
+  if (!compiled.ok) return code
+  const statements = compiled.value.ast.body
+  const only = statements.length === 1 ? statements[0] : undefined
+  const fn =
+    only?.type === "ExpressionStatement" &&
+    (only.expression.type === "ArrowFunctionExpression" || only.expression.type === "FunctionExpression")
+  return fn ? `return await (${code.trim()})(input)` : code
+}
 
 // Script text is immutable. Only cache the static scan, never tool registrations or permission decisions.
 const scans = new Map<string, Result.Result<ProgramScan, string>>()
@@ -85,7 +142,12 @@ function scanProgram(code: string): Result.Result<ProgramScan, string> {
   if (Result.isFailure(scanned)) return Result.fail(scanned.failure.message)
   const forbidden = scanned.success.tools.find((path) => FORBIDDEN_TOOLS.has(path))
   if (forbidden !== undefined) return Result.fail(`Tool ${forbidden} cannot be used inside an automation`)
-  return Result.succeed({ tools: scanned.success.tools, actions: extensionActions(scanned.success) })
+  return Result.succeed({
+    tools: scanned.success.tools,
+    actions: extensionActions(scanned.success),
+    globals: prepared.script.globals,
+    inputs: prepared.inputs !== undefined,
+  })
 }
 
 /**
@@ -100,6 +162,11 @@ export const authorize = Effect.fnUntraced(function* (
   invocation?: Invocation,
 ) {
   const scanned = yield* Effect.fromResult(scan(action.code))
+  const missing = unbound(action, scanned, trigger, yield* runMode)
+  if (missing !== undefined)
+    return yield* Effect.fail(
+      `\`${missing}\` won't exist when this automation runs. Its code runs on its own later, so it can't use variables from the script that created it: pass values in action.args and read them as input.args.`,
+    )
   yield* Plugin.awaitActivation
   const permission = yield* Permission.Service
   const agents = yield* Agent.Service
@@ -222,19 +289,12 @@ export const run = Effect.fnUntraced(
     ).pipe(Effect.provideService(Permission.Unattended, unattended), Effect.result)
     if (Result.isFailure(notDenied)) return { ok: false as const, error: notDenied.failure.message }
 
-    const bindings = {
-      state: input.state,
-      now: input.now,
-      runs: input.runs,
-      args: action.args ?? null,
-      ...(input.event && { event: input.event }),
-    }
     const result = yield* resolved.success.tools
       .check({
         code: action.code,
-        mode: { full: yield* Flag.enabled("full_codemode"), agents: false },
+        mode: yield* runMode,
         tools: scanned.success.tools,
-        bindings: { ...bindings, input: bindings },
+        bindings: runBindings(action, input),
         policy,
         limits: CODE_LIMITS,
         services: yield* CodeModeTool.services,

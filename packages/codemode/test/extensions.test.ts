@@ -123,7 +123,7 @@ describe("extension functions", () => {
     ])
   })
 
-  test("a program function or a global passed to the host is left out, like any function", async () => {
+  test("a program function or a global passed to the host arrives as its source text", async () => {
     const taken: Array<unknown> = []
     const target = CodeMode.make({
       extensions: [
@@ -137,7 +137,13 @@ describe("extension functions", () => {
       `take({ text: async () => "x" }); take({ text: take }); take(fs.rm); take({ a: fs.rm }); take(fs)`,
       target,
     )
-    expect(taken).toEqual([{}, {}, undefined, {}, {}])
+    expect(taken).toEqual([
+      { text: 'async () => "x"' },
+      { text: "function take() { [native code] }" },
+      "function rm() { [native code] }",
+      { a: "function rm() { [native code] }" },
+      { rm: "function rm() { [native code] }" },
+    ])
   })
 
   test("a constructible global works with new and returns what the host function returns", async () => {
@@ -387,7 +393,7 @@ describe("extension functions", () => {
       CodeMode.make({ extensions: [make()], hooks: { "extension.before": () => Effect.void } }),
     )
     expect(plain).toEqual(hooked)
-    expect(plain).toEqual([true, 2, false, false, "undefined", "number"])
+    expect(plain).toEqual([true, 2, false, false, "string", "number"])
   })
 })
 
@@ -498,7 +504,8 @@ describe("values are converted at the boundary, never shared", () => {
     const crossed = held[0] as Error & Record<string, unknown>
     expect(crossed.cause).toBeInstanceOf(RangeError)
     expect((crossed.cause as Error).message).toBe("root")
-    expect(Object.keys(crossed)).toEqual(["code", "detail"])
+    expect(Object.keys(crossed)).toEqual(["code", "detail", "fn"])
+    expect(crossed.fn).toBe("() => 1")
     expect(crossed.detail).toEqual({ path: "x" })
     expect(crossed.stack).not.toBe("chosen")
     expect(String(crossed)).toBe("Error: m")
@@ -512,10 +519,10 @@ describe("values are converted at the boundary, never shared", () => {
     expect(held[1]).toBeInstanceOf(Error)
   })
 
-  test("functions are left out and promises awaited, as in tool arguments; iterators and symbols cannot be passed in", async () => {
+  test("functions arrive as their source and promises are awaited, as in tool arguments; iterators and symbols cannot be passed in", async () => {
     held.length = 0
     await value(`keep({ f: () => 1, n: later(1) }); keep([() => 1, later(2)]); keep(() => 1); keep(later(3))`)
-    expect(held).toEqual([{ n: 2 }, [null, 3], undefined, 4])
+    expect(held).toEqual([{ f: "() => 1", n: 2 }, ["() => 1", 3], "() => 1", 4])
     expect((await failure(`keep([1].keys())`)).message).toContain("Argument 1 to keep contains an iterator")
     expect((await failure(`keep(Symbol.iterator)`)).message).toContain("Argument 1 to keep contains a symbol")
   })
@@ -1051,8 +1058,11 @@ describe("configuration", () => {
     expect(await value(`return await tools.echo({ v: await fetch("https://a.test/") })`, tools)).toEqual({
       status: 200,
       ok: true,
-      headers: {},
-      handlers: [null],
+      headers: { get: "function get() { [native code] }" },
+      handlers: ["function () { [native code] }"],
+      bytes: "function bytes() { [native code] }",
+      json: "function json() { [native code] }",
+      text: "function text() { [native code] }",
     })
     expect(
       await value(

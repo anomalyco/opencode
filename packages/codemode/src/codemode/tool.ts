@@ -36,6 +36,8 @@ export type JsonSchema = {
   readonly $ref?: string
   readonly $defs?: Readonly<Record<string, JsonSchema>>
   readonly definitions?: Readonly<Record<string, JsonSchema>>
+  /** The TypeScript type a signature shows for this value, in place of one rendered from the schema. */
+  readonly tsType?: string
 }
 
 /** Either a validating Effect Schema or a render-only JSON Schema document. */

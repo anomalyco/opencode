@@ -676,7 +676,7 @@ describe("CodeMode schema flexibility", () => {
     expect(Object.hasOwn(received, "q")).toBe(false)
   })
 
-  test("tool arguments leave functions out and await promises, as JSON did", async () => {
+  test("tool arguments carry functions as their source and await promises", async () => {
     const observed: Array<unknown> = []
     const show = Tool.make({
       description: "Show raw input",
@@ -691,7 +691,7 @@ describe("CodeMode schema flexibility", () => {
     for (const code of [
       `await tools.shop.show({ q: "x", format(v) { return v } })`,
       `await tools.shop.show({ n: Promise.resolve(5) })`,
-      // A toJSON method is a function too: left out, not run.
+      // A toJSON method is a function too: it arrives as its source, and isn't run.
       `await tools.shop.show({ item: "book", price: { cents: 1999, toJSON() { return "$19.99" } } })`,
       `await tools.shop.show({ later: (async () => { await null; return [1, () => 2] })() })`,
     ]) {
@@ -699,10 +699,10 @@ describe("CodeMode schema flexibility", () => {
       expect(result.ok).toBe(true)
     }
     expect(observed).toStrictEqual([
-      { q: "x" },
+      { q: "x", format: "format(v) { return v }" },
       { n: 5 },
-      { item: "book", price: { cents: 1999 } },
-      { later: [1, null] },
+      { item: "book", price: { cents: 1999, toJSON: 'toJSON() { return "$19.99" }' } },
+      { later: [1, "() => 2"] },
     ])
     const rejected = await Effect.runPromise(
       runtime.execute(`await tools.shop.show({ n: Promise.reject(new Error("no price")) })`),

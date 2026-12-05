@@ -2159,6 +2159,12 @@ describe("Automation", () => {
         expect(yield* bad("return await tools.automation.create({})")).toMatchObject({
           reason: "Tool automation.create cannot be used inside an automation",
         })
+        expect(yield* bad("return await (async (input) => ({ state: channel }))(input)")).toMatchObject({
+          reason: expect.stringContaining("`channel` won't exist when this automation runs."),
+        })
+        expect(yield* bad("return { state: event }")).toMatchObject({
+          reason: expect.stringContaining("`event` won't exist"),
+        })
         expect(
           yield* Effect.flip(
             automations.create({ sessionID, name: "fast", trigger: every("10 seconds"), action: code("return") }),

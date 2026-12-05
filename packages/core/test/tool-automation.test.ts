@@ -235,6 +235,50 @@ describe("AutomationTools", () => {
     }),
   )
 
+  it.effect("shows a code action's code as a function in Code Mode, and as a string to direct calls", () =>
+    Effect.gen(function* () {
+      const { registry } = yield* setup()
+      const found = yield* executeTool(registry, {
+        sessionID,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-search",
+          name: "execute",
+          input: { code: 'return (await search({ query: "automation.create" })).items[0]' },
+        },
+      })
+      const text = found.content?.[0]?.type === "text" ? found.content[0].text : ""
+      expect(text).toContain("code: (input: { state: unknown; now: number; runs: number;")
+      const direct = yield* registry.snapshot(
+        PermissionPolicy.fromRules([{ action: "execute", resource: "*", effect: "deny" }]),
+      )
+      expect(JSON.stringify(direct.definitions.find((tool) => tool.name === "automation_create"))).not.toContain("tsType")
+    }),
+  )
+
+  it.effect("takes a code action's code as a function in Code Mode", () =>
+    Effect.gen(function* () {
+      const { registry, rows } = yield* setup()
+      yield* executeTool(registry, {
+        sessionID,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-function",
+          name: "execute",
+          input: {
+            code: 'await tools.automation.create({ name: "tick", trigger: { type: "every", every: "1 hour" }, action: { type: "code", code: async (input) => {\n  return { state: input.runs }\n} } })',
+          },
+        },
+      })
+      expect([...rows.values()][0]?.action).toEqual({
+        type: "code",
+        code: "async (input) => {\n  return { state: input.runs }\n}",
+      })
+    }),
+  )
+
   it.effect("/automation hands the request to the model with the automation instructions", () =>
     Effect.gen(function* () {
       const { commands, prompts } = yield* setup()
