@@ -44,7 +44,7 @@ import { ShellSelect } from "@opencode/core/shell/select"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Ref, Schedule, Schema, Scope, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Queue, Ref, Schedule, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
@@ -890,6 +890,150 @@ describe("subagent idle reports end to end", () => {
         expect(errors).toEqual([])
       }).pipe(Effect.provide(Logger.layer([logger])))
     },
+    30_000,
+  )
+})
+
+describe("experimental.subagent_concurrency", () => {
+  // Each child waits in this tool until the test releases it, so the test sees which children run at once.
+  const holding = Effect.fnUntraced(function* (h: Effect.Success<ReturnType<typeof harness>>) {
+    const entered = yield* Queue.unbounded<Session.ID>()
+    const releases = new Map<Session.ID, Deferred.Deferred<void>>()
+    const gate = (sessionID: Session.ID) => {
+      const release = releases.get(sessionID) ?? Deferred.makeUnsafe<void>()
+      releases.set(sessionID, release)
+      return release
+    }
+    yield* h.registry.transform((editor) =>
+      editor.add({
+        name: "hold",
+        description: "Wait for release",
+        input: Schema.Struct({}),
+        execute: (_input, context) =>
+          Queue.offer(entered, context.sessionID).pipe(
+            Effect.andThen(Deferred.await(gate(context.sessionID))),
+            Effect.as({ content: "released" }),
+          ),
+      }),
+    )
+    return {
+      next: Queue.take(entered),
+      // Gives a queued child time to start if the cap failed to hold it back.
+      none: Effect.sleep("100 millis").pipe(Effect.andThen(Queue.size(entered)), Effect.map((size) => size === 0)),
+      release: (sessionID: Session.ID) => Deferred.succeed(gate(sessionID), undefined),
+    }
+  })
+
+  // Answers by how far the session got: each listed tool runs in turn, then the agent ends its turn.
+  const steps =
+    (tools: Record<string, ReadonlyArray<readonly [string, Record<string, unknown>]>>) =>
+    (request: { readonly model: { readonly id: string }; readonly messages: ReadonlyArray<{ readonly role: string }> }) => {
+      const done = request.messages.filter((message) => message.role === "tool").length
+      const next = tools[request.model.id]?.[done]
+      if (next === undefined) return TestLLM.text("done", `done-${done}`)
+      return TestLLM.toolCall(`call-${next[0]}-${done}`, next[0], next[1])
+    }
+
+  e2e.live(
+    "unset runs every subagent at once",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        const hold = yield* holding(h)
+        yield* h.llm.serve(steps({ reviewer: [["hold", {}]] }))
+        const a = outputSessionID((yield* h.call("call-a")).metadata)
+        const b = outputSessionID((yield* h.call("call-b")).metadata)
+
+        expect(new Set([yield* hold.next, yield* hold.next])).toEqual(new Set([a, b]))
+        yield* hold.release(a)
+        yield* hold.release(b)
+        yield* waitForReports(h, h.parent.id, 2)
+      }),
+    30_000,
+  )
+
+  e2e.live(
+    "runs at most the cap at once and starts a waiting subagent when one finishes",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness({ config: { experimental: { subagent_concurrency: 1 } } })
+        const hold = yield* holding(h)
+        yield* h.llm.serve(steps({ reviewer: [["hold", {}]] }))
+        const launched = [
+          outputSessionID((yield* h.call("call-a")).metadata),
+          outputSessionID((yield* h.call("call-b")).metadata),
+          outputSessionID((yield* h.call("call-c")).metadata),
+        ]
+
+        const first = yield* hold.next
+        expect(yield* hold.none).toBe(true)
+        yield* hold.release(first)
+        const second = yield* hold.next
+        expect(yield* hold.none).toBe(true)
+        yield* hold.release(second)
+        const third = yield* hold.next
+        yield* hold.release(third)
+
+        expect(new Set([first, second, third])).toEqual(new Set(launched))
+        yield* waitForReports(h, h.parent.id, 3)
+      }),
+    30_000,
+  )
+
+  e2e.live(
+    "cancelling a waiting subagent gives its turn to the next one",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness({ config: { experimental: { subagent_concurrency: 1 } } })
+        const hold = yield* holding(h)
+        yield* h.llm.serve(steps({ reviewer: [["hold", {}]] }))
+        const a = outputSessionID((yield* h.call("call-a")).metadata)
+        const b = outputSessionID((yield* h.call("call-b")).metadata)
+        const first = yield* hold.next
+        const waiting = first === a ? b : a
+        expect(yield* hold.none).toBe(true)
+
+        yield* h.jobs.cancel(waiting)
+        yield* h.execution.awaitIdle(waiting)
+        const c = outputSessionID((yield* h.call("call-c")).metadata)
+        yield* hold.release(first)
+        expect(yield* hold.next).toBe(c)
+        yield* hold.release(c)
+        yield* h.sessions.wait(c)
+        expect(yield* hold.none).toBe(true)
+        expect(yield* h.sessions.messages({ sessionID: waiting, type: "assistant" })).toEqual([])
+      }),
+    30_000,
+  )
+
+  e2e.live(
+    "a subagent holding its parent's only slot can run its own subagents",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness({
+          config: { experimental: { subagent_depth: 2, subagent_concurrency: 1 } },
+        })
+        const hold = yield* holding(h)
+        yield* h.llm.serve(
+          steps({
+            reviewer: [
+              [SubagentTool.name, { agent: "fallback", description: "grandchild", prompt: "review the grandchild" }],
+              ["hold", {}],
+            ],
+            fallback: [["hold", {}]],
+          }),
+        )
+        const child = outputSessionID((yield* h.call("call-child")).metadata)
+
+        // The child waits in hold, still holding the parent's only slot, until its own subagent has started.
+        const entered = [yield* hold.next, yield* hold.next]
+        expect(entered).toContain(child)
+        const grandchild = entered.find((sessionID) => sessionID !== child)!
+        expect(yield* h.sessions.get(grandchild)).toMatchObject({ parentID: child })
+        yield* hold.release(grandchild)
+        yield* hold.release(child)
+        yield* waitForReports(h, h.parent.id, 1)
+      }),
     30_000,
   )
 })

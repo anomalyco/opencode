@@ -3,6 +3,7 @@ export * as SessionExecution from "./execution.js"
 import { Cause, Context, Effect, Exit, Layer } from "effect"
 import { Bus } from "../bus.js"
 import { CodeModeJob } from "../codemode/job.js"
+import { Config } from "../config.js"
 import { Database } from "../database/database.js"
 import { Job } from "../job.js"
 import { Instance } from "../instance/service.js"
@@ -10,6 +11,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionEvent } from "./event.js"
 import { SessionInbox } from "./inbox.js"
 import { SubagentReport } from "./execution/subagent-report.js"
+import { SubagentSlots } from "./subagent-slots.js"
 import { SessionRunCoordinator } from "./run-coordinator.js"
 import { SessionRunner } from "./runner/index.js"
 import { SessionSchema } from "./schema.js"
@@ -149,6 +151,20 @@ export const layer = Layer.effect(
         Reloaded: (result) => drain(sessionID, result.at, promotable),
       })
     })
+    const slots = SubagentSlots.make()
+    // Every way a child Session runs (the subagent tool, Code Mode agent() and workers, subtask
+    // commands, automations) drains here, so this is the one place to cap how many run at once.
+    const capped = Effect.fnUntraced(function* (
+      sessionID: SessionSchema.ID,
+      effect: Effect.Effect<void, SessionRunner.RunError>,
+    ): Effect.fn.Return<void, SessionRunner.RunError> {
+      const session = yield* store.get(sessionID)
+      if (!session?.parentID) return yield* effect
+      const entries = yield* Config.Service.use((config) => config.entries()).pipe(instances.provide(session))
+      const limit = Config.latest(entries, "experimental")?.subagent_concurrency
+      if (limit === undefined) return yield* effect
+      return yield* slots(session.parentID, limit, effect)
+    })
     const coordinator = yield* SessionRunCoordinator.make<SessionSchema.ID, SessionRunner.RunError, InterruptReason>({
       started: (sessionID) =>
         reportLifecycle(
@@ -166,7 +182,10 @@ export const layer = Layer.effect(
           }),
         ),
       drain: (sessionID, force, promotable, continued) =>
-        drain(sessionID, continued ? { _tag: "Continue", step: 1 } : { _tag: "Fresh", forced: force }, promotable),
+        capped(
+          sessionID,
+          drain(sessionID, continued ? { _tag: "Continue", step: 1 } : { _tag: "Fresh", forced: force }, promotable),
+        ),
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
         reportLifecycle(
