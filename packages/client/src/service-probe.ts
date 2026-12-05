@@ -1,7 +1,7 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
 import type { DiscoverOptions, Endpoint, Info } from "./service.js"
-import { defaultEnsureTiming } from "./service-timing.js"
+import { defaultEnsureTiming, type EnsureTiming } from "./service-timing.js"
 import { matchesVersion } from "./service-version.js"
 
 // Shared by the Effect and Promise clients. Keep this module free of Effect so the
@@ -49,6 +49,44 @@ export function same(left: Info, right: Info) {
   return left.id === right.id && left.version === right.version && left.url === right.url && left.pid === right.pid
 }
 
+/**
+ * Decides when a registered owner whose probes keep timing out may be replaced. Only a live process
+ * that stays silent for a continuous `unresponsiveAfter` is: a dead one has nothing to stop, and a
+ * busy, booting or just-resumed one answers again. The window runs on the monotonic clock and
+ * restarts after a gap longer than one probe, since then this client was suspended, not the owner.
+ */
+export function silence(timing: EnsureTiming) {
+  let current: { readonly info: Info; readonly since: number; readonly last: number } | undefined
+  return {
+    /** A live owner is being given time to answer, so no attempt should compete for its port. */
+    waiting: () => current !== undefined,
+    /** Record one probe of the registered owner. Returns whether it has been silent for the whole window. */
+    observe(info: Info | undefined, timedOut: boolean, now = performance.now()) {
+      if (info === undefined || !timedOut || !alive(info.pid)) {
+        current = undefined
+        return false
+      }
+      current =
+        current !== undefined && same(current.info, info) && now - current.last <= timing.requestTimeout + 1_000
+          ? { ...current, last: now }
+          : { info, since: now, last: now }
+      if (now - current.since < timing.unresponsiveAfter) return false
+      current = undefined
+      return true
+    },
+  }
+}
+
+// EPERM means the process exists but belongs to someone else.
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "EPERM"
+  }
+}
+
 /** Ask a registered owner for its health and classify the answer. */
 export async function probeResult(info: Info, timeout = defaultEnsureTiming.requestTimeout) {
   const endpoint = {
@@ -56,7 +94,14 @@ export async function probeResult(info: Info, timeout = defaultEnsureTiming.requ
     auth: info.password === undefined ? undefined : { type: "basic", username: "opencode", password: info.password },
   } satisfies Endpoint
   const signal = AbortSignal.timeout(timeout)
-  const result = await fetch(new URL("/api/info", info.url), { headers: headers(endpoint), signal })
+  // Use a fresh connection: after a resume a pooled socket can be dead without the client knowing,
+  // and a probe sent on it times out without reaching the service. Bun opens a new connection for
+  // `keepalive: false`; Node ignores it but never pools a socket that sent `connection: close`.
+  const result = await fetch(new URL("/api/info", info.url), {
+    headers: { ...headers(endpoint), connection: "close" },
+    keepalive: false,
+    signal,
+  })
     .then(async (response) => ({
       response,
       body: response.status === 404 ? undefined : ((await response.json()) as unknown),
