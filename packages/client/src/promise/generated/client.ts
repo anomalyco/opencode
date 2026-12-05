@@ -95,6 +95,10 @@ import type {
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
+  ExperimentalSessionContextUsageInput,
+  ExperimentalSessionContextUsageOutput,
+  ExperimentalSessionContextRawInput,
+  ExperimentalSessionContextRawOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -1183,6 +1187,30 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        contextUsage: (input: ExperimentalSessionContextUsageInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionContextUsageOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/context/usage`,
+              query: { topItems: input["topItems"], includeText: input["includeText"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 500],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        contextRaw: (input: ExperimentalSessionContextRawInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionContextRawOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/context/raw`,
+              query: { includePrompt: input["includePrompt"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 500],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
         instructions: {
           entry: {
             list: (input: ExperimentalSessionInstructionsEntryListInput, requestOptions?: RequestOptions) =>

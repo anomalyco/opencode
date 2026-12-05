@@ -155,6 +155,63 @@ export type SessionStatsToolUsage = {
 
 export type SessionStatsActivity = { date: string; steps: number }
 
+export type SessionContextUsageCacheTokens = { input: number; read: number; write: number }
+
+export type SessionContextUsageReconcile =
+  | { kind: "no_request" }
+  | { kind: "under"; unattributed: number }
+  | { kind: "tolerance"; overPct: number; scale: number }
+  | { kind: "drift"; overPct: number; scale: number }
+  | { kind: "mismatch"; overPct: number }
+
+export type SessionContextUsageMediaDim = { width: number; height: number; mime: string }
+
+export type SessionContextUsagePromptSource = "live" | "estimated"
+
+export type SessionContextUsagePromptPart = {
+  label: string
+  source: string
+  chars: number
+  tokens: number
+  text?: string
+}
+
+export type SessionContextUsageBucketID =
+  | "codemode"
+  | "files"
+  | "shell"
+  | "agents"
+  | "media"
+  | "compaction"
+  | "notices"
+  | "skills"
+  | "agents_global"
+  | "agents_local"
+  | "mcp"
+  | "cm_catalog"
+  | "baseline"
+  | "reasoning"
+  | "chat"
+
+export type SessionContextUsageBucketGroup = "session" | "setup"
+
+export type SessionContextUsageMeasurement = "provider" | "delta" | "estimated"
+
+export type SessionContextUsageBucketMeta = {
+  inTok?: number
+  outTok?: number
+  pureCount?: number
+  mixedCount?: number
+  indexCount?: number
+  loadedCount?: number
+  updateCount?: number
+  rendered?: boolean
+}
+
+export type SessionContextUsageRawSlot = "system" | "tools" | "messages"
+
+export type SessionContextUsageRawRole = "system" | "tools" | "user" | "assistant" | "tool"
+
 export type InstructionEntryKey = string
 
 export type EventID = string
@@ -530,6 +587,33 @@ export type SessionMessageCompactionRunning = {
   summary: string
 }
 
+export type SessionContextUsageItemRef = {
+  kind:
+    | "system_base"
+    | "tools"
+    | "instruction"
+    | "instruction_agent"
+    | "instruction_mcp"
+    | "instruction_skill"
+    | "instruction_codemode"
+    | "instruction_reference"
+    | "message"
+    | "user_skill"
+    | "assistant_text"
+    | "reasoning"
+    | "tool"
+    | "compaction_summary"
+    | "compaction_kept"
+    | "compaction_recent"
+    | "compaction_native"
+  messageID?: SessionMessageID
+  partID?: string
+  toolName?: string
+  source?: string
+  index?: number
+  name?: string
+}
+
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }
 
 export type SessionGenerateResponse = { data: { text: string; tokens: TokenUsageInfo; cost: MoneyUSD } }
@@ -745,6 +829,48 @@ export type SessionStatsTools =
   | { mode: "none" }
   | { mode: "summary"; totals: SessionStatsToolTotals }
   | { mode: "detail"; totals: SessionStatsToolTotals; usage: Array<SessionStatsToolUsage> }
+
+export type SessionContextUsageCache = {
+  lastPct: number
+  sessionPct: number
+  last: SessionContextUsageCacheTokens
+  session: SessionContextUsageCacheTokens
+  misses: number
+  steps: number
+}
+
+export type SessionContextUsageMedia = {
+  count: number
+  bytes: number
+  measuredTokens: number
+  measuredCount: number
+  dims: Array<SessionContextUsageMediaDim>
+}
+
+export type SessionContextUsagePrompt = {
+  available: boolean
+  source: SessionContextUsagePromptSource
+  systemChars: number
+  systemTokens: number
+  toolChars: number
+  toolTokens: number
+  toolCount: number
+  system: Array<SessionContextUsagePromptPart>
+  tools: Array<SessionContextUsagePromptPart>
+}
+
+export type SessionContextUsageStep = {
+  index: number
+  messageID: SessionMessageID
+  prompt: number
+  delta: number
+  cacheRead: number
+  cachePct: number
+  modelSwitched: boolean
+  afterCompaction: boolean
+  primaryCat: SessionContextUsageBucketID
+  label: string
+}
 
 export type InstructionEntryInfo = { key: InstructionEntryKey; value: JsonValue }
 
@@ -1250,6 +1376,16 @@ export type SessionMessageCompactionCompleted = {
 
 export type SessionStatsModelUsage = { model: ModelRef; steps: number; tokens: TokenUsageInfo; cost: MoneyUSD }
 
+export type SessionContextUsageWindow = {
+  measured: number
+  limit?: number
+  compactionTrigger?: number
+  reserve?: number
+  lastOutput: number
+  lastReasoning: number
+  model?: ModelRef
+}
+
 export type ProviderSettings = {
   timeout?: number | false
   headerTimeout?: number | false
@@ -1292,6 +1428,32 @@ export type ModelVariant = {
 export type PermissionRuleset = Array<PermissionRule>
 
 export type AutomationActionPrompt = { type: "prompt"; prompt: string; to: AutomationTarget }
+
+export type SessionContextUsageBucketItem = {
+  id: string
+  label: string
+  detail?: string
+  tokens: number
+  inTok?: number
+  outTok?: number
+  step?: number
+  ref?: SessionContextUsageItemRef
+}
+
+export type SessionContextUsageRawPart = {
+  index: number
+  slot: SessionContextUsageRawSlot
+  wire: string
+  role: SessionContextUsageRawRole
+  category: SessionContextUsageBucketID
+  title: string
+  chars: number
+  tokens: number
+  offsetTokens: number
+  meta?: string
+  ref?: SessionContextUsageItemRef
+  text?: string
+}
 
 export type UsageLimitsBudget = {
   id: string
@@ -2931,6 +3093,29 @@ export type ConfigEntry =
 
 export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
 
+export type SessionContextUsageBucket = {
+  id: SessionContextUsageBucketID
+  group: SessionContextUsageBucketGroup
+  tokens: number
+  shareUsed: number
+  count: number
+  measured: SessionContextUsageMeasurement
+  meta?: SessionContextUsageBucketMeta
+  items: Array<SessionContextUsageBucketItem>
+}
+
+export type SessionContextUsageRawInfo = {
+  sessionID: SessionID
+  throughSeq: number
+  source: SessionContextUsagePromptSource
+  model?: ModelRef
+  measuredPrompt: number
+  messageCount: number
+  totalChars: number
+  totalEstimatedTokens: number
+  parts: Array<SessionContextUsageRawPart>
+}
+
 export type UsageLimitsInfo = {
   workspace: { id: string; name?: string; usageURL: string }
   go?: UsageLimitsGo
@@ -3060,6 +3245,22 @@ export type AutomationInfo = {
   running?: boolean
   state?: JsonValue
   time: { created: number; updated: number }
+}
+
+export type SessionContextUsageInfo = {
+  sessionID: SessionID
+  throughSeq: number
+  compacted: boolean
+  compactionCount: number
+  window: SessionContextUsageWindow
+  cache: SessionContextUsageCache
+  reconcile: SessionContextUsageReconcile
+  reasoningNativeBytes: number
+  reasoningDroppedOnTurn: boolean
+  media: SessionContextUsageMedia
+  prompt: SessionContextUsagePrompt
+  buckets: Array<SessionContextUsageBucket>
+  steps: Array<SessionContextUsageStep>
 }
 
 export type SessionInboxInfo = SessionInboxUser | SessionInboxSynthetic | SessionInboxCompaction | SessionInboxMove
@@ -4298,6 +4499,21 @@ export type ExperimentalSessionSkillOutput = void
 export type ExperimentalSessionWaitInput = { readonly sessionID: string }
 
 export type ExperimentalSessionWaitOutput = void
+
+export type ExperimentalSessionContextUsageInput = {
+  readonly sessionID: string
+  readonly topItems?: number | undefined
+  readonly includeText?: boolean | undefined
+}
+
+export type ExperimentalSessionContextUsageOutput = { data: SessionContextUsageInfo }["data"]
+
+export type ExperimentalSessionContextRawInput = {
+  readonly sessionID: string
+  readonly includePrompt?: boolean | undefined
+}
+
+export type ExperimentalSessionContextRawOutput = { data: SessionContextUsageRawInfo }["data"]
 
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: string }
 

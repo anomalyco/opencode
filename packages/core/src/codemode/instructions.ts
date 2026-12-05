@@ -152,7 +152,7 @@ function fit(
 }
 
 const key = Instructions.Key.make("core/codemode")
-const codec = Schema.toCodecJson(CodeModeCatalog.Summary)
+export const codec = Schema.toCodecJson(CodeModeCatalog.Summary)
 
 export const make = (inventory?: CodeModeCatalog.Inventory): Instructions.List => {
   const catalog = inventory === undefined ? Instructions.removed : CodeModeCatalog.summarize(inventory)

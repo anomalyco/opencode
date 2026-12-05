@@ -43,6 +43,21 @@ import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
 import { ThinkingSignature } from "./thinking-signature.js"
 
+/** Canonical render order matching `Instructions.combine` in `SessionContext.select`. */
+export const INSTRUCTION_SOURCE_ORDER: ReadonlyArray<string> = [
+  "core/codemode",
+  "core/codemode-agents",
+  "core/mcp-guidance",
+  "core/reference-guidance",
+  "core/skill-guidance",
+  "core/machines/v2",
+  "core/instructions",
+  "core/date",
+  "core/environment",
+  "core/cwd-instructions",
+  "core/agent",
+]
+
 export interface Selection {
   readonly session: SessionSchema.Info
   readonly agent: Agent.Selection & { readonly info: Agent.Info }
