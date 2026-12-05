@@ -47,7 +47,7 @@ export function createRequestQueue(input: {
   // Call the browser fetch unbound; `input.fetch(...)` would make `this` the options object.
   const base = input.fetch
   const now = input.now ?? Date.now
-  const log = input.log ?? ((message, data) => console.warn(`[server-request-queue] ${message}`, data))
+  const log = input.log ?? ((message, data) => console.warn(`[server-request-queue] ${message}`, JSON.stringify(data)))
   let queue = createRequestQueueState()
   let watcher: ReturnType<typeof setTimeout> | undefined
   // Callers suspended until their queued request gets a slot, and the controllers of requests in flight.
