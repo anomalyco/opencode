@@ -598,7 +598,7 @@ impl App {
         let files = server.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let home = (!self.home.is_empty()).then(|| (*self.home).clone());
-        self.composer_ext.attach.markdown.set_fetch(
+        self.composer_ext.attach.store.markdown.set_fetch(
             std::sync::Arc::new(move |directory: &str, path: &str| {
                 // A machine's file is on no disk here, local server or not.
                 if opencode_kit::machine_path::is_machine_path(path) {

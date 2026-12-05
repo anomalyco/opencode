@@ -134,7 +134,7 @@ const SUBAGENT_KEYS: &[Trigger] = &[replay(subagent_open), Trigger { key: 's', l
 const IMAGE_KEYS: &[Trigger] = &[
     replay(images_open),
     Trigger { key: 'o', label: "Open the first image", run: view_image },
-    Trigger { key: 'z', label: "Zoom in", run: |s, tx| s.composer_ext.attach.zoom.zoom_in(tx) },
+    Trigger { key: 'z', label: "Zoom in", run: |s, tx| s.composer_ext.attach.store.zoom.zoom_in(tx) },
     Trigger { key: 'e', label: "Escape", run: |_, tx| tx.press(rune::Key::Escape) },
 ];
 const JUMP_KEYS: &[Trigger] = &[
@@ -629,7 +629,7 @@ fn pictures() -> &'static [Attachment] {
 
 /// A reply's markdown picture reads from the storybook, never a server or the web.
 pub(crate) fn serve_pictures(w: &App) {
-    w.composer_ext.attach.markdown.set_fetch(
+    w.composer_ext.attach.store.markdown.set_fetch(
         Arc::new(|_: &str, path: &str| if path == REPLY_PICTURE { Ok(reply_picture().to_vec()) } else { Err("not in the storybook".into()) }),
         Arc::new(|_: &str| Err("offline".into())),
     );
@@ -679,7 +679,7 @@ fn images_open(s: &mut App, tx: &mut Play<App>) {
         tx.animated();
     });
     tx.after(1.6, view_image);
-    tx.after(2.6, |s, tx| s.composer_ext.attach.zoom.zoom_in(tx));
+    tx.after(2.6, |s, tx| s.composer_ext.attach.store.zoom.zoom_in(tx));
     tx.after(3.6, |_, tx| tx.press(rune::Key::Escape));
     tx.after(3.8, |_, tx| tx.press(rune::Key::Escape));
 }

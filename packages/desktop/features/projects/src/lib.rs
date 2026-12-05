@@ -17,13 +17,14 @@ pub mod sidebar;
 
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
 use opencode_kit::client::{DEFAULT_SERVER, Write};
 use opencode_kit::model::{LocationInfo, Project, ProjectIcon, SessionInfo};
 use opencode_kit::path;
 use opencode_kit::servers::ServerKey;
-use rune::Tx;
+use rune::{Tracked, Tx};
 use serde_json::{Map, Value, json};
 
 pub use host::{
@@ -36,10 +37,9 @@ use host::storage_update_host;
 /// Overlay stack identifier for the remote directory picker dialog (`opencode_kernel::OverlayStack`).
 pub const REMOTE_PICKER_OVERLAY_ID: &str = "dialog.remote_picker";
 
+/// Window-scoped project/sidebar UI state (everything except per-server `used` project IDs).
 #[derive(Default)]
-pub struct ProjectsState {
-    /// Projects this client has opened or used, most recent first.
-    pub used: Vec<String>,
+pub struct ProjectsInner {
     /// Whether Home's compact project filter popover is open.
     pub home_menu_open: bool,
     /// The narrow Home's projects dropdown's width: its popover takes it (`sameWidth`).
@@ -59,16 +59,43 @@ pub struct ProjectsState {
     pub recent: sidebar::Recent,
 }
 
+/// Per-server `used` project IDs and window-scoped sidebar/Home project state, split into two
+/// [`Tracked`] cells so per-server checkout swaps trade `used` with `std::mem::swap` without
+/// bumping window-scoped UI state.
+#[derive(Default)]
+pub struct ProjectsState {
+    /// Projects this client has opened or used, most recent first.
+    pub used: Tracked<Vec<String>>,
+    state: Tracked<ProjectsInner>,
+}
+
+impl Deref for ProjectsState {
+    type Target = ProjectsInner;
+    #[inline]
+    fn deref(&self) -> &ProjectsInner {
+        &self.state
+    }
+}
+
+impl DerefMut for ProjectsState {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut ProjectsInner {
+        &mut self.state
+    }
+}
+
 impl ProjectsState {
-    /// Hash of the fields read by [`home::sync`] (`used`, `organize_order`, `organize_expanded`),
-    /// so Home's sync stamp does not churn when per-server swaps restore identical values.
+    /// Untracked hash of the fields read by [`home::sync`] (`used`, `organize_order`,
+    /// `organize_expanded`), so Home's sync stamp does not churn when per-server swaps restore
+    /// identical values.
     pub fn home_sync_stamp(&self) -> u64 {
         let mut h = DefaultHasher::new();
-        self.used.hash(&mut h);
-        self.organize_order.hash(&mut h);
-        self.organize_expanded.len().hash(&mut h);
+        let st = Tracked::untracked(&self.state);
+        Tracked::untracked(&self.used).hash(&mut h);
+        st.organize_order.hash(&mut h);
+        st.organize_expanded.len().hash(&mut h);
         let mut expanded_xor = 0u64;
-        for k in &self.organize_expanded {
+        for k in &st.organize_expanded {
             let mut eh = DefaultHasher::new();
             k.hash(&mut eh);
             expanded_xor ^= eh.finish();
@@ -198,7 +225,7 @@ pub fn init_used_projects(host: &mut dyn ProjectsHost, saved: Option<Vec<String>
             }
         }
     }
-    host.project_state_mut().used = used;
+    *host.project_state_mut().used = used;
 }
 
 /// Marks project `id` as used most recently by this client and saves the list in live mode.
@@ -210,7 +237,7 @@ pub fn touch_project(host: &mut dyn ProjectsHost, id: &str) {
     if let Some(p) = host.projects_mut().iter_mut().find(|p| p.id == id) {
         p.active = p.active.max(now);
     }
-    let used = &mut host.project_state_mut().used;
+    let used = &mut *host.project_state_mut().used;
     used.retain(|x| x != id);
     used.insert(0, id.to_owned());
     save_used_projects(host);
@@ -224,7 +251,7 @@ pub fn save_used_projects(host: &mut dyn ProjectsHost) {
         return;
     }
     let scope = used_projects_scope(host, &base);
-    let ids = host.project_state().used.clone();
+    let ids = host.project_state().used.to_vec();
     storage_update_host(host, home::GLOBAL, "server", |m| {
         let used = m.entry("usedProjectIDs").or_insert_with(|| Value::Object(Map::new()));
         if let Some(used) = used.as_object_mut() {

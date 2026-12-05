@@ -341,7 +341,7 @@ impl Feature<App> for ComposerInputFeature {
             .after("session_menu.poll_delete");
         builder.schedule(crate::tick::stage::REACT_PANELS, "composer_input.attach", |s, _, _| {
             if s.composer_ext.attach.poll() {
-                rune::Tracked::touch(&s.composer_ext.attach);
+                rune::Tracked::touch(&s.composer_ext.attach.store);
                 true
             } else {
                 false

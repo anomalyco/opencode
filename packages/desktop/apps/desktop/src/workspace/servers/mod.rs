@@ -6,6 +6,7 @@
 //! window. Add server and Edit server are [`dialog`], over [`machine`].
 
 pub mod dialog;
+mod half;
 pub mod health;
 pub mod indicator;
 pub mod machine;

@@ -56,22 +56,52 @@ pub struct ServerData {
     session_search: crate::switcher::search_index::SessionSearch,
 }
 
+/// Trades every field of `ServerData` with `App`'s disjoint fields in place. Exhaustive
+/// destructuring keeps [`ServerData::swap`] and [`swap_local`] in sync at compile time.
+macro_rules! swap_with_app {
+    ($data:expr, $app:expr) => {{
+        let ServerData {
+            recent_page, recent_reload, projects, sessions, transcripts, transcript_edits,
+            running, stops, requests, pending, inboxes, unsent, session_search,
+        } = $data;
+        std::mem::swap(recent_page, &mut $app.recent_page);
+        std::mem::swap(recent_reload, &mut $app.recent_reload);
+        std::mem::swap(projects, &mut $app.projects);
+        std::mem::swap(sessions, &mut $app.sessions);
+        std::mem::swap(transcripts, &mut $app.transcripts);
+        std::mem::swap(transcript_edits, &mut $app.transcript_edits);
+        std::mem::swap(running, &mut $app.running);
+        std::mem::swap(stops, &mut $app.stops);
+        std::mem::swap(requests, &mut $app.requests);
+        std::mem::swap(pending, &mut $app.pending);
+        std::mem::swap(inboxes, &mut $app.inboxes);
+        std::mem::swap(unsent, &mut $app.unsent);
+        std::mem::swap(session_search, &mut $app.session_search);
+    }};
+}
+
 impl ServerData {
     /// Trades places with the window's fields: no copies, no allocations, no writes.
     fn swap(&mut self, s: &mut App) {
-        std::mem::swap(&mut self.recent_page, &mut s.recent_page);
-        std::mem::swap(&mut self.recent_reload, &mut s.recent_reload);
-        std::mem::swap(&mut self.projects, &mut s.projects);
-        std::mem::swap(&mut self.sessions, &mut s.sessions);
-        std::mem::swap(&mut self.transcripts, &mut s.transcripts);
-        std::mem::swap(&mut self.transcript_edits, &mut s.transcript_edits);
-        std::mem::swap(&mut self.running, &mut s.running);
-        std::mem::swap(&mut self.stops, &mut s.stops);
-        std::mem::swap(&mut self.requests, &mut s.requests);
-        std::mem::swap(&mut self.pending, &mut s.pending);
-        std::mem::swap(&mut self.inboxes, &mut s.inboxes);
-        std::mem::swap(&mut self.unsent, &mut s.unsent);
-        std::mem::swap(&mut self.session_search, &mut s.session_search);
+        swap_with_app!(self, s);
+    }
+
+    /// Bumps all whole `Tracked` cells in `self` on a permanent switch away from an unjoined server.
+    fn touch_tracked(&self) {
+        let ServerData {
+            recent_page, recent_reload: _, projects, sessions, transcripts, transcript_edits: _,
+            running, stops, requests, pending, inboxes, unsent, session_search: _,
+        } = self;
+        Tracked::touch(recent_page);
+        Tracked::touch(projects);
+        Tracked::touch(sessions);
+        Tracked::touch(transcripts);
+        Tracked::touch(running);
+        Tracked::touch(stops);
+        Tracked::touch(requests);
+        Tracked::touch(pending);
+        Tracked::touch(inboxes);
+        Tracked::touch(unsent);
     }
 
     /// The window's fields, which it no longer holds.
@@ -232,14 +262,17 @@ pub struct Link {
     token: u64,
     edit: Edit,
     /// What the window read of the server before it joined the peer, while it works against
-    /// another server (`servers::runtime`).
-    local: ServerData,
+    /// another server (`servers::runtime`). Wrapped in `RefCell` so [`stash`] / [`unstash`] swap
+    /// whole `Tracked` cells in place via `Tracked::untracked(&s.store)` without bumping `s.store`
+    /// or allocating/dropping fresh `Tracked` cell IDs.
+    local: RefCell<ServerData>,
 }
 
 impl Link {
     /// User message ids in transcripts held locally before joining a peer (plus inbox items).
     pub(crate) fn local_user_message_ids(&self) -> Vec<String> {
-        self.local
+        let local = self.local.borrow();
+        local
             .transcripts
             .values()
             .flat_map(|t| t.messages.iter())
@@ -247,7 +280,7 @@ impl Link {
                 opencode_kit::model::Message::User { id, .. } => Some(id.clone()),
                 _ => None,
             })
-            .chain(self.local.inboxes.values().flat_map(|i| i.items.iter().map(|it| it.id.clone())))
+            .chain(local.inboxes.values().flat_map(|i| i.items.iter().map(|it| it.id.clone())))
             .collect()
     }
 
@@ -273,7 +306,7 @@ impl Link {
                 let vault = peer.vault.borrow();
                 if vault.at == At::Home { hash_data(&vault.data) } else { 0 }
             }
-            None => hash_data(&self.local),
+            None => hash_data(&self.local.borrow()),
         }
     }
 
@@ -285,7 +318,14 @@ impl Link {
                 let vault = peer.vault.borrow();
                 vault.at == At::Home && vault.data.sessions.iter().any(|s| s.id == sid)
             }
-            None => self.local.sessions.iter().any(|s| s.id == sid),
+            None => self.local.borrow().sessions.iter().any(|s| s.id == sid),
+        }
+    }
+
+    /// Bumps stashed local `Tracked` cells when permanently switching away from an unjoined server.
+    pub(crate) fn touch_local(&self) {
+        if self.peer.is_none() {
+            self.local.borrow().touch_tracked();
         }
     }
 }
@@ -301,19 +341,26 @@ fn next_token() -> u64 {
     })
 }
 
+/// Trades `App`'s disjoint server-data fields with an unjoined `Link`'s reusable `local` cells in
+/// place (mirroring `Vault::data` for joined peers): allocates and drops zero `Tracked` cell IDs
+/// and avoids taking `DerefMut` on `s.store`.
+fn swap_local(s: &mut App) {
+    let link = Tracked::untracked(&s.store);
+    if link.peer.is_some() {
+        return;
+    }
+    let mut local = link.local.borrow_mut();
+    swap_with_app!(&mut *local, s);
+}
+
 /// The window's half of a server it hasn't joined is put away: what it read goes with the half.
 pub fn stash(s: &mut App) {
-    if s.store.peer.is_none() {
-        s.store.local = ServerData::take(s);
-    }
+    swap_local(s);
 }
 
 /// The window's half of a server it hasn't joined comes back, with what it read.
 pub fn unstash(s: &mut App) {
-    if s.store.peer.is_none() {
-        let mut local = std::mem::take(&mut s.store.local);
-        local.swap(s);
-    }
+    swap_local(s);
 }
 
 /// A new member of `peer` for a window's half that has read nothing of its own yet: the copy is
@@ -324,7 +371,7 @@ pub fn member(peer: Rc<ServerPeer>, wake: Option<rune::Waker>) -> Link {
         peer.wakers.lock().unwrap_or_else(|e| e.into_inner()).push((token, w.clone()));
     }
     peer.members.borrow_mut().push(Member { token, wake, heard: VecDeque::new(), view: View::Current });
-    Link { peer: Some(peer), token, edit: Edit::Clean, local: ServerData::default() }
+    Link { peer: Some(peer), token, edit: Edit::Clean, local: RefCell::default() }
 }
 
 /// `App::turn_scope`: the window's turn starts, with its server's copy in its fields.
@@ -424,7 +471,7 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
         peer.wakers.lock().unwrap_or_else(|e| e.into_inner()).push((token, w.clone()));
     }
     peer.members.borrow_mut().push(Member { token, wake, heard: VecDeque::new(), view: View::Current });
-    **s.store = Link { peer: Some(peer), token, edit: Edit::Dirty, local: ServerData::default() };
+    **s.store = Link { peer: Some(peer), token, edit: Edit::Dirty, local: RefCell::default() };
 }
 
 /// What a window has read of its server and can show without it: its projects, sessions and

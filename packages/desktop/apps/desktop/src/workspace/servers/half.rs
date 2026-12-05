@@ -1,0 +1,251 @@
+//! Per-server window half ([`Half`]) and split reactive checkout container ([`Checkout`]).
+//!
+//! `Checkout` keeps the active/parked swap cursor (`slot`) separate from `state: Tracked<CheckoutState>`
+//! so temporary `with_server` checkouts never bump `s.checkout`'s reactive version, while permanent
+//! switches (`enter`, `switch`), listing refits, `bind`, `moved`, `boot`, and real `snaps` changes do.
+
+#![forbid(unsafe_code)]
+
+use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
+use std::sync::mpsc::Receiver;
+
+use opencode_kit::client::Incoming;
+use opencode_kit::model::Project;
+use opencode_kit::servers::ServerKey;
+use rune::Tracked;
+use rune::machine::Attempt;
+
+use super::snap::{self, Snap};
+use crate::windows::peer;
+use crate::{App, Source, TabStatus};
+
+/// Which listing of its server a window's half connects to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Listing {
+    /// Made before its server was listed: the app's own at launch, a tab's server not listed
+    /// yet. The first listing with its address takes it over.
+    #[default]
+    Unlisted,
+    /// The controller's attempt it connects to; another attempt is a new connection.
+    Listed(Attempt),
+}
+
+/// What ties a window's half to its server's listing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Meta {
+    pub(super) listing: Listing,
+    pub(super) base: String,
+    pub(super) auth: Option<String>,
+}
+
+#[inline]
+fn swap_tracked<T>(a: &mut Tracked<T>, b: &mut Tracked<T>) {
+    std::mem::swap(a, b);
+}
+
+/// A window's own part of one server, checked out while working against it. The nine fields that
+/// match a whole `Tracked` cell on `App` (or its split inner cells) keep their own `Tracked`
+/// wrappers (like `ServerData`) so temporary `with_server` swaps preserve `(id, version)`.
+#[derive(Default)]
+pub struct Half {
+    pub(super) source: Tracked<Source>,
+    /// Its file reader, in-flight reads and cached pictures belong to this server.
+    pub(super) media: Tracked<crate::attachments::MediaStore>,
+    pub(super) inbox: Tracked<Option<Receiver<Incoming>>>,
+    pub(super) pages: Tracked<crate::session_pages::State>,
+    pub(super) opening: Tracked<Option<crate::session_pages::Opening>>,
+    pub(super) store: Tracked<Box<peer::Link>>,
+    pub(super) jobs: crate::jobs::Jobs,
+    pub(super) request_reads: Tracked<crate::session_status::RequestReads>,
+    pub(super) used: Tracked<Vec<String>>,
+    /// The server's models, providers and agents (the pickers' catalog).
+    pub(super) pickers: crate::pickers::Pickers,
+    /// Its folders' git branches (the inbox's, the new-session page's).
+    pub(super) branches: Tracked<crate::inbox_model::Branches>,
+}
+
+impl Half {
+    /// Trades places with the window's fields: no copies, and no `Tracked` version bumps on the
+    /// nine whole-cell fields (`source`, `media`, `inbox`, `pages`, `opening`, `store`,
+    /// `request_reads`, `used`, `branches`).
+    ///
+    /// Note: `jobs` and `pickers` remain partial-field swaps because their owning files
+    /// (`workspace/lifecycle/jobs.rs` and `crates/session-view/src/pickers/mod.rs`) are updated in
+    /// separate PRs.
+    pub(super) fn swap(&mut self, s: &mut App) {
+        swap_tracked(&mut self.source, &mut s.source);
+        swap_tracked(&mut self.media, &mut s.composer_ext.attach.store);
+        if Tracked::untracked(&s.composer_ext.attach.store).waker.is_none()
+            && let Some(wake) = Tracked::untracked(&s.waker).as_ref()
+        {
+            s.composer_ext.attach.store.set_waker(wake.clone());
+        }
+        swap_tracked(&mut self.inbox, &mut s.inbox);
+        swap_tracked(&mut self.pages, &mut s.pages);
+        swap_tracked(&mut self.opening, &mut s.opening);
+        swap_tracked(&mut self.store, &mut s.store);
+        self.jobs.swap_server(&mut s.jobs);
+        swap_tracked(&mut self.request_reads, &mut s.request_reads);
+        swap_tracked(&mut self.used, &mut s.project_state.used);
+        swap_tracked(&mut self.branches, &mut s.sidebar_inbox.branches);
+        self.pickers.swap_server_catalog(&mut s.composer_ext.pickers);
+    }
+
+    /// Bumps swapped-out whole `Tracked` cells on a permanent switch (`enter`, `switch`) so view
+    /// `region`s that read the previous server rebuild. Also bumps stashed local `ServerData` cells
+    /// when the previous server was unjoined.
+    pub(super) fn touch_tracked(&self) {
+        Tracked::touch(&self.source);
+        Tracked::touch(&self.media);
+        Tracked::touch(&self.inbox);
+        Tracked::touch(&self.pages);
+        Tracked::touch(&self.opening);
+        Tracked::touch(&self.store);
+        Tracked::untracked(&self.store).touch_local();
+        Tracked::touch(&self.request_reads);
+        Tracked::touch(&self.used);
+        Tracked::touch(&self.branches);
+    }
+}
+
+/// How far the window's start is: its servers' first reads wait for its first frame
+/// (`on_ready`) in a windowed run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Boot {
+    #[default]
+    Before,
+    Ready,
+}
+
+/// Non-tracked active/parked checkout cursor mutated during temporary `with_server` checkouts
+/// without bumping [`Checkout::state`].
+pub(super) struct CheckoutSlot {
+    pub(super) active: ServerKey,
+    pub(super) meta: Meta,
+    pub(super) parked: Vec<(ServerKey, Meta, Half)>,
+}
+
+/// Reactive checkout state observed by views, `runtime::active`, and memoization stamps.
+#[derive(Default)]
+pub struct CheckoutState {
+    /// Each tab's mark and project on a server the window isn't checked out on, as of its last
+    /// checkout; of a draft's tab, its project alone.
+    pub(super) snaps: HashMap<(ServerKey, String), Snap>,
+    pub(super) snap_stamps: snap::Stamps,
+    pub boot: Boot,
+    pub(super) synced: u64,
+}
+
+/// A window's servers: the one checked out into its fields, and its halves of the others.
+///
+/// Split into `slot` (non-tracked swap cursor) and `state` (`Tracked<CheckoutState>`) so temporary
+/// `with_server` checkouts keep `state`'s version untouched while permanent switches, `refit`,
+/// `bind`, `moved`, `boot`, and real `snaps` changes bump it.
+pub struct Checkout {
+    pub(super) slot: CheckoutSlot,
+    pub(super) state: Tracked<CheckoutState>,
+}
+
+impl Default for Checkout {
+    fn default() -> Self {
+        Checkout {
+            slot: CheckoutSlot { active: ServerKey::sidecar(), meta: Meta::default(), parked: Vec::new() },
+            state: Tracked::default(),
+        }
+    }
+}
+
+impl Deref for Checkout {
+    type Target = CheckoutState;
+    #[inline]
+    fn deref(&self) -> &CheckoutState {
+        &self.state
+    }
+}
+
+impl DerefMut for Checkout {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut CheckoutState {
+        &mut self.state
+    }
+}
+
+impl Checkout {
+    /// Underlying reactive cell for stamps keying on checkout `(id, version)`.
+    #[inline]
+    pub fn tracked(&self) -> &Tracked<CheckoutState> {
+        &self.state
+    }
+
+    /// Reactive version of this checkout (unchanged across temporary `with_server` swaps).
+    #[inline]
+    pub fn version(&self) -> u64 {
+        Tracked::version(&self.state)
+    }
+
+    #[inline]
+    pub(super) fn touch(&self) {
+        Tracked::touch(&self.state);
+    }
+
+    #[inline]
+    pub(super) fn state_untracked(&self) -> &CheckoutState {
+        Tracked::untracked(&self.state)
+    }
+
+    pub(crate) fn read_menu(&self, server: &ServerKey, id: &str) -> Option<bool> {
+        self.state.snaps.get(&(server.clone(), id.to_owned()))?.read_menu
+    }
+
+    /// Tab `id`'s mark on `server`, as of when the window last worked against it.
+    pub fn snap(&self, server: &ServerKey, id: &str) -> Option<TabStatus> {
+        self.state.snaps.get(&(server.clone(), id.to_owned())).and_then(|s| s.status)
+    }
+
+    /// Tab `id`'s project on `server` (its session's, else its folder's), as of when the window
+    /// last worked against it.
+    pub fn project(&self, server: &ServerKey, id: &str) -> Option<&Project> {
+        self.state.snaps.get(&(server.clone(), id.to_owned())).and_then(|s| s.project.as_ref())
+    }
+
+    /// Whether `server` had tab `id`'s session when the window last worked against it.
+    pub fn known(&self, server: &ServerKey, id: &str) -> bool {
+        self.state.snaps.get(&(server.clone(), id.to_owned())).is_some_and(|s| s.known)
+    }
+
+    /// Every server the window has a half of, the checked-out one first.
+    pub fn keys(&self) -> Vec<ServerKey> {
+        let _ = &*self.state;
+        self.keys_untracked()
+    }
+
+    pub(super) fn keys_untracked(&self) -> Vec<ServerKey> {
+        std::iter::once(self.slot.active.clone()).chain(self.slot.parked.iter().map(|(k, ..)| k.clone())).collect()
+    }
+
+    /// Untracked version stamp of the active checkout key and every parked server's Home-visible
+    /// data (`used` project IDs and `projects`/`sessions`/`recent_page` `Tracked` versions).
+    pub(crate) fn home_data_stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.slot.active.hash(&mut h);
+        self.state_untracked().synced.hash(&mut h);
+        self.slot.parked.len().hash(&mut h);
+        // `swap_to` rotates `self.slot.parked` on every `with_server`, so combine entries order-independently.
+        let mut parked_xor = 0u64;
+        for (key, meta, half) in &self.slot.parked {
+            let mut eh = std::collections::hash_map::DefaultHasher::new();
+            (
+                key,
+                &meta.base,
+                Tracked::untracked(&half.used),
+                Tracked::untracked(&half.store).home_data_stamp(),
+            )
+                .hash(&mut eh);
+            parked_xor ^= eh.finish();
+        }
+        parked_xor.hash(&mut h);
+        h.finish()
+    }
+}

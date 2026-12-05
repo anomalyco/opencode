@@ -215,7 +215,7 @@ impl App {
         if archived && self.sidebar_inbox.shown.as_ref().is_some_and(|(k, _)| k == &current) {
             return;
         }
-        if Tracked::untracked(&self.sidebar_inbox)
+        if self.sidebar_inbox.state_untracked()
             .shown
             .as_ref()
             .is_none_or(|(k, ks)| *k != current || *ks != keys)

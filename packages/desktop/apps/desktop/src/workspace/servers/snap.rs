@@ -117,18 +117,18 @@ pub(super) fn tab_stamp(s: &App) -> TabSnapStamp {
 }
 
 fn inbox_stamp(s: &App, tab: TabSnapStamp) -> InboxSnapStamp {
-    let inbox = Tracked::untracked(&s.sidebar_inbox);
+    let inbox = s.sidebar_inbox.state_untracked();
     InboxSnapStamp {
         tab,
         recent_page: cell(&s.recent_page),
         servers_ver: super::runtime::version(),
-        branches: inbox.branches.version(),
+        branches: Tracked::untracked(&s.sidebar_inbox.branches).version(),
         asked_len: inbox.asked.len(),
     }
 }
 
 fn record_inbox_snap(s: &App, key: &ServerKey, tab: TabSnapStamp) {
-    let stamps = &Tracked::untracked(&s.checkout).snap_stamps.inbox;
+    let stamps = &s.checkout.state_untracked().snap_stamps.inbox;
     if s.tab_layout() == TabLayout::Inbox {
         stamps.borrow_mut().insert(key.clone(), inbox_stamp(s, tab));
     } else {
@@ -142,7 +142,7 @@ fn record_inbox_snap(s: &App, key: &ServerKey, tab: TabSnapStamp) {
 /// Notes the marks of the checked-out server's tabs, and their titles, for while it isn't.
 /// Skips rebuilding tab snapshots when every tracked input matches the last [`TabSnapStamp`].
 pub(super) fn snap(s: &mut App) {
-    let key = Tracked::untracked(&s.checkout).active.clone();
+    let key = s.checkout.slot.active.clone();
     let (_, _, cur_tab) = refresh_tabs(s, &key, tab_stamp(s));
     crate::inbox_model::snap(s);
     record_inbox_snap(s, &key, cur_tab);
@@ -156,21 +156,22 @@ pub(super) fn snap_background(
     s: &mut App,
     key: &ServerKey,
     before_tab: TabSnapStamp,
-    before_inbox: CellVer,
+    before_inbox: (CellVer, CellVer),
     redraw: bool,
 ) -> bool {
     let after_tab = tab_stamp(s);
     let (tabs_stale, tabs_changed, cur_tab) = refresh_tabs(s, key, after_tab);
     if s.tab_layout() == TabLayout::Inbox {
         let cur_inbox = inbox_stamp(s, cur_tab);
+        let after_inbox = (cell(s.sidebar_inbox.state_tracked()), cell(&s.sidebar_inbox.branches));
         let inbox_stale = cur_inbox.asked_len != 0
-            || Tracked::untracked(&s.checkout).snap_stamps.inbox.borrow().get(key) != Some(&cur_inbox);
-        if redraw || tabs_stale || before_tab != after_tab || before_inbox != cell(&s.sidebar_inbox) || inbox_stale {
+            || s.checkout.state_untracked().snap_stamps.inbox.borrow().get(key) != Some(&cur_inbox);
+        if redraw || tabs_stale || before_tab != after_tab || before_inbox != after_inbox || inbox_stale {
             crate::inbox_model::snap(s);
             record_inbox_snap(s, key, cur_tab);
         }
     } else {
-        let mut map = Tracked::untracked(&s.checkout).snap_stamps.inbox.borrow_mut();
+        let mut map = s.checkout.state_untracked().snap_stamps.inbox.borrow_mut();
         if !map.is_empty() {
             map.remove(key);
         }
@@ -179,12 +180,12 @@ pub(super) fn snap_background(
 }
 
 fn refresh_tabs(s: &mut App, key: &ServerKey, stamp: TabSnapStamp) -> (bool, bool, TabSnapStamp) {
-    if Tracked::untracked(&s.checkout).snap_stamps.tabs.borrow().get(key) == Some(&stamp) {
+    if s.checkout.state_untracked().snap_stamps.tabs.borrow().get(key) == Some(&stamp) {
         return (false, false, stamp);
     }
     let diff = snap_tabs(s, key);
     let updated = tab_stamp(s);
-    Tracked::untracked(&s.checkout).snap_stamps.tabs.borrow_mut().insert(key.clone(), updated);
+    s.checkout.state_untracked().snap_stamps.tabs.borrow_mut().insert(key.clone(), updated);
     (true, diff, updated)
 }
 
@@ -235,9 +236,9 @@ fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
 
 fn upsert_snap(s: &mut App, key: &ServerKey, id: String, next: Snap) -> bool {
     let snap_key = (key.clone(), id);
-    if Tracked::untracked(&s.checkout).snaps.get(&snap_key) == Some(&next) {
+    if s.checkout.state_untracked().snaps.get(&snap_key) == Some(&next) {
         return false;
     }
-    s.checkout.snaps.insert(snap_key, next);
+    s.checkout.state.snaps.insert(snap_key, next);
     true
 }

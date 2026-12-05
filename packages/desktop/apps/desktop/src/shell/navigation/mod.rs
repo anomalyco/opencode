@@ -36,6 +36,7 @@ struct NavCacheStamp {
     pending: CellVer,
     inboxes: CellVer,
     sidebar_inbox: CellVer,
+    sidebar_inbox_branches: CellVer,
     recent_page: CellVer,
     tabs: CellVer,
     route: CellVer,
@@ -173,7 +174,7 @@ pub fn cached_view(s: &App) -> (std::rc::Rc<view_model::ViewInput>, std::rc::Rc<
         || restore_ref.shown.as_deref().is_some_and(|sh| s.tabs.iter().any(|t| t.is_draft() && t.id == sh));
     let draft_composer = shown_draft.then(|| [
         tracked(&s.composer),
-        tracked(&s.composer_ext.attach),
+        tracked(s.composer_ext.attach.queue_tracked()),
         slot(s, &crate::quote::QUOTE),
     ]);
     let stamp = NavCacheStamp {
@@ -184,12 +185,13 @@ pub fn cached_view(s: &App) -> (std::rc::Rc<view_model::ViewInput>, std::rc::Rc<
         requests: tracked(&s.requests),
         pending: tracked(&s.pending),
         inboxes: tracked(&s.inboxes),
-        sidebar_inbox: tracked(&s.sidebar_inbox),
+        sidebar_inbox: tracked(s.sidebar_inbox.state_tracked()),
+        sidebar_inbox_branches: tracked(&s.sidebar_inbox.branches),
         recent_page: tracked(&s.recent_page),
         tabs: tracked(&s.tabs),
         route: tracked(&s.route),
         settings: tracked(&s.settings),
-        checkout: tracked(&s.checkout),
+        checkout: tracked(s.checkout.tracked()),
         plugins: tracked(&s.plugins),
         new_nav: slot(s, &NEW_NAV),
         pins: slot(s, &crate::tabs::pins::PINS),

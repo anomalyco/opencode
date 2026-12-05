@@ -247,7 +247,7 @@ fn inputs(s: &App) -> u64 {
         Tracked::version(&s.sessions),
         Tracked::version(&s.projects),
         Tracked::version(&s.settings),
-        Tracked::version(&s.checkout),
+        s.checkout.version(),
         s.kernel.slots.version(&pins::PINS),
         crate::servers::runtime::version(),
     )

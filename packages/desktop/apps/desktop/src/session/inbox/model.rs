@@ -328,10 +328,35 @@ impl App {
     }
 }
 
-/// The inbox's own state: when requests were asked, the list's height for the shelf's cap, and
-/// the rows' branches.
+/// The inbox's own state split into two `Tracked` cells: per-server `branches` (traded via
+/// `swap_tracked` during `servers::runtime::Half::swap`) and window-scoped `state`.
 #[derive(Default)]
 pub struct SidebarInbox {
+    pub branches: rune::Tracked<Branches>,
+    state: rune::Tracked<SidebarInboxState>,
+}
+
+impl SidebarInbox {
+    #[inline]
+    pub(crate) fn state_tracked(&self) -> &rune::Tracked<SidebarInboxState> { &self.state }
+    #[inline]
+    pub(crate) fn state_untracked(&self) -> &SidebarInboxState { rune::Tracked::untracked(&self.state) }
+}
+
+impl std::ops::Deref for SidebarInbox {
+    type Target = SidebarInboxState;
+    #[inline]
+    fn deref(&self) -> &SidebarInboxState { &self.state }
+}
+
+impl std::ops::DerefMut for SidebarInbox {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut SidebarInboxState { &mut self.state }
+}
+
+/// Window-scoped inbox state (everything except per-server git `branches`).
+#[derive(Default)]
+pub struct SidebarInboxState {
     /// Wall-clock ms each open request arrived, by request id: a snapshot's requests have no
     /// time, live ones age from their event.
     pub asked: HashMap<String, i64>,
@@ -345,7 +370,6 @@ pub struct SidebarInbox {
     pub(crate) archives: HashMap<ServerKey, Archive>,
     /// The archives and unarchives sent and not answered yet.
     pub(crate) moves: super::moves::Moves,
-    pub branches: Branches,
     /// The root sessions of each server the window isn't checked out on, in listing order, as of
     /// its last checkout (`snap`).
     pub(super) servers: Vec<(ServerKey, Vec<Row>)>,
@@ -473,7 +497,7 @@ impl ArchivedFetch {
 pub use super::branches::Branches;
 use super::branches::{BRANCH_RETRY_DELAY, BRANCH_RETRY_LIMIT, BRANCH_RETRY_MAX_DELAY};
 
-impl SidebarInbox {
+impl SidebarInboxState {
     /// What of the other servers' rows a row's place depends on (`inbox_order`).
     pub(crate) fn other_servers_hash(&self, h: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
@@ -547,7 +571,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         Vec::new()
     };
     if s.tab_layout() != TabLayout::Inbox {
-        rune::Tracked::untracked(&s.sidebar_inbox).tick_wake.set(TickWake::Idle);
+        s.sidebar_inbox.state_untracked().tick_wake.set(TickWake::Idle);
         let archived = needs_archived(s) && load_archived(s, now, tx);
         if draft_dir.is_none() && hovered.is_none() && revealed.is_empty() { return archived; }
         return archived | sync_branches(s, draft_dir, hovered.into_iter().chain(revealed), now, tx);
@@ -583,7 +607,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     let next_due_ms = (tick + 1) * step;
-    let wake_cell = &rune::Tracked::untracked(&s.sidebar_inbox).tick_wake;
+    let wake_cell = &s.sidebar_inbox.state_untracked().tick_wake;
     if !matches!(wake_cell.get(), TickWake::Armed { due_ms, due_clock } if due_clock > now + 1e-6 && due_ms <= next_due_ms) {
         let wait_ms = (next_due_ms - *s.now_ms).max(1) as u64;
         wake_cell.set(TickWake::Armed { due_ms: next_due_ms, due_clock: now + wait_ms as f64 / 1000.0 });

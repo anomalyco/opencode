@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use opencode_kit::client::{PathAttachment, Server, UploadError};
-use opencode_kit::model::Attachment;
-use rune::Tx;
+use opencode_kit::model::{Attachment, Transcript};
 use rune::machine::{Attempt, Effects, Seq};
+use rune::{Tracked, Tx, Waker};
 
 pub use opencode_runtime::ContextFile;
 pub use reply_image::add_reply_image;
@@ -48,12 +48,8 @@ impl Default for UploadRunner {
     }
 }
 
-/// Composer attachment queue, remote upload runner, file dropzone state, optimistic prompt echoes,
-/// and shared [`MediaStore`].
-///
-/// Defaults `C` to the canonical [`ContextFile`] (`opencode_runtime::ContextFile`) shared with
-/// `opencode-feature-restore`.
-pub struct Attach<C = ContextFile> {
+/// Window-scoped composer attachment queue, remote upload runner, dropzone, and prompt echoes.
+pub struct AttachQueue<C = ContextFile> {
     /// Waiting in the composer for the next send, inline.
     pub files: Vec<Attachment>,
     /// Waiting in the composer for the next send, by path on the server.
@@ -67,13 +63,11 @@ pub struct Attach<C = ContextFile> {
     pub drop: crate::dropzone::Dropzone,
     /// Prompts shown before the server's copy: (session, local id, text).
     pub echoes: Vec<(String, String, String)>,
-    /// Shared image cache, `media:` ref fetcher, and active viewer state.
-    pub store: MediaStore,
 }
 
-impl<C> Default for Attach<C> {
+impl<C> Default for AttachQueue<C> {
     fn default() -> Self {
-        Attach {
+        AttachQueue {
             files: Vec::new(),
             paths: Vec::new(),
             context: Vec::new(),
@@ -81,21 +75,39 @@ impl<C> Default for Attach<C> {
             runner: UploadRunner::default(),
             drop: Default::default(),
             echoes: Vec::new(),
-            store: MediaStore::default(),
         }
     }
 }
 
+/// Composer attachment queue and per-server [`MediaStore`], split into two [`Tracked`] cells so
+/// per-server checkout swaps trade [`Self::store`] with `std::mem::swap` without bumping queue state.
+///
+/// Defaults `C` to the canonical [`ContextFile`] (`opencode_runtime::ContextFile`) shared with
+/// `opencode-feature-restore`.
+pub struct Attach<C = ContextFile> {
+    state: Tracked<AttachQueue<C>>,
+    /// Shared image cache, `media:` ref fetcher, and active viewer state.
+    pub store: Tracked<MediaStore>,
+}
+
+impl<C> Default for Attach<C> {
+    fn default() -> Self {
+        Attach { state: Tracked::new(AttachQueue::default()), store: Tracked::default() }
+    }
+}
+
 impl<C> Deref for Attach<C> {
-    type Target = MediaStore;
+    type Target = AttachQueue<C>;
+    #[inline]
     fn deref(&self) -> &Self::Target {
-        &self.store
+        &self.state
     }
 }
 
 impl<C> DerefMut for Attach<C> {
+    #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.store
+        &mut self.state
     }
 }
 
@@ -152,28 +164,66 @@ impl<C> Attach<C> {
         push_unique(&mut self.files, a)
     }
 
+    /// Underlying reactive cell for the window-scoped composer queue fields.
+    #[inline]
+    pub fn queue_tracked(&self) -> &Tracked<AttachQueue<C>> {
+        &self.state
+    }
+
+    /// Forwards [`MediaStore::set_waker`] to [`Self::store`].
+    pub fn set_waker(&mut self, waker: Waker) {
+        self.store.set_waker(waker);
+    }
+
+    /// Forwards [`MediaStore::set_fetch`] to [`Self::store`].
+    pub fn set_fetch(&mut self, fetch: session_view::images::Fetch) {
+        self.store.set_fetch(fetch);
+    }
+
+    /// Forwards [`MediaStore::poll`] to [`Self::store`].
+    pub fn poll(&self) -> bool {
+        self.store.poll()
+    }
+
+    /// Forwards [`MediaStore::fixture_media`] to [`Self::store`].
+    pub fn fixture_media(&self, hash: &str, bytes: Option<Vec<u8>>) {
+        self.store.fixture_media(hash, bytes);
+    }
+
+    /// Forwards [`MediaStore::transcript_ready`] to [`Self::store`].
+    pub fn transcript_ready(&self, t: &Transcript) -> bool {
+        self.store.transcript_ready(t)
+    }
+
+    /// Forwards [`MediaStore::adopt`] to [`Self::store`].
+    pub fn adopt(&self, prepared: &[PreparedImage]) {
+        self.store.adopt(prepared);
+    }
+
     /// Read-only non-generic projection for [`AttachmentsHost::attach_ref`].
     pub fn as_ref_parts(&self) -> AttachRef<'_> {
+        let q = &*self.state;
         AttachRef {
-            files: &self.files,
-            paths: &self.paths,
-            uploads: &self.uploads,
-            drop: self.drop,
+            files: &q.files,
+            paths: &q.paths,
+            uploads: &q.uploads,
+            drop: q.drop,
             store: &self.store,
-            runner: &self.runner,
+            runner: &q.runner,
         }
     }
 
     /// Mutable non-generic projection for [`AttachmentsHost::attach_mut`].
     pub fn as_mut_parts(&mut self) -> AttachMut<'_> {
+        let q = &mut *self.state;
         AttachMut {
-            files: &mut self.files,
-            paths: &mut self.paths,
-            uploads: &mut self.uploads,
-            drop: &mut self.drop,
-            echoes: &mut self.echoes,
+            files: &mut q.files,
+            paths: &mut q.paths,
+            uploads: &mut q.uploads,
+            drop: &mut q.drop,
+            echoes: &mut q.echoes,
             store: &mut self.store,
-            runner: &mut self.runner,
+            runner: &mut q.runner,
         }
     }
 }

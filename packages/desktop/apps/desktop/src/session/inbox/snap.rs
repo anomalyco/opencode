@@ -118,7 +118,7 @@ fn hash_archived(list: &[SessionInfo]) -> u64 {
 }
 
 fn snap_stamp(s: &App, key: &ServerKey) -> SnapStamp {
-    let inbox = Tracked::untracked(&s.sidebar_inbox);
+    let inbox = s.sidebar_inbox.state_untracked();
     let archived: &[SessionInfo] = inbox.archives.get(key).map_or(&[], |a| a.list.as_slice());
     SnapStamp {
         sessions: cell(&s.sessions),
@@ -134,7 +134,7 @@ fn snap_stamp(s: &App, key: &ServerKey) -> SnapStamp {
         menus: slot(s, &crate::session_menu::MENUS),
         project_sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
         unread_gen: crate::session_menu::unread::current_generation(),
-        branches: inbox.branches.version(),
+        branches: Tracked::untracked(&s.sidebar_inbox.branches).version(),
         asked_hash: hash_asked(&inbox.asked),
         archived_hash: hash_archived(archived),
         servers_ver: crate::servers::runtime::version(),
@@ -149,7 +149,7 @@ pub fn snap(s: &mut App) {
     }
     let key = crate::servers::runtime::active(s).clone();
     let stamp = snap_stamp(s, &key);
-    if Tracked::untracked(&s.sidebar_inbox).snap_stamps.get(&key) == Some(&stamp) {
+    if s.sidebar_inbox.state_untracked().snap_stamps.get(&key) == Some(&stamp) {
         return;
     }
     let mut rows: Vec<Row> = {
@@ -168,11 +168,12 @@ pub fn snap(s: &mut App) {
             })
             .collect()
     };
-    let inbox = &mut *s.sidebar_inbox;
-    inbox.branches.observe(&key, rows.iter().map(|r| r.session.directory.clone()));
+    let branches = &mut s.sidebar_inbox.branches;
+    branches.observe(&key, rows.iter().map(|r| r.session.directory.clone()));
     for r in &mut rows {
-        r.branch = inbox.branches.get(&key, &r.session.directory).map(str::to_owned);
+        r.branch = branches.get(&key, &r.session.directory).map(str::to_owned);
     }
+    let inbox = &mut *s.sidebar_inbox;
     let mut pushed = false;
     match inbox.servers.iter_mut().find(|(k, _)| *k == key) {
         Some((_, list)) => {

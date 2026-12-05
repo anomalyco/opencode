@@ -111,7 +111,7 @@ pub struct AppearanceState {
 #[derive(Default)]
 pub struct ComposerExt {
     /// The composer's images, and sent prompts waiting on the server's copy.
-    pub attach: rune::Tracked<Box<attachments::Attach>>,
+    pub attach: Box<attachments::Attach>,
     pub pickers: rune::Tracked<Box<pickers::Pickers>>,
     /// What the window's toasts offer back (`undo`).
     pub undos: rune::Tracked<undo::Undos>,

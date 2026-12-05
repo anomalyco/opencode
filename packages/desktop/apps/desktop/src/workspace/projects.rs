@@ -224,13 +224,13 @@ impl ProjectsHost for App {
             (Tracked::id(&self.projects), Tracked::version(&self.projects)),
             (Tracked::id(&self.sessions), Tracked::version(&self.sessions)),
             (Tracked::id(&self.recent_page), Tracked::version(&self.recent_page)),
-            Tracked::untracked(&self.project_state).home_sync_stamp(),
+            self.project_state.home_sync_stamp(),
             Tracked::untracked(&self.launch).connected_stamp(),
             (
                 self.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE),
                 self.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
             ),
-            Tracked::untracked(&self.checkout).home_data_stamp(),
+            self.checkout.home_data_stamp(),
         )
             .hash(&mut h);
         h.finish()

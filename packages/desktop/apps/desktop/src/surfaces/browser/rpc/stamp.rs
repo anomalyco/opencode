@@ -98,7 +98,7 @@ pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState, server_base: &str
     ReconcileStamp {
         rpc_ver: app.kernel.slots.version(&BROWSER_RPC),
         source: cell(&app.source),
-        checkout: cell(&app.checkout),
+        checkout: cell(app.checkout.tracked()),
         starts: cell(&app.queue.starts),
         tabs: cell(&app.tabs),
         route: cell(&app.route),
@@ -117,7 +117,7 @@ pub(super) fn tabs_sync_stamp(app: &App, rpc_ver: u64) -> TabsSyncStamp {
         rpc_ver,
         browser: cell(&app.workspace_panes.browser),
         side_ver: app.kernel.slots.version(&crate::panels::SIDE),
-        checkout: cell(&app.checkout),
+        checkout: cell(app.checkout.tracked()),
         tabs: cell(&app.tabs),
         route: cell(&app.route),
         sessions: cell(&app.sessions),
