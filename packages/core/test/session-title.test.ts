@@ -42,6 +42,8 @@ let requests: LLMRequest[] = []
 let selectedSmall: Model.Info | undefined
 let selectedPrimary: Model.Info | undefined
 let selections: Array<Session.Info["model"]> = []
+let primaryCost: Model.Info["cost"] = []
+let smallOptions: Array<{ readonly free?: boolean } | undefined> = []
 const model = LanguageModel.make({
   id: "title-model",
   provider: "test",
@@ -94,7 +96,7 @@ const models = Layer.mock(SessionRunnerModel.Service)({
     return Effect.succeed(
       SessionRunnerModel.resolved(session.model?.id === "title-small" ? smallModel : model, {
         capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
-        cost,
+        cost: session.model?.id === "title-small" ? cost : primaryCost,
         limit: { context: 200_000, output: 32_000 },
         variant: session.model?.variant,
       }),
@@ -102,7 +104,10 @@ const models = Layer.mock(SessionRunnerModel.Service)({
   },
 })
 const smallModels = Layer.mock(Model.Service, {
-  small: () => Effect.succeed(selectedSmall),
+  small: (_providerID, options) => {
+    smallOptions.push(options)
+    return Effect.succeed(selectedSmall)
+  },
   get: (_providerID, modelID) => Effect.succeed(modelID === selectedPrimary?.id ? selectedPrimary : undefined),
 })
 const it = testEffect(
@@ -187,6 +192,8 @@ beforeEach(() => {
   selectedSmall = undefined
   selectedPrimary = undefined
   selections = []
+  primaryCost = cost
+  smallOptions = []
   titleStream = successfulTitle
 })
 
@@ -223,6 +230,7 @@ it.effect("generates a title from the sole user message and renames the session"
       "x-opencode-client": "opencode",
     })
     expect(requests[0]?.affinity).toBe(sessionID)
+    expect(requests[0]?.maxTokens).toBe(2_048)
     expect(requests[0]?.tools).toEqual([])
     expect(requests[0]?.system.map((part) => part.text)).toEqual(["You are a title generator."])
     expect(JSON.stringify(requests[0]?.messages)).toContain("Help me debug the failing build")
@@ -351,6 +359,24 @@ it.effect("uses a small model from the primary provider", () =>
     expect((yield* store.get(sessionID))?.title).toBe("Generated Title")
   }),
 )
+
+for (const free of [false, true])
+  it.effect(
+    `asks for a ${free ? "free" : "priced"} small model when the session model is ${free ? "free" : "priced"}`,
+    () =>
+      Effect.gen(function* () {
+        if (free) primaryCost = []
+        yield* enableTitleAgent
+        const sessionID = Session.ID.make(`ses_title_small_free_${free}`)
+        yield* insertSession(sessionID)
+        yield* prompt(sessionID, "Name this session")
+
+        const title = yield* SessionTitle.Service
+        yield* title.generate(sessionID)
+
+        expect(smallOptions).toEqual([{ free }])
+      }),
+  )
 
 it.effect("falls back to the primary model when the small model fails", () =>
   Effect.gen(function* () {
@@ -658,14 +684,15 @@ for (const [prefix, stored] of [
   [95, `${"a".repeat(95)}😀...`],
   [96, `${"a".repeat(96)}...`],
 ] as const)
-  it.effect(`clips a long generated title without splitting an emoji after ${prefix} letters`, () =>
+  it.effect(`clips a long hook-provided title without splitting an emoji after ${prefix} letters`, () =>
     Effect.gen(function* () {
       yield* enableTitleAgent
-      titleStream = () =>
-        Stream.make(
-          StreamEvent.textDelta({ id: "title", text: `${"a".repeat(prefix)}😀${"b".repeat(20)}` }),
-          StreamEvent.finish({ reason: "stop" }),
-        )
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "title", (event) =>
+        Effect.sync(() => {
+          event.result = `${"a".repeat(prefix)}😀${"b".repeat(20)}`
+        }),
+      )
       const sessionID = Session.ID.make(`ses_title_emoji_${prefix}`)
       yield* insertSession(sessionID)
       yield* prompt(sessionID, "Name this session")
@@ -677,6 +704,55 @@ for (const [prefix, stored] of [
       expect((yield* store.get(sessionID))?.title).toBe(stored)
     }),
   )
+
+for (const [name, reply] of [
+  ["an answer over several lines", "Usually:\n\n- Commit if the work is done\n- Stash if it is not"],
+  [
+    "a reply longer than a title",
+    "No — I can't directly take over or attach to an external running session and move it into a native tab.",
+  ],
+] as const)
+  it.effect(`keeps the current title when the model replies with ${name}`, () =>
+    Effect.gen(function* () {
+      yield* enableTitleAgent
+      titleStream = () =>
+        Stream.make(StreamEvent.textDelta({ id: "title", text: reply }), StreamEvent.finish({ reason: "stop" }))
+      const sessionID = Session.ID.make(`ses_title_rejected_${name.length}`)
+      yield* insertSession(sessionID)
+      yield* prompt(sessionID, "should I commit or stash my changes first?")
+
+      const title = yield* SessionTitle.Service
+      yield* title.generate(sessionID)
+
+      const store = yield* SessionStore.Service
+      expect(requests).toHaveLength(1)
+      expect((yield* store.get(sessionID))?.title).toBeUndefined()
+    }),
+  )
+
+it.effect("tries the primary model when the small model replies with something other than a title", () =>
+  Effect.gen(function* () {
+    titleStream = () =>
+      requests.length === 1
+        ? Stream.make(
+            StreamEvent.textDelta({ id: "title", text: "Sure! Here is a title:\nCommit or stash changes" }),
+            StreamEvent.finish({ reason: "stop" }),
+          )
+        : successfulTitle()
+    selectedSmall = small
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_small_rejected")
+    yield* insertSession(sessionID)
+    yield* prompt(sessionID, "should I commit or stash my changes first?")
+
+    const title = yield* SessionTitle.Service
+    yield* title.generate(sessionID)
+
+    expect(requests.map((request) => String(request.model.id))).toEqual(["title-small", "title-model"])
+    const store = yield* SessionStore.Service
+    expect((yield* store.get(sessionID))?.title).toBe("Generated Title")
+  }),
+)
 
 it.effect("preserves the existing title when regeneration fails", () =>
   Effect.gen(function* () {

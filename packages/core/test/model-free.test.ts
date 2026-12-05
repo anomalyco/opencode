@@ -92,6 +92,37 @@ for (const flag of [undefined, "1"]) {
     )
 }
 
+it.effect("a free small model is chosen only from models without a price", () =>
+  Effect.gen(function* () {
+    const providers = yield* Provider.Service
+    const models = yield* Model.Service
+    const priced = [
+      {
+        input: Money.USDPerMillionTokens.make(0.1),
+        output: Money.USDPerMillionTokens.make(0.5),
+        cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
+      },
+    ]
+    const small = (id: string, family: string, cost: Model.Info["cost"]) =>
+      providers.transform((editor) => {
+        editor.update(other, () => {})
+        editor.models.update(other, Model.ID.make(id), (model) => {
+          model.family = Model.Family.make(family)
+          model.cost = [...cost]
+          model.capabilities = { ...model.capabilities, input: ["text"], output: ["text"] }
+        })
+      })
+    yield* small("luna", "gpt-luna", priced)
+    yield* small("bunny", "bunny", [])
+    expect((yield* models.small(other))?.id).toBe(Model.ID.make("luna"))
+    expect(yield* models.small(other, { free: true })).toBeUndefined()
+
+    yield* small("flash", "gemini-flash", [])
+    expect((yield* models.small(other))?.id).toBe(Model.ID.make("luna"))
+    expect((yield* models.small(other, { free: true }))?.id).toBe(Model.ID.make("flash"))
+  }).pipe(Effect.provide(layer)),
+)
+
 it.effect("a model's speeds are offered only while the model is", () =>
   Effect.gen(function* () {
     const providers = yield* Provider.Service
