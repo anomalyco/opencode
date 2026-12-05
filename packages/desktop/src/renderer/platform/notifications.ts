@@ -1,4 +1,5 @@
 import type { Platform } from "@opencode/app/desktop"
+import notificationIcon from "@opencode/ui/favicon/favicon-96x96-v3.png"
 import type { ElectronAPI } from "../api-types"
 
 type DesktopNotifyAPI = Pick<
@@ -46,7 +47,7 @@ export function createDesktopNotify(
 
       const notification = new Notification(title, {
         body: description ?? "",
-        icon: "https://opencode.ai/favicon-96x96-v3.png",
+        icon: notificationIcon,
         silent: true,
       })
 

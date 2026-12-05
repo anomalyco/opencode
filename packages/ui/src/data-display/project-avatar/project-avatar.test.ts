@@ -1,5 +1,6 @@
 import { createHash } from "crypto"
 import { describe, expect, test } from "bun:test"
+import opencodeLogo from "../../assets/favicon/favicon.svg"
 import { getProjectAvatarSource } from "./project-avatar"
 
 describe("getProjectAvatarSource", () => {
@@ -14,7 +15,9 @@ describe("getProjectAvatarSource", () => {
   test("recognizes the OpenCode repository by its remote-derived project ID", () => {
     const id = createHash("sha1").update("git-remote:github.com/anomalyco/opencode").digest("hex")
 
-    expect(getProjectAvatarSource(id)).toBe("https://opencode.ai/favicon.svg")
+    // The bundled logo, so the avatar also loads offline or where opencode.ai is blocked.
+    expect(getProjectAvatarSource(id)).toBe(opencodeLogo)
+    expect(getProjectAvatarSource(id)).not.toContain("opencode.ai")
     expect(getProjectAvatarSource(id, { override: "data:custom" })).toBe("data:custom")
     expect(getProjectAvatarSource(id, { color: "blue" })).toBeUndefined()
   })

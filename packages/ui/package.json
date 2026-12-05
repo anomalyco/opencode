@@ -30,6 +30,7 @@
     "src/assets/icons/file-types/*",
     "src/assets/fonts/*",
     "src/assets/audio/*",
+    "src/assets/favicon/*",
     "LICENSE"
   ],
   "exports": {
@@ -103,7 +104,8 @@
     "./icons/file-type-name": "./src/components/file-icons/choose-icon-name.ts",
     "./icons/app": "./src/components/app-icons/types.ts",
     "./fonts/*": "./src/assets/fonts/*",
-    "./audio/*": "./src/assets/audio/*"
+    "./audio/*": "./src/assets/audio/*",
+    "./favicon/*": "./src/assets/favicon/*"
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
