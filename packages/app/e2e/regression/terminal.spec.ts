@@ -220,6 +220,42 @@ test("New terminal from the command palette opens the terminal focused", async (
   await expect(terminalScreen(page, persistentPty.created[0]!.id).locator("textarea")).toBeFocused()
 })
 
+// Browsers keep Cmd+W, so the palette is how the web app closes a terminal.
+test("Close terminal from the command palette closes the selected terminal while one is open", async ({ page }) => {
+  const { persistentPty, editor } = await openSession(page, {
+    name: "Terminals",
+    persistentPty: {
+      initial: [
+        { id: "pty_build", sessionID: SESSION, title: "Build" },
+        { id: "pty_shell", sessionID: SESSION, title: "Shell" },
+      ],
+    },
+  })
+
+  await openSide(page)
+  await showTerminal(page, "Shell", "pty_shell")
+  await editor.click()
+  const palette = await searchPalette(page, "Close terminal")
+  await expect(palette.getByRole("option", { name: /^Close terminal/ })).toHaveAttribute("aria-selected", "true")
+  await palette.getByRole("combobox").press("Enter")
+
+  await expect(side(page).getByRole("tab", { name: "Shell", exact: true })).toHaveCount(0)
+  await expect(side(page).getByRole("tab", { name: "Build", exact: true })).toBeVisible()
+  expect(persistentPty.removed).toEqual(["pty_shell"])
+
+  await editor.click()
+  const again = await searchPalette(page, "Close terminal")
+  await expect(again.getByRole("option", { name: /^Close terminal/ })).toHaveAttribute("aria-selected", "true")
+  await again.getByRole("combobox").press("Enter")
+  await expect(side(page).getByRole("tab", { name: "Build", exact: true })).toHaveCount(0)
+  expect(persistentPty.removed).toEqual(["pty_shell", "pty_build"])
+
+  await editor.click()
+  const empty = await searchPalette(page, "terminal")
+  await expect(empty.getByRole("option", { name: /^New terminal/ })).toBeVisible()
+  await expect(empty.getByRole("option", { name: /^Close terminal/ })).toHaveCount(0)
+})
+
 test("a click into the composer while a new terminal is created keeps the focus there", async ({ page }) => {
   const { persistentPty, editor } = await openSession(page, { name: "Terminals", persistentPty: {} })
 
@@ -734,6 +770,17 @@ async function openSide(page: Page) {
 async function showTerminal(page: Page, title: string, ptyID: string) {
   await side(page).getByRole("tab", { name: title, exact: true }).click()
   await expect(terminalScreen(page, ptyID).locator("textarea")).toBeFocused()
+}
+
+async function searchPalette(page: Page, query: string) {
+  const mac = await page.evaluate(() => /(Mac|iPod|iPhone|iPad)/.test(navigator.platform))
+  await page.keyboard.press(mac ? "Meta+Shift+P" : "Control+Shift+P")
+  const palette = page.getByRole("dialog")
+  const input = palette.getByRole("combobox")
+  await expect(input).toBeFocused()
+  await input.fill(query)
+
+  return palette
 }
 
 function paneSize(frame: { cols: number; rows: number }) {
