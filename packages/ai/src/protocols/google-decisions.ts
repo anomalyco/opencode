@@ -167,8 +167,7 @@ export const protocol = DecisionRoute.protocol({
                 ),
                 ...ProviderShared.modalityUsage(data.usage.input_tokens_by_modality, undefined),
               }),
-        providerMetadata:
-          data.usage === undefined ? undefined : { [context.providerMetadataKey]: { usage: data.usage } },
+        native: data.usage === undefined ? undefined : { [context.metadataKey]: { usage: data.usage } },
       })
     }),
   },

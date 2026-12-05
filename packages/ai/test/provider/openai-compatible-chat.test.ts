@@ -538,7 +538,7 @@ describe("OpenAI-compatible Chat route", () => {
         inputTokens: undefined,
         outputTokens: undefined,
         totalTokens: undefined,
-        providerMetadata: {
+        native: {
           deepseek: {
             prompt_tokens: null,
             completion_tokens: null,
@@ -799,7 +799,7 @@ describe("OpenAI-compatible Chat route", () => {
       expect(response.reasoning).toBe("Read the readme first. Then the manifest.")
       expect(response.events.filter((event) => event.type === "reasoning-end")).toMatchObject([
         {
-          providerMetadata: {
+          native: {
             "github-copilot": { reasoningField: "reasoning_text", reasoningOpaque: "opaque-second" },
           },
         },
@@ -831,7 +831,7 @@ describe("OpenAI-compatible Chat route", () => {
 
       expect(response.reasoning).toBe("")
       expect(response.events.filter((event) => event.type === "reasoning-end")).toMatchObject([
-        { providerMetadata: { "github-copilot": { reasoningOpaque: "opaque-only" } } },
+        { native: { "github-copilot": { reasoningOpaque: "opaque-only" } } },
       ])
       const replay = yield* compileRequest(ai.request({ model: copilot, messages: [response.message] }))
       expect(replay.body.messages[0]).toEqual({

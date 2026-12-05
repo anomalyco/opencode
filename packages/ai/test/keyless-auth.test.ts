@@ -70,7 +70,7 @@ describe("apiKey: false", () => {
   })
 
   test("image models share the keyless auth", async () => {
-    const model = OpenAICompatible.openaiCompatible({ apiKey: false, baseURL: baseURL() }).model("gpt-image-2", {
+    const model = OpenAICompatible.openaiCompatible({ apiKey: false, baseURL: baseURL() }).image("gpt-image-2", {
       api: "openai-images",
     })
     const response = await ai.image.generate({ model, prompt: "a lighthouse" })

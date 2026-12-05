@@ -1,13 +1,13 @@
 import { Config } from "effect"
 import { ChatCompletions } from "../src/apis.js"
-import { routeOf, type DecisionModelRoute, type VideoRoute } from "../src/internal.js"
+import { routeOf } from "../src/media-model.js"
 import { Auth } from "../src/route/auth.js"
-import { DecisionModel, DecisionModelCompatibility } from "../src/decision.js"
+import { DecisionModel, DecisionModelCompatibility, type DecisionModelRoute } from "../src/decision.js"
 import { EmbeddingModel } from "../src/embedding.js"
 import type { ImageModel } from "../src/image.js"
 import type { SpeechModel } from "../src/speech.js"
 import type { TranscriptionModel } from "../src/transcription.js"
-import type { VideoModel } from "../src/video.js"
+import type { VideoModel, VideoRoute } from "../src/video.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { Provider } from "../src/provider.js"
 import * as Anthropic from "../src/providers/anthropic.js"
@@ -15,6 +15,7 @@ import * as Azure from "../src/providers/azure.js"
 import * as Google from "../src/providers/google.js"
 import * as GoogleVertex from "../src/providers/google-vertex.js"
 import * as OpenAI from "../src/providers/openai.js"
+import * as TypeSafeAI from "../src/providers/typesafe-ai.js"
 import type { LanguageModel } from "../src/schema/index.js"
 
 const configApiKey = Config.Redacted("OPENAI_API_KEY")
@@ -37,7 +38,7 @@ local().model("m", { api: "responses" })
 // @ts-expect-error apiKey only accepts string, Redacted<string>, Config<string | Redacted<string>>, or false.
 local({ apiKey: true })
 
-const image: ImageModel = OpenAI.openai().model("gpt-image-2", { api: "openai-images" })
+const image: ImageModel = OpenAI.openai().image("gpt-image-2", { api: "openai-images" })
 OpenAI.openai({ organization: "org", queryParams: { a: "b" } }).model("gpt-5.4", { api: "chat-completions" })
 
 OpenAI.model("gpt-5.4", { apiKey: "sk-test", reasoningEffort: "high" })
@@ -87,6 +88,10 @@ GoogleVertex.googleVertex().embedding("gemini-embedding-001", { api: "google-ver
 Anthropic.anthropic().video("model")
 // @ts-expect-error a language provider has no image accessor.
 local().image("m")
+// `model` exists only for a provider with a language API, like every other kind's accessor.
+TypeSafeAI.typesafeAI().decision("jev-latest") satisfies DecisionModel
+// @ts-expect-error a decision-only provider has no language models.
+TypeSafeAI.typesafeAI().model("jev-latest")
 // @ts-expect-error `api` names an API of the accessor's kind.
 OpenAI.openai().image("gpt-image-2", { api: "openai-speech" })
 // @ts-expect-error an image model is not a video model.

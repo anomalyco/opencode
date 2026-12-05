@@ -7,7 +7,7 @@ import { recordedTests } from "../recorded-test.js"
 
 const model = OpenAI.openai({
   apiKey: process.env.OPENAI_API_KEY ?? "fixture",
-}).model("gpt-image-1-mini", { api: "openai-images" })
+}).image("gpt-image-1-mini", { api: "openai-images" })
 
 const recorded = recordedTests({
   prefix: "openai-images",
@@ -30,7 +30,7 @@ describe("OpenAI Images recorded", () => {
       expect(response.images[0].mediaType).toBe("image/jpeg")
       expect(response.images[0].info).toEqual({ format: "jpeg", width: 1024, height: 1024 })
       expect((yield* response.images[0].bytes()).length).toBeGreaterThan(0)
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         openai: { outputFormat: "jpeg", size: "1024x1024", quality: "low", background: "opaque" },
       })
     }),
@@ -87,7 +87,7 @@ describe("OpenAI Images recorded", () => {
         outputTokens: expect.any(Number),
         image: { output: { tokens: expect.any(Number) } },
       })
-      expect(finish?.providerMetadata).toEqual({
+      expect(finish?.native).toEqual({
         openai: { outputFormat: "jpeg", size: "1024x1024", quality: "low", background: "opaque" },
       })
     }),

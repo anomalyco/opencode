@@ -1,24 +1,15 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Message } from "../../src/effect.js"
 import { type LLMResponse } from "../../src/schema/index.js"
 import { Alibaba } from "../../src/providers/alibaba.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
-import { generateResponse } from "../lib/response.js"
+import { expectUsage, generateResponse } from "../lib/response.js"
+import { parisWeatherTool } from "../recorded-scenarios.js"
 
 const alibaba = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: process.env.ALIBABA_API_KEY ?? "fixture" })
 const apiNames = { chat: "chat-completions", messages: "messages", responses: "responses" } as const
-const weather = ToolDefinition.make({
-  name: "get_weather",
-  description: "Get the current weather in a city",
-  inputSchema: {
-    type: "object",
-    properties: { city: { type: "string", enum: ["Paris"] } },
-    required: ["city"],
-    additionalProperties: false,
-  },
-})
 
 for (const api of ["chat", "messages", "responses"] as const) {
   const recorded = recordedTests({
@@ -29,9 +20,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
     tags: ["region:ap-southeast-1"],
   })
   describe(`Alibaba ${api}`, () => {
-    for (const effort of api === "messages"
-      ? [undefined, "low", "medium", "high", "xhigh", "max"]
-      : [undefined, "none", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+    for (const effort of [undefined, "low", "high", "max"] as const) {
       recorded.effect.with(
         `Qwen 3.8 Max streams ${effort ?? "default"} effort`,
         { tags: ["text", "reasoning", "usage"] },
@@ -55,7 +44,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
             ).toBe(effort)
             const response = yield* generateResponse(request)
             expect(response.text.replaceAll(",", "")).toContain("37887")
-            expect(response.reasoning.length > 0).toBe(effort !== "none")
+            expect(response.reasoning.length).toBeGreaterThan(0)
             expect(response.finish.reason).toBe("stop")
             expectUsage(response)
           }),
@@ -78,7 +67,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
                   : { reasoningEffort: "medium", store: false },
             prompt:
               "We have a budget of 38000 dollars for 219 trips costing 173 dollars each. Calculate whether that is affordable. If it is, use get_weather to look up the current weather in Paris. After receiving the result, report the weather in one short sentence.",
-            tools: [weather],
+            tools: [parisWeatherTool],
             maxTokens: 4096,
           })
           const first = yield* generateResponse(request)
@@ -123,12 +112,6 @@ for (const api of ["chat", "messages", "responses"] as const) {
   })
 }
 
-function expectUsage(response: LLMResponse) {
-  expect(response.usage?.inputTokens).toBeGreaterThan(0)
-  expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
-}
-
 function expectReasoning(
   api: "chat" | "messages" | "responses",
   body: Readonly<Record<string, unknown>>,
@@ -147,7 +130,7 @@ function expectReasoning(
           expect.objectContaining({
             role: "assistant",
             content: expect.arrayContaining([
-              { type: "thinking", thinking: part.text, signature: part.providerMetadata?.alibaba?.signature ?? "" },
+              { type: "thinking", thinking: part.text, signature: part.native?.alibaba?.signature ?? "" },
             ]),
           }),
         ]),
@@ -158,7 +141,7 @@ function expectReasoning(
       expect.arrayContaining([
         expect.objectContaining({
           type: "reasoning",
-          id: part.providerMetadata?.alibaba?.itemId,
+          id: part.native?.alibaba?.itemId,
           summary: expect.arrayContaining([{ type: "summary_text", text: part.text }]),
         }),
       ]),

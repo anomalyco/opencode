@@ -160,7 +160,7 @@ it.effect("Moonshot retains unsigned and signed Messages reasoning and projects 
           Message.assistant([
             ReasoningPart.make("Unsigned"),
             ReasoningPart.make("Signed", {
-              providerMetadata: { moonshot: { signature: "opaque-signature" } },
+              native: { moonshot: { signature: "opaque-signature" } },
             }),
           ]),
         ],

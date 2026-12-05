@@ -270,3 +270,36 @@ fn hides_onboarding_for_a_connected_integration_or_configured_provider() {
     assert!(!configured.contains("Getting started"), "{configured}");
     assert!(keyless.contains("Getting started"), "{keyless}");
 }
+
+// Quiet, the toggle keeps the sidebar's shown state in `layout`; a later change of `session.sidebar` must still win.
+#[test]
+fn quiet_the_last_toggle_or_sidebar_setting_wins() {
+    use opencode_tui::dialogs::settings;
+    let config = json!({ "animations": false, "experimental": { "quiet-chrome": true } });
+    let deps = Deps {
+        config: support::config(support::decode(&config.to_string())),
+        ..support::deps(Arc::new(Fake::new(|seen| support::base(seen, DIRECTORY))))
+    };
+    let h = support::mount(170, 30, deps);
+    h.wait_for("Getting started");
+    let (mut expected, mut configured, mut seed) = (true, "auto", 0x2545_f491_u32);
+    for step in 0..200 {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let action = if seed >> 16 & 1 == 0 {
+            h.dispatch("session.sidebar.toggle");
+            expected = !expected;
+            "toggle"
+        } else {
+            configured = if configured == "auto" { "hide" } else { "auto" };
+            settings::update(&h.tui, move |draft| {
+                settings::set_path(draft, &["session", "sidebar"], json!(configured))
+            });
+            // Wide enough to dock, `auto` shows it.
+            expected = configured == "auto";
+            configured
+        };
+        h.app.render();
+        let shown = h.app.text().contains("Getting started");
+        assert_eq!(shown, expected, "step {step}, after {action}:\n{}", h.app.text());
+    }
+}

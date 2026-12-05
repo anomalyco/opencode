@@ -1,11 +1,11 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
-import { type LLMResponse } from "../../src/schema/index.js"
+import { ai, StreamEvent, Message } from "../../src/effect.js"
 import { Moonshot } from "../../src/providers/moonshot.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
-import { generateResponse } from "../lib/response.js"
+import { expectUsage, generateResponse } from "../lib/response.js"
+import { parisWeatherTool } from "../recorded-scenarios.js"
 
 const apiKey = process.env.MOONSHOT_API_KEY ?? process.env.MOONSHOTAI_API_KEY ?? "fixture"
 const requires = [process.env.MOONSHOT_API_KEY ? "MOONSHOT_API_KEY" : "MOONSHOTAI_API_KEY"]
@@ -85,17 +85,6 @@ for (const item of [
   )
 }
 
-const weather = ToolDefinition.make({
-  name: "get_weather",
-  description: "Get the current weather in a city",
-  inputSchema: {
-    type: "object",
-    properties: { city: { type: "string", enum: ["Paris"] } },
-    required: ["city"],
-    additionalProperties: false,
-  },
-})
-
 for (const item of [
   { api: "chat", model: "kimi-k3", options: { reasoningEffort: "low" } },
   { api: "messages", model: "kimi-k3", options: { effort: "low" } },
@@ -114,7 +103,7 @@ for (const item of [
           model: Moonshot.moonshot({ apiKey, ...item.options }).model(item.model, { api: apiNames[item.api] }),
           prompt:
             "Use get_weather to look up the current weather in Paris. After receiving the result, report the weather in one short sentence.",
-          tools: [weather],
+          tools: [parisWeatherTool],
           maxTokens: 4096,
         })
         const first = yield* generateResponse(request)
@@ -150,7 +139,7 @@ for (const item of [
                     .map((part) => ({
                       type: "thinking",
                       thinking: part.text,
-                      signature: part.providerMetadata?.moonshot?.signature ?? "",
+                      signature: part.native?.moonshot?.signature ?? "",
                     })),
                 ),
               }),
@@ -186,10 +175,4 @@ for (const item of [
       }),
     180_000,
   )
-}
-
-function expectUsage(response: LLMResponse) {
-  expect(response.usage?.inputTokens).toBeGreaterThan(0)
-  expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
 }

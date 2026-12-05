@@ -41,8 +41,11 @@ fn settings_table_matches_the_typescript_table() {
         std::process::Command::new("bun").arg("oracle/E.18a-settings.ts").current_dir(&parity).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let expected: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // Rust's own rows, recorded in parity/deviations/Q01-quiet-chrome.md, have no TypeScript counterpart.
+    let rust_only: &[&[&str]] = &[&["session", "footer_cost"], &["session", "context_ring"]];
     let actual: Vec<serde_json::Value> = settings::SETTINGS
         .iter()
+        .filter(|setting| !rust_only.contains(&setting.path))
         .zip(expected.as_array().unwrap().iter().chain(std::iter::repeat(&serde_json::Value::Null)))
         .map(|(setting, expected)| {
             let range = setting.range.map(|range| {

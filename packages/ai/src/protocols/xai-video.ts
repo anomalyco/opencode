@@ -184,7 +184,7 @@ const decodeResult = Effect.fn("XAIVideo.decodeResult")(function* (
     ],
     // xAI reports a USD cost (`cost_in_usd_ticks`) rather than tokens or seconds.
     usage: ProviderShared.xaiUsage(decoded.usage),
-    providerMetadata: {
+    native: {
       xai: {
         requestId: context.token,
         model: decoded.model ?? undefined,

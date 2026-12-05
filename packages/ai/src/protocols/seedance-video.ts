@@ -252,7 +252,7 @@ const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (
             totalTokens: task.usage.total_tokens ?? undefined,
             video: ProviderShared.tokenFlow(undefined, task.usage.completion_tokens),
           }),
-    providerMetadata: {
+    native: {
       [context.model.provider]: {
         taskId: context.token,
         model: task.model ?? undefined,

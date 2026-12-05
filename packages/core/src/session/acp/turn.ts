@@ -276,7 +276,7 @@ export const make = Effect.gen(function* () {
       ...input,
       assistantMessageID,
       started,
-      providerMetadataKey: input.backend.providerID,
+      metadataKey: input.backend.providerID,
       assistantMetadata: { acpBackend: input.backend.id },
       pendingSnapshot: Effect.succeed(start),
       fragmentScope: yield* Effect.scope,

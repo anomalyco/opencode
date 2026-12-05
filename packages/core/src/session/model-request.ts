@@ -25,7 +25,6 @@ import type {
   SessionGenerate,
   SessionRequest,
   SessionRequestKind,
-  SessionRequestMessage,
   SessionTitle,
 } from "@opencode/plugin/effect/session"
 import type { Agent } from "@opencode/schema/agent"
@@ -42,6 +41,7 @@ import { PluginHooks } from "../plugin/hooks.js"
 import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
+import { SessionHookMessage } from "./hook-message.js"
 import { SessionModelTransport } from "./model-transport.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
@@ -51,6 +51,10 @@ import type { SessionMessage } from "./message.js"
 
 const IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024 // 25 MiB
 const IMAGE_BYTES_TARGET = 15 * 1024 * 1024 // 15 MiB
+// Audio and video are larger and fewer, so they keep a few of the newest within a budget of their own. Together with the
+// image budget a request stays under Gemini's 100 MB inline limit.
+const AUDIO_VIDEO_TRIGGER = { bytes: 60 * 1024 * 1024, count: 4 }
+const AUDIO_VIDEO_TARGET = { bytes: 30 * 1024 * 1024, count: 2 }
 const IMAGE_REMOVED =
   "[This image was removed to reduce the request size and is no longer visible. Do not make claims about its contents from memory. If needed, retrieve it again with an available tool or ask the user to attach it again.]"
 // Used when the catalog has no output limit for the model.
@@ -86,7 +90,7 @@ export interface Input {
   readonly model: SessionRunnerModel.Resolved
   readonly tools?: Tool.Snapshot
   readonly system: Array<SystemPart>
-  readonly messages: Array<SessionRequestMessage>
+  readonly messages: Array<SessionHookMessage.RequestMessage>
   readonly toolChoice?: LLMRequestInput["toolChoice"]
   /** Only the durable runner may use a stateful WebSocket. */
   readonly webSocket?: "session"
@@ -112,9 +116,9 @@ export const baseTranscript = (input: {
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
 }) => {
-  const providerMetadataKey = Api.record(input.model.model.api).metadataKey ?? input.model.model.provider
+  const metadataKey = Api.record(input.model.model.api).metadataKey ?? input.model.model.provider
   return {
-    providerMetadataKey,
+    metadataKey,
     system: [
       SystemPart.make(
         input.agent.system
@@ -128,8 +132,8 @@ export const baseTranscript = (input: {
     ].filter((part) => part.text.length > 0),
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
     messages: input.messages.flatMap((message) =>
-      toLLMMessages([message], input.model.ref, providerMetadataKey).map(
-        (item): SessionRequestMessage =>
+      toLLMMessages([message], input.model.ref, metadataKey).map(
+        (item): SessionHookMessage.RequestMessage =>
           message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
       ),
     ),
@@ -146,21 +150,28 @@ const mimeToModality = (mime: string) => {
 // xAI rejects any other image type (e.g. GIF) with invalid_image, and the stored image would fail every later turn.
 const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
+// Only Gemini's protocols carry audio and video; other protocols reject them, even for a model that lists the modality
+// (e.g. a Gemini model behind an OpenAI Chat-compatible route).
+const AUDIO_VIDEO_APIS = new Set(["generate-content", "interactions"])
+
 const unsupportedMedia = (
   input: string,
   name: string | undefined,
   capabilities: Model.Capabilities,
   provider: string | undefined,
+  api: string | undefined,
 ) => {
   // Stored media can carry any case or parameters (MCP servers report them as-is), so classify the bare type.
   const mime = Mime.essence(input)
   const modality = mimeToModality(mime)
   if (!modality) return
-  const unsupported = !capabilities.input.some((item) => item.startsWith(modality))
-    ? modality
-    : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
-      ? mime
-      : undefined
+  const unsupported =
+    !capabilities.input.some((item) => item.startsWith(modality)) ||
+    ((modality === "audio" || modality === "video") && api !== undefined && !AUDIO_VIDEO_APIS.has(api))
+      ? modality
+      : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
+        ? mime
+        : undefined
   if (!unsupported) return
   return `ERROR: Cannot read ${name ? `"${name}"` : modality} (this model does not support ${unsupported} input). Inform the user.`
 }
@@ -222,35 +233,57 @@ export const unsupportedParts = (
   messages: LLMRequest["messages"],
   capabilities: Model.Capabilities,
   provider?: string,
-) => replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, capabilities, provider))
+  api?: string,
+) => replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, capabilities, provider, api))
 
-export const boundImages = (messages: LLMRequest["messages"]) => {
-  const isImage = (mime: string) => mime.toLowerCase().startsWith("image/")
+/** Keeps the newest images, audio and video within their budgets and replaces older ones with a note to read them again. */
+export const boundMedia = (messages: LLMRequest["messages"]) =>
+  bound(
+    bound(messages, isImage, { bytes: IMAGE_BYTES_TRIGGER }, { bytes: IMAGE_BYTES_TARGET }, () => IMAGE_REMOVED),
+    isAudioVideo,
+    AUDIO_VIDEO_TRIGGER,
+    AUDIO_VIDEO_TARGET,
+    (media) =>
+      `[This ${media.mime.startsWith("audio/") ? "audio" : "video"} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`,
+  )
+
+const isImage = (mime: string) => mime.toLowerCase().startsWith("image/")
+const isAudioVideo = (mime: string) => /^(audio|video)\//i.test(mime)
+
+type Budget = { readonly bytes: number; readonly count?: number }
+
+const bound = (
+  messages: LLMRequest["messages"],
+  matches: (mime: string) => boolean,
+  trigger: Budget,
+  target: Budget,
+  removed: (media: { mime: string; name: string | undefined }) => string,
+) => {
   const sizes = messages.flatMap((message) =>
     message.content.flatMap((part) => {
-      if (part.type === "media") return isImage(part.media.mediaType) ? [mediaBytes(part.media)] : []
+      if (part.type === "media") return matches(part.media.mediaType) ? [mediaBytes(part.media)] : []
       if (part.type !== "tool-result" || part.result.type !== "content") return []
       return part.result.value.flatMap((item: Content) =>
-        item.type === "file" && isImage(item.mime) ? [item.uri.length] : [],
+        item.type === "file" && matches(item.mime) ? [item.uri.length] : [],
       )
     }),
   )
-  // Replay the images in order, dropping the oldest down to the target whenever the kept payload passes the trigger.
-  // A new image then moves the cut only every (trigger - target) bytes instead of on every request, so the replaced
-  // prefix, and with it the provider's prompt cache, stays the same between cuts.
+  // Replay the media in order, dropping the oldest down to the target whenever the kept payload passes the trigger.
+  // A new item then moves the cut only every (trigger - target) instead of on every request, so the replaced prefix,
+  // and with it the provider's prompt cache, stays the same between cuts.
   let cut = 0
   let kept = 0
-  for (const size of sizes) {
+  for (const [index, size] of sizes.entries()) {
     kept += size
-    if (kept <= IMAGE_BYTES_TRIGGER) continue
-    while (kept > IMAGE_BYTES_TARGET) kept -= sizes[cut++]!
+    if (kept <= trigger.bytes && index + 1 - cut <= (trigger.count ?? Infinity)) continue
+    while (kept > target.bytes || index + 1 - cut > (target.count ?? Infinity)) kept -= sizes[cut++]!
   }
   if (cut === 0) return messages
 
   let index = 0
   return replaceMedia(messages, (media) => {
-    if (!isImage(media.mime)) return
-    return index++ < cut ? IMAGE_REMOVED : undefined
+    if (!matches(media.mime)) return
+    return index++ < cut ? removed(media) : undefined
   })
 }
 
@@ -291,6 +324,8 @@ export const layer = Layer.effect(
           (t) => [{ description: t.description, input: JSON.parse(JSON.stringify(t.inputSchema)) }, t] as const,
         ),
       )
+      // Hooks see messages in hook shape; with none to run, the history isn't converted at all.
+      const converted = yield* hooks.has("session", kind === "primary" ? "context" : kind, model.ref.providerID)
       // Hooks see the default output limit and may change or remove it. Titles and generate keep the provider default,
       // because their reasoning is hard to budget.
       const shaped = yield* shape(
@@ -298,7 +333,7 @@ export const layer = Layer.effect(
           sessionID: session.id,
           model: model.ref,
           system: input.system,
-          messages: input.messages,
+          messages: converted ? input.messages.map(SessionHookMessage.toHook) : input.messages,
           options:
             kind === "primary"
               ? { maxTokens: outputLimit(model.limit, input.inputTokens, WINDOW_HEADROOM) }
@@ -342,15 +377,16 @@ export const layer = Layer.effect(
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system: shaped.system,
-        // Strip the stored metadata hooks could read, so it never reaches the provider.
-        messages: boundImages(
+        messages: boundMedia(
           unsupportedParts(
-            shaped.messages.map((message) => {
+            // Strip the stored metadata hooks could read, so it never reaches the provider.
+            (converted ? shaped.messages.map(SessionHookMessage.fromHook) : input.messages).map((message) => {
               const { metadata, ...rest } = message
               return metadata === undefined ? message : Message.make(rest)
             }),
             model.capabilities,
             model.model.provider,
+            model.model.api.name,
           ),
         ),
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),

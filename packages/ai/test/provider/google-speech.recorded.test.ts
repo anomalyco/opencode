@@ -18,7 +18,7 @@ describe("Google Speech recorded", () => {
   recorded.effect("generates speech", () =>
     Effect.gen(function* () {
       const response = yield* Speech.generate({
-        model: google.model("gemini-2.5-flash-preview-tts", { api: "google-speech" }),
+        model: google.speech("gemini-2.5-flash-preview-tts", { api: "google-speech" }),
         text: `Say: ${TEXT}`,
         voice: "Kore",
       })
@@ -35,7 +35,7 @@ describe("Google Speech recorded", () => {
     Effect.gen(function* () {
       const { finish } = yield* collectSpeech(
         Speech.stream({
-          model: google.model("gemini-3.1-flash-tts-preview", { api: "google-speech" }),
+          model: google.speech("gemini-3.1-flash-tts-preview", { api: "google-speech" }),
           text: `Say: ${TEXT}`,
           voice: "Kore",
         }),

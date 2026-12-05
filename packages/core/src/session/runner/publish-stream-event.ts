@@ -1,4 +1,4 @@
-import { type StreamEvent, type ProviderMetadata, type ToolResultValue } from "@opencode/ai/effect"
+import { type StreamEvent, type NativeMetadata, type ToolResultValue } from "@opencode/ai/effect"
 import { isRecord } from "@opencode/util/record"
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
@@ -23,7 +23,7 @@ type Input = {
   readonly sessionID: SessionSchema.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
-  readonly providerMetadataKey: string
+  readonly metadataKey: string
   readonly assistantMetadata?: SessionMessage.Assistant["metadata"]
   /** The start snapshot, awaited before `Step.Started` so its capture can overlap the provider request. */
   readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
@@ -170,7 +170,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       assistantMessageID: yield* startAssistant(),
     })
   })
-  const native = (metadata: ProviderMetadata | undefined) => metadata?.[input.providerMetadataKey]
+  const native = (metadata: NativeMetadata | undefined) => metadata?.[input.metadataKey]
   const fragments = (
     name: string,
     ended: (id: string, value: string, ordinal: number, native?: SessionMessage.Native) => Effect.Effect<void>,
@@ -463,7 +463,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     switch (event.type) {
       case "text-start":
         outputStarted = true
-        const startedTextOrdinal = yield* text.start(event.id, native(event.providerMetadata))
+        const startedTextOrdinal = yield* text.start(event.id, native(event.native))
         yield* publishPendingDeltas()
         yield* bus.publish(SessionEvent.Text.Started, {
           sessionID: input.sessionID,
@@ -473,28 +473,28 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         LiveText.set(assistantMessageID, "")
         return
       case "text-delta":
-        yield* text.append(event.id, event.text, native(event.providerMetadata))
+        yield* text.append(event.id, event.text, native(event.native))
         return
       case "text-end":
-        yield* text.end(event.id, native(event.providerMetadata), event.text)
+        yield* text.end(event.id, native(event.native), event.text)
         LiveText.clear(assistantMessageID)
         return
       case "reasoning-start":
         outputStarted = true
-        const startedReasoningOrdinal = yield* reasoning.start(event.id, native(event.providerMetadata))
+        const startedReasoningOrdinal = yield* reasoning.start(event.id, native(event.native))
         yield* publishPendingDeltas()
         yield* bus.publish(SessionEvent.Reasoning.Started, {
           sessionID: input.sessionID,
           assistantMessageID: yield* startAssistant(),
           ordinal: startedReasoningOrdinal,
-          native: native(event.providerMetadata),
+          native: native(event.native),
         })
         return
       case "reasoning-delta":
-        yield* reasoning.append(event.id, event.text, native(event.providerMetadata))
+        yield* reasoning.append(event.id, event.text, native(event.native))
         return
       case "reasoning-end":
-        yield* reasoning.end(event.id, native(event.providerMetadata), event.text)
+        yield* reasoning.end(event.id, native(event.native), event.text)
         return
       case "tool-input-start":
         outputStarted = true
@@ -532,7 +532,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
           id: event.id,
           input: asRecord(event.input),
           executed: tool.providerExecuted,
-          native: native(event.providerMetadata),
+          native: native(event.native),
         })
         return
       }
@@ -559,7 +559,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
             error: { type: "tool.execution", message: stringify(event.result.value) },
             ...failureSnapshot(tool),
             executed,
-            native: native(event.providerMetadata),
+            native: native(event.native),
           })
           return
         }
@@ -569,7 +569,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
           id: event.id,
           content: hostedContent(event.result),
           executed,
-          native: native(event.providerMetadata),
+          native: native(event.native),
         })
         return
       }
@@ -580,7 +580,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         stepSettlement = {
           finish: event.reason,
           rawFinish: event.raw,
-          native: native(event.providerMetadata),
+          native: native(event.native),
           usage: event.usage,
         }
         if (event.reason === "content-filter") {

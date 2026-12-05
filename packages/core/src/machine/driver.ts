@@ -467,8 +467,21 @@ export const make = (id: Environment.ID): Interface => {
       state = { _tag: "Connected", link: current }
       report()
       // The worker kept links this home ended while it was away: they close here, in the same step the connection is
-      // served, so a removal or a re-pair it missed leaves no Iroh link behind.
-      for (const stale of ended) current.send({ type: "peer-close", req: ++req, link: stale })
+      // served, so a removal or a re-pair it missed leaves no Iroh link behind. Any `peer` reply is final (a pending
+      // or absent link sends no `peer-closed`, and a worker built without Iroh replies `ok: false`), so forget it then.
+      for (const stale of ended) {
+        const closeReq = ++req
+        current.pending.set(closeReq, {
+          deliver: (message) => {
+            if (message.type !== "peer") return false
+            current.pending.delete(closeReq)
+            current.closed?.(stale)
+            return true
+          },
+          fail: () => {},
+        })
+        current.send({ type: "peer-close", req: closeReq, link: stale })
+      }
       for (const finish of lost) finish()
       Deferred.doneUnsafe(next, Effect.succeed(current))
       next = Deferred.makeUnsafe()

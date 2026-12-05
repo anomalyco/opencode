@@ -26,7 +26,7 @@ recorded.effect.with(
   () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: meta.model(modelID, { api: "meta-images" }),
+        model: meta.image(modelID, { api: "meta-images" }),
         prompt: "A flat black square centered on a plain white background. No text.",
         n: 1,
         native: { ...controls, size: "256x256" },
@@ -47,7 +47,7 @@ recorded.effect.with(
   () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: meta.model(modelID, { api: "meta-images" }),
+        model: meta.image(modelID, { api: "meta-images" }),
         prompt: "Change the shape to bright purple. Keep the plain white background.",
         images: [
           Media.bytes(

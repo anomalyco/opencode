@@ -90,7 +90,7 @@ const decodeResponse = Effect.fn("ZAIImages.decodeResponse")(function* (
   return new ImageResponse({
     // Z.ai returns only URLs and no content type; the media type resolves when the asset is materialized.
     images: yield* Effect.forEach(decoded.data, (item) => MediaProtocol.expiringUrl(item.url, OUTPUT_RETENTION)),
-    providerMetadata: {
+    native: {
       zai: {
         created: decoded.created,
         id: decoded.id,

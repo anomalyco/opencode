@@ -1,7 +1,16 @@
 import { describe, expect } from "bun:test"
 import { ConfigProvider, Effect, Layer, Stream } from "effect"
 import { Api } from "../src/api.js"
-import { AI, ai, DecisionModel, ImageModel, LanguageModel, ProviderConfigurationError } from "../src/effect.js"
+import {
+  AI,
+  ai,
+  AIError,
+  DecisionModel,
+  ImageModel,
+  LanguageModel,
+  ProviderConfigurationError,
+  UnsupportedOperationError,
+} from "../src/effect.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAIImages } from "../src/protocols/openai-images.js"
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
@@ -9,6 +18,7 @@ import { SystemOne } from "../src/protocols/system-one.js"
 import { XAIResponses } from "../src/protocols/xai-responses.js"
 import { Provider } from "../src/provider.js"
 import { AmazonBedrock } from "../src/providers/amazon-bedrock.js"
+import { Google } from "../src/providers/google.js"
 import { GoogleVertex } from "../src/providers/google-vertex.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { XAI } from "../src/providers/xai.js"
@@ -59,8 +69,25 @@ describe("Provider.make", () => {
       const responses = provider.model("m", { api: "responses" })
       expect(responses.api.baseURL).toBe("https://responses.test/v1")
       expect(responses.api.metadataKey).toBe("open")
-      expect(provider.model("m", { api: "openai-images" })).toBeInstanceOf(ImageModel)
-      expect(provider.model("m", { api: "system-one" })).toBeInstanceOf(DecisionModel)
+      expect(provider.image("m", { api: "openai-images" })).toBeInstanceOf(ImageModel)
+      expect(provider.decision("m", { api: "system-one" })).toBeInstanceOf(DecisionModel)
+    }),
+  )
+
+  it.effect("fails with an AIError instead of building a model on another kind's API", () =>
+    Effect.sync(() => {
+      // Untyped callers, such as JavaScript or config, can still name an API of another kind.
+      const model = local().model as (modelID: string, definition: { readonly api: string }) => unknown
+      const error = (() => {
+        try {
+          return model("m", { api: "openai-images" })
+        } catch (error) {
+          return error
+        }
+      })()
+      expect(error).toBeInstanceOf(AIError)
+      expect((error as AIError).reason).toBeInstanceOf(UnsupportedOperationError)
+      expect((error as AIError).message).toBe("local serves no language API named openai-images")
     }),
   )
 
@@ -161,6 +188,20 @@ describe("cloud providers", () => {
         _tag: "InvalidRequest",
         message: "Amazon Bedrock Mantle SigV4 auth does not accept apiKey",
       })
+    }),
+  )
+
+  it.effect("reads Google's API key from the first set of its environment variables", () =>
+    Effect.gen(function* () {
+      const request = ai.request({ model: Google.google().model("gemini-3.5-flash"), prompt: "hi" })
+      const key = (env: Record<string, string>) =>
+        sent(ai.generate(request)).pipe(
+          withEnv(env),
+          Effect.map((calls) => calls[0]?.headers.get("x-goog-api-key")),
+        )
+      expect(yield* key({ GEMINI_API_KEY: "gemini", GOOGLE_API_KEY: "google" })).toBe("gemini")
+      expect(yield* key({ GOOGLE_API_KEY: "google" })).toBe("google")
+      expect(yield* key({ GOOGLE_GENERATIVE_AI_API_KEY: "generative", GEMINI_API_KEY: "gemini" })).toBe("generative")
     }),
   )
 

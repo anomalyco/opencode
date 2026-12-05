@@ -8,7 +8,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 
 const workers = CloudflareWorkersAI.cloudflareWorkersAI({ accountId: "test-account", apiKey: "test" })
-const imageModel = (id: string) => workers.model(id, { api: "cloudflare-workers-ai-images" })
+const imageModel = (id: string) => workers.image(id, { api: "cloudflare-workers-ai-images" })
 
 describe("Cloudflare Workers AI Images", () => {
   it.effect("derives the Run API base only from an /ai/v1 base", () =>
@@ -26,7 +26,7 @@ describe("Cloudflare Workers AI Images", () => {
       })
       const error = yield* ai.image
         .generate({
-          model: gateway.model("@cf/black-forest-labs/flux-1-schnell", { api: "cloudflare-workers-ai-images" }),
+          model: gateway.image("@cf/black-forest-labs/flux-1-schnell", { api: "cloudflare-workers-ai-images" }),
           prompt: "test",
         })
         .pipe(Effect.provide(AI.layer.pipe(Layer.provide(fixedResponse("{}")))), Effect.flip)
@@ -47,7 +47,7 @@ describe("Cloudflare Workers AI Images", () => {
       })
 
       expect(response.images[0].mediaType).toBe("image/png")
-      expect(response.providerMetadata).toEqual({ "cloudflare-workers-ai": { usage: { neurons: 12 } } })
+      expect(response.native).toEqual({ "cloudflare-workers-ai": { usage: { neurons: 12 } } })
     }).pipe(
       Effect.provide(
         AI.layer.pipe(

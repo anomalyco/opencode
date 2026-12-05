@@ -10,13 +10,6 @@ import { RequestExecutor } from "../executor.js"
 
 export type JsonRequestInput<Body> = TransportPrepareInput<Body>
 
-export interface JsonRequestParts<Body = unknown> {
-  readonly url: string
-  readonly jsonBody: Body | Record<string, unknown>
-  readonly bodyText: string
-  readonly headers: Headers.Headers
-}
-
 export interface HttpPrepared<Frame> {
   readonly request: HttpClientRequest.HttpClientRequest
   readonly framing: Framing.Definition<Frame>

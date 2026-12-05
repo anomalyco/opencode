@@ -296,7 +296,7 @@ it.effect("Alibaba preserves unsigned and signed Messages thinking without a bud
           Message.assistant([
             ReasoningPart.make("unsigned"),
             ReasoningPart.make("signed", {
-              providerMetadata: { alibaba: { signature: "opaque" } },
+              native: { alibaba: { signature: "opaque" } },
             }),
           ]),
         ],

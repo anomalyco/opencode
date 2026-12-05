@@ -176,27 +176,27 @@ function toMessage(item: Output, model: LLMRequest["model"]): Message {
       summary.map((part) => ({
         type: "reasoning" as const,
         text: part.text,
-        providerMetadata: { [key]: { itemId: item.id, reasoningEncryptedContent: item.encrypted_content } },
+        native: { [key]: { itemId: item.id, reasoningEncryptedContent: item.encrypted_content } },
       })),
     )
   }
 
   return Message.make({
     role: item.role,
-    providerMetadata: { [key]: { itemId: item.id, type: item.type, status: item.status, phase: item.phase } },
+    native: { [key]: { itemId: item.id, type: item.type, status: item.status, phase: item.phase } },
     content: item.content.map((part): TextPart | MediaPart => {
       if (part.type === "input_text" || part.type === "output_text") return { type: "text", text: part.text }
       if (part.type === "input_image")
         return {
           type: "media",
           media: replayMedia(part.image_url, "image/*"),
-          providerMetadata: part.detail === undefined ? undefined : { [key]: { detail: part.detail } },
+          native: part.detail === undefined ? undefined : { [key]: { detail: part.detail } },
         }
       return {
         type: "media",
         media: replayMedia(part.file_url === undefined ? part.file_data : part.file_url, "application/octet-stream"),
         filename: part.filename,
-        providerMetadata: part.detail === undefined ? undefined : { [key]: { detail: part.detail } },
+        native: part.detail === undefined ? undefined : { [key]: { detail: part.detail } },
       }
     }),
   })

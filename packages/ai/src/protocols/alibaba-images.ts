@@ -107,7 +107,7 @@ const decodeResponse = Effect.fn("AlibabaImages.decodeResponse")(function* (
   return new ImageResponse({
     images: yield* Effect.forEach(urls, (url) => MediaProtocol.expiringUrl(url, OUTPUT_RETENTION)),
     usage: count === undefined || count <= 0 ? undefined : new Usage({ image: { output: { images: count } } }),
-    providerMetadata: { alibaba: { requestID: decoded.request_id, usage: decoded.usage } },
+    native: { alibaba: { requestID: decoded.request_id, usage: decoded.usage } },
   })
 })
 

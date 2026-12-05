@@ -204,7 +204,7 @@ const decodeResult = Effect.fn("MiniMaxVideo.decodeResult")(function* (
       }),
     ],
     usage: task.usage === undefined || task.usage === null ? undefined : toUsage(task.usage),
-    providerMetadata: {
+    native: {
       minimax: {
         taskId: context.token,
         model: task.model ?? undefined,

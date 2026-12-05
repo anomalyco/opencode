@@ -138,7 +138,7 @@ for (const model of [
             name: item.type,
             result: { type: "json", value: item },
             providerExecuted: true,
-            providerMetadata: { [model.api.metadataKey ?? model.provider]: { itemId: item.id } },
+            native: { [model.api.metadataKey ?? model.provider]: { itemId: item.id } },
           }),
         ],
       })
@@ -214,18 +214,18 @@ const retainedItems = [
 
 for (const model of [
   OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"),
-  ...[undefined, "custom"].map((providerMetadataKey) =>
+  ...[undefined, "custom"].map((metadataKey) =>
     LanguageModel.make({
       id: "fixture",
       provider: "openai",
       api: Api.http({
-        name: providerMetadataKey ?? "default-metadata",
+        name: metadataKey ?? "default-metadata",
         kind: "language",
         protocol: OpenAIResponses.protocol,
         compact: OpenAIResponses.api.compact,
         path: OpenAIResponses.api.path,
         transport: OpenAIResponses.httpTransport,
-      }).with({ baseURL: "https://api.openai.com/v1", metadataKey: providerMetadataKey }),
+      }).with({ baseURL: "https://api.openai.com/v1", metadataKey: metadataKey }),
     }),
   ),
 ]) {

@@ -9,7 +9,7 @@ const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const minimax = MiniMax.minimax({ apiKey: "test", baseURL: "https://minimax.test" })
-const h3 = minimax.model("MiniMax-H3-Lite", { api: "minimax-video" })
+const h3 = minimax.video("MiniMax-H3-Lite", { api: "minimax-video" })
 const id = "task_1"
 
 const task = (fields: Record<string, unknown>) => ({ task: { id: "task_1", model: "MiniMax-H3-Lite", ...fields } })
@@ -144,7 +144,7 @@ describe("MiniMax Video / H3 start", () => {
     Effect.gen(function* () {
       const requests = yield* sent(
         ["https://api.minimax.cn/v1", "https://api.minimax.cn/v1/", "https://api.minimax.cn/"].map((baseURL) => ({
-          model: MiniMax.minimax({ apiKey: "test", baseURL }).model("MiniMax-H3", { api: "minimax-video" }),
+          model: MiniMax.minimax({ apiKey: "test", baseURL }).video("MiniMax-H3", { api: "minimax-video" }),
         })),
       )
       expect(requests.map((request) => request.url)).toEqual(
@@ -214,7 +214,7 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
       })
       expect(response.videos[0].info).toEqual({ durationSeconds: 4 })
       expect(response.usage).toEqual({ video: { output: { seconds: 4 } } })
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         minimax: {
           taskId: "task_1",
           model: "MiniMax-H3-Lite",

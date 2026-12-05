@@ -8,7 +8,7 @@ import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const model = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).model("gemini-omni-1.2-flash", {
+const model = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).video("gemini-omni-1.2-flash", {
   api: "google-interactions-video",
 })
 const id = "v1_abc"
@@ -243,7 +243,7 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
         totalTokens: 6171,
         video: { output: { tokens: 5793 } },
       })
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         google: { interactionId: "v1_abc", model: "gemini-omni-1.2-flash", status: "completed" },
       })
     }).pipe(Effect.provide(layer((input) => Effect.succeed(json(input, completed))))),

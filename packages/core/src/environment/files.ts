@@ -1,34 +1,15 @@
-import { Effect, Option, Schema, Stream } from "effect"
+import {
+  type DirEntry,
+  Failed,
+  type FileError,
+  type FileInfo,
+  FileType,
+  NotFound,
+  WrongKind,
+} from "@opencode/schema/environment"
+import { Effect, Option, Stream } from "effect"
 
-export const FileType = Schema.Literals(["file", "directory", "symlink", "other"])
-export type FileType = typeof FileType.Type
-
-export interface FileInfo {
-  readonly type: FileType
-  readonly size: number
-  readonly mtimeMs: number
-}
-
-export interface DirEntry {
-  readonly name: string
-  readonly type: FileType
-}
-
-export class NotFound extends Schema.TaggedError<NotFound>()("Environment.NotFound", {
-  path: Schema.String,
-}) {}
-
-export class WrongKind extends Schema.TaggedError<WrongKind>()("Environment.WrongKind", {
-  path: Schema.String,
-  actual: FileType,
-}) {}
-
-export class Failed extends Schema.TaggedError<Failed>()("Environment.Failed", {
-  path: Schema.String,
-  cause: Schema.Defect(),
-  /** True when the failure came from a temporary link or transport drop rather than the target path itself. */
-  transient: Schema.optionalKey(Schema.Boolean),
-}) {}
+export { type DirEntry, Failed, type FileError, type FileInfo, FileType, NotFound, WrongKind }
 
 export interface FilesImpl {
   /**

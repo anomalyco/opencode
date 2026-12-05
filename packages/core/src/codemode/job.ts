@@ -91,10 +91,11 @@ const finish = (
       yield* Deferred.done(result, bounded)
       if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
         // A handoff that saved this script leaves it to the next server, which resumes it and reports how it ended.
-        // Settling the job here would publish it as cancelled while this server is still up; a failed handoff releases
-        // the job to settle cancelled. Parking stays interruptible, so a stop of this server's own can end it.
+        // Settling the job here would publish it as cancelled while this server is still up. Parking only returns when
+        // a failed handoff released the job, since a stop of this server's own interrupts the parking fiber; no next
+        // server will report this script, so settle it as failed rather than leaving its notice to a restart.
         yield* restore(CodeModeTool.parkSaved(id))
-        return yield* Effect.failCause(exit.cause)
+        return yield* Effect.fail(new Error("Interrupted by server restart."))
       }
       const text = Exit.isFailure(bounded)
         ? Cause.pretty(bounded.cause)
@@ -104,6 +105,24 @@ const finish = (
       return body
     }),
   )
+
+/** The deliveries a session's settled jobs are writing, so a wait sees a notice without polling the job table. */
+const deliveries = new Map<SessionSchema.ID, Set<Deferred.Deferred<void>>>()
+
+/**
+ * Waits for a script's notice to be admitted, and says whether the session had a delivery to wait for. A job settles
+ * before its delivery runs, so the outbox row alone cannot tell an `agent()` wait that the script's result reached
+ * the child.
+ */
+export const waitBackground = (sessionID: SessionSchema.ID): Effect.Effect<boolean> =>
+  Effect.suspend(() => {
+    const active = deliveries.get(sessionID)
+    if (!active || active.size === 0) return Effect.succeed(false)
+    return Effect.forEach([...active], (done) => Deferred.await(done), {
+      concurrency: "unbounded",
+      discard: true,
+    }).pipe(Effect.as(true))
+  })
 
 // Waits for a background job to settle and tells the session how its script ended.
 const deliver = (input: {
@@ -121,11 +140,19 @@ const deliver = (input: {
   readonly closed?: Effect.Effect<boolean>
   readonly result: Deferred.Deferred<Tool.NormalizedResult, Tool.Error>
   readonly scope: Scope.Scope
-}) =>
-  Effect.gen(function* () {
+}) => {
+  // Registered before the fork: a job that already settled, or was cancelled, completes synchronously inside
+  // forkIn, so an entry added after it would leave a dead one that waitBackground waits on forever.
+  const done = Deferred.makeUnsafe<void>()
+  const active = deliveries.get(input.sessionID) ?? new Set<Deferred.Deferred<void>>()
+  active.add(done)
+  deliveries.set(input.sessionID, active)
+  return Effect.gen(function* () {
     const { info } = yield* input.jobs.wait({ id: input.id })
-    // Session removal or worker teardown cancels the job and removes its outbox row.
-    if (!info || info.status === "cancelled") return
+    // Session removal or worker teardown cancels the job and removes its outbox row. A quiet cancel maps its info to
+    // none; a caller cancel is reported here like any other outcome, while a teardown cancel stays silent so it does
+    // not wake the session it interrupted.
+    if (!info || (info.status === "cancelled" && !(yield* input.jobs.isCancelled(input.id)))) return
     const closed =
       input.closed === undefined ? input.worker && !CodeModeAgents.isOpenWorker(input.sessionID) : yield* input.closed
     if (CodeModeAgents.isStopping(input.sessionID) || closed) {
@@ -157,7 +184,19 @@ const deliver = (input: {
       })
       .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
     yield* input.jobs.completeBackground(input.notificationID)
-  }).pipe(Effect.interruptible, Effect.forkIn(input.scope, { startImmediately: true }), Effect.asVoid)
+  }).pipe(
+    Effect.interruptible,
+    Effect.ensuring(
+      Effect.sync(() => {
+        active.delete(done)
+        if (active.size === 0 && deliveries.get(input.sessionID) === active) deliveries.delete(input.sessionID)
+        Deferred.doneUnsafe(done, Exit.void)
+      }),
+    ),
+    Effect.forkIn(input.scope, { startImmediately: true }),
+    Effect.asVoid,
+  )
+}
 
 /**
  * Resumes a suspended execute call after a restart as the job that was running it. The job keeps its ID and outbox row,

@@ -185,7 +185,7 @@ const decodeResponse = Effect.fn("ElevenLabsTranscription.decodeResponse")(funct
     language: transcript.language_code?.toLowerCase(),
     durationSeconds: duration,
     usage: duration === undefined ? undefined : new Usage({ audio: { input: { seconds: duration } } }),
-    providerMetadata: transcriptionID === undefined ? undefined : { elevenlabs: { transcriptionId: transcriptionID } },
+    native: transcriptionID === undefined ? undefined : { elevenlabs: { transcriptionId: transcriptionID } },
   })
 })
 

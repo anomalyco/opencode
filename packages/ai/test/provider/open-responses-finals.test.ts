@@ -41,7 +41,7 @@ describe("Open Responses completed item text", () => {
             type: "text-end",
             id: "msg_1",
             text,
-            providerMetadata: { "openai-compatible": { itemId: "msg_1", phase: "final_answer" } },
+            native: { "openai-compatible": { itemId: "msg_1", phase: "final_answer" } },
           },
         ])
       }),
@@ -141,7 +141,7 @@ describe("Open Responses completed item reasoning", () => {
         )
         expect(response.reasoning).toBe(fixture.text)
         expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
-        expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+        expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
           "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: "encrypted" },
         })
       }),

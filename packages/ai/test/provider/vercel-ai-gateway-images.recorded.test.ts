@@ -7,7 +7,7 @@ import { recordedTests } from "../recorded-test.js"
 
 const model = VercelAIGateway.vercelAIGateway({
   apiKey: process.env.AI_GATEWAY_API_KEY ?? "fixture",
-}).model("meta/muse-image-1.0", { api: "openai-images" })
+}).image("meta/muse-image-1.0", { api: "openai-images" })
 
 const recorded = recordedTests({
   prefix: "vercel-ai-gateway-images",
@@ -29,8 +29,8 @@ describe("Vercel AI Gateway Images recorded", () => {
       expect(response.images[0].mediaType).toBe("image/webp")
       expect(new TextDecoder().decode((yield* response.images[0].bytes()).subarray(8, 12))).toBe("WEBP")
       expect(model.provider).toBe("vercel-ai-gateway")
-      expect(response.usage?.providerMetadata).toHaveProperty("vercel-ai-gateway")
-      expect(response.providerMetadata).toHaveProperty("vercel-ai-gateway")
+      expect(response.usage?.native).toHaveProperty("vercel-ai-gateway")
+      expect(response.native).toHaveProperty("vercel-ai-gateway")
     }),
   )
 
@@ -40,7 +40,7 @@ describe("Vercel AI Gateway Images recorded", () => {
     () =>
       Effect.gen(function* () {
         const response = yield* ai.image.generate({
-          model: VercelAIGateway.vercelAIGateway({ apiKey: process.env.AI_GATEWAY_API_KEY ?? "fixture" }).model(
+          model: VercelAIGateway.vercelAIGateway({ apiKey: process.env.AI_GATEWAY_API_KEY ?? "fixture" }).image(
             "spacexai/grok-imagine-image",
             { api: "openai-images" },
           ),

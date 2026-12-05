@@ -3,7 +3,7 @@ import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./gener
 import { Media } from "./media.js"
 import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
-import { AIError, ProviderMetadata, NativeOptions, Usage, type BaseRequest } from "./schema/index.js"
+import { AIError, NativeMetadata, NativeOptions, Usage, type BaseRequest } from "./schema/index.js"
 import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
@@ -137,7 +137,7 @@ const transcriptFields = {
   language: Schema.optional(Schema.String),
   durationSeconds: Schema.optional(Schema.Number),
   usage: Schema.optional(Usage),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }
 
 export class TranscriptionResponse extends Schema.Class<TranscriptionResponse>("Transcription.Response")(

@@ -18,7 +18,7 @@ describe("xAI Images", () => {
           baseURL: "https://api.xai.test/v1",
           headers: { "x-default": "yes" },
           body: { configured: true },
-        }).model("grok-imagine-image", { api: "xai-images" }),
+        }).image("grok-imagine-image", { api: "xai-images" }),
         prompt: "A robot tending a rooftop garden",
         n: 2,
         aspect: "16:9",
@@ -38,7 +38,7 @@ describe("xAI Images", () => {
       expect(response.images[1].mediaType).toBe("application/octet-stream")
       expect(response.images[1].source).toEqual({ type: "url", url: "https://api.xai.test/image.jpg" })
       expect(response.usage).toBeUndefined()
-      expect(response.providerMetadata).toEqual({ xai: { usage: { num_images: 2 } } })
+      expect(response.native).toEqual({ xai: { usage: { num_images: 2 } } })
     }).pipe(
       Effect.provide(
         AI.layer.pipe(

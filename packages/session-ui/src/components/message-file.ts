@@ -2,13 +2,31 @@ import { getFilename } from "@opencode/util/path"
 import type { PromptAttachment } from "@opencode/client/promise"
 
 export function attached(file: PromptAttachment) {
-  if (file.mention) return false
-
   const source = file.source
+  const inline = !source || source.type === "inline" || source.uri.startsWith("data:") || source.uri.startsWith("blob:")
 
-  if (!source || source.type === "inline") return true
+  if (!inline) return false
 
-  return source.uri.startsWith("data:") || source.uri.startsWith("blob:")
+  if (!file.mention) return true
+
+  return file.mime.startsWith("image/") || file.mime === "application/pdf"
+}
+
+export function deduplicateAttached<T extends PromptAttachment>(files: readonly T[]) {
+  const seen = new Map<string, Set<string>>()
+
+  return files.filter((file) => {
+    if (!file.mention?.text) return true
+    const metadata = JSON.stringify([file.mime, file.name ?? null, file.description ?? null, file.mention.text])
+    const payload = "uri" in file ? file.uri : file.source.type === "uri" ? file.source.uri : file.data
+    const payloads = seen.get(metadata) ?? new Set<string>()
+
+    if (payloads.has(payload)) return false
+    payloads.add(payload)
+    seen.set(metadata, payloads)
+
+    return true
+  })
 }
 
 // Display names for common source extensions; any other extension is shown in upper case.

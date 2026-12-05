@@ -266,6 +266,19 @@ const waitFor = <E>(check: () => Effect.Effect<boolean, E>): Effect.Effect<void,
     }
   })
 
+const waitNoJobRow = (db: Database.Interface["db"], jobID: string) =>
+  waitFor(() =>
+    db
+      .select()
+      .from(JobTable)
+      .where(eq(JobTable.id, jobID))
+      .all()
+      .pipe(
+        Effect.orDie,
+        Effect.map((rows) => rows.length === 0),
+      ),
+  )
+
 // A suspend can lose a race with a child's first turn, so retry until the durable call has reached its wait.
 const suspendRun = (store: CodeModeSnapshots.Interface, runID: string) =>
   Effect.gen(function* () {
@@ -361,7 +374,17 @@ const backgroundScript = (world: World) =>
         yield* Effect.sleep(5)
       }
     })
-    return { first, one, jobs, jobID, cache: world.cache, before: yield* snapshotCount(world.cache) }
+    return {
+      first,
+      one,
+      jobs,
+      jobID,
+      cache: world.cache,
+      db: world.db,
+      sessions,
+      session,
+      before: yield* snapshotCount(world.cache),
+    }
   })
 
 describe("durable tool calls across a graceful restart", () => {
@@ -472,7 +495,7 @@ describe("durable tool calls across a graceful restart", () => {
 
       Context.get(one, ServerHandoff.Service).begin()
       // begin -> block and save -> the handoff's PTY step. Neither save may stop the other call in the step.
-      expect(yield* ServerHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
+      expect(yield* CodeModeTool.suspendAll.pipe(Effect.provide(one))).toBe(true)
       for (const runID of runIDs) expect(yield* snapshotExists(cache, runID)).toBe(true)
       yield* Scope.close(first, Exit.void)
       for (const runID of runIDs) expect(yield* snapshotExists(cache, runID)).toBe(true)
@@ -520,7 +543,7 @@ describe("durable tool calls across a graceful restart", () => {
 
       Context.get(one, ServerHandoff.Service).begin()
       // start -> block -> save: a call that cannot be detached leaves the run unsaved and gets no snapshot.
-      expect(yield* ServerHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
+      expect(yield* CodeModeTool.suspendAll.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotExists(cache, runID)).toBe(false)
       yield* Scope.close(first, Exit.void)
       // Its call was not saved, so the interrupt cancels it and stops the work it was blocked on.
@@ -577,7 +600,7 @@ describe("durable tool calls across a graceful restart", () => {
       if (runID === undefined) return yield* Effect.die(new Error("no execute run ID"))
 
       Context.get(one, ServerHandoff.Service).begin()
-      expect(yield* ServerHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
+      expect(yield* CodeModeTool.suspendAll.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotExists(cache, runID)).toBe(true)
       // The daemon ticket comes after the save pass, as in the endpoint.
       expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
@@ -594,7 +617,7 @@ describe("durable tool calls across a graceful restart", () => {
     Effect.gen(function* () {
       const { first, one, jobs, jobID, cache, before } = yield* backgroundScript(yield* world)
       Context.get(one, ServerHandoff.Service).begin()
-      expect(yield* ServerHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
+      expect(yield* CodeModeTool.suspendAll.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotCount(cache)).toBe(before + 1)
       // The script's own call ended at the save; its job must stay running for the next server, not become a
       // cancelled notice while this one is still up.
@@ -604,17 +627,25 @@ describe("durable tool calls across a graceful restart", () => {
     }),
   )
 
-  it.live("cancels a saved background script when the handoff fails", () =>
+  it.live("settles a saved background script as failed when the handoff fails", () =>
     Effect.gen(function* () {
-      const { one, jobs, jobID, cache, before } = yield* backgroundScript(yield* world)
+      const { one, jobs, jobID, cache, db, sessions, session, before } = yield* backgroundScript(yield* world)
       Context.get(one, ServerHandoff.Service).begin()
-      expect(yield* ServerHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
+      expect(yield* CodeModeTool.suspendAll.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotCount(cache)).toBe(before + 1)
       expect((yield* jobs.get(jobID))?.status).toBe("running")
-      // No next server is coming: the saved snapshot and its job are cancelled.
-      yield* ServerHandoff.discard.pipe(Effect.provide(one))
+      // No next server is coming: the endpoint clears the signal, then discards the saved snapshot and its job.
+      Context.get(one, ServerHandoff.Service).clear()
+      yield* CodeModeTool.discardSaved.pipe(Effect.provide(one))
       expect(yield* snapshotCount(cache)).toBe(before)
-      yield* waitFor(() => jobs.get(jobID).pipe(Effect.map((job) => job?.status === "cancelled")))
+      yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length === 1))
+      expect((yield* codeModeNotices(sessions, session.id))[0]).toMatchObject({
+        text: expect.stringContaining("Interrupted by server restart."),
+        metadata: { jobID, state: "error" },
+      })
+      // The notice is terminal, so the job and its outbox row are completed rather than left for a later boot.
+      yield* waitNoJobRow(db, jobID)
+      expect(yield* jobs.get(jobID)).toBeUndefined()
     }),
   )
 
@@ -831,19 +862,6 @@ describe("Code Mode scripts across a graceful restart", () => {
       })
       .run()
       .pipe(Effect.orDie)
-
-  const waitNoJobRow = (db: Database.Interface["db"], jobID: string) =>
-    waitFor(() =>
-      db
-        .select()
-        .from(JobTable)
-        .where(eq(JobTable.id, jobID))
-        .all()
-        .pipe(
-          Effect.orDie,
-          Effect.map((rows) => rows.length === 0),
-        ),
-    )
 
   type Script = { readonly callID: string; readonly code: string }
 
@@ -1157,7 +1175,7 @@ describe("Code Mode scripts across a graceful restart", () => {
     }),
   )
 
-  it.live("cancelling a resumed job stops its script and inner work", () =>
+  it.live("cancelling a resumed job stops its script and inner work and delivers its cancelled notice", () =>
     Effect.gen(function* () {
       const built = yield* world
       const gate = yield* Deferred.make<void>()
@@ -1174,12 +1192,16 @@ describe("Code Mode scripts across a graceful restart", () => {
       // The script's inner durable work is stopped and its snapshot and local run are gone.
       expect(tool.cancels).toEqual([{ token: "work-1" }])
       expect(Option.isNone(yield* store.read(runID))).toBe(true)
-      expect((yield* jobs.background(runID))?.status).toBe("cancelled")
       expect(yield* CodeModeTool.suspend(runID).pipe(Effect.provideService(CodeModeSnapshots.Service, store))).toBe(
         false,
       )
       yield* sessions.wait(session.id)
-      expect(yield* codeModeNotices(sessions, session.id)).toHaveLength(0)
+      yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length === 1))
+      expect((yield* codeModeNotices(sessions, session.id))[0]).toMatchObject({
+        metadata: { jobID: runID, state: "cancelled" },
+      })
+      // A caller cancel is a terminal notice, so its outbox row is completed.
+      yield* waitNoJobRow(built.db, runID)
     }),
   )
 

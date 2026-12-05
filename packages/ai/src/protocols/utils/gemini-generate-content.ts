@@ -3,7 +3,7 @@ import type { Tool } from "@opencode/schema/tool"
 import { Media } from "../../media.js"
 import { Framing } from "../../route/framing.js"
 import type { MediaProtocol } from "../../route/media-protocol.js"
-import { AIError, ContentPolicyError, ProviderID, Usage, type ProviderMetadata } from "../../schema/index.js"
+import { AIError, ContentPolicyError, ProviderID, Usage, type NativeMetadata } from "../../schema/index.js"
 import { knownString, lenient, ProviderShared } from "../shared.js"
 import { MediaInput } from "./media-input.js"
 
@@ -137,7 +137,7 @@ export const usage = (usage: UsageMetadata | undefined) =>
           usage.totalTokenCount,
         ),
         ...modalityUsage(usage.promptTokensDetails, usage.candidatesTokensDetails),
-        providerMetadata: { google: usage },
+        native: { google: usage },
       })
 
 type ModalityTokenCount = { readonly modality: string; readonly tokenCount?: number }
@@ -152,7 +152,7 @@ export const modalityUsage = (
     candidates?.map((item) => ({ modality: item.modality, tokens: item.tokenCount })),
   )
 
-export const providerMetadata = (state: Metadata): ProviderMetadata => ({
+export const nativeMetadata = (state: Metadata): NativeMetadata => ({
   google: { finishReason: state.finishReason, modelVersion: state.modelVersion, responseId: state.responseId },
 })
 

@@ -17,7 +17,7 @@ describe("Embedding", () => {
   it.effect("sends text values to OpenAI and returns vectors in value order", () =>
     ai.embedding
       .generate({
-        model: openai.model("text-embedding-3-small", { api: "openai-embeddings" }),
+        model: openai.embedding("text-embedding-3-small", { api: "openai-embeddings" }),
         values: ["first", "second"],
         dimensions: 2,
         inputType: "query",
@@ -31,7 +31,7 @@ describe("Embedding", () => {
               [0.3, 0.4],
             ])
             expect(response.usage).toEqual(new Usage({ inputTokens: 4, totalTokens: 4 }))
-            expect(response.providerMetadata).toEqual({
+            expect(response.native).toEqual({
               openai: { model: "text-embedding-3-small", usage: { prompt_tokens: 4, total_tokens: 4 } },
             })
           }),
@@ -71,7 +71,7 @@ describe("Embedding", () => {
           apiKey: "nvidia-key",
           baseURL: "https://integrate.api.nvidia.test/v1/",
           body: { truncate: "END" },
-        }).model("nvidia/nemotron-3.5-embed-1b", { api: "openai-embeddings" }),
+        }).embedding("nvidia/nemotron-3.5-embed-1b", { api: "openai-embeddings" }),
         values: ["a document"],
         native: { input_type: "passage", encoding_format: "base64" },
       })
@@ -80,7 +80,7 @@ describe("Embedding", () => {
           Effect.sync(() => {
             expect(response.embeddings).toEqual([[1, -2]])
             expect(response.usage).toBeUndefined()
-            expect(response.providerMetadata).toEqual({ nvidia: {} })
+            expect(response.native).toEqual({ nvidia: {} })
           }),
         ),
         Effect.provide(
@@ -105,7 +105,7 @@ describe("Embedding", () => {
     Effect.gen(function* () {
       const error = yield* ai.embedding
         .generate({
-          model: openai.model("text-embedding-3-small", { api: "openai-embeddings" }),
+          model: openai.embedding("text-embedding-3-small", { api: "openai-embeddings" }),
           values: ["caption", Media.bytes(new Uint8Array([1, 2, 3]), "image/png")],
         })
         .pipe(Effect.flip)
@@ -117,7 +117,7 @@ describe("Embedding", () => {
   it.effect("rejects an empty value list", () =>
     Effect.gen(function* () {
       const error = yield* ai.embedding
-        .generate({ model: openai.model("text-embedding-3-small", { api: "openai-embeddings" }), values: [] })
+        .generate({ model: openai.embedding("text-embedding-3-small", { api: "openai-embeddings" }), values: [] })
         .pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidRequest")
       expect(error.message).toContain("Embedding values must not be empty")
@@ -128,7 +128,7 @@ describe("Embedding", () => {
     Effect.gen(function* () {
       const error = yield* ai.embedding
         .generate({
-          model: openai.model("text-embedding-3-small", { api: "openai-embeddings" }),
+          model: openai.embedding("text-embedding-3-small", { api: "openai-embeddings" }),
           values: ["one", "two"],
         })
         .pipe(Effect.flip)
@@ -140,7 +140,7 @@ describe("Embedding", () => {
   it.effect("batches Google values as one content each and maps inputType to taskType", () =>
     ai.embedding
       .generate({
-        model: Google.google({ apiKey: "google-key" }).model("gemini-embedding-2", { api: "google-embed-content" }),
+        model: Google.google({ apiKey: "google-key" }).embedding("gemini-embedding-2", { api: "google-embed-content" }),
         values: ["a caption", Media.base64("iVBORw0KGgo=", "image/png")],
         dimensions: 256,
         inputType: "document",
@@ -154,7 +154,7 @@ describe("Embedding", () => {
               [0.3, 0.4],
             ])
             expect(response.usage).toEqual(new Usage({ inputTokens: 260 }))
-            expect(response.providerMetadata).toEqual({ google: { usageMetadata: { promptTokenCount: 260 } } })
+            expect(response.native).toEqual({ google: { usageMetadata: { promptTokenCount: 260 } } })
           }),
         ),
         Effect.provide(
@@ -192,7 +192,7 @@ describe("Embedding", () => {
           apiKey: "google-key",
           headers: { "x-test": "yes" },
           body: { extra: true },
-        }).model("gemini-embedding-001", { api: "google-embed-content" }),
+        }).embedding("gemini-embedding-001", { api: "google-embed-content" }),
         values: ["query"],
         inputType: "query",
         native: { taskType: "CODE_RETRIEVAL_QUERY" },
@@ -201,7 +201,7 @@ describe("Embedding", () => {
         Effect.tap((response) =>
           Effect.sync(() => {
             expect(response.usage).toBeUndefined()
-            expect(response.providerMetadata).toEqual({ google: {} })
+            expect(response.native).toEqual({ google: {} })
           }),
         ),
         Effect.provide(
@@ -228,7 +228,9 @@ describe("Embedding", () => {
       const sizes: Array<number> = []
       const response = yield* ai.embedding
         .generate({
-          model: Google.google({ apiKey: "google-key" }).model("gemini-embedding-2", { api: "google-embed-content" }),
+          model: Google.google({ apiKey: "google-key" }).embedding("gemini-embedding-2", {
+            api: "google-embed-content",
+          }),
           values: Array.from({ length: 105 }, (_, index) => `${index}`),
         })
         .pipe(
@@ -248,7 +250,7 @@ describe("Embedding", () => {
       expect(sizes.toSorted((a, b) => a - b)).toEqual([5, 100])
       expect(response.embeddings).toEqual(Array.from({ length: 105 }, (_, index) => [index]))
       expect(response.usage).toEqual(new Usage({ inputTokens: 105 }))
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         google: {
           responses: [{ usageMetadata: { promptTokenCount: 100 } }, { usageMetadata: { promptTokenCount: 5 } }],
         },
@@ -299,7 +301,7 @@ describe("Embedding", () => {
       })
       expect(response.embeddings).toEqual([[1], [2]])
       expect(response.usage).toEqual(new Usage({ inputTokens: 6 }))
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         vertex: {
           responses: [
             { usageMetadata: { promptTokenCount: 3 }, truncated: false },
@@ -333,7 +335,7 @@ describe("Embedding", () => {
           Effect.sync(() => {
             expect(response.embeddings).toEqual([[0.1], [0.2]])
             expect(response.usage).toEqual(new Usage({ inputTokens: 5 }))
-            expect(response.providerMetadata).toEqual({
+            expect(response.native).toEqual({
               vertex: {
                 statistics: [
                   { token_count: 2, truncated: false },

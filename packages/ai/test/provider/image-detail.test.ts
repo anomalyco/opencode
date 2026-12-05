@@ -19,8 +19,7 @@ for (const model of [
         details.map((detail) => ({
           type: "media",
           media: Media.url("https://example.com/image.png", { mediaType: "image/png" }),
-          providerMetadata:
-            detail === undefined ? undefined : { [model.api.metadataKey ?? model.provider]: { detail } },
+          native: detail === undefined ? undefined : { [model.api.metadataKey ?? model.provider]: { detail } },
         })),
       )
       const codec = Schema.fromJsonString(Message)
@@ -50,7 +49,7 @@ it.effect("rejects malformed image detail instead of silently discarding it", ()
           Message.user({
             type: "media",
             media: Media.url("https://example.com/image.png", { mediaType: "image/png" }),
-            providerMetadata: { openai: { detail: 42 } },
+            native: { openai: { detail: 42 } },
           }),
         ],
       }),

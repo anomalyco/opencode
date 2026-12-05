@@ -11,7 +11,7 @@ import {
   ProviderID,
   Usage,
   type LLMRequest,
-  type ProviderMetadata,
+  type NativeMetadata,
   type SystemMessage,
   type ToolDefinition,
   type ToolEntry,
@@ -292,7 +292,7 @@ export const mediaContent = Effect.fnUntraced(function* (asset: Media.Asset) {
   return { type, data: inline.base64, mime_type: inline.mime }
 })
 
-const signature = (metadata: ProviderMetadata | undefined, key: string) => {
+const signature = (metadata: NativeMetadata | undefined, key: string) => {
   const value = metadata?.[key]
   return typeof value?.interactionSignature === "string" ? value.interactionSignature : undefined
 }
@@ -353,7 +353,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
         continue
       }
       if (message.role === "assistant" && part.type === "reasoning") {
-        const thoughtSignature = signature(part.providerMetadata, key)
+        const thoughtSignature = signature(part.native, key)
         steps.push({
           type: "thought",
           signature: thoughtSignature,
@@ -363,7 +363,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
         continue
       }
       if (message.role === "assistant" && part.type === "tool-call") {
-        const toolSignature = signature(part.providerMetadata, key)
+        const toolSignature = signature(part.native, key)
         steps.push({
           type: "function_call",
           id: part.id,
@@ -510,7 +510,7 @@ const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (reque
 // =============================================================================
 // Stream Parsing
 // =============================================================================
-const metadata = (state: ParserState, step: OutputStep): ProviderMetadata => ({
+const metadata = (state: ParserState, step: OutputStep): NativeMetadata => ({
   [state.metadataKey]: { interactionSignature: step.signature },
 })
 const mapUsage = (usage: RawUsage | undefined, key: string, continued: ParserState["continuedUsage"]) => {
@@ -539,7 +539,7 @@ const mapUsage = (usage: RawUsage | undefined, key: string, continued: ParserSta
       ? ProviderShared.totalTokens(input, output, undefined)
       : (usage?.total_tokens ?? undefined),
     // Keep re-billed input in provider metadata, separate from the logical call's input.
-    providerMetadata: {
+    native: {
       [key]: continued.length
         ? {
             total_input_tokens: sum((hop) => hop.total_input_tokens),
@@ -581,10 +581,10 @@ const onStart = Effect.fnUntraced(function* (state: ParserState, index: number, 
     tools = ToolStream.start(tools, index, {
       id: step.id,
       name: step.name,
-      providerMetadata: metadata(state, step),
+      native: metadata(state, step),
       input: step.arguments && Object.keys(step.arguments).length ? encodeJson(step.arguments) : "",
     })
-    events.push(StreamEvent.toolInputStart({ id: step.id, name: step.name, providerMetadata: metadata(state, step) }))
+    events.push(StreamEvent.toolInputStart({ id: step.id, name: step.name, native: metadata(state, step) }))
   } else
     return yield* ProviderShared.eventError(ADAPTER, `Unsupported Interactions step: ${step.type}`, encodeJson(step))
   return [
@@ -626,7 +626,7 @@ const onDelta = Effect.fnUntraced(function* (state: ParserState, index: number, 
       {
         ...state,
         steps: { ...state.steps, [index]: next },
-        tools: tool ? { ...state.tools, [index]: { ...tool, providerMetadata: metadata(state, next) } } : state.tools,
+        tools: tool ? { ...state.tools, [index]: { ...tool, native: metadata(state, next) } } : state.tools,
       },
       events,
     ] satisfies StepResult
@@ -775,7 +775,7 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: Event | Nex
               : "stop",
         raw: interaction.status,
         usage: mapUsage(interaction.usage ?? state.usage, state.metadataKey, state.continuedUsage),
-        providerMetadata: { [state.metadataKey]: { interactionId: interaction.id } },
+        native: { [state.metadataKey]: { interactionId: interaction.id } },
       })
       return [{ ...state, lifecycle, tools: pending.tools }, events] satisfies StepResult
     }

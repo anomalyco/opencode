@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { MediaModel, routeOf, tryRequest } from "../media-model.js"
 import { RequestExecutor } from "../route/executor.js"
 import type { MediaRoute } from "../route/media.js"
-import { AIError, ProviderMetadata, NativeOptions, Usage, type BaseRequest, type OpenString } from "../schema/index.js"
+import { AIError, NativeMetadata, NativeOptions, Usage, type BaseRequest, type OpenString } from "../schema/index.js"
 
 // ---------------------------------------------------------------------------
 // Answers
@@ -144,7 +144,7 @@ export type ExtractionRequestInput<
 export class ExtractionResponse extends Schema.Class<ExtractionResponse>("Extraction.Response")({
   answers: Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)),
   usage: Schema.optional(Usage),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }) {}
 
 export type ExtractionResponseFor<Fields extends ExtractionFields> = Omit<ExtractionResponse, "answers"> & {

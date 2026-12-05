@@ -1,5 +1,5 @@
 import { Effect, Option } from "effect"
-import { AIError, StreamEvent, type ProviderMetadata, type ToolCall, type ToolInputError } from "../../schema/index.js"
+import { AIError, StreamEvent, type NativeMetadata, type ToolCall, type ToolInputError } from "../../schema/index.js"
 import { eventError, parseToolInput, type ToolAccumulator } from "../shared.js"
 import { parse } from "./partial-json.js"
 
@@ -13,7 +13,7 @@ const parsePartialInput = Option.liftThrowable(parse)
  */
 export interface PendingTool extends ToolAccumulator {
   readonly providerExecuted?: boolean
-  readonly providerMetadata?: ProviderMetadata
+  readonly native?: NativeMetadata
 }
 
 /**
@@ -57,7 +57,7 @@ const inputStart = (tool: PendingTool) =>
     name: tool.name,
     namespace: tool.namespace,
     providerExecuted: tool.providerExecuted ? true : undefined,
-    providerMetadata: tool.providerMetadata,
+    native: tool.native,
   })
 
 const inputDelta = (tool: PendingTool, text: string): StreamEvent => {
@@ -87,7 +87,7 @@ const toolCall = (route: string, tool: PendingTool, inputOverride?: string) => {
           namespace: tool.namespace,
           input,
           providerExecuted: tool.providerExecuted ? true : undefined,
-          providerMetadata: tool.providerMetadata,
+          native: tool.native,
         }),
     ),
     Effect.catch((error) =>
@@ -103,7 +103,7 @@ const finishEvents = (tool: PendingTool, event: ToolCall | ToolInputError): Read
     id: tool.id,
     name: tool.name,
     namespace: tool.namespace,
-    providerMetadata: tool.providerMetadata,
+    native: tool.native,
   }),
   event,
 ]
@@ -153,7 +153,7 @@ export const appendOrStart = <K extends StreamKey>(
     readonly id?: string
     readonly name?: string
     readonly text: string
-    readonly providerMetadata?: ProviderMetadata
+    readonly native?: NativeMetadata
   },
   missingToolMessage: string,
 ): AppendOutcome<K> | AIError => {
@@ -168,7 +168,7 @@ export const appendOrStart = <K extends StreamKey>(
     namespace: current?.namespace,
     input: `${current?.input ?? ""}${delta.text}`,
     providerExecuted: current?.providerExecuted,
-    providerMetadata: current?.providerMetadata ?? delta.providerMetadata,
+    native: current?.native ?? delta.native,
   }
   if (current && delta.text.length === 0 && current.id === id && current.name === name)
     return { tools, tool: current, events: [] }

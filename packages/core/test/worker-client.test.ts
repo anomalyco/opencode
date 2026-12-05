@@ -211,6 +211,43 @@ describe("WorkerClient.dial", () => {
       return homeResult
     })
 
+  it.effect("accepts an explicit hostIdentity signer without Identity.Service in context", () =>
+    Effect.gen(function* () {
+      const homeKey = newKey()
+      const workerKey = newKey()
+      const pair = yield* makeCarrierPair
+      const hostIdentity: Identity.Signer = {
+        publicKey: () => Effect.succeed(homeKey.publicKey),
+        sign: (bytes) => Effect.succeed(homeKey.sign(bytes)),
+      }
+      const worker = yield* makeWorker({
+        connect: (connection) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const linked = yield* Link.connect(pair.worker, { home: homeKey.publicKey, identity: workerKey })
+              linked.send(connection.hello)
+              yield* Effect.forkScoped(
+                Stream.runForEach(connection.messages, (msg) => Effect.sync(() => linked.send(msg))),
+              )
+              yield* Stream.runForEach(linked.messages, (msg) => Effect.sync(() => connection.send(msg as ToWorker)))
+            }),
+          ).pipe(Effect.ignore),
+      })
+      yield* worker.restore
+      // Compile-time proof: passing hostIdentity requires only Scope, never Identity.Service.
+      const dialed: Effect.Effect<Environment.Driver, Link.Refused, Scope.Scope> = WorkerClient.dial(id, pair.home, {
+        peerKey: workerKey.publicKey,
+        hostIdentity,
+      })
+      const driver = yield* dialed
+      const files = Environment.makeFiles(driver)
+      yield* files.write("/hello.txt", text("signed"))
+      const read = yield* files.read("/hello.txt")
+      expect(utf8.decode(read.bytes)).toBe("signed")
+      yield* pair.hangUp
+    }),
+  )
+
   it.effect("authenticates a pinned worker key, runs files and commands, and closes with its scope", () =>
     Effect.gen(function* () {
       const homeKey = newKey()

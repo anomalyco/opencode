@@ -40,10 +40,10 @@ const mergeStringRecords = (
 export const NativeOptions = Schema.Record(Schema.String, Schema.Unknown)
 export type NativeOptions = Schema.Schema.Type<typeof NativeOptions>
 
-export const ProviderMetadata = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)).annotate({
-  identifier: "AI.ProviderMetadata",
+export const NativeMetadata = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)).annotate({
+  identifier: "AI.NativeMetadata",
 })
-export type ProviderMetadata = Schema.Schema.Type<typeof ProviderMetadata>
+export type NativeMetadata = Schema.Schema.Type<typeof NativeMetadata>
 
 export const mergeNativeOptions = (...items: ReadonlyArray<NativeOptions | undefined>): NativeOptions | undefined =>
   mergeJsonRecords(...items)
@@ -319,6 +319,114 @@ export const mergeCapabilities = (...layers: ReadonlyArray<Capabilities | undefi
   )
 }
 
+/** A model's token limits. */
+export interface Limits {
+  readonly context?: number
+  readonly input?: number
+  readonly output?: number
+}
+
+/**
+ * What a model costs: models.dev v2 `cost` in camelCase. Prices are USD per million units of `unit` (tokens when
+ * unset). An override replaces the prices it sets while its `when` holds; a multiplier scales them.
+ */
+export interface Cost {
+  readonly text?: ModalityCost
+  readonly image?: ModalityCost
+  readonly audio?: ModalityCost
+  readonly video?: ModalityCost
+  readonly webSearch?: {
+    readonly price: number
+    readonly overrides?: ReadonlyArray<Override<{ readonly price?: number }>>
+  }
+  readonly multipliers?: ReadonlyArray<{ readonly when: CostWhen; readonly factor: CostFactor }>
+}
+
+export interface ModalityCost {
+  readonly input?: InputPrices & Priced<InputPrices>
+  readonly output?: OutputPrices & Priced<OutputPrices>
+}
+
+interface InputPrices {
+  readonly price: number
+  readonly cache?: CachePrices & { readonly explicit?: CachePrices }
+}
+
+interface OutputPrices {
+  readonly price: number
+  readonly reasoning?: number
+}
+
+/** A cache write price, or one per cache lifetime. */
+interface CachePrices {
+  readonly read?: number
+  readonly write?: number | { readonly [ttl: string]: number }
+  readonly storage?: number
+}
+
+interface Priced<Prices> {
+  readonly unit?: OpenString<"token" | "character" | "image" | "megapixel" | "second" | "minute">
+  readonly overrides?: ReadonlyArray<Override<Partial<Prices>>>
+}
+
+type Override<Prices> = { readonly when: CostWhen } & Prices
+
+/** A factor for every price, or one per modality or price. */
+export type CostFactor = number | { readonly [key: string]: CostFactor }
+
+type CostValue = string | number | boolean
+
+export type CostCondition =
+  | { readonly equals: CostValue }
+  | { readonly in: ReadonlyArray<CostValue> }
+  | { readonly gt: number | string }
+  | { readonly gte: number | string }
+  | { readonly lt: number | string }
+  | { readonly lte: number | string }
+  | { readonly minItems: number }
+
+/** When a price applies: every listed condition holds, and `all`, `any` and `not` combine more. */
+export type CostWhen = {
+  readonly [Key in
+    | "context"
+    | "duration"
+    | "megapixels"
+    | "inputImages"
+    | "serviceTier"
+    | "region"
+    | "date"
+    | "utcDays"
+    | "utcHours"
+    | "holiday"
+    | "thinking"
+    | "resolution"
+    | "quality"
+    | "aspectRatio"
+    | "generateAudio"
+    | "mode"
+    | "inputVideo"
+    | "fps"
+    | "steps"
+    | "searchContextSize"
+    | "speakerLabels"
+    | "keytermsPrompt"
+    | "domain"
+    | "websocket"
+    | "style"
+    | "voiceControl"
+    | "batch"]?: CostCondition
+} & {
+  readonly all?: ReadonlyArray<CostWhen>
+  readonly any?: ReadonlyArray<CostWhen>
+  readonly not?: CostWhen
+}
+
+/** What a model takes and returns: `text`, a media kind such as `image`, or a MIME type such as `image/png`. */
+export interface Modalities {
+  readonly input: ReadonlyArray<string>
+  readonly output: ReadonlyArray<string>
+}
+
 export class LanguageModel<
   Options extends NativeOptions = NativeOptions,
   Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
@@ -331,6 +439,9 @@ export class LanguageModel<
   readonly options?: RequestOptions
   readonly capabilities?: Capabilities
   readonly compatibility?: LanguageModelCompatibility
+  readonly limits?: Limits
+  readonly cost?: Cost
+  readonly modalities?: Modalities
 
   constructor(input: LanguageModel.ConstructorInput<Compact>) {
     this.id = input.id
@@ -339,6 +450,9 @@ export class LanguageModel<
     this.options = input.options
     this.capabilities = input.capabilities
     this.compatibility = input.compatibility
+    this.limits = input.limits
+    this.cost = input.cost
+    this.modalities = input.modalities
   }
 
   static make<
@@ -354,6 +468,9 @@ export class LanguageModel<
       capabilities: input.capabilities,
       compatibility:
         input.compatibility === undefined ? undefined : LanguageModelCompatibility.make(input.compatibility),
+      limits: input.limits,
+      cost: input.cost,
+      modalities: input.modalities,
     })
   }
 
@@ -367,6 +484,9 @@ export class LanguageModel<
       options: model.options,
       capabilities: model.capabilities,
       compatibility: model.compatibility,
+      limits: model.limits,
+      cost: model.cost,
+      modalities: model.modalities,
     }
   }
 
@@ -403,6 +523,9 @@ export namespace LanguageModel {
     readonly options?: RequestOptions
     readonly capabilities?: Capabilities
     readonly compatibility?: LanguageModelCompatibility
+    readonly limits?: Limits
+    readonly cost?: Cost
+    readonly modalities?: Modalities
   }
 
   export type Input<Compact extends CompactionOperations | undefined = CompactionOperations | undefined> = Omit<

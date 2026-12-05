@@ -12,7 +12,7 @@ describe("LLMResponse reducer", () => {
       StreamEvent.reasoningDelta({ id: "r1", text: "I should " }),
       StreamEvent.textStart({ id: "t1" }),
       StreamEvent.reasoningDelta({ id: "r1", text: "compare..." }),
-      StreamEvent.reasoningEnd({ id: "r1", providerMetadata: { anthropic: { signature: "sig" } } }),
+      StreamEvent.reasoningEnd({ id: "r1", native: { anthropic: { signature: "sig" } } }),
       StreamEvent.textDelta({ id: "t1", text: "Answer" }),
       StreamEvent.textEnd({ id: "t1" }),
       StreamEvent.finish({ reason: "stop", usage: { outputTokens: 5 } }),
@@ -37,7 +37,7 @@ describe("LLMResponse reducer", () => {
       {
         type: "reasoning",
         text: "I should compare...",
-        providerMetadata: { anthropic: { signature: "sig" } },
+        native: { anthropic: { signature: "sig" } },
       },
       { type: "text", text: "Answer" },
     ])

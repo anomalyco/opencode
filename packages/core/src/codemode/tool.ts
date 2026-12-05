@@ -42,7 +42,7 @@ import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution } from "./execution.js"
 import { CodeModeFetch } from "./fetch.js"
 import { CodeModeJob } from "./job.js"
-import { ServerHandoff } from "./handoff-signal.js"
+import type { ServerHandoff } from "./handoff-signal.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
 import { CodeModePath } from "./path.js"
 import { CodeModeSnapshots } from "./snapshots.js"
@@ -267,8 +267,7 @@ type LiveRun = {
   readonly full: boolean
   /** Cancels this run through the execute call's own path, after it leaves this process. */
   readonly cancel: Effect.Effect<void>
-  /** Absent for code that failed to compile, which has nothing to suspend. */
-  readonly program?: CodeMode.Program<RunServices, unknown>
+  readonly program: CodeMode.Program<RunServices, unknown>
   // Undefined once the run was suspended.
   readonly fiber: Fiber.Fiber<Settled | undefined, Error>
   readonly state: () => RunState
@@ -302,7 +301,7 @@ export const savedRun = (runID: string) => runs.get(runID)?.status === "saved"
 // The data of waits that saw their run suspend: that waiter's cancel must keep the snapshot a later wait resumes.
 const detached = new WeakSet<RunData>()
 
-export const RunState = Schema.Struct({
+const RunState = Schema.Struct({
   toolCalls: Schema.Array(ExecuteCall),
   // Each call's row by its key, so a call resumed after a suspend settles the row it had.
   rows: Schema.Record(Schema.String, Schema.Number),
@@ -323,10 +322,14 @@ export const RunState = Schema.Struct({
   before: Schema.Record(Schema.String, Schema.Struct({ callID: CallID, tool: Schema.String, input: Schema.Json })),
   diffs: CodeModeDiffs.State,
 })
-export type RunState = typeof RunState.Type
+type RunState = typeof RunState.Type
 const decodeRunState = Schema.decodeUnknownOption(RunState)
 
-const RunData = Schema.Struct({ runID: Schema.String })
+const RunData = Schema.Struct({
+  runID: Schema.String,
+  // A script that didn't compile has no run to wait on: start returns its error result in the data itself.
+  failed: Schema.optionalKey(Schema.String),
+})
 type RunData = typeof RunData.Type
 
 /** A snapshot is resumed only by the exact build that saved it. */
@@ -338,13 +341,13 @@ const lost = (runID: string) =>
   new ToolError({ message: `Script ${runID} was lost: its saved state is gone or from another OpenCode build.` })
 
 /** A saved run this build can resume. */
-export type Resumable = {
+type Resumable = {
   readonly saved: CodeModeSnapshots.Saved
   readonly state: RunState
 }
 
 /** Stops the inner durable work a saved run still had in flight. */
-export const cancelWork = (input: {
+const cancelWork = (input: {
   readonly state: RunState
   readonly context: ToolContext
   readonly tools: ReadonlyMap<string, Info>
@@ -365,18 +368,16 @@ export const cancelWork = (input: {
   )
 }
 
-type CancelWork = (state: RunState, context: ToolContext) => Effect.Effect<void, unknown>
-
 /**
  * Reads and checks the snapshot `runID` may resume: this build's, for this session and run. A snapshot this build
  * can't resume is discarded through `cancel` and removed. Another session's snapshot is left for its own caller.
  * None when there is no snapshot to resume.
  */
-export const read = (input: {
+const read = (input: {
   readonly store: CodeModeSnapshots.Interface
   readonly runID: string
   readonly context: ToolContext
-  readonly cancel: CancelWork
+  readonly cancel: (state: RunState, context: ToolContext) => Effect.Effect<void, unknown>
 }) =>
   Effect.gen(function* () {
     const sessionID = input.context.sessionID
@@ -415,15 +416,17 @@ export const read = (input: {
 /**
  * Discards a run: interrupts it here and lets a save it started finish, then stops the work its snapshot's calls
  * still had in flight and removes the snapshot. A snapshot with no run in this process is cancelled through the
- * caller's `cancel`. Another session's snapshot is left to its own caller.
+ * given tools and runner. Another session's snapshot is left to its own caller.
  */
 export const discard = (input: {
   readonly runID: string
   readonly context: ToolContext
   /** The store a snapshot from a previous process is read from; defaults to this context's. */
   readonly store?: CodeModeSnapshots.Interface
-  /** Stops the inner durable work of a snapshot this process has no runner for. */
-  readonly cancel?: CancelWork
+  /** The tools a snapshot's calls ran, whose inner work this process stops when it discards the snapshot. */
+  readonly tools?: ReadonlyMap<string, Info>
+  /** The registry's runner for durable tools, which cancels the saved calls. */
+  readonly durable?: Durable
 }): Effect.Effect<void> =>
   Effect.gen(function* () {
     const live = runs.get(input.runID)
@@ -448,8 +451,13 @@ export const discard = (input: {
     if (snapshot.value.header.runID !== input.runID || snapshot.value.header.sessionID !== input.context.sessionID)
       return
     const state = decodeRunState(snapshot.value.header.state)
-    if (Option.isSome(state) && input.cancel !== undefined)
-      yield* input.cancel(state.value, input.context).pipe(Effect.ignoreCause)
+    if (Option.isSome(state) && input.tools !== undefined)
+      yield* cancelWork({
+        state: state.value,
+        context: input.context,
+        tools: input.tools,
+        durable: input.durable,
+      }).pipe(Effect.ignoreCause)
     yield* store.remove(input.runID)
   })
 
@@ -468,7 +476,7 @@ export const suspend: (
   CodeModeSnapshots.Service
 > = Effect.fn("CodeModeTool.suspend")(function* (runID: string) {
   const run = runs.get(runID)
-  if (run?.status !== "live" || run.program === undefined || run.saving !== undefined) return false
+  if (run?.status !== "live" || run.saving !== undefined) return false
   const program = run.program
   // A response's methods and body cannot be snapshot; a run holding one that could still deliver data would resume
   // without them, so it ends interrupted at the restart instead.
@@ -531,9 +539,7 @@ const SUSPEND_BUDGET = Duration.millis(1_500)
 export const suspendAll: Effect.Effect<boolean> = Effect.gen(function* () {
   const store = yield* Effect.serviceOption(CodeModeSnapshots.Service)
   if (Option.isNone(store)) return false
-  const candidates = Array.from(runs).filter(
-    ([, run]) => run.status === "live" && run.full && run.program !== undefined,
-  )
+  const candidates = Array.from(runs).filter(([, run]) => run.status === "live" && run.full)
   // A response the script dropped is only known to be gone after a collection, and nothing else runs one before a
   // handoff. Collect once here, so a dead response can't block every save or depend on a collection that never ran.
   if (candidates.length > 0 && CodeModeFetch.hasWatchedResponse()) yield* Effect.sync(collectGarbage)
@@ -563,6 +569,14 @@ export const discardSaved: Effect.Effect<void> = Effect.gen(function* () {
     { discard: true },
   )
 })
+
+// A nested call runs as the execute call's child. The program sees the same failure text the model gets for a
+// direct call.
+const nestedCall = <A, E>(parentID: CallID, effect: Effect.Effect<A, E>) =>
+  effect.pipe(
+    Effect.provideService(Parent, parentID),
+    Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
+  )
 
 export const create = (
   inventory: Inventory,
@@ -669,30 +683,29 @@ export const create = (
                 // until the program ends its permission requests show on this call's.
                 const id = recorded?.callID ?? CallID.make(`call_${Identifier.ascending()}`)
                 yield* permission.nested(id, context.id).pipe(Scope.provide(scope))
-                // The program sees the same failure text the model gets for a direct call.
-                const call = executeTool(name, tool, input, {
-                  ...context,
-                  id,
-                  codemode: true,
-                  // Progress replaces the execute call's own, so an inner tool's updates would hide the call rows.
-                  progress: () => Effect.void,
-                  // A stop is the execute call's to handle: a nested call never fails it with its own error.
-                  cancel: undefined,
-                  before: {
-                    ...(recorded === undefined ? {} : { recorded: { tool: recorded.tool, input: recorded.input } }),
-                    record: (tool, input) => {
-                      // Only an idempotent call runs again after a suspend, so only its outcome is worth keeping.
-                      if (callContext.idempotent !== true) return
-                      const value = jsonValue(input)
-                      // A re-run can't restore a value JSON cannot hold, or one the round trip changes such as a Date,
-                      // so it fires the hook again instead.
-                      if (value === undefined || !isDeepStrictEqual(value, input)) return
-                      beforeCalls.set(key, { callID: id, tool, input: value })
+                const call = nestedCall(
+                  context.id,
+                  executeTool(name, tool, input, {
+                    ...context,
+                    id,
+                    codemode: true,
+                    // Progress replaces the execute call's own, so an inner tool's updates would hide the call rows.
+                    progress: () => Effect.void,
+                    // A stop is the execute call's to handle: a nested call never fails it with its own error.
+                    cancel: undefined,
+                    before: {
+                      ...(recorded === undefined ? {} : { recorded: { tool: recorded.tool, input: recorded.input } }),
+                      record: (tool, input) => {
+                        // Only an idempotent call runs again after a suspend, so only its outcome is worth keeping.
+                        if (callContext.idempotent !== true) return
+                        const value = jsonValue(input)
+                        // A re-run can't restore a value JSON cannot hold, or one the round trip changes such as a
+                        // Date, so it fires the hook again instead.
+                        if (value === undefined || !isDeepStrictEqual(value, input)) return
+                        beforeCalls.set(key, { callID: id, tool, input: value })
+                      },
                     },
-                  },
-                }).pipe(
-                  Effect.provideService(Parent, context.id),
-                  Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
+                  }),
                 )
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
                 const executed = yield* CodeModeDiffs.around(diffs, name, input, call).pipe(
@@ -716,12 +729,11 @@ export const create = (
                         const index = yield* Ref.getAndUpdate(callIndex, (index) => index + 1)
                         const call = { index, input: jsonClone(input), name }
                         durableCalls.set(key, call)
-                        return yield* durable.start(name, tool, input, durableContext).pipe(
-                          Effect.tap((data) => Effect.sync(() => durableCalls.set(key, { ...call, data }))),
-                          Effect.tapError(() => Effect.sync(() => durableCalls.delete(key))),
-                          Effect.provideService(Parent, context.id),
-                          Effect.mapError(
-                            (error) => new ToolFailure({ message: toSessionError(error).message, error }),
+                        return yield* nestedCall(
+                          context.id,
+                          durable.start(name, tool, input, durableContext).pipe(
+                            Effect.tap((data) => Effect.sync(() => durableCalls.set(key, { ...call, data }))),
+                            Effect.tapError(() => Effect.sync(() => durableCalls.delete(key))),
                           ),
                         )
                       }),
@@ -729,12 +741,7 @@ export const create = (
                       Effect.gen(function* () {
                         const started = durableCalls.get(key)
                         const index = started?.index ?? (yield* Ref.getAndUpdate(callIndex, (index) => index + 1))
-                        const waited = yield* durable.wait(name, tool, data, durableContext).pipe(
-                          Effect.provideService(Parent, context.id),
-                          Effect.mapError(
-                            (error) => new ToolFailure({ message: toSessionError(error).message, error }),
-                          ),
-                        )
+                        const waited = yield* nestedCall(context.id, durable.wait(name, tool, data, durableContext))
                         settledCalls.set(key, { name, input: started?.input, index, result: waited })
                         return resultValue(waited)
                       }),
@@ -805,7 +812,7 @@ export const create = (
         status: "live",
         sessionID: context.sessionID,
         full: mode.full,
-        cancel: discard({ runID, context, cancel: cancelSaved }),
+        cancel: discard({ runID, context, tools: inventory.tools, durable }),
         program: run,
         fiber: yield* Effect.forkDetach(settled),
         state,
@@ -835,6 +842,13 @@ export const create = (
   const waitSaved = (data: RunData, context: ToolContext, known?: Resumable): Effect.Effect<Settled, Error> =>
     Effect.gen(function* () {
       const runID = data.runID
+      // A script that didn't compile has no run to wait on: start returned its error result in the data itself.
+      if (data.failed !== undefined)
+        return {
+          output: { output: data.failed, toolCalls: [], files: [], error: true as const },
+          content: [{ type: "text" as const, text: data.failed }],
+          metadata: { toolCalls: [], error: true },
+        }
       detached.delete(data)
       const local = runs.get(runID)
       if (local?.status === "live" && local.sessionID === context.sessionID) return yield* join(runID, local, data)
@@ -863,6 +877,13 @@ export const create = (
       return yield* join(runID, launched, data)
     })
 
+  // Stops this run: a script that didn't compile has nothing to stop, and a wait that saw its run suspend keeps
+  // the snapshot a later wait resumes.
+  const cancelRun = (data: RunData, context: ToolContext) =>
+    data.failed !== undefined || detached.delete(data)
+      ? Effect.void
+      : discard({ runID: data.runID, context, tools: inventory.tools, durable })
+
   // Start runs the program in this process; wait settles it, or resumes it from its snapshot in a fresh process.
   const phases: DurableExecute<CodeMode.Input, typeof ExecuteOutput, RunData> = durableExecute({
     start: ({ code }: CodeMode.Input, context) =>
@@ -876,32 +897,7 @@ export const create = (
         // blocking job (a subagent, say) still gets a fresh run ID.
         const runID = (yield* CodeModeJob.RunID) ?? `cmr_${Identifier.ascending()}`
         const program = prepare(code)
-        if (!program.ok) {
-          const output = formatResult({ ok: false, error: program.error, toolCalls: [] }, [])
-          runs.set(runID, {
-            status: "live",
-            sessionID: context.sessionID,
-            full: mode.full,
-            cancel: Effect.void,
-            fiber: yield* Effect.forkDetach(
-              Effect.succeed<Settled>({
-                output: { output, toolCalls: [], files: [], error: true as const },
-                content: [{ type: "text" as const, text: output }],
-                metadata: { toolCalls: [], error: true },
-              }),
-            ),
-            state: () => ({
-              toolCalls: [],
-              rows: {},
-              files: [],
-              callIndex: 0,
-              durable: {},
-              before: {},
-              diffs: CodeModeDiffs.make().state(),
-            }),
-          })
-          return { runID }
-        }
+        if (!program.ok) return { runID, failed: formatResult({ ok: false, error: program.error, toolCalls: [] }, []) }
         yield* launch(
           runID,
           context,
@@ -913,8 +909,7 @@ export const create = (
         return { runID }
       }),
     wait: waitSaved,
-    cancel: (data, context) =>
-      detached.delete(data) ? Effect.void : discard({ runID: data.runID, context, cancel: cancelSaved }),
+    cancel: cancelRun,
   })
 
   const created = {
@@ -931,14 +926,40 @@ export const create = (
       DurableExecute<CodeMode.Input, typeof ExecuteOutput, RunData>,
   } satisfies Info
   return Object.assign(created, {
-    // Reads the snapshot once and validates it for this build and session, discarding one it cannot resume.
-    read: (input: {
+    /**
+     * Reads and checks a run's snapshot for this build and session before a job waits on it, so a missing or foreign
+     * snapshot is known now rather than after the job starts. The inner Effect is that wait; it fails having
+     * discarded the run when it can't resume.
+     */
+    resume: (input: {
       readonly store: CodeModeSnapshots.Interface
       readonly runID: string
       readonly context: ToolContext
-    }) => read({ ...input, cancel: cancelSaved }),
-    // Waits on a snapshot the caller already read and validated.
-    resume: (saved: Resumable, data: RunData, context: ToolContext) => waitSaved(data, context, saved),
+    }): Effect.Effect<Option.Option<Effect.Effect<Settled, Error>>> =>
+      Effect.gen(function* () {
+        const saved = yield* read({
+          store: input.store,
+          runID: input.runID,
+          context: input.context,
+          cancel: cancelSaved,
+        })
+        if (Option.isNone(saved)) return Option.none<Effect.Effect<Settled, Error>>()
+        return Option.some(
+          Effect.suspend(() => {
+            // One data object for the wait and its cancel, so a second planned handoff that suspended this run keeps
+            // the new snapshot instead of cancelling it.
+            const data: RunData = { runID: input.runID }
+            return waitSaved(data, input.context, saved.value).pipe(
+              // A wait that fails or is interrupted stops the run, except a planned handoff's suspend.
+              Effect.onExit((exit) =>
+                Exit.isSuccess(exit)
+                  ? Effect.void
+                  : Effect.ignoreCause(Effect.suspend(() => cancelRun(data, input.context))),
+              ),
+            )
+          }),
+        )
+      }),
   })
 }
 
@@ -975,22 +996,19 @@ function progressHooks(
   record: (update: (items: Array<ExecuteCall>) => void) => Effect.Effect<unknown>,
   keys: Map<string, number>,
 ) {
-  const rows = new WeakMap<object, number>()
   const shown = { chars: 0 }
   const start = (call: { readonly key: string }, entry: ExecuteCall) =>
     record((items) => {
       const known = keys.get(call.key)
       if (known !== undefined && known < items.length) {
-        rows.set(call, known)
         items[known] = { ...items[known], status: "running" }
         return
       }
-      rows.set(call, items.length)
       keys.set(call.key, items.length)
       items.push(entry.input ? { ...entry, input: capInput(entry.input, shown) } : entry)
     })
   const settle = (call: { readonly key: string }, result: CodeMode.CallResult) => {
-    const index = rows.get(call) ?? keys.get(call.key)
+    const index = keys.get(call.key)
     if (index === undefined) return Effect.void
     return record((items) => {
       if (index >= items.length) return
@@ -1111,17 +1129,9 @@ export const check = (
     durable === undefined
       ? undefined
       : {
-          start: (name, tool, input) =>
-            durable.start(name, tool, input, context).pipe(
-              Effect.provideService(Parent, context.id),
-              Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
-            ),
+          start: (name, tool, input) => nestedCall(context.id, durable.start(name, tool, input, context)),
           wait: (name, tool, data) =>
-            durable.wait(name, tool, data, context).pipe(
-              Effect.provideService(Parent, context.id),
-              Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
-              Effect.map(resultValue),
-            ),
+            nestedCall(context.id, durable.wait(name, tool, data, context)).pipe(Effect.map(resultValue)),
           cancel: (name, tool, data) =>
             durable.cancel(name, tool, data, context).pipe(Effect.provideService(Parent, context.id)),
         }

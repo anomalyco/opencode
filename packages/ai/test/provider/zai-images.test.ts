@@ -15,7 +15,7 @@ describe("Z.ai Images", () => {
           baseURL: "https://api.z.ai.test/api/paas/v4",
           headers: { "x-default": "yes" },
           body: { configured: true, quality: "configured" },
-        }).model("glm-image", { api: "zai-images" }),
+        }).image("glm-image", { api: "zai-images" }),
         prompt: "A red circle on a white background",
         native: {
           quality: "hd",
@@ -38,7 +38,7 @@ describe("Z.ai Images", () => {
         url: "https://cdn.z.ai/generated.png",
         expiresAt: 30 * 24 * 60 * 60 * 1000,
       })
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         zai: {
           created: 1_760_335_349,
           id: "generation-1",
@@ -86,7 +86,7 @@ describe("Z.ai Images", () => {
   it.effect("sanitizes unpaired surrogates in outbound image requests", () =>
     ai.image
       .generate({
-        model: ZAI.zai({ apiKey: "test", body: { metadata: { source: "default\uDC00" } } }).model("model", {
+        model: ZAI.zai({ apiKey: "test", body: { metadata: { source: "default\uDC00" } } }).image("model", {
           api: "zai-images",
         }),
         prompt: "A red circle \uD800 on a white background \u{1F600}",
@@ -115,7 +115,7 @@ describe("Z.ai Images", () => {
   it.effect("lets raw native options override aliases", () =>
     ai.image
       .generate({
-        model: ZAI.zai({ apiKey: "test" }).model("model", { api: "zai-images" }),
+        model: ZAI.zai({ apiKey: "test" }).image("model", { api: "zai-images" }),
         prompt: "test",
         native: { quality: "future-quality", userID: "x", user_id: "raw-user" },
       })
@@ -139,7 +139,7 @@ describe("Z.ai Images", () => {
 
   it.effect("rejects invalid response structures", () =>
     Effect.gen(function* () {
-      const model = ZAI.zai({ apiKey: "test" }).model("model", { api: "zai-images" })
+      const model = ZAI.zai({ apiKey: "test" }).image("model", { api: "zai-images" })
       const payloads = [
         {},
         { data: [] },

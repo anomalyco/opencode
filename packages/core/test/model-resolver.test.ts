@@ -155,7 +155,7 @@ describe("ModelResolver", () => {
 
   it.effect("routes compatible packages to the host's dedicated package when one exists", () =>
     Effect.gen(function* () {
-      // The package each host resolves to, by the protocol and `providerMetadata` namespace its model uses.
+      // The package each host resolves to, by the protocol and `native` metadata namespace its model uses.
       const routes = {
         "alibaba-coding-plan-cn": ["alibaba-chat", "alibaba"],
         baseten: ["openai-chat", "baseten"],

@@ -8,7 +8,7 @@ use crate::spawn::Contender;
 /// What the pool needs to know about one startup attempt.
 pub trait Attempt {
     fn pid(&self) -> u32;
-    /// Exited with stderr closed (Node's `close`).
+    /// Exited, with stderr closed or no longer waited for.
     fn finished(&self) -> bool;
     /// Exited with code 0, because another attempt won.
     fn clean(&self) -> bool;
