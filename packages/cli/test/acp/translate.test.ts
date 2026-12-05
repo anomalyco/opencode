@@ -18,6 +18,7 @@ import {
   shellNotice,
   stepEnded,
   succeeded,
+  syntheticNotice,
   textDelta,
   toolCalled,
   toolFailed,
@@ -616,7 +617,40 @@ const rows: Row[] = [
   {
     name: "leaves a user's shell command, whose notice waits for the next prompt, out of pending work",
     events: live(shellNotice(root, "msg_user_shell", "sh_user", { job: false }), succeeded(root)),
-    expected: { pending: false },
+    expected: { pending: false, updates: [] },
+  },
+  {
+    name: "ignores a non-shell synthetic notice even when it carries shell and job IDs",
+    events: live(syntheticNotice(root, "msg_report", { source: "subagent", jobID: "job_1", shellID: "sh_1" })),
+    expected: { pending: false, updates: [] },
+  },
+  {
+    name: "projects a child's shell completion with its child session metadata",
+    events: live(childCreated("ses_child", root, "Explore"), shellNotice("ses_child", "msg_child", "sh_child")),
+    expected: {
+      updates: [
+        {
+          sessionUpdate: "session_info_update",
+          _meta: { "opencode/shell": { notificationID: "msg_child" }, ...childMeta("ses_child", root, 1, "Explore") },
+        },
+      ],
+    },
+  },
+  {
+    name: "sends a child's shell completion through the negotiated child extension",
+    ctx: { childUpdates: true },
+    events: live(childCreated("ses_child", root, "Explore"), shellNotice("ses_child", "msg_child", "sh_child")),
+    expected: {
+      updates: [],
+      children: [
+        { type: "status", status: "created" },
+        {
+          type: "update",
+          childSessionId: "ses_child",
+          update: { _meta: { "opencode/shell": { shellID: "sh_child" } } },
+        },
+      ],
+    },
   },
   {
     name: "keeps a finished child's background shell pending",
@@ -653,6 +687,27 @@ const rows: Row[] = [
 describe("acp turn translation", () => {
   test.each(rows)("$name", (row) => {
     expect(translate(row)).toMatchObject(row.expected)
+  })
+
+  test.each([
+    { state: "completed", exit: 0 },
+    { state: "completed", exit: 7 },
+    { state: "completed", signal: "SIGTERM", timeout: true },
+    { state: "cancelled", killed: true },
+    { state: "error" },
+  ])("emits the same shell completion live and on replay for %j", (result) => {
+    const id = "msg_notice"
+    const shell = { shellID: "sh_bg", jobID: "job_bg", ...result }
+    const metadata = { source: "shell", truncated: false, ...shell }
+    const expected = [
+      { sessionUpdate: "session_info_update" as const, _meta: { "opencode/shell": { ...shell, notificationID: id } } },
+    ]
+    const events = live(syntheticNotice(root, id, metadata), delivered(root, id))
+    const message = decodeMessage({ id, type: "synthetic", time: { created: 1 }, text: "Background result", metadata })
+    expect(updates(run(events).outputs)).toStrictEqual(expected)
+    expect(
+      ACPReplay.updates(message, ctx.cwd, { childSessionUpdates: false, formElicitation: false, compaction: false }),
+    ).toStrictEqual(expected)
   })
 })
 

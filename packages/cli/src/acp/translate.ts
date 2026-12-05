@@ -7,6 +7,7 @@ import { TokenUsage } from "@opencode/schema/token-usage"
 import { ACPChild } from "./child"
 import { ACPCompaction } from "./compaction"
 import { ACPError } from "./error"
+import { ACPShell } from "./shell"
 import {
   completedToolUpdate,
   errorToolUpdate,
@@ -129,7 +130,17 @@ export function fold(state: TurnState, event: OpenCodeEvent, ctx: TurnContext): 
     return { state: { ...state, asks }, outputs: [{ _tag: "AskSettled", id: settledID }] }
   }
   if (!sessionID || (sessionID !== ctx.sessionID && !child)) return { state, outputs: [] }
-  if (event.type === "session.inbox.enqueued") return { state: shellNoticed(state, event), outputs: [] }
+  if (event.type === "session.inbox.enqueued") {
+    const item = event.data.item
+    const notice =
+      item.type === "synthetic" ? ACPShell.completion(event.data.inboxID, item.payload.metadata) : undefined
+    if (!notice) return { state, outputs: [] }
+    // The shell has finished, but its queued notice can still wake the session.
+    return {
+      state: { ...state, shells: new Map(state.shells).set(notice.shellID, event.data.inboxID) },
+      outputs: route(ctx, child, notice.update),
+    }
+  }
   if (event.type === "session.inbox.delivered" || event.type === "session.inbox.cancelled") {
     const settled = noticeSettled(state, event.data.inboxID)
     const started =
@@ -467,14 +478,6 @@ function childEnded(state: TurnState, ctx: TurnContext, child: ACPChild.Session,
   const openChildren = new Set(state.openChildren)
   openChildren.delete(child.id)
   return { state: { ...state, openChildren }, outputs: childStatus(ctx, child, status) }
-}
-
-// A background shell's notice wakes the session once delivered, so the shell stays pending until then. Only a job's
-// notice wakes it: a user's shell command queues one without a job ID that waits for the next prompt.
-function shellNoticed(state: TurnState, event: Extract<OpenCodeEvent, { type: "session.inbox.enqueued" }>) {
-  const metadata = event.data.item.type === "synthetic" ? event.data.item.payload.metadata : undefined
-  if (typeof metadata?.shellID !== "string" || typeof metadata.jobID !== "string") return state
-  return { ...state, shells: new Map(state.shells).set(metadata.shellID, event.data.inboxID) }
 }
 
 function noticeSettled(state: TurnState, inboxID: string) {
