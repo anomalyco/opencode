@@ -32,7 +32,6 @@ export const Capabilities = Model.Capabilities
 export type Capabilities = Model.Capabilities
 
 export const withKinds = Model.withKinds
-export const kinds = Model.kinds
 
 /** Merges partial config capabilities onto a base model's capabilities, defaulting unset fields. */
 export const mergeCapabilities = (config: Partial<Capabilities>, base: Capabilities | undefined) => {

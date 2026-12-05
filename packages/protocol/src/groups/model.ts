@@ -16,7 +16,7 @@ const DefaultQuery = Schema.Struct({
   ...LocationQuery.fields,
   mime: Schema.optional(BooleanFromString).annotate({
     description:
-      "Return the exact MIME types a model accepts and produces (image/png, application/pdf) after their kinds in capabilities.input and capabilities.output. Without it, those lists hold only kinds (text, image, audio, video, pdf).",
+      "Also list exact MIME types (image/png) after their kinds in capabilities.input and output, which otherwise hold only kinds.",
   }),
 })
 
