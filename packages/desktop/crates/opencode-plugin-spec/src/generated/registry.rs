@@ -4,9 +4,9 @@
 use crate::{Half, string_enum};
 
 /// The contract version this crate describes.
-pub const CONTRACT: &str = "1.18";
+pub const CONTRACT: &str = "1.19";
 pub const CONTRACT_MAJOR: u16 = 1;
-pub const CONTRACT_MINOR: u16 = 18;
+pub const CONTRACT_MINOR: u16 = 19;
 
 string_enum! {
     /// A contribution kind, by its contract name.
@@ -302,7 +302,7 @@ impl ServiceName {
             Self::Composer => &["InsertPill", "Active", "Directory", "Model", "Picker", "PickerChanged", "Text", "SetText", "InsertText", "Focus", "SetModel", "Quotable", "AttachQuote", "TextChanged", "SetGhostText", "ClearGhostText", "Focused", "Composing", "FocusChanged", "SetVariant", "Delivery", "AttachFile", "AttachNote", "UpdateAttachment", "DetachAttachment", "SendAttachment"],
             Self::Office => &["OpenAsync", "Version", "SetSheet", "Sheet", "Close"],
             Self::Updater => &["State", "CheckAsync", "InstallAsync", "StateChanged"],
-            Self::Diagnostics => &["Memory", "Metrics", "Plugins", "Get", "Set", "HeapSnapshotAsync", "Perf", "PerfControl", "PerfExportAsync"],
+            Self::Diagnostics => &["Memory", "Metrics", "Plugins", "Get", "Set", "HeapSnapshotAsync", "Perf", "PerfControl", "PerfSummary", "PerfExportAsync"],
             Self::Power => &["KeepAwake"],
             Self::Qr => &["Encode"],
             Self::Askpass => &["Listen"],

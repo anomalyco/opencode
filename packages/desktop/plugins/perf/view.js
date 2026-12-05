@@ -11,16 +11,23 @@
 //   - Recessed `surface-1` chart trays (`radius: 6`, `pad: 3`, concentric inner `radius: 3`).
 //   - Whisper-ghost inline controls (zero tab bar, zero doubled chevrons, zero heavy pill chrome).
 //   - Vermilion ONLY on: (1) 5 px LED when `verdict === "breach"`, (2) bar pixels strictly > 5.0 ms
-//     (in `charts.js`), and (3) #1 verified breach culprit arc & 5 px swatch.
+//     (in native `ui.perfChart`), and (3) #1 verified breach culprit arc & 5 px swatch.
 
 const ui = require("@opencode/ui");
-const charts = require("./charts");
 
+const BUDGET_MS = 5.0;
+const CEIL_MS = 8.0;
 const BOTTOM_TAPE_H = 46;
 const BOTTOM_FULL_H = 224;
 const RIGHT_TAPE_W = 52;
 const MAIN_MIN_W = 280;
 const RESIDUAL_EPS_MS = 0.05;
+
+// 0-5 = Encode..Runtime; 6 = Pacing, 7 = Other, 8 = Unattributed (matches native `shell/perf/charts.rs`).
+const STAGE_RAMPS = Object.freeze({
+    dark: Object.freeze(["#2f2f2f", "#434343", "#5a5a5a", "#787878", "#a4a4a4", "#dcdcdc", "#4e4e4e", "#393939", "#262626"]),
+    light: Object.freeze(["#dcdcdc", "#c2c2c2", "#a0a0a0", "#767676", "#4c4c4c", "#242424", "#b2b2b2", "#cfcfcf", "#e6e6e6"]),
+});
 
 // ---- Typography (`Inter` + sentence case + OpenType `tnum`) ------------------------------------
 
@@ -234,7 +241,7 @@ function fmt2(v) {
 function fmtBinShort(bin, budgetMs) {
     if (!bin || typeof bin.lowerMs !== "number" || !isFinite(bin.lowerMs)) return "—";
     if (bin.upperExclusiveMs == null) return `≥${Math.round(bin.lowerMs)}`;
-    const budget = typeof budgetMs === "number" && budgetMs > 0 ? budgetMs : charts.BUDGET_MS;
+    const budget = typeof budgetMs === "number" && budgetMs > 0 ? budgetMs : BUDGET_MS;
     const v = bin.lowerMs;
     if (v < budget && Number(v.toFixed(1)) >= budget) {
         return v.toFixed(2);
@@ -255,30 +262,23 @@ function fmtMb(bytes, compact) {
     return compact ? `${Math.round(mb)}M` : `${Math.round(mb)} MB`;
 }
 
-function fmtAllocMean(frames) {
-    if (!Array.isArray(frames) || frames.length === 0) return "—";
-    let sum = 0;
-    let count = 0;
-    for (let i = 0; i < frames.length; i++) {
-        const b = frames[i]?.uiAllocBytes;
-        if (typeof b === "number" && isFinite(b)) {
-            sum += b;
-            count++;
-        }
+function resolveCeil(win, budget) {
+    if (win && typeof win.ceilMs === "number" && isFinite(win.ceilMs) && win.ceilMs >= budget) {
+        return win.ceilMs;
     }
-    if (count === 0) return "—";
-    const kb = sum / count / 1024;
+    return Math.max(CEIL_MS, budget * 1.6);
+}
+
+function fmtAllocMean(meanBytes) {
+    if (typeof meanBytes !== "number" || !isFinite(meanBytes) || meanBytes < 0) return "—";
+    const kb = meanBytes / 1024;
     if (kb >= 1024) return `${(kb / 1024).toFixed(1)} MB/f`;
     return `${Math.round(kb)} KB/f`;
 }
 
-function latestInputMs(frames) {
-    if (!Array.isArray(frames)) return null;
-    for (let i = frames.length - 1; i >= 0; i--) {
-        const v = frames[i]?.inputToFrameMs;
-        if (typeof v === "number" && isFinite(v)) return v;
-    }
-    return null;
+function latestInputMs(win) {
+    const v = win && win.latestInputMs;
+    return typeof v === "number" && isFinite(v) ? v : null;
 }
 
 function fmtActivity(act, compact) {
@@ -580,11 +580,15 @@ function summarizeMemory(proc) {
     if (!proc || proc.status === "unsupported") {
         return { supported: false, waiting: false, latest: null, slopeMbS: null, restDropMb: null, restAtMs: null };
     }
-    const samples = Array.isArray(proc.samples) ? proc.samples : [];
-    if (proc.status === "waiting" || samples.length === 0) {
+    const latest =
+        proc.latest && typeof proc.latest === "object"
+            ? proc.latest
+            : Array.isArray(proc.samples) && proc.samples.length > 0
+              ? proc.samples[proc.samples.length - 1]
+              : null;
+    if (proc.status === "waiting" || !latest) {
         return { supported: true, waiting: true, latest: null, slopeMbS: null, restDropMb: null, restAtMs: null };
     }
-    const latest = samples[samples.length - 1];
     const slopeMbS =
         typeof proc.rssBytesPerSecond === "number" && isFinite(proc.rssBytesPerSecond)
             ? proc.rssBytesPerSecond / (1024 * 1024)
@@ -614,7 +618,7 @@ function buildCopyReport(snap) {
         `verdict: ${l.verdict} (${l.breaches}/${l.count} >= ${fmt1(l.budgetMs)} ms, min ${l.minimumSamples})`,
         `capture: ${w.capture} | activity: ${fmtActivity(w.activity, false)}`,
         `p50: ${fmtBinRange(l.p50)} | p95: ${fmtBinRange(l.p95)} | p99: ${fmtBinRange(l.p99)} | p99.5: ${fmtBinRange(l.p995)}`,
-        `mean: ${fmt2(l.meanMs)} ms | max: ${fmt2(l.maxMs)} ms | alloc: ${fmtAllocMean(w.frames)}`,
+        `mean: ${fmt2(l.meanMs)} ms | max: ${fmt2(l.maxMs)} ms | alloc: ${fmtAllocMean(w.meanAllocBytes)}`,
         `caches: memo ${memoC} | paint ${paintC} | app ${appC}`,
         `dominantBreachStage: ${w.dominantBreachStage || "none"} (eligible ${w.eligibleStageFrames})`,
     ];
@@ -744,7 +748,7 @@ function captureControls(env, snap, dark, tight) {
 function snapHasFrames(snap) {
     const w = snap && snap.window;
     if (!w) return false;
-    return (w.latency && w.latency.count > 0) || (Array.isArray(w.frames) && w.frames.length > 0);
+    return w.hasFrames === true || (w.latency && w.latency.count > 0);
 }
 
 function exportButton(key, env, hasFrames, compact) {
@@ -901,10 +905,6 @@ function memo(v, key, version, build) {
     return v && typeof v.Memo === "function" ? v.Memo(key, version, build) : build();
 }
 
-function imgToken(env, slot, id) {
-    return id != null ? `${id}:${env.cache.isReady(slot) ? 1 : 0}` : "n:0";
-}
-
 function activityKey(act) {
     if (!act) return "none";
     if (act.kind === "active") {
@@ -944,36 +944,11 @@ function stageRingKey(data, mode, rs, themeTag, activeCulpritKey) {
 function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, opts, keyPrefix) {
     const w = snap.window;
     const l = w.latency;
-    const budget = l.budgetMs || charts.BUDGET_MS;
-    const ceil = charts.computeFrameCeil(w.frames, budget, l.p995);
-
-    const refPlotW = charts.bucketDim(plotW, 8, 88);
-    const bw = charts.barGridDim(plotW);
-    const refPlotH = charts.bucketDim(plotH, 8, 36);
-    const bh = Math.min(charts.MAX_HIST_H, refPlotH * charts.HI_DPI);
+    const budget = l.budgetMs || BUDGET_MS;
+    const ceil = resolveCeil(w, budget);
     const exactPlotH = Math.max(34, Math.round(plotH));
     const ah = Math.max(12, Math.round(allocH));
-    const ahPx = ah * charts.HI_DPI;
     const themeTag = dark ? "d" : "l";
-    const trayHex = env.trayHex || "";
-
-    // Update persistent @2x RGBA surfaces outside `v.Memo` so `Images.State` keeps `Dep::Image` subscribed on hits.
-    const histSlot = `${keyPrefix}-hist`;
-    const allocSlot = `${keyPrefix}-alloc`;
-    const histId = env.cache.getSurface(
-        histSlot,
-        `${w.revision}:${bw}:${bh}:${refPlotW}:${refPlotH}:${themeTag}:${trayHex}:${budget}:${ceil}`,
-        bw,
-        bh,
-        (entry, sw, sh) => charts.renderFrameHistogram(entry, sw, sh, w.frames, budget, dark, ceil, trayHex, refPlotH, refPlotW)
-    );
-    const allocId = env.cache.getSurface(
-        allocSlot,
-        `${w.revision}:${bw}:${ahPx}:${themeTag}:${trayHex}`,
-        bw,
-        ahPx,
-        (entry, sw, sh) => charts.renderAllocLane(entry, sw, sh, w.frames, dark, trayHex, charts.HI_DPI)
-    );
 
     const stacked = !!opts.stacked;
     const hasActions = !!opts.trailingActions;
@@ -997,16 +972,15 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
         `${showStackedStatus ? 1 : 0}${tightStackedCtl ? 1 : 0}:${actionsKey}:${exportKey}`;
     const memoKey =
         `${w.revision}:${activityKey(w.activity)}:${w.capture}:${l.verdict}:${l.count}:${l.breaches}:${budget}:${ceil}:` +
-        `${themeId}:${themeTag}:${bw}:${bh}:${exactPlotH}:${ah}:${layoutFlags}:` +
-        `${imgToken(env, histSlot, histId)}:${imgToken(env, allocSlot, allocId)}`;
+        `${themeId}:${themeTag}:${exactPlotH}:${ah}:${layoutFlags}`;
 
     return memo(v, `${keyPrefix}-frame`, memoKey, () => {
         const p50 = fmtBinShort(l.p50, budget);
         const p95 = fmtBinShort(l.p95, budget);
         const p99 = fmtBinShort(l.p99, budget);
         const p995 = fmtBinShort(l.p995, budget);
-        const inputMs = showInput ? latestInputMs(w.frames) : null;
-        const allocStr = fmtAllocMean(w.frames);
+        const inputMs = showInput ? latestInputMs(w) : null;
+        const allocStr = fmtAllocMean(w.meanAllocBytes);
 
         const trailingActions = opts.trailingActions || null;
         const statusText =
@@ -1070,7 +1044,7 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
             kpiItems.push(sepDot(`${keyPrefix}-ks4`), ui.text("Input", MICRO), ui.text(`${fmt1(inputMs)} ms`, META));
         }
 
-        // Exact pinned Y-axis ticks matching `charts.js` `yOf` coordinates against displayed tray height:
+        // Exact pinned Y-axis ticks matching native `ui.perfChart` `y_budget` coordinates:
         // trayPad(3) + padTop(3) + max(10, exactPlotH - 4) * (1 - budget / ceil) - labelH(11) / 2.
         const topLabel = String(Math.round(ceil));
         const budgetLabel = Number.isInteger(budget) ? String(budget) : budget.toFixed(1);
@@ -1101,15 +1075,20 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
             axisChildren
         );
 
-        const histImg =
-            histId != null
-                ? ui.image({ key: `${keyPrefix}-hist-img`, image: histId, w: "full", h: "full", fit: "fill" })
-                : ui.box({ w: "full", h: "full", fill: "surface-1" });
+        const histImg = ui.perfChart({
+            key: `${keyPrefix}-hist-chart`,
+            kind: "histogram",
+            ceilMs: ceil,
+            w: "full",
+            h: "full",
+        });
 
-        const allocImg =
-            allocId != null
-                ? ui.image({ key: `${keyPrefix}-alloc-img`, image: allocId, w: "full", h: "full", fit: "fill" })
-                : ui.box({ w: "full", h: "full", fill: "surface-1" });
+        const allocImg = ui.perfChart({
+            key: `${keyPrefix}-alloc-chart`,
+            kind: "alloc",
+            w: "full",
+            h: "full",
+        });
 
         const rows = [
             headerRow,
@@ -1166,16 +1145,7 @@ function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCac
 
     const rs = Math.max(54, Math.round(ringSize));
     const sw = rs >= 78 ? 7.5 : 6.5;
-    const ringSlot = `${keyPrefix}-ring`;
     const ringKey = stageRingKey(data, mode, rs, themeTag, activeCulpritKey);
-    const ringPx = rs * charts.HI_DPI;
-    const ringId = env.cache.getSurface(
-        ringSlot,
-        `${ringKey}@${charts.HI_DPI}`,
-        ringPx,
-        ringPx,
-        (entry, rw, rh) => charts.renderStageRing(entry, rw, rh, data.slices, sw, dark, activeCulpritKey, data.centerMs, charts.HI_DPI)
-    );
 
     const memoCache = showInlineCaches ? fmtCachePct(w.caches?.memo, false) : null;
     const paintCache = showInlineCaches ? fmtCachePct(w.caches?.paint, false) : null;
@@ -1185,10 +1155,10 @@ function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCac
         : "";
     const memoKey =
         `${themeId}:${ringKey}:${data.slices.length}:${data.emptyReason}:${headingCulprit || ""}:` +
-        `${showInlineCaches ? 1 : 0}:${cacheKey}:${imgToken(env, ringSlot, ringId)}`;
+        `${showInlineCaches ? 1 : 0}:${cacheKey}`;
 
     return memo(v, `${keyPrefix}-stages`, memoKey, () => {
-        const ramp = dark ? charts.STAGE_RAMPS.dark : charts.STAGE_RAMPS.light;
+        const ramp = dark ? STAGE_RAMPS.dark : STAGE_RAMPS.light;
         // Match `renderStageRing` denominator so percentages never exceed 100% or disagree with arcs.
         const denom = Math.max(data.centerMs > 0 ? data.centerMs : 0, data.total > 0 ? data.total : 0);
 
@@ -1229,9 +1199,15 @@ function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCac
         );
 
         const ringEl = ui.box({ key: `${keyPrefix}-ring-box`, w: rs, h: rs, shrink: false }, [
-            ringId != null
-                ? ui.image({ key: `${keyPrefix}-ring-img`, image: ringId, w: rs, h: rs, fit: "fill" })
-                : ui.box({ w: rs, h: rs }),
+            ui.perfChart({
+                key: `${keyPrefix}-ring-chart`,
+                kind: "stageRing",
+                stageMode: mode,
+                strokeWidth: sw,
+                culpritKey: activeCulpritKey || undefined,
+                w: rs,
+                h: rs,
+            }),
             ui.col({ pin: { top: 0, left: 0, right: 0, bottom: 0 }, center: true, gap: 0 }, [
                 ui.text(data.centerMs != null ? fmt1(data.centerMs) : "—", {
                     size: rs >= 78 ? 14 : 12.5,
@@ -1331,32 +1307,13 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
         isFinite(mem.latest.footprintBytes)
     );
     const pm = mem.supported && !mem.waiting ? primaryMemory(mem.latest) : null;
-    const dispW = charts.bucketDim(sparkW, 8, 72);
-    const dispH = charts.bucketDim(sparkH, 8, 36);
-    const { w: bw, h: bh, scale: sparkScale } = charts.sparkSurfaceDims(dispW, dispH);
     const restKey = mem.restAtMs != null ? Math.round(mem.restAtMs) : "none";
-    const trayHex = env.trayHex || "";
-    const sparkSlot = `${keyPrefix}-spark`;
-
-    // Update persistent isotropic @2x RGBA surface outside `v.Memo` so `Images.State` keeps `Dep::Image` subscribed on hits.
-    const sparkId =
-        mem.supported && !mem.waiting
-            ? env.cache.getSurface(
-                  sparkSlot,
-                  `${p.revision}:${bw}:${bh}:${themeTag}:${trayHex}:${restKey}:${pm.label}`,
-                  bw,
-                  bh,
-                  (entry, sw, sh) => charts.renderMemorySpark(entry, sw, sh, p.samples, mem.restAtMs, dark, false, trayHex, sparkScale)
-              )
-            : null;
-
     const hasActions = !!trailingActions;
     const showRestInline = mem.restDropMb !== null && (!hasActions || sparkW >= 340);
     const showSlopeInline = !hasActions || sparkW >= (isFootprint ? 275 : 255);
     const memoKey =
-        `${p ? p.revision : "n"}:${p ? p.status : "n"}:${themeId}:${themeTag}:${bw}:${bh}:${restKey}:` +
-        `${pm ? pm.label : ""}:${actionsKey || (hasActions ? "1" : "0")}:${showRestInline ? 1 : 0}${showSlopeInline ? 1 : 0}:` +
-        `${imgToken(env, sparkSlot, sparkId)}`;
+        `${p ? p.revision : "n"}:${p ? p.status : "n"}:${themeId}:${themeTag}:${restKey}:` +
+        `${pm ? pm.label : ""}:${actionsKey || (hasActions ? "1" : "0")}:${showRestInline ? 1 : 0}${showSlopeInline ? 1 : 0}`;
 
     return memo(v, `${keyPrefix}-memory`, memoKey, () => {
         const climbing = mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
@@ -1426,10 +1383,12 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
         }
 
         const s = mem.latest;
-        const sparkImg =
-            sparkId != null
-                ? ui.image({ key: `${keyPrefix}-spark-img`, image: sparkId, w: "full", h: "full", fit: "fill" })
-                : ui.box({ w: "full", h: "full", fill: "surface-1" });
+        const sparkImg = ui.perfChart({
+            key: `${keyPrefix}-spark-chart`,
+            kind: "memorySpark",
+            w: "full",
+            h: "full",
+        });
 
         const metricRow = (k, label, value) =>
             ui.row({ key: k, w: "full", h: 15, align: "center", justify: "between", gap: 6 }, [
@@ -1486,10 +1445,6 @@ function renderBottomFull(env, v, snap, winW, availH, dark, themeId) {
     // Exact horizontal chrome: px(14)*2 = 28; each divider adds 2*gap(14) + rule(0.5) = 28.5.
     const showMem = cardW >= 720;
     const showStages = cardW >= 540;
-    const keepSlots = ["bf-hist", "bf-alloc"];
-    if (showStages) keepSlots.push("bf-ring");
-    if (showMem) keepSlots.push("bf-spark");
-    env.cache.prune(keepSlots);
 
     const cols = [];
     if (showMem && showStages) {
@@ -1599,14 +1554,12 @@ function renderBottomFull(env, v, snap, winW, availH, dark, themeId) {
 // ---- Layout 2: Bottom · Tape (default chromeless `46 pt` seismograph card) ---------------------
 
 function renderBottomTape(env, v, snap, winW, dark, themeId) {
-    env.cache.prune(["bt-tape"]);
-
     const cardW = Math.max(240, winW - 16);
     const w = snap.window;
     const l = w.latency;
     const p = snap.process;
-    const budget = l.budgetMs || charts.BUDGET_MS;
-    const ceil = charts.computeFrameCeil(w.frames, budget, l.p995);
+    const budget = l.budgetMs || BUDGET_MS;
+    const ceil = resolveCeil(w, budget);
     const mem = summarizeMemory(p);
     const climbing = mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
 
@@ -1616,32 +1569,12 @@ function renderBottomTape(env, v, snap, winW, dark, themeId) {
     const showExport = env.canExport();
     const hasFrames = snapHasFrames(snap);
     const exportKey = showExport ? `${env.getExportState()}:${hasFrames ? 1 : 0}` : "0";
-
-    const reserved =
-        164 +
-        (showStage ? 92 : 0) +
-        (showMem ? 70 : 0) +
-        (showSlope ? 68 : 0) +
-        (showExport ? 26 : 0) +
-        44;
-    const tapeW = charts.barGridDim(Math.max(88, cardW - reserved));
     const tapeH = 26;
-    const tapeHPx = tapeH * charts.HI_DPI;
     const themeTag = dark ? "d" : "l";
-    const trayHex = env.trayHex || "";
-
-    const tapeId = env.cache.getSurface(
-        "bt-tape",
-        `${w.revision}:${tapeW}:${tapeHPx}:${themeTag}:${trayHex}:${budget}:${ceil}`,
-        tapeW,
-        tapeHPx,
-        (entry, sw, sh) => charts.renderHorizontalTape(entry, sw, sh, w.frames, budget, dark, ceil, trayHex, charts.HI_DPI)
-    );
 
     const memoKey =
         `${w.revision}:${p ? p.revision : "n"}:${p ? p.status : "n"}:${activityKey(w.activity)}:${l.verdict}:${budget}:${ceil}:` +
-        `${themeId}:${themeTag}:${tapeW}:${tapeH}:${showStage ? 1 : 0}${showMem ? 1 : 0}${showSlope ? 1 : 0}:${exportKey}:` +
-        `${imgToken(env, "bt-tape", tapeId)}`;
+        `${themeId}:${themeTag}:${tapeH}:${showStage ? 1 : 0}${showMem ? 1 : 0}${showSlope ? 1 : 0}:${exportKey}`;
 
     return memo(v, "bt-body", memoKey, () => {
         const p995 = fmtBinShort(l.p995, budget);
@@ -1712,9 +1645,7 @@ function renderBottomTape(env, v, snap, winW, dark, themeId) {
                     chartTray(
                         "bt-tray",
                         { grow: 1, minW: 64, h: tapeH + 4, radius: 5, pad: 2 },
-                        tapeId != null
-                            ? ui.image({ key: "bt-tape-img", image: tapeId, w: "full", h: tapeH, fit: "fill" })
-                            : ui.box({ w: "full", h: tapeH, fill: "surface-1" })
+                        ui.perfChart({ key: "bt-tape-chart", kind: "tapeH", ceilMs: ceil, w: "full", h: tapeH })
                     ),
                     ui.row({ key: "bt-right", gap: 7, align: "center", shrink: false }, rightItems),
                 ]
@@ -1743,10 +1674,6 @@ function renderRightFull(env, v, snap, availWinW, availH, dark, themeId, rtl) {
 
     const showStages = innerH >= 280;
     const showMem = showStages && innerH >= 420;
-    const keepSlots = ["rf-hist", "rf-alloc"];
-    if (showStages) keepSlots.push("rf-ring");
-    if (showMem) keepSlots.push("rf-spark");
-    env.cache.prune(keepSlots);
 
     const hasLower = showStages || showMem;
     const frameH = showMem
@@ -1833,8 +1760,8 @@ function renderRightTape(env, v, snap, availH, dark, themeId, rtl) {
     const w = snap.window;
     const l = w.latency;
     const p = snap.process;
-    const budget = l.budgetMs || charts.BUDGET_MS;
-    const ceil = charts.computeFrameCeil(w.frames, budget, l.p995);
+    const budget = l.budgetMs || BUDGET_MS;
+    const ceil = resolveCeil(w, budget);
     const mem = summarizeMemory(p);
     const pm = primaryMemory(mem.latest);
     const themeTag = dark ? "d" : "l";
@@ -1843,37 +1770,11 @@ function renderRightTape(env, v, snap, availH, dark, themeId, rtl) {
     const showExport = env.canExport() && cardH >= 280;
     const hasFrames = snapHasFrames(snap);
     const exportKey = showExport ? `${env.getExportState()}:${hasFrames ? 1 : 0}` : "0";
-    env.cache.prune(showMiniSpark ? ["rt-tape", "rt-mem"] : ["rt-tape"]);
-
     const trackW = Math.max(24, Math.min(36, RIGHT_TAPE_W - 14));
-    const trackWPx = trackW * charts.HI_DPI;
-    const reservedH = (showMiniSpark ? 182 : 148) + (showExport ? 28 : 0);
-    const trackH = charts.barGridDim(Math.max(80, cardH - reservedH));
-    const miniDims = charts.sparkSurfaceDims(trackW, 20);
-    const trayHex = env.trayHex || "";
-
-    const tapeId = env.cache.getSurface(
-        "rt-tape",
-        `${w.revision}:${trackWPx}:${trackH}:${themeTag}:${trayHex}:${budget}:${ceil}`,
-        trackWPx,
-        trackH,
-        (entry, sw, sh) => charts.renderVerticalTape(entry, sw, sh, w.frames, budget, dark, ceil, trayHex, charts.HI_DPI)
-    );
-
-    const miniSparkId = showMiniSpark
-        ? env.cache.getSurface(
-              "rt-mem",
-              `${p.revision}:${miniDims.w}:${miniDims.h}:${themeTag}:${trayHex}:${pm.label}`,
-              miniDims.w,
-              miniDims.h,
-              (entry, sw, sh) => charts.renderMemorySpark(entry, sw, sh, p.samples, null, dark, true, trayHex, miniDims.scale)
-          )
-        : null;
 
     const memoKey =
         `${w.revision}:${p ? p.revision : "n"}:${p ? p.status : "n"}:${activityKey(w.activity)}:${l.verdict}:${budget}:${ceil}:` +
-        `${themeId}:${themeTag}:${rtl ? 1 : 0}:${trackW}:${trackH}:${showMiniSpark ? 1 : 0}:${pm.label}:${exportKey}:` +
-        `${imgToken(env, "rt-tape", tapeId)}:${imgToken(env, "rt-mem", miniSparkId)}`;
+        `${themeId}:${themeTag}:${rtl ? 1 : 0}:${trackW}:${showMiniSpark ? 1 : 0}:${pm.label}:${exportKey}`;
 
     return memo(v, "rt-body", memoKey, () => {
         const p995 = fmtBinShort(l.p995, budget);
@@ -1916,12 +1817,12 @@ function renderRightTape(env, v, snap, availH, dark, themeId, rtl) {
                     dir: "ltr",
                 })
             );
-            if (showMiniSpark && miniSparkId != null) {
+            if (showMiniSpark) {
                 footItems.push(
                     chartTray(
                         "rt-mem-tray",
                         { w: trackW + 4, h: 24, radius: 4, pad: 2, shrink: false },
-                        ui.image({ key: "rt-mem-img", image: miniSparkId, w: trackW, h: 20, fit: "fill" })
+                        ui.perfChart({ key: "rt-mem-chart", kind: "memorySparkMini", w: trackW, h: 20 })
                     )
                 );
             }
@@ -1975,9 +1876,7 @@ function renderRightTape(env, v, snap, availH, dark, themeId, rtl) {
                     chartTray(
                         "rt-tray",
                         { w: trackW + 4, grow: 1, minH: 64, radius: 5, pad: 2 },
-                        tapeId != null
-                            ? ui.image({ key: "rt-tape-img", image: tapeId, w: "full", h: "full", fit: "fill" })
-                            : ui.box({ w: "full", h: "full", fill: "surface-1" })
+                        ui.perfChart({ key: "rt-tape-chart", kind: "tapeV", ceilMs: ceil, w: "full", h: "full" })
                     ),
                     ui.col({ key: "rt-foot", w: "full", align: "center", gap: 5, shrink: false }, footItems),
                 ]
@@ -1991,13 +1890,11 @@ function renderRightTape(env, v, snap, availH, dark, themeId, rtl) {
 function renderSlot(env, v, props, edge, compact) {
     const dark = typeof env.Theme.IsDark === "function" ? !!env.Theme.IsDark() : true;
     const themeId = typeof env.Theme.Current === "function" ? env.Theme.Current()?.id || "" : "";
-    const snap = typeof env.Diagnostics.Perf === "function" ? env.Diagnostics.Perf() : null;
+    const snap = typeof env.Diagnostics.PerfSummary === "function" ? env.Diagnostics.PerfSummary() : null;
     if (!snap || !snap.window) {
-        env.cache.releaseAll();
         return null;
     }
     env.latestSnap = snap;
-    env.trayHex = typeof env.Theme.Resolve === "function" ? env.Theme.Resolve("surface-1") : "";
 
     const availW = props && typeof props.width === "number" && props.width > 0 ? props.width : 1280;
     const availH = props && typeof props.height === "number" && props.height > 0 ? props.height : 760;

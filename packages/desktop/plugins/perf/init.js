@@ -5,13 +5,12 @@
 //   when the user invokes `perf.toggle` (`Ctrl/Cmd+Shift+F3`) or in deterministic `--snap` scenes.
 // - Plain per-window JS closure state (NOT `Store.Memory`, which is shared across windows!) keeps
 //   multi-window visibility, edge, compact, and Avg/Spike toggles completely isolated.
-// - Inactive edge slot returns `null` immediately BEFORE calling `Diagnostics.Perf()` or touching
-//   the RGBA surface cache. Releases handles on hide/dispose (never during an edge flip).
+// - Inactive edge slot returns `null` immediately BEFORE calling `Diagnostics.PerfSummary()` or
+//   mounting any native `ui.perfChart` GPU vector node.
 // - Explicit redraws (`LIVE`): fires `changed` on every closure state mutation (`visible`,
 //   `stageMode`, `edge`, `compact`). Snapshot/control refreshes flow through `Dep::Perf`.
 
 const plugin = require("@opencode/plugin");
-const charts = require("./charts");
 const view = require("./view");
 
 function normalizeEdge(raw) {
@@ -23,7 +22,6 @@ function normalizeEdge(raw) {
 module.exports = plugin.defineWindow((ctx) => {
     const Diagnostics = ctx.GetService("Diagnostics");
     const I18n = ctx.GetService("I18n");
-    const Images = ctx.GetService("Images");
     const Store = ctx.GetService("Store");
     const System = ctx.GetService("System");
     const Theme = ctx.GetService("Theme");
@@ -33,7 +31,6 @@ module.exports = plugin.defineWindow((ctx) => {
     const compactStore = Store.Value("compact", true);
     // Legacy preference from `dev-538/539` session panels: migrated one-way (`side|split -> right`).
     const lastPaneStore = Store.Value("lastPane", "bottom");
-    const cache = charts.createCache(Images);
     // Fired on every per-window UI state mutation so explicit (`LIVE`) redraws stay exact.
     const changed = ctx.CreateSignal();
 
@@ -81,7 +78,6 @@ module.exports = plugin.defineWindow((ctx) => {
     function hide() {
         const wasVisible = visible;
         visible = false;
-        cache.releaseAll();
         if (wasVisible) {
             changed.Fire();
         }
@@ -90,11 +86,9 @@ module.exports = plugin.defineWindow((ctx) => {
     const env = {
         Diagnostics,
         I18n,
-        Images,
         System,
         Theme,
         Toast,
-        cache,
         getStageMode() {
             return stageMode;
         },
@@ -168,8 +162,8 @@ module.exports = plugin.defineWindow((ctx) => {
 
     function renderEdge(slotEdge, v, props) {
         applySeedIfAny();
-        // Inactive edge (or hidden monitor) MUST return `null` before reading `Diagnostics.Perf()`
-        // or touching `cache`, avoiding wasted snapshot decoding and preserving handles on flip.
+        // Inactive edge (or hidden monitor) MUST return `null` before reading `Diagnostics.PerfSummary()`,
+        // avoiding wasted snapshot decoding when closed or rendering the opposite edge slot.
         if (!visible || edge !== slotEdge) {
             return null;
         }
@@ -212,6 +206,5 @@ module.exports = plugin.defineWindow((ctx) => {
 
     ctx.Disposing.Connect(() => {
         disposed = true;
-        cache.releaseAll();
     });
 });

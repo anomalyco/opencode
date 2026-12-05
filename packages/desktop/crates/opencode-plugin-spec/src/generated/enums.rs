@@ -1100,3 +1100,23 @@ string_enum! {
         Bottom = "bottom",
     }
 }
+
+string_enum! {
+    /// Which native GPU vector chart `ui.perfChart` renders from the window's live performance snapshot.
+    pub enum PerfChartKind {
+        /// 180-frame oscilloscope bar histogram with over-budget band, hairline, over-ceiling cap ticks and rolling p99.5 polyline.
+        Histogram = "histogram",
+        /// 180-frame monochrome UI-thread allocation bar lane.
+        Alloc = "alloc",
+        /// Compact horizontal 180-frame seismograph tape.
+        TapeH = "tapeH",
+        /// Compact vertical 180-frame seismograph wall tape (newest at bottom).
+        TapeV = "tapeV",
+        /// Hollow stage attribution donut ring with 1.5° radial kerf cuts.
+        StageRing = "stageRing",
+        /// Process memory area sparkline with dashed peak line, rest-reclaim tick, dashed heap live line and endpoint dot.
+        MemorySpark = "memorySpark",
+        /// Compact process memory area sparkline for the vertical tape strip.
+        MemorySparkMini = "memorySparkMini",
+    }
+}

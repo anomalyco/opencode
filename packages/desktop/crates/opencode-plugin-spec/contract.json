@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.18",
+  "contract": "1.19",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -553,6 +553,15 @@
       { "value": "side", "since": "1.16", "doc": "The upper/primary right-hand side pane." },
       { "value": "split", "since": "1.16", "doc": "The lower right-hand split pane." },
       { "value": "bottom", "since": "1.16", "doc": "The bottom dock pane across the session." }
+    ] },
+    { "name": "PerfChartKind", "rust": true, "doc": "Which native GPU vector chart `ui.perfChart` renders from the window's live performance snapshot.", "values": [
+      { "value": "histogram", "since": "1.19", "doc": "180-frame oscilloscope bar histogram with over-budget band, hairline, over-ceiling cap ticks and rolling p99.5 polyline." },
+      { "value": "alloc", "since": "1.19", "doc": "180-frame monochrome UI-thread allocation bar lane." },
+      { "value": "tapeH", "since": "1.19", "doc": "Compact horizontal 180-frame seismograph tape." },
+      { "value": "tapeV", "since": "1.19", "doc": "Compact vertical 180-frame seismograph wall tape (newest at bottom)." },
+      { "value": "stageRing", "since": "1.19", "doc": "Hollow stage attribution donut ring with 1.5° radial kerf cuts." },
+      { "value": "memorySpark", "since": "1.19", "doc": "Process memory area sparkline with dashed peak line, rest-reclaim tick, dashed heap live line and endpoint dot." },
+      { "value": "memorySparkMini", "since": "1.19", "doc": "Compact process memory area sparkline for the vertical tape strip." }
     ] }
   ],
   "types": [
@@ -2554,6 +2563,51 @@
     { "name": "PerfSnapshot", "kind": "record", "doc": "Separate window and process views. Rendering, chart colors, and UI controls are not measurements.", "fields": [
       { "name": "window", "type": "PerfWindow", "doc": "Current window only." },
       { "name": "process", "type": "PerfProcess", "doc": "Current process only; never sum across windows." }
+    ] },
+    { "name": "PerfStageGroups", "kind": "record", "doc": "Grouped exclusive CPU wall times in milliseconds (omitting per-stage `exclusiveMs` maps for compact steady-state polling).", "fields": [
+      { "name": "groupMs", "type": "{ [string]: number }", "since": "1.19", "doc": "Upstream StageTimes.group, by stable name: host, view, layout, text, paint, encodeSubmit, pacing, other." },
+      { "name": "largestWorkStage", "type": "string?", "since": "1.19", "doc": "Upstream largest eligible non-root, non-pacing stage; omitted if none." }
+    ] },
+    { "name": "PerfFrameSummary", "kind": "record", "doc": "Compact summary of a selected peak frame without per-stage `exclusiveMs` maps.", "fields": [
+      { "name": "seq", "type": "string", "since": "1.19", "doc": "Unsigned window-local frame sequence in decimal; opaque identity, no JS precision loss." },
+      { "name": "workMs", "type": "number?", "since": "1.19", "doc": "Measured update plus encode in milliseconds." },
+      { "name": "stages", "type": "PerfStageGroups?", "since": "1.19", "doc": "Grouped exclusive stage durations for this frame, if attribution was valid." }
+    ] },
+    { "name": "PerfWindowSummary", "kind": "record", "doc": "Compact scalar summary of a published `WindowMonitor` snapshot, omitting `frames[]`, `recentBreaches[]`, and per-stage `exclusiveMs` maps. Pair with `ui.perfChart` for native GPU vector plots.", "fields": [
+      { "name": "revision", "type": "integer", "since": "1.19", "doc": "Window data publication revision." },
+      { "name": "observed", "type": "boolean", "since": "1.19", "doc": "True when demand is visible and capture is live or armed." },
+      { "name": "capture", "type": "PerfCapture", "since": "1.19", "doc": "Selected capture mode, independently of demand." },
+      { "name": "activity", "type": "PerfActivity", "since": "1.19", "doc": "Observed activity." },
+      { "name": "latency", "type": "PerfLatency", "since": "1.19", "doc": "Rolling work statistics." },
+      { "name": "ceilMs", "type": "number", "since": "1.19", "doc": "Auto-expanded Y-axis ceiling in milliseconds matching `ui.perfChart` (8, 16, 24, 32, 48, or 64 ms)." },
+      { "name": "hasFrames", "type": "boolean", "since": "1.19", "doc": "True when at least one measured or ring-buffered frame exists." },
+      { "name": "meanAllocBytes", "type": "number?", "since": "1.19", "doc": "Arithmetic mean of `uiAllocBytes` across attributed frames in the plot ring; omitted when none." },
+      { "name": "latestInputMs", "type": "number?", "since": "1.19", "doc": "Most recent finite `inputToFrameMs` in the plot ring; omitted when none." },
+      { "name": "worst", "type": "PerfFrameSummary?", "since": "1.19", "doc": "Worst measured frame in the plot ring, not the 1,000-frame max." },
+      { "name": "heldPeak", "type": "PerfFrameSummary?", "since": "1.19", "doc": "Upstream held peak, when present." },
+      { "name": "meanStages", "type": "PerfStageGroups?", "since": "1.19", "doc": "Mean grouped stage durations over complete attributions in the rolling measured window." },
+      { "name": "eligibleStageFrames", "type": "integer", "since": "1.19", "doc": "Denominator of `meanStages`." },
+      { "name": "dominantBreachStage", "type": "string?", "since": "1.19", "doc": "Upstream highest cumulative eligible stage on breaching frames." },
+      { "name": "caches", "type": "PerfCaches", "since": "1.19", "doc": "Real rolling Rune memo/paint cache counts and accumulated app surface memo counts." }
+    ] },
+    { "name": "PerfProcessSummary", "kind": "record", "doc": "Compact process-wide memory summary omitting the `samples[]` history array.", "fields": [
+      { "name": "revision", "type": "integer", "since": "1.19", "doc": "Revision of the selected process data; independent of `window.revision`." },
+      { "name": "status", "type": "\"waiting\" | \"available\" | \"unsupported\"", "since": "1.19", "doc": "Waiting for the first native sample, sample acquired, or no platform sampler." },
+      { "name": "latest", "type": "PerfMemoryPoint?", "since": "1.19", "doc": "Most recent acquired process memory sample; omitted when waiting or unsupported." },
+      { "name": "rssBytesPerSecond", "type": "number?", "since": "1.19", "doc": "Signed upstream OLS slope. Omitted without sufficient data." },
+      { "name": "lastRestRssDropBytes", "type": "integer?", "since": "1.19", "doc": "Signed before minus after, only for a paired rest measurement." },
+      { "name": "lastRestReclaimAtMs", "type": "number?", "since": "1.19", "doc": "Monotonic milliseconds of the paired rest reclaim event. Omitted when none." }
+    ] },
+    { "name": "PerfSummary", "kind": "record", "doc": "Compact scalar summary returned by `Diagnostics.PerfSummary()` without history arrays.", "fields": [
+      { "name": "window", "type": "PerfWindowSummary", "since": "1.19", "doc": "Current window only." },
+      { "name": "process", "type": "PerfProcessSummary", "since": "1.19", "doc": "Current process only; never sum across windows." }
+    ] },
+    { "name": "UiPerfChartProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.perfChart` props. Renders a native GPU vector chart directly from the current window's published `PerfSnapshot`.", "fields": [
+      { "name": "kind", "type": "PerfChartKind", "since": "1.19", "doc": "Which chart geometry to paint." },
+      { "name": "stageMode", "type": "(\"avg\" | \"spike\")?", "since": "1.19", "doc": "Stage ring attribution source (`\"avg\"` rolling mean or `\"spike\"` worst peak). Defaults to `\"avg\"`; ignored for other kinds." },
+      { "name": "ceilMs", "type": "number?", "since": "1.19", "doc": "Optional Y-axis ceiling in milliseconds for frame charts; defaults to the host's auto-expanded ceiling matching `PerfWindowSummary.ceilMs`." },
+      { "name": "strokeWidth", "type": "number?", "since": "1.19", "doc": "Optional donut stroke width in points for `stageRing`. Defaults to 6.5." },
+      { "name": "culpritKey", "type": "string?", "since": "1.19", "doc": "Optional verified breach culprit stage-group key highlighted in vermilion on `stageRing`." }
     ] }
   ],
   "context": {
@@ -2871,6 +2925,7 @@
       { "name": "HeapSnapshotAsync", "kind": "method", "sig": "() -> SaveResult", "yields": true, "doc": "Captures heap snapshots in a new folder in the downloads folder: the app's own server's snapshot, where the memory is per process (`memory.json`), and `manifest.json`, written last. `path` is the folder; `error` says why nothing was captured, or which snapshot failed. Every build offers it." },
       { "name": "Perf", "kind": "method", "sig": "() -> PerfSnapshot?", "since": "1.16", "doc": "Reads the current window's last published snapshot, with a separate process-memory view. Collection is gated by the host on whether the built-in performance monitor is currently displayed in a visible window's `window.bottom` or `window.right` slot across any route or popped-out Settings window; calling Perf() never starts collection or samples the OS on its own. An app half or missing window returns null. A valid window with no samples returns empty history, not null." },
       { "name": "PerfControl", "kind": "method", "sig": "(action: PerfAction, arg: PerfCapture?) -> PerfControlResult", "since": "1.16", "doc": "For this window only; restricted to built-in plugins (non-built-in plugins receive noWindow). capture requires live, armed or frozen; clear takes no argument and preserves capture mode; extra trailing arguments return invalidArgument. Returns queued for an accepted request (not a completed mutation); invalidAction, invalidArgument or noWindow enqueue nothing. Does not open a panel, start a hidden sampler, reset process history, or change another window." },
+      { "name": "PerfSummary", "kind": "method", "sig": "() -> PerfSummary?", "since": "1.19", "doc": "Reads a compact scalar summary of the current window's last published performance snapshot, omitting `frames[]`, `recentBreaches[]`, per-stage `exclusiveMs` maps, and `process.samples[]`. Designed for 4 Hz rendering alongside native `ui.perfChart` GPU vector nodes. Shares the exact same gating as `Diagnostics.Perf()`." },
       { "name": "PerfExportAsync", "kind": "method", "sig": "() -> SaveResult", "yields": true, "since": "1.18", "doc": "Exports this window's rolling performance capture (`rune.perf.v1` JSON) to the downloads folder (or triggers a browser download on web). Restricted to the bundled `perf` window half; rejects headless runs and concurrent exports in the same window. `path` is the saved filename; `error` explains why nothing was written." }
     ] },
     { "name": "Power", "halves": ["window", "app"], "doc": "Display sleep.", "members": [
@@ -3046,7 +3101,8 @@
     { "name": "officePages", "category": "native", "sig": "(props: UiOfficePagesProps) -> UiNode", "props": "UiOfficePagesProps", "doc": "A Word document's pages or a deck's slides, fit to the pane's width, with zoom controls.", "native": { "engine": "Office engines and a GPU vector renderer", "native": "Layout, the page column, scenes drawn at the display's scale, near-viewport loading, zoom", "js": "Opening the file, its binary placeholder, the words" } },
     { "name": "officeSheet", "category": "native", "sig": "(props: UiOfficeSheetProps) -> UiNode", "props": "UiOfficeSheetProps", "doc": "A workbook's sheet: its headers and the cells under the scroll position.", "native": { "engine": "Office engines and a GPU vector renderer", "native": "Frames of the sheet drawn as it scrolls, headers, the selection (click, Shift-click, drag, header and corner presses, Excel's keys), copying cells as tab-separated text and an HTML table, and the cell text screen readers read", "js": "Opening the file, the sheet tabs, the words" } },
     { "name": "genUi", "category": "native", "sig": "(props: UiGenUiProps) -> UiNode", "props": "UiGenUiProps", "doc": "An interactive UI outline, from a ```` ```ui ```` code block.", "native": { "engine": "UI outline renderer", "native": "Outline parsing, widget primitives and their motion", "js": "Which blocks render, through `AddCodeBlock`" } },
-    { "name": "embed", "category": "native", "since": "1.14", "sig": "(props: UiEmbedProps) -> UiNode", "props": "UiEmbedProps", "doc": "An isolated embedded web surface created by `Embeds.CreateAsync`, usable in panels, dialogs, slots and auxiliary windows.", "native": { "engine": "Embedded browser engine", "native": "Out-of-process isolated private web surface, GPU texture sharing, URL policy enforcement and input forwarding", "js": "Panel, dialog, slot or floating window composition and embed lifecycle orchestration" } }
+    { "name": "embed", "category": "native", "since": "1.14", "sig": "(props: UiEmbedProps) -> UiNode", "props": "UiEmbedProps", "doc": "An isolated embedded web surface created by `Embeds.CreateAsync`, usable in panels, dialogs, slots and auxiliary windows.", "native": { "engine": "Embedded browser engine", "native": "Out-of-process isolated private web surface, GPU texture sharing, URL policy enforcement and input forwarding", "js": "Panel, dialog, slot or floating window composition and embed lifecycle orchestration" } },
+    { "name": "perfChart", "category": "native", "since": "1.19", "sig": "(props: UiPerfChartProps) -> UiNode", "props": "UiPerfChartProps", "doc": "A GPU vector performance chart painted directly from the current window's published snapshot without JS RGBA buffers or image atlas uploads.", "native": { "engine": "Rune vector shape renderer", "native": "Frame/alloc/tape bars, analytic vertical gradients, p99.5 polylines, stage donut annulus triangles and process memory area sparklines", "js": "Layout, axis text labels, stage legend rows, controls and memo revision keys" } }
   ],
   "uiExtras": [
     { "name": "hex", "kind": "function", "sig": "(color: string) -> HexColor", "doc": "A literal color from `#RRGGBB` or `#RRGGBBAA`. Prefer a semantic token, which follows the theme." },

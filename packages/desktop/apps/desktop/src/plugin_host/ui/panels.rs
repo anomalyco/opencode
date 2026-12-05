@@ -284,7 +284,7 @@ fn props(app: &App, panel: &Panel, session: &str, tab: &str, active: bool, place
 }
 
 /// Floor-bucket step for JS panel `props.width` / `props.height` while a divider drag is active.
-/// Matches `plugins/perf/charts.js::bucketDim` (8 px): rounding down guarantees zero clipping or
+/// 8 px step: rounding down guarantees zero clipping or
 /// overflow mid-drag, and `512` (Context wide breakpoint) is an exact multiple of 8.
 const RESIZE_BUCKET_PX: i64 = 8;
 

@@ -112,6 +112,8 @@ string_enum! {
         GenUi = "genUi",
         /// An isolated embedded web surface created by `Embeds.CreateAsync`, usable in panels, dialogs, slots and auxiliary windows.
         Embed = "embed",
+        /// A GPU vector performance chart painted directly from the current window's published snapshot without JS RGBA buffers or image atlas uploads.
+        PerfChart = "perfChart",
     }
 }
 
@@ -135,7 +137,7 @@ impl NodeKind {
             Self::Box | Self::Row | Self::Col | Self::Frame | Self::Spacer | Self::Divider | Self::Listbox | Self::Option | Self::SplitPane => NodeCategory::Layout,
             Self::Text | Self::Rich | Self::Icon | Self::Image | Self::Video | Self::Surface | Self::Metric | Self::Shimmer | Self::Keybind | Self::ProgressCircle => NodeCategory::Content,
             Self::Button | Self::IconButton | Self::Switch | Self::Checkbox | Self::Radio | Self::Field | Self::Select | Self::Segmented | Self::Loader | Self::ServerIndicator | Self::Pill | Self::Badge | Self::SettingsRow | Self::SettingsList | Self::FlyoutRow | Self::DialogHeader | Self::Tooltip | Self::DragItem | Self::DropZone => NodeCategory::Control,
-            Self::Code | Self::Markdown | Self::VirtualList | Self::TerminalSurface | Self::TerminalTabLabel | Self::BrowserSurface | Self::CodeView | Self::DiffView | Self::FileTree | Self::PanelSidebar | Self::OpenInButton | Self::OfficePages | Self::OfficeSheet | Self::GenUi | Self::Embed => NodeCategory::Native,
+            Self::Code | Self::Markdown | Self::VirtualList | Self::TerminalSurface | Self::TerminalTabLabel | Self::BrowserSurface | Self::CodeView | Self::DiffView | Self::FileTree | Self::PanelSidebar | Self::OpenInButton | Self::OfficePages | Self::OfficeSheet | Self::GenUi | Self::Embed | Self::PerfChart => NodeCategory::Native,
         }
     }
 
@@ -196,6 +198,7 @@ impl NodeKind {
             Self::OfficeSheet => &UI_OFFICE_SHEET_PROPS,
             Self::GenUi => &UI_GEN_UI_PROPS,
             Self::Embed => &UI_EMBED_PROPS,
+            Self::PerfChart => &UI_PERF_CHART_PROPS,
         }
     }
 }
@@ -569,6 +572,15 @@ pub static UI_PANEL_SIDEBAR_PROPS: PropsSpec = PropsSpec::new("UiPanelSidebarPro
     PropSpec::new("minWidth", PropType::Number, false),
     PropSpec::new("maxWidth", PropType::Number, false),
     PropSpec::new("locked", PropType::Bool, false),
+]);
+
+/// `UiPerfChartProps`.
+pub static UI_PERF_CHART_PROPS: PropsSpec = PropsSpec::new("UiPerfChartProps", Some(&UI_LAYOUT_PROPS), &[
+    PropSpec::new("kind", PropType::Enum("PerfChartKind"), true),
+    PropSpec::new("stageMode", PropType::Any, false),
+    PropSpec::new("ceilMs", PropType::Number, false),
+    PropSpec::new("strokeWidth", PropType::Number, false),
+    PropSpec::new("culpritKey", PropType::String, false),
 ]);
 
 /// `UiPillProps`.

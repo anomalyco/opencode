@@ -99,6 +99,21 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         let stamp = perf_snapshot_stamp(pub_rev, &snap);
         snapshot(ctx, "perf", stamp, |ctx| Ok(crate::shell::perf::snapshot::to_js_val(ctx, &snap)))
     });
+    method(ctx, obj, "PerfSummary", move |ctx, _| {
+        if !is_window_half {
+            return Ok(Val::NULL);
+        }
+        cx::read(Dep::Perf);
+        let Some((pub_rev, snap)) = cx::with_app(|app| {
+            (crate::shell::perf::pub_version(app), crate::shell::perf::snapshot_for_window(app))
+        }) else {
+            return Ok(Val::NULL);
+        };
+        let stamp = perf_snapshot_stamp(pub_rev, &snap);
+        snapshot(ctx, "perf:summary", stamp, |ctx| {
+            Ok(crate::shell::perf::snapshot::to_summary_js_val(ctx, &snap))
+        })
+    });
     let perf_plugin = vmx.half.id.clone();
     method(ctx, obj, "PerfControl", move |ctx, args| {
         if !is_window_half {

@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod charts;
 pub mod export;
 pub mod process;
 pub mod scenes;
