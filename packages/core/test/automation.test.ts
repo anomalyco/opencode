@@ -1306,9 +1306,10 @@ describe("Automation", () => {
         action: prompt("stuck"),
       })
       yield* TestClock.adjust("1 minute")
-      activationGate = Effect.never
-      const ticking = yield* Effect.forkChild(automations.tick)
-      yield* Effect.repeat(Effect.yieldNow, { times: 5 })
+      const entered = yield* Latch.make()
+      activationGate = entered.open.pipe(Effect.andThen(Effect.never))
+      const ticking = yield* Effect.forkChild(automations.tick, { startImmediately: true })
+      yield* entered.await.pipe(Effect.timeout("5 seconds"), TestClock.withLive)
       yield* TestClock.adjust("2 minutes")
       yield* Fiber.join(ticking)
       expect(yield* automations.get(stuck.id)).toMatchObject({
