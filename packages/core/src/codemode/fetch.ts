@@ -177,38 +177,55 @@ const watchedResponse = (response: Response, redirected: boolean, runID: string 
  * as lost. A response the program still holds is given as a proxy, so `suspend` can tell it apart from one the
  * program dropped, whose body may still be alive in the host.
  */
-const liveResponses = new Map<string, Set<WeakRef<Response>>>()
-// The body methods read the whole body, which may leave its stream locked in some Bun versions.
-const fullyRead = new WeakSet<Response>()
-const targets = new WeakMap<Response, Response>()
+type Tracked = { readonly ref: WeakRef<object>; readonly target: Response; read: boolean }
 
-const liveBody = (response: Response) => {
-  const target = targets.get(response) ?? response
+const liveResponses = new Map<string, Set<Tracked>>()
+
+const liveBody = (target: Response, read: boolean) => {
   const body = target.body
-  return body !== null && !fullyRead.has(target) && (!target.bodyUsed || body.locked)
+  return body !== null && !read && (!target.bodyUsed || body.locked)
 }
 
-const handler = (target: Response, runID: string, signal: AbortSignal): ProxyHandler<Response> => ({
-  get(_, key) {
-    if (key === "clone")
-      return () => {
-        const copy = target.clone()
-        // Bun's fetch and undici name Response differently; the object a clone gives is the same shape.
-        return watch(runID, copy as Response, signal)
+/**
+ * A stand-in for `obj` that reads through `obj` itself, since response and stream getters reject a proxy receiver,
+ * and keeps `owner` reachable. A reader or iterator a script holds therefore keeps the response it came from
+ * tracked, which a proxy around the stream alone cannot do: Bun's reader points at the raw stream.
+ */
+const retain = (obj: object, owner: object, entry: Tracked, clone?: (copy: Response) => Response): object =>
+  new Proxy(obj, {
+    get(_, key) {
+      // oxlint-disable-next-line no-restricted-globals -- Stream and response getters throw when the receiver is the proxy.
+      const value = Reflect.get(obj, key, obj)
+      if (typeof value !== "function") {
+        if (key !== "body" || typeof value !== "object" || value === null || clone === undefined) return value
+        return retain(value, owner, entry, clone)
       }
-    if (key === "text" || key === "json" || key === "bytes" || key === "arrayBuffer") fullyRead.add(target)
-    const value = (target as unknown as Record<PropertyKey, unknown>)[key]
-    return typeof value === "function" ? value.bind(target) : value
-  },
-})
+      if (key === "clone" && clone !== undefined) return () => clone(value.call(obj) as Response)
+      if (key === "getReader" || key === "values")
+        return (...args: unknown[]) => retain(value.apply(obj, args) as object, owner, entry)
+      // A body method consumes the whole body, which some Bun versions leave locked. Record that the body is spent
+      // only when the call could read it: a locked stream rejects without consuming it, so its reader keeps the run live.
+      if (key === "text" || key === "json" || key === "bytes" || key === "arrayBuffer")
+        return (...args: unknown[]) => {
+          const unlocked = (obj as Response).body?.locked !== true
+          return Promise.resolve(value.apply(obj, args)).finally(() => {
+            if (unlocked && (obj as Response).bodyUsed) entry.read = true
+          })
+        }
+      return value.bind(obj)
+    },
+  })
 
 /** A response that remembers each clone, so one the program keeps is tracked too. */
-const watch = (runID: string | undefined, response: Response, signal: AbortSignal) => {
-  if (runID === undefined || signal.aborted || !liveBody(response)) return response
-  const watched: Response = new Proxy(response, handler(response, runID, signal))
-  targets.set(watched, response)
+const watch = (runID: string | undefined, target: Response, signal: AbortSignal) => {
+  if (runID === undefined || signal.aborted || !liveBody(target, false)) return target
+  // Held by every retained proxy in the response's chain, so its entry stays reachable while the script holds the
+  // response, its body, or a reader or iterator it took from either.
+  const owner = {}
+  const entry: Tracked = { ref: new WeakRef(owner), target, read: false }
+  const watched = retain(target, owner, entry, (copy) => watch(runID, copy, signal)) as Response
   const known = liveResponses.get(runID)
-  const tracked = known ?? new Set<WeakRef<Response>>()
+  const tracked = known ?? new Set<Tracked>()
   if (known === undefined) {
     liveResponses.set(runID, tracked)
     // The run ended: a resume in this process tracks its own responses.
@@ -220,16 +237,15 @@ const watch = (runID: string | undefined, response: Response, signal: AbortSigna
       { once: true },
     )
   }
-  tracked.add(new WeakRef(watched))
+  tracked.add(entry)
   return watched
 }
 
 /** Whether any run still watches a response whose body can deliver data, whether or not the script still holds it. */
 export const hasWatchedResponse = () => {
   for (const tracked of liveResponses.values()) {
-    for (const ref of tracked) {
-      const response = ref.deref()
-      if (response !== undefined && liveBody(response)) return true
+    for (const entry of tracked) {
+      if (entry.ref.deref() !== undefined && liveBody(entry.target, entry.read)) return true
     }
   }
   return false
@@ -239,10 +255,9 @@ export const hasWatchedResponse = () => {
 export const holdsLiveResponse = (runID: string) => {
   const tracked = liveResponses.get(runID)
   if (tracked === undefined) return false
-  const holding = new Set<WeakRef<Response>>()
-  for (const ref of tracked) {
-    const response = ref.deref()
-    if (response !== undefined && liveBody(response)) holding.add(ref)
+  const holding = new Set<Tracked>()
+  for (const entry of tracked) {
+    if (entry.ref.deref() !== undefined && liveBody(entry.target, entry.read)) holding.add(entry)
   }
   if (holding.size === 0) liveResponses.delete(runID)
   else liveResponses.set(runID, holding)
