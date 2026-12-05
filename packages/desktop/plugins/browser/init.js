@@ -824,8 +824,13 @@ module.exports = plugin.defineWindow((ctx) => {
     let serverConnected = true;
     if (Server.Connected != null) {
         Server.Connected.Connect((up) => {
+            if (serverConnected === up) {
+                return;
+            }
             serverConnected = up;
-            refresh();
+            if (Browser.Tabs().length > 0) {
+                refresh();
+            }
         });
     }
 

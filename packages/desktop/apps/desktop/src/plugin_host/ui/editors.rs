@@ -169,24 +169,25 @@ pub fn redo(plugin: &str, index: usize) -> bool {
     changed
 }
 
+fn find<'a>(editors: &'a HashMap<(String, usize), TextEdit>, plugin: &str, index: usize) -> Option<&'a TextEdit> {
+    editors.iter().find(|((p, i), _)| *i == index && p == plugin).map(|(_, t)| t)
+}
+
 /// Returns `(start, end, len, composing, focused)` in UTF-8 bytes for `plugin`'s editor `index`.
 pub fn selection_in(app: &App, plugin: &str, index: usize) -> (usize, usize, usize, bool, bool) {
-    app.plugins
-        .editors
-        .borrow()
-        .get(&(plugin.to_owned(), index))
-        .map_or((0, 0, 0, false, false), |t| {
-            (t.anchor.min(t.focus), t.anchor.max(t.focus), t.text.len(), t.preedit().is_some(), t.focused)
-        })
+    let editors = app.plugins.editors.borrow();
+    find(&editors, plugin, index).map_or((0, 0, 0, false, false), |t| {
+        (t.anchor.min(t.focus), t.anchor.max(t.focus), t.text.len(), t.preedit().is_some(), t.focused)
+    })
 }
 
 pub fn focused(plugin: &str, index: usize) -> bool {
-    with(|e| e.borrow().get(&(plugin.to_owned(), index)).is_some_and(|t| t.focused)).unwrap_or(false)
+    with(|e| find(&e.borrow(), plugin, index).is_some_and(|t| t.focused)).unwrap_or(false)
 }
 
 /// Whether field `index` of `plugin` has the keyboard.
 pub fn focused_in(app: &App, plugin: &str, index: usize) -> bool {
-    app.plugins.editors.borrow().get(&(plugin.to_owned(), index)).is_some_and(|t| t.focused)
+    find(&app.plugins.editors.borrow(), plugin, index).is_some_and(|t| t.focused)
 }
 
 /// Whether any plugin field in this window has the keyboard.
@@ -205,7 +206,16 @@ pub fn get_mut<'a>(app: &'a mut App, plugin: &str, index: usize) -> &'a mut Text
 }
 
 pub fn text_in(app: &App, plugin: &str, index: usize) -> String {
-    app.plugins.editors.borrow().get(&(plugin.to_owned(), index)).map(|t| t.text.clone()).unwrap_or_default()
+    find(&app.plugins.editors.borrow(), plugin, index).map(|t| t.text.clone()).unwrap_or_default()
+}
+
+/// Hash of field `index` of `plugin`'s text without allocating a key or cloning the text buffer.
+pub fn text_hash_in(app: &App, plugin: &str, index: usize) -> u64 {
+    let editors = app.plugins.editors.borrow();
+    let text = find(&editors, plugin, index).map_or("", |t| t.text.as_str());
+    let mut h = std::hash::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 /// A plugin's field took an edit (a press focuses it, keys type in it): when its plugin's tab is the one a

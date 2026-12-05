@@ -49,7 +49,7 @@ mod viewport;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
-pub use web::{build, ime, pages, version, view};
+pub use web::{build, engine_state_hash, has_pages, ime, pages, version, view};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::cx::{self, Dep};
@@ -421,23 +421,45 @@ fn not_running(status: &EngineStatus) -> String {
     }
 }
 
+/// The contract's `BrowserEngine` state label derived from one `EngineStatus` snapshot.
+#[cfg(not(target_arch = "wasm32"))]
+fn engine_state_of(mock: bool, status: &EngineStatus) -> &'static str {
+    if mock {
+        return "ready";
+    }
+    match status {
+        EngineStatus::Unsupported => "unsupported",
+        EngineStatus::NotInstalled => "missing",
+        EngineStatus::Downloading { .. } => "downloading",
+        EngineStatus::Verifying => "verifying",
+        EngineStatus::Paused(_) => "paused",
+        EngineStatus::Failed(f) if matches!(f.fault, browser_pane::Fault::NotPublished) => "unsupported",
+        EngineStatus::Failed(_) => "failed",
+        EngineStatus::Unchecked | EngineStatus::Installed | EngineStatus::Connecting => "starting",
+        EngineStatus::Ready => "ready",
+    }
+}
+
 /// The contract's `BrowserEngine` for the engine's status.
 #[cfg(not(target_arch = "wasm32"))]
+fn engine_state(app: &App) -> &'static str {
+    let status = app.workspace_panes.browser.host.status();
+    engine_state_of(app.use_mock_browser(), &status)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn engine(app: &App) -> (&'static str, Option<String>) {
-    match app.workspace_panes.browser.host.status() {
-        _ if app.use_mock_browser() => ("ready", None),
-        EngineStatus::Unsupported => ("unsupported", None),
-        EngineStatus::NotInstalled => ("missing", None),
-        EngineStatus::Downloading { .. } => ("downloading", None),
-        EngineStatus::Verifying => ("verifying", None),
-        EngineStatus::Paused(_) => ("paused", None),
-        EngineStatus::Failed(f) if matches!(f.fault, browser_pane::Fault::NotPublished) => {
-            ("unsupported", Some(crate::browser::view::fault_text(&f.fault)))
-        }
-        EngineStatus::Failed(f) => ("failed", Some(crate::browser::view::fault_text(&f.fault))),
-        EngineStatus::Unchecked | EngineStatus::Installed | EngineStatus::Connecting => ("starting", None),
-        EngineStatus::Ready => ("ready", None),
-    }
+    let mock = app.use_mock_browser();
+    let status = app.workspace_panes.browser.host.status();
+    let state = engine_state_of(mock, &status);
+    let detail = if mock {
+        None
+    } else if let EngineStatus::Failed(f) = &status {
+        Some(crate::browser::view::fault_text(&f.fault))
+    } else {
+        None
+    };
+    (state, detail)
 }
 
 /// What `Dep::Browser` reads now, as a number that changes with it.
@@ -532,6 +554,25 @@ pub fn version(app: &App) -> u64 {
     h.finish()
 }
 
+/// Whether any non-embed page is visible to `Browser.Changed` (excluding the built-in plugin's
+/// synthetic `""` engine-state entry).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn has_pages(app: &App, include_find: bool) -> bool {
+    app.workspace_panes.browser.host.tabs().iter().any(|t| {
+        !super::embeds::is_embed_tab(app, t.id)
+            && (include_find || scope::tab_visible_to_third_party(app, t.id))
+    })
+}
+
+/// Hash of `Browser.Engine().state` for the built-in plugin's synthetic `""` `Browser.Changed`
+/// entry without allocating a `fault_text` string or `pages()` vector.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn engine_state_hash(app: &App) -> Option<u64> {
+    let mut h = std::hash::DefaultHasher::new();
+    engine_state(app).hash(&mut h);
+    Some(h.finish())
+}
+
 /// Each open page's id and a number that moves with its address, title, loading and refusal, for
 /// `Browser.Changed`. `include_find` is `true` only for the bundled built-in `browser` plugin so
 /// third-party plugins never observe user Find-bar state ticks (`review-rd274.md` #311 §5).
@@ -573,11 +614,7 @@ pub fn pages(app: &App, include_find: bool) -> Vec<(String, u64)> {
         })
         // The built-in plugin also hears "" when the engine's state (`Browser.Engine().state`)
         // moves, so its MCP tools follow the start-up index read without polling.
-        .chain(include_find.then(|| {
-            let mut h = std::hash::DefaultHasher::new();
-            engine(app).0.hash(&mut h);
-            (String::new(), h.finish())
-        }))
+        .chain(include_find.then(|| engine_state_hash(app).map(|h| (String::new(), h))).flatten())
         .collect()
 }
 

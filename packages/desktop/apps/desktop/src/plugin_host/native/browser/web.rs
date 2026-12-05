@@ -178,6 +178,14 @@ pub fn version(app: &App) -> u64 {
     h.finish()
 }
 
+pub fn has_pages(_: &App, _include_find: bool) -> bool {
+    false
+}
+
+pub fn engine_state_hash(_: &App) -> Option<u64> {
+    None
+}
+
 pub fn pages(_: &App, _include_find: bool) -> Vec<(String, u64)> {
     Vec::new()
 }

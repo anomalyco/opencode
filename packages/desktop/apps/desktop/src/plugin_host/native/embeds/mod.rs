@@ -29,7 +29,7 @@ use machine::{MAX_EMBEDS_PER_PLUGIN, PendingEmbedCdpKind, validate_embed_url, va
 #[cfg(not(target_arch = "wasm32"))]
 use machine::PendingEmbedCdp;
 pub use bridge::take_messages;
-pub use poll::{active_mounted_tab_ids, changes, close_all, engine_version, is_embed_tab, on_engine_tab_closed, on_ime, poll, reap_plugin, version};
+pub use poll::{active_mounted_tab_ids, changes, close_all, engine_version, has_any, is_embed_tab, on_engine_tab_closed, on_ime, poll, reap_plugin, version};
 pub use view::view;
 use super::super::cx::{self, Dep, Request};
 use super::super::services::{lazy_signals, with_app};

@@ -408,6 +408,11 @@ pub fn version(app: &App, plugin: &str, id: &str) -> u64 {
         .map_or(0, |e| e.phase.version_hash())
 }
 
+/// Whether `plugin` currently has any embed entries.
+pub fn has_any(app: &App, plugin: &str) -> bool {
+    app.kernel.slots.get(&EMBEDS).entries.values().any(|e| &*e.plugin_id == plugin)
+}
+
 /// Per-plugin embed state hashes for `Embeds.Changed`.
 pub fn changes(app: &App, plugin: &str) -> Vec<(String, u64)> {
     app.kernel
