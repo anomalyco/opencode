@@ -41,6 +41,17 @@ export const weatherTool = ToolDefinition.make({
   },
 })
 
+export const parisWeatherTool = ToolDefinition.make({
+  name: weatherToolName,
+  description: "Get the current weather in a city",
+  inputSchema: {
+    type: "object",
+    properties: { city: { type: "string", enum: ["Paris"] } },
+    required: ["city"],
+    additionalProperties: false,
+  },
+})
+
 export const weatherRuntimeTool = tool({
   name: weatherToolName,
   description: weatherTool.description,

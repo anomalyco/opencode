@@ -3033,6 +3033,7 @@ export type AutomationInfo = {
   lastRunAt?: number
   lastOutcome?: AutomationOutcome
   lastOutput?: string
+  running?: boolean
   state?: JsonValue
   time: { created: number; updated: number }
 }

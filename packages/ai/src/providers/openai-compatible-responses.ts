@@ -1,4 +1,4 @@
-import { OpenAICompatibleResponses } from "../protocols/openai-compatible-responses.js"
+import { OpenResponses } from "../protocols/open-responses.js"
 import { Provider } from "../provider.js"
 import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
@@ -17,7 +17,7 @@ export const openaiCompatibleResponses = ({
     id: provider ?? "openai-compatible",
     auth: Provider.apiKey([]),
     apis: {
-      language: OpenAICompatibleResponses.api.with<OpenResponsesNativeOptionsInput>({ options: statelessResponses }),
+      language: OpenResponses.api.with<OpenResponsesNativeOptionsInput>({ options: statelessResponses }),
     },
   })(settings)
 

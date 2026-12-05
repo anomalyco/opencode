@@ -105,6 +105,38 @@ it.live("approves the fixed command once and records a failed exit without wakin
   }),
 )
 
+it.live("reports a manual shell run as running until its command exits", () =>
+  Effect.gen(function* () {
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      location: { directory },
+      permissions: [{ action: "shell", resource: "*", effect: "allow" }],
+    })
+    const automations = yield* Automation.Service
+    const created = yield* automations.create({
+      name: "slow",
+      sessionID: session.id,
+      trigger,
+      // `sleep 1` works in both POSIX shells and PowerShell.
+      action: { type: "shell", command: "sleep 1; echo slow-done" },
+    })
+    expect(created.running).toBeUndefined()
+
+    // runNow returns once the command launches, while it still runs.
+    expect(yield* automations.runNow(created.id)).toMatchObject({ runCount: 1, running: true })
+    expect((yield* automations.list()).find((row) => row.id === created.id)?.running).toBe(true)
+
+    const finished = yield* automations
+      .get(created.id)
+      .pipe(
+        Effect.repeat({ until: (row) => row.running === undefined, schedule: Schedule.spaced("20 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+    expect(finished).toMatchObject({ lastOutcome: "fired", lastOutput: expect.stringContaining("slow-done") })
+  }),
+)
+
 it.live("pauses a command whose session becomes confined to a workspace environment", () =>
   Effect.gen(function* () {
     const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
