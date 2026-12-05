@@ -703,6 +703,15 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         state.flat.iter().position(|&index| state.filtered[index].value == *value)
     }
 
+    /// [`Self::index_of`] for a list that shows a value in several categories, such as a model under Recent and
+    /// under its provider: the copy in `category` where there is one.
+    fn index_in(&self, value: &T, category: Option<&str>) -> Option<usize> {
+        let state = self.0.state.borrow();
+        let option = |at: usize| &state.filtered[state.flat[at]];
+        let copies: Vec<usize> = (0..state.flat.len()).filter(|&at| option(at).value == *value).collect();
+        copies.iter().copied().find(|&at| option(at).category.as_deref() == category).or(copies.first().copied())
+    }
+
     fn count(&self) -> usize {
         self.0.state.borrow().flat.len()
     }
@@ -858,7 +867,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             self.remember_selection();
             return;
         };
-        match self.index_of(&value) {
+        match self.index_in(&value, category.as_deref()) {
             Some(index) => {
                 let moved = {
                     let state = self.0.state.borrow();
@@ -1379,7 +1388,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
                 ),
             );
         }
-        self.row_mouse(&view, option.value.clone());
+        self.row_mouse(&view, option.value.clone(), option.category.clone());
         Row {
             option: option.clone(),
             description: description.map(str::to_owned),
@@ -1398,17 +1407,19 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         footer: Option<&str>,
         active: bool,
     ) -> View {
-        let current = self.props().current.as_ref() == Some(&option.value);
+        // A value shown twice is marked current once, on its first copy.
+        let current = self.props().current.as_ref() == Some(&option.value)
+            && self.index_of(&option.value) == self.index_in(&option.value, option.category.as_deref());
         option_row(&self.0.cx, option, description, footer, active, current)
     }
 
-    fn row_mouse(&self, row: &View, value: T) {
+    fn row_mouse(&self, row: &View, value: T, category: Option<String>) {
         row.mouse_pointer(MousePointer::POINTER).on_mouse(bind!(self.0, |inner, _cx, event| {
             let select = Select(inner);
             if select.props().locked {
                 return;
             }
-            let index = select.index_of(&value);
+            let index = select.index_in(&value, category.as_deref());
             match event.kind {
                 // TS also selects the row on press. Here the press leaves the rows alone: rebuilding them would
                 // detach the widget the release goes to, and the release selects the row anyway.
