@@ -47,6 +47,7 @@ struct Footer {
     status: Rc<[String]>,
     printed: sidebar_context::Model,
     width: u16,
+    hints: bool,
     shown: Option<Model>,
 }
 
@@ -61,6 +62,8 @@ struct Model {
     goal: Option<Rc<Goal>>,
     status: Rc<[String]>,
     keys: Keys,
+    /// `prompt.hints`: whether the agent and command shortcuts show.
+    hints: bool,
     /// The session pane owns the input; the hints read as disabled while a right pane has it.
     interactive: bool,
 }
@@ -81,6 +84,9 @@ impl Footer {
             *self = Footer { input: Some(input), width: read.info().size.0, ..Footer::default() };
         } else if changed.size {
             self.width = read.info().size.0;
+        }
+        if fresh || changed.local {
+            self.hints = read.setting("prompt.hints").and_then(|value| value.as_bool()) != Some(false);
         }
         if let Some(session) = &input.session_id {
             let last = self.last.get_or_insert_with(|| Last::new(session));
@@ -111,6 +117,7 @@ impl Footer {
                 agents: read.shortcut("agent.cycle").unwrap_or_default(),
                 commands: read.shortcut("command.palette.show"),
             },
+            hints: self.hints,
             interactive: read.interactive(),
         };
         if !fresh && self.shown.as_ref() == Some(&model) {
@@ -139,13 +146,10 @@ fn view(model: &Model, session: &str) -> Node {
             .into_iter()
             .flatten()
             .collect();
+    let commands = model.keys.commands.as_ref().filter(|_| model.hints).map(|key| format!("{key} commands"));
     let (usage, shortcuts) = match model.status.is_empty() {
-        true => (false, model.width >= 44),
-        false => layout(
-            i64::from(model.width) - 8,
-            &model.status,
-            model.keys.commands.as_ref().map(|key| format!("{key} commands")).as_slice(),
-        ),
+        true => (false, model.hints && model.width >= 44),
+        false => layout(i64::from(model.width) - 8, &model.status, commands.as_slice()),
     };
     let details = model.prompt.show_details;
     let hint = |key: &str, label: &str| match model.interactive {
