@@ -1,11 +1,23 @@
 import type { PartRef } from "./timeline-row"
 
-export type TurnLimitKind = "free-limit" | "go-limit" | "budget-limit" | "model-budget-limit"
+export type TurnLimitKind =
+  | "free-limit"
+  | "go-limit"
+  | "budget-limit"
+  | "model-budget-limit"
+  | "go-ended"
+  | "go-lapsed"
+  | "go-paused"
 
 export type TurnErrorInfo = {
   readonly text: string
   readonly kind?: TurnLimitKind
   readonly resetAt?: number
+  /** With `go-limit`: which Go window refused, and the Go Plus upgrade OpenCode Console offered. */
+  readonly goWindow?: "5 hour" | "weekly" | "monthly"
+  readonly goUpgrade?: string
+  /** With a Go kind: the refusing plan is Go Teams, which the line names. */
+  readonly goTeams?: boolean
 }
 
 export type TurnThinkingPlacement = "separate" | "grouped" | "hidden"
@@ -95,7 +107,10 @@ export function sameTurnPhase(a: TurnPhase, b: TurnPhase) {
       b.status === "failed" &&
       a.error.text === b.error.text &&
       a.error.kind === b.error.kind &&
-      a.error.resetAt === b.error.resetAt
+      a.error.resetAt === b.error.resetAt &&
+      a.error.goWindow === b.error.goWindow &&
+      a.error.goUpgrade === b.error.goUpgrade &&
+      a.error.goTeams === b.error.goTeams
     )
 
   return a.status === b.status

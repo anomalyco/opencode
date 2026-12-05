@@ -1,11 +1,13 @@
-import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { Option, Schema } from "effect"
 import type { SessionStepFailed } from "@opencode/client/promise"
+import { GoRefusal } from "@opencode/schema/go-refusal"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { useData } from "@/runtime/server/current"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { isFreeModel } from "@/providers/models/models"
 import type { ModelSelection } from "@/providers/models/selection"
@@ -21,7 +23,34 @@ const decodeGoLimitBody = Schema.decodeUnknownOption(
   ),
 )
 
-type GoLimit = { name?: string; reset?: string; link: string }
+type GoLimit = {
+  name?: string
+  reset?: string
+  link: string
+  /** With `go_notices`: what the gateway's metadata says, and the steps it offers. */
+  next?: GoNext
+}
+
+type GoNext = {
+  title: string
+  body?: string
+  actions: ReadonlyArray<{ label: string; url: string }>
+}
+
+const actionKeys = {
+  renew: "session.goAction.renew",
+  pay: "session.goAction.pay",
+  update_payment: "session.goAction.updatePayment",
+  resume: "session.goAction.resume",
+  extra_usage: "session.goAction.extraUsage",
+  upgrade: "session.goAction.upgrade",
+} as const
+
+const windowKeys = {
+  "5 hour": "session.goLimit.window.fiveHour",
+  weekly: "session.goLimit.window.weekly",
+  monthly: "session.goLimit.window.monthly",
+} as const
 
 function goLimit(locale: string, event: SessionStepFailed): GoLimit {
   const metadata = Option.getOrUndefined(decodeGoLimitBody(event.data.error.response?.body))?.metadata
@@ -44,7 +73,79 @@ export function SessionGoLimitTray(props: {
   const language = useLanguage()
   const platform = usePlatform()
   const location = useWorkspaceLocation()
+  const data = useData()
   const [limit, setLimit] = createSignal<GoLimit>()
+
+  // With `go_notices`, a Go refusal or limit names what happened and links the steps OpenCode Console offers in its
+  // metadata. Without an offered step the tray keeps the usage limit's own copy and stays out of other refusals.
+  const next = (event: SessionStepFailed): GoNext | undefined => {
+    if (!data.location.flag("go_notices", { directory: location().directory })) return
+    const refusal = GoRefusal.decode(event.data.error.response?.body)
+
+    if (!refusal) return
+
+    // Go Teams names itself; Go and Go Plus both read as Go.
+    const product = refusal.product === "go-teams" ? "Go Teams" : "Go"
+
+    const actions = [refusal.action, refusal.secondary].flatMap((action) =>
+      action ? [{ label: language.t(actionKeys[action.kind], { product }), url: action.url }] : [],
+    )
+
+    if (event.data.error.type === "provider.go-limit") {
+      const window =
+        refusal.limitName === "5 hour" || refusal.limitName === "weekly" || refusal.limitName === "monthly"
+          ? windowKeys[refusal.limitName]
+          : undefined
+
+      const title = window
+        ? language.t("session.goLimit.titleWindow", { product, name: language.t(window) })
+        : language.t("session.goLimit.title")
+
+      if (actions.length > 0) return { title, actions }
+
+      if (refusal.product === "go-teams") return { title, body: language.t("session.goLimit.teams"), actions }
+
+      return
+    }
+
+    if (actions.length === 0) return
+
+    if (refusal.reason === "ended")
+      return {
+        title: language.t("session.goAccess.ended", { product }),
+        body: language.t("session.goAccess.unchanged"),
+        actions,
+      }
+
+    if (refusal.reason === "lapsed")
+      return {
+        title: language.t("session.goAccess.lapsed", { product }),
+        body: language.t(
+          refusal.action?.kind === "pay" ? "session.goAccess.lapsedPay" : "session.goAccess.lapsedUpdatePayment",
+        ),
+        actions,
+      }
+
+    if (refusal.reason === "paused")
+      return refusal.resumesAt === undefined
+        ? {
+            title: language.t("session.goAccess.pausedUndated", { product }),
+            body: language.t("session.goAccess.pausedBody"),
+            actions,
+          }
+        : {
+            title: language.t("session.goAccess.paused", {
+              product,
+              date: new Intl.DateTimeFormat(language.locale(), { month: "short", day: "numeric" }).format(
+                refusal.resumesAt,
+              ),
+            }),
+            body: language.t("session.goAccess.pausedBody"),
+            actions,
+          }
+
+    return
+  }
 
   const model = createMemo(() => {
     const current = props.selection()?.current()
@@ -58,7 +159,13 @@ export function SessionGoLimitTray(props: {
     location().event.on("session.step.failed", (event) => {
       if (!props.sessionID || event.data.sessionID !== props.sessionID) return
 
-      if (event.data.error.type === "provider.go-limit") setLimit(goLimit(language.locale(), event))
+      const type = event.data.error.type
+
+      if (type !== "provider.go-limit" && type !== "provider.go-access") return
+      const notice = next(event)
+
+      if (type === "provider.go-access" && !notice) return
+      setLimit({ ...goLimit(language.locale(), event), next: notice })
     }),
   )
 
@@ -70,6 +177,9 @@ export function SessionGoLimitTray(props: {
   )
 
   const title = () => {
+    const notice = limit()?.next
+
+    if (notice) return notice.title
     const name = limit()?.name
 
     return name ? language.t("session.goLimit.titleNamed", { name }) : language.t("session.goLimit.title")
@@ -92,22 +202,52 @@ export function SessionGoLimitTray(props: {
           data-component="session-go-limit-tray"
           role="status"
           class="relative z-0 -mb-3 flex items-center gap-2.5 rounded-xl bg-v2-background-bg-base ps-3 pe-1.5 pt-1.5 pb-[18px] shadow-[inset_0_0_0_0.5px_var(--v2-border-border-base)]"
+          classList={{ "flex-wrap gap-y-1": !!current.next }}
         >
-          <div class="min-w-0 flex-1 truncate text-[13px] font-[440] leading-[var(--line-height-compact)] text-v2-text-text-muted [font-variant-numeric:tabular-nums]">
-            <span class="font-[530] text-v2-text-text-base">{title()}</span>
+          {/* With `go_notices` the title and the sentence that says when Go comes back each get a line and never
+              truncate: the buttons wrap below them instead. */}
+          <div
+            data-slot="session-go-limit-message"
+            class="min-w-0 flex-1 text-[13px] font-[440] leading-[var(--line-height-compact)] text-v2-text-text-muted [font-variant-numeric:tabular-nums]"
+            classList={{ truncate: !current.next, "min-w-[min(100%,18rem)]": !!current.next }}
+          >
+            <span class="font-[530] text-v2-text-text-base" classList={{ block: !!current.next }}>
+              {title()}
+            </span>
             <Show when={current.reset}>{(time) => <> {language.t("session.goLimit.reset", { time: time() })}</>}</Show>
+            <Show when={current.next?.body}>{(body) => <> {body()}</>}</Show>
           </div>
-          <div class="flex shrink-0 items-center gap-1">
-            <Button
-              data-action="session-go-limit-extra-usage"
-              type="button"
-              size="small"
-              variant={freeModel() ? "ghost-faint" : "contrast"}
-              class="![font-weight:530]"
-              onClick={() => platform.openExternal(current.link)}
-            >
-              {language.t("session.goLimit.extraUsage")}
-            </Button>
+          <div class="ms-auto flex shrink-0 items-center gap-1">
+            <Show when={current.next}>
+              {(notice) => (
+                <For each={notice().actions}>
+                  {(action, index) => (
+                    <Button
+                      data-action={`session-go-next-${index()}`}
+                      type="button"
+                      size="small"
+                      variant={index() === 0 && !freeModel() ? "contrast" : "ghost-faint"}
+                      class="![font-weight:530]"
+                      onClick={() => platform.openExternal(action.url)}
+                    >
+                      {action.label}
+                    </Button>
+                  )}
+                </For>
+              )}
+            </Show>
+            <Show when={!current.next}>
+              <Button
+                data-action="session-go-limit-extra-usage"
+                type="button"
+                size="small"
+                variant={freeModel() ? "ghost-faint" : "contrast"}
+                class="![font-weight:530]"
+                onClick={() => platform.openExternal(current.link)}
+              >
+                {language.t("session.goLimit.extraUsage")}
+              </Button>
+            </Show>
             <Show when={freeModel()}>
               <Button
                 data-action="session-go-limit-free"

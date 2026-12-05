@@ -20422,6 +20422,9 @@
               "google_ai_plan": {
                 "type": "boolean"
               },
+              "go_notices": {
+                "type": "boolean"
+              },
               "browser_stream_tunnel": {
                 "type": "boolean"
               },
