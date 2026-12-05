@@ -146,41 +146,80 @@ test("draws paste chip text dark in dark mode and light in light mode", () => {
   }
 })
 
-test("draws system theme paste chip text in the terminal background color", () => {
-  // Catppuccin Mocha: a light foreground and a bright yellow on a dark background.
-  const colors = {
-    palette: [
-      "#45475a",
-      "#f38ba8",
-      "#a6e3a1",
-      "#f9e2af",
-      "#89b4fa",
-      "#f5c2e7",
-      "#94e2d5",
-      "#bac2de",
-      "#585b70",
-      "#f38ba8",
-      "#a6e3a1",
-      "#f9e2af",
-      "#89b4fa",
-      "#f5c2e7",
-      "#94e2d5",
-      "#a6adc8",
-    ],
-    defaultForeground: "#cdd6f4",
-    defaultBackground: "#1e1e2e",
-  } as Parameters<typeof generateSystem>[0]
-  for (const newDesigns of [false, true]) {
-    const theme = resolveThemeDocument(parseTheme(generateSystem(colors, "dark"), "system", { newDesigns }), "dark")
-    const owner = new ResourceContext({ objectCapacity: 1, renderCellsMax: 1 })
-    const syntax = generateSyntax(theme, owner)
-    try {
-      const style = syntax.getStyle("extmark.paste")!
-      expect(style.bg!.equals(RGBA.fromHex("#f9e2af"))).toBeTrue()
-      expect(style.fg!.equals(RGBA.fromHex("#1e1e2e"))).toBeTrue()
-    } finally {
-      syntax.destroy()
-      owner.destroy()
+test("draws system theme paste chip text in the more readable of the terminal background and foreground", () => {
+  const cases = [
+    {
+      // Catppuccin Mocha: a light foreground and a bright yellow on a dark background.
+      mode: "dark" as const,
+      palette: [
+        "#45475a",
+        "#f38ba8",
+        "#a6e3a1",
+        "#f9e2af",
+        "#89b4fa",
+        "#f5c2e7",
+        "#94e2d5",
+        "#bac2de",
+        "#585b70",
+        "#f38ba8",
+        "#a6e3a1",
+        "#f9e2af",
+        "#89b4fa",
+        "#f5c2e7",
+        "#94e2d5",
+        "#a6adc8",
+      ],
+      defaultForeground: "#cdd6f4",
+      defaultBackground: "#1e1e2e",
+      expected: "#1e1e2e",
+    },
+    {
+      // xterm light: a bright yellow on a white background, so the dark foreground reads better.
+      mode: "light" as const,
+      palette: [
+        "#000000",
+        "#cd0000",
+        "#00cd00",
+        "#cdcd00",
+        "#0000ee",
+        "#cd00cd",
+        "#00cdcd",
+        "#e5e5e5",
+        "#7f7f7f",
+        "#ff0000",
+        "#00ff00",
+        "#ffff00",
+        "#5c5cff",
+        "#ff00ff",
+        "#00ffff",
+        "#ffffff",
+      ],
+      defaultForeground: "#000000",
+      defaultBackground: "#ffffff",
+      expected: "#000000",
+    },
+  ]
+  for (const item of cases) {
+    const colors = {
+      palette: item.palette,
+      defaultForeground: item.defaultForeground,
+      defaultBackground: item.defaultBackground,
+    } as Parameters<typeof generateSystem>[0]
+    for (const newDesigns of [false, true]) {
+      const theme = resolveThemeDocument(
+        parseTheme(generateSystem(colors, item.mode), "system", { newDesigns }),
+        item.mode,
+      )
+      const owner = new ResourceContext({ objectCapacity: 1, renderCellsMax: 1 })
+      const syntax = generateSyntax(theme, owner)
+      try {
+        const style = syntax.getStyle("extmark.paste")!
+        expect(style.bg!.equals(theme.text.feedback.warning.base)).toBeTrue()
+        expect(style.fg!.equals(RGBA.fromHex(item.expected))).toBeTrue()
+      } finally {
+        syntax.destroy()
+        owner.destroy()
+      }
     }
   }
 })

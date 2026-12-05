@@ -291,7 +291,7 @@ function hueScale(color: RGBA, mode: Mode, neutral: ReturnType<typeof neutralSca
 
 type OklchColor = ReturnType<typeof toOklch>
 
-function contrast(first: RGBA, second: RGBA) {
+export function contrast(first: RGBA, second: RGBA) {
   const luminance = (color: RGBA) => {
     const channel = (value: number) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
     return 0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)

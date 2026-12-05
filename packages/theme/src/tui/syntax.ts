@@ -1,12 +1,20 @@
 import { RGBA, SyntaxStyle, type NativeResourceOwner, type ThemeTokenStyle } from "@opentui/core"
 import type { ResolvedThemeTokens } from "./index.js"
+import { contrast } from "./v1-migrate-new-designs.js"
 
 export function generateSyntax(theme: ResolvedThemeTokens, owner: NativeResourceOwner) {
   const step = 200
   const syntax = theme.syntax
   const markdown = theme.markdown
   const feedback = theme.text.feedback
-  const page = theme.background.base
+  const page = RGBA.fromValues(theme.background.base.r, theme.background.base.g, theme.background.base.b, 1)
+  // The page color: dark in dark mode, light in light mode. A transparent page (the system theme) has a color the
+  // terminal palette chose, so use whichever of it and the text color reads better on the warning color.
+  const pasteText =
+    theme.background.base.a === 1 ||
+    contrast(page, feedback.warning.base) >= contrast(theme.text.base, feedback.warning.base)
+      ? page
+      : theme.text.base
 
   const rules = [
     rule(["default"], theme.text.base),
@@ -14,15 +22,10 @@ export function generateSyntax(theme: ResolvedThemeTokens, owner: NativeResource
     rule(["extmark.file"], feedback.warning.base, { bold: true }),
     rule(["extmark.agent"], theme.categorical[0][step], { bold: true }),
     rule(["extmark.skill"], (theme.categorical[1] ?? theme.categorical[0])[step], { bold: true }),
-    rule(
-      ["extmark.paste"],
-      // The page color, made opaque: dark in dark mode, light in light mode. A transparent page (the system theme) keeps its color.
-      RGBA.fromValues(page.r, page.g, page.b, 1),
-      {
-        background: feedback.warning.base,
-        bold: true,
-      },
-    ),
+    rule(["extmark.paste"], pasteText, {
+      background: feedback.warning.base,
+      bold: true,
+    }),
     rule(["comment", "comment.documentation"], syntax.comment, { italic: true }),
     rule(["string", "symbol", "character.special", "character"], syntax.string),
     rule(["number", "boolean", "constant", "float"], syntax.number),
