@@ -296,8 +296,8 @@ export const dict = {
   "ui.sessionTurn.goLimit.title": "Sie haben Ihr OpenCode-Go-Nutzungslimit erreicht.",
   "ui.sessionTurn.goLimit.lineReset":
     "Sie haben Ihr OpenCode-Go-Nutzungslimit erreicht. Es wird um {{time}} zurückgesetzt.",
-  "ui.sessionTurn.goLimit.titleWindow": "Sie haben Ihr OpenCode Go-Nutzungslimit erreicht ({{window}}).",
-  "ui.sessionTurn.goLimit.lineWindowReset": "Sie haben Ihr OpenCode Go-Nutzungslimit erreicht ({{window}}). Es wird um {{time}} zurückgesetzt.",
+  "ui.sessionTurn.goLimit.titleWindow": "Sie haben das Nutzungslimit für {{product}} erreicht ({{window}}).",
+  "ui.sessionTurn.goLimit.lineWindowReset": "Sie haben das Nutzungslimit für {{product}} erreicht ({{window}}). Es wird um {{time}} zurückgesetzt.",
   "ui.sessionTurn.goLimit.window.fiveHour": "5 Stunden",
   "ui.sessionTurn.goLimit.window.weekly": "wöchentlich",
   "ui.sessionTurn.goLimit.window.monthly": "monatlich",
