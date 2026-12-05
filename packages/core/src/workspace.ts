@@ -1,6 +1,6 @@
 export * as Workspace from "./workspace.js"
 
-import { Workspace } from "@opencode/schema/workspace"
+import { CreateConflict, Info, NotFound, Workspace } from "@opencode/schema/workspace"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { eq } from "drizzle-orm"
 import {
@@ -40,25 +40,7 @@ const idleKey = (workspaceID: ID) => `${IDLE_PREFIX}${workspaceID}`
 const parseDeadline = (value: KV.Value | undefined) =>
   typeof value === "number" && Number.isFinite(value) ? value : undefined
 
-export class Info extends Schema.Class<Info>("Workspace.Info")({
-  id: ID,
-  provider: Schema.String,
-  binding: WorkspaceDriver.Binding,
-  createdAt: Schema.Number,
-  lastUsedAt: Schema.Number,
-}) {}
-
-export class NotFound extends Schema.TaggedError<NotFound>()("Workspace.NotFound", { workspaceID: ID }) {
-  override get message() {
-    return `No workspace named ${JSON.stringify(this.workspaceID)}.`
-  }
-}
-
-export class CreateConflict extends Schema.TaggedError<CreateConflict>()("Workspace.CreateConflict", {
-  workspaceID: ID,
-  provider: Schema.String,
-  existingProvider: Schema.String,
-}) {}
+export { CreateConflict, Info, NotFound }
 
 export interface Interface {
   /** Instantly commits a logical workspace ID. No provider work happens here. */

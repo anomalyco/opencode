@@ -1,14 +1,15 @@
 export * as Environment from "./index.js"
 
+import { ID, localID, Place } from "@opencode/schema/environment"
 import type { Workspace } from "@opencode/schema/workspace"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import path from "node:path"
 import { Location } from "../location.js"
-import { AbsolutePath } from "../schema.js"
+import type { AbsolutePath } from "../schema.js"
 import { type Driver, EnvironmentDriver, type SpawnedFileExit } from "./driver.js"
 import { execDefaults, execSpawnToFile, makeFiles } from "./exec-defaults.js"
 import {
@@ -55,22 +56,7 @@ export {
   WrongKind,
 }
 
-// An environment's name: what a path will later use to say where it lives.
-export const ID = Schema.String.pipe(Schema.brand("Environment.ID"))
-export type ID = typeof ID.Type
-
-/**
- * The server's own Location/environment name. Unlike `environment.local`, this still matches on runtimes without a
- * local host OS (such as workerd) so bare server Locations remain distinct from sandboxed workspace Locations.
- */
-export const localID = ID.make("local")
-
-/** Where a file or a directory is: an absolute path in an environment. */
-export const Place = Schema.Struct({
-  absolute: AbsolutePath,
-  environment: Schema.Struct({ id: ID }),
-})
-export type Place = typeof Place.Type
+export { ID, localID, Place }
 
 /** Target properties supplied by whoever constructs an Environment. */
 export interface Options {

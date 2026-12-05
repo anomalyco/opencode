@@ -2,27 +2,19 @@ export * as WorkspaceDriver from "./driver.js"
 
 import { Workspace } from "@opencode/schema/workspace"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer } from "effect"
 import type { Scope } from "effect"
 import type { EnvironmentDriver } from "../environment/driver.js"
 import type { Identity } from "../machine/identity.js"
 
-/**
- * Smallest provider-owned JSON value required to reconnect to the same
- * provider resource. Core stores it opaquely and hands it back; only the
- * owning driver reads inside.
- */
-export const Binding = Schema.Record(Schema.String, Schema.Json)
-export type Binding = typeof Binding.Type
+export const Binding = Workspace.Binding
+export type Binding = Workspace.Binding
 
-export class Error extends Schema.TaggedError<Error>()("WorkspaceDriver.Error", {
-  message: Schema.optional(Schema.String),
-  cause: Schema.optional(Schema.Defect()),
-}) {}
+export const Error = Workspace.ProviderError
+export type Error = Workspace.ProviderError
 
-export class ProviderNotFound extends Schema.TaggedError<ProviderNotFound>()("WorkspaceDriver.ProviderNotFound", {
-  provider: Schema.String,
-}) {}
+export const ProviderNotFound = Workspace.ProviderNotFound
+export type ProviderNotFound = Workspace.ProviderNotFound
 
 export interface Interface {
   /**

@@ -31,6 +31,11 @@ export const FreeformFormat = Schema.Literals(Freeform.members.map((member) => m
 export const CallID = Schema.String.pipe(Schema.brand("Tool.CallID"))
 export type CallID = typeof CallID.Type
 
+export class RegistrationError extends Schema.TaggedError<RegistrationError>()("Tool.RegistrationError", {
+  name: Schema.String,
+  message: Schema.String,
+}) {}
+
 export interface Context {
   readonly sessionID: Session.ID
   readonly agent: Agent.ID
