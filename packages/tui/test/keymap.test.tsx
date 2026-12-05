@@ -472,3 +472,87 @@ test("home and end count wide characters as one cursor stop", async () => {
     app.renderer.destroy()
   }
 })
+
+test("explicit session keybinds keep priority over the input defaults", async () => {
+  const info: Info = {}
+  const service: Interface = {
+    get: async () => info,
+    update: async (update) => {
+      update(info)
+      return info
+    },
+  }
+  const calls: string[] = []
+  let config: ReturnType<typeof useConfig> | undefined
+
+  function Harness() {
+    config = useConfig()
+    // Session-style global layers at priority 0 bind the same navigation keys; the textarea layer must win.
+    Keymap.createLayer(() => ({
+      mode: "global",
+      priority: 0,
+      commands: [
+        { id: "session.page.up", run: () => void calls.push("scroll-up") },
+        { id: "session.page.down", run: () => void calls.push("scroll-down") },
+        { id: "session.first", run: () => void calls.push("jump-first") },
+        { id: "session.last", run: () => void calls.push("jump-last") },
+      ],
+    }))
+    return <textarea focused initialValue={"first line\nsecond line\nthird line"} />
+  }
+
+  const app = await testRender(
+    () => (
+      <ConfigProvider config={createTuiResolvedConfig()} service={service}>
+        <Keymap.Provider>
+          <Harness />
+        </Keymap.Provider>
+      </ConfigProvider>
+    ),
+    { width: 80, height: 24, kittyKeyboard: true },
+  )
+  try {
+    const editor = app.renderer.currentFocusedEditor
+    if (!editor || !config) throw new Error("Expected a focused editor and config")
+    const end = editor.plainText.length
+
+    // Defaults: the input owns home/end and the session layer never fires.
+    editor.cursorOffset = 15
+    app.mockInput.pressKey("HOME")
+    expect(editor.cursorOffset).toBe(11)
+    expect(calls).toEqual([])
+
+    // Explicit history bindings take both keys back.
+    await config.update((draft) => {
+      draft.keybinds = { "session.first": "home", "session.last": "end" }
+    })
+    editor.cursorOffset = 15
+    app.mockInput.pressKey("HOME")
+    expect(editor.cursorOffset).toBe(15)
+    app.mockInput.pressKey("END")
+    expect(editor.cursorOffset).toBe(15)
+    expect(calls).toEqual(["jump-first", "jump-last"])
+
+    // The keys the user did not claim keep working in the input.
+    app.mockInput.pressKey("HOME", { ctrl: true })
+    expect(editor.cursorOffset).toBe(0)
+    app.mockInput.pressKey("END", { ctrl: true })
+    expect(editor.cursorOffset).toBe(end)
+    editor.cursorOffset = 4
+    await app.mockInput.pressKeys(["\x1B[6~"])
+    expect(editor.cursorOffset).toBe(15)
+
+    // Removing the overrides restores the default input behavior.
+    calls.length = 0
+    await config.update((draft) => {
+      delete draft.keybinds
+    })
+    editor.cursorOffset = 15
+    app.mockInput.pressKey("HOME")
+    expect(editor.cursorOffset).toBe(11)
+    expect(calls).toEqual([])
+    expect(app.renderer.currentFocusedEditor).toBe(editor)
+  } finally {
+    app.renderer.destroy()
+  }
+})
