@@ -4323,6 +4323,7 @@ export type MessageListOutput = SessionMessagesResponse
 
 export type ModelListInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly mime?: boolean | undefined
   readonly types?:
     | ReadonlyArray<
         "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | (string & {})
@@ -4332,7 +4333,10 @@ export type ModelListInput = {
 
 export type ModelListOutput = { location: LocationPublicRef; data: Array<ModelInfo> }
 
-export type ModelDefaultInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
+export type ModelDefaultInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly mime?: boolean | undefined
+}
 
 export type ModelDefaultOutput = { location: LocationPublicRef; data: ModelInfo | null }
 

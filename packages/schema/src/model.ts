@@ -78,11 +78,70 @@ export const Overlays = {
   body: Schema.Record(Schema.String, Schema.Any).pipe(optional),
 }
 
+// models.dev names some MIME types differently from how attachments are detected (e.g. Gemini's `video/mov`).
+const MIME_ALIASES: Record<string, string> = {
+  "image/jpg": "image/jpeg",
+  "audio/mp3": "audio/mpeg",
+  "audio/mpga": "audio/mpeg",
+  "audio/x-wav": "audio/wav",
+  "audio/wave": "audio/wav",
+  "audio/m4a": "audio/mp4",
+  "audio/x-m4a": "audio/mp4",
+  "audio/x-aac": "audio/aac",
+  "video/mov": "video/quicktime",
+  "video/avi": "video/x-msvideo",
+  "video/mpg": "video/mpeg",
+  "video/wmv": "video/x-ms-wmv",
+}
+
+const kindOf = (type: string) => (type === "application/pdf" ? "pdf" : type.split("/")[0])
+
+const isMime = (item: string) => item.includes("/") && ["text", "image", "audio", "video", "pdf"].includes(kindOf(item))
+
+/**
+ * Lists the kind (`image`, `pdf`) of every exact MIME type just before it, so `includes("image")` keeps working:
+ * `["text", "image/png", "application/pdf"]` becomes `["text", "image", "image/png", "pdf", "application/pdf"]`. Given the
+ * list before an edit, a kind the edit removed stays removed, along with its MIME types, unless the edit added one.
+ */
+export function withKinds(list: ReadonlyArray<string>, previous: ReadonlyArray<string> = []) {
+  const removed = (kind: string) =>
+    previous.includes(kind) &&
+    !list.includes(kind) &&
+    list.every((item) => !isMime(item) || kindOf(item) !== kind || previous.includes(item))
+  return [
+    ...new Set(
+      list.flatMap((item) => {
+        if (!isMime(item)) return [item]
+        const kind = kindOf(item)
+        if (removed(kind)) return []
+        return [kind, item]
+      }),
+    ),
+  ]
+}
+
+/** The list without exact MIME types, as API responses return it by default. */
+export const kinds = (list: ReadonlyArray<string>) => list.filter((item) => !isMime(item))
+
+/**
+ * Whether a capability list accepts `type`. A kind (`image`) must be listed. A MIME type (`image/gif`) needs its kind,
+ * and must itself be listed when the list names any MIME type of that kind.
+ */
+export function accepts(list: ReadonlyArray<string>, type: string) {
+  const kind = kindOf(type)
+  if (!list.includes(kind)) return false
+  if (kind === type) return true
+  const listed = list.filter((item) => item !== kind && kindOf(item) === kind)
+  const mime = MIME_ALIASES[type] ?? type
+  return listed.length === 0 || listed.some((item) => (MIME_ALIASES[item] ?? item) === mime)
+}
+
 export interface Capabilities extends Schema.Schema.Type<typeof Capabilities> {}
 export const Capabilities = Schema.Struct({
   tools: Schema.Boolean,
   /** Freeform tool input formats advertised by the selected API. Absent or empty means JSON tools only. */
   freeform: Schema.Array(FreeformFormat).pipe(optional),
+  /** Kinds (`image`, `pdf`), each followed by any exact MIME types listed for it (`image/png`); see `withKinds`. */
   input: Schema.Array(Schema.String),
   output: Schema.Array(Schema.String),
   /** Whether the model accepts a sampling temperature. Unknown when unset. */

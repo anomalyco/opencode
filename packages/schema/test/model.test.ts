@@ -104,3 +104,24 @@ describe("Model.Settings", () => {
     })
   })
 })
+
+describe("Model.accepts", () => {
+  test("matches kinds and MIME types against what a model lists", () => {
+    const listed = Model.withKinds(["text", "image/png", "image/jpeg", "video/mov", "application/pdf"])
+    expect(listed).toEqual(["text", "image", "image/png", "image/jpeg", "video", "video/mov", "pdf", "application/pdf"])
+    const cases: [ReadonlyArray<string>, string, boolean][] = [
+      [listed, "image", true],
+      [listed, "image/png", true],
+      [listed, "image/gif", false],
+      [listed, "video/quicktime", true],
+      [listed, "audio", false],
+      [listed, "pdf", true],
+      [["text", "image", "pdf"], "image/gif", true],
+      [["text", "image", "pdf"], "application/pdf", true],
+      [["text"], "image", false],
+      // A plugin that filters out "image" disables images, listed MIME types included.
+      [Model.withKinds(listed.filter((item) => item !== "image"), listed), "image/png", false],
+    ]
+    cases.forEach(([list, type, expected]) => expect([type, Model.accepts(list, type)]).toEqual([type, expected]))
+  })
+})
