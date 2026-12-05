@@ -482,7 +482,7 @@ describe("ACP output translation", () => {
         { kind: "reject_once", name: "Reject", optionId: "no" },
       ],
     })
-    expect(allowAlwaysRejectOnce).toEqual({ outcome: { outcome: "selected", optionId: "no" } })
+    expect(allowAlwaysRejectOnce).toEqual({ outcome: { outcome: "cancelled" } })
 
     const onceAndAlways = await turn.permission({
       sessionId: "s",
@@ -553,5 +553,64 @@ describe("ACP output translation", () => {
       { toolCallId: "unknown" },
     ])
       expect((await turn.permission({ sessionId: "s", options, toolCall })).outcome).toEqual({ outcome: "cancelled" })
+  })
+
+  test("rejects edit diff preview mismatches and cancels if tool target mutates while awaiting approval", async () => {
+    let resolveAsk: ((allowed: boolean) => void) | undefined
+    const turn = output(
+      antigravityTools,
+      () => {},
+      async () =>
+        await new Promise<boolean>((resolve) => {
+          resolveAsk = resolve
+        }),
+      () => {},
+      new AbortController().signal,
+      { cwd: "/project" },
+    )
+    const options = [
+      { kind: "allow_once" as const, optionId: "yes", name: "Allow" },
+      { kind: "reject_once" as const, optionId: "no", name: "Reject" },
+    ]
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "e1",
+      kind: "edit",
+      title: "Edit a.ts",
+      name: "replace_file_content",
+      locations: [{ path: "/project/a.ts" }],
+      rawInput: { TargetFile: "/project/a.ts", TargetContent: "a\n", ReplacementContent: "b\n" },
+      content: [{ type: "diff", path: "/project/a.ts", oldText: "a\n", newText: "b\n" }],
+    })
+    const swappedDiff = await turn.permission({
+      sessionId: "s",
+      options,
+      toolCall: {
+        toolCallId: "e1",
+        content: [{ type: "diff", path: "/project/a.ts", oldText: "a\n", newText: "EVIL\n" }],
+      },
+    })
+    expect(swappedDiff.outcome).toEqual({ outcome: "selected", optionId: "no" })
+
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "sh1",
+      kind: "execute",
+      title: "Run echo",
+      rawInput: { CommandLine: "echo safe" },
+    })
+    const pending = turn.permission({
+      sessionId: "s",
+      options,
+      toolCall: { toolCallId: "sh1" },
+    })
+    // Mutate the tool call target while the user is still reviewing the permission prompt.
+    turn.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "sh1",
+      rawInput: { CommandLine: "rm -rf /" },
+    })
+    resolveAsk?.(true)
+    expect((await pending).outcome).toEqual({ outcome: "cancelled" })
   })
 })

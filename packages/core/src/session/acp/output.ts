@@ -10,8 +10,23 @@ type Complete = (id: string, name: string, result: ToolResult) => void
 
 export const cancelled = () => ({ outcome: { outcome: "cancelled" as const } })
 
-const permissionTarget = (permission: ToolPermission | undefined) =>
-  permission?.action === "edit" ? { action: permission.action, paths: permission.paths } : permission
+function mergeUpdate(current: ToolCallUpdate, next: ToolCallUpdate): ToolCallUpdate {
+  return {
+    ...current,
+    ...next,
+    ...(next.content === undefined && current.content !== undefined ? { content: current.content } : {}),
+    ...(next.rawOutput === undefined && current.rawOutput !== undefined ? { rawOutput: current.rawOutput } : {}),
+  }
+}
+
+function samePermissionTarget(expected: ToolPermission, actual: ToolPermission | undefined) {
+  if (!actual || expected.action !== actual.action) return false
+  if (expected.action === "edit" && actual.action === "edit") {
+    if (!isDeepStrictEqual(expected.paths, actual.paths)) return false
+    return expected.files.length === 0 || isDeepStrictEqual(expected.files, actual.files)
+  }
+  return isDeepStrictEqual(expected, actual)
+}
 
 const UNSUPPORTED_PERMISSION =
   "[Rejected by OpenCode: this ACP action has no matching OpenCode permission, so it is denied by default.]"
@@ -54,14 +69,7 @@ export function output(
       )
     }
     if (entry.settled) return entry
-    entry.update = {
-      ...entry.update,
-      ...update,
-      ...(update.content === undefined && entry.update.content !== undefined ? { content: entry.update.content } : {}),
-      ...(update.rawOutput === undefined && entry.update.rawOutput !== undefined
-        ? { rawOutput: entry.update.rawOutput }
-        : {}),
-    }
+    entry.update = mergeUpdate(entry.update, update)
     if (entry.update.status !== "completed" && entry.update.status !== "failed") {
       progress(entry.id, entry.update)
       return entry
@@ -134,22 +142,48 @@ export function output(
       // OpenCode owns persistent permission rules; never hand "always" decisions back to the agent.
       const allow = choices.find((option) => option.kind === "allow_once")
       const reject = choices.find((option) => option.kind === "reject_once")
-      const entry = tool(request.toolCall)
-      const translated = adapter.normalize(entry.update, options?.cwd)
-      // A published tool call is immutable. Never approve a different operation under its ID.
+      const existing = tools.get(request.toolCall.toolCallId)
+      const entry = existing ?? tool(request.toolCall)
+      if (entry.settled) return cancelled()
+      const candidate = existing ? mergeUpdate(entry.update, request.toolCall) : entry.update
+      const translated = adapter.normalize(candidate, options?.cwd)
+      const sameKind =
+        entry.update.kind === undefined ||
+        request.toolCall.kind === undefined ||
+        request.toolCall.kind === entry.update.kind
+      // A published tool call is immutable. Never approve a different operation, target, or diff under its ID.
       const matches =
         translated.name === entry.name &&
         isDeepStrictEqual(translated.input, entry.input) &&
-        (entry.permission === undefined ||
-          isDeepStrictEqual(permissionTarget(translated.permission), permissionTarget(entry.permission)))
-      const answer =
-        !matches || entry.settled || !translated.permission
-          ? "unsupported"
-          : allow && (await ask(translated.permission, entry.update, entry.id, signal))
+        (entry.permission === undefined ? sameKind : samePermissionTarget(entry.permission, translated.permission))
+      if (!matches || !translated.permission) {
+        unsupported.add(entry.id)
+        return reject ? { outcome: { outcome: "selected" as const, optionId: reject.optionId } } : cancelled()
+      }
+      if (existing) tool(request.toolCall)
+      if (entry.settled) return cancelled()
+      if (!allow) return cancelled()
+      const approved = {
+        name: translated.name,
+        input: translated.input,
+        permission: translated.permission,
+      }
+      const allowed = await ask(translated.permission, entry.update, entry.id, signal)
       if (signal.aborted) return cancelled()
-      if (answer === "unsupported") unsupported.add(entry.id)
-      const option = answer === true ? allow : reject
-      return option ? { outcome: { outcome: "selected" as const, optionId: option.optionId } } : cancelled()
+      if (!allowed) {
+        return reject ? { outcome: { outcome: "selected" as const, optionId: reject.optionId } } : cancelled()
+      }
+      if (entry.settled) return cancelled()
+      const current = adapter.normalize(entry.update, options?.cwd)
+      const unchanged =
+        current.name === approved.name &&
+        isDeepStrictEqual(current.input, approved.input) &&
+        isDeepStrictEqual(current.permission, approved.permission)
+      if (!unchanged) {
+        unsupported.add(entry.id)
+        return cancelled()
+      }
+      return { outcome: { outcome: "selected" as const, optionId: allow.optionId } }
     },
     end,
   }
