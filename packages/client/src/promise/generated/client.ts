@@ -95,6 +95,8 @@ import type {
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
+  ExperimentalSessionContextUsageInput,
+  ExperimentalSessionContextUsageOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -1183,6 +1185,18 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        contextUsage: (input: ExperimentalSessionContextUsageInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionContextUsageOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/context/usage`,
+              query: { topItems: input["topItems"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
         instructions: {
           entry: {
             list: (input: ExperimentalSessionInstructionsEntryListInput, requestOptions?: RequestOptions) =>

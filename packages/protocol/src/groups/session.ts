@@ -2,6 +2,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionInbox } from "@opencode/schema/session-inbox"
 import { PromptInput } from "@opencode/schema/prompt-input"
 import { Session } from "@opencode/schema/session"
+import { SessionContextUsage } from "@opencode/schema/session-context-usage"
 import { SessionStats } from "@opencode/schema/session-stats"
 import { TokenUsage } from "@opencode/schema/token-usage"
 import { Money } from "@opencode/schema/money"
@@ -571,6 +572,31 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         success: HttpApiSchema.NoContent,
         error: [SessionNotFoundError, SessionBusyError],
       }).annotateMerge(OpenApi.annotations({ identifier: "session.revert.commit", summary: "Commit staged revert" })),
+    )
+    .add(
+      HttpApiEndpoint.get("session.contextUsage", "/api/experimental/session/:sessionID/context/usage", {
+        params: { sessionID: Session.ID },
+        query: Schema.Struct({
+          topItems: Schema.optional(
+            Schema.NumberFromString.check(
+              Schema.isInt(),
+              Schema.isGreaterThanOrEqualTo(1),
+              Schema.isLessThanOrEqualTo(50),
+            ),
+          ).annotateKey({
+            description: "Maximum number of top items returned per bucket (1-50). Defaults to 12.",
+          }),
+        }),
+        success: Schema.Struct({ data: SessionContextUsage.Info }),
+        error: SessionNotFoundError,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.contextUsage",
+          summary: "Get session context usage",
+          description:
+            "Experimental: may change without compatibility guarantees. Compute per-step provider-delta context occupancy and bucket breakdown for a session's active epoch.",
+        }),
+      ),
     )
     .add(
       HttpApiEndpoint.get("session.context", "/api/session/:sessionID/context", {

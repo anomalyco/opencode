@@ -155,6 +155,57 @@ export type SessionStatsToolUsage = {
 
 export type SessionStatsActivity = { date: string; steps: number }
 
+export type SessionContextUsageCacheTokens = { input: number; read: number; write: number }
+
+export type SessionContextUsageReconcile =
+  | { kind: "no_request" }
+  | { kind: "under"; unattributed: number }
+  | { kind: "tolerance"; overPct: number; scale: number }
+  | { kind: "drift"; overPct: number; scale: number }
+  | { kind: "mismatch"; overPct: number }
+
+export type SessionContextUsageMediaDim = { width: number; height: number; mime: string }
+
+export type SessionContextUsageBucketID =
+  | "codemode"
+  | "files"
+  | "shell"
+  | "agents"
+  | "media"
+  | "skills"
+  | "agents_global"
+  | "agents_local"
+  | "mcp"
+  | "cm_catalog"
+  | "baseline"
+  | "reasoning"
+  | "chat"
+
+export type SessionContextUsageBucketGroup = "session" | "setup"
+
+export type SessionContextUsageMeasurement = "provider" | "delta" | "estimated"
+
+export type SessionContextUsageBucketMeta = {
+  inTok?: number
+  outTok?: number
+  pureCount?: number
+  mixedCount?: number
+  indexCount?: number
+  loadedCount?: number
+  updateCount?: number
+  rendered?: boolean
+}
+
+export type SessionContextUsageBucketItem = {
+  id: string
+  label: string
+  detail?: string
+  tokens: number
+  inTok?: number
+  outTok?: number
+  step?: number
+}
+
 export type InstructionEntryKey = string
 
 export type EventID = string
@@ -736,6 +787,47 @@ export type SessionStatsTools =
   | { mode: "summary"; totals: SessionStatsToolTotals }
   | { mode: "detail"; totals: SessionStatsToolTotals; usage: Array<SessionStatsToolUsage> }
 
+export type SessionContextUsageCache = {
+  lastPct: number
+  sessionPct: number
+  last: SessionContextUsageCacheTokens
+  session: SessionContextUsageCacheTokens
+  misses: number
+  steps: number
+}
+
+export type SessionContextUsageMedia = {
+  count: number
+  bytes: number
+  measuredTokens: number
+  measuredCount: number
+  dims: Array<SessionContextUsageMediaDim>
+}
+
+export type SessionContextUsageStep = {
+  index: number
+  messageID: SessionMessageID
+  prompt: number
+  delta: number
+  cacheRead: number
+  cachePct: number
+  modelSwitched: boolean
+  afterCompaction: boolean
+  primaryCat: SessionContextUsageBucketID
+  label: string
+}
+
+export type SessionContextUsageBucket = {
+  id: SessionContextUsageBucketID
+  group: SessionContextUsageBucketGroup
+  tokens: number
+  shareUsed: number
+  count: number
+  measured: SessionContextUsageMeasurement
+  meta?: SessionContextUsageBucketMeta
+  items: Array<SessionContextUsageBucketItem>
+}
+
 export type InstructionEntryInfo = { key: InstructionEntryKey; value: JsonValue }
 
 export type InstructionEntrySnapshot = Array<{ key: InstructionEntryKey; value: JsonValue; removed: boolean }>
@@ -1231,6 +1323,16 @@ export type SessionMessageCompactionCompleted = {
 }
 
 export type SessionStatsModelUsage = { model: ModelRef; steps: number; tokens: TokenUsageInfo; cost: MoneyUSD }
+
+export type SessionContextUsageWindow = {
+  measured: number
+  limit?: number
+  compactionTrigger?: number
+  reserve?: number
+  lastOutput: number
+  lastReasoning: number
+  model?: ModelRef
+}
 
 export type ProviderSettings = {
   timeout?: number | false
@@ -2573,6 +2675,21 @@ export type SessionStatsInfo = {
   streak: number
   activity: Array<SessionStatsActivity>
   models: Array<SessionStatsModelUsage>
+}
+
+export type SessionContextUsageInfo = {
+  sessionID: SessionID
+  throughSeq: number
+  compacted: boolean
+  compactionCount: number
+  window: SessionContextUsageWindow
+  cache: SessionContextUsageCache
+  reconcile: SessionContextUsageReconcile
+  reasoningNativeBytes: number
+  reasoningDroppedOnTurn: boolean
+  media: SessionContextUsageMedia
+  buckets: Array<SessionContextUsageBucket>
+  steps: Array<SessionContextUsageStep>
 }
 
 export type ProviderRequest = {
@@ -4273,6 +4390,13 @@ export type ExperimentalSessionSkillOutput = void
 export type ExperimentalSessionWaitInput = { readonly sessionID: string }
 
 export type ExperimentalSessionWaitOutput = void
+
+export type ExperimentalSessionContextUsageInput = {
+  readonly sessionID: string
+  readonly topItems?: number | undefined
+}
+
+export type ExperimentalSessionContextUsageOutput = { data: SessionContextUsageInfo }["data"]
 
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: string }
 

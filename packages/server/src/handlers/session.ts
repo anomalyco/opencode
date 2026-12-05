@@ -1,5 +1,7 @@
+import { FileSystem } from "@opencode/core/filesystem"
 import { Instance } from "@opencode/core/instance/service"
 import { Session } from "@opencode/core/session"
+import { SessionContextUsage } from "@opencode/core/session/context-usage"
 import { SessionStats } from "@opencode/core/session/stats"
 import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
@@ -513,6 +515,27 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               Effect.catchTag("Session.BusyError", busySession),
             )
           return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
+        "session.contextUsage",
+        Effect.fnUntraced(function* (ctx) {
+          const info = yield* requireSession(ctx.params.sessionID)
+          const read = SessionContextUsage.get({
+            sessionID: ctx.params.sessionID,
+            topItems: ctx.query.topItems,
+          }).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+          if (instances.live && !(yield* instances.live(info))) return { data: yield* read }
+          return {
+            data: yield* read.pipe(
+              instances.provide(info),
+              Effect.catchIf(
+                (error): error is FileSystem.DirectoryNotFoundError =>
+                  error instanceof FileSystem.DirectoryNotFoundError,
+                () => read,
+              ),
+            ),
+          }
         }),
       )
       .handle(
