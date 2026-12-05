@@ -77,7 +77,7 @@ describe("plain file input", () => {
 
   test("image edit inputs accept plain data", () => {
     const request = ai.image.request({
-      model: OpenAI.openai({ apiKey: "test" }).model("gpt-image-2", { api: "openai-images" }),
+      model: OpenAI.openai({ apiKey: "test" }).image("gpt-image-2", { api: "openai-images" }),
       prompt: "Make it blue",
       images: [PNG, `data:image/png;base64,${PNG_BASE64}`, "https://example.test/a.png"],
     })
@@ -87,7 +87,7 @@ describe("plain file input", () => {
 
   test("decision media parts accept plain data", () => {
     const request = ai.decision.request({
-      model: OpenCode.opencode({ apiKey: "test" }).model("jev-1.13", { api: "system-one" }),
+      model: OpenCode.opencode({ apiKey: "test" }).decision("jev-1.13", { api: "system-one" }),
       input: [
         { type: "text", text: "Is this a receipt?" },
         { type: "media", media: "AQID", mediaType: "image/png", filename: "a.png" },

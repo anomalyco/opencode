@@ -82,7 +82,7 @@ it.effect("Meta Images preserves request overlays, bearer auth, JSON edit inputs
         apiKey: "fixture",
         baseURL: "https://gateway.example/v1",
         headers: { "x-client": "test" },
-      }).model("muse-image-1.0", { api: "meta-images" }),
+      }).image("muse-image-1.0", { api: "meta-images" }),
       prompt: "Edit",
       images: [Media.bytes(Uint8Array.from([1, 2, 3]), "image/png")],
       format: "webp",
@@ -135,7 +135,7 @@ it.effect("Meta Images validates the final output format before sending the requ
   Effect.gen(function* () {
     const error = yield* ai.image
       .generate({
-        model: Meta.meta({ apiKey: "fixture" }).model("muse-image-1.0", { api: "meta-images" }),
+        model: Meta.meta({ apiKey: "fixture" }).image("muse-image-1.0", { api: "meta-images" }),
         prompt: "Draw",
         format: "png",
         http: { body: { output_format: 42 } },

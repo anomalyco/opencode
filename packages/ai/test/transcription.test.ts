@@ -17,13 +17,16 @@ const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
 
 const audio = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33, 4, 0, 0]), "audio/mpeg")
 const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" })
-const openaiTranscription = (id: string) => openai.model(id, { api: "openai-transcription" })
-const deepgram = Deepgram.deepgram({ apiKey: "test", baseURL: "https://deepgram.test" }).model("nova-3", {
+const openaiTranscription = (id: string) => openai.transcription(id, { api: "openai-transcription" })
+const deepgram = Deepgram.deepgram({ apiKey: "test", baseURL: "https://deepgram.test" }).transcription("nova-3", {
   api: "deepgram-transcription",
 })
-const google = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).model("gemini-3.5-transcribe", {
-  api: "google-transcription",
-})
+const google = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).transcription(
+  "gemini-3.5-transcribe",
+  {
+    api: "google-transcription",
+  },
+)
 /**
  * Multipart fields of a recorded request, with repeated names collected in order. The boundary comes from the body:
  * each conversion of a FormData request to a web request picks a fresh one, so the recorded headers may not match.
@@ -39,13 +42,16 @@ const formFields = (call: Call) =>
     ),
   )
 
-const assemblyai = AssemblyAI.assemblyai({ apiKey: "aai-key", baseURL: "https://assemblyai.test" }).model(
+const assemblyai = AssemblyAI.assemblyai({ apiKey: "aai-key", baseURL: "https://assemblyai.test" }).transcription(
   "universal-3-5-pro",
   { api: "assemblyai-transcription" },
 )
-const elevenlabs = ElevenLabs.elevenlabs({ apiKey: "test", baseURL: "https://elevenlabs.test" }).model("scribe_v2", {
-  api: "elevenlabs-transcription",
-})
+const elevenlabs = ElevenLabs.elevenlabs({ apiKey: "test", baseURL: "https://elevenlabs.test" }).transcription(
+  "scribe_v2",
+  {
+    api: "elevenlabs-transcription",
+  },
+)
 
 describe("Transcription", () => {
   it.effect("rejects what a route cannot honor before sending anything", () =>
@@ -72,7 +78,7 @@ describe("Transcription", () => {
             audio: Media.bytes(Uint8Array.from([1, 2, 3]), "audio/x-unknown"),
           }),
           Transcription.generate({
-            model: Google.google({ apiKey: "test" }).model("gemini-3.6-flash", { api: "google-transcription" }),
+            model: Google.google({ apiKey: "test" }).transcription("gemini-3.6-flash", { api: "google-transcription" }),
             audio,
           }),
         ].map((effect) => Effect.flip(effect)),

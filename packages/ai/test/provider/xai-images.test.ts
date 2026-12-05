@@ -18,7 +18,7 @@ describe("xAI Images", () => {
           baseURL: "https://api.xai.test/v1",
           headers: { "x-default": "yes" },
           body: { configured: true },
-        }).model("grok-imagine-image", { api: "xai-images" }),
+        }).image("grok-imagine-image", { api: "xai-images" }),
         prompt: "A robot tending a rooftop garden",
         n: 2,
         aspect: "16:9",

@@ -7,7 +7,7 @@ import { queuedPoll } from "./queued-recording.js"
 
 const model = XAI.xai({
   apiKey: process.env.XAI_API_KEY ?? "fixture",
-}).model("grok-imagine-video-1.5", { api: "xai-video" })
+}).video("grok-imagine-video-1.5", { api: "xai-video" })
 
 const recorded = recordedTests({
   prefix: "xai-video",

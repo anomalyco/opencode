@@ -45,7 +45,7 @@ ai.image.generate({
   native: { imageSize: "2K", thinkingLevel: "HIGH", futureOption: true },
 })
 
-const googleProvider = Google.google({ apiKey: "test" }).model("any-model-id", { api: "google-images" })
+const googleProvider = Google.google({ apiKey: "test" }).image("any-model-id", { api: "google-images" })
 ai.image.generate({
   model: googleProvider,
   prompt: "A lighthouse",
@@ -73,7 +73,7 @@ ai.image.generate({ model: googleProvider, prompt: "A lighthouse", resolution: 2
 // @ts-expect-error Known Google boolean options retain their value kind.
 ai.image.generate({ model: googleProvider, prompt: "A lighthouse", native: { includeThoughts: "yes" } })
 
-const openai = OpenAI.openai().model("gpt-image-2", { api: "openai-images" })
+const openai = OpenAI.openai().image("gpt-image-2", { api: "openai-images" })
 const futureOpenAIOptions: ImageModelOptions<typeof openai> = { quality: "future-quality" }
 void futureOpenAIOptions
 ai.image.generate({
@@ -114,7 +114,7 @@ ai.image.generate({ model: google, prompt: "A lighthouse", native: { imageSize: 
 // @ts-expect-error Language models cannot be used for image requests.
 ai.image.generate({ model: Anthropic.anthropic({ apiKey: "test" }).model("claude-sonnet-4-5"), prompt: "A lighthouse" })
 
-const xai = XAI.xai({ apiKey: "test" }).model("any-model-id", { api: "xai-images" })
+const xai = XAI.xai({ apiKey: "test" }).image("any-model-id", { api: "xai-images" })
 ai.image.generate({
   model: xai,
   prompt: "A lighthouse",
@@ -137,7 +137,7 @@ ai.image.generate({ model: xai, prompt: "A lighthouse", n: "2" })
 // @ts-expect-error Known xAI string options retain their value kind.
 ai.image.generate({ model: xai, prompt: "A lighthouse", native: { responseFormat: 2 } })
 
-const zai = ZAI.zai({ apiKey: "test" }).model("any-model-id", { api: "zai-images" })
+const zai = ZAI.zai({ apiKey: "test" }).image("any-model-id", { api: "zai-images" })
 ai.image.generate({
   model: zai,
   prompt: "A lighthouse",

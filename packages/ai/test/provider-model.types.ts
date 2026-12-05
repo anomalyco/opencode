@@ -12,13 +12,13 @@ import type { LanguageModelNativeOptions } from "../src/schema/index.js"
 
 OpenAI.model("gpt-5")
 OpenAI.openai().model("gpt-5", { api: "chat-completions" })
-OpenAI.openai().model("gpt-image-1", { api: "openai-images" })
+OpenAI.openai().image("gpt-image-1", { api: "openai-images" })
 Anthropic.model("claude-sonnet-4-6")
 Google.model("gemini-2.5-flash")
 Groq.model("llama-3.3-70b-versatile")
-OpenRouter.openrouter().model("openai/gpt-5", { api: "system-one" })
+OpenRouter.openrouter().decision("openai/gpt-5", { api: "system-one" })
 XAI.model("grok-4")
-OpenCode.opencode().model("decision", { api: "system-one" })
+OpenCode.opencode().decision("decision", { api: "system-one" })
 
 // A bundled model takes the provider options of the API models.dev recommends for it; any other ID, the default API's.
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false

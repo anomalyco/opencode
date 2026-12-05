@@ -15,7 +15,7 @@ type Equal<A, B> = [A, B] extends [B, A] ? true : false
 type Assert<T extends true> = T
 
 const audio = Media.url("https://example.com/call.mp3")
-const deepgram = Deepgram.deepgram({ apiKey: "test" }).model("nova-3", { api: "deepgram-transcription" })
+const deepgram = Deepgram.deepgram({ apiKey: "test" }).transcription("nova-3", { api: "deepgram-transcription" })
 const widenTranscription = <Options extends TranscriptionOptions>(
   model: TranscriptionModel<Options>,
 ): TranscriptionModel => model
@@ -28,7 +28,9 @@ Transcription.generate({
   native: { keyterm: ["OpenCode"], diarize_model: "future-model", futureOption: true },
 })
 Transcription.start({
-  model: AssemblyAI.assemblyai({ apiKey: "test" }).model("universal-3-5-pro", { api: "assemblyai-transcription" }),
+  model: AssemblyAI.assemblyai({ apiKey: "test" }).transcription("universal-3-5-pro", {
+    api: "assemblyai-transcription",
+  }),
   audio,
 })
 
@@ -40,12 +42,12 @@ Transcription.generate({ model: deepgram, audio, timestamps: "character" })
 Transcription.request({ model: deepgram })
 Transcription.request({
   // @ts-expect-error Speech models cannot be used for transcription requests.
-  model: OpenAI.openai({ apiKey: "test" }).model("gpt-4o-mini-tts", { api: "openai-speech" }),
+  model: OpenAI.openai({ apiKey: "test" }).speech("gpt-4o-mini-tts", { api: "openai-speech" }),
   audio,
 })
 
 const streamed = Transcription.stream({
-  model: OpenAI.openai({ apiKey: "test" }).model("gpt-transcribe", { api: "openai-transcription" }),
+  model: OpenAI.openai({ apiKey: "test" }).transcription("gpt-transcribe", { api: "openai-transcription" }),
   audio,
 })
 type StreamEvent = Assert<Equal<StreamItem<typeof streamed>, TranscriptionEvent>>

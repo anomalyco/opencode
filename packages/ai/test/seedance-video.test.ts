@@ -9,7 +9,7 @@ import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const model = Volcengine.volcengine({ apiKey: "test", baseURL: "https://ark.test/api/v3" }).model(
+const model = Volcengine.volcengine({ apiKey: "test", baseURL: "https://ark.test/api/v3" }).video(
   "doubao-seedance-2-0-260128",
   { api: "seedance-video" },
 )
@@ -185,10 +185,10 @@ describe("ai.video.start / Seedance", () => {
   it.effect("uses each provider's Ark host and its own provider ID", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
-      const byteplus = BytePlus.byteplus({ apiKey: "bp" }).model("dreamina-seedance-2-0-260128", {
+      const byteplus = BytePlus.byteplus({ apiKey: "bp" }).video("dreamina-seedance-2-0-260128", {
         api: "seedance-video",
       })
-      const volcengine = Volcengine.volcengine({ apiKey: "ark" }).model("doubao-seedance-2-0-260128", {
+      const volcengine = Volcengine.volcengine({ apiKey: "ark" }).video("doubao-seedance-2-0-260128", {
         api: "seedance-video",
       })
       yield* Effect.gen(function* () {

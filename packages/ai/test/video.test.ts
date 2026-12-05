@@ -10,7 +10,7 @@ const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const xai = XAI.xai({ apiKey: "test", baseURL: "https://xai.test/v1" })
-const model = xai.model("grok-imagine-video-1.5", { api: "xai-video" })
+const model = xai.video("grok-imagine-video-1.5", { api: "xai-video" })
 const done = { status: "done", video: { url: "https://vidgen.x.ai/out.mp4" } }
 
 // ---------------------------------------------------------------------------

@@ -7,7 +7,7 @@ import { recordedTests } from "../recorded-test.js"
 
 const model = Google.google({
   apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "fixture",
-}).model("gemini-3.1-flash-image", { api: "google-images" })
+}).image("gemini-3.1-flash-image", { api: "google-images" })
 
 const recorded = recordedTests({
   prefix: "google-images",

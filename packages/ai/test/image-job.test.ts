@@ -174,7 +174,7 @@ describe("ai.image.start / status / result / cancel", () => {
 
   it.effect("every job call fails with UnsupportedOperation on an inline route before sending", () =>
     Effect.gen(function* () {
-      const inline = Google.google({ apiKey: "test" }).model("gemini-3.1-flash-image", { api: "google-images" })
+      const inline = Google.google({ apiKey: "test" }).image("gemini-3.1-flash-image", { api: "google-images" })
       const errors = yield* Effect.all(
         [
           ai.image.start({ model: inline, prompt: "A lighthouse" }),

@@ -16,9 +16,12 @@ import { sseEvents } from "./lib/sse.js"
 
 const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" })
 const xai = XAI.xai({ apiKey: "test", baseURL: "https://xai.test/v1" })
-const assemblyai = AssemblyAI.assemblyai({ apiKey: "test", baseURL: "https://assemblyai.test" }).model("universal-2", {
-  api: "assemblyai-transcription",
-})
+const assemblyai = AssemblyAI.assemblyai({ apiKey: "test", baseURL: "https://assemblyai.test" }).transcription(
+  "universal-2",
+  {
+    api: "assemblyai-transcription",
+  },
+)
 const audio = Media.url("https://audio.test/hello.mp3")
 
 const chatBody = sseEvents(
@@ -147,7 +150,7 @@ describe("AI promise client", () => {
     ).toBe("Hello world")
 
     const image = await ai.image.generate({
-      model: openai.model("gpt-image-2", { api: "openai-images" }),
+      model: openai.image("gpt-image-2", { api: "openai-images" }),
       prompt: "A lighthouse",
     })
     expect(image.images[0]).toBeInstanceOf(Media.Asset)
@@ -155,7 +158,7 @@ describe("AI promise client", () => {
     expect(await ai.bytes(image.images[0])).toEqual(Uint8Array.from([1, 2, 3]))
     expect(await ai.dataUrl(image.images[0])).toBe("data:image/png;base64,AQID")
     const requested = await ai.image.generate(
-      ai.image.request({ model: openai.model("gpt-image-2", { api: "openai-images" }), prompt: "A lighthouse" }),
+      ai.image.request({ model: openai.image("gpt-image-2", { api: "openai-images" }), prompt: "A lighthouse" }),
     )
     expect(requested.images[0].mediaType).toBe("image/png")
 
@@ -175,7 +178,7 @@ describe("AI promise client", () => {
 
     const imageEvents: Array<string> = []
     for await (const event of ai.image.stream({
-      model: openai.model("gpt-image-2", { api: "openai-images" }),
+      model: openai.image("gpt-image-2", { api: "openai-images" }),
       prompt: "A lighthouse",
     })) {
       imageEvents.push(event.type)
@@ -198,7 +201,7 @@ describe("AI promise client", () => {
   test("starts video jobs and reads their status and result by token over the same runtime", async () => {
     const seen: Array<string> = []
     const ai = AI.make({ fetch: executor(seen) })
-    const model = xai.model("grok-imagine-video-1.5", { api: "xai-video" })
+    const model = xai.video("grok-imagine-video-1.5", { api: "xai-video" })
 
     const job = await ai.video.start({ model, prompt: "A kite" })
     expect(job).toEqual({ id: "req_1" })
@@ -226,7 +229,7 @@ describe("AI promise client", () => {
   test("rejects image job calls on an inline route without a request", async () => {
     const seen: Array<string> = []
     const ai = AI.make({ fetch: executor(seen) })
-    const model = openai.model("gpt-image-2", { api: "openai-images" })
+    const model = openai.image("gpt-image-2", { api: "openai-images" })
     const reasons = await Promise.all(
       [
         ai.image.start({ model, prompt: "A lighthouse" }),
@@ -351,7 +354,7 @@ describe("AI promise client", () => {
     expect(
       (
         await ai.transcription.generate({
-          model: openai.model("gpt-4o-mini-transcribe", { api: "openai-transcription" }),
+          model: openai.transcription("gpt-4o-mini-transcribe", { api: "openai-transcription" }),
           audio: bytes,
         })
       ).text,
@@ -359,15 +362,18 @@ describe("AI promise client", () => {
 
     const deltas: Array<string> = []
     for await (const event of ai.transcription.stream({
-      model: openai.model("gpt-4o-mini-transcribe", { api: "openai-transcription" }),
+      model: openai.transcription("gpt-4o-mini-transcribe", { api: "openai-transcription" }),
       audio: bytes,
     }))
       if (event.type === "text-delta") deltas.push(event.text)
     expect(deltas).toEqual(["Hello", " there."])
 
-    const model = AssemblyAI.assemblyai({ apiKey: "test", baseURL: "https://assemblyai.test" }).model("universal-2", {
-      api: "assemblyai-transcription",
-    })
+    const model = AssemblyAI.assemblyai({ apiKey: "test", baseURL: "https://assemblyai.test" }).transcription(
+      "universal-2",
+      {
+        api: "assemblyai-transcription",
+      },
+    )
     expect(await ai.transcription.start({ model, audio })).toEqual({ id: "tr_1" })
     expect((await ai.transcription.generate({ model, audio }, { poll: { interval: 10 } })).text).toBe("Hello there.")
     await ai.dispose()
@@ -375,7 +381,7 @@ describe("AI promise client", () => {
 
   test("generates and streams speech over the same runtime", async () => {
     const ai = AI.make({ fetch: executor([]) })
-    const model = openai.model("gpt-4o-mini-tts", { api: "openai-speech" })
+    const model = openai.speech("gpt-4o-mini-tts", { api: "openai-speech" })
 
     const response = await ai.speech.generate({ model, text: "Hello", voice: "coral", format: "pcm" })
     expect(await ai.bytes(response.audio)).toEqual(Uint8Array.from([1, 2, 3]))
@@ -405,7 +411,7 @@ describe("AI promise client", () => {
     expect(invalidLLM instanceof AIError && invalidLLM.reason._tag).toBe("InvalidRequest")
 
     const invalid = await ai.image
-      .generate({ model: openai.model("gpt-image-2", { api: "openai-images" }), prompt: "A lighthouse", n: 1.5 })
+      .generate({ model: openai.image("gpt-image-2", { api: "openai-images" }), prompt: "A lighthouse", n: 1.5 })
       .catch((error: unknown) => error)
     expect(invalid instanceof AIError && invalid.reason._tag).toBe("InvalidRequest")
 
@@ -445,7 +451,7 @@ describe("AI promise client", () => {
 
     const preAborted = await Array.fromAsync(
       ai.speech.stream(
-        { model: openai.model("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
+        { model: openai.speech("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
         { signal: aborted.signal },
       ),
     ).catch((error: unknown) => error)
