@@ -73,12 +73,15 @@ const decodeCopilotBilling = Schema.decodeUnknownOption(CopilotBilling)
  */
 export const reportedBilling = (usage: unknown, ...frames: ReadonlyArray<unknown>) => {
   const reported = Option.getOrUndefined(Schema.decodeUnknownOption(ReportedBilling)(usage))?.cost
-  if (reported !== undefined) return { cost: reported }
+  if (reported !== undefined) return { cost: charged(reported) }
   const nanoAiu = frames
     .map((frame) => Option.getOrUndefined(decodeCopilotBilling(frame))?.copilot_usage.total_nano_aiu)
     .find((value) => value !== undefined)
-  return nanoAiu === undefined ? {} : { cost: nanoAiu / 100_000_000_000 }
+  return nanoAiu === undefined ? {} : { cost: charged(nanoAiu / 100_000_000_000) }
 }
+
+/** USD a host reported it charged, as `Usage.cost`. */
+export const charged = (usd: number) => ({ usd, source: "provider" as const })
 
 /**
  * The filter that blocked a response, from maps keyed by filter name: Azure's `content_filter_results`
@@ -218,7 +221,7 @@ const XAIBilling = Schema.Struct({ cost_in_usd_ticks: billedAmount })
 /** The USD an xAI media endpoint reported in its raw `usage`, as a `Usage`; undefined when it reported none. */
 export const xaiUsage = (usage: unknown) => {
   const ticks = Option.getOrUndefined(Schema.decodeUnknownOption(XAIBilling)(usage))?.cost_in_usd_ticks
-  return ticks === undefined ? undefined : new Usage({ cost: ticks / 10_000_000_000 })
+  return ticks === undefined ? undefined : new Usage({ cost: charged(ticks / 10_000_000_000) })
 }
 
 /**

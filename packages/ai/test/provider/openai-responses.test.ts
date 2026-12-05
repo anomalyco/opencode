@@ -2372,7 +2372,7 @@ describe("OpenAI Responses route", () => {
       )
       const response = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 2, cost: 0 })
+      expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 2, cost: { usd: 0, source: "provider" } })
     }),
   )
 

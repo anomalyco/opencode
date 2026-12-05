@@ -504,7 +504,7 @@ const mapUsage = (
     cacheReadInputTokens: cached,
     reasoningTokens: thoughts,
     totalTokens: ProviderShared.totalTokens(promptTokens, outputTokens, usage.totalTokenCount ?? undefined),
-    cost: usage.cost,
+    cost: usage.cost == null ? undefined : ProviderShared.charged(usage.cost),
     providerMetadata: providerMetadata(metadataKey, metadata),
   })
 }

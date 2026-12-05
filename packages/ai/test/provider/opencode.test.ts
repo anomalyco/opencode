@@ -1,6 +1,7 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { AI, ai } from "../../src/effect.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
 import { opencode } from "../../src/providers/opencode.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, observe, type Call } from "../lib/http.js"
@@ -9,6 +10,29 @@ const provider = opencode({ apiKey: "opencode-key" })
 const text = (model: ReturnType<typeof provider.model>) => ai.generate({ model, prompt: "Say hello." })
 
 describe("OpenCode", () => {
+  test("a bundled model gets its models.dev definition unless the caller defines it", () => {
+    const bundled = provider.model("claude-opus-5-5")
+    expect(bundled.api.name).toBe("messages")
+    expect(bundled.limits).toEqual({ context: 1_000_000, output: 128_000 })
+    expect(bundled.capabilities?.reasoning?.updates).toBe(true)
+    expect(provider.models).toContain("claude-opus-5-5")
+
+    // A definition replaces the bundled one whole, even with only `api` or only one fact in it.
+    const named = provider.model("claude-opus-5-5", { api: "messages" })
+    expect([named.capabilities, named.limits]).toEqual([undefined, undefined])
+    const defined = provider.model("claude-opus-5-5", { limits: { context: 200_000 } })
+    expect([defined.api.name, defined.capabilities, defined.limits]).toEqual([
+      "chat-completions",
+      undefined,
+      { context: 200_000 },
+    ])
+
+    const unknown = provider.model("new-model")
+    expect([unknown.api.name, unknown.limits]).toEqual(["chat-completions", undefined])
+    // Package paths are how hosts with their own catalog build models, so they never read the bundled one.
+    expect(Anthropic.model("claude-opus-5-5", { apiKey: "key" }).limits).toBeUndefined()
+  })
+
   it.effect("sends each API to its endpoint with the auth header it expects", () =>
     Effect.gen(function* () {
       const cases = [

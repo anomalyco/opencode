@@ -114,11 +114,11 @@ export class Usage extends Schema.Class<Usage>("AI.Usage")({
     }),
   ),
   /**
-   * USD the endpoint says it charged for this request, as OpenRouter, LiteLLM and OpenCode Zen report it in
-   * `usage.cost`. `0` is authoritative: the request was free or a subscription covered it. Absent, callers price the
-   * tokens themselves.
+   * What the call cost in USD. `provider`: what the host reported it charged (OpenRouter, LiteLLM, OpenCode, xAI, ...),
+   * where `0` means free or covered by a subscription; it always wins. `estimate`: computed from the model's `cost`
+   * when the host reported nothing. Absent when neither is known.
    */
-  cost: Schema.optional(Schema.Number),
+  cost: Schema.optional(Schema.Struct({ usd: Schema.Number, source: Schema.Literals(["provider", "estimate"]) })),
   providerMetadata: Schema.optional(ProviderMetadata),
 }) {
   /**
