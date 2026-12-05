@@ -2,12 +2,12 @@
   "generated_at": "2026-12-06",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "4ce9196f15320242a415fab27867698c687e9ec8",
+  "upstream_head": "3bf3459ead5c920ab039b94d9a2447c678c4ba54",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "7c2c22d71e",
-  "post_1114_commit_count": 1384,
-  "post_1114_in_ledger": 469,
+  "rune_desktop_head": "68c1e75f53",
+  "post_1114_commit_count": 1385,
+  "post_1114_in_ledger": 470,
   "post_1114_skipped": 915,
   "post_1114_skipped_breakdown": {
     "test-only": 61,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 565
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 490,
+  "total_ledger_rows": 491,
   "status_counts": {
     "have it": 364,
-    "not applicable": 124,
+    "not applicable": 125,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -12835,6 +12835,34 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-470",
+      "window": "post-1120",
+      "pr": 68531,
+      "sha": "3bf3459ead",
+      "title": "refactor(ai): rename providerMetadata to native",
+      "merged": "2026-12-05",
+      "packages": [
+        "ai",
+        "core",
+        "plugin"
+      ],
+      "main_files": [
+        "packages/ai/src/schema/messages.ts",
+        "packages/core/src/session/hook-message.ts",
+        "packages/plugin/src/message.ts",
+        "packages/plugin/src/effect/session.ts",
+        "packages/plugin/src/promise/session.ts"
+      ],
+      "summary": "Renames providerMetadata to native across packages/ai and packages/core and adds a TypeScript compatibility wrapper for server-side @opencode/plugin session hooks.",
+      "size": "L",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side AI SDK, core runner, and @opencode/plugin server hook TypeScript types only; zero desktop/GUI code changed and Rune desktop does not reference providerMetadata.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
