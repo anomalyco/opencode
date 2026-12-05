@@ -280,6 +280,34 @@ describe("SessionRunCoordinator", () => {
     }),
   )
 
+  it.effect("a resume during terminal settlement runs fresh instead of joining the settled execution", () =>
+    Effect.gen(function* () {
+      const settling = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const forces: boolean[] = []
+      let settled = 0
+      const coordinator = yield* SessionRunCoordinator.make<string, never>({
+        drain: (_key, force) => Effect.sync(() => forces.push(force)),
+        settled: () =>
+          Effect.suspend(() =>
+            ++settled === 1
+              ? Deferred.succeed(settling, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              : Effect.void,
+          ),
+      })
+
+      yield* coordinator.wake("session")
+      yield* Deferred.await(settling)
+      const resumed = yield* coordinator.run("session").pipe(Effect.forkChild)
+      yield* Effect.yieldNow
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(resumed)
+
+      expect(forces).toEqual([false, true])
+      expect(settled).toBe(2)
+    }),
+  )
+
   it.effect("interrupts active execution and clears its pending wake", () =>
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>()

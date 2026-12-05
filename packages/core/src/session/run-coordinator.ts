@@ -133,8 +133,10 @@ export const make = <Key, E, Reason = never>(options: {
       Effect.suspend(() => {
         const execution = executions.get(key)
         if (execution !== undefined) {
-          // A stopping execution refuses joiners: wait out its cleanup, then run fresh.
-          if (execution.stopping)
+          // A stopping execution refuses joiners, and so does one whose drains already ended: its settled hook has
+          // decided and reported its outcome without this caller's work. Wait it out, then run fresh, joining the
+          // successor a late doorbell starts.
+          if (execution.stopping || execution.owner === undefined)
             return Deferred.await(execution.done).pipe(Effect.ignoreCause, Effect.andThen(run(key, runOptions)))
           return Deferred.await(execution.done)
         }

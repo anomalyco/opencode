@@ -152,6 +152,35 @@ const crashInbox = (crashed: Deferred.Deferred<void>) =>
     deps: [Database.node, Bus.node],
   })
 
+/** Holds the first subagent report admission until released, keeping its child in the settlement window. */
+const holdInbox = (reached: Deferred.Deferred<void>, release: Deferred.Deferred<void>) =>
+  makeGlobalNode({
+    service: SessionInbox.Service,
+    layer: Layer.effect(
+      SessionInbox.Service,
+      (SessionInbox.make() as unknown as Effect.Effect<SessionInbox.Interface>).pipe(
+        Effect.map((inner) => {
+          const original = inner.admit
+          const held = Ref.makeUnsafe(false)
+          const admit = (request: {
+            readonly id: SessionMessage.ID
+            readonly sessionID: Session.ID
+            readonly item: SessionInbox.Item
+          }) =>
+            Effect.gen(function* () {
+              if (request.item.type === "synthetic" && !(yield* Ref.getAndSet(held, true))) {
+                yield* Deferred.succeed(reached, undefined)
+                yield* Deferred.await(release)
+              }
+              return yield* original(request)
+            })
+          return Object.assign(inner, { admit })
+        }),
+      ),
+    ),
+    deps: [Database.node, Bus.node],
+  })
+
 type InboxNode = ReturnType<typeof crashInbox>
 
 // Keep the SQLite image at acknowledgement, before the caller can ring the parent's doorbell.
@@ -572,6 +601,45 @@ describe("subagent idle reports end to end", () => {
         yield* waitForReports(h, h.parent.id, 3)
         expect((yield* deliveredReports(h, h.parent.id))[2]!.text).toContain("third answer")
         expect(yield* h.jobs.pendingBackground).toEqual([])
+      }),
+    30_000,
+  )
+
+  e2e.live(
+    "a follow-up sent while the child settles reports once and leaves no outbox row",
+    () =>
+      Effect.gen(function* () {
+        const reached = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const h = yield* harness({ inbox: holdInbox(reached, release) })
+        yield* h.llm.serve(
+          script({
+            reviewer: [TestLLM.text("first answer", "turn-1"), TestLLM.text("second answer", "turn-2")],
+            build: [TestLLM.text("parent ack", "parent-1"), TestLLM.text("parent ack", "parent-2")],
+          }),
+        )
+        const launched = yield* h.call("call-launch")
+        const childID = outputSessionID(launched.metadata)
+        // The child's turn ended and its report is being delivered: it still owns its execution.
+        yield* Deferred.await(reached)
+        expect(yield* h.execution.isActive(childID)).toBe(true)
+
+        const followUp = yield* h.call("call-follow-up", { sessionID: childID })
+        expect(followUp).toMatchObject({ metadata: { sessionID: childID, status: "running" } })
+        yield* Deferred.succeed(release, undefined)
+
+        yield* waitForReports(h, h.parent.id, 2)
+        yield* h.sessions.wait(childID)
+        yield* h.jobs.wait({ id: childID })
+        yield* h.sessions.wait(h.parent.id)
+        const reports = yield* deliveredReports(h, h.parent.id)
+        expect(reports.map((report) => report.text.includes("second answer"))).toEqual([false, true])
+        expect(yield* h.jobs.pendingBackground).toEqual([])
+
+        // Nothing is left for a restart to replay as another report.
+        yield* h.restart.resumeSuspendedSessions
+        yield* h.sessions.wait(h.parent.id)
+        expect(yield* deliveredReports(h, h.parent.id)).toHaveLength(2)
       }),
     30_000,
   )
