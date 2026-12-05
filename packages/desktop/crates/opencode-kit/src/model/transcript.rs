@@ -107,6 +107,7 @@ impl Transcript {
                 gapped.remove(&new.id);
             }
         }
+        clear_streaming_messages(gapped);
         self.merge(fresh);
     }
 
@@ -118,20 +119,15 @@ impl Transcript {
     /// the prefix, including when a newest-page refresh replaces only recent messages.
     /// `usize::MAX` means every fetched copy was already superseded or the page was empty.
     pub fn merge_from(&mut self, fresh: Vec<Message>) -> usize {
-        // A reload can replace a part whose stream this client was following with the server's
-        // empty read (`packages/client/src/solid/data.ts:2210-2211`, `opencode#68097`).
-        let reloaded: HashSet<String> = fresh
-            .iter()
-            .filter_map(|m| matches!(m, Message::Assistant(_)).then(|| m.id().to_owned()))
-            .collect();
-        clear_streaming_messages(&reloaded);
         let mut changed = usize::MAX;
         let mut prev: Option<String> = None;
         for mut m in fresh {
             let id = m.id().to_owned();
-            let after = prev.replace(id).and_then(|p| self.messages.iter().position(|o| o.id() == p));
+            let is_assistant = matches!(m, Message::Assistant(_));
+            let after = prev.replace(id.clone()).and_then(|p| self.messages.iter().position(|o| o.id() == p));
             if let Some(index) = self.messages.iter().position(|o| o.id() == m.id()) {
                 let slot = &mut self.messages[index];
+                let mut keep_streaming: Vec<(bool, usize)> = Vec::new();
                 // Keep live-streamed text when the fetched copy is behind.
                 if let (Message::Assistant(old), Message::Assistant(new)) = (&*slot, &mut m)
                     && new.completed.is_none()
@@ -139,20 +135,46 @@ impl Transcript {
                     if old.parts.len() > new.parts.len() {
                         continue;
                     }
+                    let both_open = old.completed.is_none() && old.error.is_none() && new.error.is_none();
+                    let (mut text_ord, mut reasoning_ord) = (0usize, 0usize);
                     // OpenCode writes a part's text when the part ends: a page read mid-reply has
                     // it empty or short, and taking it would wipe what streamed (and the deltas
-                    // after would run on from nothing).
+                    // after would run on from nothing). Retain any existing streaming mark only
+                    // for unfinished parts whose local text survived intact, so a reload landing
+                    // between `*.started` and the first `*.delta` keeps accepting deltas while
+                    // parts opened mid-stream still wait for `*.ended` (`opencode#68097`).
                     new.parts.update_each(|idx, fresh_part| {
-                        let Some(shown) = old.parts.get(idx) else { return false };
-                        match (fresh_part, shown) {
-                            (Part::Text { text: f }, Part::Text { text: o })
-                            | (Part::Reasoning { text: f, .. }, Part::Reasoning { text: o, .. })
-                                if o.starts_with(f.as_str()) =>
-                            {
-                                *f = o.clone();
-                                true
+                        let shown = old.parts.get(idx);
+                        match fresh_part {
+                            Part::Text { text: f } => {
+                                let ord = text_ord;
+                                text_ord += 1;
+                                if let Some(Part::Text { text: o }) = shown
+                                    && o.starts_with(f.as_str())
+                                {
+                                    *f = o.clone();
+                                    if both_open {
+                                        keep_streaming.push((true, ord));
+                                    }
+                                    return true;
+                                }
+                                false
                             }
-                            _ => false,
+                            Part::Reasoning { text: f, completed: f_done, .. } => {
+                                let ord = reasoning_ord;
+                                reasoning_ord += 1;
+                                if let Some(Part::Reasoning { text: o, completed: o_done, .. }) = shown
+                                    && o.starts_with(f.as_str())
+                                {
+                                    *f = o.clone();
+                                    if both_open && f_done.is_none() && o_done.is_none() {
+                                        keep_streaming.push((false, ord));
+                                    }
+                                    return true;
+                                }
+                                false
+                            }
+                            Part::Tool { .. } => false,
                         }
                     });
                     for &(idx, phase) in &old.text_phases {
@@ -168,10 +190,16 @@ impl Transcript {
                 {
                     continue;
                 }
+                if is_assistant || matches!(*slot, Message::Assistant(_)) {
+                    retain_streaming_parts(&id, &keep_streaming);
+                }
                 restamp_message(&mut m);
                 *slot = m;
                 changed = changed.min(index);
             } else {
+                if is_assistant {
+                    clear_streaming_message(&id);
+                }
                 // After the page's previous message, so a steered prompt stays where the server put it.
                 let at = after.map_or_else(|| self.messages.partition_point(|o| o.id() < m.id()), |a| a + 1);
                 restamp_message(&mut m);
@@ -315,6 +343,7 @@ impl Transcript {
                 match self.assistant_at(&mid) {
                     // A retried step starts again under its own id.
                     Some((at, a)) => {
+                        clear_streaming_message(&mid);
                         a.retry = None;
                         a.error = None;
                         a.failure = None;
@@ -340,6 +369,7 @@ impl Transcript {
                             .find(|(_, m)| matches!(m, Message::Assistant(a) if a.completed.is_none()))
                         {
                             prev.completed = Some(now);
+                            clear_streaming_message(&prev.id);
                             low = low.min(idx);
                         }
                         if let Some((idx, Message::Assistant(latest))) = self
@@ -375,7 +405,11 @@ impl Transcript {
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
                 // The run ends, as the idle message the server records says (a shutdown resumes it).
                 let before = self.messages.len();
-                let idle = !(ty == "session.execution.interrupted" && d["reason"] == "shutdown") && self.apply_idle(d);
+                let ending = !(ty == "session.execution.interrupted" && d["reason"] == "shutdown");
+                if ending {
+                    clear_streaming_transcript(&self.messages);
+                }
+                let idle = ending && self.apply_idle(d);
                 let mut low = idle.then_some(before);
                 if let Some((idx, Message::Assistant(a))) = self
                     .messages
@@ -585,6 +619,7 @@ impl Transcript {
             }
             "session.step.ended" | "session.step.failed" => {
                 let (msg_at, a) = self.assistant_at(&mid)?;
+                clear_streaming_message(&mid);
                 a.completed = Some(now);
                 a.cost = d["cost"].as_f64().unwrap_or(a.cost);
                 if d["tokens"].is_object() {
@@ -608,6 +643,7 @@ impl Transcript {
                 if at == self.messages.len() {
                     return None;
                 }
+                clear_streaming_transcript(&self.messages[at..]);
                 self.messages.truncate(at);
                 Some(0)
             }
@@ -671,12 +707,33 @@ fn unmark_streaming(mid: &str, is_text: bool, ordinal: usize) {
         .remove(&(mid.to_owned(), is_text, ordinal));
 }
 
+fn clear_streaming_message(id: &str) {
+    retain_streaming_parts(id, &[]);
+}
+
+fn retain_streaming_parts(id: &str, keep: &[(bool, usize)]) {
+    let mut set = streaming_parts().lock().unwrap_or_else(PoisonError::into_inner);
+    if set.is_empty() {
+        return;
+    }
+    set.retain(|(mid, is_text, ord)| mid != id || keep.contains(&(*is_text, *ord)));
+}
+
 fn clear_streaming_messages(ids: &HashSet<String>) {
     if ids.is_empty() {
         return;
     }
-    streaming_parts()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .retain(|(mid, _, _)| !ids.contains(mid));
+    let mut set = streaming_parts().lock().unwrap_or_else(PoisonError::into_inner);
+    if set.is_empty() {
+        return;
+    }
+    set.retain(|(mid, _, _)| !ids.contains(mid));
+}
+
+fn clear_streaming_transcript(messages: &[Message]) {
+    let mut set = streaming_parts().lock().unwrap_or_else(PoisonError::into_inner);
+    if set.is_empty() {
+        return;
+    }
+    set.retain(|(mid, _, _)| !messages.iter().rev().any(|m| matches!(m, Message::Assistant(a) if a.id == *mid)));
 }

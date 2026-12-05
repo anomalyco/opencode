@@ -106,8 +106,8 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_key: Option<&str>, parts: &[ThoughtPart], secs: Option<i64>, thinking: bool, open: bool, fade: f32, sticky: f32) -> El {
     let streaming = thinking;
-    // What it shows untouched: Timeline detail's Thinking setting while the model writes one.
-    let default_open = thinking && s.timeline_detail().expanded(crate::detail::Category::Thinking);
+    // What it shows untouched: Timeline detail's Thinking setting, live and settled alike.
+    let default_open = s.timeline_detail().expanded(crate::detail::Category::Thinking);
     // Shutting, the thought stays mounted under the row's clip while its height folds away;
     // `open` stays as the press sees it, so a press mid-fold springs it back (never a snap).
     let closing = crate::disclosure::is_shutting(s, key);

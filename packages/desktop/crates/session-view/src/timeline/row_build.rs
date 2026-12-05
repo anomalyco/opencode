@@ -173,7 +173,7 @@ impl RowSpec {
                     match kind {
                         TurnRowKind::Group { after_changes } if !shimmers => {
                             let disclosure = self.disclosure();
-                            let open = s.expanded().contains(&disclosure);
+                            let open = crate::disclosure::is_open(s, &disclosure, disclosure.starts_with("r-") && detail.expanded(Category::Thinking));
                             let shutting = !open && crate::disclosure::is_shutting(s, &disclosure);
                             let after = flat_exec && *after_changes;
                             let range = group
@@ -328,7 +328,7 @@ impl RowSpec {
                                         _ => String::new(),
                                     };
                                     let open = !rkey.is_empty()
-                                        && crate::disclosure::is_open(s, &rkey, live && *thinking && detail.expanded(Category::Thinking));
+                                        && crate::disclosure::is_open(s, &rkey, detail.expanded(Category::Thinking));
                                     let shutting = !rkey.is_empty() && crate::disclosure::is_shutting(s, &rkey);
                                     if (open || shutting) && steps_may_have_math(&steps)
                                         && let Some(m) = s.math_client()
