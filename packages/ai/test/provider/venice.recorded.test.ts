@@ -73,7 +73,7 @@ for (const item of [
         if (item.reasoning === "signed") {
           const details = first.message.content
             .filter((part) => part.type === "reasoning")
-            .flatMap((part) => part.providerMetadata?.venice?.reasoningDetails ?? [])
+            .flatMap((part) => part.native?.venice?.reasoningDetails ?? [])
           expect(details).toEqual(
             expect.arrayContaining([
               expect.objectContaining({ type: "reasoning.text", signature: expect.any(String) }),
@@ -91,7 +91,7 @@ for (const item of [
           expect(first.reasoning).not.toContain("__ENCRYPTED_REASONING__")
           const details = first.message.content
             .filter((part) => part.type === "reasoning")
-            .flatMap((part) => part.providerMetadata?.venice?.reasoningDetails ?? [])
+            .flatMap((part) => part.native?.venice?.reasoningDetails ?? [])
           if (details.length > 0) expect(assistant).toMatchObject({ reasoning_details: details })
         }
         const second = yield* generateResponse(continuation)
@@ -117,7 +117,7 @@ for (const item of [
             [first, second, third].flatMap((response) =>
               response.message.content
                 .filter((part) => part.type === "reasoning")
-                .flatMap((part) => part.providerMetadata?.venice?.reasoningDetails ?? []),
+                .flatMap((part) => part.native?.venice?.reasoningDetails ?? []),
             ),
           ).toEqual(
             expect.arrayContaining([
@@ -172,9 +172,9 @@ recorded.effect.with(
             tool_calls: first.toolCalls.map((call) =>
               expect.objectContaining({
                 id: call.id,
-                ...(call.providerMetadata?.venice?.thoughtSignature === undefined
+                ...(call.native?.venice?.thoughtSignature === undefined
                   ? {}
-                  : { thought_signature: call.providerMetadata.venice.thoughtSignature }),
+                  : { thought_signature: call.native.venice.thoughtSignature }),
               }),
             ),
           }),
@@ -184,7 +184,7 @@ recorded.effect.with(
       expect(second.text).toContain("378")
       const signature = second.message.content
         .filter((part) => part.type === "text")
-        .map((part) => part.providerMetadata?.venice?.messageThoughtSignature)
+        .map((part) => part.native?.venice?.messageThoughtSignature)
         .find((value) => value !== undefined)
       expect(signature).toEqual(expect.any(String))
       const followUp = {

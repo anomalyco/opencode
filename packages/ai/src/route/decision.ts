@@ -26,7 +26,7 @@ export interface Protocol {
   readonly response: {
     readonly decode: (
       response: HttpClientResponse.HttpClientResponse,
-      context: { readonly request: DecisionRequest; readonly providerMetadataKey: string },
+      context: { readonly request: DecisionRequest; readonly metadataKey: string },
     ) => Effect.Effect<DecisionResponse, AIError>
   }
 }
@@ -37,8 +37,8 @@ export const protocol = (input: Protocol) => input
 export interface Patch extends TransportOptions {
   readonly id?: string
   readonly provider?: string | ProviderID
-  /** ProviderMetadata namespace for responses; defaults to the provider. */
-  readonly providerMetadataKey?: string
+  /** NativeMetadata namespace for responses; defaults to the provider. */
+  readonly metadataKey?: string
   readonly endpoint?: Endpoint.EndpointPatch<MediaProtocol.Body, DecisionRequest>
   readonly auth?: Auth.Definition
 }
@@ -46,7 +46,7 @@ export interface Patch extends TransportOptions {
 export interface Route extends TransportOptions {
   readonly id: string
   readonly provider: ProviderID
-  readonly providerMetadataKey: string
+  readonly metadataKey: string
   readonly protocol: Protocol
   readonly endpoint: Endpoint.Definition<MediaProtocol.Body, DecisionRequest>
   readonly auth: Auth.Definition
@@ -69,7 +69,7 @@ export const make = (input: MakeInput): Route => {
   const route: Omit<Route, "model"> = {
     id: input.id,
     provider,
-    providerMetadataKey: input.providerMetadataKey ?? provider,
+    metadataKey: input.metadataKey ?? provider,
     protocol: input.protocol,
     endpoint: input.endpoint,
     auth: input.auth ?? Auth.none,
@@ -108,7 +108,7 @@ const transport = (route: Omit<Route, "model">) => {
         decode: (response, context) =>
           route.protocol.response.decode(response, {
             request: context.request,
-            providerMetadataKey: route.providerMetadataKey,
+            metadataKey: route.metadataKey,
           }),
       },
     }),

@@ -60,7 +60,7 @@ describe("Google Interactions recorded", () => {
       expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
       expect(response.usage?.inputTokens).toBeGreaterThan(0)
       expect(response.usage?.contextTokens).toBeGreaterThan(0)
-      expect(response.usage?.providerMetadata?.google).toMatchObject({ total_input_tokens: expect.any(Number) })
+      expect(response.usage?.native?.google).toMatchObject({ total_input_tokens: expect.any(Number) })
     }),
   )
 
@@ -83,7 +83,7 @@ describe("Google Interactions recorded", () => {
         expect(response.events.filter((event) => event.type === "reasoning-end")).toEqual(
           expect.arrayContaining([
             expect.objectContaining({
-              providerMetadata: { google: { interactionSignature: expect.any(String) } },
+              native: { google: { interactionSignature: expect.any(String) } },
             }),
           ]),
         )
@@ -115,7 +115,7 @@ describe("Google Interactions recorded", () => {
         if (!call) throw new Error("Missing recorded weather tool call")
         expect(call.name).toBe(weatherTool.name)
         expect(call.input).toEqual({ city: "Paris" })
-        expect(call.providerMetadata?.google).toHaveProperty("interactionSignature")
+        expect(call.native?.google).toHaveProperty("interactionSignature")
         const second = yield* generateResponse(
           ai.request({
             model,
@@ -155,7 +155,7 @@ describe("Google Interactions recorded", () => {
         })
         const first = yield* generateResponse(request)
         const metadata = yield* Schema.decodeUnknownEffect(InteractionMetadata)(
-          first.events.find((event) => event.type === "finish")?.providerMetadata?.google,
+          first.events.find((event) => event.type === "finish")?.native?.google,
         )
         const executor = yield* RequestExecutor.Service
         const cleanup = executor

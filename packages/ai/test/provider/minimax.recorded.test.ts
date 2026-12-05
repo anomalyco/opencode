@@ -199,7 +199,7 @@ describe("MiniMax recorded", () => {
           const replay = yield* compileRequest(followUp)
           const reasoning = first.message.content.filter((part) => part.type === "reasoning")
           if (item.api === "messages") {
-            reasoning.forEach((part) => expect(part.providerMetadata?.minimax?.signature).toEqual(expect.any(String)))
+            reasoning.forEach((part) => expect(part.native?.minimax?.signature).toEqual(expect.any(String)))
             expect(replay.body.messages).toEqual(
               expect.arrayContaining([
                 expect.objectContaining({
@@ -208,7 +208,7 @@ describe("MiniMax recorded", () => {
                     reasoning.map((part) => ({
                       type: "thinking",
                       thinking: part.text,
-                      signature: part.providerMetadata?.minimax?.signature,
+                      signature: part.native?.minimax?.signature,
                     })),
                   ),
                 }),
@@ -221,9 +221,7 @@ describe("MiniMax recorded", () => {
                 expect.objectContaining({
                   role: "assistant",
                   reasoning_content: first.reasoning,
-                  reasoning_details: reasoning.flatMap(
-                    (part) => part.providerMetadata?.minimax?.reasoningDetails ?? [],
-                  ),
+                  reasoning_details: reasoning.flatMap((part) => part.native?.minimax?.reasoningDetails ?? []),
                 }),
               ]),
             )

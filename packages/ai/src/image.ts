@@ -3,7 +3,7 @@ import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./gener
 import { Media } from "./media.js"
 import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
-import { AIError, ProviderMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
+import { AIError, NativeMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
 import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
@@ -106,7 +106,7 @@ export type ImageStatus = Status
 export class ImageResponse extends Schema.Class<ImageResponse>("Image.Response")({
   images: Schema.Array(Media.AssetSchema),
   usage: Schema.optional(Usage),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }) {}
 
 /** The `index`-th lower-fidelity preview of an image still generating; the `image` event supersedes it. */
@@ -125,7 +125,7 @@ export const ImageOutputEvent = Schema.Struct({
 export const ImageFinishEvent = Schema.Struct({
   type: Schema.tag("finish"),
   usage: Schema.optional(Usage),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "Image.Event.Finish" })
 
 export const ImageEvent = Schema.Union([ProgressEvent, ImagePartialEvent, ImageOutputEvent, ImageFinishEvent]).pipe(
@@ -141,7 +141,7 @@ const collectResponse = (events: ReadonlyArray<ImageEvent>): Effect.Effect<Image
     new ImageResponse({
       images: events.filter((event) => event.type === "image").map((event) => event.image),
       usage: finish.usage,
-      providerMetadata: finish.providerMetadata,
+      native: finish.native,
     }),
   )
 }

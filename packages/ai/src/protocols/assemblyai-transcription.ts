@@ -177,7 +177,7 @@ const decodeResult = Effect.fn("AssemblyAITranscription.decodeResult")(function*
     language: transcript.language_code?.toLowerCase(),
     durationSeconds: duration,
     usage: duration === undefined ? undefined : new Usage({ audio: { input: { seconds: duration } } }),
-    providerMetadata: {
+    native: {
       assemblyai: { transcriptId: transcript.id, speechModel: transcript.speech_model_used ?? undefined },
     },
   })

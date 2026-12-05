@@ -123,7 +123,7 @@ const onEvent = Effect.fnUntraced(function* (state: State, frame: string) {
               outputTokens: usage.output_tokens,
               totalTokens: usage.total_tokens,
               audio: ProviderShared.tokenFlow(undefined, usage.output_tokens),
-              providerMetadata: { openai: usage },
+              native: { openai: usage },
             }),
     },
     [],

@@ -49,7 +49,7 @@ export interface HostSettings {
   readonly baseURL?: BaseURL
   readonly query?: Readonly<Record<string, string>>
   readonly auth?: Auth.ApiKey
-  /** `providerMetadata` namespace this API's models emit and read. */
+  /** `native` namespace this API's models emit and read. */
   readonly metadataKey?: string
 }
 
@@ -599,7 +599,7 @@ const json = <Request>(
 ) => ({
   id: api.name,
   provider,
-  providerMetadataKey: api.metadataKey,
+  metadataKey: api.metadataKey,
   auth: Auth.fromAuthentication(api.auth),
   endpoint: Endpoint.path(api.path, { baseURL: baseURL(api.baseURL, modelID), query: api.query }),
 })

@@ -33,14 +33,14 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer
         modality: "image",
         responseEvents: (response) => [
           ...response.images.map((image, index) => ({ type: "image" as const, index, image })),
-          { type: "finish" as const, usage: response.usage, providerMetadata: response.providerMetadata },
+          { type: "finish" as const, usage: response.usage, native: response.native },
         ],
       }),
       video: MediaClient.operations<VideoRequest, VideoEvent, VideoResponse>(executor.execute, {
         modality: "video",
         responseEvents: (response) => [
           ...response.videos.map((video, index) => ({ type: "video" as const, index, video })),
-          { type: "finish" as const, usage: response.usage, providerMetadata: response.providerMetadata },
+          { type: "finish" as const, usage: response.usage, native: response.native },
         ],
       }),
       speech: MediaClient.operations<SpeechRequest, SpeechEvent, SpeechResponse>(executor.execute, {
@@ -51,7 +51,7 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer
             type: "finish" as const,
             audio: response.audio,
             usage: response.usage,
-            providerMetadata: response.providerMetadata,
+            native: response.native,
           },
         ],
       }),

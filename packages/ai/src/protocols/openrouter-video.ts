@@ -182,7 +182,7 @@ const decodeResult = Effect.fn("OpenRouterVideo.decodeResult")(function* (
   return new VideoResponse({
     videos,
     usage: cost === undefined ? undefined : new Usage({ cost: ProviderShared.charged(cost) }),
-    providerMetadata: {
+    native: {
       openrouter: {
         id: context.token,
         generationId: job.generation_id ?? undefined,

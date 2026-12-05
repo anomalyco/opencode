@@ -89,8 +89,8 @@ export const protocol = EmbeddingRoute.protocol({
         usage: tokens.every((count) => count !== undefined)
           ? new Usage({ inputTokens: tokens.reduce((sum, count) => sum + count, 0) })
           : undefined,
-        providerMetadata: {
-          [context.providerMetadataKey]: {
+        native: {
+          [context.metadataKey]: {
             statistics,
             ...(output.value.metadata === undefined ? {} : { metadata: output.value.metadata }),
           },

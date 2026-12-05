@@ -5,7 +5,7 @@ import { Base64 } from "effect/encoding"
 import { HttpClientRequest } from "effect/http"
 import { ProviderID } from "./schema/ids.js"
 import { AIError, InvalidRequestError } from "./schema/errors.js"
-import { ProviderMetadata } from "./schema/options.js"
+import { NativeMetadata } from "./schema/options.js"
 import {
   CurrentMiddleware,
   type HttpMiddleware,
@@ -112,7 +112,7 @@ export class Asset {
   readonly info?: Info
   /** Epoch milliseconds after which a `url` source stops resolving. */
   readonly expiresAt?: number
-  readonly providerMetadata?: ProviderMetadata
+  readonly native?: NativeMetadata
   /** Transient download credentials for `url` sources; see `Asset.Input.headers`. */
   readonly headers?: Record<string, string>
   /** Middleware for downloading a `url` source; see `Asset.Input.middleware`. */
@@ -133,7 +133,7 @@ export class Asset {
     this.kind = kindOf(this.mediaType)
     this.info = input.info
     this.expiresAt = input.source.type === "url" ? input.source.expiresAt : undefined
-    this.providerMetadata = input.providerMetadata
+    this.native = input.native
     this.headers = input.source.type === "url" ? input.headers : undefined
     this.middleware = input.source.type === "url" ? input.middleware : undefined
   }
@@ -202,7 +202,7 @@ export class Asset {
     return {
       source: source.type === "bytes" ? { ...source, data: Base64.encode(source.data) } : source,
       info: this.info,
-      providerMetadata: this.providerMetadata,
+      native: this.native,
     }
   }
 
@@ -213,9 +213,7 @@ export class Asset {
   materialize(): Effect.Effect<Asset, AIError, Service> {
     if (this.source.type === "bytes" || this.source.type === "base64") return Effect.succeed(this)
     return this.bytes().pipe(
-      Effect.map((data) =>
-        bytes(data, this.source.mediaType, { info: this.info, providerMetadata: this.providerMetadata }),
-      ),
+      Effect.map((data) => bytes(data, this.source.mediaType, { info: this.info, native: this.native })),
     )
   }
 }
@@ -224,7 +222,7 @@ export namespace Asset {
   export interface Input {
     readonly source: Source
     readonly info?: Info
-    readonly providerMetadata?: ProviderMetadata
+    readonly native?: NativeMetadata
     /**
      * Headers required to download a `url` source, such as a provider API key.
      * They are runtime-only: never part of `source`, `toJSON()`, or `AssetSchema`, so a persisted asset cannot leak
@@ -244,13 +242,13 @@ export namespace Asset {
 export const AssetEncoded = Schema.Struct({
   source: Source,
   info: Schema.optional(Info),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "Media.AssetEncoded" })
 
 const encodeAsset = (asset: Asset): typeof AssetEncoded.Type => ({
   source: asset.source,
   info: asset.info,
-  providerMetadata: asset.providerMetadata,
+  native: asset.native,
 })
 
 const AssetInstance = Schema.declare((value): value is Asset => value instanceof Asset, {

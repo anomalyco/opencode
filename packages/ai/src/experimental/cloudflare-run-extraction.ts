@@ -83,9 +83,9 @@ export const protocol = MediaProtocol.inline<ExtractionRequest, ExtractionRespon
                   result.usage.output_tokens,
                   undefined,
                 ),
-                providerMetadata: { [route.provider]: result.usage },
+                native: { [route.provider]: result.usage },
               }),
-        providerMetadata: {
+        native: {
           [route.provider]: {
             model: result.model,
             ...(result.truncated === undefined ? {} : { truncated: result.truncated }),

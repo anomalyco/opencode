@@ -177,7 +177,7 @@ export interface Input<A extends Apis, C extends Catalog = Catalog> {
   readonly requireBaseURL?: boolean
   /** Shared by every API that sets none with `with`. Omit for a keyless host. */
   readonly auth?: Auth.ApiKey
-  /** `providerMetadata` namespace, when it differs from `id`. */
+  /** `native` namespace, when it differs from `id`. */
   readonly metadataKey?: string
   readonly apis: A
   /** Generated from models.dev by `script/catalog.ts`. */

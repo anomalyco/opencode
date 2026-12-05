@@ -277,7 +277,7 @@ describe("ai.video.status / result / cancel / Seedance", () => {
         totalTokens: 108900,
         video: { output: { tokens: 108900 } },
       })
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         volcengine: {
           taskId: "cgt-1",
           model: "doubao-seedance-2-0-260128",
@@ -313,7 +313,7 @@ describe("ai.video.status / result / cancel / Seedance", () => {
       expect(response.videos[0].mediaType).toBe("video/quicktime")
       expect(response.videos[0].info).toEqual({ durationSeconds: 57 / 24 })
       expect(response.videos[0].expiresAt).toBeGreaterThan(0)
-      expect(response.providerMetadata?.volcengine).toMatchObject({
+      expect(response.native?.volcengine).toMatchObject({
         frames: 57,
         outputFormat: "mov",
         lastFrameUrl: "https://ark-content.test/l.jpg",

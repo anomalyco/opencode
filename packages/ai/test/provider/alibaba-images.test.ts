@@ -39,7 +39,7 @@ describe("Alibaba Images", () => {
         { type: "url", url: "https://oss.example/first.png", expiresAt: 24 * 60 * 60 * 1000 },
         { type: "url", url: "https://oss.example/second.png", expiresAt: 24 * 60 * 60 * 1000 },
       ])
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         alibaba: { requestID: "request-1", usage: { image_count: 2, size: "1024*768" } },
       })
     }).pipe(

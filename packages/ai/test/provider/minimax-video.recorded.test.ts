@@ -54,7 +54,7 @@ describe("MiniMax Video recorded", () => {
           totalTokens: 41664,
           video: { output: { seconds: 4, tokens: 41664 } },
         })
-        expect(response.providerMetadata?.minimax).toMatchObject({ model: "MiniMax-H3-Lite", resolution: "480P" })
+        expect(response.native?.minimax).toMatchObject({ model: "MiniMax-H3-Lite", resolution: "480P" })
       }),
     { timeout: 15 * 60 * 1000 },
   )

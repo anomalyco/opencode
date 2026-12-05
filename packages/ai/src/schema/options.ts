@@ -40,10 +40,10 @@ const mergeStringRecords = (
 export const NativeOptions = Schema.Record(Schema.String, Schema.Unknown)
 export type NativeOptions = Schema.Schema.Type<typeof NativeOptions>
 
-export const ProviderMetadata = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)).annotate({
-  identifier: "AI.ProviderMetadata",
+export const NativeMetadata = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)).annotate({
+  identifier: "AI.NativeMetadata",
 })
-export type ProviderMetadata = Schema.Schema.Type<typeof ProviderMetadata>
+export type NativeMetadata = Schema.Schema.Type<typeof NativeMetadata>
 
 export const mergeNativeOptions = (...items: ReadonlyArray<NativeOptions | undefined>): NativeOptions | undefined =>
   mergeJsonRecords(...items)

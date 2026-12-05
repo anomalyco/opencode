@@ -10,7 +10,7 @@ export const openaiCompatibleResponses = ({
   ...settings
 }: Provider.Settings<OpenResponsesNativeOptionsInput> & {
   readonly baseURL: string
-  /** The provider models report and `providerMetadata` is keyed by. */
+  /** The provider models report and `native` is keyed by. */
   readonly provider?: string
 }) =>
   Provider.make({

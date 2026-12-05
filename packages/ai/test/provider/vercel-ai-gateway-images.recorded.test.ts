@@ -29,8 +29,8 @@ describe("Vercel AI Gateway Images recorded", () => {
       expect(response.images[0].mediaType).toBe("image/webp")
       expect(new TextDecoder().decode((yield* response.images[0].bytes()).subarray(8, 12))).toBe("WEBP")
       expect(model.provider).toBe("vercel-ai-gateway")
-      expect(response.usage?.providerMetadata).toHaveProperty("vercel-ai-gateway")
-      expect(response.providerMetadata).toHaveProperty("vercel-ai-gateway")
+      expect(response.usage?.native).toHaveProperty("vercel-ai-gateway")
+      expect(response.native).toHaveProperty("vercel-ai-gateway")
     }),
   )
 

@@ -164,7 +164,7 @@ describe("Groq recorded", () => {
         expect(response.text).not.toContain("<think>")
         expect(response.reasoning.length).toBeGreaterThan(0)
         expect(response.events.some((event) => event.type === "reasoning-delta")).toBe(true)
-        expect(response.usage?.providerMetadata).toHaveProperty("groq")
+        expect(response.usage?.native).toHaveProperty("groq")
         expectUsage(response)
       }),
     60_000,

@@ -243,7 +243,7 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
         totalTokens: 6171,
         video: { output: { tokens: 5793 } },
       })
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         google: { interactionId: "v1_abc", model: "gemini-omni-1.2-flash", status: "completed" },
       })
     }).pipe(Effect.provide(layer((input) => Effect.succeed(json(input, completed))))),

@@ -60,7 +60,7 @@ for (const api of ["responses", "messages"] as const) {
           })
           const annotations = first.message.content
             .filter((part) => part.type === "text")
-            .flatMap((part) => part.providerMetadata?.meta?.annotations ?? [])
+            .flatMap((part) => part.native?.meta?.annotations ?? [])
           expect(annotations).toEqual(
             expect.arrayContaining([
               expect.objectContaining({ type: "url_citation", url: expect.stringMatching(/^https?:\/\//) }),

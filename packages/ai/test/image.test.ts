@@ -93,7 +93,7 @@ describe("Image", () => {
       expect(yield* response.images[0].bytes()).toEqual(Uint8Array.from([1, 2, 3]))
       expect(response.images[0].info).toEqual({ format: "webp", width: 2048, height: 2048 })
       expect(response.usage).toMatchObject({ inputTokens: 4, outputTokens: 8, totalTokens: 12 })
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         openai: { outputFormat: "webp", size: "2048x2048", quality: "high", background: "opaque" },
       })
     }).pipe(
@@ -168,7 +168,7 @@ describe("Image", () => {
         data: Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]),
         mediaType: "image/jpeg",
       })
-      expect(response.providerMetadata).toEqual({ openai: {} })
+      expect(response.native).toEqual({ openai: {} })
     }),
   )
 
@@ -876,18 +876,18 @@ describe("Image", () => {
         Uint8Array.from([7, 8, 9]),
       ])
       expect(response.images.map((image) => image.mediaType)).toEqual(["image/png", "image/jpeg", "image/webp"])
-      expect(response.images[0].providerMetadata).toMatchObject({ google: { thoughtSignature: "signature-1" } })
-      expect(response.images[1].providerMetadata).toMatchObject({
+      expect(response.images[0].native).toMatchObject({ google: { thoughtSignature: "signature-1" } })
+      expect(response.images[1].native).toMatchObject({
         google: { candidateIndex: 0, partIndex: 3, finishReason: "STOP" },
       })
-      expect(response.images[2].providerMetadata).toMatchObject({ google: { candidateIndex: 7, partIndex: 0 } })
+      expect(response.images[2].native).toMatchObject({ google: { candidateIndex: 7, partIndex: 0 } })
       expect(response.usage).toMatchObject({
         inputTokens: 5,
         outputTokens: 10,
         reasoningTokens: 3,
-        providerMetadata: { google: { serviceTier: "STANDARD" } },
+        native: { google: { serviceTier: "STANDARD" } },
       })
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         google: {
           modelVersion: "gemini-3.1-flash-image",
           responseId: "response-1",
@@ -1037,7 +1037,7 @@ describe("Image", () => {
         Effect.tap((response) =>
           Effect.sync(() => {
             expect(response.images).toHaveLength(1)
-            expect(response.providerMetadata?.google).toMatchObject({ promptFeedback: { blockReason: "OTHER" } })
+            expect(response.native?.google).toMatchObject({ promptFeedback: { blockReason: "OTHER" } })
           }),
         ),
         Effect.provide(

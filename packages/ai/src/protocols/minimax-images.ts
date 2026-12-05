@@ -187,7 +187,7 @@ const decodeResponse = Effect.fn("MiniMaxImages.decodeResponse")(function* (
   if (images.length === 0) return yield* output.invalid(`${route.name} returned no images`)
   return new ImageResponse({
     images,
-    providerMetadata: {
+    native: {
       minimax: {
         id: decoded.id ?? undefined,
         successCount: decoded.metadata?.success_count ?? undefined,

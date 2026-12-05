@@ -74,7 +74,7 @@ for (const api of ["responses", "chat"] as const) {
             if (api === "chat") expect(response.reasoning).toBe("")
             if (api === "responses") {
               const reasoning = response.message.content.find((part) => part.type === "reasoning")
-              expect(reasoning?.providerMetadata?.meta?.reasoningEncryptedContent).toEqual(expect.stringMatching(/\S/))
+              expect(reasoning?.native?.meta?.reasoningEncryptedContent).toEqual(expect.stringMatching(/\S/))
             }
           }),
         90_000,
@@ -118,13 +118,13 @@ for (const api of ["responses", "chat"] as const) {
           const replay = yield* compileRequest(followUp)
           if (api === "responses") {
             const reasoning = first.message.content.find((part) => part.type === "reasoning")
-            expect(reasoning?.providerMetadata?.meta?.reasoningEncryptedContent).toEqual(expect.stringMatching(/\S/))
+            expect(reasoning?.native?.meta?.reasoningEncryptedContent).toEqual(expect.stringMatching(/\S/))
             expect(replay.body.input).toEqual(
               expect.arrayContaining([
                 expect.objectContaining({
                   type: "reasoning",
                   summary: [],
-                  encrypted_content: reasoning?.providerMetadata?.meta?.reasoningEncryptedContent,
+                  encrypted_content: reasoning?.native?.meta?.reasoningEncryptedContent,
                 }),
                 expect.objectContaining({
                   type: "function_call",

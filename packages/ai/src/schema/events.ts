@@ -10,7 +10,7 @@ import {
   ToolResultPart,
   ToolResultValue,
 } from "./messages.js"
-import { ProviderMetadata } from "./options.js"
+import { NativeMetadata } from "./options.js"
 import { Media } from "../media.js"
 
 export const FinishReason = LLM.FinishReason
@@ -84,7 +84,7 @@ export type VideoMeter = Schema.Schema.Type<typeof VideoMeter>
  * searches, and `experimental` units still being settled. Every field holds
  * only provider-reported values; nothing is derived from the request.
  *
- * `providerMetadata` always carries the provider's raw usage payload —
+ * `native` always carries the provider's raw usage payload —
  * keyed by provider name (`{ openai: ... }`, `{ anthropic: ... }`, etc.)
  * — for fields we don't normalize and for billing-level audit trails.
  * Matches the same escape-hatch field on `StreamEvent`.
@@ -119,7 +119,7 @@ export class Usage extends Schema.Class<Usage>("AI.Usage")({
    * when the host reported nothing. Absent when neither is known.
    */
   cost: Schema.optional(Schema.Struct({ usd: Schema.Number, source: Schema.Literals(["provider", "estimate"]) })),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }) {
   /**
    * Non-reasoning output tokens (including compaction summaries) — `outputTokens` minus `reasoningTokens`, clamped
@@ -168,7 +168,7 @@ export type StepStart = Schema.Schema.Type<typeof StepStart>
 export const TextStart = Schema.Struct({
   type: Schema.tag("text-start"),
   id: ContentBlockID,
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.TextStart" })
 export type TextStart = Schema.Schema.Type<typeof TextStart>
 
@@ -176,7 +176,7 @@ export const TextDelta = Schema.Struct({
   type: Schema.tag("text-delta"),
   id: ContentBlockID,
   text: Schema.String,
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.TextDelta" })
 export type TextDelta = Schema.Schema.Type<typeof TextDelta>
 
@@ -185,14 +185,14 @@ export const TextEnd = Schema.Struct({
   id: ContentBlockID,
   /** Authoritative complete value; replaces accumulated deltas when present. */
   text: Schema.optional(Schema.String),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.TextEnd" })
 export type TextEnd = Schema.Schema.Type<typeof TextEnd>
 
 export const ReasoningStart = Schema.Struct({
   type: Schema.tag("reasoning-start"),
   id: ContentBlockID,
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ReasoningStart" })
 export type ReasoningStart = Schema.Schema.Type<typeof ReasoningStart>
 
@@ -200,7 +200,7 @@ export const ReasoningDelta = Schema.Struct({
   type: Schema.tag("reasoning-delta"),
   id: ContentBlockID,
   text: Schema.String,
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ReasoningDelta" })
 export type ReasoningDelta = Schema.Schema.Type<typeof ReasoningDelta>
 
@@ -209,7 +209,7 @@ export const ReasoningEnd = Schema.Struct({
   id: ContentBlockID,
   /** Authoritative complete value; replaces accumulated deltas when present. */
   text: Schema.optional(Schema.String),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ReasoningEnd" })
 export type ReasoningEnd = Schema.Schema.Type<typeof ReasoningEnd>
 
@@ -219,7 +219,7 @@ export const ToolInputStart = Schema.Struct({
   name: Schema.String,
   namespace: Schema.optional(Schema.String),
   providerExecuted: Schema.optional(Schema.Boolean),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ToolInputStart" })
 export type ToolInputStart = Schema.Schema.Type<typeof ToolInputStart>
 
@@ -239,7 +239,7 @@ export const ToolInputEnd = Schema.Struct({
   id: ToolCallID,
   name: Schema.String,
   namespace: Schema.optional(Schema.String),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ToolInputEnd" })
 export type ToolInputEnd = Schema.Schema.Type<typeof ToolInputEnd>
 
@@ -260,7 +260,7 @@ export const ToolCall = Schema.Struct({
   namespace: Schema.optional(Schema.String),
   input: Schema.Unknown,
   providerExecuted: Schema.optional(Schema.Boolean),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ToolCall" })
 export type ToolCall = Schema.Schema.Type<typeof ToolCall>
 
@@ -272,7 +272,7 @@ export const ToolResult = Schema.Struct({
   result: ToolResultValue,
   output: Schema.optional(ToolOutput),
   providerExecuted: Schema.optional(Schema.Boolean),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ToolResult" })
 export type ToolResult = Schema.Schema.Type<typeof ToolResult>
 
@@ -290,7 +290,7 @@ export const StepFinish = Schema.Struct({
   index: Schema.Number,
   ...FinishDetails.fields,
   usage: Schema.optional(Usage),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.StepFinish" })
 export type StepFinish = Schema.Schema.Type<typeof StepFinish>
 
@@ -300,7 +300,7 @@ export const Finish = Schema.Struct({
   usage: Schema.optional(Usage),
   /** The final assistant message, set by `ai.stream` and `ai.loop`. */
   message: Schema.optional(AssistantMessage),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.Finish" })
 export type Finish = Schema.Schema.Type<typeof Finish>
 
@@ -308,7 +308,7 @@ export type Finish = Schema.Schema.Type<typeof Finish>
 export const MediaEvent = Schema.Struct({
   type: Schema.tag("media"),
   media: Media.AssetSchema,
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.Media" })
 export type MediaEvent = Schema.Schema.Type<typeof MediaEvent>
 
@@ -433,14 +433,14 @@ const responseUsage = (events: ReadonlyArray<StreamEvent>) =>
 interface ContentAssembly {
   readonly contentIndex: number
   readonly text: string
-  readonly providerMetadata?: ProviderMetadata
+  readonly native?: NativeMetadata
 }
 
 interface ToolInputAssembly {
   readonly name: string
   readonly namespace?: string
   readonly text: string
-  readonly providerMetadata?: ProviderMetadata
+  readonly native?: NativeMetadata
 }
 
 interface ResponseState {
@@ -485,8 +485,8 @@ const appendEvent = (state: ResponseState, event: StreamEvent): ResponseState =>
 type ContentKind = "text" | "reasoning"
 type AssistantPart = AssistantMessage["content"][number]
 
-const contentPart = (type: ContentKind, text: string, providerMetadata: ProviderMetadata | undefined): AssistantPart =>
-  providerMetadata === undefined ? { type, text } : { type, text, providerMetadata }
+const contentPart = (type: ContentKind, text: string, native: NativeMetadata | undefined): AssistantPart =>
+  native === undefined ? { type, text } : { type, text, native }
 
 const contentWith = (state: ResponseState, content: ReadonlyArray<AssistantPart>): ResponseState => ({
   ...state,
@@ -511,17 +511,12 @@ const withContentParts = (
   parts: Readonly<Record<string, ContentAssembly>>,
 ): ResponseState => (type === "text" ? { ...state, textParts: parts } : { ...state, reasoningParts: parts })
 
-const ensureContent = (
-  state: ResponseState,
-  type: ContentKind,
-  id: string,
-  providerMetadata?: ProviderMetadata,
-): ResponseState => {
+const ensureContent = (state: ResponseState, type: ContentKind, id: string, native?: NativeMetadata): ResponseState => {
   const parts = contentParts(state, type)
   if (parts[id]) return state
-  return withContentParts(appendContent(state, contentPart(type, "", providerMetadata)), type, {
+  return withContentParts(appendContent(state, contentPart(type, "", native)), type, {
     ...parts,
-    [id]: { contentIndex: state.message.content.length, text: "", providerMetadata },
+    [id]: { contentIndex: state.message.content.length, text: "", native },
   })
 }
 
@@ -530,38 +525,30 @@ const reduceContentDelta = (
   type: ContentKind,
   event: TextDelta | ReasoningDelta,
 ): ResponseState => {
-  const started = ensureContent(state, type, event.id, event.providerMetadata)
+  const started = ensureContent(state, type, event.id, event.native)
   const parts = contentParts(started, type)
   const current = parts[event.id]
   if (!current) return started
   const text = current.text + event.text
-  const providerMetadata = event.providerMetadata ?? current.providerMetadata
-  return withContentParts(
-    replaceContent(started, current.contentIndex, contentPart(type, text, providerMetadata)),
-    type,
-    {
-      ...parts,
-      [event.id]: { ...current, text, providerMetadata },
-    },
-  )
+  const native = event.native ?? current.native
+  return withContentParts(replaceContent(started, current.contentIndex, contentPart(type, text, native)), type, {
+    ...parts,
+    [event.id]: { ...current, text, native },
+  })
 }
 
 const reduceContentEnd = (state: ResponseState, type: ContentKind, event: TextEnd | ReasoningEnd): ResponseState => {
   // An end that carries the final text still counts when no start or delta came before it.
-  const started = event.text === undefined ? state : ensureContent(state, type, event.id, event.providerMetadata)
+  const started = event.text === undefined ? state : ensureContent(state, type, event.id, event.native)
   const parts = contentParts(started, type)
   const current = parts[event.id]
   if (!current) return started
   const text = event.text ?? current.text
-  const providerMetadata = event.providerMetadata ?? current.providerMetadata
-  return withContentParts(
-    replaceContent(started, current.contentIndex, contentPart(type, text, providerMetadata)),
-    type,
-    {
-      ...parts,
-      [event.id]: { ...current, text, providerMetadata },
-    },
-  )
+  const native = event.native ?? current.native
+  return withContentParts(replaceContent(started, current.contentIndex, contentPart(type, text, native)), type, {
+    ...parts,
+    [event.id]: { ...current, text, native },
+  })
 }
 
 const reduceToolInputStart = (state: ResponseState, event: ToolInputStart): ResponseState => ({
@@ -572,7 +559,7 @@ const reduceToolInputStart = (state: ResponseState, event: ToolInputStart): Resp
       name: event.name,
       namespace: event.namespace,
       text: "",
-      providerMetadata: event.providerMetadata,
+      native: event.native,
     },
   },
 })
@@ -595,7 +582,7 @@ const reduceToolInputEnd = (state: ResponseState, event: ToolInputEnd): Response
         ...current,
         name: event.name,
         namespace: event.namespace,
-        providerMetadata: event.providerMetadata ?? current.providerMetadata,
+        native: event.native ?? current.native,
       },
     },
   }
@@ -608,7 +595,7 @@ const toolCallContent = (event: ToolCall): AssistantPart =>
     namespace: event.namespace,
     input: event.input,
     ...(event.providerExecuted === undefined ? {} : { providerExecuted: event.providerExecuted }),
-    ...(event.providerMetadata === undefined ? {} : { providerMetadata: event.providerMetadata }),
+    ...(event.native === undefined ? {} : { native: event.native }),
   })
 
 const toolResultContent = (event: ToolResult): AssistantPart =>
@@ -618,7 +605,7 @@ const toolResultContent = (event: ToolResult): AssistantPart =>
     namespace: event.namespace,
     result: event.result,
     ...(event.providerExecuted === undefined ? {} : { providerExecuted: event.providerExecuted }),
-    ...(event.providerMetadata === undefined ? {} : { providerMetadata: event.providerMetadata }),
+    ...(event.native === undefined ? {} : { native: event.native }),
   })
 
 const reduceToolCall = (state: ResponseState, event: ToolCall): ResponseState => {
@@ -633,13 +620,13 @@ const reduceResponseState = (state: ResponseState, event: StreamEvent): Response
     case "compaction":
       return appendContent(next, event)
     case "text-start":
-      return ensureContent(next, "text", event.id, event.providerMetadata)
+      return ensureContent(next, "text", event.id, event.native)
     case "text-delta":
       return reduceContentDelta(next, "text", event)
     case "text-end":
       return reduceContentEnd(next, "text", event)
     case "reasoning-start":
-      return ensureContent(next, "reasoning", event.id, event.providerMetadata)
+      return ensureContent(next, "reasoning", event.id, event.native)
     case "reasoning-delta":
       return reduceContentDelta(next, "reasoning", event)
     case "reasoning-end":
@@ -661,9 +648,9 @@ const reduceResponseState = (state: ResponseState, event: StreamEvent): Response
     case "media":
       return appendContent(
         next,
-        event.providerMetadata === undefined
+        event.native === undefined
           ? { type: "media", media: event.media }
-          : { type: "media", media: event.media, providerMetadata: event.providerMetadata },
+          : { type: "media", media: event.media, native: event.native },
       )
     default:
       return next

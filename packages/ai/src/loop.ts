@@ -73,7 +73,7 @@ export const stepMessages = (
       name: item.call.name,
       namespace: item.call.namespace,
       result: results[i].result,
-      providerMetadata: item.call.providerMetadata,
+      native: item.call.native,
     }),
   ),
 ]
@@ -222,7 +222,7 @@ export function collect<E, R>(
               name: event.name,
               namespace: event.namespace,
               result: event.result,
-              providerMetadata: event.providerMetadata,
+              native: event.native,
             }),
           )
           return

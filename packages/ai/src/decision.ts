@@ -9,7 +9,7 @@ import {
   type TransportOptions,
   ModelID,
   ProviderID,
-  ProviderMetadata,
+  NativeMetadata,
   NativeOptions,
   Usage,
   type OpenString,
@@ -293,7 +293,7 @@ export interface DecisionRequestInput<
 export class DecisionResponse extends Schema.Class<DecisionResponse>("Decision.Response")({
   answers: Schema.Array(DecisionAnswer),
   usage: Schema.optional(Usage),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }) {}
 
 export type DecisionResponseFor<Questions extends DecisionQuestions> = Omit<DecisionResponse, "answers"> & {

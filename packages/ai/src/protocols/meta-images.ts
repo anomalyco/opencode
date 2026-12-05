@@ -134,9 +134,9 @@ const decodeResponse = Effect.fn("MetaImages.decodeResponse")(function* (
             inputTokens: decoded.usage.input_tokens,
             outputTokens: decoded.usage.output_tokens,
             totalTokens: decoded.usage.total_tokens,
-            providerMetadata: { meta: decoded.usage },
+            native: { meta: decoded.usage },
           }),
-    providerMetadata: { meta: { outputFormat: format } },
+    native: { meta: { outputFormat: format } },
   })
 })
 

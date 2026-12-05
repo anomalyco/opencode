@@ -99,7 +99,7 @@ const decodeResponse = Effect.fn("CloudflareWorkersAIImages.decodeResponse")(fun
   if (result.image === undefined) return yield* output.invalid(`${route.name} returned no image`)
   return new ImageResponse({
     images: [yield* MediaInput.decodedAsset(output.invalid, `${route.name} result`, result.image, undefined)],
-    providerMetadata: result.usage === undefined ? undefined : { "cloudflare-workers-ai": { usage: result.usage } },
+    native: result.usage === undefined ? undefined : { "cloudflare-workers-ai": { usage: result.usage } },
   })
 })
 

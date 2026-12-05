@@ -178,7 +178,7 @@ describe("freeform tools", () => {
           id: "call_1",
           name: "run",
           input: { code: 'ZZ"1\n' },
-          providerMetadata: { openai: { itemId: "ctc_1", custom: true } },
+          native: { openai: { itemId: "ctc_1", custom: true } },
         }),
       ])
       expect(response.finish.reason).toBe("tool-calls")
@@ -250,7 +250,7 @@ describe("freeform tools", () => {
             id: "call_1",
             name: "run",
             input: { code: "ZZ123" },
-            providerMetadata: { openai: metadata },
+            native: { openai: metadata },
           }),
         ]),
         Message.tool({ id: "call_1", name: "run", result: "ok" }),
@@ -374,7 +374,7 @@ describe("freeform tools", () => {
         expect.objectContaining({
           id: "call_1",
           input: INPUT,
-          providerMetadata: { openai: { itemId: "ctc_1", custom: true, header: LINE } },
+          native: { openai: { itemId: "ctc_1", custom: true, header: LINE } },
         }),
       ])
       const replay = (message: Message) =>

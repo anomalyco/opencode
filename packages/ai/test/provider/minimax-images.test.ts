@@ -70,7 +70,7 @@ describe("MiniMax Images", () => {
         url: "https://cdn.minimax.test/b.jpeg",
         expiresAt: 24 * 60 * 60 * 1000,
       })
-      expect(response.providerMetadata).toEqual({ minimax: { id: "trace-1", successCount: 2, failedCount: 0 } })
+      expect(response.native).toEqual({ minimax: { id: "trace-1", successCount: 2, failedCount: 0 } })
     }).pipe(
       Effect.provide(
         AI.layer.pipe(
