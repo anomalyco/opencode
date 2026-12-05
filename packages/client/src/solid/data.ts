@@ -143,8 +143,10 @@ type Store = {
     messageLoading: Record<string, boolean>
     pending: Record<string, SessionInboxInfo[]>
     permission: Record<string, PermissionRequest[]>
+    permissionEmpty: Record<string, true>
     // Pending forms keyed by owner: a session ID or the temporary "global" elicitation sentinel.
     form: Record<string, FormWithLocation[]>
+    formEmpty: Record<string, true>
   }
   project: {
     info: Record<string, Project>
@@ -178,6 +180,22 @@ function isCatalogEvent(type: string): type is CatalogEvent {
 
 function locationQuery(ref: LocationRef) {
   return { directory: ref.directory }
+}
+
+type AttentionItem = PermissionRequest | FormWithLocation
+type AttentionChanges<Item> = Map<string, Map<string, Item | undefined>>
+
+function recordAttentionChange<Item>(
+  snapshots: Set<AttentionChanges<Item>>,
+  sessionID: string,
+  id: string,
+  item: Item | undefined,
+) {
+  for (const changes of snapshots) {
+    const items = changes.get(sessionID) ?? new Map<string, Item | undefined>()
+    items.set(id, item)
+    changes.set(sessionID, items)
+  }
 }
 
 function optimisticFiles(files: SessionPromptInput["files"]) {
@@ -411,7 +429,9 @@ export function createData(config: CreateDataInput) {
       messageLoading: {},
       pending: {},
       permission: {},
+      permissionEmpty: {},
       form: {},
+      formEmpty: {},
     },
     project: {
       info: {},
@@ -443,36 +463,101 @@ export function createData(config: CreateDataInput) {
   // once settled.
   const jobUpdates = new Map<string, Map<string, JobInfo | undefined>>()
   const pendingUpdates = new Map<string, Map<string, SessionInboxInfo | SessionInbox.Delivery | undefined>>()
+  const permissionUpdates = new Set<AttentionChanges<PermissionRequest>>()
+  const formUpdates = new Set<AttentionChanges<FormWithLocation>>()
+  const attentionLocations = new Map<string, string>()
+
+  function attentionSnapshot<Item extends AttentionItem>(
+    current: Record<string, Item[]>,
+    items: readonly Item[],
+    changes: AttentionChanges<Item>,
+    directory: string,
+    started: number,
+  ) {
+    const grouped = new Map<string, Item[]>()
+    for (const item of items) {
+      const group = grouped.get(item.sessionID)
+      if (group) group.push(item)
+      else grouped.set(item.sessionID, [item])
+    }
+    const sessions = new Set([...Object.keys(current), ...grouped.keys()])
+    const result = new Map<string, Item[]>()
+    for (const id of sessions) {
+      if (id === "global" || store.session.missing[id] || (deletedAt.get(id) ?? 0) > started) continue
+      const owner = store.session.info[id]?.location.directory ?? attentionLocations.get(id)
+      if (owner !== undefined && owner !== directory) continue
+      if (!grouped.has(id) && owner !== directory) continue
+      const next = new Map((grouped.get(id) ?? []).map((item) => [item.id, item]))
+      // Live updates can arrive before an older HTTP snapshot.
+      changes.get(id)?.forEach((item, key) => {
+        if (item) next.set(key, item)
+        else next.delete(key)
+      })
+      if (next.size > 0) attentionLocations.set(id, directory)
+      result.set(id, [...next.values()])
+    }
+    return result
+  }
+
+  function publishAttention<Key extends "permission" | "form">(
+    key: Key,
+    sessionID: string,
+    items: Store["session"][Key][string],
+  ) {
+    setStore(
+      "session",
+      produce((draft) => {
+        const empty: Record<string, true> = draft[`${key}Empty`]
+        if (items.length) {
+          draft[key][sessionID] = items
+          delete empty[sessionID]
+        } else {
+          delete draft[key][sessionID]
+          empty[sessionID] = true
+        }
+      }),
+    )
+    if (items.length === 0 && !store.session.permission[sessionID] && !store.session.form[sessionID])
+      attentionLocations.delete(sessionID)
+  }
+
+  async function syncAttentionOwner(sessionID: string) {
+    const seen = new Set<string>()
+    let id: string | undefined = sessionID
+    while (id && !seen.has(id)) {
+      seen.add(id)
+      if (!store.session.info[id]) await result.session.sync(id)
+      id = store.session.info[id]?.parentID
+    }
+  }
 
   function setSessionActive(sessionID: string, status: DataSessionStatus) {
     activeUpdates?.set(sessionID, status)
-    setStore("session", "active", sessionID, status)
+    setStore("session", "active", sessionID, status === "running" ? status : undefined!)
   }
 
   function removePending(sessionID: string, inboxID?: string) {
     if (!inboxID) return
     pendingUpdates.get(sessionID)?.set(inboxID, undefined)
-    if (store.session.pending[sessionID]?.some((item) => item.id === inboxID))
-      setStore(
-        "session",
-        "pending",
-        sessionID,
-        (store.session.pending[sessionID] ?? []).filter((item) => item.id !== inboxID),
-      )
-  }
-
-  function removePermission(sessionID: string, requestID: string) {
-    const requests = store.session.permission[sessionID]
-    if (!requests?.some((request) => request.id === requestID)) return
+    const items = store.session.pending[sessionID]
+    if (!items?.some((item) => item.id === inboxID)) return
     setStore(
       "session",
-      "permission",
+      "pending",
       sessionID,
-      requests.filter((request) => request.id !== requestID),
+      items.length === 1 ? undefined! : items.filter((item) => item.id !== inboxID),
     )
   }
 
+  function removePermission(sessionID: string, requestID: string) {
+    recordAttentionChange(permissionUpdates, sessionID, requestID, undefined)
+    const requests = store.session.permission[sessionID]
+    if (!requests?.some((request) => request.id === requestID)) return
+    publishAttention("permission", sessionID, requests.filter((request) => request.id !== requestID))
+  }
+
   function removeForm(sessionID: string, formID: string, ref?: LocationRef) {
+    if (sessionID !== "global") recordAttentionChange(formUpdates, sessionID, formID, undefined)
     const forms = store.session.form[sessionID]
     if (!forms) return false
     const location = ref && locationKey(ref)
@@ -482,7 +567,8 @@ export function createData(config: CreateDataInput) {
       return !form.location || locationKey(form.location) !== location
     })
     if (next.length === forms.length) return false
-    setStore("session", "form", sessionID, next)
+    if (sessionID === "global") setStore("session", "form", sessionID, next)
+    else publishAttention("form", sessionID, next)
     return true
   }
 
@@ -815,6 +901,7 @@ export function createData(config: CreateDataInput) {
 
   function removeSession(sessionID: string) {
     activeUpdates?.set(sessionID, undefined)
+    attentionLocations.delete(sessionID)
     removeJobTree(sessionID)
     store.session.pending[sessionID]?.forEach((item) => outbox.delete(item.id))
     messageIndex.delete(sessionID)
@@ -836,7 +923,9 @@ export function createData(config: CreateDataInput) {
         delete draft.messageLoading[sessionID]
         delete draft.pending[sessionID]
         delete draft.permission[sessionID]
+        delete draft.permissionEmpty[sessionID]
         delete draft.form[sessionID]
+        delete draft.formEmpty[sessionID]
         for (const [rootID, family] of Object.entries(draft.family)) {
           const next = family.filter((id) => id !== sessionID)
           if (next.length === 0) delete draft.family[rootID]
@@ -859,7 +948,7 @@ export function createData(config: CreateDataInput) {
               // Lifecycle events received during hydration supersede the snapshot.
               const snapshot = new Map<string, DataSessionStatus>(Object.keys(active).map((id) => [id, "running"]))
               updates.forEach((status, id) => {
-                if (status === undefined) return snapshot.delete(id)
+                if (status !== "running") return snapshot.delete(id)
                 snapshot.set(id, status)
               })
               activeUpdates = undefined
@@ -1416,12 +1505,8 @@ export function createData(config: CreateDataInput) {
           setStore("session", "info", event.data.sessionID, "revert", undefined)
         }
         // The projector also deletes inbox items enqueued at or after the boundary without a cancel event.
-        setStore(
-          "session",
-          "pending",
-          event.data.sessionID,
-          (store.session.pending[event.data.sessionID] ?? []).filter((item) => item.id < event.data.to),
-        )
+        const pending = store.session.pending[event.data.sessionID]?.filter((item) => item.id < event.data.to)
+        setStore("session", "pending", event.data.sessionID, pending?.length ? pending : undefined!)
         message.update(event.data.sessionID, (draft, index) => {
           const position = draft.findIndex((item) => item.id >= event.data.to)
           if (position === -1) return
@@ -1490,6 +1575,8 @@ export function createData(config: CreateDataInput) {
         if (event.data.inputID) compacting.get(event.data.sessionID)?.observed.add(event.data.inputID)
         return
       case "permission.asked":
+        if (event.location) attentionLocations.set(event.data.sessionID, event.location.directory)
+        recordAttentionChange(permissionUpdates, event.data.sessionID, event.data.id, event.data)
         if (store.session.permission[event.data.sessionID]?.some((request) => request.id === event.data.id)) return
         setStore("session", "permission", event.data.sessionID, [
           ...(store.session.permission[event.data.sessionID] ?? []),
@@ -1564,6 +1651,10 @@ export function createData(config: CreateDataInput) {
         refreshLocation("vcs", result.location.vcs, location)
         break
       case "form.created":
+        if (event.data.form.sessionID !== "global") {
+          attentionLocations.set(event.data.form.sessionID, location.directory)
+          recordAttentionChange(formUpdates, event.data.form.sessionID, event.data.form.id, event.data.form)
+        }
         if (store.session.form[event.data.form.sessionID]?.some((form) => form.id === event.data.form.id)) break
         setStore("session", "form", event.data.form.sessionID, [
           ...(store.session.form[event.data.form.sessionID] ?? []),
@@ -1820,9 +1911,55 @@ export function createData(config: CreateDataInput) {
         return store.session.active[sessionID] ?? "idle"
       },
       active() {
-        return Object.entries(store.session.active).flatMap(([sessionID, status]) =>
-          status === "running" ? [sessionID] : [],
-        )
+        return Object.keys(store.session.active)
+      },
+      syncAttention(ref: LocationRef) {
+        return sync.run(`session.attention:${ref.directory}`, async () => {
+          const started = deletionEpoch
+          const permissions: AttentionChanges<PermissionRequest> = new Map()
+          const forms: AttentionChanges<FormWithLocation> = new Map()
+          permissionUpdates.add(permissions)
+          formUpdates.add(forms)
+          try {
+            const input = { location: locationQuery(ref) }
+            const [permission, form] = await Promise.allSettled([
+              api().permission.request.list(input),
+              api().form.list(input),
+            ])
+            const owners = new Set<string>()
+            batch(() => {
+              if (permission.status === "fulfilled") {
+                const response = permission.value
+                attentionSnapshot(
+                  store.session.permission,
+                  response.data,
+                  permissions,
+                  response.location.directory,
+                  started,
+                ).forEach((items, id) => {
+                  if (items.length) owners.add(id)
+                  publishAttention("permission", id, items)
+                })
+              }
+              if (form.status === "fulfilled") {
+                const response = form.value
+                attentionSnapshot(store.session.form, response.data, forms, response.location.directory, started).forEach(
+                  (items, id) => {
+                    if (items.length) owners.add(id)
+                    publishAttention("form", id, items)
+                  },
+                )
+              }
+            })
+            // A Location snapshot can include a grandchild before its session metadata is loaded.
+            owners.forEach((id) => refresh(() => syncAttentionOwner(id)))
+            if (permission.status === "rejected") throw permission.reason
+            if (form.status === "rejected") throw form.reason
+          } finally {
+            permissionUpdates.delete(permissions)
+            formUpdates.delete(forms)
+          }
+        })
       },
       // Inputs are the pending user and synthetic items; compactions are control items.
       input: {
@@ -1840,6 +1977,11 @@ export function createData(config: CreateDataInput) {
       pending: {
         list(sessionID: string) {
           return store.session.pending[sessionID] ?? []
+        },
+        sessions() {
+          return Object.keys(store.session.pending).filter((id) =>
+            store.session.pending[id].some((item) => item.type !== "synthetic"),
+          )
         },
         // An execution's idle boundary promotes every pending steer at once, so a steer only waits behind work
         // once the current execution has delivered input.
@@ -1893,7 +2035,7 @@ export function createData(config: CreateDataInput) {
               const dropped = result.session.input.list(sessionID).filter((id) => !listed.has(id))
               if (dropped.length > 0) stranded.set(sessionID, new Set([...(stranded.get(sessionID) ?? []), ...dropped]))
               batch(() => {
-                setStore("session", "pending", sessionID, reconcile(merged))
+                 setStore("session", "pending", sessionID, merged.length ? reconcile(merged) : undefined!)
                 merged.forEach(materializeInboxMessage)
               })
             } finally {
@@ -2295,19 +2437,17 @@ export function createData(config: CreateDataInput) {
       },
       permission: {
         list(sessionID: string) {
-          return store.session.permission[sessionID]
+          return store.session.permission[sessionID] ?? (store.session.permissionEmpty[sessionID] ? [] : undefined)
         },
         sessions() {
-          return Object.entries(store.session.permission).flatMap(([sessionID, requests]) =>
-            requests.length > 0 ? [sessionID] : [],
-          )
+          return Object.keys(store.session.permission)
         },
         sync(sessionID: string) {
           return sync.run(`session.permission:${sessionID}`, async () => {
             const started = deletionEpoch
             const list = await api().permission.list({ sessionID }).catch(evictMissing)
             if ((deletedAt.get(sessionID) ?? 0) > started) return
-            setStore("session", "permission", sessionID, list)
+            publishAttention("permission", sessionID, list)
           })
         },
         invalidate(sessionID: string) {
@@ -2325,15 +2465,13 @@ export function createData(config: CreateDataInput) {
       form: {
         list(sessionID: string, ref?: LocationRef) {
           const forms = store.session.form[sessionID]
-          if (sessionID !== "global") return forms
+          if (sessionID !== "global") return forms ?? (store.session.formEmpty[sessionID] ? [] : undefined)
           if (!ref) return
           const key = locationKey(ref)
           return forms?.filter((form) => form.location && locationKey(form.location) === key)
         },
         sessions() {
-          return Object.entries(store.session.form).flatMap(([sessionID, forms]) =>
-            sessionID !== "global" && forms.length > 0 ? [sessionID] : [],
-          )
+          return Object.keys(store.session.form).filter((id) => id !== "global")
         },
         sync(sessionID: string, ref?: LocationRef) {
           const key = `session.form:${sessionID}:${sessionID === "global" ? locationKey(ref ?? defaultLocation()) : ""}`
@@ -2357,7 +2495,7 @@ export function createData(config: CreateDataInput) {
             const started = deletionEpoch
             const list = await api().session.form.list({ sessionID }).catch(evictMissing)
             if ((deletedAt.get(sessionID) ?? 0) > started) return
-            setStore("session", "form", sessionID, list)
+            publishAttention("form", sessionID, list)
           })
         },
         invalidate(sessionID: string, ref?: LocationRef) {
