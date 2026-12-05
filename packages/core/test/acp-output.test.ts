@@ -1,12 +1,17 @@
 import { describe, expect, test } from "bun:test"
 import type { StreamEvent } from "@opencode/ai/effect"
-import { output, permissionRequest } from "../src/session/acp/output.js"
+import { output } from "../src/session/acp/output.js"
+import type { ToolCallUpdate } from "@agentclientprotocol/sdk"
+import { antigravityTools } from "../src/plugin/provider/antigravity/tools.js"
+
+const permissionRequest = (tool: ToolCallUpdate, cwd?: string) => antigravityTools.normalize(tool, cwd).permission
 
 describe("ACP output translation", () => {
   test("translates update_steps tool calls into native todowrite events", () => {
     const events: StreamEvent[] = []
     const controller = new AbortController()
     const turn = output(
+      antigravityTools,
       (event) => events.push(event),
       async () => false,
       () => {},
@@ -65,6 +70,7 @@ describe("ACP output translation", () => {
     const events: StreamEvent[] = []
     const controller = new AbortController()
     const turn = output(
+      antigravityTools,
       (event) => events.push(event),
       async () => false,
       () => {},
@@ -109,6 +115,7 @@ describe("ACP output translation", () => {
       []
     const controller = new AbortController()
     const turn = output(
+      antigravityTools,
       (event) => events.push(event),
       async () => false,
       () => {},
@@ -176,6 +183,7 @@ describe("ACP output translation", () => {
       []
     const controller = new AbortController()
     const turn = output(
+      antigravityTools,
       () => {},
       async () => false,
       () => {},
@@ -227,6 +235,7 @@ describe("ACP output translation", () => {
       []
     const controller = new AbortController()
     const turn = output(
+      antigravityTools,
       (event) => events.push(event),
       async () => false,
       () => {},
@@ -445,11 +454,11 @@ describe("ACP output translation", () => {
     const completed: Array<{ text: string }> = []
     const asked: string[] = []
     const turn = output(
+      antigravityTools,
       () => {},
-      async (request) => {
-        asked.push(request.toolCall.toolCallId)
-        if (request.toolCall.kind === "delete") return "unsupported"
-        return request.toolCall.toolCallId !== "deny-only-always"
+      async (_permission, tool) => {
+        asked.push(tool.toolCallId)
+        return tool.toolCallId !== "deny-only-always"
       },
       () => {},
       new AbortController().signal,
@@ -512,14 +521,15 @@ describe("ACP output translation", () => {
       status: "completed",
       rawOutput: { output: "denied" },
     })
-    expect(asked).toEqual(["run-once-and-always", "deny-only-always", "rm"])
+    expect(asked).toEqual(["run-once-and-always", "deny-only-always"])
     expect(completed.at(-1)?.text).toContain("no matching OpenCode permission")
   })
 
   test("inherits omitted permission fields but refuses targets inconsistent with the published call", async () => {
     const turn = output(
+      antigravityTools,
       () => {},
-      async (request) => (permissionRequest(request.toolCall, "/project") ? true : "unsupported"),
+      async () => true,
       () => {},
       new AbortController().signal,
       { cwd: "/project" },

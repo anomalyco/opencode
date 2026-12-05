@@ -20,6 +20,7 @@ import { createStreamEventPublisher } from "../runner/publish-stream-event.js"
 import type { SessionSchema } from "../schema.js"
 import { KV } from "../../kv.js"
 import { SessionStore } from "../store.js"
+import { antigravityTools } from "../../plugin/provider/antigravity/tools.js"
 import { connectAntigravity } from "../../plugin/provider/antigravity/connection.js"
 import { orderedWrites } from "./writes.js"
 import { checkpoint, content, fingerprint } from "./history.js"
@@ -315,12 +316,15 @@ export const make = Effect.gen(function* () {
                 const permissionSignal = AbortSignal.any([signal, permissionLifetime.signal])
                 const pendingPermissions = new Set<ReturnType<Client["requestPermission"]>>()
                 const turn = output(
+                  antigravityTools,
                   (event) => enqueue(publisher.publish(event)),
-                  async (request, id, signal) => {
+                  async (request, tool, id, signal) => {
                     await writes.drain()
                     return runEffect(
                       authorize(
-                        request.toolCall,
+                        request,
+                        tool,
+                        Provider.ID.antigravity,
                         {
                           sessionID: input.sessionID,
                           agent: input.agent,

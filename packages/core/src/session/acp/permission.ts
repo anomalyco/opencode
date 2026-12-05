@@ -10,12 +10,12 @@ import { ShellPermissions } from "../../shell/permissions.js"
 import { ShellSelect } from "../../shell/select.js"
 import { AbsolutePath } from "../../schema.js"
 import { SessionStore } from "../store.js"
-import { permissionRequest } from "./output.js"
+import type { ToolPermission } from "./tool.js"
 
 /**
- * Evaluates ACP permission requests emitted by Antigravity using OpenCode's native permission policy
- * (rules, external-directory approvals, and saved "always" answers). Operations that Antigravity executes
- * without requesting client permission remain governed by Antigravity's own permission and sandbox settings.
+ * Evaluates ACP permission requests emitted by the agent using OpenCode's native permission policy
+ * (rules, external-directory approvals, and saved "always" answers). Operations that the agent executes
+ * without requesting client permission remain governed by the agent's own permission and sandbox settings.
  */
 export const make = Effect.gen(function* () {
   const permission = yield* Permission.Service
@@ -25,21 +25,15 @@ export const make = Effect.gen(function* () {
   const agents = yield* Agent.Service
   const store = yield* SessionStore.Service
 
-  /** Fails when OpenCode rejects the request; "unsupported" when it maps to no OpenCode permission. */
+  /** Fails when OpenCode rejects the request. */
   return Effect.fn("SessionAcpPermission.authorize")(function* (
+    request: ToolPermission,
     tool: ToolCallUpdate,
+    backendID: string,
     context: FileAccess.Invocation,
     cwd: string,
   ) {
-    const request = permissionRequest(tool, cwd)
-    if (!request) {
-      yield* Effect.logWarning("ACP permission request has no OpenCode permission and was rejected", {
-        kind: tool.kind,
-        title: tool.title,
-      })
-      return "unsupported" as const
-    }
-    const metadata = { antigravity: true, title: tool.title, input: tool.rawInput }
+    const metadata = { [backendID]: true, title: tool.title, input: tool.rawInput }
     const base = { absolute: AbsolutePath.make(cwd), environment }
     const assert = (input: Omit<Permission.AssertInput, "sessionID" | "agent" | "source">) =>
       permission.assert({ ...input, ...Permission.invocation(context) }, { notifyOnInterrupt: true })
