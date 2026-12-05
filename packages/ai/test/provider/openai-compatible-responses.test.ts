@@ -449,6 +449,76 @@ describe("Open Responses-compatible route", () => {
     }),
   )
 
+  it.effect("streams reasoning_text.delta live when a server sends the reasoning content shape", () =>
+    Effect.gen(function* () {
+      const model = openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://vllm.test/v1" }).model("glm")
+      const text = "w0 w1 w2 "
+      const part = (text: string) => ({ type: "reasoning_text", text })
+      const response = yield* generateResponse(ai.request({ model, prompt: "Think." })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              {
+                type: "response.output_item.added",
+                output_index: 0,
+                item: { type: "reasoning", id: "rs_1", summary: [] },
+              },
+              {
+                type: "response.reasoning_part.added",
+                output_index: 0,
+                item_id: "rs_1",
+                content_index: 0,
+                part: part(""),
+              },
+              {
+                type: "response.reasoning_text.delta",
+                output_index: 0,
+                item_id: "rs_1",
+                content_index: 0,
+                delta: "w0 ",
+              },
+              {
+                type: "response.reasoning_text.delta",
+                output_index: 0,
+                item_id: "rs_1",
+                content_index: 0,
+                delta: "w1 ",
+              },
+              {
+                type: "response.reasoning_text.delta",
+                output_index: 0,
+                item_id: "rs_1",
+                content_index: 0,
+                delta: "w2 ",
+              },
+              { type: "response.reasoning_text.done", output_index: 0, item_id: "rs_1", content_index: 0, text },
+              {
+                type: "response.reasoning_part.done",
+                output_index: 0,
+                item_id: "rs_1",
+                content_index: 0,
+                part: part(text),
+              },
+              {
+                type: "response.output_item.done",
+                output_index: 0,
+                item: { type: "reasoning", id: "rs_1", summary: [], content: [part(text)] },
+              },
+              { type: "response.completed", response: { id: "resp_1" } },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.events.filter((event) => event.type === "reasoning-delta").map((event) => event.text)).toEqual([
+        "w0 ",
+        "w1 ",
+        "w2 ",
+      ])
+      expect(response.message.content).toMatchObject([{ type: "reasoning", text }])
+    }),
+  )
+
   it.effect("names the GitHub Copilot content filter that blocked a response", () =>
     Effect.gen(function* () {
       const model = openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://api.githubcopilot.test" }).model(
@@ -553,6 +623,7 @@ describe("Open Responses-compatible route", () => {
           { type: "response.reasoning.done", text: "Preserved" },
           { type: "response.reasoning_summary_text.delta", delta: "Preserved" },
           { type: "response.reasoning_summary_text.done", text: "Preserved" },
+          { type: "response.reasoning_text.delta", delta: "Preserved" },
           { type: "response.reasoning_text.done", text: "Preserved" },
         ],
       },
