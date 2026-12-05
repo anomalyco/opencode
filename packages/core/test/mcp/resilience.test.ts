@@ -4,10 +4,11 @@ import { describe, expect } from "bun:test"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { isRecord } from "@opencode/util/record"
 import { McpResilience } from "@opencode/core/mcp/resilience"
-import { Deferred, Effect, Fiber, Layer } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { fakeStdio } from "./fixture/fake-stdio"
 import { tmpdirScoped } from "../fixture/tmpdir"
+import { isRecord } from "@opencode/util/record"
 import { drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
@@ -419,4 +420,70 @@ describe("MCP reconnect", () => {
       expect(server.seen.initializations).toBe(2)
     }),
   )
+})
+
+describe("MCP session expiry", () => {
+  it.live("retries concurrent requests against one replacement session", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "legacy" })
+      const place = yield* (yield* world).open({ servers: { fixture: remote(server.url, { pool: false }) } })
+      yield* place.settled("fixture")
+      yield* server.restart()
+
+      const messages = ["one", "two", "three", "four"]
+      const results = yield* Effect.all(
+        messages.map((text) => place.mcp.callTool({ server: "fixture", name: "echo", args: { text } })),
+        { concurrency: "unbounded" },
+      )
+
+      expect(results.map((result) => result.content)).toEqual(messages.map((text) => [{ type: "text", text }]))
+      expect(server.seen.initializations).toBe(2)
+    }),
+  )
+
+  for (const disconnect of [false, true]) {
+    it.live(
+      disconnect
+        ? "disconnects a request retained during session recovery"
+        : "keeps an accepted request in flight during session recovery",
+      () =>
+        Effect.gen(function* () {
+          const server = yield* serve({ era: "legacy" })
+          const accepted = Promise.withResolvers<void>()
+          const release = Promise.withResolvers<void>()
+          let executions = 0
+          server.intercept(async (_request, body) => {
+            if (body?.method !== "tools/call" || !isRecord(body.params)) return
+            const args = body.params.arguments
+            if (!isRecord(args) || args.text !== "accepted") return
+            executions++
+            accepted.resolve()
+            await release.promise
+            return Response.json({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { content: [{ type: "text", text: "saved" }] },
+            })
+          })
+          yield* Effect.addFinalizer(() => Effect.sync(() => release.resolve()))
+
+          const place = yield* (yield* world).open({ servers: { fixture: remote(server.url, { pool: false }) } })
+          yield* place.settled("fixture")
+          const pending = yield* place.mcp
+            .callTool({ server: "fixture", name: "echo", args: { text: "accepted" } })
+            .pipe(Effect.exit, Effect.forkScoped({ startImmediately: true }))
+          yield* Effect.promise(() => accepted.promise)
+          yield* server.restart()
+          expect((yield* echo(place)).isError).toBe(false)
+          if (disconnect) yield* place.mcp.disconnect("fixture")
+          else release.resolve()
+          const original = yield* Fiber.join(pending).pipe(Effect.timeout("5 seconds"))
+
+          expect(Exit.isSuccess(original)).toBe(!disconnect)
+          if (Exit.isSuccess(original)) expect(original.value.content).toEqual([{ type: "text", text: "saved" }])
+          expect(executions).toBe(1)
+          expect(server.seen.initializations).toBe(2)
+        }),
+    )
+  }
 })
