@@ -159,6 +159,16 @@ function toolContent(content: ReadonlyArray<Tool.Content>): ToolCallContent[] {
 
 function toolTitle(toolName: string, input: ToolInput, fallback?: string) {
   if (isShell(toolName)) return stringValue(input.command) ?? stringValue(input.cmd) ?? fallback ?? toolName
+  const name = canonicalName(toolName)
+  if (name === "skill") {
+    const id = stringValue(input.id)?.trim()
+    if (id) return `Skill: ${id}`
+  }
+  if (name === "subagent") {
+    const agent = (stringValue(input.agent) ?? stringValue(input.subagent_type))?.trim()
+    const description = stringValue(input.description)?.trim()
+    if (agent) return description ? `Subagent: ${agent} — ${description}` : `Subagent: ${agent}`
+  }
   return fallback || toolName
 }
 

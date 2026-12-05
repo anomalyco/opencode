@@ -246,6 +246,59 @@ const rows: Row[] = [
     },
   },
   {
+    name: "titles a skill call with its trimmed skill ID",
+    events: live(toolStarted(root, "call_skill", "skill"), toolCalled(root, "call_skill", { id: "  unit-tests  " })),
+    expected: {
+      updates: [
+        { sessionUpdate: "tool_call", status: "pending", title: "skill" },
+        { sessionUpdate: "tool_call_update", status: "in_progress", title: "Skill: unit-tests" },
+      ],
+    },
+  },
+  {
+    name: "titles a subagent call with its trimmed agent and description",
+    events: live(
+      toolStarted(root, "call_subagent", "subagent"),
+      toolCalled(root, "call_subagent", { agent: "  explore  ", description: "  Find tests  " }),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "tool_call", status: "pending", title: "subagent" },
+        { sessionUpdate: "tool_call_update", status: "in_progress", title: "Subagent: explore — Find tests" },
+      ],
+    },
+  },
+  {
+    name: "titles a legacy task call without a blank description",
+    events: live(
+      toolStarted(root, "call_task", "task"),
+      toolCalled(root, "call_task", { subagent_type: "explore", description: "  " }),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "tool_call", status: "pending", title: "task" },
+        { sessionUpdate: "tool_call_update", status: "in_progress", title: "Subagent: explore" },
+      ],
+    },
+  },
+  {
+    name: "falls back to the tool name for blank skill IDs and subagent names",
+    events: live(
+      toolStarted(root, "call_skill", "skill"),
+      toolCalled(root, "call_skill", { id: "  " }),
+      toolStarted(root, "call_subagent", "subagent"),
+      toolCalled(root, "call_subagent", { agent: "  ", description: "Find tests" }),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "tool_call", status: "pending", title: "skill" },
+        { sessionUpdate: "tool_call_update", status: "in_progress", title: "skill" },
+        { sessionUpdate: "tool_call", status: "pending", title: "subagent" },
+        { sessionUpdate: "tool_call_update", status: "in_progress", title: "subagent" },
+      ],
+    },
+  },
+  {
     name: "fails a tool call with its partial content and error",
     events: live(
       toolStarted(root, "call_fail", "read"),
