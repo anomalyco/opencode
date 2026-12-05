@@ -1,6 +1,6 @@
 import { RGBA, SyntaxStyle, type NativeResourceOwner, type ThemeTokenStyle } from "@opentui/core"
 import type { ResolvedThemeTokens } from "./index.js"
-import { contrast } from "./v1-migrate-new-designs.js"
+import { contrast } from "./color.js"
 
 export function generateSyntax(theme: ResolvedThemeTokens, owner: NativeResourceOwner) {
   const step = 200
