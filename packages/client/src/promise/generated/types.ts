@@ -1164,6 +1164,8 @@ export type WebSearchProvider = { id: WebSearchID; name: string }
 
 export type UsageLimitsGo = { rolling: UsageLimitsMeter; weekly: UsageLimitsMeter; monthly: UsageLimitsMeter }
 
+export type ConfigCompactionBuffer = ConfigCompactionPercent | number
+
 export type ConfigModelCapabilities = {
   tools?: boolean
   freeform?: Array<ToolFreeformFormat>
@@ -2784,7 +2786,7 @@ export type ConfigEntry =
           auto?: boolean
           background?: boolean
           keep?: { tokens?: number }
-          buffer?: ConfigCompactionPercent | number
+          buffer?: ConfigCompactionBuffer
         }
         skills?: Array<string>
         commands?: {
@@ -5423,6 +5425,7 @@ export type ConfigShellsOutput = Array<ConfigShellOption>
 
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
+  readonly compaction?: { readonly buffer?: (string | number) | null } | undefined
   readonly agents?: { readonly title?: { readonly model?: string | null } } | undefined
 }
 

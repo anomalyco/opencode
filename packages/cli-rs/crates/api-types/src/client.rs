@@ -2351,6 +2351,9 @@ pub fn experimental_config_update(input: &ExperimentalConfigUpdateInput) -> Call
     if let Some(value) = &input.shell {
         call.field("shell", value);
     }
+    if let Some(value) = &input.compaction {
+        call.field("compaction", value);
+    }
     if let Some(value) = &input.agents {
         call.field("agents", value);
     }
@@ -3537,6 +3540,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "experimental.config.update" => Some((|| {
             Ok(experimental_config_update(&ExperimentalConfigUpdateInput {
                 shell: field(input, "shell")?,
+                compaction: field(input, "compaction")?,
                 agents: field(input, "agents")?,
             })
             .cast())

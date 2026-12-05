@@ -614,8 +614,11 @@ export const node = configured()
 
 function applyPatch(text: string, patch: Patch) {
   const withShell = patch.shell !== undefined ? editConfigJson(text, ["shell"], patch.shell ?? undefined) : text
-  if (patch.agents?.title?.model === undefined) return withShell
-  return applyTitleModelPatch(withShell, patch.agents.title.model)
+  const buffer = patch.compaction?.buffer
+  const withBuffer =
+    buffer !== undefined ? editConfigJson(withShell, ["compaction", "buffer"], buffer ?? undefined) : withShell
+  if (patch.agents?.title?.model === undefined) return withBuffer
+  return applyTitleModelPatch(withBuffer, patch.agents.title.model)
 }
 
 function applyTitleModelPatch(text: string, model: string | null) {
