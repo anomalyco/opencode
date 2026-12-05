@@ -76,9 +76,12 @@ The plugin skips registration where opencode cannot start local processes
 
 ## Turn Routing
 
-- A turn is one ACP prompt, not a sequence of opencode steps. When the selected model
-  belongs to the provider, the runner hands the turn to
-  `session/acp/turn.ts` instead of building a model request.
+- A turn is one ACP prompt. The Session Runner looks up the selected provider in an
+  internal, Location-scoped backend registry and dispatches through `session/acp/turn.ts`.
+  Antigravity is the only built-in descriptor. Its adapter supplies the command,
+  model lookup and selection, context-limit recording, and tool normalization.
+- The shared ACP connection supports agents with a fixed model and no model selector.
+  Antigravity's legacy model list and model-selection requirements live in its adapter.
 - Antigravity turns never enter opencode's LLM tool loop and are never wrapped as an
   AI SDK language model or an OpenAI-compatible endpoint.
 - Only an interactive user prompt can dispatch an ACP turn. Subagent sessions,
@@ -133,23 +136,31 @@ The plugin skips registration where opencode cannot start local processes
 
 ## Session Mapping and Recovery
 
-For each opencode session, the last ACP turn stores in the assistant's native metadata:
+For each OpenCode session and ACP backend, the last successful ACP turn stores in
+the assistant's native metadata:
 
-- the ACP session ID,
+- the backend identity and ACP session ID,
 - the sync cursor (the assistant message the agent's transcript ended on),
 - the fingerprint of the history before that turn,
 - the fingerprint of the reply content,
 - the working directory and whether the agent used the legacy model list.
 
-A separate KV entry (`antigravity:<session>`) remembers the latest mapping. It is not
-part of the transcript, so a rewind that deletes the latest turn invalidates the
-mapping instead of making an older checkpoint look current.
+A separate KV entry per backend and OpenCode session remembers the latest mapping.
+Antigravity retains the existing `antigravity:<session>` key and can read checkpoints
+written before backend identity was recorded. KV is outside the transcript, so
+rewinding does not make an older checkpoint look current. Switching ACP backends
+closes the previous connection without discarding its valid mapping. Session deletion
+clears all ACP mappings, including those for a backend that is no longer registered.
 
-Reuse requires: the transcript prefix still hashes to the saved prefix, the reply hash
-matches, and the KV cursor equals the checkpoint. Then the agent's session is resumed
-and only the turns it missed are sent. A different working directory, provider
-capability changes, a failed turn, a rewind, or a rejected resume forces a rebuild from
-history. Before dispatch, OpenCode invalidates the previous mapping. Only successful
+The assistant records its backend identity when it starts, and successful, failed,
+and interrupted turns retain it independently of the registry. This lets history
+conversion preserve external tool results as portable text after a backend is removed.
+
+Reuse requires the same backend and working directory, a matching transcript prefix
+and reply hash, and a KV cursor that matches the checkpoint. Then OpenCode resumes
+the agent's session and sends only the turns it missed. A different working directory,
+provider capability changes, a failed turn, a rewind, or a rejected resume forces a
+rebuild from history. Before dispatch, OpenCode invalidates the previous mapping. Only successful
 settlement replaces it, so an interrupted or crashed turn cannot make an older
 checkpoint resume a session that saw the failed prompt.
 
@@ -175,6 +186,8 @@ live in opencode's database, so an opencode restart can restore the same ACP ses
   - `fetch` with a URL asks for `webfetch` on that URL.
   - Everything else (delete, move, other) is rejected without asking, and the tool's
     result says the action has no matching opencode permission.
+- The adapter normalizes each permission request against the displayed tool call.
+  Changes to the published operation or its approval targets are rejected.
 - OpenCode owns persistent permission rules and only responds with `allow_once` or
   `reject_once` (never `allow_always` or `reject_always`). When no matching single-use
   option is offered, the request is cancelled (fail-closed).
@@ -200,7 +213,8 @@ live in opencode's database, so an opencode restart can restore the same ACP ses
 
 ## Lifecycle
 
-- One ACP child process per opencode session. Different sessions run independently.
+- One reusable ACP turn peer per OpenCode session, owned by a backend. Different
+  sessions run independently; catalog discovery and title generation use separate peers.
 - The process is closed after 10 idle minutes and after a turn failure or interrupt; the
   next turn restores or rebuilds as above.
 - Each connection or model-selection attempt has a 60 second cap, including on retry.
@@ -250,7 +264,7 @@ results, remote ACP session IDs, raw peer errors, or credentials.
   `agy acp` 1.5.24, `ask_question` falls back to plain chat text, and any unmapped
   permission requests fail closed (`cancelled`).
 - Default model selection (`Model.default()` and implicit agent/previous-model
-  fallback in `SessionRunnerModel`) excludes `antigravity` so subagents and
+  fallback in `SessionRunnerModel`) excludes registered ACP providers so subagents and
   non-interactive callers cannot accidentally select an ACP model; users select
   Antigravity explicitly on interactive sessions.
 
@@ -265,7 +279,8 @@ directions, mixed prompt/notice batches, history after native compaction, manual
 rejection, rewind after failure, a peer that exits and is resumed, permission allow
 and deny, permission cleanup after peer exit, streaming and cancellation, duplicate
 tool terminal updates, concurrent session isolation, session deletion, missing models,
-and ordinary provider turns. `packages/core/test/acp-history.test.ts` covers bounded
-history handoff. The real agent is verified separately: model discovery, switching
-between Gemini models in one ACP session, file edits, and restoring the same ACP
-session after an opencode restart.
+and ordinary provider turns. The same HTTP test switches from Antigravity to a
+fixed-model fixture and back. Both peers deliberately report the same remote session
+ID; their checkpoint cursors and restored state remain separate.
+`packages/core/test/acp-history.test.ts` covers bounded handoff and legacy checkpoints.
+Real-agent checks are separate from the synthetic backend test.
