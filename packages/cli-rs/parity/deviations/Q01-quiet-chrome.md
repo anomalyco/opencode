@@ -112,7 +112,9 @@ session only: the home screen and the prompt box are as with it off. Delete this
   (`packages/tui/src/config/keybind.ts:96`).
 - Rust, quiet: the toggle, the handle and Escape on the overlay keep the same value in the TUI's `layout` storage
   (below), which the sidebar reads before the config (`crates/tui/src/routes/session/sidebar.rs`, `setting`). The
-  config is left as it is. The palette says "Show sidebar" or "Hide sidebar".
+  config is left as it is. A later change of `session.sidebar`, from the settings dialog or the file, clears that
+  value, so the setting takes effect until the next toggle (`frame::follow_sidebar_setting`). The palette says "Show
+  sidebar" or "Hide sidebar".
 - Reason: a quick hide is not a permanent, global preference edit, and a title should say what the command will do.
 
 ## The sidebar floats from the indicator

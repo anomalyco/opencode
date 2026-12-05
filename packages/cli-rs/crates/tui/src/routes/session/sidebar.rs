@@ -24,6 +24,8 @@ struct Inner {
     /// Keep claims mounted only while the sidebar is visible.
     slots: RefCell<Vec<SlotMount>>,
     open: Cell<bool>,
+    /// `session.sidebar` as last seen; quiet, a change of it closes what the toggle opened.
+    configured: Cell<Option<SidebarSetting>>,
     /// The width the panel was last given.
     width: Cell<u16>,
     /// Floated by a click on the footer's indicator: an overlay at any width, which no layout state records.
@@ -91,6 +93,7 @@ pub fn mount(tui: &Tui, row: &View, session: &SessionID) -> Sidebar {
         footer,
         slots: RefCell::default(),
         open: Cell::new(false),
+        configured: Cell::new(crate::frame::configured_sidebar(tui)),
         floating: Cell::new(false),
         slider: Rc::default(),
         placed: Cell::new(Place::Hidden),
@@ -141,7 +144,14 @@ pub fn mount(tui: &Tui, row: &View, session: &SessionID) -> Sidebar {
         }
     });
     crate::frame::sidebar_mounted(tui, session, relay);
-    let settings = tui.settings.subscribe(bind!(inner, |inner, tui| inner.layout(tui)));
+    let settings = tui.settings.subscribe(bind!(inner, |inner, tui| {
+        // Quiet, the setting is the user's latest word over a toggle before it (`frame::follow_sidebar_setting`).
+        let configured = crate::frame::configured_sidebar(tui);
+        if inner.configured.replace(configured) != configured && quiet(tui) {
+            inner.open.set(false);
+        }
+        inner.layout(tui)
+    }));
     inner.layers.borrow_mut().push(settings);
     install_layers(tui, &inner);
     let sidebar = Sidebar { inner };
@@ -376,7 +386,7 @@ impl Inner {
         let value = if visible { "hide" } else { "auto" };
         // Quiet, showing and hiding is layout, kept beside the tabs' widths, not a config edit.
         if quiet(tui) {
-            crate::frame::save_layout(tui, LAYOUT, json!(value), None);
+            crate::frame::save_layout(tui, crate::frame::SIDEBAR_LAYOUT, json!(value), None);
         } else {
             crate::dialogs::settings::update(tui, move |draft| {
                 crate::dialogs::settings::set_path(draft, &["session", "sidebar"], json!(value));
@@ -395,17 +405,16 @@ impl Inner {
 }
 
 fn setting(tui: &Tui) -> SidebarSetting {
-    let stored = quiet(tui).then(|| crate::frame::layout_value(tui, LAYOUT)).and_then(|value| match value.as_str() {
-        Some("hide") => Some(SidebarSetting::Hide),
-        Some("auto") => Some(SidebarSetting::Auto),
-        _ => None,
-    });
-    let configured = || tui.config().info.session.as_ref().and_then(|session| session.sidebar);
-    stored.or_else(configured).unwrap_or(SidebarSetting::Auto)
+    let stored =
+        quiet(tui).then(|| crate::frame::layout_value(tui, crate::frame::SIDEBAR_LAYOUT)).and_then(|value| match value
+            .as_str()
+        {
+            Some("hide") => Some(SidebarSetting::Hide),
+            Some("auto") => Some(SidebarSetting::Auto),
+            _ => None,
+        });
+    stored.or_else(|| crate::frame::configured_sidebar(tui)).unwrap_or(SidebarSetting::Auto)
 }
-
-/// The `layout` key that holds `session.sidebar`'s value under `quiet-chrome`.
-const LAYOUT: &str = "sidebar";
 
 fn quiet(tui: &Tui) -> bool {
     tui.settings.experiment("quiet-chrome")

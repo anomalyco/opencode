@@ -6,7 +6,7 @@ pub mod slide;
 
 use std::sync::OnceLock;
 
-use opencode_local::cli_config::TabsLayout;
+use opencode_local::cli_config::{Sidebar, TabsLayout};
 use opencode_local::serial::Serial;
 use opencode_local::storage::Storage;
 use opencode_plugin::{SlotInput, SlotMount, slot};
@@ -28,6 +28,8 @@ pub struct Frame {
     sidebar_resize: Rc<PaneResize>,
     /// Tests and captures take the terminal to show frames whole, which a test terminal does not report.
     atomic_frames: Cell<bool>,
+    /// `session.sidebar` as last seen, so a change of it can be told from other config changes.
+    sidebar_config: Cell<Option<Sidebar>>,
     pub(crate) strip: Custom<strip::Strip>,
     main: View,
     /// The column under the routes that holds the `app` slot.
@@ -89,6 +91,7 @@ impl Frame {
             sidebar_edge,
             sidebar_resize,
             atomic_frames: Cell::new(false),
+            sidebar_config: Cell::default(),
             strip,
             main,
             column,
@@ -225,6 +228,8 @@ pub fn install(tui: &Rc<Tui>, shell: &View) {
     tui.app.on_resize(bind!(tui, |tui, _, _, _| refresh(&tui)));
     install_commands(tui);
     install_rail_command(tui);
+    tui.frame.sidebar_config.set(configured_sidebar(tui));
+    tui.settings.on_change(follow_sidebar_setting);
     refresh(tui);
 }
 
@@ -383,6 +388,25 @@ pub(crate) fn sidebar_placed(tui: &Tui, session: &SessionID, shown: bool, docked
     let Some(state) = tui.frame.session().filter(|state| state.session == *session) else { return };
     state.sidebar_place.set((shown, docked));
     sync_sidebar_edge(tui);
+}
+
+/// The `layout` key that holds `session.sidebar`'s value under `quiet-chrome`.
+pub(crate) const SIDEBAR_LAYOUT: &str = "sidebar";
+
+/// `session.sidebar` as the config holds it.
+pub(crate) fn configured_sidebar(tui: &Tui) -> Option<Sidebar> {
+    tui.config().info.session.as_ref().and_then(|session| session.sidebar)
+}
+
+/// A change of `session.sidebar` is the user's latest word on the sidebar: the shown state a quiet toggle kept in
+/// `layout` stops overriding it, until the next toggle.
+fn follow_sidebar_setting(tui: &Tui) {
+    let configured = configured_sidebar(tui);
+    if tui.frame.sidebar_config.replace(configured) == configured || layout_value(tui, SIDEBAR_LAYOUT).is_null() {
+        return;
+    }
+    save_layout(tui, SIDEBAR_LAYOUT, Value::Null, None);
+    relay_sidebar(tui, None);
 }
 
 /// What lays a session's sidebar out again (`None`), or shows or hides it (`Some(shown)`).
