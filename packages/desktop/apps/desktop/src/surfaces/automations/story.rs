@@ -60,6 +60,7 @@ fn sample_rows(now_ms: i64) -> Vec<AutomationInfo> {
             last_run_at: Some(now_ms - 10 * 60_000),
             last_outcome: Some(AutomationOutcome::Fired),
             last_output: Some("Deployment status: succeeded".into()),
+            running: false,
             time: AutomationTime { created: now_ms - 86_400_000, updated: now_ms - 60_000 },
         },
         AutomationInfo {
@@ -81,6 +82,7 @@ fn sample_rows(now_ms: i64) -> Vec<AutomationInfo> {
             last_run_at: Some(now_ms - 86_400_000),
             last_outcome: Some(AutomationOutcome::Fired),
             last_output: None,
+            running: false,
             time: AutomationTime { created: now_ms - 172_800_000, updated: now_ms - 120_000 },
         },
         AutomationInfo {
@@ -99,6 +101,7 @@ fn sample_rows(now_ms: i64) -> Vec<AutomationInfo> {
             last_run_at: Some(now_ms - 3_600_000),
             last_outcome: Some(AutomationOutcome::Fired),
             last_output: Some("Exit code: 0\n42 pass, 0 fail".into()),
+            running: false,
             time: AutomationTime { created: now_ms - 259_200_000, updated: now_ms - 180_000 },
         },
         AutomationInfo {
@@ -120,6 +123,7 @@ fn sample_rows(now_ms: i64) -> Vec<AutomationInfo> {
             last_run_at: Some(now_ms - 4 * 3_600_000),
             last_outcome: Some(AutomationOutcome::Fired),
             last_output: None,
+            running: false,
             time: AutomationTime { created: now_ms - 172_800_000, updated: now_ms - 150_000 },
         },
         AutomationInfo {
@@ -138,6 +142,7 @@ fn sample_rows(now_ms: i64) -> Vec<AutomationInfo> {
             last_run_at: Some(now_ms - 30 * 60_000),
             last_outcome: Some(AutomationOutcome::Failed),
             last_output: Some("Exit code: 1".into()),
+            running: false,
             time: AutomationTime { created: now_ms - 259_200_000, updated: now_ms - 200_000 },
         },
         AutomationInfo {
@@ -159,6 +164,7 @@ fn sample_rows(now_ms: i64) -> Vec<AutomationInfo> {
             last_run_at: None,
             last_outcome: None,
             last_output: None,
+            running: false,
             time: AutomationTime { created: now_ms - 345_600_000, updated: now_ms - 240_000 },
         },
         AutomationInfo {
@@ -177,6 +183,7 @@ fn sample_rows(now_ms: i64) -> Vec<AutomationInfo> {
             last_run_at: Some(now_ms - 432_000_000),
             last_outcome: Some(AutomationOutcome::Expired),
             last_output: None,
+            running: false,
             time: AutomationTime { created: now_ms - 518_400_000, updated: now_ms - 432_000_000 },
         },
     ]

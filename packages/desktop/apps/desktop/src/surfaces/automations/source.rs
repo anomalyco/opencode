@@ -14,6 +14,7 @@ use crate::{App, Route};
 use super::format::{compare_automations, trigger_label};
 use super::{AUTOMATIONS, DeleteModal};
 
+const RUNNING_INTERVAL_SECS: f64 = 1.0;
 const OPEN_INTERVAL_SECS: f64 = 5.0;
 const BG_INTERVAL_SECS: f64 = 30.0;
 
@@ -213,6 +214,16 @@ pub fn selected_entry(s: &App, filtered: &[Entry]) -> Option<Entry> {
 pub fn multi_project(all: &[Entry]) -> bool {
     let set: HashSet<&str> = all.iter().map(|e| e.project_name.as_str()).collect();
     set.len() > 1
+}
+
+/// Whether `entry` is currently running (reported by the server or triggered via `Run now` before
+/// the server's next list response arrives, `packages/app/src/automations/model.ts`, `opencode#68521`).
+pub fn is_running(s: &App, entry: &Entry) -> bool {
+    entry.row.running
+        || matches!(
+            &s.kernel.slots.get(&AUTOMATIONS).mutate,
+            MutatePhase::Pending { key, op: Operation::Run } if *key == entry.key
+        )
 }
 
 pub fn is_loading(s: &App) -> bool {
@@ -470,7 +481,16 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         return changed;
     }
     let listed = crate::servers::runtime::listed();
-    let interval = if open { OPEN_INTERVAL_SECS } else { BG_INTERVAL_SECS };
+    // Poll faster while a run is in progress so its output appears soon after it finishes (`opencode#68521`).
+    let interval_for = |srv: &ServerState| -> f64 {
+        if open && srv.rows.iter().any(|r| r.running) {
+            RUNNING_INTERVAL_SECS
+        } else if open {
+            OPEN_INTERVAL_SECS
+        } else {
+            BG_INTERVAL_SECS
+        }
+    };
     let active_dir = match &*s.route {
         Route::Session { id, .. } => s.session(id).map(|i| i.directory.clone()),
         Route::Draft(_) => Some(s.draft_dir().to_owned()),
@@ -499,6 +519,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 
     let is_due = |srv: &ServerState| -> bool {
         let offered = srv.commands.values().any(|c| *c == CmdOffer::Offered);
+        let interval = interval_for(srv);
         match srv.phase {
             FetchPhase::Idle => true,
             FetchPhase::Loaded { last_at } if (!srv.rows.is_empty() || offered) && now - last_at >= interval => true,
@@ -632,6 +653,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         .values()
         .filter_map(|srv| {
             let offered = srv.commands.values().any(|c| *c == CmdOffer::Offered);
+            let interval = interval_for(srv);
             match srv.phase {
                 FetchPhase::Loaded { last_at } if !srv.rows.is_empty() || offered => Some(last_at + interval),
                 FetchPhase::Failed { last_at } if offered => Some(last_at + interval),

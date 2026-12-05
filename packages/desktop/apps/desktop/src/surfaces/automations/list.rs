@@ -62,7 +62,8 @@ pub(super) fn pane(s: &App, p: &Pal, viewport: El, filtered: &[Entry], selected:
         if open {
             for entry in items {
                 let is_selected = selected.is_some_and(|cur| cur.key == entry.key);
-                section = section.child(list_row(p, entry, is_selected));
+                let running = super::source::is_running(s, entry);
+                section = section.child(list_row(p, entry, running, is_selected));
             }
         }
         content = content.child(section);
@@ -119,17 +120,20 @@ fn row_dot(info: &opencode_kit::model::AutomationInfo) -> Option<(bool, &'static
     None
 }
 
-fn list_row(p: &Pal, entry: &Entry, selected: bool) -> El {
+fn list_row(p: &Pal, entry: &Entry, running: bool, selected: bool) -> El {
     let info = &entry.row;
     let key = entry.key.clone();
     let dot = row_dot(info);
     let icon_color = if selected { p.icon } else { p.icon_muted };
     let ring = if selected { p.layer3 } else { p.bg_base };
-    let mut glyph_box = row()
-        .size(16.0, 16.0)
-        .center()
-        .child(icon(action_icon(&info.action), 16.0).color(icon_color).group_color(p.icon));
-    if let Some((danger, tip)) = dot {
+    let mut glyph_box = row().size(16.0, 16.0).center().child(if running {
+        rune_kit::Loader::new().size(14.0).build(opencode_ui::palette::kit(p))
+    } else {
+        icon(action_icon(&info.action), 16.0).color(icon_color).group_color(p.icon)
+    });
+    if !running
+        && let Some((danger, tip)) = dot
+    {
         let fill = if danger { p.danger } else { p.success };
         glyph_box = glyph_box.child(
             el().pin(None, Some(-1.0), Some(-2.0), None)
@@ -150,9 +154,13 @@ fn list_row(p: &Pal, entry: &Entry, selected: bool) -> El {
         .child(text(info.name.clone()).font(ROW_TITLE).color(name_ink).group_color(p.text).w_full().truncate().dir(Direction::Auto))
         .child(text(entry.trigger.clone()).font(ROW_SUB).color(sub_ink).w_full().truncate().dir(Direction::Auto));
 
-    let label = match dot {
-        Some((_, note)) => format!("{}, {note}", info.name),
-        None => info.name.clone(),
+    let label = if running {
+        format!("{}, {}", info.name, t!("automations.status.running"))
+    } else {
+        match dot {
+            Some((_, note)) => format!("{}, {note}", info.name),
+            None => info.name.clone(),
+        }
     };
     row()
         .key(format!("auto-row-{}", info.id))

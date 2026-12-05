@@ -28,13 +28,14 @@ pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, context: &[String]) -> 
     let info = &entry.row;
     let failed = info.last_outcome == Some(AutomationOutcome::Failed) && info.status != AutomationStatus::Done;
     let busy = !matches!(s.kernel.slots.get(&AUTOMATIONS).mutate, MutatePhase::Idle);
+    let running = source::is_running(s, entry);
 
     let mut article = col()
         .key("auto-detail-article")
         .role("article")
         .w_full()
         .gap(28.0)
-        .child(header(p, entry, context, failed, busy));
+        .child(header(p, entry, context, failed, busy, running));
 
     if failed {
         article = article.child(failure_card(s, p, entry, busy));
@@ -78,13 +79,19 @@ pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, context: &[String]) -> 
     article.child(footer_meta(s, p, entry))
 }
 
-fn header(p: &Pal, entry: &Entry, context: &[String], failed: bool, busy: bool) -> El {
+fn header(p: &Pal, entry: &Entry, context: &[String], failed: bool, busy: bool, running: bool) -> El {
     let info = &entry.row;
     let is_event = matches!(info.trigger, AutomationTrigger::Event { .. });
     let live = info.status == AutomationStatus::Active && is_event;
     let expired = info.status == AutomationStatus::Done && info.last_outcome == Some(AutomationOutcome::Expired);
 
-    let status_el = if failed {
+    let status_el = if running {
+        row()
+            .gap(6.0)
+            .center_y()
+            .child(rune_kit::Loader::new().size(12.0).build(kit(p)))
+            .child(text(t!("automations.status.running")).font(BODY).color(p.text))
+    } else if failed {
         status_pill(p.danger, true, text(t!("automations.note.failed")).font(BODY).color(p.danger))
     } else if expired && let Some(at) = info.expires {
         let template = t!("automations.endedOn", date = SLOT);
@@ -146,15 +153,25 @@ fn header(p: &Pal, entry: &Entry, context: &[String], failed: bool, busy: bool) 
     let mut actions = row().key("auto-detail-actions").gap(8.0).center_y();
     // Event watches run only when their event arrives (`packages/app/src/automations/view.tsx`).
     if info.status == AutomationStatus::Active && !matches!(info.trigger, AutomationTrigger::Event { .. }) {
-        let target = entry.clone();
-        actions = actions.child(
-            button(t!("automations.action.runNow"), ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .disabled(busy)
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| source::mutate(s, &target, Operation::Run, tx))
-                .build(kit(p))
-                .key("auto-run-now"),
-        );
+        if running {
+            actions = actions.child(
+                button(t!("automations.action.running"), ButtonVariant::Loading)
+                    .control_size(ControlSize::Small)
+                    .leading(rune_kit::Loader::new().size(14.0).build(kit(p)))
+                    .build(kit(p))
+                    .key("auto-run-now"),
+            );
+        } else {
+            let target = entry.clone();
+            actions = actions.child(
+                button(t!("automations.action.runNow"), ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .disabled(busy)
+                    .on_press_tx(move |s: &mut App, tx: &mut Tx| source::mutate(s, &target, Operation::Run, tx))
+                    .build(kit(p))
+                    .key("auto-run-now"),
+            );
+        }
     }
     if info.status != AutomationStatus::Done {
         let paused = info.status == AutomationStatus::Paused;

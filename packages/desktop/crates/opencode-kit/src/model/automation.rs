@@ -104,6 +104,8 @@ pub struct AutomationInfo {
     pub last_run_at: Option<i64>,
     pub last_outcome: Option<AutomationOutcome>,
     pub last_output: Option<String>,
+    /// True while a shell command or code run is in progress on the server (`opencode#68521`).
+    pub running: bool,
     pub time: AutomationTime,
 }
 
@@ -146,6 +148,7 @@ pub fn parse_automation(v: &Value) -> Option<AutomationInfo> {
         last_run_at: v.get("lastRunAt").and_then(Value::as_i64),
         last_outcome: v.get("lastOutcome").and_then(Value::as_str).and_then(AutomationOutcome::parse),
         last_output: v.get("lastOutput").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
+        running: v.get("running").and_then(Value::as_bool).unwrap_or(false),
         time,
     })
 }
