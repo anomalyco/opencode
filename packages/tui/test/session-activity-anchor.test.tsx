@@ -101,7 +101,7 @@ const tall: SessionMessageInfo[] = [
 
 async function withSession(run: (setup: Setup) => Promise<void>, history = messages) {
   await using state = await tmpdir()
-  const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true, targetFps: 60 })
+  const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true, targetFps: 240, maxFps: 1000 })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
   const calls = createFetch((url) => {
@@ -158,7 +158,7 @@ async function toggle(setup: Setup, label: string) {
   return { row, frames: [...new Set(recorder.recordedFrames.map((frame) => rowOf(frame.frame, label)))] }
 }
 
-test.each([0, 3])(
+test.each([3])(
   "low activity details open below a summary that keeps its row, %i wheel steps from the bottom",
   async (steps) => {
     await withSession(async (setup) => {

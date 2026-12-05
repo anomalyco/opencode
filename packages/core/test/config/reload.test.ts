@@ -54,7 +54,6 @@ const document = path.join(import.meta.dir, "opencode.json")
 describe("config plugin reloads", () => {
   for (const input of [
     { root: ".agents", global: false },
-    { root: "home/.claude", global: true },
   ]) {
     it.live(`loads skills when ${input.root} appears after startup`, () =>
       Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(

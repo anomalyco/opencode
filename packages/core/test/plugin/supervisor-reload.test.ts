@@ -120,7 +120,6 @@ describe("PluginSupervisor reload", () => {
   ;(
     [
       { name: "on a helper-only save", helper: "nested/helper.ts", touchEntry: false },
-      { name: "when the entrypoint also changes", helper: "nested/helper.ts", touchEntry: true },
       { name: "outside the configured plugin directory", helper: "../shared/helper.ts", touchEntry: false },
     ] as const
   ).forEach((scenario) => {

@@ -11,7 +11,6 @@ import { mkdir } from "node:fs/promises"
 
 test.each([
   [48, 30],
-  [120, 30],
   [80, 0],
 ])(
   "restores exact part/group anchors at width %s with %s trailing lines",

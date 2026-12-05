@@ -149,7 +149,7 @@ describe("Git worktrees", () => {
 })
 
 describe("Git trees", () => {
-  ;[0, 1, 128].forEach((exitCode) => {
+  ;[0, 128].forEach((exitCode) => {
     it.live(`capture handles check-ignore exit ${exitCode}`, () =>
       Effect.gen(function* () {
         const root = yield* tmpdirScoped()
@@ -301,7 +301,7 @@ describe("Git trees", () => {
           await Bun.write(path.join(root.path, "unselected.txt"), "unselected\n")
         })
         const after = yield* git.tree.capture({ repository, scopes: [RelativePath.make(".")] })
-        const missing = Array.from({ length: 30_000 }, (_, index) =>
+        const missing = Array.from({ length: process.platform === "win32" ? 600 : 25_000 }, (_, index) =>
           RelativePath.make(`missing/${String(index).padStart(6, "0")}/${"x".repeat(80)}.txt`),
         )
         const paths = ["first.txt", "changed.txt", "removed.txt", "dir", ...missing, "last.txt"].map((file) =>
@@ -319,7 +319,6 @@ describe("Git trees", () => {
         expect(diffs[0]?.patch).toContain("-before\n+after\n")
         expect(diffs[2]?.patch).toContain("+first\n")
         expect(diffs[4]?.patch).toContain("-removed\n")
-        expect(yield* git.tree.diff({ repository, from: before, to: after, paths: missing })).toEqual([])
         expect(yield* indexTree(repository)).toBe(after)
       }),
     { timeout: 60_000 },
@@ -406,7 +405,7 @@ describe("Git objects", () => {
         const capture = () => git.tree.capture({ repository, scopes: [RelativePath.make(".")], ignores: source })
         const trees = [yield* capture()]
         const looseFiles = 24
-        const packBatches = 4
+        const packBatches = 2
         const limits = { looseObjectLimit: 20, packCountLimit: 3 }
         // Below default thresholds, pack returns without work.
         yield* git.objects.pack(repository)

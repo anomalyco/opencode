@@ -143,7 +143,7 @@ function stored(projectID: Project.ID) {
   )
 }
 
-describe("Worktree", () => {
+describe.concurrent("Worktree", () => {
   projectIt.live("tracks canonical and linked worktrees when a project resolves", () =>
     Effect.gen(function* () {
       const root = yield* tmpdirScoped()

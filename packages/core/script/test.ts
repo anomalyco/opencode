@@ -77,7 +77,7 @@ if (singleProcess) {
     .filter((file) => !file.startsWith("node_modules/") && !file.startsWith("dist/") && !file.includes("/node_modules/"))
     .sort()
 
-  const shardCount = files.length >= 8 ? 2 : 1
+  const shardCount = files.length >= 100 ? 3 : files.length >= 8 ? 2 : 1
   const shards = Array.from({ length: shardCount }, (_, index) =>
     files.filter((_, fileIndex) => fileIndex % shardCount === index),
   ).filter((shard) => shard.length > 0)

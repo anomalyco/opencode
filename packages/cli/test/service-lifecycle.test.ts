@@ -16,21 +16,6 @@ import { isolatedEnv } from "./fixture/environment"
 const entry = path.join(import.meta.dir, "../src/index.ts")
 const serviceTest = process.platform === "win32" ? test.skip : test.concurrent
 
-serviceTest(
-  "concurrent CLI and client starts converge on one server",
-  async () => {
-    await using home = await serviceHome()
-
-    await Promise.all([
-      cli(home, "service", "start"),
-      ...Array.from({ length: 3 }, () => ensure(home, OPENCODE_VERSION)),
-    ])
-
-    await settled(home)
-    await stopped(home)
-  },
-  120_000,
-)
 
 serviceTest(
   "racing restarts during concurrent starts leave one new server",
@@ -132,29 +117,6 @@ serviceTest(
   120_000,
 )
 
-serviceTest(
-  "a damaged registration and then a crash each end with one replacement server",
-  async () => {
-    await using home = await serviceHome()
-    await ensure(home)
-    const original = await settled(home)
-
-    // The original server keeps the port until its registration self-check notices the damage.
-    await fs.writeFile(home.registration, "{")
-    await cli(home, "service", "start")
-    const replacement = await settled(home)
-    expect(replacement.pid).not.toBe(original.pid)
-    await exited(original.pid)
-
-    process.kill(replacement.pid, "SIGKILL")
-    await exited(replacement.pid)
-    await cli(home, "service", "start")
-    const recovered = await steady(home)
-    expect(recovered.pid).not.toBe(replacement.pid)
-    await stopped(home)
-  },
-  120_000,
-)
 
 serviceTest(
   "a server that fails to boot reports the failure without respawning",

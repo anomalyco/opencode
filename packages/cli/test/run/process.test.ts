@@ -84,7 +84,7 @@ function spawnRun(
   })
 }
 
-test("run sends the message as typed with regular file attachments", async () => {
+test.concurrent("run sends the message as typed with regular file attachments", async () => {
   await using directory = await tmpdir()
   const file = path.join(directory.path, "context.txt")
   const link = path.join(directory.path, "linked.txt")
@@ -112,7 +112,7 @@ test("run sends the message as typed with regular file attachments", async () =>
   }
 }, 30_000)
 
-const posix = test.skipIf(process.platform === "win32")
+const posix = process.platform === "win32" ? test.skip : test.concurrent
 
 // Windows has no POSIX FIFO filesystem nodes.
 posix(

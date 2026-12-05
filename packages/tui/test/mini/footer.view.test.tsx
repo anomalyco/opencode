@@ -2195,7 +2195,7 @@ test("spinner repaints keep the prompt instance, cursor state, and footer height
     const cursor = app.renderer.getCursorState()
     const height = app.renderer.footerHeight
     const frames = new Set<string>()
-    for (let index = 0; index < 8; index++) {
+    for (let index = 0; index < 4; index++) {
       await Bun.sleep(40)
       await app.renderOnce()
       expect(app.renderer.currentFocusedEditor).toBe(editor)

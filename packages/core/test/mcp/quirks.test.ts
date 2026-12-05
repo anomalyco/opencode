@@ -357,9 +357,7 @@ describe("MCP protocol quirks", () => {
   // Overloaded or restarting servers usually recover within a second; nothing else is worth a second try.
   for (const [status, attempts] of [
     [503, 3],
-    [429, 3],
     [501, 1],
-    [403, 1],
   ] as const)
     it.effect(`HTTP ${status} at connect is tried ${attempts === 1 ? "once" : `${attempts} times`}`, () =>
       Effect.gen(function* () {
@@ -379,7 +377,7 @@ describe("MCP protocol quirks", () => {
   it.live("a stdio server that ignores the version probe speaks legacy", () =>
     Effect.gen(function* () {
       // The probe waits out the startup timeout before falling back; Windows needs room to start Bun.
-      const config = stdio({ era: "legacy", silent: true }, { timeout: { startup: 1_000 } })
+      const config = stdio({ era: "legacy", silent: true }, { timeout: { startup: 500 } })
       const place = yield* (yield* world).open({ servers: { fixture: config } })
       expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
     }),

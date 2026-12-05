@@ -33,6 +33,10 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("VideoGen
 }) {}
 
 const INTERVAL = Duration.seconds(5)
+
+export const PollInterval = Context.Reference<Duration.Input>("@opencode/VideoGeneration/PollInterval", {
+  defaultValue: () => INTERVAL,
+})
 const DEADLINE = Duration.hours(2)
 /** How long a finished job's record is kept. Its videos are blobs, which stay until they're deleted. */
 const RETENTION = Duration.hours(24)
@@ -131,6 +135,7 @@ const layer = Layer.effect(
     const base = Location.Ref.make({ directory: AbsolutePath.make(global.config) })
     const checks = yield* FiberMap.make<VideoID>()
     const wake = yield* Queue.dropping<void>(1)
+    const pollInterval = yield* PollInterval
 
     const load = (id: VideoID) =>
       kv
@@ -302,12 +307,10 @@ const layer = Layer.effect(
     // counts as not leading, so two servers never poll at once; losing the lease stops this server's checks.
     const tick = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
-      let nextExpiry = Number.POSITIVE_INFINITY
       const running = (yield* Effect.forEach(yield* KV.scanAll(kv, PREFIX, 500), (row) => {
         const id = Option.getOrUndefined(decodeID(row.key.slice(PREFIX.length)))
         const job = Option.getOrUndefined(decode(row.value))
         if (!job || expired(job, now)) return kv.remove(row.key).pipe(Effect.as([]))
-        nextExpiry = Math.min(nextExpiry, expiresAt(job))
         return Effect.succeed(id && job.status === "running" ? [{ id, job }] : [])
       })).flat()
       const leading =
@@ -317,23 +320,18 @@ const layer = Layer.effect(
             Effect.logWarning("video leader claim failed", { cause }).pipe(Effect.as(false)),
           ),
         ))
-      if (!leading) {
-        yield* FiberMap.clear(checks)
-        if (running.length > 0) return INTERVAL
-        return Number.isFinite(nextExpiry) ? Duration.millis(Math.max(1, nextExpiry - now)) : RETENTION
-      }
+      if (!leading) return yield* FiberMap.clear(checks)
       yield* Effect.forEach(
         running,
         (entry) =>
           FiberMap.run(checks, entry.id, check(entry.id, entry.job, now).pipe(Effect.ignore), { onlyIfMissing: true }),
         { discard: true },
       )
-      return INTERVAL
     })
     yield* Effect.forever(
       tick.pipe(
-        Effect.catchCause((cause) => Effect.logError("Video job check failed", cause).pipe(Effect.as(INTERVAL))),
-        Effect.flatMap((delay) => Effect.raceFirst(Effect.sleep(delay), Queue.take(wake).pipe(Effect.asVoid))),
+        Effect.ignoreCause({ log: "Error", message: "Video job check failed" }),
+        Effect.andThen(Effect.raceFirst(Effect.sleep(pollInterval), Queue.take(wake).pipe(Effect.asVoid))),
       ),
     ).pipe(Effect.forkScoped)
 
@@ -342,13 +340,9 @@ const layer = Layer.effect(
 )
 
 // A job that never recorded finishing is treated as finished at its deadline.
-function expiresAt(job: Job) {
-  const finished = job.status === "running" ? job.created + Duration.toMillis(DEADLINE) : job.finished
-  return finished + Duration.toMillis(RETENTION)
-}
-
 function expired(job: Job, now: number) {
-  return expiresAt(job) <= now
+  const finished = job.status === "running" ? job.created + Duration.toMillis(DEADLINE) : job.finished
+  return finished + Duration.toMillis(RETENTION) <= now
 }
 
 /** Videos are stored as blobs, which need a local disk that Durable Objects don't have. */

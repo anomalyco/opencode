@@ -102,7 +102,7 @@ const provider = (input: Partial<VcsDefinition> = {}) =>
     ...input,
   }) satisfies VcsDefinition
 
-describe("Vcs", () => {
+describe.concurrent("Vcs", () => {
   it.live("routes initialization through the requested provider before a repository exists", () =>
     withTmp((directory) =>
       Effect.gen(function* () {

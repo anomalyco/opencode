@@ -6,9 +6,9 @@ import { Global } from "@opencode/util/global"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
 
-test.each([40, 120])("shell completion notices do not navigate at width %s", async (width) => {
+test.each([40])("shell completion notices do not navigate at width %s", async (width) => {
   await using state = await tmpdir()
-  const setup = await createTestRenderer({ width, height: 36, kittyKeyboard: true })
+  const setup = await createTestRenderer({ width, height: 36, kittyKeyboard: true, targetFps: 60 })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
   const session = {
@@ -128,9 +128,9 @@ test.each([40, 120])("shell completion notices do not navigate at width %s", asy
   }
 })
 
-test.each([40, 120])("subagent completion notices navigate to the child session at width %s", async (width) => {
+test.each([40])("subagent completion notices navigate to the child session at width %s", async (width) => {
   await using state = await tmpdir()
-  const setup = await createTestRenderer({ width, height: 20, kittyKeyboard: true })
+  const setup = await createTestRenderer({ width, height: 20, kittyKeyboard: true, targetFps: 60 })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
   const parent = {

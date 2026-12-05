@@ -21,7 +21,7 @@ function watch(progress: () => number, settled: number) {
 test("springs progress to its target", async () => {
   const state = createRoot((dispose) => {
     const [target, setTarget] = createSignal(0)
-    const progress = useSpring(target, { visualDuration: 0.3, bounce: 0 })
+    const progress = useSpring(target, { visualDuration: 0.05, bounce: 0 })
 
     return { dispose, progress, setTarget, ...watch(progress, 1) }
   })
@@ -49,7 +49,7 @@ test("new spring options replace the running spring", async () => {
   expect(state.progress()).toBeLessThan(0.5)
 
   // The old four-second spring would still be far from its target after a second.
-  state.setDuration(0.1)
+  state.setDuration(0.02)
   await Promise.race([state.settled, Bun.sleep(1000)])
 
   expect(state.progress()).toBe(1)

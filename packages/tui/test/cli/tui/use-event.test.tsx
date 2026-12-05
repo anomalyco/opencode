@@ -71,7 +71,7 @@ async function mount(reconnect?: (signal: AbortSignal) => Promise<{ api: OpenCod
         />
       </ClientProvider>
     </TestTuiContexts>
-  ))
+  ), { targetFps: 240, maxFps: 1000 })
 
   await ready
   return { app, events, emit: events.emit, client, seen, directories }
@@ -263,7 +263,7 @@ describe("useEvent", () => {
           throw new Error("resolved event stream did not retry immediately")
         }),
       ])
-      await Bun.sleep(200)
+      await Bun.sleep(100)
       expect(calls).toBe(2)
     } finally {
       app.renderer.destroy()

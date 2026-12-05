@@ -21,7 +21,7 @@ async function cli(args: string[]) {
   return { stdout, stderr, exitCode }
 }
 
-describe("mini command", () => {
+describe.concurrent("mini command", () => {
   test("uses piped stdin as the initial prompt", () => {
     expect(mergeInteractiveInput("from stdin", undefined)).toBe("from stdin")
     expect(mergeInteractiveInput("from stdin", "from flag")).toBe("from stdin\nfrom flag")

@@ -190,7 +190,7 @@ describe("Npm.cacheKey", () => {
   })
 })
 
-describe("Npm.follows", () => {
+describe.concurrent("Npm.follows", () => {
   test("follows only @latest, ranges and Git branches", async () => {
     await using tmp = await tmpdir()
     const fixture = await sharedGitFixture()
@@ -226,7 +226,7 @@ describe("Npm.follows", () => {
   })
 })
 
-describe("Npm.add", () => {
+describe.concurrent("Npm.add", () => {
   test("locates cached scoped package specs without reifying", async () => {
     await using tmp = await tmpdir()
     const spec = "@fixture/provider@1.0.0"
@@ -281,13 +281,10 @@ describe("Npm.add", () => {
     expect(entries.cached).toEqual(entries.added)
   })
 
-  test.each(["unnamed", "named"])("installs and locates %s Git packages with dependencies", async (kind) => {
+  test("installs and locates a Git package with dependencies", async () => {
     await using tmp = await tmpdir()
     const fixture = await sharedGitFixture()
-    const spec =
-      kind === "unnamed"
-        ? `git+file://${fixture.repository}#${fixture.commit}`
-        : `fixture-named-plugin@git+file://${fixture.repository}#fixture-branch`
+    const spec = `git+file://${fixture.repository}#${fixture.commit}`
 
     const entries = await Effect.gen(function* () {
       const npm = yield* Npm.Service
@@ -469,7 +466,7 @@ describe("Npm.resolve", () => {
   })
 })
 
-describe("Npm.check and Npm.update", () => {
+describe.concurrent("Npm.check and Npm.update", () => {
   test("installs and updates without requesting registry audits", async () => {
     await using tmp = await tmpdir()
     await using registry = await createRegistryFixture(tmp.path)

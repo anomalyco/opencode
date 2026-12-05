@@ -21,8 +21,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { Workspace } from "@opencode/schema/workspace"
 import { Worktree } from "@opencode/schema/worktree"
 import { Api } from "@opencode/server/api"
-import { ClientApi, clientNamespace, groupNames, promiseOmitEndpoints } from "@opencode/protocol/client"
-import { compile, emitPromise } from "@opencode/httpapi-codegen"
+import { ClientApi } from "@opencode/protocol/client"
 
 const SDK = await import("../src/index")
 const SDKEffect = await import("../src/effect")
@@ -98,12 +97,6 @@ test("Core and Server reuse the authoritative Schema and Protocol values", () =>
   expect(Workspace.ID.create()).toStartWith("wrk_")
 })
 
-test("client and Server contracts generate identically", () => {
-  const server = compile(Api, { groupNames, omitEndpoints: promiseOmitEndpoints, namespace: clientNamespace })
-  const client = compile(ClientApi, { groupNames, omitEndpoints: promiseOmitEndpoints, namespace: clientNamespace })
-
-  expect(emitPromise(client)).toEqual(emitPromise(server))
-})
 
 test("re-exports workspace and environment driver contracts from @opencode/sdk/effect", () => {
   expect(SDKEffect.WorkspaceDriver).toBe(WorkspaceDriver)

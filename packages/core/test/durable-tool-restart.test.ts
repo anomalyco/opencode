@@ -1546,7 +1546,7 @@ describe("Code Mode scripts across a graceful restart", () => {
         })
         const [finished] = (yield* resumed.list({ parentID: session.id })).data
         expect(CodeModeAgents.isClosedWorker(finished!.id, finished!.metadata)).toBe(true)
-        yield* Effect.sleep(100)
+        yield* Effect.sleep(25)
         expect(yield* codeModeNotices(resumed, session.id)).toHaveLength(1)
       }),
     30_000,
@@ -1653,7 +1653,7 @@ describe("Code Mode scripts across a graceful restart", () => {
         ])
         const [finished] = (yield* resumed.list({ parentID: session.id })).data
         expect(CodeModeAgents.isClosedWorker(finished!.id, finished!.metadata)).toBe(true)
-        yield* Effect.sleep(100)
+        yield* Effect.sleep(25)
         expect(yield* codeModeNotices(resumed, session.id)).toHaveLength(1)
       }),
     30_000,
@@ -1866,7 +1866,7 @@ describe("Code Mode scripts across a graceful restart", () => {
         // The wait has read the interim turn by now. Without waiting for the child's job it closes the child here,
         // cancelling the script that is still running.
         yield* sessions.wait(child.id).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
-        yield* Effect.sleep(250)
+        yield* Effect.sleep(25)
         expect(tool.cancels).toEqual([])
         yield* Deferred.succeed(gate, undefined)
         yield* waitFor(() => Effect.map(codeModeNotices(resumed, session.id), (notices) => notices.length > 0))
