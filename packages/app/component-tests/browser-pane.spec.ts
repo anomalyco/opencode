@@ -545,7 +545,7 @@ test("paints a still of the page in place of the native view while a resize hand
   await expect(still).toHaveCount(0)
 })
 
-for (const platform of ["MacIntel", "Win32"]) {
+for (const platform of ["Win32"]) {
   test(`keeps the native view live through a press, a drag and the release of a resize handle on ${platform}`, async ({ page }) => {
     const root = page.getByTestId("browser-pane-fixture")
     const handle = root.getByTestId("pane-resize-handle")

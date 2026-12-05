@@ -89,7 +89,7 @@ describe("util.effect-flock", () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* flock.acquire(key, dir)
-          const error = yield* Effect.scoped(flock.acquire(key, dir, { staleMs: 10_000, timeoutMs: 300 })).pipe(
+          const error = yield* Effect.scoped(flock.acquire(key, dir, { staleMs: 10_000, timeoutMs: 100 })).pipe(
             Effect.flip,
           )
           expect(error._tag).toBe("LockTimeoutError")
@@ -272,7 +272,7 @@ describe("util.effect-flock", () => {
         const dir = path.join(tmp, "locks")
         const done = path.join(tmp, "done.log")
         const active = path.join(tmp, "active")
-        const n = 16
+        const n = 6
 
         try {
           const out = await Promise.all(

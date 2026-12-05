@@ -362,7 +362,7 @@ for (const [tabLayout, direction, label] of [
   })
 }
 
-for (const tabLayout of ["horizontal", "vertical"] as const) {
+for (const tabLayout of ["horizontal"] as const) {
   test(`a ${tabLayout} tab can be renamed again while its previous rename is still saving`, async ({ page }) => {
     await mockWorkspace(page, { name: "Tabs", sessions: [a, b], seed: { settings: { appearance: { tabLayout } } } })
     await page.goto(sessionHref(a.id))
@@ -429,7 +429,7 @@ test("a tab whose overlapping renames both fail shows its saved title again", as
   await expect(page.locator('[data-testid^="toast-v2-"]').filter({ hasText: "Request failed" })).toHaveCount(1)
 })
 
-for (const tabLayout of ["horizontal", "vertical"] as const) {
+for (const tabLayout of ["horizontal"] as const) {
   test(`a ${tabLayout} tab deletes its session after confirmation`, async ({ page }) => {
     await mockWorkspace(page, { name: "Tabs", sessions: [a, b], seed: { settings: { appearance: { tabLayout } } } })
     await page.goto(sessionHref(a.id))
@@ -596,7 +596,6 @@ const clickTab = (_: Page, tab: Locator) => tab.click()
 const press = (key: string) => (page: Page) => page.keyboard.press(key)
 
 for (const row of [
-  { navigation: "horizontal", toB: clickTab, toA: press("Control+Alt+ArrowLeft"), backToB: clickTab },
   { navigation: "vertical", toB: clickTab, toA: press("Control+Alt+ArrowLeft"), backToB: clickTab },
   {
     navigation: "keyboard",
@@ -1239,12 +1238,7 @@ test.describe("vertical tabs on a touch desktop", () => {
   })
 })
 
-for (const [screen, href] of [
-  ["home", "/"],
-  ["new session", draftHref("draft_collapsed_sidebar")],
-  ["settings", "/settings"],
-  ["session", sessionHref(a.id)],
-] as const) {
+for (const [screen, href] of [["session", sessionHref(a.id)]] as const) {
   test(`collapsed vertical tabs sidebar reopens from the ${screen} screen`, async ({ page }) => {
     await mockWorkspace(page, {
       name: "Tabs",

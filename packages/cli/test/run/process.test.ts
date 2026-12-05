@@ -158,7 +158,7 @@ posix(
     const child = spawnRun(fake.server.url.toString(), directory.path, ["hello"], "pipe")
     try {
       await fake.prompted
-      await Bun.sleep(200)
+      await Bun.sleep(50)
       child.kill("SIGTERM")
       expect(await child.exited).toBe(143)
       expect(fake.requests.some((item) => item.path === "/api/session/ses_1/interrupt")).toBe(true)
@@ -233,7 +233,7 @@ posix(
   async () => {
     await using directory = await tmpdir()
     const fake = await serve(directory.path)
-    const command = `(sleep 4; echo slow context) | ${opencode.map((part) => `"${part}"`).join(" ")} run --server ${fake.server.url} review`
+    const command = `(sleep 2; echo slow context) | ${opencode.map((part) => `"${part}"`).join(" ")} run --server ${fake.server.url} review`
     const child = Bun.spawn(["sh", "-c", command], {
       cwd: directory.path,
       env: isolatedEnv(directory.path),

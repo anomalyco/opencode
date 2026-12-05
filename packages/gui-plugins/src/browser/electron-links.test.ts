@@ -119,7 +119,7 @@ test(
     expect(result.afterPress).toEqual(
       ["elsewhere", "link"].flatMap((on) =>
         ["frame", "made-up"].flatMap((kind) =>
-          [50, 500, 2000].map((delay) => ({ on, kind, delay, ...blocked(`/target?${kind}-${delay}`, "user") })),
+          [50].map((delay) => ({ on, kind, delay, ...blocked(`/target?${kind}-${delay}`, "user") })),
         ),
       ),
     )

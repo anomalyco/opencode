@@ -11,6 +11,9 @@ export async function createAppFixture(
   input: {
     width?: number
     height?: number
+    targetFps?: number
+    maxFps?: number
+    reconnectDelay?: number
     state?: string
     config?: Config.Info
     args?: TuiInput["args"]
@@ -27,6 +30,8 @@ export async function createAppFixture(
       width: input.width ?? 100,
       height: input.height ?? 30,
       kittyKeyboard: true,
+      targetFps: input.targetFps ?? 60,
+      ...(input.maxFps === undefined ? {} : { maxFps: input.maxFps }),
     }))
   if (!input.setup) await setup.renderer.setupTerminal()
   setup.renderer.start()
@@ -59,6 +64,7 @@ export async function createAppFixture(
       packages: { prepare: async () => ({ directory: "" }) },
       terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
       args: input.args ?? {},
+      reconnectDelay: input.reconnectDelay,
       log: () => {},
     }).pipe(
       Effect.provide(

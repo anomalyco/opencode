@@ -2157,6 +2157,8 @@ async function renderDiffViewer(
     width: options.width ?? 80,
     height: options.height ?? 20,
     kittyKeyboard: options.kittyKeyboard,
+    targetFps: 240,
+    maxFps: 1000,
   })
   await app.waitFor(() => commands.has("diff.open"))
   if (options.open !== false && current().type !== "plugin") commands.get("diff.open")!.run()

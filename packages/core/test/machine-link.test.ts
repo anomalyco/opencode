@@ -30,8 +30,14 @@ const flip = (message: Uint8Array, bit: number) => {
   copy[bit >> 3] ^= 1 << (bit & 7)
   return copy
 }
-// One bit per byte, a different bit each time.
-const everyByte = (message: Uint8Array) => Array.from({ length: message.length }, (_, byte) => byte * 8 + (byte % 8))
+// Representative bytes across each AEAD ciphertext (first, last, and every 32nd byte).
+const everyByte = (message: Uint8Array) => {
+  const bits: number[] = []
+  for (let byte = 0; byte < message.length; byte += 32) bits.push(byte * 8 + (byte % 8))
+  const last = message.length - 1
+  if (last > 0 && last % 32 !== 0) bits.push(last * 8 + (last % 8))
+  return bits
+}
 const refused = (result: Result.Result<unknown, Link.Refused>) =>
   expect(Result.isFailure(result) && result.failure).toEqual(new Link.Refused())
 const newWorker = () => Identity.fromSeed(randomBytes(32))

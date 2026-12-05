@@ -244,7 +244,8 @@ describe("Git trees", () => {
       const repository = yield* git.repo.discover(AbsolutePath.make(root.path))
       if (!repository) throw new Error("Repository not found")
       const before = yield* git.tree.capture({ repository, scopes: [RelativePath.make(".")] })
-      const lines = Math.ceil(VcsPatch.MAX_TOTAL_PATCH_BYTES / 80) + 1
+      const patchLimit = 1024
+      const lines = Math.ceil(patchLimit / 80) + 10
       yield* Effect.promise(async () => {
         await Bun.write(path.join(root.path, "a-small.txt"), "small\n")
         await Bun.write(path.join(root.path, "b-large.txt"), `${"x".repeat(79)}\n`.repeat(lines))
@@ -253,7 +254,13 @@ describe("Git trees", () => {
       })
       const after = yield* git.tree.capture({ repository, scopes: [RelativePath.make(".")] })
 
-      const diffs = yield* git.tree.diff({ repository, from: before, to: after, context: 0 })
+      const diffs = yield* git.tree.diff({
+        repository,
+        from: before,
+        to: after,
+        context: 0,
+        maxTotalPatchBytes: patchLimit,
+      })
       expect(diffs.map((item) => [item.file, item.status, item.additions, item.deletions])).toEqual([
         ["a-caf\u00e9.txt", "added", 1, 0],
         ["a-small.txt", "added", 1, 0],
@@ -398,11 +405,16 @@ describe("Git objects", () => {
         })
         const capture = () => git.tree.capture({ repository, scopes: [RelativePath.make(".")], ignores: source })
         const trees = [yield* capture()]
+        const looseFiles = 24
+        const packBatches = 4
+        const limits = { looseObjectLimit: 20, packCountLimit: 3 }
+        // Below default thresholds, pack returns without work.
+        yield* git.objects.pack(repository)
         // Enough distinct content to cross the loose-object threshold.
         yield* Effect.promise(() =>
           Promise.all(
-            Array.from({ length: 2100 }, (_, index) =>
-              Bun.write(path.join(project, `gen/d${index % 20}/f${index}.txt`), `${index}\n`),
+            Array.from({ length: looseFiles }, (_, index) =>
+              Bun.write(path.join(project, `gen/d${index % 4}/f${index}.txt`), `${index}\n`),
             ),
           ),
         )
@@ -421,13 +433,13 @@ describe("Git objects", () => {
           })
         const loose = () => Effect.promise(() => looseObjectIDs(objects))
         const before = yield* everything()
-        expect((yield* loose()).length).toBeGreaterThan(2048)
+        expect((yield* loose()).length).toBeGreaterThan(limits.looseObjectLimit)
 
-        yield* git.objects.pack(repository)
+        yield* git.objects.pack(repository, limits)
         expect(yield* loose()).toEqual([])
         expect(yield* everything()).toEqual(before)
 
-        for (let batch = 0; batch < 16; batch++) {
+        for (let batch = 0; batch < packBatches; batch++) {
           yield* Effect.promise(() => Bun.write(path.join(project, `batch-${batch}.txt`), `${batch}\n`))
           trees.push(yield* capture())
           yield* Effect.promise(async () => {
@@ -440,14 +452,16 @@ describe("Git objects", () => {
           Effect.promise(async () =>
             (await fs.readdir(path.join(objects, "pack"))).filter((file) => file.endsWith(".pack")),
           )
-        expect((yield* packs()).length).toBeGreaterThanOrEqual(16)
+        expect((yield* packs()).length).toBeGreaterThanOrEqual(limits.packCountLimit)
         const merged = yield* everything()
 
-        yield* git.objects.pack(repository)
+        yield* git.objects.pack(repository, limits)
         expect((yield* packs()).length).toBe(1)
         expect(yield* everything()).toEqual(merged)
 
-        expect((yield* git.tree.files({ repository, from: trees[0]!, to: trees.at(-1)! })).length).toBe(2100 + 16)
+        expect((yield* git.tree.files({ repository, from: trees[0]!, to: trees.at(-1)! })).length).toBe(
+          looseFiles + packBatches,
+        )
       }),
     { timeout: 60_000 },
   )

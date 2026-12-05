@@ -803,7 +803,7 @@ test("reconnects the event stream and resyncs active data", async () => {
 
   const app = await testRender(() => (
     <TestTuiContexts>
-      <ClientProvider api={createApi(calls.fetch)}>
+      <ClientProvider api={createApi(calls.fetch)} reconnectDelay={10}>
         <ProjectProvider>
           <DataProvider>
             <Probe />
@@ -2411,7 +2411,7 @@ test("reconciles active session permissions when the event stream reconnects", a
 
   const app = await testRender(() => (
     <TestTuiContexts>
-      <ClientProvider api={createApi(fetch.fetch)}>
+      <ClientProvider api={createApi(fetch.fetch)} reconnectDelay={10}>
         <ProjectProvider>
           <DataProvider>
             <Probe />
@@ -2801,7 +2801,7 @@ test("reconciles active session forms when the event stream reconnects", async (
 
   const app = await testRender(() => (
     <TestTuiContexts>
-      <ClientProvider api={createApi(fetch.fetch)}>
+      <ClientProvider api={createApi(fetch.fetch)} reconnectDelay={10}>
         <ProjectProvider>
           <DataProvider>
             <Probe />

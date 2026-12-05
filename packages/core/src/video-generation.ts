@@ -15,7 +15,7 @@ import { Model } from "@opencode/schema/model"
 import { makeGlobalNode, Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Clock, Context, Duration, Effect, Fiber, FiberMap, Layer, Option, Schedule, Schema } from "effect"
+import { Clock, Context, Duration, Effect, Fiber, FiberMap, Layer, Option, Queue, Schedule, Schema } from "effect"
 import { BlobStore } from "./blob-store.js"
 import { Database } from "./database/database.js"
 import { Generate } from "./generate.js"
@@ -130,6 +130,7 @@ const layer = Layer.effect(
     // The same base-config Location the generate routes use.
     const base = Location.Ref.make({ directory: AbsolutePath.make(global.config) })
     const checks = yield* FiberMap.make<VideoID>()
+    const wake = yield* Queue.dropping<void>(1)
 
     const load = (id: VideoID) =>
       kv
@@ -253,6 +254,7 @@ const layer = Layer.effect(
             ...(options?.name === undefined ? {} : { name: options.name }),
           }),
         )
+        Queue.offerUnsafe(wake, undefined)
         return { id, status: "running" } as const
       })
       // Runs in the server's scope, so a client that disconnects can't interrupt a paid submission midway.
@@ -300,10 +302,12 @@ const layer = Layer.effect(
     // counts as not leading, so two servers never poll at once; losing the lease stops this server's checks.
     const tick = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
+      let nextExpiry = Number.POSITIVE_INFINITY
       const running = (yield* Effect.forEach(yield* KV.scanAll(kv, PREFIX, 500), (row) => {
         const id = Option.getOrUndefined(decodeID(row.key.slice(PREFIX.length)))
         const job = Option.getOrUndefined(decode(row.value))
         if (!job || expired(job, now)) return kv.remove(row.key).pipe(Effect.as([]))
+        nextExpiry = Math.min(nextExpiry, expiresAt(job))
         return Effect.succeed(id && job.status === "running" ? [{ id, job }] : [])
       })).flat()
       const leading =
@@ -313,28 +317,38 @@ const layer = Layer.effect(
             Effect.logWarning("video leader claim failed", { cause }).pipe(Effect.as(false)),
           ),
         ))
-      if (!leading) return yield* FiberMap.clear(checks)
+      if (!leading) {
+        yield* FiberMap.clear(checks)
+        if (running.length > 0) return INTERVAL
+        return Number.isFinite(nextExpiry) ? Duration.millis(Math.max(1, nextExpiry - now)) : RETENTION
+      }
       yield* Effect.forEach(
         running,
         (entry) =>
           FiberMap.run(checks, entry.id, check(entry.id, entry.job, now).pipe(Effect.ignore), { onlyIfMissing: true }),
         { discard: true },
       )
+      return INTERVAL
     })
-    yield* tick.pipe(
-      Effect.ignoreCause({ log: "Error", message: "Video job check failed" }),
-      Effect.repeat(Schedule.spaced(INTERVAL)),
-      Effect.forkScoped,
-    )
+    yield* Effect.forever(
+      tick.pipe(
+        Effect.catchCause((cause) => Effect.logError("Video job check failed", cause).pipe(Effect.as(INTERVAL))),
+        Effect.flatMap((delay) => Effect.raceFirst(Effect.sleep(delay), Queue.take(wake).pipe(Effect.asVoid))),
+      ),
+    ).pipe(Effect.forkScoped)
 
     return Service.of({ start, get, wait, cancel })
   }),
 )
 
 // A job that never recorded finishing is treated as finished at its deadline.
-function expired(job: Job, now: number) {
+function expiresAt(job: Job) {
   const finished = job.status === "running" ? job.created + Duration.toMillis(DEADLINE) : job.finished
-  return finished + Duration.toMillis(RETENTION) <= now
+  return finished + Duration.toMillis(RETENTION)
+}
+
+function expired(job: Job, now: number) {
+  return expiresAt(job) <= now
 }
 
 /** Videos are stored as blobs, which need a local disk that Durable Objects don't have. */

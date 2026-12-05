@@ -226,7 +226,7 @@ const eventuallyOnClock = <A, R>(effect: Effect.Effect<A, never, R>, predicate: 
       const value = yield* effect
       if (predicate(value)) return value
       yield* TestClock.withLive(Effect.sleep("1 millis"))
-      yield* TestClock.adjust("500 millis")
+      yield* TestClock.adjust("10 seconds")
     }
     return yield* Effect.die(new Error("Timed out waiting for value"))
   })

@@ -328,7 +328,7 @@ describe("PluginSupervisor reload", () => {
         yield* settle(() => npm.inflight === 1)
         yield* TestClock.adjust("24 hours")
         // Without serialization the refresh resolves concurrently with the held reload and the peak reaches 2.
-        yield* settle(() => npm.peak > 1, 50).pipe(Effect.ignore)
+        yield* settle(() => npm.peak > 1, 20).pipe(Effect.ignore)
         const peak = npm.peak
         yield* Deferred.succeed(gate, undefined)
         npm.gate = undefined

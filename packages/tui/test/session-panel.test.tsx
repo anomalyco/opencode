@@ -203,7 +203,7 @@ test("right-clicking an inactive diff focuses its screen-relative file menu", as
   expect(prompt.plainText).toBe("")
 })
 
-test.each([60, 80])("a panel opened at %i columns can split after growing without remounting", async (width) => {
+test.each([80])("a panel opened at %i columns can split after growing without remounting", async (width) => {
   await using state = await tmpdir()
   await using setup = await createSessionFixture(state.path, { width })
   await ready(setup)

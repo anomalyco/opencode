@@ -24,7 +24,7 @@ import { Skill } from "@opencode/core/skill"
 import { State } from "@opencode/core/state"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { absurd, Context, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
+import { Duration, absurd, Context, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Image } from "@opencode/core/image"
 import { Permission } from "@opencode/core/permission"
 import { Tool } from "@opencode/core/tool"
@@ -226,7 +226,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
           ]),
           [
             database,
-            Mcp.node.replace(Mcp.configured({ clientInfo: input.clientInfo })),
+            Mcp.node.replace(Mcp.configured({ clientInfo: input.clientInfo, reopen: Duration.millis(10) })),
             KV.node.replace(Layer.succeed(KV.Service, input.kv ? input.kv(kv) : kv)),
             Permission.node.replace(input.permission ?? permissionLayer()),
             Image.node.replace(imagePassthrough),

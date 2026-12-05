@@ -5,9 +5,16 @@ import {
   TuiTerminalEnvironmentProvider,
   type TuiPaths,
 } from "../../src/context/runtime"
+import { mkdtempSync } from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import type { ParentProps } from "solid-js"
 import { LogProvider, type LogSink } from "../../src/context/log"
 import { ClipboardProvider, type ClipboardService } from "../../src/context/clipboard"
+
+const workerRoot = mkdtempSync(path.join(os.tmpdir(), "opencode-tui-worker-"))
+const defaultHome = path.join(workerRoot, "home")
+const defaultState = path.join(workerRoot, "state")
 
 const clipboard: ClipboardService = {
   async read() {
@@ -30,8 +37,8 @@ export function TestTuiContexts(
       <TuiPathsProvider
         value={{
           cwd: props.cwd ?? props.directory ?? "/tmp/opencode/packages/tui",
-          home: "/tmp/opencode/home",
-          state: "/tmp/opencode/state",
+          home: defaultHome,
+          state: defaultState,
           worktree: "/tmp/opencode",
           ...props.paths,
         }}

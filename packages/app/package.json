@@ -21,7 +21,7 @@
     "build": "vite build",
     "serve": "vite preview",
     "test": "bun run test:unit && bun run test:browser",
-    "test:unit": "bun test --conditions=browser --only-failures --isolate --preload ../ui/test/solid-jsx.ts --preload ./happydom.ts ./src",
+    "test:unit": "bun test --conditions=browser --only-failures --path-ignore-patterns='**/new-session/project/selector.test.tsx' --preload ../ui/test/solid-jsx.ts --preload ./happydom.ts ./src && bun test --conditions=browser --only-failures --isolate --preload ../ui/test/solid-jsx.ts --preload ./happydom.ts ./src/new-session/project/selector.test.tsx",
     "test:browser": "bun test --conditions=browser --isolate --preload ../ui/test/solid-jsx.ts --preload ./happydom.ts ./test-browser",
     "test:unit:watch": "bun test --conditions=browser --watch --isolate --preload ../ui/test/solid-jsx.ts --preload ./happydom.ts ./src",
     "test:e2e": "playwright test",

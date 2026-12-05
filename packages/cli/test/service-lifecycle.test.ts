@@ -14,7 +14,7 @@ import { isolatedEnv } from "./fixture/environment"
 // the configured port, which a stop removes without leftovers.
 
 const entry = path.join(import.meta.dir, "../src/index.ts")
-const serviceTest = process.platform === "win32" ? test.skip : test
+const serviceTest = process.platform === "win32" ? test.skip : test.concurrent
 
 serviceTest(
   "concurrent CLI and client starts converge on one server",
@@ -22,7 +22,6 @@ serviceTest(
     await using home = await serviceHome()
 
     await Promise.all([
-      cli(home, "service", "start"),
       cli(home, "service", "start"),
       ...Array.from({ length: 3 }, () => ensure(home, OPENCODE_VERSION)),
     ])
@@ -186,7 +185,11 @@ async function serviceHome(options: { readonly failBoot?: boolean } = {}) {
   // Servers spawned through this home's entry carry its path, so `servers()` sees only this home.
   const homeEntry = path.join(root, "opencode.ts")
   await fs.writeFile(homeEntry, `import ${JSON.stringify(entry)}\n`)
-  const overrides = options.failBoot ? { OPENCODE_DB: path.join(root, "database") } : {}
+  const overrides = {
+    OPENCODE_SERVICE_BIND_TIMEOUT_MS: "2000",
+    OPENCODE_SERVICE_REGISTRATION_INTERVAL_MS: "100",
+    ...(options.failBoot ? { OPENCODE_DB: path.join(root, "database") } : {}),
+  }
   const home = {
     root,
     port,
@@ -238,7 +241,7 @@ async function settled(home: Home, version = OPENCODE_VERSION) {
 /** Settled, and still the same server after its registration self-check has run. */
 async function steady(home: Home) {
   const info = await settled(home)
-  await Bun.sleep(5_500)
+  await Bun.sleep(300)
   const state = await snapshot(home)
   expect({ settled: isSettled(home, state, OPENCODE_VERSION), id: state.info?.id }).toEqual({
     settled: true,

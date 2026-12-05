@@ -6,14 +6,21 @@ import { tmpdir } from "./fixture/tmpdir"
 test("mini waits beyond the fetch idle timeout before and after reconnecting", async () => {
   await using directory = await tmpdir()
   const requests: string[] = []
+  const controlTimedOut = Promise.withResolvers<void>()
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     idleTimeout: 0,
     async fetch(request) {
-      requests.push(new URL(request.url).pathname)
-      // Bun's socket timer sweeps every four seconds, so allow more than two sweeps.
-      await Bun.sleep(12_000)
+      const pathname = new URL(request.url).pathname
+      requests.push(pathname)
+      if (pathname === "/api/experimental/session/ses_control/wait") {
+        request.signal.addEventListener("abort", () => controlTimedOut.resolve(), { once: true })
+        await Promise.race([controlTimedOut.promise, Bun.sleep(12_000)])
+        return new Response(null, { status: 204 })
+      }
+      // Resolve as soon as the control request actually hits Bun's idle timeout sweep (plus one tick).
+      await Promise.race([controlTimedOut.promise.then(() => Bun.sleep(50)), Bun.sleep(12_000)])
       return new Response(null, { status: 204 })
     },
   })

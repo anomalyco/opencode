@@ -350,7 +350,7 @@ export async function mockOpenCodeServer(page: Page, config: MockServerConfig) {
         .finally(() => {
           pump.busy = false
         })
-    }, 50)
+    }, 5)
 
     page.on("close", () => clearInterval(timer))
   }

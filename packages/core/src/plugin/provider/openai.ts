@@ -1,7 +1,7 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
-import { Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
@@ -22,6 +22,10 @@ const callbackPort = 1455
 const callbackFallbackPort = 1457
 const callbackBindAttempts = 10
 const callbackBindRetryDelay = 200
+
+export const CallbackBindRetryDelay = Context.Reference<number>("@opencode/OpenAI/CallbackBindRetryDelay", {
+  defaultValue: () => callbackBindRetryDelay,
+})
 const pollingSafetyMargin = 3000
 const codexBaseURL = "https://chatgpt.com/backend-api/codex"
 const browserMethodID = Integration.MethodID.make("chatgpt-browser")
@@ -120,21 +124,23 @@ const browser = (app: App.Info) =>
   }) satisfies IntegrationOAuthMethodRegistration
 
 function listen(server: Server) {
-  return bind(server, callbackPort).pipe(
-    Effect.as(callbackPort),
-    Effect.catchIf(addressInUse, () =>
-      cancel(callbackPort).pipe(
-        Effect.ignore,
-        Effect.andThen(Effect.sleep(callbackBindRetryDelay)),
-        Effect.andThen(bindWithRetry(server, callbackPort, callbackBindAttempts - 1)),
-        Effect.as(callbackPort),
-        Effect.catchIf(addressInUse, () =>
-          bindWithRetry(server, callbackFallbackPort, callbackBindAttempts).pipe(
-            Effect.as(callbackFallbackPort),
-            Effect.catchIf(addressInUse, () =>
-              Effect.fail(
-                new Error(
-                  `OpenAI browser login needs local port ${callbackPort} or ${callbackFallbackPort}, but both are already in use. Stop the processes using those ports or choose Codex device code (legacy), then try again.`,
+  return Effect.flatMap(CallbackBindRetryDelay, (retryDelay) =>
+    bind(server, callbackPort).pipe(
+      Effect.as(callbackPort),
+      Effect.catchIf(addressInUse, () =>
+        cancel(callbackPort).pipe(
+          Effect.ignore,
+          Effect.andThen(Effect.sleep(retryDelay)),
+          Effect.andThen(bindWithRetry(server, callbackPort, callbackBindAttempts - 1, retryDelay)),
+          Effect.as(callbackPort),
+          Effect.catchIf(addressInUse, () =>
+            bindWithRetry(server, callbackFallbackPort, callbackBindAttempts, retryDelay).pipe(
+              Effect.as(callbackFallbackPort),
+              Effect.catchIf(addressInUse, () =>
+                Effect.fail(
+                  new Error(
+                    `OpenAI browser login needs local port ${callbackPort} or ${callbackFallbackPort}, but both are already in use. Stop the processes using those ports or choose Codex device code (legacy), then try again.`,
+                  ),
                 ),
               ),
             ),
@@ -145,11 +151,11 @@ function listen(server: Server) {
   )
 }
 
-function bindWithRetry(server: Server, port: number, attempts: number): Effect.Effect<void, Error> {
+function bindWithRetry(server: Server, port: number, attempts: number, retryDelay: number): Effect.Effect<void, Error> {
   return bind(server, port).pipe(
     Effect.catchIf(
       (error) => addressInUse(error) && attempts > 1,
-      () => Effect.sleep(callbackBindRetryDelay).pipe(Effect.andThen(bindWithRetry(server, port, attempts - 1))),
+      () => Effect.sleep(retryDelay).pipe(Effect.andThen(bindWithRetry(server, port, attempts - 1, retryDelay))),
     ),
   )
 }

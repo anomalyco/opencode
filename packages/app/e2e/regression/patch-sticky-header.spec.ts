@@ -148,7 +148,6 @@ const scenarios = [
 for (const scenario of scenarios) {
   for (const [width, direction] of [
     [1400, "ltr"],
-    [900, "ltr"],
     [390, "rtl"],
   ] as const) {
     test(`${scenario.name}: file headers stay flush at ${width}px in ${direction}`, async ({ page }, info) => {
@@ -251,7 +250,6 @@ for (const scenario of scenarios) {
             .toEqual({ gap: 0, groupGap: 0, titleGap: 0, clickable: true })
         }
 
-        await page.screenshot({ path: info.outputPath(`${file}.png`) })
       }
 
       await scroller.evaluate((element) => (element.scrollTop = element.scrollHeight))

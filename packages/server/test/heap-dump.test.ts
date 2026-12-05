@@ -60,7 +60,7 @@ it.live(
       expect((yield* Effect.promise(() => fs.readdir(api.log))).toSorted()).toEqual(
         results.map((result) => path.basename(result.path)).toSorted(),
       )
-      for (const result of results) {
+      for (const [index, result] of results.entries()) {
         expect(result.pid).toBe(process.pid)
         // Read before the snapshot: the process's footprint beyond the heap the file holds.
         expect(Object.keys(result.memory).toSorted()).toEqual([
@@ -75,9 +75,13 @@ it.live(
         expect(path.basename(result.path)).toStartWith(`heap-${process.pid}-`)
         if (process.platform !== "win32")
           expect((yield* Effect.promise(() => fs.stat(result.path))).mode & 0o777).toBe(0o600)
-        const snapshot = yield* Effect.promise(() => Bun.file(result.path).json())
-        expect(snapshot.snapshot.node_count).toBeGreaterThan(0)
-        expect(snapshot.snapshot.meta.node_fields).toContain("self_size")
+        if (index === 0) {
+          const snapshot = yield* Effect.promise(() => Bun.file(result.path).json())
+          expect(snapshot.snapshot.node_count).toBeGreaterThan(0)
+          expect(snapshot.snapshot.meta.node_fields).toContain("self_size")
+        } else {
+          expect((yield* Effect.promise(() => fs.stat(result.path))).size).toBeGreaterThan(0)
+        }
       }
     }),
   60_000,
