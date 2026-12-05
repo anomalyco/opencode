@@ -131,6 +131,7 @@ Her model kendi API'siyle listelenir. Console istekleri uygun biçime dönüşt�
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Tinsel Alpha Free           | tinsel-alpha-free           | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free         | seaglass-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -301,6 +302,7 @@ belirtildiği yerde görsel başına fiyatlandırılır.
 | Model                               | Girdi           | Çıktı             | Önbellek okuma     | Önbellek yazma |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | Ücretsiz        | Ücretsiz          | Ücretsiz           | -            |
+| Tinsel Alpha Free                   | Ücretsiz        | Ücretsiz          | Ücretsiz           | -            |
 | Tidepool Alpha Free                 | Ücretsiz        | Ücretsiz          | Ücretsiz           | -            |
 | Seaglass Alpha Free                 | Ücretsiz        | Ücretsiz          | Ücretsiz           | -            |
 | Iceman Free                         | Ücretsiz        | Ücretsiz          | Ücretsiz           | -            |
@@ -454,6 +456,7 @@ Gömme modelleri yalnızca girdi token'ları için ücretlendirir. Fiyatlar **1M
 - Nemotron 3.5 Lightning Free, OpenCode'da sınırlı bir süre kullanılabilir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
 - Nemotron 3.5 Super VL Free, OpenCode'da sınırlı bir süre kullanılabilir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
 - Big Pickle, OpenCode'da sınırlı bir süre ücretsiz olan bir gizli modeldir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
+- Tinsel Alpha Free, OpenCode'da sınırlı bir süre ücretsiz olan bir gizli modeldir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor. Yalnızca belirli bölgelerde kullanılabilir.
 - Tidepool Alpha Free, OpenCode'da sınırlı bir süre ücretsiz olan bir gizli modeldir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
 - Seaglass Alpha Free, OpenCode'da sınırlı bir süre ücretsiz olan bir gizli modeldir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
 - Iceman Free, OpenCode'da sınırlı bir süre ücretsiz olan bir gizli modeldir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
@@ -506,6 +509,7 @@ OpenCode'da ücretsiz modelleri gizlemek için `OPENCODE_DISABLE_FREE_MODELS=1` 
 Tüm modellerimiz ABD ve AB'de barındırılır. Aşağıdaki istisnalar dışında sağlayıcılarımız verilerinizi saklamaz veya model eğitiminde kullanmaz:
 
 - Big Pickle: Ücretsiz döneminde toplanan veriler modeli iyileştirmek için kullanılabilir.
+- Tinsel Alpha Free: Veriler model eğitimi için kullanılmaz. Veriler 30 gün saklanır.
 - Tidepool Alpha Free: Ücretsiz döneminde toplanan veriler saklanır ve modeli iyileştirmek için kullanılır.
 - Seaglass Alpha Free: Ücretsiz döneminde toplanan veriler saklanır ve modeli iyileştirmek için kullanılır.
 - Iceman Free: Ücretsiz döneminde toplanan veriler saklanır ve modeli iyileştirmek için kullanılır.

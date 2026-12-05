@@ -112,18 +112,21 @@ export interface Interface extends Options {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Environment") {}
 
-export const make = (id: ID, driver: Driver, options?: Options): Interface => ({
-  ...driver.options,
-  ...options,
-  id,
-  // `local` and `available` are owned exclusively by the explicit `options` argument so a remote driver can never claim host privileges.
-  local: options?.local === true,
-  available: options?.available !== false,
-  path: options?.path ?? driver.options?.path ?? path,
-  files: makeFiles(driver),
-  spawner: driver.spawner,
-  spawnToFile: driver.spawnToFile ?? execSpawnToFile(driver.spawner),
-})
+export const make = (id: ID, driver: Driver, options?: Options): Interface => {
+  const paths = options?.path ?? driver.options?.path ?? path
+  return {
+    ...driver.options,
+    ...options,
+    id,
+    // `local` and `available` are owned exclusively by the explicit `options` argument so a remote driver can never claim host privileges.
+    local: options?.local === true,
+    available: options?.available !== false,
+    path: paths,
+    files: makeFiles(driver),
+    spawner: driver.spawner,
+    spawnToFile: driver.spawnToFile ?? execSpawnToFile(driver.spawner, paths),
+  }
+}
 
 /** Bare server Location handle for hosts without a local execution plane (such as workerd). */
 export const bare = (
