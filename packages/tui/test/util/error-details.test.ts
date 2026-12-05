@@ -12,6 +12,8 @@ test("copy and investigation include the plugin context and matching log referen
     "Server plugin: example\nStatus: failed\nRuntime: server\nSource: /project/plugin.ts\nError: Plugin failed to load\nReference: err_a1b2c3d4",
   )
   expect(result.prompt).toContain(result.text)
+  expect(result.prompt).toContain("Mira")
+  expect(result.prompt).not.toContain("OpenCode")
   expect(result.prompt).toContain("Find the server log entry matching reference err_a1b2c3d4")
   expect(result.prompt).toContain("If the server logs are not accessible")
   expect(result.prompt).toContain("Do not expose credentials.")

@@ -38,6 +38,13 @@ test("logo art is nine rows of 65 braille cells", () => {
   }
 })
 
+test("mini mark has a blank lead row and three visible five-cell rows", () => {
+  expect(logo.mark).toHaveLength(4)
+  for (const line of logo.mark) expect([...line]).toHaveLength(5)
+  expect(logo.mark[0]?.trim()).toBe("")
+  for (const line of logo.mark.slice(1)) expect(line.trim()).not.toBe("")
+})
+
 test.each(["dark", "light"] as const)("wide home renders the braille art (%s)", async (mode) => {
   const frame = await render(100, 30, mode)
   for (const line of logo.art) expect(frame).toContain(line)
@@ -55,6 +62,10 @@ test("short terminals use the mira wordmark and hide it below 12 rows", async ()
   const short = await render(100, 19)
   expect(short).toContain("mira")
   expect(short).not.toContain(logo.art[0])
+
+  const minimum = await render(100, 12)
+  expect(minimum).toContain("mira")
+  expect(minimum).not.toContain(logo.art[0])
 
   expect(await render(100, 20)).toContain(logo.art[0])
   expect(await render(100, 11)).not.toContain("mira")
