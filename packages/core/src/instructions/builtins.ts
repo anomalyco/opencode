@@ -14,6 +14,10 @@ export interface Cwd {
   readonly machine?: string
 }
 
+export const renderDate = (date: string) => `Today's date: ${date}`
+export const renderEnvironment = (environment: string) =>
+  ["Here is some useful information about the environment you are running in:", environment].join("\n")
+
 export interface Interface {
   /** Loads the built-in instructions, with the session's working directory when it has one. */
   readonly load: (input?: { readonly cwd?: Cwd }) => Effect.Effect<Instructions.List>
@@ -35,7 +39,7 @@ const layer = Layer.effect(
               codec: Schema.toCodecJson(Schema.String),
               read: DateTime.nowAsDate.pipe(Effect.map((date) => date.toDateString())),
               render: {
-                initial: (date) => `Today's date: ${date}`,
+                initial: renderDate,
                 changed: (_previous, date) => `Today's date is now: ${date}`,
               },
             }),
@@ -52,8 +56,7 @@ const layer = Layer.effect(
                 }),
               ),
               render: {
-                initial: (environment) =>
-                  ["Here is some useful information about the environment you are running in:", environment].join("\n"),
+                initial: renderEnvironment,
                 changed: (_previous, environment) =>
                   ["The environment you are running in is now:", environment].join("\n"),
               },

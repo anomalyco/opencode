@@ -13,7 +13,9 @@ const Summary = Schema.Struct({
 })
 type Summary = typeof Summary.Type
 
-const entries = (skills: ReadonlyArray<Summary>) =>
+export const codec = Schema.toCodecJson(Schema.Array(Summary))
+
+export const entries = (skills: ReadonlyArray<Summary>) =>
   skills.flatMap((skill) => [
     "  <skill>",
     `    <id>${skill.id}</id>`,
@@ -22,7 +24,7 @@ const entries = (skills: ReadonlyArray<Summary>) =>
     "  </skill>",
   ])
 
-const render = (skills: ReadonlyArray<Summary>) =>
+export const render = (skills: ReadonlyArray<Summary>) =>
   [
     "Skills provide specialized instructions and workflows for specific tasks.",
     "Use the skill tool to load a skill when a task matches its description.",
