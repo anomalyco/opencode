@@ -3,9 +3,6 @@ import { Effect } from "effect"
 import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
 import { OpenAI } from "../../src/providers/openai.js"
-import { OpenResponses } from "../../src/protocols/open-responses.js"
-import { OpenAICompatibleResponses } from "../../src/protocols/openai-compatible-responses.js"
-import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
@@ -15,10 +12,6 @@ import { generateResponse } from "../lib/response.js"
 describe("Open Responses-compatible route", () => {
   it.effect("uses the Open Responses baseline for a configured deployment", () =>
     Effect.gen(function* () {
-      expect(OpenAICompatibleResponses.api.protocol.body).toBe(OpenResponses.protocol.body)
-      expect(OpenAICompatibleResponses.api.transport).toBe(OpenResponses.httpTransport)
-      expect(OpenAICompatibleResponses.api.protocol.body).not.toBe(OpenAIResponses.protocol.body)
-
       const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",

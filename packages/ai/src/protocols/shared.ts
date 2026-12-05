@@ -462,15 +462,6 @@ export const flattenRequest = (request: LLMRequest): LLMRequest => {
   }
 }
 
-/**
- * @deprecated Routes without native namespaces already receive flattened requests; use `flattenRequest`. Removed in
- * the next minor.
- */
-export const flattenToolRequest = (request: LLMRequest) => {
-  const flat = flattenRequest(request)
-  return { tools: flattenTools(flat.tools), request: flat }
-}
-
 // A forced choice names a namespaced tool by its path (`crm.lookup`); point it at the flattened definition.
 const flattenToolChoice = (
   choice: LLMRequest["toolChoice"],

@@ -204,7 +204,7 @@ const FakeApi = Api.http({
   protocol: FakeProtocol,
   path: "/v1/echo",
   framing: Framing.sse,
-}).with({ baseURL: "https://fake.local", auth: Auth.passthrough })
+}).with({ baseURL: "https://fake.local", auth: Auth.none })
 
 // A provider is created from settings before model selection; model selectors
 // accept ids only.

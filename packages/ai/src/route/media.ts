@@ -201,7 +201,6 @@ export const queued = <Request extends MediaRequest, Response, Token>(
           operation.decode(response, {
             token,
             model,
-            get,
             credentials: (url) =>
               Effect.gen(function* () {
                 const headers = yield* transport.headers(url, exchange)

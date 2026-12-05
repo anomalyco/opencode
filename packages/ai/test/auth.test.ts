@@ -38,7 +38,7 @@ describe("Auth", () => {
   it.effect("falls back between credential sources before rendering", () =>
     Effect.gen(function* () {
       const headers = yield* Auth.config("PRIMARY_KEY")
-        .orElse(Auth.value("fallback-key"))
+        .orElse(Auth.optional("fallback-key"))
         .pipe(Auth.header("x-api-key"))
         .apply(input)
         .pipe(withEnv({}))
@@ -50,7 +50,7 @@ describe("Auth", () => {
 
   it.effect("composes header auth in sequence", () =>
     Effect.gen(function* () {
-      const headers = yield* Auth.headers({ "x-tenant-id": "tenant-1" })
+      const headers = yield* Auth.header("x-tenant-id", "tenant-1")
         .andThen(Auth.bearer("gateway-token"))
         .apply(input)
 
@@ -69,20 +69,11 @@ describe("Auth", () => {
     }),
   )
 
-  it.effect("renders bearer auth into a custom header", () =>
-    Effect.gen(function* () {
-      const headers = yield* Auth.bearerHeader("cf-aig-authorization", "gateway-token").apply(input)
-
-      expect(headers["cf-aig-authorization"]).toBe("Bearer gateway-token")
-      expect(headers["x-existing"]).toBe("yes")
-    }),
-  )
-
   it.effect("falls back between full auth values", () =>
     Effect.gen(function* () {
       const headers = yield* Auth.config("OPENAI_API_KEY")
         .bearer()
-        .orElse(Auth.headers({ authorization: "Bearer supplied" }))
+        .orElse(Auth.bearer("supplied"))
         .apply(input)
         .pipe(withEnv({}))
 

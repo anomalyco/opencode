@@ -15,8 +15,6 @@ import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords } from "../
 import { encodeJson } from "../utils/json.js"
 import { JsonObject, ProviderShared } from "./shared.js"
 
-export const DEFAULT_PATH = "/systemone"
-
 export const DEFAULT_BASE_URL = "https://api.typesafe.ai/v1"
 
 /** `state.messages` is Baseten's own placement (parts in a user message inside `state.messages`), set by its provider. */
