@@ -3,7 +3,7 @@ import { FileSystem } from "@opencode/core/filesystem"
 import { FileWatch } from "@opencode/core/filesystem/file-watch"
 import { Location } from "@opencode/core/location"
 import { RelativePath } from "@opencode/core/schema"
-import { FileNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
+import { FileNotFoundError, ForbiddenError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import { Effect, Option, Stream } from "effect"
 import { type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
@@ -41,6 +41,8 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
                   Effect.fail(
                     new FileNotFoundError({ path: error.path, message: `Directory not found: ${error.path}` }),
                   ),
+                "FileSystem.DirectoryAccessDeniedError": (error) =>
+                  Effect.fail(new ForbiddenError({ message: error.message })),
                 "FileSystem.UnavailableError": (error) => Effect.fail(serviceUnavailable(error)),
               }),
             )
