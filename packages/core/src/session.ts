@@ -158,11 +158,11 @@ export interface Interface {
     sessionID: SessionSchema.ID
     messageID: SessionMessage.ID
   }) => Effect.Effect<SessionMessage.Info | undefined>
-  /** Experimental: {@link Interface.messages} with files stored in `blob` left as `media:` refs when the session's location enables `experimental.media_blob`. */
+  /** Experimental: {@link Interface.messages} with files stored in `blob` left as `media:` refs when the session's location is running and enables `experimental.media_blob`. */
   readonly messagesWithRefs: (
     input: SessionStore.MessagesInput,
   ) => Effect.Effect<SessionMessage.MediaInfo[], NotFoundError | MessageDecodeError>
-  /** Experimental: {@link Interface.message} with files stored in `blob` left as `media:` refs when the session's location enables `experimental.media_blob`. */
+  /** Experimental: {@link Interface.message} with files stored in `blob` left as `media:` refs when the session's location is running and enables `experimental.media_blob`. */
   readonly messageWithRefs: (input: {
     sessionID: SessionSchema.ID
     messageID: SessionMessage.ID
@@ -186,7 +186,7 @@ export interface Interface {
    * unhandled compaction barriers.
    */
   readonly inbox: (sessionID: SessionSchema.ID) => Effect.Effect<SessionInbox.Info[], NotFoundError>
-  /** Experimental: {@link Interface.inbox} with files stored in `blob` left as `media:` refs when the session's location enables `experimental.media_blob`. */
+  /** Experimental: {@link Interface.inbox} with files stored in `blob` left as `media:` refs when the session's location is running and enables `experimental.media_blob`. */
   readonly inboxWithRefs: (sessionID: SessionSchema.ID) => Effect.Effect<SessionInbox.MediaInfo[], NotFoundError>
   readonly cancelInbox: (input: InboxItemRef) => Effect.Effect<void, NotFoundError | InboxConflictError>
   readonly steerInbox: (input: InboxItemRef) => Effect.Effect<void, NotFoundError | InboxConflictError>
@@ -301,6 +301,11 @@ const layer = Layer.effect(
     const locations = yield* LocationServiceMap.Service
     const sessions = yield* Session.make()
     const mediaBlob = (session: SessionSchema.Info) => SessionBlob.enabledFor(instances, session)
+    // Reads keep media inline for a Location that isn't running rather than boot it to read the flag.
+    const mediaRefs = Effect.fnUntraced(function* (session: SessionSchema.Info) {
+      if (instances.live && !(yield* instances.live(session))) return false
+      return yield* mediaBlob(session)
+    })
     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
       Object.hasOwn(SessionEvent.Durable.cases, item.type)
 
@@ -469,13 +474,13 @@ const layer = Layer.effect(
       message: (input) => sessions.forSession(input.sessionID).message(input.messageID),
       messagesWithRefs: Effect.fn("Session.messagesWithRefs")(function* (input) {
         const session = yield* result.get(input.sessionID)
-        if (!(yield* mediaBlob(session))) return yield* store.messages(input)
+        if (!(yield* mediaRefs(session))) return yield* store.messages(input)
         return yield* store.messagesWithRefs(input)
       }),
       messageWithRefs: Effect.fn("Session.messageWithRefs")(function* (input) {
         const session = yield* result.get(input.sessionID).pipe(Effect.option)
         if (Option.isNone(session)) return undefined
-        if (!(yield* mediaBlob(session.value))) return yield* result.message(input)
+        if (!(yield* mediaRefs(session.value))) return yield* result.message(input)
         const stored = yield* store.messageWithRefs(input.messageID)
         return stored?.sessionID === input.sessionID ? stored.message : undefined
       }),
@@ -497,7 +502,7 @@ const layer = Layer.effect(
       inbox: (sessionID) => sessions.forSession(sessionID).inbox(),
       inboxWithRefs: Effect.fn("Session.inboxWithRefs")(function* (sessionID) {
         const session = yield* result.get(sessionID)
-        if (!(yield* mediaBlob(session))) return yield* result.inbox(sessionID)
+        if (!(yield* mediaRefs(session))) return yield* result.inbox(sessionID)
         return yield* SessionInbox.listWithRefs(db, sessionID)
       }),
       cancelInbox: (input) => sessions.forSession(input.sessionID).cancelInbox(input.inboxID),

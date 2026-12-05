@@ -4,8 +4,9 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
 import { OpenCode, type SessionMessageInfo } from "@opencode/client"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Session } from "@opencode/schema/session"
-import { Effect } from "effect"
+import { Context, Effect } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ContentHeaders } from "../src/content-headers"
@@ -59,8 +60,10 @@ const assistant: SessionMessageInfo = {
   time: { created: 110, completed: 120 },
 }
 
-const serve = (database: string, mediaBlob: boolean) =>
-  ServerFetch.make({
+const serve = (database: string, mediaBlob: boolean) => ServerFetch.make(options(database, mediaBlob))
+
+const options = (database: string, mediaBlob: boolean) =>
+  ({
     app: { version: "test" },
     database: { path: database },
     // Its own global config directory, so the developer's global config can't add remote MCP servers.
@@ -71,7 +74,7 @@ const serve = (database: string, mediaBlob: boolean) =>
     },
     models: { fetch: false },
     fs: { filewatcher: false },
-  })
+  }) as const
 
 const client = (handler: (request: Request) => Promise<Response>, capabilities?: string) =>
   OpenCode.make({
@@ -337,6 +340,64 @@ it.live("follows experimental.media_blob from the session's project config and s
           )
         expect(attached).toBeDefined()
         expect(await plain.session.inbox.list({ sessionID: session.id })).toHaveLength(1)
+      })
+    })
+  }).pipe(Effect.scoped),
+)
+
+it.live("keeps media inline for opted-in reads of a Session whose Location is not running, without booting it", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-media-idle-")).path
+    yield* Effect.gen(function* () {
+      const database = path.join(dir, "opencode.db")
+      const project = path.join(dir, "project")
+      yield* Effect.promise(() => fs.mkdir(project))
+      const sessionID = Session.ID.create()
+      const stored = yield* serve(database, true)
+      const queued = yield* Effect.promise(async () => {
+        const template = await client(stored).session.create({ location: { directory: project } })
+        await client(stored).experimental.session.import({ info: { ...template, id: sessionID }, messages: [user] })
+        return client(stored).session.prompt({
+          sessionID,
+          text: "Again",
+          files: [{ uri: `data:image/png;base64,${png}`, name: "again.png" }],
+          delivery: "queue",
+          resume: false,
+        })
+      })
+
+      // Another server over the same database starts with no Location running.
+      const server = yield* ServerFetch.makeWithContext(options(database, true))
+      const locations = Context.getUnsafe(server.context, LocationServiceMap.Service)
+      const opted = client(server.handler, "experimental-media-uri")
+      yield* Effect.promise(async () => {
+        expect((await opted.message.list({ sessionID, order: "asc" })).data).toEqual([user])
+        expect(await opted.session.message.get({ sessionID, messageID: user.id })).toEqual(user)
+        expect(await opted.session.inbox.list({ sessionID })).toMatchObject([
+          { id: queued.id, payload: { files: [{ data: png, mime: "image/png", name: "again.png" }] } },
+        ])
+      })
+      expect(yield* locations.keys).toEqual([])
+
+      // Once something boots the Location, the same reads serve refs.
+      yield* Effect.promise(async () => {
+        const form = await server.handler(
+          new Request(`http://opencode.local/api/session/${sessionID}/form`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ title: "Boot", fields: [{ key: "answer", type: "string" }] }),
+          }),
+        )
+        expect(form.status).toBe(200)
+        expect((await opted.message.list({ sessionID, order: "asc" })).data).toMatchObject([
+          { files: [{ uri: media(png) }, { uri: media(text) }, { uri: media(svg) }, { uri: media(html) }] },
+        ])
+        expect(await opted.session.message.get({ sessionID, messageID: user.id })).toMatchObject({
+          files: [{ uri: media(png) }, {}, {}, {}],
+        })
+        expect(await opted.session.inbox.list({ sessionID })).toMatchObject([
+          { id: queued.id, payload: { files: [{ uri: media(png), name: "again.png" }] } },
+        ])
       })
     })
   }).pipe(Effect.scoped),

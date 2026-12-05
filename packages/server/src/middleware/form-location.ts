@@ -1,7 +1,12 @@
 import { Instance } from "@opencode/core/instance/service"
 import { LocationServiceMap } from "@opencode/core/location-services"
 import { Session } from "@opencode/core/session"
-import { LocationNotFoundError, InvalidRequestError, SessionNotFoundError } from "@opencode/protocol/errors"
+import {
+  FormNotFoundError,
+  LocationNotFoundError,
+  InvalidRequestError,
+  SessionNotFoundError,
+} from "@opencode/protocol/errors"
 import { Effect, Layer } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiMiddleware } from "effect/http-api"
@@ -33,10 +38,18 @@ export const formLocationLayer = Layer.effect(
         }
 
         const session = yield* sessionInfo(sessions, route.params.sessionID)
-        // Forms live in memory, so a Session without live capabilities has none pending. Listing must
+        // Forms live in memory, so a Session without live capabilities has none. Reading them must
         // not boot its Location: clients poll whole subagent trees, including deleted worktrees.
-        if (options.endpoint.identifier === "session.form.list" && instances.live && !(yield* instances.live(session)))
-          return HttpServerResponse.jsonUnsafe({ data: [] })
+        const read =
+          options.endpoint.identifier === "session.form.list" || options.endpoint.identifier === "session.form.get"
+        if (read && instances.live && !(yield* instances.live(session))) {
+          if (options.endpoint.identifier === "session.form.list") return HttpServerResponse.jsonUnsafe({ data: [] })
+          const id = route.params.formID ?? ""
+          return yield* HttpServerResponse.schemaJson(FormNotFoundError)(
+            new FormNotFoundError({ id, message: `Form not found: ${id}` }),
+            { status: 404 },
+          ).pipe(Effect.orDie)
+        }
         return yield* effect.pipe(instances.provide(session), locationErrors)
       }),
     )
