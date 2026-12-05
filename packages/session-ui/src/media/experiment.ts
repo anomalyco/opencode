@@ -5,7 +5,7 @@ export type MediaPlacement = "line" | "reply"
 
 export type MediaDedupe = "tools" | "reply" | "off"
 
-export type MediaStrip = "small" | "large"
+export type MediaStrip = "small" | "large" | "named"
 
 export type MediaLimit = "2" | "3" | "4" | "6" | "all"
 
@@ -64,7 +64,7 @@ const strip = motionTuning.choice<MediaStrip>("media.strip", {
   subsection: "Media",
   when: enabled,
   value: "small",
-  labels: { small: "Small", large: "Large" },
+  labels: { small: "Small", large: "Large", named: "Large when a reply names them" },
 })
 
 // A path with no file is also tried under the project, since agents re-root and repeat folders.

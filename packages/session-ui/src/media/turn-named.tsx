@@ -5,6 +5,8 @@ type TurnShownMedia = {
   readonly named: Accessor<readonly string[]>
   /** The files the turn's tool calls show, when the tool call keeps a file a reply also names. */
   readonly tools: Accessor<readonly string[]>
+  /** The files the turn's replies name, when a tool call shows those larger than its other images. */
+  readonly promoted: Accessor<readonly string[]>
 }
 
 const context = createContext<TurnShownMedia>()

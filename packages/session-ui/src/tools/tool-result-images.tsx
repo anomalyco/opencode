@@ -42,18 +42,27 @@ function Strip(props: { images: readonly ToolImage[]; onContentRendered?: () => 
   onMount(() => props.onContentRendered?.())
 
   return (
-    <div
-      data-component="tool-result-images"
-      data-size={mediaExperiment.enabled && mediaExperiment.strip === "large" ? "large" : undefined}
-      data-focus-scope
-    >
+    <div data-component="tool-result-images" data-focus-scope>
       <Index each={props.images}>{(image) => <Tile image={image()} />}</Index>
     </div>
   )
 }
 
 function Tile(props: { image: ToolImage }) {
+  const shown = useTurnNamedMedia()
   const data = useData()
+
+  // Every tile is large, or only the ones a reply of the turn names: those are the results, the rest are checks.
+  const size = () => {
+    if (!mediaExperiment.enabled) return undefined
+
+    if (mediaExperiment.strip === "large") return "large"
+
+    const file = props.image.name
+
+    return file && shown?.promoted().some((other) => sameMediaFile(other, file)) ? "named" : undefined
+  }
+
   const dialog = useDialog()
   const i18n = useI18n()
 
@@ -86,6 +95,7 @@ function Tile(props: { image: ToolImage }) {
     <button
       type="button"
       data-slot="tool-result-image"
+      data-size={size()}
       data-image-preview-item
       data-placeholder={media.view().placeholder ? "" : undefined}
       data-retry={media.view().canRetry ? "" : undefined}

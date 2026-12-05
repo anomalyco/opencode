@@ -1604,6 +1604,11 @@ export function createSessionTimelineRowRenderer(input: {
       tools: createMemo(() =>
         mediaExperiment.enabled && mediaExperiment.dedupe === "tools" ? turnToolMedia(replies()) : emptyNamedMedia,
       ),
+      promoted: createMemo(() =>
+        mediaExperiment.enabled && mediaExperiment.dedupe === "tools" && mediaExperiment.strip === "named"
+          ? turnMedia(replies())
+          : emptyNamedMedia,
+      ),
     }
 
     return (

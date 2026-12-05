@@ -783,10 +783,6 @@
   padding-top: 8px;
 }
 
-[data-component="tool-result-images"][data-size="large"] [data-slot="tool-result-image"] {
-  height: 200px;
-}
-
 [data-slot="tool-result-image"] {
   position: relative;
   display: flex;
@@ -823,6 +819,19 @@
 
   &[data-retry] {
     cursor: pointer;
+  }
+
+  &[data-size="large"] {
+    height: 200px;
+  }
+
+  /* A file the reply names: tall enough to read, and whole rather than cropped. */
+  &[data-size="named"] {
+    height: 280px;
+
+    img {
+      object-fit: contain;
+    }
   }
 
   img {
