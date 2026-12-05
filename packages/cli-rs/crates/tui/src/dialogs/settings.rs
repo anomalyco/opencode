@@ -370,6 +370,14 @@ pub const SETTINGS: &[Setting] = &[
         false,
         &["attachments", "clipboard", "images", "prompt"],
     ),
+    toggle(
+        "Shortcut hints",
+        "Input",
+        &["prompt", "hints"],
+        "Whether agent and command shortcuts are shown under the prompt",
+        true,
+        &["footer hints", "keybind hints", "tab agents", "ctrl+p commands", "prompt"],
+    ),
     number(
         "Leader timeout",
         "Input",
