@@ -577,6 +577,13 @@ impl Host for Tui {
     }
 }
 
+/// Has every mounted claim render again as after a resize.
+pub(crate) fn tell_size(tui: &Tui) {
+    let watchers: Vec<Rc<Push>> = tui.reads.watchers.borrow().iter().filter_map(Weak::upgrade).collect();
+    watchers.iter().for_each(|push| push(&abi::Changed { size: true, ..abi::Changed::default() }));
+    tui.app.request_redraw();
+}
+
 /// Advance the shared local revision before notifying watchers, once per change.
 pub(crate) fn count_local(tui: &Tui) {
     let revision = tui.reads.revision.clone();
@@ -1057,7 +1064,14 @@ impl abi::Read for Reader<'_> {
         // How the footer draws its context ring, resolved to what this terminal can show; a constant for the same scan.
         const CONTEXT_RING: &str = "session.context_ring";
         if name == CONTEXT_RING {
-            return Some(crate::frame::context_ring(self.tui));
+            return Some(crate::frame::ring::context_ring(self.tui));
+        }
+        // The id of the ring's image at a percent in a colour, `session.context_ring.image.<percent>.<#rrggbbaa>`,
+        // which the host sends to the terminal for its Unicode placeholder.
+        if let Some(image) = name.strip_prefix("session.context_ring.image.") {
+            let (percent, color) = image.split_once('.')?;
+            let id = crate::frame::ring::image(self.tui, percent.parse().ok()?, abi::Rgba::parse(color)?)?;
+            return Some(Value::from(id));
         }
         let path = setting_path(name)?;
         let config = self.tui.settings.info().to_value();

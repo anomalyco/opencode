@@ -38,6 +38,8 @@ const SLICES: [char; 9] = [
     '\u{F0AA4}',
     '\u{F0AA5}',
 ];
+/// A kitty graphics Unicode placeholder for row 0 and column 0 of an image, one cell wide.
+const PLACEHOLDER: &str = "\u{10EEEE}\u{0305}\u{0305}";
 /// The setting that picks how the ring is drawn, as the host resolves it.
 const RING_STYLE: &str = "session.context_ring";
 /// The indicator keeps its cost from this terminal width.
@@ -162,8 +164,13 @@ enum Glyphs {
     #[default]
     Quarters,
     Slices,
-    /// A pixel pie of a cell this many pixels wide and tall; quarters wherever no image shows.
+    /// A pixel ring of a cell this many pixels wide and tall, placed by OpenTUI; quarters wherever no image shows.
     Pixels(u16, u16),
+    /// A pixel ring of a cell this many pixels wide and tall as a kitty graphics Unicode placeholder, whose image the
+    /// host sends.
+    Placeholders(u16, u16),
+    /// The placeholder of the host's image with this id.
+    Placeholder(u32),
 }
 
 impl Glyphs {
@@ -172,19 +179,24 @@ impl Glyphs {
         let cell = |value: &serde_json::Value| Some((value.get(0)?.as_u64()? as u16, value.get(1)?.as_u64()? as u16));
         match setting.as_ref() {
             Some(value) if value.as_str() == Some("slices") => Glyphs::Slices,
-            Some(value) => match value.get("pixels").and_then(cell) {
-                Some((width, height)) => Glyphs::Pixels(width, height),
-                None => Glyphs::Quarters,
+            Some(value) => match (value.get("pixels").and_then(cell), value.get("placeholders").and_then(cell)) {
+                (Some((width, height)), _) => Glyphs::Pixels(width, height),
+                (_, Some((width, height))) => Glyphs::Placeholders(width, height),
+                _ => Glyphs::Quarters,
             },
             None => Glyphs::Quarters,
         }
     }
 
-    /// The glyph for `percent`, rounded to the nearest step the set has.
-    fn glyph(self, percent: i64) -> char {
+    /// The ring for `percent`: a glyph rounded to the nearest step the set has, or the placeholder of its image.
+    fn ring(self, percent: i64) -> Span {
         match self {
-            Glyphs::Quarters | Glyphs::Pixels(..) => ring(percent),
-            Glyphs::Slices => SLICES[((percent.clamp(0, 100) * 8 + 50) / 100) as usize],
+            Glyphs::Quarters | Glyphs::Pixels(..) | Glyphs::Placeholders(..) => Span::new(ring(percent).to_string()),
+            Glyphs::Slices => Span::new(SLICES[((percent.clamp(0, 100) * 8 + 50) / 100) as usize].to_string()),
+            // The foreground's true colour is the image id.
+            Glyphs::Placeholder(id) => {
+                Span::new(PLACEHOLDER).fg(abi::Rgba::new((id >> 16) as u8, (id >> 8) as u8, id as u8, 255))
+            }
         }
     }
 }
@@ -253,7 +265,21 @@ impl Footer {
                     .any(|plugin| plugin.id == CONTEXT && plugin.status == abi::PluginStatus::Active),
             cost: quiet && read.setting(COST) == Some(serde_json::Value::Bool(true)),
             hovered: quiet && hovered,
-            glyphs: Glyphs::read(read),
+            glyphs: match Glyphs::read(read) {
+                // The host sends the image of this percent in the ring's colour and names its id.
+                Glyphs::Placeholders(..) => self
+                    .printed
+                    .and_then(|(usage, _)| usage?.percent)
+                    .and_then(|percent| {
+                        let color = read.color(role(percent).unwrap_or(PIE_ROLES[usize::from(quiet && hovered)]))?;
+                        let abi::Rgba { r, g, b, a } = color;
+                        let name =
+                            format!("{RING_STYLE}.image.{}.#{r:02x}{g:02x}{b:02x}{a:02x}", percent.clamp(0, 100));
+                        Some(Glyphs::Placeholder(u32::try_from(read.setting(&name)?.as_u64()?).ok()?))
+                    })
+                    .unwrap_or(Glyphs::Quarters),
+                glyphs => glyphs,
+            },
             // The pie takes the tokens' colour, lit on hover, and the percent's role near full.
             pie: pies.zip(self.printed.and_then(|(usage, _)| usage?.percent)).map(|(pies, percent)| {
                 let role = match role(percent) {
@@ -446,7 +472,7 @@ fn room(width: u16) -> usize {
 /// nears full: `◕ 86% 172k $3.1k`. The spans without a role take the indicator's colour.
 fn indicator(usage: Option<Usage>, cost: f64, detail: Detail, glyphs: Glyphs) -> Vec<Span> {
     let percent = usage.and_then(|usage| usage.percent);
-    let ring = percent.map(|percent| Span::new(glyphs.glyph(percent).to_string()));
+    let ring = percent.map(|percent| glyphs.ring(percent));
     let lead = percent
         .filter(|_| detail >= Detail::Percent)
         .and_then(|percent| Some(Span::new(format!("{percent}%")).fg(role(percent)?)));
@@ -602,41 +628,53 @@ impl Pies {
     }
 }
 
-/// A PNG of the context pie at `percent` in a `width` × `height` cell: an outline ring and the sector inside it from
-/// 12 o'clock, clockwise, as ◔ draws it, in `color` on `page` or a transparent background, anti-aliased by 4×4
-/// samples.
+/// A PNG of the context ring at `percent` in a `width` × `height` cell ([`ring_arc`]), on `page` or a transparent
+/// background.
 fn pie_png(width: u16, height: u16, color: abi::Rgba, page: Option<abi::Rgba>, percent: i64) -> Vec<u8> {
+    let mut rgba = ring_arc(width, height, color, percent);
+    if let Some(page) = page {
+        for pixel in rgba.chunks_mut(4) {
+            let alpha = u32::from(pixel[3]);
+            let mix = |fg: u8, bg: u8| ((u32::from(fg) * alpha + u32::from(bg) * (255 - alpha)) / 255) as u8;
+            pixel.copy_from_slice(&[mix(color.r, page.r), mix(color.g, page.g), mix(color.b, page.b), 255]);
+        }
+    }
+    png(u32::from(width), u32::from(height), &rgba)
+}
+
+/// The context ring at `percent` in a `width` × `height` cell, as straight-alpha RGBA: a thick ring centred in the
+/// cell whose arc from 12 o'clock, clockwise, is `color` and whose rest is a faint track of it, anti-aliased by 5×5
+/// samples.
+pub(crate) fn ring_arc(width: u16, height: u16, color: abi::Rgba, percent: i64) -> Vec<u8> {
+    const SAMPLES: u16 = 5;
+    /// The track's share of the arc's opacity.
+    const TRACK: f64 = 0.28;
     let (w, h) = (f64::from(width), f64::from(height));
-    let radius = w.min(h) * 0.45;
-    let stroke = (radius * 0.22).max(1.0);
+    let outer = w.min(h) * 0.47;
+    let inner = outer - (outer * 0.36).max(1.6);
     let (cx, cy) = (w / 2.0, h / 2.0);
     let sweep = percent.clamp(0, 100) as f64 / 100.0 * std::f64::consts::TAU;
     let mut rgba = Vec::with_capacity(usize::from(width) * usize::from(height) * 4);
     for y in 0..height {
         for x in 0..width {
-            let mut inside = 0;
-            for sy in 0..4 {
-                for sx in 0..4 {
-                    let dx = f64::from(x) + (f64::from(sx) + 0.5) / 4.0 - cx;
-                    let dy = f64::from(y) + (f64::from(sy) + 0.5) / 4.0 - cy;
-                    let distance = (dx * dx + dy * dy).sqrt();
+            let mut cover = 0.0;
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let dx = f64::from(x) + (f64::from(sx) + 0.5) / f64::from(SAMPLES) - cx;
+                    let dy = f64::from(y) + (f64::from(sy) + 0.5) / f64::from(SAMPLES) - cy;
+                    let distance = dx.hypot(dy);
+                    if distance > outer || distance <= inner {
+                        continue;
+                    }
                     let angle = dx.atan2(-dy).rem_euclid(std::f64::consts::TAU);
-                    let ring = distance <= radius && distance > radius - stroke;
-                    let sector = distance <= radius - stroke && angle < sweep;
-                    inside += u32::from(ring || sector);
+                    cover += if angle < sweep || percent >= 100 { 1.0 } else { TRACK };
                 }
             }
-            let alpha = u32::from(color.a) * inside / 16;
-            match page {
-                Some(page) => {
-                    let mix = |fg: u8, bg: u8| ((u32::from(fg) * alpha + u32::from(bg) * (255 - alpha)) / 255) as u8;
-                    rgba.extend([mix(color.r, page.r), mix(color.g, page.g), mix(color.b, page.b), 255]);
-                }
-                None => rgba.extend([color.r, color.g, color.b, alpha as u8]),
-            }
+            let alpha = f64::from(color.a) * cover / f64::from(SAMPLES * SAMPLES);
+            rgba.extend([color.r, color.g, color.b, alpha.round() as u8]);
         }
     }
-    png(u32::from(width), u32::from(height), &rgba)
+    rgba
 }
 
 /// An RGBA image as an uncompressed PNG: zlib with stored deflate blocks, which every decoder reads.
@@ -749,11 +787,56 @@ mod tests {
 
     #[test]
     fn the_ring_fills_with_the_context() {
-        let steps: Vec<usize> =
-            (-10..=110).map(|percent| RING.iter().position(|glyph| *glyph == ring(percent)).unwrap()).collect();
-        assert!(steps.windows(2).all(|pair| pair[0] <= pair[1]));
-        assert_eq!((ring(0), ring(100)), (RING[0], RING[4]));
-        assert!(RING.iter().all(|glyph| glyph.to_string().width() == 1));
+        // Each glyph set shows every percent as its nearest step, each glyph one cell; the image modes draw the
+        // quarters wherever no image shows.
+        let sets = [
+            (Glyphs::Quarters, RING.as_slice()),
+            (Glyphs::Pixels(19, 40), RING.as_slice()),
+            (Glyphs::Placeholders(19, 40), RING.as_slice()),
+            (Glyphs::Slices, SLICES.as_slice()),
+        ];
+        for (glyphs, set) in sets {
+            let half = 50.0 / (set.len() - 1) as f64;
+            for percent in -10..=110 {
+                let text = glyphs.ring(percent).text;
+                let step = set.iter().position(|glyph| glyph.to_string() == text).unwrap();
+                let shown = step as f64 * 2.0 * half;
+                assert!((shown - percent.clamp(0, 100) as f64).abs() <= half, "{glyphs:?} {percent}: {text}");
+                assert_eq!(text.width(), 1, "{glyphs:?} {percent}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_placeholder_carries_its_image_id() {
+        // Every id the host gives, and any 24-bit id, comes back from the cell's foreground; the cell is one wide.
+        let given = (0..64)
+            .flat_map(|process| [0, 1, 4095, 4096].map(|count| crate::frame::ring::image_id(process * 977, count)));
+        for id in given.chain((1..1 << 24).step_by(65_521)).chain([0xff_ffff]) {
+            assert!((1..1 << 24).contains(&id), "{id:#x}");
+            let span = Glyphs::Placeholder(id).ring(43);
+            let Some(abi::Color::Rgba(rgba)) = span.fg else { panic!("{id:#x}: {:?}", span.fg) };
+            assert_eq!((u32::from(rgba.r) << 16 | u32::from(rgba.g) << 8 | u32::from(rgba.b), rgba.a), (id, 255));
+            assert_eq!((span.text.as_str(), span.text.width()), (PLACEHOLDER, 1));
+        }
+    }
+
+    #[test]
+    fn the_drawn_ring_fills_by_the_percent() {
+        // The arc's share of the ring, between the empty ring (its track) and the full one, is the percent.
+        for (width, height) in [(10, 21), (19, 40), (26, 54), (38, 81)] {
+            let ink = |percent| {
+                ring_arc(width, height, abi::Rgba::new(255, 255, 255, 255), percent)
+                    .chunks(4)
+                    .map(|pixel| f64::from(pixel[3]))
+                    .sum::<f64>()
+            };
+            let (empty, full) = (ink(0), ink(100));
+            for percent in 0..=100 {
+                let share = (ink(percent) - empty) / (full - empty) * 100.0;
+                assert!((share - percent as f64).abs() <= 0.5, "{width}x{height} {percent}: {share:.2}");
+            }
+        }
     }
 
     #[test]

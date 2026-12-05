@@ -2,6 +2,7 @@
 
 pub mod layout;
 pub mod resize;
+pub mod ring;
 pub mod slide;
 
 use std::sync::OnceLock;
@@ -43,6 +44,8 @@ pub struct Frame {
     markers: Cell<bool>,
     /// The layer of [`TOGGLE_TABS`], whose title says what it will do.
     rail_command: RefCell<Option<Disposer>>,
+    /// The context ring's images in the terminal.
+    pub(crate) ring: ring::Images,
 }
 
 impl Frame {
@@ -102,6 +105,7 @@ impl Frame {
             session: RefCell::default(),
             markers: Cell::new(false),
             rail_command: RefCell::default(),
+            ring: ring::Images::default(),
         }
     }
 
@@ -371,37 +375,6 @@ fn set_rail_hidden(tui: &Tui, hide: bool) {
     // The command that ran is in the layer this replaces.
     tui.app.defer(bind!(tui.weak(), |tui, _| install_rail_command(&tui)));
     refresh(tui);
-}
-
-/// How the quiet footer draws its context ring: the setting `session.context_ring`, `"quarters"` by default and
-/// wherever the chosen way cannot show.
-pub(crate) fn context_ring(tui: &Tui) -> Value {
-    use opencode_local::cli_config::ContextRing;
-    let chosen = tui.config().info.session.as_ref().and_then(|session| session.context_ring);
-    match chosen.unwrap_or(ContextRing::Quarters) {
-        ContextRing::Slices => json!("slices"),
-        // A pixel pie needs kitty graphics outside a multiplexer, which OpenTUI places only there, and the cell's
-        // size in pixels to draw it at.
-        ContextRing::Pixels => {
-            use opentui::native::{CapabilityFlags, Multiplexer};
-            let session = tui.app.session();
-            let graphics = session.capabilities().is_ok_and(|capabilities| {
-                capabilities.flags.contains(CapabilityFlags::KITTY_GRAPHICS)
-                    && capabilities.multiplexer == Multiplexer::None
-            });
-            let (columns, rows) = tui.app.size();
-            let cell = session
-                .resolution()
-                .filter(|_| columns > 0 && rows > 0)
-                .map(|(width, height)| (width / u32::from(columns), height / u32::from(rows)))
-                .filter(|(width, height)| (1..=256).contains(width) && (1..=256).contains(height));
-            match cell.filter(|_| graphics) {
-                Some((width, height)) => json!({ "pixels": [width, height] }),
-                None => json!("quarters"),
-            }
-        }
-        ContextRing::Quarters => json!("quarters"),
-    }
 }
 
 /// Whether the quiet footer shows the session's cost beside the tokens: the setting `session.footer_cost`.
