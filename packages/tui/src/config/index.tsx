@@ -360,23 +360,43 @@ export function ConfigProvider(props: {
 }) {
   const [config, setConfig] = createStore(props.config)
   const host = props.service
-  const apply = (info: Info) => setConfig(reconcile(resolve(info, props.options ?? { terminalSuspend: true })))
+  // A queued save or reload only reaches the UI while no newer save was requested after it was queued. The newer save
+  // applies a result that already includes the earlier ones; applying each one in turn replayed theme previews the
+  // user had already moved past.
+  let requested = 0
+  let superseded: Info | undefined
+  const apply = (info: Info, at: number) => {
+    if (at !== requested) {
+      superseded = info
+      return
+    }
+    superseded = undefined
+    setConfig(reconcile(resolve(info, props.options ?? { terminalSuspend: true })))
+  }
   let pending: Promise<unknown> = Promise.resolve()
   const update: Interface["update"] = async (update) => {
     if (!host) throw new Error("Config updates are not available")
+    const at = ++requested
     const save = pending.then(async () => {
-      const info = await host.update(update)
-      apply(info)
-      return info
+      try {
+        const info = await host.update(update)
+        apply(info, at)
+        return info
+      } catch (error) {
+        // This save changed nothing, so show the newest result that was kept off the UI.
+        if (at === requested && superseded) apply(superseded, at)
+        throw error
+      }
     })
     pending = save.catch(() => {})
     return save
   }
   const watchers = host?.path
     ? watchFile(host.path, () => {
+        const at = requested
         pending = pending
           .then(() => host.get())
-          .then(apply)
+          .then((info) => apply(info, at))
           .catch(() => {})
       })
     : []

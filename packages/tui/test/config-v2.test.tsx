@@ -2,6 +2,7 @@
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { Schema } from "effect"
+import { createComputed } from "solid-js"
 import { resolve, ConfigProvider, Info, useConfig, type Interface } from "../src/config"
 import { settings } from "../src/component/dialog-config"
 import { TuiKeybind } from "../src/config/keybind"
@@ -334,4 +335,80 @@ test("provides config and its host interface", async () => {
   } finally {
     app.renderer.destroy()
   }
+})
+
+// A host whose saves finish right away, in the order they were requested. Saving the `rejected` theme fails.
+function queuedHost(initial: Info, rejected = "") {
+  const state = { current: initial }
+  const service: Interface = {
+    get: async () => state.current,
+    update: async (update) => {
+      const draft: Info = { ...state.current }
+      update(draft)
+      if (draft.theme?.name === rejected) throw new Error("save failed")
+      state.current = draft
+      return draft
+    },
+  }
+  return { state, service }
+}
+
+// Renders the provider on a host, with `shown` recording each theme name the config takes on.
+async function renderConfig(
+  host: ReturnType<typeof queuedHost>,
+  run: (view: { shown: Array<string | undefined>; update: Interface["update"] }) => Promise<void>,
+) {
+  const shown: Array<string | undefined> = []
+  let context: ReturnType<typeof useConfig> | undefined
+
+  function Consumer() {
+    const value = useConfig()
+    context = value
+    createComputed(() => shown.push(value.data.theme?.name))
+    return <text>{value.data.theme?.name}</text>
+  }
+
+  const app = await testRender(() => (
+    <ConfigProvider config={resolve(host.state.current, { terminalSuspend: true })} service={host.service}>
+      <Consumer />
+    </ConfigProvider>
+  ))
+  try {
+    await app.renderOnce()
+    if (!context) throw new Error("Config context was not provided")
+    await run({ shown, update: context.update })
+  } finally {
+    app.renderer.destroy()
+  }
+}
+
+test("applies only the newest of the queued saves", async () => {
+  const host = queuedHost({ theme: { name: "one" } })
+  await renderConfig(host, async ({ shown, update }) => {
+    // Theme previews save on every move, so a second save is queued before the first one finishes.
+    const first = update((draft) => {
+      draft.theme = { name: "two" }
+    })
+    const second = update((draft) => {
+      draft.theme = { name: "three" }
+    })
+    await Promise.all([first, second])
+    expect(host.state.current.theme?.name).toBe("three")
+    expect(shown).toEqual(["one", "three"])
+  })
+})
+
+test("applies a superseded save when the newer save fails", async () => {
+  const host = queuedHost({ theme: { name: "one" } }, "three")
+  await renderConfig(host, async ({ shown, update }) => {
+    const first = update((draft) => {
+      draft.theme = { name: "two" }
+    })
+    const second = update((draft) => {
+      draft.theme = { name: "three" }
+    })
+    await first
+    await expect(second).rejects.toThrow("save failed")
+    expect(shown).toEqual(["one", "two"])
+  })
 })
