@@ -42,6 +42,7 @@
     "./pierre/*": "./src/pierre/*.ts",
     "./context": "./src/context/index.ts",
     "./context/*": "./src/context/*.tsx",
+    "./media/experiment": "./src/media/experiment.ts",
     "./sources": "./src/sources/sources.ts",
     "./sources/experiment": "./src/sources/experiment.ts",
     "./sources/panel": "./src/sources/sources-panel.tsx",
@@ -65,6 +66,8 @@
     "@playwright/test": "catalog:",
     "@tsconfig/node22": "catalog:",
     "@types/bun": "catalog:",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
     "@typescript/native": "catalog:",
     "vite": "catalog:",
     "vite-plugin-solid": "catalog:"
@@ -78,14 +81,17 @@
     "@opencode/util": "workspace:*",
     "@pierre/diffs": "catalog:",
     "@pierre/highlights": "catalog:",
+    "@ramka/react": "0.1.0",
     "@solid-primitives/event-listener": "catalog:",
     "@solid-primitives/media": "catalog:",
     "@solid-primitives/resize-observer": "catalog:",
     "diff": "catalog:",
-    "effect": "catalog:",
     "dompurify": "3.4.17",
+    "effect": "catalog:",
     "marked": "catalog:",
     "pele": "1.7.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "solid-js": "catalog:"
   }
 }

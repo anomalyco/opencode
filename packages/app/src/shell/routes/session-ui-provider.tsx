@@ -11,6 +11,7 @@ import { useServerSDK } from "@/runtime/server/client"
 import { formatServerError, isSessionNotFoundError } from "@/runtime/server/errors"
 import { findSessionTab, useTabs } from "@/shell/tabs/tabs"
 import { readLocalImage } from "@/runtime/server/image"
+import { mediaExperiment } from "@opencode/session-ui/media/experiment"
 import { useLanguage } from "@/runtime/i18n/language"
 import { showToast } from "@/shell/notifications/toast"
 import { SessionExportProvider } from "@/session/commands/export-session"
@@ -49,7 +50,10 @@ export function SessionUIProvider(
   const readImage = createMemo<ReadMarkdownImage>(() => {
     const dir = directory()
 
-    return (path, signal) => readLocalImage(serverSDK.api, dir, path, signal)
+    // The media experiment also looks for a file where agents commonly mean.
+    const lookup = mediaExperiment.enabled && mediaExperiment.lookup
+
+    return (path, signal) => readLocalImage(serverSDK.api, dir, path, signal, { lookup })
   })
 
   const href = (sessionID: string) => sessionHref(props.server, sessionID)

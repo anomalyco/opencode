@@ -275,4 +275,93 @@ describe("readLocalImage", () => {
     media.dispose()
     expect(resolveObjectURL(inline!)).toBeUndefined()
   })
+
+  test.each([
+    ["mp4", "video/mp4"],
+    ["MOV", "video/quicktime"],
+    ["webm", "video/webm"],
+    ["mp3", "audio/mpeg"],
+    ["wav", "audio/wav"],
+    ["m4a", "audio/mp4"],
+  ])("reads .%s media as %s", async (extension, type) => {
+    const { api } = setup()
+    const blob = await readLocalImage(api, "/repo", `out/clip.${extension}`, new AbortController().signal)
+    expect(blob?.type).toBe(type)
+  })
+
+  // Each row: the path an agent wrote, then every place read in order as [location, path] until one has the file.
+  test.each([
+    [
+      "/out/demo.mp4",
+      [
+        ["/out/", "demo.mp4"],
+        ["/work/app", "out/demo.mp4"],
+      ],
+    ],
+    [
+      "app/out/demo.mp4",
+      [
+        ["/work/app", "app/out/demo.mp4"],
+        ["/work/app", "out/demo.mp4"],
+      ],
+    ],
+    [
+      "/sandbox/app/out/demo.mp4",
+      [
+        ["/sandbox/app/out/", "demo.mp4"],
+        ["/work/app", "sandbox/app/out/demo.mp4"],
+        ["/work/app", "out/demo.mp4"],
+      ],
+    ],
+    ["out/demo.mp4", [["/work/app", "out/demo.mp4"]]],
+  ])("looks for %s where agents commonly mean", async (path, places) => {
+    // oxlint-disable anti-slop-effect/no-manual-tagged-construction -- the JSON error body the server sends
+    const { api, requests } = setup(() =>
+      requests.length < places.length
+        ? Response.json({ _tag: "FileNotFoundError", path, message: `File not found: ${path}` }, { status: 404 })
+        : new Response("video"),
+    )
+    // oxlint-enable anti-slop-effect/no-manual-tagged-construction
+
+    const blob = await readLocalImage(api, "/work/app", path, new AbortController().signal, { lookup: true })
+
+    expect(await blob?.text()).toBe("video")
+    expect(
+      requests.map((request) => [
+        request.url.searchParams.get("location[directory]"),
+        decodeURIComponent(request.url.pathname.slice("/api/fs/read/".length)),
+      ]),
+    ).toEqual(places)
+  })
+
+  test("reads ~/ from the home folder the project path names", async () => {
+    const { api, requests } = setup()
+    await readLocalImage(api, "/Users/kit/work/app", "~/Desktop/shot.png", new AbortController().signal)
+
+    expect(requests).toHaveLength(1)
+    expect(requests[0].url.searchParams.get("location[directory]")).toBe("/Users/kit/Desktop/")
+    expect(requests[0].url.pathname).toBe("/api/fs/read/shot.png")
+  })
+
+  test("reports the error of the path as written when no place has the file", async () => {
+    // oxlint-disable anti-slop-effect/no-manual-tagged-construction -- the JSON error bodies the server sends
+    const { api, requests } = setup(() =>
+      Response.json(
+        { _tag: "FileNotFoundError", path: `place ${requests.length}`, message: "File not found" },
+        { status: 404 },
+      ),
+    )
+    // oxlint-enable anti-slop-effect/no-manual-tagged-construction
+
+    const signal = new AbortController().signal
+
+    await expect(readLocalImage(api, "/work/app", "/out/demo.mp4", signal, { lookup: true })).rejects.toMatchObject({
+      path: "place 1",
+    })
+    expect(requests).toHaveLength(2)
+
+    // Without the lookup only the path as written is read.
+    await expect(readLocalImage(api, "/work/app", "/out/demo.mp4", signal)).rejects.toMatchObject({ path: "place 3" })
+    expect(requests).toHaveLength(3)
+  })
 })

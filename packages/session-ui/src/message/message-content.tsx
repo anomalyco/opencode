@@ -29,6 +29,7 @@ import {
 import { useMarkdown } from "../context/markdown"
 import { useSources } from "../context/sources"
 import { SourcesChip } from "../sources/sources-chip"
+import { TurnMediaGallery } from "../media/turn-gallery"
 import type { TurnSources } from "../sources/sources"
 import { ImagePreview } from "@opencode/ui/image-preview"
 import { getFilename } from "@opencode/util/path"
@@ -1113,6 +1114,8 @@ export function AssistantTextContent(props: {
   /** The finished turn's web searches and fetches, shown as a chip in its footer. */
   sources?: TurnSources
   onOpenSources?: () => void
+  /** The media files the finished turn named, shown as a gallery above its footer. */
+  media?: readonly string[]
 }) {
   const data = useData()
   const i18n = useI18n()
@@ -1200,6 +1203,9 @@ export function AssistantTextContent(props: {
         <div data-slot="text-part-body">
           <PacedMarkdown text={props.text} cacheKey={props.id} streaming={props.message.time.completed === undefined} />
         </div>
+        <Show when={props.showCopy && props.media?.length ? props.media : undefined}>
+          {(paths) => <TurnMediaGallery paths={paths()} />}
+        </Show>
         <Show when={sources()} fallback={<Show when={props.showCopy}>{copyFooter()}</Show>}>
           {(value) => (
             <div data-slot="text-part-footer">

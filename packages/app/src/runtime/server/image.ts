@@ -11,13 +11,30 @@ const types = new Map([
   ["avif", "image/avif"],
   ["bmp", "image/bmp"],
   ["ico", "image/x-icon"],
+  ["mp4", "video/mp4"],
+  ["m4v", "video/mp4"],
+  ["mov", "video/quicktime"],
+  ["webm", "video/webm"],
+  ["ogv", "video/ogg"],
+  ["mp3", "audio/mpeg"],
+  ["wav", "audio/wav"],
+  ["ogg", "audio/ogg"],
+  ["opus", "audio/ogg"],
+  ["m4a", "audio/mp4"],
+  ["aac", "audio/aac"],
+  ["flac", "audio/flac"],
 ])
 
+/**
+ * Reads a local image, video or audio file a message names. With `lookup`, a path that has no file is also looked for
+ * in the places agents commonly mean.
+ */
 export async function readLocalImage(
   api: Pick<OpenCodeClient, "file" | "experimental">,
   directory: string,
   path: string,
   signal: AbortSignal,
+  options?: { readonly lookup?: boolean },
 ): Promise<Blob | undefined> {
   const drive = /^[a-z]:[\\/]/i.test(path)
   const machine = isMachinePath(path)
@@ -26,18 +43,49 @@ export async function readLocalImage(
   const type = types.get(path.match(/\.([^./]+)$/)?.[1]?.toLowerCase() ?? "")
 
   if (!type) return
-  const absolute = drive || path.startsWith("/")
 
-  // Scope absolute images to their parent, including files outside the project.
-  const bytes = machine
-    ? await api.experimental.machine.file.read({ path }, { signal })
-    : await api.file.read(
-        {
-          path: absolute ? getFilename(path) : path,
-          location: { directory: absolute ? getDirectory(path) : directory },
-        },
-        { signal },
-      )
+  if (machine) {
+    const bytes = await api.experimental.machine.file.read({ path }, { signal })
+
+    return new Blob([new Uint8Array(bytes)], { type })
+  }
+
+  const read = (request: ReturnType<typeof readTargets>[number]) => api.file.read(request, { signal })
+  const [written, ...stitched] = readTargets(directory, path)
+  const fallbacks = options?.lookup ? stitched : []
+
+  // A fallback runs only once the one before it failed. When none has the file, the path as written decides the error.
+  const first = read(written)
+
+  const bytes = await fallbacks.reduce((result, request) => result.catch(() => read(request)), first).catch(() => first)
 
   return new Blob([new Uint8Array(bytes)], { type })
+}
+
+/**
+ * Where to look for a path, in order: as written, then the stitched forms agents get wrong. An absolute path may be
+ * rooted at the project (`/out/a.png`), and either kind may repeat the project folder (`project/out/a.png`) or name it
+ * in another checkout (`/workspace/project/out/a.png`).
+ */
+function readTargets(directory: string, path: string) {
+  // The server does not report a home folder; the project's own path names it.
+  const home = directory.replace(/\\/g, "/").match(/^(?:[a-z]:)?\/(?:Users|home)\/[^/]+/i)?.[0]
+  const written = home && /^~[\\/]/.test(path) ? home + path.slice(1) : path
+  const absolute = /^(?:[a-z]:)?[\\/]/i.test(written)
+
+  const parts = written
+    .replace(/^[a-z]:/i, "")
+    .split(/[\\/]/)
+    .filter((part) => part && part !== ".")
+
+  const project = parts.slice(0, -1).lastIndexOf(getFilename(directory))
+
+  return [
+    // Scope absolute files to their parent, including files outside the project.
+    absolute
+      ? { path: getFilename(written), location: { directory: getDirectory(written) } }
+      : { path: written, location: { directory } },
+    ...(absolute ? [{ path: parts.join("/"), location: { directory } }] : []),
+    ...(project === -1 ? [] : [{ path: parts.slice(project + 1).join("/"), location: { directory } }]),
+  ]
 }

@@ -1,0 +1,110 @@
+import { motionTuning } from "@opencode/ui/motion-tuning"
+import { createStore } from "solid-js/store"
+
+export type MediaPlacement = "line" | "reply"
+
+export type MediaLimit = "2" | "3" | "4" | "6" | "all"
+
+export type MediaLightbox = "ramka" | "preview"
+
+const enabled = motionTuning.toggle("media.enabled", {
+  label: "Enabled",
+  group: "Experiments",
+  subsection: "Media",
+  description: "Images, video and audio a reply names in inline code",
+  target: "[data-markdown-gallery]",
+  experiment: true,
+  value: false,
+})
+
+const placement = motionTuning.choice<MediaPlacement>("media.placement", {
+  label: "Placement",
+  group: "Experiments",
+  subsection: "Media",
+  when: enabled,
+  value: "line",
+  labels: { line: "Under its line", reply: "End of the reply" },
+})
+
+// Beside the reply's own placement: everything the turn named, once more, above its footer.
+const turn = motionTuning.toggle("media.turn", {
+  label: "Gallery at the end of the turn",
+  group: "Experiments",
+  subsection: "Media",
+  when: enabled,
+  value: true,
+})
+
+// The rest of a longer gallery waits behind a "+N" on its last tile.
+const limit = motionTuning.choice<MediaLimit>("media.limit", {
+  label: "Files shown",
+  group: "Experiments",
+  subsection: "Media",
+  when: enabled,
+  value: "4",
+  labels: { "2": "2", "3": "3", "4": "4", "6": "6", all: "All" },
+})
+
+// ramka pages through a message's files and plays its videos; the preview is the app's own, one image at a time.
+const lightbox = motionTuning.choice<MediaLightbox>("media.lightbox", {
+  label: "Lightbox",
+  group: "Experiments",
+  subsection: "Media",
+  when: enabled,
+  value: "ramka",
+  labels: { ramka: "ramka", preview: "Image preview" },
+})
+
+// A path with no file is also tried under the project, since agents re-root and repeat folders.
+const lookup = motionTuning.toggle("media.lookup", {
+  label: "Look in the project",
+  group: "Experiments",
+  subsection: "Media",
+  when: enabled,
+  value: true,
+})
+
+const gap = motionTuning.number("media.gap", {
+  label: "Gutter",
+  group: "Experiments",
+  subsection: "Media",
+  when: enabled,
+  value: 4,
+  min: 0,
+  max: 16,
+  step: 1,
+  unit: "px",
+})
+
+const loneHeight = motionTuning.number("media.loneHeight", {
+  label: "Single file height",
+  group: "Experiments",
+  subsection: "Media",
+  when: enabled,
+  value: 360,
+  min: 160,
+  max: 640,
+  step: 20,
+  unit: "px",
+})
+
+const read = () => ({
+  enabled: enabled(),
+  placement: placement(),
+  turn: turn(),
+  limit: limit() === "all" ? Infinity : Number(limit()),
+  lightbox: lightbox(),
+  lookup: lookup(),
+  gap: gap(),
+  loneHeight: loneHeight(),
+})
+
+const [state, setState] = createStore(read())
+
+motionTuning.subscribe(() => setState(read()))
+
+/**
+ * Experiment: the media files a reply names in inline code show in the timeline, in the reply where `placement` says
+ * and, with `turn`, in a gallery of the whole turn.
+ */
+export const mediaExperiment = state

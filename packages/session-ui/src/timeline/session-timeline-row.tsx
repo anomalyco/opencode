@@ -30,6 +30,8 @@ import type { SessionUserActions, SessionUserAttachmentReference, SessionUserCom
 import { useData } from "../context"
 import { useSources } from "../context/sources"
 import { turnSources } from "../sources/sources"
+import { mediaExperiment } from "../media/experiment"
+import { turnMedia } from "../media/turn-media"
 import { TimelineSeparator } from "../components/timeline-separator"
 import {
   SessionAssistantContent,
@@ -658,6 +660,17 @@ export function createSessionTimelineRowRenderer(input: {
       return value.steps.length > 0 ? value : undefined
     })
 
+    // Only the finished turn's footer part derives them, and only while the experiment shows a turn's gallery.
+    const turnMediaValue = createMemo(() => {
+      const current = ref()
+
+      if (!mediaExperiment.enabled || !mediaExperiment.turn) return undefined
+
+      if (!current || copyContentID(row().userMessageID) !== current.partID) return undefined
+
+      return turnMedia(input.projection.assistantMessagesByParent().get(row().userMessageID) ?? emptyAssistantMessages)
+    })
+
     const turnTokensPerSecond = createMemo(() => {
       const current = ref()
 
@@ -692,6 +705,7 @@ export function createSessionTimelineRowRenderer(input: {
                 turnTokensPerSecond={turnTokensPerSecond()}
                 sources={turnSourcesValue()}
                 onOpenSources={() => sourcesHost?.open(row().userMessageID)}
+                media={turnMediaValue()}
                 defaultOpen={defaultOpen()}
                 toolOpen={input.disclosure.value(disclosureKey()) ?? defaultOpen()}
                 onToolOpenChange={(open) => input.disclosure.set(disclosureKey(), open)}

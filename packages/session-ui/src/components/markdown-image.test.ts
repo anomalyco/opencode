@@ -1,6 +1,6 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { afterAll, afterEach, beforeAll, describe, expect, jest, test } from "bun:test"
-import { createMarkdownImages, localImagePath, localLinkPath } from "./markdown-image"
+import { createMarkdownImages, localImagePath, localLinkPath, mediaMentionPath, mediaMentions } from "./markdown-image"
 
 test.each([
   ["./out/report.html", "./out/report.html"],
@@ -68,6 +68,33 @@ test.each([
   expect(localImagePath(source)).toBeUndefined()
 })
 
+test.each([
+  ["out/demo.mp4", "out/demo.mp4"],
+  [" C:\\tmp\\shot.png ", "C:/tmp/shot.png"],
+  ["/tmp/voice.mp3", "/tmp/voice.mp3"],
+  ["@shot.png", undefined],
+  ["-o.mp4", undefined],
+  ["src/app.ts", undefined],
+  ["https://example.com/a.png", undefined],
+  ["a b.png", undefined],
+])("reads inline code %s as media %s", (code, path) => {
+  expect(mediaMentionPath(code)).toBe(path)
+})
+
+test("finds the media a Markdown source names, each once, outside fenced code", () => {
+  const source = [
+    "Saved `out/demo.mp4` and `out/shot.png`, see `src/app.ts`.",
+    "```sh",
+    "ffmpeg -i in.mov `out/fenced.mp4`",
+    "```",
+    "Again `out/demo.mp4`, then `out/voice.mp3`.",
+    "~~~",
+    "`out/unclosed.png`",
+  ].join("\n")
+
+  expect(mediaMentions(source)).toEqual(["out/demo.mp4", "out/shot.png", "out/voice.mp3"])
+})
+
 describe("createMarkdownImages", () => {
   // Happy DOM's fetch cannot read `blob:` URLs; Bun's can, and fails once the URL is revoked.
   const nativeFetch = fetch
@@ -112,5 +139,129 @@ describe("createMarkdownImages", () => {
 
     images.dispose()
     await expect(nativeFetch(url!)).rejects.toThrow()
+  })
+
+  test("shows media under the line that names it first, each file once, and leaves a missing file out", async () => {
+    const reads: string[] = []
+    const embedded: number[] = []
+    const code = (path: string) => `<code data-local-media="${path}">${path}</code>`
+
+    const images = createMarkdownImages(
+      async (path) => {
+        reads.push(path)
+
+        return path === "out/missing.mp4" ? undefined : new Blob(["media"], { type: "video/mp4" })
+      },
+      () => embedded.push(root.querySelectorAll("[data-markdown-embed]").length),
+    )
+
+    images.configure({ placement: "line", lightbox: "ramka", limit: Infinity, gap: 4, loneHeight: 360 })
+
+    const root = document.createElement("div")
+    root.innerHTML = [
+      `<div data-markdown-block><p id="first">${code("out/demo.mp4")} ${code("out/missing.mp4")} ${code("out/shot.png")}</p><p id="plain">text</p></div>`,
+      // The absolute spelling of a file already shown does not show it again.
+      `<div data-markdown-block><ul><li id="item">${code("out/demo.mp4")} ${code("/work/app/out/demo.mp4")} ${code("out/voice.mp3")}<ul><li>nested</li></ul></li></ul></div>`,
+      '<div data-markdown-block><p><img data-local-image="out/shot.png" alt="shot"></p></div>',
+    ].join("")
+    document.body.replaceChildren(root)
+
+    images.update(root)
+    expect(root.querySelectorAll("[data-markdown-embed]")).toHaveLength(0)
+    await settle()
+
+    expect(reads.toSorted()).toEqual([
+      "/work/app/out/demo.mp4",
+      "out/demo.mp4",
+      "out/missing.mp4",
+      "out/shot.png",
+      "out/voice.mp3",
+    ])
+
+    // A paragraph's gallery follows it; a list item's sits inside the item, above its nested list.
+    const first = root.querySelector("#first")!.nextElementSibling!
+    const item = root.querySelector("#item")!
+    expect(first.hasAttribute("data-markdown-gallery")).toBe(true)
+    expect(first.nextElementSibling?.id).toBe("plain")
+    expect(Array.from(item.children, (child) => child.tagName)).toEqual(["CODE", "CODE", "CODE", "DIV", "UL"])
+    expect(root.querySelectorAll("[data-markdown-gallery]")).toHaveLength(2)
+    expect(
+      Array.from(root.querySelectorAll("[data-markdown-embed]"), (embed) => [
+        embed.tagName,
+        embed.getAttribute("data-markdown-embed"),
+        embed.closest("[data-markdown-gallery]") === first,
+      ]),
+    ).toEqual([
+      ["VIDEO", "out/demo.mp4", true],
+      ["AUDIO", "out/voice.mp3", false],
+    ])
+    expect(root.querySelector("video")?.getAttribute("src")).toStartWith("blob:")
+    // A video is a still that opens the lightbox; only audio plays where it stands.
+    expect(root.querySelector("video")?.hasAttribute("controls")).toBe(false)
+    expect(root.querySelector("audio")?.hasAttribute("controls")).toBe(true)
+    expect(embedded.at(-1)).toBe(2)
+
+    // A line that stops naming media loses its gallery; the others keep their elements.
+    const video = root.querySelector("video")
+    item.querySelectorAll("code").forEach((mention) => mention.removeAttribute("data-local-media"))
+    images.update(root)
+    expect(root.querySelector("audio")).toBeNull()
+    expect(root.querySelectorAll("[data-markdown-gallery]")).toHaveLength(1)
+    expect(root.querySelector("video")).toBe(video)
+
+    // A block rendered again drops its gallery, and the next update puts it back under the same line.
+    const block = root.children[0]
+    block.innerHTML = `<p id="first">${code("out/demo.mp4")}</p>`
+    images.update(root)
+    expect(root.querySelector("#first")!.nextElementSibling?.hasAttribute("data-markdown-gallery")).toBe(true)
+    expect(root.querySelectorAll("video")).toHaveLength(1)
+
+    // At the end, every file gathers in one gallery inside the last block.
+    images.configure({ placement: "end", lightbox: "ramka", limit: Infinity, gap: 4, loneHeight: 360 })
+    expect(root.querySelectorAll("[data-markdown-gallery]")).toHaveLength(1)
+    expect(root.lastElementChild?.lastElementChild?.hasAttribute("data-markdown-gallery")).toBe(true)
+
+    // With the image preview a video plays where it stands.
+    images.configure({ placement: "end", lightbox: "preview", limit: Infinity, gap: 4, loneHeight: 360 })
+    expect(root.querySelector("video")?.hasAttribute("controls")).toBe(true)
+    expect(root.querySelector("video")?.hasAttribute("role")).toBe(false)
+
+    // Without a placement mentions show nothing.
+    images.configure({ placement: "none", lightbox: "ramka", limit: Infinity, gap: 4, loneHeight: 360 })
+    expect(root.querySelector("[data-markdown-gallery]")).toBeNull()
+
+    images.dispose()
+    expect(root.querySelector("[data-markdown-gallery]")).toBeNull()
+  })
+
+  test("shows given files in a host whatever the placement, and nothing before it is configured", async () => {
+    const images = createMarkdownImages(async () => new Blob(["media"], { type: "video/mp4" }))
+    const root = document.createElement("div")
+    root.innerHTML =
+      '<div data-markdown-block><p><code data-local-media="out/demo.mp4">out/demo.mp4</code></p><ul><li>after</li></ul></div>'
+    const host = document.createElement("div")
+    host.dataset.mediaHost = ""
+    document.body.replaceChildren(root, host)
+
+    images.update(root)
+    await settle()
+    expect(root.querySelector("[data-markdown-gallery]")).toBeNull()
+
+    images.show(host, ["out/a.mp4", "/work/app/out/a.mp4", "out/b.mp3"])
+    await settle()
+    expect(host.children).toHaveLength(1)
+    expect(
+      Array.from(host.querySelectorAll("[data-markdown-embed]"), (embed) => embed.getAttribute("data-markdown-embed")),
+    ).toEqual(["out/a.mp4", "out/b.mp3"])
+
+    images.show(host, [])
+    expect(host.children).toHaveLength(0)
+
+    // At the end means after a block's own lists too.
+    images.configure({ placement: "end", lightbox: "ramka", limit: Infinity, gap: 4, loneHeight: 360 })
+    images.update(root)
+    await settle()
+    expect(Array.from(root.children[0].children, (child) => child.tagName)).toEqual(["P", "UL", "DIV"])
+    images.dispose()
   })
 })
