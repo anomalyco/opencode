@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Message, Media } from "@opencode/ai/effect"
+import { Message, Media, TextPart } from "@opencode/ai/effect"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { SessionMessage } from "@opencode/core/session/message"
@@ -279,8 +279,8 @@ Earlier work
       model,
     )
     expect(native.map((message) => message.content)).toEqual([
-      [Message.text("kept")],
-      [Message.text(`${notes}\n\n${block}`)],
+      [TextPart.make("kept")],
+      [TextPart.make(`${notes}\n\n${block}`)],
     ])
   })
 
@@ -692,6 +692,120 @@ Earlier work
     expect(messages[0]?.content.filter((part) => part.type === "media")).toHaveLength(4)
   })
 
+  test("labels @-mentioned inline media, disambiguated duplicates, and sibling attachments while deduplicating repeats", () => {
+    const first = Base64.make("AAECAw==")
+    const second = Base64.make("BAUGBw==")
+    const pdf = Base64.make("JVBERg==")
+    const messages = toLLMMessages(
+      [
+        SessionMessage.User.make({
+          id: id("user-mentioned-media"),
+          type: "user",
+          text: "Compare @image.png, @image.png, @image-2.png, and @spec.pdf against the extra image",
+          files: [
+            FileAttachment.make({
+              data: first,
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "image.png",
+              mention: { start: 8, end: 18, text: "@image.png" },
+            }),
+            FileAttachment.make({
+              data: first,
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "image.png",
+              mention: { start: 20, end: 30, text: "@image.png" },
+            }),
+            FileAttachment.make({
+              data: second,
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "image.png",
+              mention: { start: 32, end: 44, text: "@image-2.png" },
+            }),
+            FileAttachment.make({
+              data: pdf,
+              mime: "application/pdf",
+              source: { type: "inline" },
+              name: "/Users/me/spec.pdf",
+              mention: { start: 50, end: 59, text: "@spec.pdf" },
+            }),
+            FileAttachment.make({
+              data: pdf,
+              mime: "application/pdf",
+              source: { type: "inline" },
+              name: "/Users/me/spec.pdf",
+              mention: { start: 50, end: 59, text: "@spec.pdf" },
+            }),
+            FileAttachment.make({
+              data: Base64.make("CAkKCw=="),
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "extra.png",
+            }),
+          ],
+          time: { created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages[0]?.content).toEqual([
+      {
+        type: "text",
+        text: "Compare @image.png, @image.png, @image-2.png, and @spec.pdf against the extra image",
+      },
+      { type: "text", text: "Attached file: image.png" },
+      { type: "media", media: Media.base64(first, "image/png"), filename: "image.png" },
+      { type: "text", text: "Attached file (@image-2.png): image.png" },
+      { type: "media", media: Media.base64(second, "image/png"), filename: "image.png" },
+      { type: "text", text: "Attached file: /Users/me/spec.pdf" },
+      { type: "media", media: Media.base64(pdf, "application/pdf"), filename: "/Users/me/spec.pdf" },
+      { type: "text", text: "Attached file: extra.png" },
+      { type: "media", media: Media.base64("CAkKCw==", "image/png"), filename: "extra.png" },
+    ])
+  })
+
+  test("preserves file:// media labels for relative path mentions without labeling unrelated inline media", () => {
+    const localData = Base64.make("AAECAw==")
+    const inlineData = Base64.make("BAUGBw==")
+    const location = path.resolve("/repo/src/assets/logo.png")
+    const messages = toLLMMessages(
+      [
+        SessionMessage.User.make({
+          id: id("user-file-uri-media-mention"),
+          type: "user",
+          text: "Inspect @src/assets/logo.png",
+          files: [
+            FileAttachment.make({
+              data: localData,
+              mime: "image/png",
+              source: { type: "uri", uri: pathToFileURL(location).href },
+              name: "logo.png",
+              mention: { start: 8, end: 28, text: "@src/assets/logo.png" },
+            }),
+            FileAttachment.make({
+              data: inlineData,
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "clipboard.png",
+            }),
+          ],
+          time: { created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages[0]?.content).toEqual([
+      { type: "text", text: "Inspect @src/assets/logo.png" },
+      { type: "text", text: `Attached file: ${location}` },
+      { type: "media", media: Media.base64(localData, "image/png"), filename: "logo.png" },
+      { type: "media", media: Media.base64(inlineData, "image/png"), filename: "clipboard.png" },
+    ])
+  })
+
   test("replays durable tool media into canonical tool messages without structured base64", () => {
     const messages = toLLMMessages(
       [
@@ -781,7 +895,7 @@ Earlier work
     expect(messages.map((message) => message.role)).toEqual(["assistant", "tool"])
     expect(messages[0]?.content).toEqual([
       { type: "text", text: "Checking" },
-      { type: "reasoning", text: "Think", providerMetadata: { provider: { signature: "sig_1" } } },
+      { type: "reasoning", text: "Think", native: { provider: { signature: "sig_1" } } },
       { type: "tool-call", id: "pending", name: "read", input: { path: "README.md" } },
       { type: "tool-call", id: "running", name: "read", input: { path: "README.md" } },
       {
@@ -796,14 +910,14 @@ Earlier work
         name: "web_search",
         input: { query: "Effect" },
         providerExecuted: true,
-        providerMetadata: { provider: { continuation: "hosted" } },
+        native: { provider: { continuation: "hosted" } },
       },
       {
         type: "tool-result",
         id: "hosted",
         name: "web_search",
         providerExecuted: true,
-        providerMetadata: { provider: { continuation: "hosted" } },
+        native: { provider: { continuation: "hosted" } },
         result: { type: "text", value: "Found it" },
       },
       {
@@ -812,14 +926,14 @@ Earlier work
         name: "write",
         input: { path: "README.md" },
         providerExecuted: true,
-        providerMetadata: { provider: { continuation: "failed" } },
+        native: { provider: { continuation: "failed" } },
       },
       {
         type: "tool-result",
         id: "hosted-failed",
         name: "write",
         providerExecuted: true,
-        providerMetadata: { provider: { continuation: "failed" } },
+        native: { provider: { continuation: "failed" } },
         result: {
           type: "error",
           value: { error: { type: "unknown", message: "Denied" }, content: [] },
@@ -868,7 +982,7 @@ Earlier work
       {
         type: "reasoning",
         text: "Think",
-        providerMetadata: { provider: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+        native: { provider: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
       },
     ])
   })
@@ -898,7 +1012,7 @@ Earlier work
     )
 
     expect(messages[0]?.content).toEqual([
-      { type: "reasoning", text: "Think", providerMetadata: { anthropic: { signature: "signed" } } },
+      { type: "reasoning", text: "Think", native: { anthropic: { signature: "signed" } } },
     ])
   })
 
@@ -1005,7 +1119,7 @@ Earlier work
       {
         type: "reasoning",
         text: "Finished thought",
-        providerMetadata: { provider: { itemId: "rs_failed", reasoningEncryptedContent: null } },
+        native: { provider: { itemId: "rs_failed", reasoningEncryptedContent: null } },
       },
       {
         type: "tool-call",
@@ -1013,7 +1127,7 @@ Earlier work
         name: "web_search",
         input: { query: "Effect" },
         providerExecuted: true,
-        providerMetadata: { provider: { itemId: "hosted_completed" } },
+        native: { provider: { itemId: "hosted_completed" } },
       },
       {
         type: "tool-result",
@@ -1022,7 +1136,7 @@ Earlier work
         result: { type: "text", value: '{"found":true}' },
         providerExecuted: true,
         cache: undefined,
-        providerMetadata: { provider: { itemId: "hosted_completed" } },
+        native: { provider: { itemId: "hosted_completed" } },
       },
       {
         type: "tool-call",
@@ -1030,7 +1144,7 @@ Earlier work
         name: "web_search",
         input: { query: "Effect" },
         providerExecuted: true,
-        providerMetadata: { provider: { itemId: "hosted_failed" } },
+        native: { provider: { itemId: "hosted_failed" } },
       },
       {
         type: "tool-result",
@@ -1045,7 +1159,7 @@ Earlier work
         },
         providerExecuted: true,
         cache: undefined,
-        providerMetadata: { provider: { itemId: "hosted_failed" } },
+        native: { provider: { itemId: "hosted_failed" } },
       },
       { type: "tool-call", id: "local-ran", name: "read", input: { path: "README.md" } },
     ])
@@ -1138,7 +1252,7 @@ Earlier work
         name: "web_search",
         input: { query: "Effect" },
         providerExecuted: true,
-        providerMetadata: undefined,
+        native: undefined,
       },
       {
         type: "tool-result",
@@ -1149,7 +1263,7 @@ Earlier work
         cache: undefined,
         // Hosted result payloads are provider-format state and must survive a
         // model switch within the same provider for replay to stay valid.
-        providerMetadata: { provider: { itemId: "hosted-old-model", result: { signature: "result-sig" } } },
+        native: { provider: { itemId: "hosted-old-model", result: { signature: "result-sig" } } },
       },
       {
         type: "tool-call",
@@ -1157,7 +1271,7 @@ Earlier work
         name: "read",
         input: { path: "README.md" },
         providerExecuted: false,
-        providerMetadata: undefined,
+        native: undefined,
       },
     ])
     expect(messages[1]?.content).toEqual([
@@ -1168,7 +1282,7 @@ Earlier work
         result: { type: "text", value: "Hello" },
         providerExecuted: false,
         cache: undefined,
-        providerMetadata: undefined,
+        native: undefined,
       },
     ])
   })
@@ -1198,7 +1312,7 @@ Earlier work
       {
         type: "text",
         text: "Checking.",
-        providerMetadata: undefined,
+        native: undefined,
       },
     ])
 
@@ -1259,19 +1373,19 @@ Earlier work
         {
           type: "reasoning",
           text: "Finished thought",
-          providerMetadata: { provider: { signature: "sig_kept" } },
+          native: { provider: { signature: "sig_kept" } },
         },
         {
           type: "text",
           text: "Closed commentary.",
-          providerMetadata: { provider: { phase: "commentary" } },
+          native: { provider: { phase: "commentary" } },
         },
       ],
       [
         {
           type: "text",
           text: "Cut off sentence",
-          providerMetadata: undefined,
+          native: undefined,
         },
       ],
     ])
@@ -1324,7 +1438,7 @@ Earlier work
     expect(failedTurns[0]?.content[0]).toEqual({
       type: "text",
       text: "Reading first",
-      providerMetadata: { provider: { phase: "commentary" } },
+      native: { provider: { phase: "commentary" } },
     })
 
     const supersededFailed = toLLMMessages(
@@ -1378,7 +1492,7 @@ Earlier work
       {
         type: "text",
         text: "Clean retry answer",
-        providerMetadata: { provider: { phase: "final_answer" } },
+        native: { provider: { phase: "final_answer" } },
       },
     ])
 
@@ -1456,14 +1570,14 @@ Earlier work
       {
         type: "reasoning",
         text: "Part 0",
-        providerMetadata: { provider: { itemId: "rs_done", reasoningEncryptedContent: null } },
+        native: { provider: { itemId: "rs_done", reasoningEncryptedContent: null } },
       },
       {
         type: "reasoning",
         text: "Part 1",
-        providerMetadata: { provider: { itemId: "rs_done", reasoningEncryptedContent: "encrypted" } },
+        native: { provider: { itemId: "rs_done", reasoningEncryptedContent: "encrypted" } },
       },
-      { type: "text", text: "Visible answer before Esc", providerMetadata: undefined },
+      { type: "text", text: "Visible answer before Esc", native: undefined },
     ])
 
     // A cut stream drops a hosted call that never ran (marked executed at input start) but keeps input
@@ -1567,7 +1681,7 @@ Earlier work
       {
         type: "text",
         text: "Checking.",
-        providerMetadata: { provider: { phase: "commentary" } },
+        native: { provider: { phase: "commentary" } },
       },
     ])
   })

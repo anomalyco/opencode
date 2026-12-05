@@ -1,3 +1,4 @@
+import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import type { Rpc } from "@opencode/schema/rpc"
 import type { OpenCodeEvent } from "@opencode/client"
@@ -418,6 +419,19 @@ export function fromPromise(plugin: Plugin) {
               list: adaptApiMethod(ExperimentalEndpoints["automation.list"], host.experimental.automation.list),
               delete: adaptApiMethod(ExperimentalEndpoints["automation.delete"], host.experimental.automation.delete),
             },
+            push: {
+              hook: (name, callback) =>
+                register(
+                  host.experimental.push.hook(name, (event) => Effect.promise(() => Promise.resolve(callback(event)))),
+                ),
+              send: (notification) =>
+                run(
+                  Schema.decodeUnknownEffect(Session.ID)(notification.sessionID).pipe(
+                    Effect.flatMap((sessionID) => host.experimental.push.send({ ...notification, sessionID })),
+                  ),
+                ),
+              clear: (ids) => run(host.experimental.push.clear(ids)),
+            },
           },
           generate: {
             text: adaptApiMethod(GenerateEndpoints["generate.text"], host.generate.text),
@@ -586,17 +600,22 @@ export function fromPromise(plugin: Plugin) {
                       }),
                     update: (id, update) =>
                       editor.update(id, (tool) => {
+                        const original = tool.execute
+                        const wrapped = promiseExecutor(original)
                         const value: Info = {
                           ...tool,
-                          execute: promiseExecutor(tool.execute),
+                          execute: wrapped,
                         }
                         update(value)
                         Object.assign(tool, value, {
                           output: value.output,
                           freeform: value.freeform,
                           options: value.options,
-                          execute: (input: Parameters<Info["execute"]>[0], context: Tool.Context) =>
-                            executePromiseTool(value, input, context),
+                          execute:
+                            value.execute === wrapped
+                              ? original
+                              : (input: Parameters<Info["execute"]>[0], context: Tool.Context) =>
+                                  executePromiseTool(value, input, context),
                         })
                       }),
                     remove: editor.remove,
@@ -698,6 +717,13 @@ export function fromPromise(plugin: Plugin) {
             move: adaptApiMethod(SessionEndpoints["session.move"], host.session.move),
             wait: adaptApiMethod(SessionEndpoints["session.wait"], host.session.wait),
             context: adaptApiMethod(SessionEndpoints["session.context"], host.session.context),
+            form: {
+              list: adaptApiMethod(SessionEndpoints["session.form.list"], host.session.form.list),
+              create: adaptApiMethod(SessionEndpoints["session.form.create"], host.session.form.create),
+              get: adaptApiMethod(SessionEndpoints["session.form.get"], host.session.form.get),
+              reply: adaptApiMethod(SessionEndpoints["session.form.reply"], host.session.form.reply),
+              cancel: adaptApiMethod(SessionEndpoints["session.form.cancel"], host.session.form.cancel),
+            },
             instructions: {
               entry: {
                 list: adaptApiMethod(

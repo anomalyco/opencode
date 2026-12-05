@@ -14,6 +14,7 @@ export function nodeTarget(platform: string, arch: string) {
   const fffPackage = `@ff-labs/fff-bin-${targetPlatform}-${targetArch}${targetPlatform === "linux" ? "-gnu" : ""}`
   const fffFfiPackage = `@yuuang/ffi-rs-${targetPlatform}-${targetArch}${targetPlatform === "linux" ? "-gnu" : targetPlatform === "win32" ? "-msvc" : ""}`
   const opencodePtyAsset = targetPlatform === "win32" ? "opencode-pty/opencode-pty.exe" : "opencode-pty/opencode-pty"
+  const ripgrepAsset = targetPlatform === "win32" ? "ripgrep/rg.exe" : "ripgrep/rg"
 
   return {
     platform: targetPlatform,
@@ -27,6 +28,7 @@ export function nodeTarget(platform: string, arch: string) {
     fffFfiPackage,
     fffFfiAsset: `${fffFfiPackage}/ffi-rs.${targetPlatform}-${targetArch}${targetPlatform === "linux" ? "-gnu" : targetPlatform === "win32" ? "-msvc" : ""}.node`,
     opencodePtyAsset,
+    ripgrepAsset,
   }
 }
 

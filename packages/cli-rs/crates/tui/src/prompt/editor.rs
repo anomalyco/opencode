@@ -184,7 +184,7 @@ fn wait_and_take_back(tui: &Tui, session: SessionID) {
                     client.session_revert_commit(&SessionRevertCommitInput { session_id: session }).await
                 },
                 bind!(tui, |tui, _, result| match result {
-                    Ok(()) => crate::routes::session::actions::append_prompt(&tui, &target, prompt.clone()),
+                    Ok(()) => crate::routes::session::actions::append_prompt(&tui, &target, prompt.clone(), false),
                     Err(error) => interrupt_error(&tui, &error),
                 }),
             );
@@ -591,6 +591,14 @@ impl Inner {
     }
 
     pub(crate) fn reset(&self) {
+        if let (Some(tui), Some(session)) = (self.tui.upgrade(), &self.session) {
+            tui.prompt.drafts.forget(session);
+        }
+        if self.interrupt.replace(0) != 0
+            && let Some(tui) = self.tui.upgrade()
+        {
+            self.refresh(&tui);
+        }
         self.history.reset();
         *self.prompt.borrow_mut() = empty_prompt();
         self.parts.clear();
@@ -766,6 +774,8 @@ impl Inner {
             Mode::Shell => Display { agent: Some("Shell".into()), ..display },
             Mode::Normal => display,
         };
+        // Quiet chrome is for a session; the home screen's prompt stays as it is.
+        let quiet = self.session.is_some() && tui.settings.experiment("quiet-chrome");
         // Tinting produces an opaque border, even when the source token has alpha.
         let border =
             opencode_ui::theme::tint(theme.border.base, highlight, if display.agent.is_some() { 1.0 } else { 0.0 });
@@ -790,6 +800,9 @@ impl Inner {
                 (theme.text.base, theme.text.muted)
             };
             vec!["esc ".fg(key), (if armed { "again to interrupt" } else { "interrupt" }).fg(label)]
+        } else if quiet {
+            // Quiet, the directory and branch wait in the sidebar's footer.
+            Vec::new()
         } else {
             let home = opencode_local::paths::home();
             let directory = opencode_ui::path::abbreviate_home(&self.location(tui).directory, &home);

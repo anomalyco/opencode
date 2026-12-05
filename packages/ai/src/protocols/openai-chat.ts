@@ -1,20 +1,18 @@
 import { Effect, Option, Schema } from "effect"
 import { Tool } from "@opencode/schema/tool"
-import { Route } from "../route/client.js"
-import { Auth } from "../route/auth.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
-import { HttpTransport } from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
 import { Protocol } from "../route/protocol.js"
 import {
   AIError,
   AIErrorReason,
   InvalidProviderOutputError,
-  LLMEvent,
+  StreamEvent,
   ProviderInternalError,
   UnknownProviderError,
   Usage,
-  type FinishReasonDetails,
+  type FinishDetails,
   type AssistantMessage,
   type CacheHint,
   type LLMRequest,
@@ -44,7 +42,7 @@ export const PATH = "/chat/completions"
 // Request Body Schema
 // =============================================================================
 // The body schema is the provider-native JSON body. `fromRequest` below builds
-// this shape from the common `LLMRequest`, then `Route.make` validates and
+// this shape from the common `LLMRequest`, then the text runtime validates and
 // JSON-encodes it before transport.
 const OpenAIChatCacheControl = Schema.Struct({
   type: Schema.Literal("ephemeral"),
@@ -358,15 +356,15 @@ interface PendingToolDelta {
 }
 
 export interface ParserState {
-  readonly providerMetadataKey: string
+  readonly metadataKey: string
   readonly tools: ToolStream.State<number>
   readonly custom: ReadonlyMap<string, OpenAIFreeform.Custom>
   /** Stream indexes of custom tool calls, whose JSON fragment closes when the call finishes. */
   readonly customCalls: ReadonlySet<number>
   readonly pendingTools: Partial<Record<number, PendingToolDelta>>
-  readonly toolCallEvents: ReadonlyArray<LLMEvent>
+  readonly toolCallEvents: ReadonlyArray<StreamEvent>
   readonly usage?: Usage
-  readonly finishReason?: FinishReasonDetails
+  readonly finish?: FinishDetails
   readonly lifecycle: Lifecycle.State
   readonly reasoningField?: string
   /** A scalar reasoning field (`reasoning_content`, ...) has carried text in this stream. */
@@ -395,7 +393,7 @@ interface LoweringOptions {
 }
 
 type MessageLoweringOptions = LoweringOptions & {
-  readonly providerMetadataKey: string
+  readonly metadataKey: string
   readonly custom: ReadonlyMap<string, OpenAIFreeform.Custom>
 }
 
@@ -433,7 +431,7 @@ const lowerToolChoice = (
   toolChoice: NonNullable<LLMRequest["toolChoice"]>,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) =>
-  ProviderShared.matchToolChoice("OpenAI Chat", toolChoice, {
+  ProviderShared.matchToolChoice(toolChoice, {
     auto: () => "auto" as const,
     none: () => "none" as const,
     required: () => "required" as const,
@@ -452,7 +450,7 @@ const lowerToolCall = (part: ToolCallPart, options: MessageLoweringOptions): Ope
       type: "custom",
       custom: {
         name: part.name,
-        input: OpenAIFreeform.toRaw(custom, part.input, part.providerMetadata?.[options.providerMetadataKey]?.header),
+        input: OpenAIFreeform.toRaw(custom, part.input, part.native?.[options.metadataKey]?.header),
       },
     }
   return {
@@ -462,7 +460,7 @@ const lowerToolCall = (part: ToolCallPart, options: MessageLoweringOptions): Ope
       name: part.name,
       arguments: ProviderShared.encodeJson(part.input === undefined ? {} : part.input),
     },
-    extra_content: decodeExtraContent(part.providerMetadata?.[options.providerMetadataKey]?.extraContent),
+    extra_content: decodeExtraContent(part.native?.[options.metadataKey]?.extraContent),
   }
 }
 
@@ -484,17 +482,17 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart) {
   return { type: "image_url" as const, image_url: { url } }
 })
 
-const reasoningField = (part: ReasoningPart, providerMetadataKey: string) => {
-  const field = part.providerMetadata?.[providerMetadataKey]?.reasoningField
+const reasoningField = (part: ReasoningPart, metadataKey: string) => {
+  const field = part.native?.[metadataKey]?.reasoningField
   return typeof field === "string" ? field : undefined
 }
 
-const reasoningDetails = (parts: ReadonlyArray<ReasoningPart>, providerMetadataKey: string) => {
+const reasoningDetails = (parts: ReadonlyArray<ReasoningPart>, metadataKey: string) => {
   const observed = parts.flatMap((part) => {
-    const details = part.providerMetadata?.[providerMetadataKey]?.reasoningDetails
+    const details = part.native?.[metadataKey]?.reasoningDetails
     return Array.isArray(details) ? details : []
   })
-  if (parts.some((part) => Array.isArray(part.providerMetadata?.[providerMetadataKey]?.reasoningDetails)))
+  if (parts.some((part) => Array.isArray(part.native?.[metadataKey]?.reasoningDetails)))
     return knownReasoningDetails(observed).map(lowerReasoningDetail)
 }
 
@@ -508,10 +506,8 @@ const lowerReasoningDetail = (detail: ReasoningDetail) => {
 
 // Interleaved reasoning yields one opaque value per segment; like the Copilot VS Code
 // client, replay the latest one with the concatenated reasoning text.
-const reasoningOpaque = (parts: ReadonlyArray<ReasoningPart>, providerMetadataKey: string) =>
-  parts
-    .map((part) => part.providerMetadata?.[providerMetadataKey]?.reasoningOpaque)
-    .findLast((value) => typeof value === "string")
+const reasoningOpaque = (parts: ReadonlyArray<ReasoningPart>, metadataKey: string) =>
+  parts.map((part) => part.native?.[metadataKey]?.reasoningOpaque).findLast((value) => typeof value === "string")
 
 const isKimiDetail = (detail: { readonly type: string }) => detail.type === "summary" || detail.type === "encrypted"
 
@@ -561,13 +557,11 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
     }
   }
   const text = reasoning.map((part) => part.text).join("")
-  const details = reasoningDetails(reasoning, options.providerMetadataKey)
+  const details = reasoningDetails(reasoning, options.metadataKey)
   const observedField = reasoning
-    .map((part) => reasoningField(part, options.providerMetadataKey))
+    .map((part) => reasoningField(part, options.metadataKey))
     .find((value) => value !== undefined)
-  const fullyStructured = reasoning.every((part) =>
-    Array.isArray(part.providerMetadata?.[options.providerMetadataKey]?.reasoningDetails),
-  )
+  const fullyStructured = reasoning.every((part) => Array.isArray(part.native?.[options.metadataKey]?.reasoningDetails))
   const field = (() => {
     if (configuredField !== undefined && (requireReasoning || reasoning.length > 0)) return configuredField
     if (reasoning.length === 0) return requireReasoning ? "reasoning_content" : undefined
@@ -577,7 +571,7 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
     // even when thinking arrived only through structured details.
     if (details?.some(isKimiDetail)) return "reasoning_content"
   })()
-  const opaque = reasoningOpaque(reasoning, options.providerMetadataKey)
+  const opaque = reasoningOpaque(reasoning, options.metadataKey)
   const reasoningText =
     reasoning.length === 0 || (opaque !== undefined && text === "") ? (requireReasoning ? "" : undefined) : text
   // A model that declares a different reasoning field reads reasoning there, so structured details and opaque values
@@ -644,7 +638,7 @@ const lowerMessage = Effect.fnUntraced(function* (
 
 const lowerMessages = Effect.fnUntraced(function* (
   request: LLMRequest,
-  options: Omit<MessageLoweringOptions, "providerMetadataKey">,
+  options: Omit<MessageLoweringOptions, "metadataKey">,
 ) {
   const system: OpenAIChatMessage[] =
     request.system.length === 0
@@ -667,13 +661,13 @@ const lowerMessages = Effect.fnUntraced(function* (
     request.model.compatibility?.requireReasoning ??
     (request.model.compatibility?.reasoningField !== undefined ||
       request.model.provider === "deepseek" ||
-      request.model.route.endpoint.baseURL?.toLowerCase().includes("deepseek.com") ||
+      ProviderShared.baseURL(request.model)?.toLowerCase().includes("deepseek.com") ||
       modelID.includes("deepseek"))
   const reasoningField = request.model.compatibility?.reasoningField
   const mistral = ["mistral", "devstral", "codestral", "pixtral", "mixtral"].some((family) => modelID.includes(family))
   const lowering = {
     ...options,
-    providerMetadataKey: request.model.route.providerMetadataKey ?? request.model.provider,
+    metadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
     toolCallID: (id: string) => {
       if (mistral)
         return id
@@ -854,7 +848,7 @@ const lowerOptions = (request: LLMRequest, supportsStore: boolean, hasActiveTool
   // the key where compatibility explicitly allows it. Header-based affinity
   // (x-session-affinity, x-grok-conv-id, ...) is unaffected.
   const cacheKey =
-    (request.model.capabilities?.promptCacheKey ?? false) ? ProviderShared.promptCacheKey(request) : undefined
+    (ProviderShared.acceptsAffinity(request.model) ?? false) ? ProviderShared.promptCacheKey(request) : undefined
   return {
     ...(supportsStore ? { store: options.store ?? false } : {}),
     ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
@@ -875,7 +869,7 @@ export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
   options: LoweringOptions = {},
 ) {
   // `fromRequest` returns the provider body only. Endpoint, auth, framing,
-  // validation, and HTTP execution are composed by `Route.make`.
+  // validation, and HTTP execution are composed by the text runtime.
   const reasoningField = request.model.compatibility?.reasoningField
   if (reasoningField && RESERVED_REASONING_FIELDS.has(reasoningField))
     return yield* ProviderShared.invalidRequest(
@@ -883,7 +877,7 @@ export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
     )
   const definitions = ProviderShared.flattenTools(request.tools)
   const provider = request.model.provider
-  const baseURL = request.model.route.endpoint.baseURL
+  const baseURL = ProviderShared.baseURL(request.model)
   const detectedMaxTokensField = detectMaxTokensField(provider, baseURL)
   const maxTokensField = request.model.compatibility?.maxTokensField ?? detectedMaxTokensField
   const supportsStore = request.model.capabilities?.store ?? detectSupportsStore(provider, baseURL)
@@ -903,7 +897,7 @@ export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
           ? []
           : undefined
         : definitions.map((tool) => lowerTool(tool, lowering, supportsStrictMode, custom.get(tool.name))),
-    tool_choice: hasActiveTools && request.toolChoice ? yield* lowerToolChoice(request.toolChoice, custom) : undefined,
+    tool_choice: hasActiveTools && request.toolChoice ? lowerToolChoice(request.toolChoice, custom) : undefined,
     stream: true as const,
     ...((request.model.capabilities?.streamUsage ?? true) ? { stream_options: { include_usage: true } } : {}),
     ...(zaiToolStream && hasActiveTools ? { tool_stream: true } : {}),
@@ -928,7 +922,7 @@ const declaredCacheControl = (request: LLMRequest) =>
 // Stream Parsing
 // =============================================================================
 // Streaming parsers are small state machines: every event returns a new state
-// plus the common `LLMEvent`s produced by that event. Tool calls are accumulated
+// plus the common `StreamEvent`s produced by that event. Tool calls are accumulated
 // because OpenAI streams JSON arguments across multiple deltas.
 const mapFinishReason = Effect.fnUntraced(function* (event: OpenAIChatEvent, reason: string) {
   switch (reason) {
@@ -974,11 +968,7 @@ const mapFinishReason = Effect.fnUntraced(function* (event: OpenAIChatEvent, rea
 // `prompt_tokens_details.cached_tokens`, DeepSeek uses
 // `prompt_cache_hit_tokens`, Zai uses top-level `cached_tokens`, and
 // DigitalOcean uses top-level `cache_read_input_tokens` / `cache_created_input_tokens`.
-const mapUsage = (
-  usage: OpenAIChatEvent["usage"],
-  providerMetadataKey: string,
-  frame: OpenAIChatEvent,
-): Usage | undefined => {
+const mapUsage = (usage: OpenAIChatEvent["usage"], metadataKey: string, frame: OpenAIChatEvent): Usage | undefined => {
   if (!usage) return undefined
   const input = usage.prompt_tokens ?? undefined
   const completion = usage.completion_tokens ?? undefined
@@ -1007,7 +997,7 @@ const mapUsage = (
     reasoningTokens: reasoning,
     totalTokens: ProviderShared.totalTokens(input, output, usage.total_tokens ?? undefined),
     ...ProviderShared.reportedBilling(usage, frame),
-    providerMetadata: { [providerMetadataKey]: usage },
+    native: { [metadataKey]: usage },
   })
 }
 
@@ -1112,12 +1102,12 @@ const conflictingDetailValue = (previous: unknown, current: unknown) =>
   previous !== undefined && previous !== null && current !== undefined && current !== null && previous !== current
 
 const reasoningMetadata = (
-  providerMetadataKey: string,
+  metadataKey: string,
   field: ParserState["reasoningField"],
   details?: ReadonlyArray<ReasoningDetail>,
   opaque?: string,
 ) => ({
-  [providerMetadataKey]: {
+  [metadataKey]: {
     ...(field ? { reasoningField: field } : {}),
     ...(details ? { reasoningDetails: details } : {}),
     ...(opaque ? { reasoningOpaque: opaque } : {}),
@@ -1136,29 +1126,29 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
         }),
       })
     }
-    const events: LLMEvent[] = []
+    const events: StreamEvent[] = []
     const choice = event.choices?.[0]
     // Moonshot (and a few other OpenAI-compatible providers) attach usage to
     // `choice.usage` instead of the top-level `usage` field.
     const usage =
-      mapUsage(event.usage, state.providerMetadataKey, event) ??
-      mapUsage(choice?.usage, state.providerMetadataKey, event) ??
+      mapUsage(event.usage, state.metadataKey, event) ??
+      mapUsage(choice?.usage, state.metadataKey, event) ??
       state.usage
     const rawFinishReason = choice?.finish_reason
-    const finishReason = rawFinishReason
+    const finish = rawFinishReason
       ? {
-          normalized: yield* mapFinishReason(event, rawFinishReason),
+          reason: yield* mapFinishReason(event, rawFinishReason),
           raw: choice?.native_finish_reason ?? rawFinishReason,
           ...(rawFinishReason === "content_filter"
             ? {
-                category: ProviderShared.contentFilterCategory(
+                detail: ProviderShared.contentFilterCategory(
                   choice?.delta?.copilot_annotations,
                   choice?.content_filter_results,
                 ),
               }
             : {}),
         }
-      : state.finishReason
+      : state.finish
     const delta = choice?.delta
     const toolDeltas = delta?.tool_calls ?? []
     let tools = state.tools
@@ -1171,7 +1161,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
 
     const reasoning = reasoningDelta(delta, state.reasoningField)
     if (
-      state.finishReason !== undefined &&
+      state.finish !== undefined &&
       toolDeltas.some(
         (tool) =>
           Boolean(tool.id) ||
@@ -1194,7 +1184,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     if (detailDelta !== undefined) appendReasoningDetails(state.reasoningDetails, detailDelta)
     const reasoningDetailsObserved = state.reasoningDetailsObserved || detailDelta !== undefined
     const reasoningOpaque = delta?.reasoning_opaque || state.reasoningOpaque
-    const deltaMetadata = reasoningMetadata(state.providerMetadataKey, reasoningField)
+    const deltaMetadata = reasoningMetadata(state.metadataKey, reasoningField)
     const text = detailDelta?.length
       ? (detailText(detailDelta, reasoningTextObserved) ?? reasoning?.text)
       : reasoning?.text
@@ -1258,7 +1248,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
           id: id || undefined,
           name: name || undefined,
           text,
-          providerMetadata: extraContent && { [state.providerMetadataKey]: { extraContent } },
+          native: extraContent && { [state.metadataKey]: { extraContent } },
         },
         "OpenAI Chat tool call delta is missing id or name",
       )
@@ -1272,17 +1262,12 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
           }),
         })
       tools = result.tools
-      if (result.events.length) lifecycle = Lifecycle.stepStart(lifecycle, events)
+      if (result.events.length) lifecycle = Lifecycle.start(lifecycle)
       events.push(...result.events)
     }
 
-    const incompleteTools = finishReason?.normalized === "content-filter" || finishReason?.normalized === "length"
-    if (
-      finishReason !== undefined &&
-      !incompleteTools &&
-      state.finishReason === undefined &&
-      Object.keys(pendingTools).length
-    )
+    const incompleteTools = finish?.reason === "content-filter" || finish?.reason === "length"
+    if (finish !== undefined && !incompleteTools && state.finish === undefined && Object.keys(pendingTools).length)
       return yield* ProviderShared.eventError(
         ADAPTER,
         "OpenAI Chat tool call delta is missing id or name",
@@ -1291,23 +1276,20 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
 
     // Filtering or truncation terminates the response without confirming pending tool calls.
     const finished =
-      finishReason !== undefined &&
-      !incompleteTools &&
-      state.finishReason === undefined &&
-      Object.keys(tools).length > 0
+      finish !== undefined && !incompleteTools && state.finish === undefined && Object.keys(tools).length > 0
         ? yield* finishTools(state, tools, customCalls)
         : undefined
 
     return [
       {
-        providerMetadataKey: state.providerMetadataKey,
+        metadataKey: state.metadataKey,
         tools: finished?.tools ?? tools,
         custom: state.custom,
         customCalls,
         pendingTools,
         toolCallEvents: finished?.events ?? state.toolCallEvents,
         usage,
-        finishReason: state.finishReason ?? finishReason,
+        finish: state.finish ?? finish,
         lifecycle,
         reasoningField,
         reasoningTextObserved,
@@ -1329,13 +1311,13 @@ const finishTools = Effect.fnUntraced(function* (
   tools: ParserState["tools"],
   customCalls: ReadonlySet<number>,
 ) {
-  const closed = OpenAIFreeform.close(tools, customCalls, state.custom, state.providerMetadataKey)
+  const closed = OpenAIFreeform.close(tools, customCalls, state.custom, state.metadataKey)
   const finished = yield* ToolStream.finishAll(ADAPTER, closed.tools)
   return { tools: finished.tools, events: [...closed.events, ...finished.events] }
 })
 
 export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
-  if (state.finishReason === undefined && state.requireFinishReason)
+  if (state.finish === undefined && state.requireFinishReason)
     return yield* new AIError({
       reason: new InvalidProviderOutputError({
         message: "OpenAI Chat stream ended without finish_reason",
@@ -1343,23 +1325,19 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
         route: ADAPTER,
       }),
     })
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   const toolCallEvents =
-    state.finishReason === undefined && Object.keys(state.tools).length > 0
+    state.finish === undefined && Object.keys(state.tools).length > 0
       ? (yield* finishTools(state, state.tools, state.customCalls)).events
       : state.toolCallEvents
   const hasToolCalls = toolCallEvents.length > 0
-  const reason = state.finishReason
-    ? {
-        ...state.finishReason,
-        normalized:
-          state.finishReason.normalized === "stop" && hasToolCalls ? "tool-calls" : state.finishReason.normalized,
-      }
-    : { normalized: hasToolCalls ? ("tool-calls" as const) : ("stop" as const) }
+  const finish = state.finish
+    ? { ...state.finish, reason: state.finish.reason === "stop" && hasToolCalls ? "tool-calls" : state.finish.reason }
+    : { reason: hasToolCalls ? ("tool-calls" as const) : ("stop" as const) }
   // Snapshot details at publish time so the emitted event never observes later
   // mutation of the accumulated `reasoningDetails` array.
   const metadata = reasoningMetadata(
-    state.providerMetadataKey,
+    state.metadataKey,
     state.reasoningField,
     state.reasoningDetailsObserved ? [...state.reasoningDetails] : undefined,
     state.reasoningOpaque,
@@ -1370,13 +1348,13 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
           state.lifecycle,
           events,
           "reasoning-0",
-          reasoningMetadata(state.providerMetadataKey, state.reasoningField),
+          reasoningMetadata(state.metadataKey, state.reasoningField),
         )
       : state.lifecycle
   const ended = Lifecycle.reasoningEnd(started, events, "reasoning-0", metadata)
-  const lifecycle = toolCallEvents.length ? Lifecycle.stepStart(ended, events) : ended
+  const lifecycle = toolCallEvents.length ? Lifecycle.start(ended) : ended
   events.push(...toolCallEvents)
-  Lifecycle.finish(lifecycle, events, { reason, usage: state.usage })
+  Lifecycle.finish(lifecycle, events, { ...finish, usage: state.usage })
   return events
 })
 
@@ -1398,7 +1376,7 @@ export const protocol = Protocol.make({
   stream: {
     event: OpenAIChatStreamEvent,
     initial: (request) => ({
-      providerMetadataKey: request.model.route.providerMetadataKey ?? request.model.provider,
+      metadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
       tools: ToolStream.empty<number>(),
       custom: OpenAIFreeform.tools(request),
       customCalls: new Set<number>(),
@@ -1422,13 +1400,12 @@ export const protocol = Protocol.make({
 export const framing = Framing.sseWithDone
 export const httpTransport = HttpTransport.sseJson.with<OpenAIChatBody>().with({ framing })
 
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "openai",
-  providerMetadataKey: "openai",
+/** The Chat Completions API, which any host binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "chat-completions",
+  kind: "language",
   protocol,
-  endpoint: Endpoint.path(PATH, { baseURL: DEFAULT_BASE_URL }),
-  auth: Auth.none,
+  path: PATH,
   transport: httpTransport,
 })
 

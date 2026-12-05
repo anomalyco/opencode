@@ -165,6 +165,8 @@ const raw = (carrier: Wires, options: Link.DialOptions) =>
       Effect.flatMap(Effect.fromResult(dialed.send.encrypt(plaintext)), carrier.worker.send)
     return {
       frame,
+      /** The next message from the home, as its JSON. */
+      read: Effect.map(Frames.read(carrier.worker, dialed.receive), (bytes) => new TextDecoder().decode(bytes)),
       message: (message: Machine.FromWorker) =>
         frame(concat(Uint8Array.of(0), text(JSON.stringify(Schema.encodeSync(Machine.FromWorker)(message))))),
       /** `bytes` as `more` pieces and a final one, whatever its length. */
@@ -305,6 +307,28 @@ it.effect("serves a worker as the machine it paired as, whatever its hello says"
         [box.id, "online"],
         [gpu.id, "offline"],
       ])
+    }),
+  ),
+)
+
+it.effect("refuses a served link whose proved key its machine replaced before the home served it", () =>
+  home(
+    Effect.gen(function* () {
+      const gpu = yield* enrol("gpu")
+      const carrier = yield* wires()
+      const serving = yield* Effect.forkChild(Link.serve(carrier.home), { startImmediately: true })
+      const dialing = yield* raw(carrier, { home: gpu.home, identity: gpu.worker })
+      yield* dialing.message(HELLO)
+      const link = yield* Fiber.join(serving)
+      // The handshake is through with the old key, and the machine is paired again before the home serves it.
+      const printed = Option.getOrThrow(Join.decode(yield* gpu.machines.invite(gpu.id, { reach: [], replace: true })))
+      yield* gpu.machines.join({ secret: printed.secret, key: newWorker().publicKey })
+      expect(yield* gpu.machines.connect(link.machine, link.connection).pipe(Effect.flip)).toBeInstanceOf(
+        Machines.UnknownKey,
+      )
+      expect((yield* gpu.machines.list()).find((machine) => machine.id === gpu.id)?.status).toEqual({
+        type: "offline",
+      })
     }),
   ),
 )
@@ -757,6 +781,13 @@ for (const protocol of [2, 4]) {
         const worker = yield* raw(carrier, { home: paired.home, identity: paired.worker })
         yield* worker.frame(concat(Uint8Array.of(0), text(JSON.stringify({ ...HELLO, protocol }))))
         expect(yield* Fiber.join(serving).pipe(Effect.flip)).toEqual(new Link.Refused())
+        // The older side learns what to run: an older worker the version to update to, a newer one only the protocols.
+        expect(yield* worker.read).toBe(
+          protocol < 3
+            ? '{"type":"hello-refused","reason":"protocol-mismatch","minProtocol":3,"maxProtocol":3,"recommendedVersion":"0.2.0"}'
+            : '{"type":"hello-refused","reason":"protocol-mismatch","minProtocol":3,"maxProtocol":3}',
+        )
+        expect(carrier.sent.byHome).toHaveLength(3)
         const update = protocol < 3 ? "update opencode-worker on that machine" : "update OpenCode on this server"
         expect(JSON.stringify(logs)).toContain(
           `Refused machine version-test: worker speaks protocol ${protocol}, this server needs 3; ${update}`,
@@ -764,7 +795,7 @@ for (const protocol of [2, 4]) {
         expect((yield* paired.machines.list()).map((machine) => machine.status)).toEqual([
           { type: "incompatible", reason: { type: "protocol-mismatch", worker: protocol, server: 3 } },
         ])
-        const offline = yield* paired.machines.home(paired.id).pipe(Effect.flip)
+        const offline = yield* paired.machines.ready(paired.id).pipe(Effect.flip)
         expect(offline.message).toBe(
           `version-test is offline, command not sent: worker speaks protocol ${protocol}, this server needs 3; ${update}`,
         )

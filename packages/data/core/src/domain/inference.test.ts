@@ -111,18 +111,23 @@ describe("inference stat normalization", () => {
     expect(toRetentionAggregate({ ...row, cohort_date: "2026-08-10", eligible_users: "12" })).toMatchObject([
       { model: "omen-alpha", provider: "unknown", eligibleUsers: 12 },
     ])
-    ;["opencode-go/union-alpha", "opencode/union-alpha"].forEach((model) => {
-      expect(statModel(model, "")).toBe("union-alpha")
+    ;[
+      ["opencode-go/union-alpha", "union-alpha"],
+      ["opencode/union-alpha", "union-alpha"],
+      ["tinsel-alpha-free", "tinsel-alpha"],
+      ["opencode/tinsel-alpha-free", "tinsel-alpha"],
+    ].forEach(([model, stealth]) => {
+      expect(statModel(model, "")).toBe(stealth)
       expect(statProvider(model, "gpt-test-model", "test-provider")).toBe("unknown")
 
       const row = { ...aggregate(model, "test-provider"), provider_model: "gpt-test-model" }
-      expect(toModelAggregate(row)).toMatchObject([{ model: "union-alpha", provider: "unknown", requests: 1 }])
+      expect(toModelAggregate(row)).toMatchObject([{ model: stealth, provider: "unknown", requests: 1 }])
       expect(toProviderAggregate(row)).toMatchObject([{ provider: "unknown", requests: 1 }])
       expect(toGeoAggregate({ ...row, country: "US" })).toMatchObject([
-        { model: "union-alpha", provider: "unknown", country: "US", requests: 1 },
+        { model: stealth, provider: "unknown", country: "US", requests: 1 },
       ])
       expect(toRetentionAggregate({ ...row, cohort_date: "2026-08-10", eligible_users: "12" })).toMatchObject([
-        { model: "union-alpha", provider: "unknown", eligibleUsers: 12 },
+        { model: stealth, provider: "unknown", eligibleUsers: 12 },
       ])
     })
   })
@@ -178,11 +183,14 @@ describe("inference stat normalization", () => {
     expect(statModel("ox-alpha-free", "")).toBe("glm-5.3-flash")
     expect(statModel("cat-jam-free", "")).toBe("beam-1.0-501b-a23b")
     expect(statModel("beam-free", "")).toBe("beam-1.0-501b-a23b")
+    expect(statModel("beam-contributor", "")).toBe("beam-1.0-501b-a23b")
     expect(statModel("beam-1.0-501b-a23b", "")).toBe("beam-1.0-501b-a23b")
     expect(RETIRED_STAT_MODELS).toContain("cat-jam")
     expect(RETIRED_STAT_MODELS).toContain("beam")
+    expect(RETIRED_STAT_MODELS).toContain("beam-contributor")
     expect(statProvider("cat-jam-free", "", "unknown")).toBe("reflection")
     expect(statProvider("beam-free", "", "unknown")).toBe("reflection")
+    expect(statProvider("beam-contributor", "", "unknown")).toBe("reflection")
     expect(statModel("ll-alpha-free", "")).toBe("flint-40b")
     expect(statModel("flint-40b-free", "")).toBe("flint-40b")
     expect(RETIRED_STAT_MODELS).toContain("ll-alpha")
@@ -359,10 +367,11 @@ describe("inference stat normalization", () => {
     queries.forEach((query) => {
       expect(query).toContain("WHERE lower(model) NOT IN ('alpha-gpt-next')")
       expect(query).toContain(
-        "CASE\n      WHEN lower(model) IN ('exo', 'frantic-ferret', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'seaglass-alpha', 'tidepool-alpha', 'union-alpha') THEN 'unknown'\n",
+        "CASE\n      WHEN lower(model) IN ('exo', 'frantic-ferret', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'seaglass-alpha', 'tidepool-alpha', 'tinsel-alpha', 'union-alpha') THEN 'unknown'\n",
       )
       expect(query).toContain("= 'opencode-go/union-alpha' THEN 'union-alpha'")
       expect(query).toContain("= 'opencode/union-alpha' THEN 'union-alpha'")
+      expect(query).toContain("= 'opencode/tinsel-alpha' THEN 'tinsel-alpha'")
       expect(query).toContain("= 'hungerg' THEN 'step-5'")
       expect(query).toContain("= 'deepseek-flash' THEN 'deepseek-v4.1-flash'")
     })
@@ -450,7 +459,7 @@ describe("inference stat normalization", () => {
     expect(queries[0]?.query).toContain("AND product IN ('go', 'go-plus', 'go-teams')")
     expect(queries[0]?.query).toContain("AND lower(model) NOT IN ('alpha-gpt-next')")
     expect(queries[0]?.query).toContain(
-      "CASE\n      WHEN lower(model) IN ('exo', 'frantic-ferret', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'seaglass-alpha', 'tidepool-alpha', 'union-alpha') THEN 'unknown'\n",
+      "CASE\n      WHEN lower(model) IN ('exo', 'frantic-ferret', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'seaglass-alpha', 'tidepool-alpha', 'tinsel-alpha', 'union-alpha') THEN 'unknown'\n",
     )
     expect(queries[0]?.query).toContain("= 'opencode-go/union-alpha' THEN 'union-alpha'")
     expect(queries[0]?.query).toContain("= 'opencode/union-alpha' THEN 'union-alpha'")

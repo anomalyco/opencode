@@ -311,6 +311,20 @@ export const layer: Layer.Layer<Service, never, HttpClient.HttpClient> = Layer.e
 
 export const fetchLayer = layer.pipe(Layer.provide(FetchHttpClient.layer))
 
+/** `fetchLayer` sending through `fetch` instead of `globalThis.fetch`. */
+export const fetchLayerWith = (fetch: typeof globalThis.fetch) =>
+  layer.pipe(
+    Layer.provide(
+      Layer.effect(
+        HttpClient.HttpClient,
+        HttpClient.HttpClient.useSync((client) =>
+          HttpClient.transformResponse(client, Effect.provideService(FetchHttpClient.Fetch, fetch)),
+        ),
+      ),
+    ),
+    Layer.provide(FetchHttpClient.layer),
+  )
+
 /**
  * Sends through `execute`, presenting `tls` on each request. Apply it only where a provider request is sent, so
  * downloads made through the plain executor never carry the certificate. The executor's HTTP client reads `CurrentTls`.

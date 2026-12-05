@@ -1,11 +1,11 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
+import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords } from "../schema/index.js"
-import { VideoModel, VideoResponse, seconds, type VideoRequest } from "../video.js"
-import { ProviderShared, optionalNull } from "./shared.js"
+import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { JsonObject, ProviderShared, lenient, optionalNull } from "./shared.js"
 
 const route = MediaProtocol.identity({ id: "xai-video", name: "xAI Video", provider: "xai" })
 export const DEFAULT_BASE_URL = "https://api.x.ai/v1"
@@ -58,6 +58,7 @@ const VideoStatus = Schema.Struct({
     }),
   ),
   model: optionalNull(Schema.String),
+  usage: lenient(JsonObject),
 })
 
 const STATUS = {
@@ -115,13 +116,13 @@ const fromRequest = Effect.fn("XAIVideo.fromRequest")(function* (request: Reques
         last_frame: lastFrame,
         reference_images: images.length === 0 ? undefined : images,
         reference_audios: audios.length === 0 ? undefined : audios,
-        duration: request.duration === undefined ? undefined : seconds(request.duration),
+        duration: request.duration,
         // xAI follows the input image's shape when a start frame is set, which is what `auto` asks for.
         aspect_ratio: request.aspect === "auto" && request.start !== undefined ? undefined : request.aspect,
         resolution: request.resolution,
         generate_audio: request.sound,
       },
-      nativeOptions(request.providerOptions),
+      nativeOptions(request.native),
       request.http?.body,
     ) ?? {},
   )
@@ -133,7 +134,7 @@ const fromRequest = Effect.fn("XAIVideo.fromRequest")(function* (request: Reques
 
 const decodeStart = route.decodeStarted(StartResponse, (value) => ({
   token: value.request_id,
-  snapshot: { id: value.request_id, status: "running" },
+  status: { status: "running" },
 }))
 
 // `progress` is undocumented but observed live as a 0..100 percentage (recorded cassette: 1 → 10 → 37 → 100).
@@ -142,16 +143,11 @@ const fraction = (progress: number | null | undefined) =>
 
 const decodeVideoStatus = route.decodeJson(VideoStatus)
 
-const decodeStatus = Effect.fn("XAIVideo.decodeStatus")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<Token>,
-) {
+const decodeStatus = Effect.fn("XAIVideo.decodeStatus")(function* (response: HttpClientResponse.HttpClientResponse) {
   const output = yield* decodeVideoStatus(response)
-  return {
-    id: context.token,
-    ...MediaProtocol.status(STATUS, output.value.status),
-    progress: fraction(output.value.progress),
-  }
+  const status = MediaProtocol.status(STATUS, output.value.status)
+  if (status.status !== "running") return status
+  return { status: "running" as const, progress: fraction(output.value.progress) }
 })
 
 const decodeResult = Effect.fn("XAIVideo.decodeResult")(function* (
@@ -186,11 +182,14 @@ const decodeResult = Effect.fn("XAIVideo.decodeResult")(function* (
         info: duration === undefined ? undefined : { durationSeconds: duration },
       }),
     ],
-    providerMetadata: {
+    // xAI reports a USD cost (`cost_in_usd_ticks`) rather than tokens or seconds.
+    usage: ProviderShared.xaiUsage(decoded.usage),
+    native: {
       xai: {
         requestId: context.token,
         model: decoded.model ?? undefined,
         respectModeration: decoded.video?.respect_moderation ?? undefined,
+        usage: decoded.usage,
       },
     },
   })
@@ -209,24 +208,22 @@ export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(rout
   result: { path: statusPath, decode: decodeResult },
 })
 
-// `providerOptions.mode` sends the native `video` source to the edit or extension endpoint.
+// `native.mode` sends the native `video` source to the edit or extension endpoint.
 const startPath = (request: Request) => {
-  if (request.providerOptions?.mode === "edit") return EDIT_PATH
-  if (request.providerOptions?.mode === "extend") return EXTEND_PATH
+  if (request.native?.mode === "edit") return EDIT_PATH
+  if (request.native?.mode === "extend") return EXTEND_PATH
   return PATH
 }
 
-export const model = (input: MediaRoute.ModelInput) =>
-  VideoModel.fromRoute<XAIVideoOptions>(
-    {
-      protocol,
-      baseURL: DEFAULT_BASE_URL,
-      path: ({ request }) => startPath(request),
-    },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "xai-video",
+  kind: "video",
+  protocol,
+  path: ({ request }) => startPath(request),
+})
 
 export const XAIVideo = {
   protocol,
-  model,
+  api,
 } as const

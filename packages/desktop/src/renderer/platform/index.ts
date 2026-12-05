@@ -4,7 +4,7 @@ import { setPinchZoomEnabled, setZoomLevel, webviewZoom, zoomLevel } from "../wi
 import { windowFullscreen } from "../window/fullscreen"
 import { DragCancelEvent } from "../../shared/ipc-transport"
 import { createPluginBridge } from "../plugins"
-import { onDeepLinks } from "../startup/deep-links"
+import { createDeepLinks } from "../startup/deep-links"
 import { createDesktopFiles } from "./files"
 import { createDesktopMenuAction } from "./menu"
 import { createDesktopNotify } from "./notifications"
@@ -13,6 +13,7 @@ import { createDesktopStorage } from "./storage"
 export type DesktopWindowState = {
   id: string
   version: string
+  settingsWindow?: boolean
 }
 
 export function createDesktopPlatform(api: ElectronAPI, windowState: DesktopWindowState): Platform {
@@ -23,6 +24,8 @@ export function createDesktopPlatform(api: ElectronAPI, windowState: DesktopWind
     os,
     version: windowState.version,
     windowID: windowState.id,
+    settingsWindow: windowState.settingsWindow,
+    openSettingsWindow: (url) => api.openSettingsWindow(url),
     ...createDesktopFiles(api, os),
     ...createDesktopStorage(api),
     exportDebugLogs: () => api.exportDebugLogs(),
@@ -52,7 +55,7 @@ export function createDesktopPlatform(api: ElectronAPI, windowState: DesktopWind
     setSmoothScrollingEnabled: (enabled) => api.setSmoothScrollingEnabled(enabled),
     getKeepServiceRunning: () => api.getKeepServiceRunning(),
     setKeepServiceRunning: (enabled) => api.setKeepServiceRunning(enabled),
-    onDeepLinks,
+    onDeepLinks: createDeepLinks(api),
     onDragCancel: (callback) => {
       window.addEventListener(DragCancelEvent, callback)
 

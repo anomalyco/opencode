@@ -512,22 +512,25 @@ export namespace Timeline {
     return {
       activeMessageID,
       turnPhaseByID,
-      rows: detail
-        ? groupMessages(
-            rows,
-            detail,
-            new Set(
-              messages.flatMap((message) =>
-                message.type === "compaction" ||
-                message.type === "model-switched" ||
-                message.type === "location-switched" ||
-                (message.type === "synthetic" && placeNotice(message, detail, "current") === "separate")
-                  ? [message.id]
-                  : [],
+      rows: spaceUnderReports(
+        new Set(messages.flatMap((message) => (message.type === "synthetic" ? [message.id] : []))),
+        detail
+          ? groupMessages(
+              rows,
+              detail,
+              new Set(
+                messages.flatMap((message) =>
+                  message.type === "compaction" ||
+                  message.type === "model-switched" ||
+                  message.type === "location-switched" ||
+                  (message.type === "synthetic" && placeNotice(message, detail, "current") === "separate")
+                    ? [message.id]
+                    : [],
+                ),
               ),
-            ),
-          )
-        : rows,
+            )
+          : rows,
+      ),
     }
   }
 
@@ -786,6 +789,23 @@ function shellFailed(message: SessionMessageShell) {
   return (
     message.status === "timeout" || (message.status === "exited" && message.exit !== undefined && message.exit !== 0)
   )
+}
+
+// A row under a report (a synthetic notice, such as a subagent or a background script finishing) stands one step below
+// it, as under another row of activity. Dividers and other notices keep their own room. This holds wherever the report
+// sits (inside a turn, or above the first turn of a page that starts mid-turn), so the row keeps its gap when older
+// history loads above the report.
+function spaceUnderReports(reports: ReadonlySet<string>, rows: TimelineRow.TimelineRow[]) {
+  return rows.map((row, index) => {
+    const above = rows[index - 1]
+
+    return Predicate.isTagged(row, "AssistantPart") &&
+      !row.spacing &&
+      Predicate.isTagged(above, "Notice") &&
+      reports.has(above.messageID)
+      ? new TimelineRow.AssistantPart({ ...row, spacing: "content" })
+      : row
+  })
 }
 
 function groupMessages(rows: TimelineRow.TimelineRow[], detail: TimelineDetail, separate: ReadonlySet<string>) {
@@ -1077,7 +1097,7 @@ function groupContent(
   return groups
 }
 
-// Without a detail setting, as in stories and embeds, groups follow the older shell and edit toggles.
+// Without a detail setting, as in pages and embeds, groups follow the older shell and edit toggles.
 function contentGroupType(
   content: Content,
   shellExpanded: boolean,

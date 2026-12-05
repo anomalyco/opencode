@@ -1,26 +1,11 @@
-import { Struct } from "effect"
-import type { ProviderPackage } from "../provider-package.js"
+import { Effect } from "effect"
 import { AlibabaChat } from "../protocols/alibaba-chat.js"
 import { AlibabaImages } from "../protocols/alibaba-images.js"
-import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
 import { AlibabaMessages } from "../protocols/alibaba-messages.js"
 import { AlibabaResponses } from "../protocols/alibaba-responses.js"
-import { AuthOptions, type AtLeastOne, type ProviderAuthOption } from "../route/auth-options.js"
-import { Route } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
-import { Framing } from "../route/framing.js"
-import { MediaRoute } from "../route/media.js"
-import {
-  mergeTransport,
-  ProviderConfigurationError,
-  ProviderID,
-  ToolDefinition,
-  type ModelID,
-  type ProviderOptions,
-  type RequestOptions,
-} from "../schema/index.js"
-
-export const id = ProviderID.make("alibaba")
+import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
+import { Provider } from "../provider.js"
+import { ProviderConfigurationError, ProviderID, ToolDefinition } from "../schema/index.js"
 
 export type Region =
   | "ap-southeast-1"
@@ -35,22 +20,7 @@ export type MessagesOptionsInput = AlibabaMessages.OptionsInput
 export type ResponsesOptionsInput = AlibabaResponses.OptionsInput
 export type { AlibabaImageOptions } from "../protocols/alibaba-images.js"
 
-type Location = AtLeastOne<{
-  readonly region: Region
-  /** Overrides the selected API's complete base URL, including its version prefix. */
-  readonly baseURL: string
-}> & { readonly workspaceID?: string }
-
-export type Config = Location &
-  Omit<RequestOptions, "providerOptions"> &
-  ProviderAuthOption<"optional"> & {
-    readonly providerOptions?: ChatOptionsInput | MessagesOptionsInput | ResponsesOptionsInput
-  }
-export type Settings<Options = ChatOptionsInput> = Location &
-  ProviderPackage.Settings &
-  Options & {
-    readonly apiKey?: string | false
-  }
+type AtLeastOne<T> = { [K in keyof T]: Required<Pick<T, K>> & Partial<Omit<T, K>> }[keyof T]
 
 const hosts = new Map<string, string>([
   ["ap-southeast-1", "dashscope-intl.aliyuncs.com"],
@@ -58,108 +28,59 @@ const hosts = new Map<string, string>([
   ["cn-hongkong", "cn-hongkong.dashscope.aliyuncs.com"],
   ["us-east-1", "dashscope-us.aliyuncs.com"],
 ])
-const chatRoute = Route.make({
-  id: "alibaba-chat",
-  provider: id,
-  providerMetadataKey: "alibaba",
-  protocol: AlibabaChat.protocol,
-  endpoint: Endpoint.path("/chat/completions"),
-  framing: Framing.sse,
-})
-const messagesRoute = Route.make({
-  id: "alibaba-messages",
-  provider: id,
-  providerMetadataKey: "alibaba",
-  protocol: AlibabaMessages.protocol,
-  endpoint: Endpoint.path("/messages"),
-  framing: Framing.sse,
-  headers: () => ({ "anthropic-version": "2023-06-01" }),
-})
-const responsesRoute = Route.make({
-  id: "alibaba-responses",
-  provider: id,
-  providerMetadataKey: "alibaba",
-  protocol: AlibabaResponses.protocol,
-  endpoint: Endpoint.path("/responses"),
-  framing: Framing.sse,
-})
 
-export const routes = [chatRoute, messagesRoute, responsesRoute]
-
-export const configure = (input: Config) => {
-  const { apiKey: _key, auth: _auth, region, workspaceID, baseURL, ...rest } = input
+/**
+ * Alibaba Model Studio in `region`; `workspaceID` selects a dedicated workspace host. `baseURL` replaces every
+ * API's complete base URL.
+ */
+export const alibaba = ({
+  region,
+  workspaceID,
+  baseURL,
+  ...settings
+}: Provider.Settings<ChatOptionsInput> &
+  AtLeastOne<{
+    readonly region: Region
+    /** Overrides the selected API's complete base URL, including its version prefix. */
+    readonly baseURL: string
+  }> & { readonly workspaceID?: string }) => {
   const host =
     region === undefined
       ? undefined
       : workspaceID === undefined
         ? hosts.get(region)
         : `${workspaceID}.${region}.maas.aliyuncs.com`
-  if (baseURL === undefined) {
-    if (region === undefined)
-      throw new ProviderConfigurationError({ provider: id, message: "Alibaba requires region or baseURL" })
-    if (host === undefined)
-      throw new ProviderConfigurationError({
-        provider: id,
-        message: `Alibaba region ${region} requires workspaceID or baseURL`,
-      })
+  const invalid = (message: string) =>
+    Effect.fail(new ProviderConfigurationError({ provider: ProviderID.make("alibaba"), message }))
+  const at = (path: string) => {
+    // Like `baseURL ?? computed`, where a null baseURL skips the region checks.
+    if (baseURL !== undefined) return baseURL ?? `https://${host}${path}`
+    if (region === undefined) return invalid("Alibaba requires region or baseURL")
+    if (host === undefined) return invalid(`Alibaba region ${region} requires workspaceID or baseURL`)
+    return `https://${host}${path}`
   }
-  const opts = { ...rest, auth: AuthOptions.bearer(input, ["DASHSCOPE_API_KEY", "ALIBABA_API_KEY"]) }
-  const common = { ...opts, endpoint: { baseURL: baseURL ?? `https://${host}/compatible-mode/v1` } }
-  const chat = (id: string | ModelID) =>
-    chatRoute
-      .with(common)
-      .model<ChatOptionsInput>({ id, compatibility: AlibabaChat.compatibility, capabilities: AlibabaChat.capabilities })
-  const messages = (id: string | ModelID) =>
-    messagesRoute
-      .with({
-        ...opts,
-        endpoint: { baseURL: baseURL ?? `https://${host}/apps/anthropic/v1` },
-      })
-      .model<MessagesOptionsInput>({ id, compatibility: { requireSignature: false } })
-  const responses = (id: string | ModelID) => responsesRoute.with(common).model<ResponsesOptionsInput>({ id })
-  const media = MediaRoute.deployment({ ...input, baseURL: baseURL ?? `https://${host}/api/v1` }, opts.auth)
-  const image = (id: string | ModelID, providerOptions?: ProviderOptions) =>
-    AlibabaImages.model({ ...media, id, providerOptions })
-  const embeddingRoute = OpenAIEmbeddings.route.with({
-    provider: id,
-    endpoint: common.endpoint,
-    auth: opts.auth,
-    ...mergeTransport(input),
-  })
-  const embedding = (id: string | ModelID, providerOptions?: ProviderOptions) =>
-    embeddingRoute.model({ id, providerOptions })
-  return { id, model: chat, chat, messages, responses, image, embedding, configure }
+  return Provider.make({
+    id: "alibaba",
+    baseURL: at("/compatible-mode/v1"),
+    auth: Provider.apiKey(["DASHSCOPE_API_KEY", "ALIBABA_API_KEY"]),
+    apis: {
+      language: [
+        AlibabaChat.api.with<ChatOptionsInput>({ compatibility: AlibabaChat.compatibility }),
+        AlibabaMessages.api.with<MessagesOptionsInput>({
+          baseURL: at("/apps/anthropic/v1"),
+          compatibility: { requireSignature: false },
+        }),
+        AlibabaResponses.api.with<ResponsesOptionsInput>({}),
+      ],
+      image: AlibabaImages.api.with({ baseURL: at("/api/v1") }),
+      embedding: OpenAIEmbeddings.api,
+    },
+  })(settings)
 }
 
-export const provider = { id, configure }
+export type Settings = Provider.SettingsOf<typeof alibaba>
 
-export const model: ProviderPackage.Model<Settings, ChatOptionsInput> = (id, input) => configure(config(input)).chat(id)
-export const messagesModel: ProviderPackage.Model<Settings<MessagesOptionsInput>, MessagesOptionsInput> = (id, input) =>
-  configure(config(input)).messages(id)
-export const responsesModel: ProviderPackage.Model<Settings<ResponsesOptionsInput>, ResponsesOptionsInput> = (
-  id,
-  input,
-) => configure(config(input)).responses(id)
-export const chat = model
-export const messages = messagesModel
-export const responses = responsesModel
-export const imageModel = (id: string, settings: Settings) => {
-  const input = config(settings)
-  return configure(input).image(id, input.providerOptions)
-}
-export const embeddingModel = (id: string, settings: Settings) => {
-  const input = config(settings)
-  return configure(input).embedding(id, input.providerOptions)
-}
-
-function config(input: Settings<Config["providerOptions"]>) {
-  const { body, ...rest } = input
-  return {
-    ...rest,
-    http: body === undefined ? undefined : { body },
-    providerOptions: Struct.omit(rest, ["apiKey", "baseURL", "headers", "region", "workspaceID"]),
-  }
-}
+export const model = Provider.entrypoint(alibaba)
 
 export const webSearch = () => hostedTool("web_search", "Search the web with Alibaba's hosted search tool.")
 export const webExtractor = () => hostedTool("web_extractor", "Extract web page content with Alibaba's hosted tool.")

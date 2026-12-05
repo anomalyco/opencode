@@ -1,20 +1,15 @@
-import { Auth } from "../route/auth.js"
-import { AuthOptions, type ProviderAuthOption } from "../route/auth-options.js"
-import { MediaRoute } from "../route/media.js"
-import type { ProviderPackage } from "../provider-package.js"
-import { mergeTransport, ProviderID, type ModelID, type ProviderOptions, type RequestOptions } from "../schema/index.js"
 import { Gemini } from "../protocols/gemini.js"
+import { GoogleDecisions } from "../protocols/google-decisions.js"
 import {
   GoogleEmbedContent,
   type OptionsInput as GoogleEmbeddingOptionsInput,
 } from "../protocols/google-embed-content.js"
-import { GoogleDecisions } from "../protocols/google-decisions.js"
+import { GoogleImages } from "../protocols/google-images.js"
 import { GoogleInteractions } from "../protocols/google-interactions.js"
 import { GoogleInteractionsVideo } from "../protocols/google-interactions-video.js"
-import { GoogleImages } from "../protocols/google-images.js"
 import { GoogleSpeech } from "../protocols/google-speech.js"
 import { GoogleTranscription } from "../protocols/google-transcription.js"
-import { toConfig } from "./settings.js"
+import { Provider } from "../provider.js"
 
 export type { OptionsInput as GoogleEmbeddingOptions } from "../protocols/google-embed-content.js"
 export type { GoogleImageOptions } from "../protocols/google-images.js"
@@ -22,100 +17,32 @@ export type { GoogleVideoOptions } from "../protocols/google-interactions-video.
 export type { GoogleSpeechOptions } from "../protocols/google-speech.js"
 export type { GoogleTranscriptionOptions } from "../protocols/google-transcription.js"
 export type GeminiOptionsInput = Gemini.OptionsInput
-export type GeminiProviderOptionsInput = Gemini.ProviderOptionsInput
+export type GeminiNativeOptionsInput = Gemini.NativeOptionsInput
 export type GoogleInteractionsOptionsInput = GoogleInteractions.OptionsInput
 export type GoogleDecisionsOptionsInput = GoogleDecisions.OptionsInput
 
-export const id = ProviderID.make("google")
+export const google = Provider.make({
+  id: "google",
+  baseURL: Gemini.DEFAULT_BASE_URL,
+  auth: Provider.apiKey(["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"], {
+    header: "x-goog-api-key",
+  }),
+  apis: {
+    language: [
+      Gemini.api.with<Gemini.NativeOptionsInput>({}),
+      GoogleInteractions.api.with<GoogleInteractions.NativeOptionsInput>({}),
+    ],
+    image: GoogleImages.api,
+    video: GoogleInteractionsVideo.api,
+    speech: GoogleSpeech.api,
+    transcription: GoogleTranscription.api,
+    embedding: GoogleEmbedContent.api.with<GoogleEmbeddingOptionsInput>({}),
+    decision: GoogleDecisions.api.with<GoogleDecisions.OptionsInput>({}),
+  },
+})
 
-export const routes = [Gemini.route, GoogleInteractions.route]
+export type Settings = Provider.SettingsOf<typeof google>
 
-export type Config = RequestOptions &
-  ProviderAuthOption<"optional"> & {
-    readonly baseURL?: string
-    readonly providerOptions?: Gemini.ProviderOptionsInput & GoogleInteractions.ProviderOptionsInput
-  }
+export const model = Provider.entrypoint(google)
 
-export type Settings = ProviderPackage.Settings &
-  Gemini.ProviderOptionsInput & {
-    readonly apiKey?: string | false
-    readonly baseURL?: string
-  }
-
-const auth = (options: ProviderAuthOption<"optional">) =>
-  AuthOptions.apiKey(options, "GOOGLE_GENERATIVE_AI_API_KEY", Auth.header("x-goog-api-key"))
-
-const configuredRoute = (input: Config) => {
-  const { apiKey: _, auth: _auth, baseURL, ...rest } = input
-  return Gemini.route.with({ ...rest, endpoint: { baseURL }, auth: auth(input) })
-}
-
-const interactionsRoute = (input: Config) => {
-  const { apiKey: _, auth: _auth, baseURL, ...rest } = input
-  return GoogleInteractions.route.with({ ...rest, endpoint: { baseURL }, auth: auth(input) })
-}
-
-export const configure = (input: Config = {}) => {
-  const route = configuredRoute(input)
-  const media = MediaRoute.deployment(input, auth(input))
-  const gemini = (modelID: string | ModelID) => route.model<Gemini.ProviderOptionsInput>({ id: modelID })
-  const embeddingRoute = GoogleEmbedContent.route.with({
-    provider: id,
-    endpoint: { baseURL: input.baseURL },
-    auth: auth(input),
-    ...mergeTransport(input),
-  })
-  return {
-    id,
-    model: gemini,
-    gemini,
-    interactions: (modelID: string | ModelID) =>
-      interactionsRoute(input).model<GoogleInteractions.ProviderOptionsInput>({ id: modelID }),
-    image: (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
-      GoogleImages.model({ ...media, id: modelID, providerOptions }),
-    video: (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
-      GoogleInteractionsVideo.model({ ...media, id: modelID, providerOptions }),
-    speech: (modelID: string | ModelID) => GoogleSpeech.model({ ...media, id: modelID }),
-    transcription: (modelID: string | ModelID) => GoogleTranscription.model({ ...media, id: modelID }),
-    embedding: (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
-      embeddingRoute.model<GoogleEmbeddingOptionsInput>({ id: modelID, providerOptions }),
-    decision: (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
-      GoogleDecisions.route
-        .with({
-          endpoint: { baseURL: media.baseURL },
-          auth: media.auth,
-          ...media.transport,
-        })
-        .model<GoogleDecisions.OptionsInput>({ id: modelID, providerOptions }),
-    configure,
-  }
-}
-
-export const provider = configure()
-export const model: ProviderPackage.Model<Settings, Gemini.ProviderOptionsInput> = (modelID, settings) =>
-  configure(toConfig(settings)).model(modelID)
-export const imageModel = (modelID: string, settings?: Settings) => {
-  const input = toConfig(settings)
-  return configure(input).image(modelID, input.providerOptions)
-}
-export const videoModel = (modelID: string, settings?: Settings) => {
-  const input = toConfig(settings)
-  return configure(input).video(modelID, input.providerOptions)
-}
-export const embeddingModel = (modelID: string, settings?: Settings) => {
-  const input = toConfig(settings)
-  return configure(input).embedding(modelID, input.providerOptions)
-}
-export const decisionModel = (modelID: string, settings?: Settings) => {
-  const input = toConfig(settings)
-  return configure(input).decision(modelID, input.providerOptions)
-}
-
-export const image = provider.image
-export const video = provider.video
-export const embedding = provider.embedding
-export const gemini = provider.gemini
-export const interactions = provider.interactions
-export const speech = provider.speech
-export const transcription = provider.transcription
-export const decision = provider.decision
+export * as Google from "./google.js"

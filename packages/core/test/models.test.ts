@@ -11,6 +11,7 @@ import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
 import { bodyDigest, ModelsDev } from "@opencode/core/models-dev"
+import { committedSnapshot, compileModelsSnapshot } from "../script/models-snapshot"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { SessionUsage } from "@opencode/core/session/usage"
@@ -1519,6 +1520,86 @@ describe("ModelsDev Service", () => {
       }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false }, true)))
 
       expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined, 'W/"v2"'])
+    }),
+  )
+
+  it.effect("compileModelsSnapshot round-trips the committed snapshot with full parity for both speeds views", () =>
+    Effect.gen(function* () {
+      const raw = yield* Effect.promise(() => Bun.file(committedSnapshot).text())
+      const compiled = yield* Effect.promise(() => compileModelsSnapshot(raw))
+      const [expectedBase, actualBase, expectedSpeeds, actualSpeeds] = yield* Effect.all([
+        ModelsDev.decodeSnapshot(raw, false),
+        ModelsDev.decodeCompiledSnapshot(compiled, false),
+        ModelsDev.decodeSnapshot(raw, true),
+        ModelsDev.decodeCompiledSnapshot(compiled, true),
+      ])
+      expect(actualBase).toEqual(expectedBase)
+      expect(actualSpeeds).toEqual(expectedSpeeds)
+    }),
+  )
+
+  it.effect("decodeCompiledSnapshot applies date-scoped multipliers for the requested UTC day", () =>
+    Effect.gen(function* () {
+      const catalog = JSON.stringify({
+        acme: {
+          ...fixture.acme,
+          models: {
+            "acme-1": sourceModel("acme-1", {
+              capabilities: {
+                tools: { supported: true },
+                reasoning: { supported: false },
+                temperature: true,
+                service_tier: ["priority", "ultrafast"],
+              },
+              cost: {
+                text: { input: { price: 2 }, output: { price: 10 } },
+                multipliers: [
+                  { when: { service_tier: { equals: "ultrafast" }, date: { lt: "2027-03-01" } }, factor: { text: 3 } },
+                  {
+                    when: { service_tier: { equals: "ultrafast" }, date: { gte: "2027-03-01", lt: "2027-06-01" } },
+                    factor: { text: 6 },
+                  },
+                ],
+              },
+              experimental: { modes: { ultrafast: { body: { service_tier: "ultrafast" } } } },
+            }),
+          },
+        },
+      })
+      const compiled = yield* Effect.promise(() => compileModelsSnapshot(catalog))
+      const priceFor = (snapshots: readonly ModelsDev.Snapshot[]) =>
+        snapshots[0]?.models.find((model) => model.id === "acme-1-ultrafast")?.cost[0]?.input
+
+      for (const speeds of [false, true]) {
+        const promo = yield* ModelsDev.decodeCompiledSnapshot(compiled, speeds, "2027-02-28")
+        const standard = yield* ModelsDev.decodeCompiledSnapshot(compiled, speeds, "2027-03-01")
+        const fallback = yield* ModelsDev.decodeCompiledSnapshot(compiled, speeds, "2027-06-01")
+        expect(priceFor(promo)).toBe(Money.USDPerMillionTokens.make(6))
+        expect(priceFor(standard)).toBe(Money.USDPerMillionTokens.make(12))
+        expect(priceFor(fallback)).toBe(Money.USDPerMillionTokens.make(2))
+      }
+    }),
+  )
+
+  it.effect("refresh() ignores an empty catalog and skips If-None-Match without a digest", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      writeCache(cache, fixture, 0)
+      const state = yield* Ref.make<MockState>({ ...initialState, body: "{}" })
+
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* TestClock.adjust("6 minutes")
+        yield* svc.refresh(false)
+        expect((yield* Ref.get(state)).calls).toHaveLength(1)
+        expect(yield* svc.get()).toEqual(fixtureSnapshot)
+
+        cache.values.set(metaKey, { updatedAt: 0, etag: 'W/"orphan"' })
+        yield* Ref.update(state, (s) => ({ ...s, calls: [], body: JSON.stringify(fixture2) }))
+        yield* svc.refresh(false)
+        expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined])
+        expect(yield* svc.get()).toEqual(fixture2Snapshot)
+      }).pipe(Effect.provide(buildLayer(state, cache)))
     }),
   )
 })

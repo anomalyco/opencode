@@ -59,7 +59,7 @@ export const Plugin = {
         editor.add({
           name,
           options: flags.current().full_codemode.enabled
-            ? { codemode: { pinned: true, description: description(true) } }
+            ? { codemode: { pinned: true, description: description(true), idempotent: true } }
             : { codemode: false },
           description: description(false),
           input: Input,
@@ -373,6 +373,13 @@ const tooLarge = (line: ReadToolFileSystem.OversizedLine, next: number | undefin
   `Line ${line.line} is ${size(line.bytes)}, more than the ${size(ReadToolFileSystem.MAX_READ_BYTES)} one read returns, so it isn't shown.` +
   (next === undefined ? "" : ` Continue reading with offset: ${next}.`)
 
+const mediaKind = (mime: string) => {
+  if (mime === "application/pdf") return "PDF"
+  if (mime.startsWith("audio/")) return "Audio"
+  if (mime.startsWith("video/")) return "Video"
+  return "Image"
+}
+
 export const toModelContent = (
   path: string,
   offset: number | undefined,
@@ -380,7 +387,7 @@ export const toModelContent = (
 ) => {
   if (output.type === "media")
     return [
-      { type: "text", text: output.mime === "application/pdf" ? "PDF read successfully" : "Image read successfully" },
+      { type: "text", text: `${mediaKind(output.mime)} read successfully` },
       {
         type: "file",
         uri: `data:${output.mime};base64,${Buffer.from(output.bytes).toString("base64")}`,

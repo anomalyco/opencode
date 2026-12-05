@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Schema } from "effect"
-import { CodeMode, Extension, Tool, toolError } from "../src/index.js"
+import { CodeMode, Extension, Host, Tool, toolError } from "../src/index.js"
 
 const run = (tool: Tool.Tool<never>) =>
   Effect.runPromise(CodeMode.make({ tools: { host: { call: tool } } }).execute("return await tools.host.call({})"))
@@ -22,7 +22,8 @@ describe("CodeMode host failure boundary", () => {
 
     expect(result.ok ? undefined : result.error).toStrictEqual({
       kind: "ToolFailure",
-      message: "Authorized request was refused",
+      message: "Error: Authorized request was refused\n    at <program>:1:14",
+      location: { line: 1, column: 14 },
     })
   })
 
@@ -42,7 +43,7 @@ describe("CodeMode host failure boundary", () => {
       }).execute("try { await tools.host.call({}) } catch (e) { return e.stack }"),
     )
 
-    expect(result.ok ? result.value : undefined).toBe("Error: Authorized request was refused\n    at <program>:1:7")
+    expect(result.ok ? result.value : undefined).toBe("Error: Authorized request was refused\n    at <program>:1:13")
   })
 
   test("does not rewrite explicit tool failures", async () => {
@@ -57,7 +58,8 @@ describe("CodeMode host failure boundary", () => {
 
     expect(result.ok ? undefined : result.error).toStrictEqual({
       kind: "ToolFailure",
-      message: "File not found: /tmp/report.json",
+      message: "Error: File not found: /tmp/report.json\n    at <program>:1:14",
+      location: { line: 1, column: 14 },
     })
   })
 
@@ -83,6 +85,7 @@ describe("CodeMode host failure boundary", () => {
       expect(result.ok ? undefined : result.error).toStrictEqual({
         kind: "ToolFailure",
         message: expect.stringContaining("Connection refused"),
+        location: { line: 1, column: 14 },
       })
     }
   })
@@ -99,7 +102,8 @@ describe("CodeMode host failure boundary", () => {
 
     expect(result.ok ? undefined : result.error).toStrictEqual({
       kind: "InvalidToolOutput",
-      message: "Invalid output from tool 'host.call': SchemaError(Expected string\n  at [\"value\"])",
+      message: "Error: Invalid output from tool 'host.call': SchemaError(Expected string\n  at [\"value\"])\n    at <program>:1:14",
+      location: { line: 1, column: 14 },
     })
   })
 
@@ -125,7 +129,8 @@ describe("CodeMode host failure boundary", () => {
 
     expect(result.ok ? undefined : result.error).toStrictEqual({
       kind: "InvalidToolOutput",
-      message: "Invalid output from tool 'host.call': Error: Cannot enumerate output",
+      message: "Error: Invalid output from tool 'host.call': Error: Cannot enumerate output\n    at <program>:1:14",
+      location: { line: 1, column: 14 },
     })
   })
 
@@ -281,7 +286,11 @@ describe("CodeMode call hooks", () => {
     ).toMatchObject({ ok: true, value: [[true, "fetch is not allowed"], "ok"] })
     expect(await Effect.runPromise(runtime.execute(`await fetch("https://a.test/")`))).toMatchObject({
       ok: false,
-      error: { kind: "ExecutionFailure", message: "Error: fetch is not allowed" },
+      error: {
+        kind: "ExecutionFailure",
+        message: "Error: fetch is not allowed\n    at <program>:1:7",
+        location: { line: 1, column: 7 },
+      },
     })
     const refused = CodeMode.make({
       tools: {
@@ -301,7 +310,7 @@ describe("CodeMode call hooks", () => {
     ).toMatchObject({ ok: true, value: ["Error", "lookup is not allowed"], toolCalls: [{ name: "lookup" }] })
     expect(await Effect.runPromise(refused.execute(`await tools.lookup({})`))).toMatchObject({
       ok: false,
-      error: { kind: "ToolFailure", message: "lookup is not allowed" },
+      error: { kind: "ToolFailure", message: "Error: lookup is not allowed\n    at <program>:1:7" },
     })
   })
 
@@ -318,8 +327,8 @@ describe("CodeMode call hooks", () => {
           globals: {
             value: () => record("value", () => 1),
             asyncFn: async () => record("asyncFn", () => 1),
-            promise: Extension.async(() => record("promise", () => Promise.resolve(1))),
-            effect: Extension.async(() => Effect.sync(() => record("effect", () => 1))),
+            promise: Host.fn(() => record("promise", () => Promise.resolve(1)), { type: "async" }),
+            effect: Host.fn(() => record("effect", () => Effect.sync(() => 1)), { type: "async" }),
           },
         }),
       ],
@@ -446,7 +455,7 @@ describe("CodeMode console capture", () => {
     )
 
     expect(result.ok ? undefined : result.logs).toStrictEqual(["before failure"])
-    expect(result.ok ? undefined : result.error.message).toBe("Error: boom")
+    expect(result.ok ? undefined : result.error.message).toBe("Error: boom\n    at <program>:3:15")
   })
 
   test("prints NaN and Infinity literally instead of the JSON null", async () => {
@@ -1072,6 +1081,42 @@ describe("CodeMode public contract", () => {
     }
   })
 
+  test("ignores offset for exact tool paths", async () => {
+    const runtime = CodeMode.make({
+      tools: {
+        many: {
+          tool13: Tool.make({
+            description: "Numbered tool 13",
+            input: Schema.Struct({ id: Schema.String }),
+            output: Schema.String,
+            execute: () => Effect.succeed("ok"),
+          }),
+        },
+      },
+    })
+
+    for (const input of [
+      { query: "many.tool13", offset: 1 },
+      { query: "tools.many.tool13", offset: 1 },
+    ]) {
+      const exact = await Effect.runPromise(runtime.execute(`return search(${JSON.stringify(input)})`))
+      expect(exact.ok).toBe(true)
+      if (exact.ok) {
+        expect(exact.value).toStrictEqual({
+          items: [
+            {
+              path: "tools.many.tool13",
+              description: "Numbered tool 13",
+              signature: "tools.many.tool13({\n  id: string,\n}): Promise<string>",
+            },
+          ],
+          remaining: 0,
+          next: null,
+        })
+      }
+    }
+  })
+
   test("scopes search to one namespace and browses it alphabetically", async () => {
     const simple = (description: string) =>
       Tool.make({
@@ -1495,5 +1540,17 @@ describe("CodeMode public contract", () => {
       expect(result.error.message).toContain("timed out after 200ms")
     }
     expect(elapsedMs).toBeLessThan(3_000)
+  })
+
+  test("CodeMode.compile matches execute diagnostics without running the program", async () => {
+    const compiled = CodeMode.compile("return 1 + 1")
+    expect(compiled.ok).toBe(true)
+    if (compiled.ok)
+      expect(await Effect.runPromise(CodeMode.make().execute(compiled.value))).toMatchObject({ ok: true, value: 2 })
+    for (const code of ["const x: string = 'a'", "return (", "  \n "]) {
+      const result = await Effect.runPromise(CodeMode.execute({ code }))
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(CodeMode.compile(code)).toStrictEqual({ ok: false, error: result.error })
+    }
   })
 })

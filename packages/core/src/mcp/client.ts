@@ -31,6 +31,7 @@ import {
 import type { CallToolResult as SdkCallToolResult } from "@modelcontextprotocol/client"
 import { SKILLS_EXTENSION_ID, SkillsClient, SkillVerificationError } from "@modelcontextprotocol/client/ext/skills"
 import type { Skill as SdkSkill, SkillFile as SdkSkillFile } from "@modelcontextprotocol/client/ext/skills"
+import { SkillSchema } from "@modelcontextprotocol/core/ext/skills"
 import {
   Cause,
   Clock,
@@ -52,13 +53,22 @@ import { codecFor } from "../tool/runtime.js"
 import { McpStdio } from "./stdio.js"
 import { McpTarget } from "./target.js"
 import { EventStreamRejectedError, EventStreamTerminatedError, reopen } from "./event-stream.js"
-import { ConnectError, NeedsAuthError, SessionExpiredError, SkillMismatchError } from "./errors.js"
+import {
+  ConnectError,
+  NeedsAuthError,
+  ReplyLostError,
+  RequestInterruptedError,
+  SessionExpiredError,
+  SkillMismatchError,
+} from "./errors.js"
 
 export {
   ConnectError,
   EventStreamRejectedError,
   EventStreamTerminatedError,
   NeedsAuthError,
+  ReplyLostError,
+  RequestInterruptedError,
   SessionExpiredError,
   SkillMismatchError,
 }
@@ -183,6 +193,13 @@ export type { GetPromptResult, Prompt, ReadResourceResult, Resource }
 export type Skill = SdkSkill
 export type SkillFile = SdkSkillFile
 export type ResourceTemplate = ResourceTemplateType
+
+/** Skill entries saved from an earlier listing, keeping those that still match the SDK's skill entry schema. */
+export const decodeSkills = (entries: ReadonlyArray<unknown>): ReadonlyArray<Skill> =>
+  entries.flatMap((entry) => {
+    const parsed = SkillSchema.safeParse(entry)
+    return parsed.success ? [parsed.data] : []
+  })
 
 /** A listed tool, keeping the server's fields except `icons`, each only when it has the right type. */
 export interface Tool {
@@ -508,7 +525,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   }
   const failure = (error: unknown) => {
     // A tool call that relists first can fail with the list's already mapped expiry.
-    if (error instanceof SessionExpiredError) return error
+    if (error instanceof SessionExpiredError || error instanceof RequestInterruptedError) return error
     // The server refused the credential even after a refresh, or there is none it would take: only a new login helps.
     // A 403 for more scope is left to fail the one request: servers ask for it per tool, and a new login asks for the
     // scope of the first challenge, so ending the connection would only take the server's other tools down with it.
@@ -517,12 +534,18 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       (error instanceof SdkHttpError && error.code === SdkErrorCode.ClientHttpAuthentication)
     )
       return new NeedsAuthError({ server, message: describe(error) })
+    // Our SDK patch fails a request whose response stream ended once nothing is left to resume it from.
+    if (error instanceof SdkError && error.code === SdkErrorCode.ResponseStreamEnded) return new ReplyLostError({ server })
+    // Reconnecting after an expiry closes this client, aborting any other calls still in flight on it.
+    if (session.reported && error instanceof SdkError && error.code === SdkErrorCode.ConnectionClosed)
+      return new RequestInterruptedError({ server })
     if (!(error instanceof SdkHttpError) || session.transport?.sessionId === undefined) return new Error(explain(error))
     const body = typeof error.data.text === "string" ? error.data.text : ""
     // Some servers answer a method they don't implement with a 404 that carries a JSON-RPC method-not-found error.
     const expired =
       (error.status === 404 && Option.isNone(decodeMethodNotFound(body))) ||
-      (error.status === 400 && body.includes("Bad Request: Server not initialized"))
+      (error.status === 400 &&
+        (body.includes("Bad Request: Server not initialized") || body.includes("No valid session ID provided")))
     if (!expired) return new Error(explain(error))
     if (!session.reported) {
       session.reported = true
@@ -986,6 +1009,48 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         changed.resources = callback
       },
     }
+    // On a modern connection list changes arrive on the `subscriptions/listen` stream the SDK opened during connect,
+    // which it never reopens. Held for the connection's life like the event list listen below: a listen the server
+    // ends or drops, or that failed to open, is reopened after the same backoff, then each list is relisted to catch
+    // changes missed while it was closed. A refusal is not retried.
+    const kinds = (["tools", "prompts", "resources"] as const).filter(
+      (kind) => client.getServerCapabilities()?.[kind]?.listChanged,
+    )
+    if (connection.modern && kinds.length > 0) {
+      const opened = { subscription: client.autoOpenedSubscription }
+      yield* Effect.acquireRelease(
+        Effect.suspend(() => {
+          const subscription = opened.subscription
+          opened.subscription = undefined
+          if (subscription) return Effect.succeed(subscription)
+          return Effect.tryPromise({
+            try: (signal) =>
+              client.listen(Object.fromEntries(kinds.map((kind) => [`${kind}ListChanged`, true])), {
+                timeout: catalog.timeout,
+                signal,
+              }),
+            catch: (error) => error,
+          }).pipe(Effect.tap(() => Effect.sync(() => kinds.forEach((kind) => changed[kind]()))))
+        }),
+        (subscription) => Effect.sync(() => void subscription.close().catch(() => {})),
+        { interruptible: true },
+      ).pipe(
+        Effect.flatMap((subscription) => Effect.promise(() => subscription.closed)),
+        Effect.scoped,
+        Effect.andThen(Effect.fail(new Error("the server closed the listen stream"))),
+        Effect.tapError((error) =>
+          Effect.logWarning("MCP list change listener stopped", { server, error: describe(error) }),
+        ),
+        Effect.retry(
+          reopen.pipe(
+            Schedule.setInputType<unknown>(),
+            Schedule.while(({ input }) => !(input instanceof ProtocolError)),
+          ),
+        ),
+        Effect.ignore,
+        Effect.forkScoped,
+      )
+    }
     // A server whose event types change at runtime says so on a `subscriptions/listen` stream; relisting keeps each
     // type's mirrored headers current. Open streams keep running.
     const settings = client.getServerCapabilities()?.extensions?.[EVENTS]
@@ -1031,25 +1096,48 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   }
 
   const error = Cause.squash(exit.cause)
-  if (error instanceof UnauthorizedError || error instanceof InsufficientScopeError)
-    return yield* new NeedsAuthError({ server, message: error.message })
+  const cause = negotiated(error)
+  // A server that refuses a token it just saw refreshed needs a new login; connecting again would refresh in a loop.
+  if (
+    cause instanceof UnauthorizedError ||
+    cause instanceof InsufficientScopeError ||
+    (cause instanceof SdkHttpError && cause.code === SdkErrorCode.ClientHttpAuthentication)
+  )
+    return yield* new NeedsAuthError({ server, message: cause.message })
   if (error instanceof UnsupportedProtocolVersionError)
     return yield* new ConnectError({
       server,
       message: `${error.message}; the server supports ${error.supported.join(", ")}. Set "protocol" for this server to one of those or to "legacy".`,
     })
-  return yield* new ConnectError({ server, message: explain(error), answered: !repeats(error) })
+  return yield* new ConnectError({
+    server,
+    message: explain(error),
+    refusal: missing(cause) ? "missing" : repeats(cause) ? undefined : "answered",
+  })
 })
 
 const decodeMethodNotFound = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ code: Schema.Literal(-32601) }) })),
 )
 
-// Connecting again would fail the same way: the server could not be spawned or reached, did not answer in
-// time, is overloaded or down for now, or refused this client's access. A failed auto probe wraps the error it hit.
-function repeats(error: unknown): boolean {
+// A failed auto probe wraps the error it hit.
+function negotiated(error: unknown): unknown {
   if (error instanceof SdkError && error.code === SdkErrorCode.EraNegotiationFailed && error.cause !== undefined)
-    return repeats(error.cause)
+    return negotiated(error.cause)
+  return error
+}
+
+// The server isn't there: a local command or working directory that doesn't exist, or a URL that answers 404 or 410.
+function missing(error: unknown): boolean {
+  return (
+    (PlatformError.isPlatformError(error) && error.reason._tag === "NotFound") ||
+    (error instanceof SdkHttpError && (error.status === 404 || error.status === 410))
+  )
+}
+
+// Connecting again would fail the same way: the server could not be spawned or reached, did not answer in
+// time, is overloaded or down for now, or refused this client's access.
+function repeats(error: unknown): boolean {
   return (
     (error instanceof SdkError && error.code === SdkErrorCode.RequestTimeout) ||
     // Refused credentials, even without OAuth: any connection with them would be refused the same way.

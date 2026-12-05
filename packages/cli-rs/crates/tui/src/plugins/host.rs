@@ -22,6 +22,7 @@ use opencode_store::location::{Catalog, Location, LocationData};
 use opencode_ui::dialog::DialogKeymap;
 use opencode_ui::markdown::CodeBlockRenderers;
 
+use crate::dialogs::experiments::EXPERIMENTS;
 use crate::features::attention::focus::When;
 use crate::features::attention::notify::{self, Request, Sound};
 use crate::prelude::*;
@@ -207,14 +208,14 @@ impl Host for Tui {
     }
 
     fn pending(&self, target: &str) {
-        #[cfg(luau)]
+        #[cfg(script)]
         if held(self, target)
             .and_then(|(artifact, _)| artifact.ok())
             .as_ref()
-            .is_some_and(opencode_plugin::luau::approves)
+            .is_some_and(opencode_plugin::script::approves)
         {
             let message =
-                "This project wants to run a Luau plugin inside opencode. Run /plugins to approve or decline it.";
+                "This project wants to run a script plugin inside opencode. Run /plugins to approve or decline it.";
             return pending_toast(self, target, message);
         }
         let message =
@@ -1041,6 +1042,18 @@ impl abi::Read for Reader<'_> {
     }
 
     fn setting(&self, name: &str) -> Option<Value> {
+        // The experiments read as `experimental.<id>`, so the built-in footer follows `quiet-chrome`; no plugin sets them.
+        let experiment =
+            name.strip_prefix("experimental.").filter(|id| EXPERIMENTS.iter().any(|known| known.id == *id));
+        if let Some(id) = experiment {
+            return Some(Value::Bool(self.tui.settings.experiment(id)));
+        }
+        // The setting that shows the session's cost in the quiet footer. A constant, so the event-name scan
+        // (`api-types/tests/event_names.rs`) does not read the comparison as an event.
+        const FOOTER_COST: &str = "session.footer_cost";
+        if name == FOOTER_COST {
+            return Some(Value::Bool(crate::frame::session_cost(self.tui)));
+        }
         let path = setting_path(name)?;
         let config = self.tui.settings.info().to_value();
         path.iter().try_fold(&config, |value, key| value.get(key)).filter(|value| !value.is_null()).cloned()
@@ -1338,8 +1351,8 @@ fn set_server_parts(tui: &Rc<Tui>, plugins: &[PluginInfo]) {
     }
 }
 
-/// Report each skipped plugin once per run, grouped by reason: TypeScript plugins, unless a library or a Luau plugin is
-/// among them, which a build without its carrier skips.
+/// Report each skipped plugin once per run, grouped by reason: TypeScript plugins, unless a library or a script plugin
+/// is among them, which a build without its carrier skips.
 fn tell_skipped(tui: &Tui) {
     if !tui.plugins.heard_server.get() || tui.plugins.loader.borrow().is_none() {
         return;
@@ -1349,8 +1362,8 @@ fn tell_skipped(tui: &Tui) {
     for entry in tui.plugins.entries() {
         let Status::Skipped(reason) = &entry.status else { continue };
         let starting = reason == opencode_plugin::loader::STARTING;
-        #[cfg(luau)]
-        let starting = starting || reason == opencode_plugin::luau::STARTING;
+        #[cfg(script)]
+        let starting = starting || reason == opencode_plugin::script::STARTING;
         if !entry.key.starts_with("target:") || starting || !told.insert(entry.key) {
             continue;
         }
@@ -1365,8 +1378,13 @@ fn tell_skipped(tui: &Tui) {
         return;
     }
     let lines: Vec<String> = reasons.iter().map(|(reason, names)| format!("{}: {reason}.", names.join(", "))).collect();
-    let other =
-        [opencode_plugin::SKIPPED_NATIVE, opencode_plugin::SKIPPED_NO_LUAU, opencode_plugin::SKIPPED_NO_PLUGINS];
+    let other = [
+        opencode_plugin::SKIPPED_NATIVE,
+        opencode_plugin::SKIPPED_NO_LUAU,
+        opencode_plugin::SKIPPED_NO_SCRIPT,
+        opencode_plugin::SKIPPED_SCRIPT_OFF,
+        opencode_plugin::SKIPPED_NO_PLUGINS,
+    ];
     let kind = match reasons.iter().any(|(reason, _)| other.contains(&reason.as_str())) {
         true => "",
         false => "TypeScript ",
@@ -1502,11 +1520,11 @@ pub fn external_with(tui: &Rc<Tui>, external: External, scripts: Option<JsHost>)
         true => (loader.without_plugins(), None),
         false => (loader, scripts),
     };
-    #[cfg(luau)]
-    let loader = match opencode_plugin::luau::enabled() && !off {
+    #[cfg(script)]
+    let loader = match opencode_plugin::script::enabled() && !off {
         true => {
             let proxy = tui.app.proxy();
-            loader.with_luau(move || {
+            loader.with_script(move || {
                 let _ = proxy.send(PluginsChanged);
             })
         }

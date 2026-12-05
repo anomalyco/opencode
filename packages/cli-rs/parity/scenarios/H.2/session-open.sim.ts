@@ -1,7 +1,7 @@
 // P-TUI version of `H.2/session-open.app.ts`: `-s <id>` opens a session whose first turn ran on the server, then
 // a second prompt streams its reply through the real event stream: the first part while the step runs, the rest
 // after it.
-import { defineSim } from "../../sim/scenario"
+import { defineSim, started } from "../../sim/scenario"
 
 const duration = { line: "· \\d.*", reason: "the turn duration depends on timing, also in length; the row ends there" }
 
@@ -19,8 +19,7 @@ export default defineSim({
     },
   ],
   steps: [
-    // The TS footer shows "Finishing startup…" until startup ends, then the working directory.
-    { until: "/work " },
+    ...started("/work "),
     { checkpoint: "open", until: "The parser drops the last token.", masks: [duration] },
     { until: "Simulated Model" },
     { type: "Fix it" },

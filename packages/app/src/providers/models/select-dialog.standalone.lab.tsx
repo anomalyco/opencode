@@ -3,11 +3,11 @@ import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { onMount } from "solid-js"
 import { createStore } from "solid-js/store"
-import { DialogStoryRuntime } from "@/lab/dialog-story-runtime"
+import { DialogLabRuntime } from "@/lab/dialog-runtime"
 import type { ModelSelection } from "./selection"
 import { DialogSelectModel } from "./select-dialog"
 
-type StoryModel = NonNullable<ReturnType<ModelSelection["current"]>>
+type LabModel = NonNullable<ReturnType<ModelSelection["current"]>>
 
 function makeModel(input: {
   id: string
@@ -19,8 +19,8 @@ function makeModel(input: {
   inputCost: number
   outputCost: number
   latest?: boolean
-  variants?: StoryModel["variants"]
-}): StoryModel {
+  variants?: LabModel["variants"]
+}): LabModel {
   return {
     id: input.id,
     providerID: input.providerID,
@@ -60,7 +60,7 @@ function makeModel(input: {
   }
 }
 
-const models: StoryModel[] = [
+const models: LabModel[] = [
   makeModel({
     id: "kimi-k3",
     name: "Kimi K3",
@@ -103,7 +103,7 @@ const models: StoryModel[] = [
 ]
 
 // Enough rows under one provider that the list scrolls, below the favorite's own group.
-const manyModels: StoryModel[] = [
+const manyModels: LabModel[] = [
   ...models,
   ...Array.from({ length: 24 }, (_, index) =>
     makeModel({
@@ -119,7 +119,7 @@ const manyModels: StoryModel[] = [
 ]
 
 // A Console workspace's catalog, its free model, a paid model of OpenCode's own and its Go models, beside Anthropic.
-const workspaceModels: StoryModel[] = [
+const workspaceModels: LabModel[] = [
   ...[
     { id: "big-pickle", name: "Big Pickle", family: "pickle", inputCost: 0, outputCost: 0 },
     { id: "claude-opus-5-5", name: "Claude Opus 5.5", family: "claude-opus", inputCost: 5, outputCost: 25 },
@@ -174,15 +174,15 @@ const goUsage = (percents: [number, number, number], limited = false): UsageLimi
   })
 
   return {
-    workspace: { id: "wrk_story", name: "Personal", usageURL: "https://opencode.ai/workspace/wrk_story/usage" },
+    workspace: { id: "wrk_lab", name: "Personal", usageURL: "https://opencode.ai/workspace/wrk_lab/usage" },
     go: { rolling: window(percents[0], 2), weekly: window(percents[1], 96), monthly: window(percents[2], 432) },
     budgets: [],
   }
 }
 
-const keyOf = (model: StoryModel) => `${model.provider.id}:${model.id}`
+const keyOf = (model: LabModel) => `${model.provider.id}:${model.id}`
 
-function SelectorStory(props: {
+function SelectorLab(props: {
   favorite?: boolean
   provider?: string
   empty?: boolean
@@ -257,76 +257,76 @@ export default {
 
 export const Dialog = {
   render: () => (
-    <DialogStoryRuntime>
-      <SelectorStory />
-    </DialogStoryRuntime>
+    <DialogLabRuntime>
+      <SelectorLab />
+    </DialogLabRuntime>
   ),
 }
 
 export const Favorites = {
   render: () => (
-    <DialogStoryRuntime>
-      <SelectorStory favorite />
-    </DialogStoryRuntime>
+    <DialogLabRuntime>
+      <SelectorLab favorite />
+    </DialogLabRuntime>
   ),
 }
 
 export const LongList = {
   render: () => (
-    <DialogStoryRuntime>
-      <SelectorStory many />
-    </DialogStoryRuntime>
+    <DialogLabRuntime>
+      <SelectorLab many />
+    </DialogLabRuntime>
   ),
 }
 
 export const ProviderOnly = {
   render: () => (
-    <DialogStoryRuntime>
-      <SelectorStory provider="opencode" />
-    </DialogStoryRuntime>
+    <DialogLabRuntime>
+      <SelectorLab provider="opencode" />
+    </DialogLabRuntime>
   ),
 }
 
 export const NoModels = {
   render: () => (
-    <DialogStoryRuntime>
-      <SelectorStory empty />
-    </DialogStoryRuntime>
+    <DialogLabRuntime>
+      <SelectorLab empty />
+    </DialogLabRuntime>
   ),
 }
 
 /** Signed in to a Console workspace with Go, with another OpenCode account to switch to. */
 export const Workspace = {
   render: () => (
-    <DialogStoryRuntime integrations={consoleAccounts("Personal", "Acme")}>
-      <SelectorStory workspace />
-    </DialogStoryRuntime>
+    <DialogLabRuntime integrations={consoleAccounts("Personal", "Acme")}>
+      <SelectorLab workspace />
+    </DialogLabRuntime>
   ),
 }
 
 /** One sign-in account still opens the menu, to add or manage accounts. */
 export const WorkspaceOneAccount = {
   render: () => (
-    <DialogStoryRuntime integrations={consoleAccounts("Personal")}>
-      <SelectorStory workspace />
-    </DialogStoryRuntime>
+    <DialogLabRuntime integrations={consoleAccounts("Personal")}>
+      <SelectorLab workspace />
+    </DialogLabRuntime>
   ),
 }
 
 /** The workspace's Go usage beside its accounts: the highest window, here the weekly one, names the meter. */
 export const WorkspaceGoUsage = {
   render: () => (
-    <DialogStoryRuntime integrations={consoleAccounts("Personal", "Acme")} usageLimits={goUsage([35, 62, 41])}>
-      <SelectorStory workspace />
-    </DialogStoryRuntime>
+    <DialogLabRuntime integrations={consoleAccounts("Personal", "Acme")} usageLimits={goUsage([35, 62, 41])}>
+      <SelectorLab workspace />
+    </DialogLabRuntime>
   ),
 }
 
 /** Go's 5-hour limit is reached: the meter says when Go serves requests again. */
 export const WorkspaceGoLimited = {
   render: () => (
-    <DialogStoryRuntime integrations={consoleAccounts("Personal")} usageLimits={goUsage([100, 78, 52], true)}>
-      <SelectorStory workspace />
-    </DialogStoryRuntime>
+    <DialogLabRuntime integrations={consoleAccounts("Personal")} usageLimits={goUsage([100, 78, 52], true)}>
+      <SelectorLab workspace />
+    </DialogLabRuntime>
   ),
 }

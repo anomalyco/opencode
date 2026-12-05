@@ -951,7 +951,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode birikdirildi",
   "provider.connect.console.noModels":
     "Hasabyňyz birikdirildi, emma bu Console workspace-inde elýeterli model ýok. Onuň sazlamalaryny Console-da barlaň, soňra täzeläň.",
-  "provider.connect.console.modelsLoading": "Modelleriňiz entek ýüklenýär. Gaýtadan barlamak üçin täzeläň.",
   "provider.connect.console.refresh": "Modelleri täzeläň",
   "provider.connect.console.openingBrowser": "Brauzer açylýar",
   "provider.connect.remote.label": "{{server}} serwerinde",
@@ -1372,8 +1371,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Indi {{account}} ulanylýar.",
   "settings.providers.account.removed.title": "{{account}} aýryldy",
   "settings.providers.account.removed.description": "{{provider}} indi bu hasaby ulanmaz.",
-  "settings.providers.console.available.one": "{{count}} üpjün ediji elýeterli",
-  "settings.providers.console.available.other": "{{count}} üpjün ediji elýeterli",
   "settings.providers.tag.account": "Hasap",
   "settings.models.enableAll": "Ähli modelleri açyň",
   "settings.models.disableAll": "Ähli modelleri öçüriň",

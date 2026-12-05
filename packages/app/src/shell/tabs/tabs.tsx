@@ -5,7 +5,16 @@ import { produce } from "solid-js/store"
 import { Persist, persisted, removePersisted, draftPersistedKeys } from "@/runtime/persistence/storage"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { usePluginServers } from "@/runtime/plugin/servers"
-import { createEffect, createSignal, getOwner, onCleanup, startTransition, untrack, type Accessor } from "solid-js"
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  getOwner,
+  onCleanup,
+  startTransition,
+  untrack,
+  type Accessor,
+} from "solid-js"
 import type { NewSessionStartView } from "@/new-session/machine"
 import { useLocation, useNavigate } from "@solidjs/router"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -169,8 +178,12 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
     const updateClosed = (update: (stack: ClosedTab[]) => ClosedTab[]) =>
       dispatchHydration({ type: "closed.op", op: { kind: "update", update } })
 
+    const visibleTabs = createMemo(() => store.filter((tab) => !servers.isHidden(tab.server)))
+    const isHiddenServerTab = (tab: Tab) => servers.isHidden(tab.server)
+    const isHiddenClosedTab = (entry: ClosedTab) => servers.isHidden(entry.tab.server)
+
     function reopenClosedTabNow(target?: SessionTab, options?: { append?: boolean }) {
-      const result = takeClosedTab(closed, store, target)
+      const result = takeClosedTab(closed, store, target, isHiddenClosedTab)
 
       if (result.stack.length === closed.length) return
       setClosed(() => result.stack)
@@ -356,6 +369,34 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       if (next.length !== closed.length) setClosed(() => next)
     })
 
+    // Leaving a hidden server's session or draft ensures hiding a server immediately removes its content from view.
+    createEffect(() => {
+      if (!ready() || !servers.hydrated()) return
+
+      const currentPreview = preview.current()
+
+      if (currentPreview && servers.isHidden(currentPreview.server)) preview.clear()
+
+      const route = currentRoute()
+
+      const hiddenRoute =
+        (route.type === "session" && servers.isHidden(route.server)) ||
+        (route.type === "draft" &&
+          (() => {
+            const draft = store.find((item) => item.type === "draft" && item.draftID === route.draftID)
+
+            return !!draft && servers.isHidden(draft.server)
+          })())
+
+      if (!hiddenRoute) return
+
+      const visible = visibleTabs()
+      const next = visible.find((tab) => tabKey(tab) === recentKey()) ?? visible.at(-1)
+
+      if (next) navigateTab(next)
+      else navigate("/")
+    })
+
     const navigateTab = (tab: Tab) => {
       if (preview.current()) {
         void startTransition(() => {
@@ -417,7 +458,12 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       if (!tab) return
 
       // Closing the tab the route shows always moves the route, so nothing re-adds the tab for it.
-      const nextTab = nextTabAfterClose(store, index, !previewRoute() && tabMatchesRoute(tab, currentRoute()))
+      const nextTab = nextTabAfterClose(
+        store,
+        index,
+        !previewRoute() && tabMatchesRoute(tab, currentRoute()),
+        isHiddenServerTab,
+      )
 
       void commitPromotion(
         () => ({ type: "abandon", keys: abandon }),
@@ -454,7 +500,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
         return (!recent.target || listed.has(recent.target.server)) && store.every((tab) => listed.has(tab.server))
       },
       restoreTab(source?: LayoutRoute) {
-        const listed = new Set(servers.list.map(ServerConnection.key))
+        const listed = new Set(servers.visible.map(ServerConnection.key))
 
         const open = store.filter((tab) => listed.has(tab.server))
 
@@ -486,7 +532,8 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
         if (!preview.current()) return
         void startTransition(() => {
           preview.clear()
-          const next = store.find((tab) => tabKey(tab) === recentKey()) ?? store.at(-1)
+          const visible = visibleTabs()
+          const next = visible.find((tab) => tabKey(tab) === recentKey()) ?? visible.at(-1)
 
           if (next) {
             navigateTab(next)
@@ -536,9 +583,19 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
         setStore(
           produce((tabs) => {
             const byKey = new Map(tabs.map((tab) => [tabKey(tab), tab]))
-            const next = keys.flatMap((key) => byKey.get(key) ?? [])
+            const ordered = keys.flatMap((key) => byKey.get(key) ?? [])
 
-            if (next.length !== tabs.length) return
+            if (ordered.length !== keys.length) return
+
+            if (ordered.length === tabs.length) {
+              tabs.splice(0, tabs.length, ...ordered)
+
+              return
+            }
+
+            const moved = new Set(keys)
+            let index = 0
+            const next = tabs.map((tab) => (moved.has(tabKey(tab)) ? ordered[index++]! : tab))
             tabs.splice(0, tabs.length, ...next)
           }),
         )
@@ -550,15 +607,32 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
 
         return tab
       },
+      takeDraftSelection(draftID: string) {
+        const tab = store.find((item) => item.type === "draft" && item.draftID === draftID)
+
+        if (!tab) return
+        const box = memory.get<{ range?: { start: number; end: number } }>(tabKey(tab), "initial-selection")
+        const range = box?.range
+
+        if (box) box.range = undefined
+
+        return range
+      },
       /** Opens a draft tab; pass `draftID` to know it before the draft opens. */
       async newDraft(
         draft: Omit<DraftTab, "type" | "draftID"> & { draftID?: string },
         prompt?: string,
         model?: PromptModel,
+        options?: { selection?: { start: number; end: number } },
       ) {
         const draftID = draft.draftID ?? uuid()
         const tab = { ...draft, type: "draft" as const, draftID }
         memory.ensure(tabKey(tab), "prompt", () => createDraftComposerState(draftID, { prompt, model }))
+
+        if (options?.selection) {
+          memory.ensure(tabKey(tab), "initial-selection", () => ({ range: options.selection }))
+        }
+
         await startTransition(() => {
           preview.clear()
           setStore(
@@ -689,7 +763,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
         })
         entries.forEach((entry) => disposeTab(entry.tab))
       },
-      lastClosedTime: () => latestClosedTime(closed, store),
+      lastClosedTime: () => latestClosedTime(closed, store, isHiddenClosedTab),
       reopenClosedTab(target?: SessionTab, options?: { append?: boolean }) {
         dispatchHydration({ type: "closed.op", op: { kind: "reopen", target, options } })
       },
@@ -797,8 +871,8 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
 
                 moved = {
                   next:
-                    tabs.slice(currentIndex).find((tab) => tab.type === "session") ??
-                    tabs.slice(0, currentIndex).findLast((tab) => tab.type === "session"),
+                    tabs.slice(currentIndex).find((tab) => tab.type === "session" && !isHiddenServerTab(tab)) ??
+                    tabs.slice(0, currentIndex).findLast((tab) => tab.type === "session" && !isHiddenServerTab(tab)),
                 }
               }),
             )
@@ -865,13 +939,13 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
         if (input.home) {
           const current = preview.current()
 
-          if (current) {
+          if (current && !isHiddenServerTab(current)) {
             navigate(tabHref(current))
 
             return
           }
 
-          const tab = store.find((tab) => tabKey(tab) === recentKey())
+          const tab = visibleTabs().find((tab) => tabKey(tab) === recentKey())
 
           if (tab) navigateTab(tab)
 
@@ -889,7 +963,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       },
       toggleAutomations(input: { automations: boolean; current?: Tab }) {
         if (input.automations) {
-          const tab = store.find((tab) => tabKey(tab) === recentKey())
+          const tab = visibleTabs().find((tab) => tabKey(tab) === recentKey())
 
           if (tab) {
             navigateTab(tab)
@@ -961,6 +1035,20 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       },
     }
 
-    return { ...actions, store, info, closed, ready, infoReady, recentReady, recentKey, closedReady, regionsReady }
+    return {
+      ...actions,
+      store,
+      get visible() {
+        return visibleTabs()
+      },
+      info,
+      closed,
+      ready,
+      infoReady,
+      recentReady,
+      recentKey,
+      closedReady,
+      regionsReady,
+    }
   },
 })

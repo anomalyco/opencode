@@ -1,6 +1,6 @@
 import { Effect } from "effect"
+import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { MediaInput } from "./utils/media-input.js"
@@ -49,13 +49,13 @@ const FORMATS: Readonly<Record<string, { readonly encoding: string; readonly con
 const audioFormat = (request: Request) => {
   const format = request.format === undefined ? undefined : FORMATS[request.format]
   return {
-    encoding: request.providerOptions?.encoding ?? format?.encoding,
-    container: request.providerOptions?.container ?? format?.container,
+    encoding: request.native?.encoding ?? format?.encoding,
+    container: request.native?.container ?? format?.container,
   }
 }
 
 const queryParameters = (request: Request) => {
-  const { encoding: _encoding, container: _container, sampleRate, bitRate, ...native } = request.providerOptions ?? {}
+  const { encoding: _encoding, container: _container, sampleRate, bitRate, ...native } = request.native ?? {}
   return MediaInput.query(route.id, {
     ...native,
     model: request.model.id,
@@ -70,14 +70,10 @@ const fromRequest = Effect.fn("DeepgramSpeech.fromRequest")(function* (request: 
   // Not in `unsupported`: that list would also reject `timestamps: false`, which asks for nothing.
   if (request.timestamps === true)
     return yield* route.unsupported("media.timestamps", `${route.name} does not return timestamps`)
-  if (
-    request.format !== undefined &&
-    FORMATS[request.format] === undefined &&
-    request.providerOptions?.encoding === undefined
-  )
+  if (request.format !== undefined && FORMATS[request.format] === undefined && request.native?.encoding === undefined)
     return yield* route.unsupported(
       "media.format",
-      `${route.name} has no encoding for format "${request.format}"; pass providerOptions.encoding`,
+      `${route.name} has no encoding for format "${request.format}"; pass native.encoding`,
     )
   return MediaProtocol.json(
     mergeJsonRecords({ text: request.text }, request.http?.body) ?? {},
@@ -110,13 +106,13 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
     ...(container === "none" && headerless !== undefined
       ? SpeechStream.pcm(
           headerless.encoding,
-          SpeechStream.sampleRate(mediaType) ?? context.request.providerOptions?.sampleRate ?? headerless.sampleRate,
+          SpeechStream.sampleRate(mediaType) ?? context.request.native?.sampleRate ?? headerless.sampleRate,
           mediaType,
         )
       : // Deepgram's default encoding is MP3; WAV is a container around any encoding.
         { mediaType, info: { format: container === "wav" ? "wav" : (format.encoding ?? "mp3") } }),
-    usage: SpeechStream.headerUsage("characters", headers["dg-char-count"]),
-    providerMetadata:
+    usage: SpeechStream.headerUsage("inputCharacters", headers["dg-char-count"]),
+    native:
       requestID === undefined && modelName === undefined
         ? undefined
         : { deepgram: { requestId: requestID, modelName } },
@@ -136,13 +132,15 @@ export const protocol = MediaProtocol.stream<Request, SpeechEvent, Uint8Array, S
   finish,
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  SpeechModel.fromRoute<DeepgramSpeechOptions, Uint8Array, State>(
-    { protocol, baseURL: DEFAULT_BASE_URL, path: PATH },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "deepgram-speech",
+  kind: "speech",
+  protocol,
+  path: PATH,
+})
 
 export const DeepgramSpeech = {
   protocol,
-  model,
+  api,
 } as const

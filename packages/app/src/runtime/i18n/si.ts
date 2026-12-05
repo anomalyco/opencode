@@ -960,7 +960,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode සම්බන්ධයි",
   "provider.connect.console.noModels":
     "ඔබගේ ගිණුම සම්බන්ධයි, නමුත් මෙම Console වැඩබිමේ ලබා ගත හැකි ආකෘති නොමැත. Console හි එහි සැකසුම පරීක්ෂා කර, පසුව නැවුම් කරන්න.",
-  "provider.connect.console.modelsLoading": "ඔබගේ ආකෘති තවමත් පූරණය වෙමින් පවතී. නැවත පරීක්ෂා කිරීමට නැවුම් කරන්න.",
   "provider.connect.console.refresh": "ආකෘති නැවුම් කරන්න",
   "provider.connect.console.openingBrowser": "බ්‍රවුසරය විවෘත කරමින්",
   "provider.connect.remote.label": "{{server}} මත",
@@ -1377,8 +1376,6 @@ export const dict = {
   "settings.providers.account.switched.description": "දැන් {{account}} භාවිතා කරමින්.",
   "settings.providers.account.removed.title": "{{account}} ඉවත් කර ඇත",
   "settings.providers.account.removed.description": "{{provider}} තවදුරටත් මෙම ගිණුම භාවිතා නොකරනු ඇත.",
-  "settings.providers.console.available.one": "සපයන්නන් {{count}} ක් ලබා ගත හැක",
-  "settings.providers.console.available.other": "සපයන්නන් {{count}} ක් ලබා ගත හැක",
   "settings.providers.tag.account": "ගිණුම",
   "settings.models.enableAll": "සියලු ආකෘති සක්‍රිය කරන්න",
   "settings.models.disableAll": "සියලු ආකෘති අක්‍රිය කරන්න",

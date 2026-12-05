@@ -1,18 +1,20 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, LanguageModel, LLMEvent, toDefinitions } from "../../src/effect.js"
-import { DigitalOcean, OpenRouter, Venice } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
-import { tool } from "../../src/tool.js"
+import { ai, LanguageModel, StreamEvent } from "../../src/effect.js"
+import { DigitalOcean } from "../../src/providers/digitalocean.js"
+import { OpenRouter } from "../../src/providers/openrouter.js"
+import { Venice } from "../../src/providers/venice.js"
+import { toDefinitions, tool } from "../../src/tool.js"
 import { expectWeatherToolLoop, runWeatherToolLoop, weatherToolLoopRequest } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const run = toDefinitions([
   tool({
     name: "run",
     description: "Run a Python snippet.",
     input: Schema.Struct({ code: Schema.String }),
-    success: Schema.String,
+    output: Schema.String,
     freeform: { type: "text" },
   }),
 ])
@@ -21,21 +23,24 @@ for (const item of [
   {
     provider: "openrouter",
     env: "OPENROUTER_API_KEY",
-    model: OpenRouter.configure({ apiKey: process.env.OPENROUTER_API_KEY ?? "fixture" }).responses(
-      "openai/gpt-5.4-mini",
-    ),
+    model: OpenRouter.openrouter({ apiKey: process.env.OPENROUTER_API_KEY ?? "fixture" }).model("openai/gpt-5.4-mini", {
+      api: "responses",
+    }),
   },
   {
     provider: "digitalocean",
     env: "DIGITAL_OCEAN_OFFICIAL_API_KEY",
-    model: DigitalOcean.configure({ apiKey: process.env.DIGITAL_OCEAN_OFFICIAL_API_KEY ?? "fixture" }).responses(
+    model: DigitalOcean.digitalocean({ apiKey: process.env.DIGITAL_OCEAN_OFFICIAL_API_KEY ?? "fixture" }).model(
       "openai-gpt-5.4-mini",
+      { api: "responses" },
     ),
   },
   {
     provider: "venice",
     env: "VENICE_API_KEY",
-    model: Venice.configure({ apiKey: process.env.VENICE_API_KEY ?? "fixture" }).responses("openai-gpt-54-mini"),
+    model: Venice.venice({ apiKey: process.env.VENICE_API_KEY ?? "fixture" }).model("openai-gpt-54-mini", {
+      api: "responses",
+    }),
   },
 ]) {
   const recorded = recordedTests({
@@ -48,12 +53,12 @@ for (const item of [
 
   recorded.effect.with("streams text", { tags: ["text", "usage"] }, () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({ model: item.model, prompt: "Reply exactly: OK", maxTokens: 64 }),
       )
       expect(response.text.trim()).toMatch(/^OK\.?$/)
-      expect(response.events.some(LLMEvent.is.textDelta)).toBe(true)
-      expect(response.finishReason.normalized).toBe("stop")
+      expect(response.events.some((event) => event.type === "text-delta")).toBe(true)
+      expect(response.finish.reason).toBe("stop")
       expect(response.usage.outputTokens).toBeGreaterThan(0)
     }),
   )
@@ -62,7 +67,6 @@ for (const item of [
     Effect.gen(function* () {
       const events = yield* runWeatherToolLoop(
         weatherToolLoopRequest({
-          id: `${item.provider}-responses-tool-loop`,
           model: item.model,
           maxTokens: 256,
           temperature: false,
@@ -74,7 +78,7 @@ for (const item of [
 
   recorded.effect.with("calls a freeform text tool", { tags: ["tool", "freeform"] }, () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: LanguageModel.update(item.model, { capabilities: { tools: { freeform: ["text"] } } }),
           prompt: "Use the run tool to execute exactly this code: print(1)",
@@ -84,8 +88,8 @@ for (const item of [
         }),
       )
       expect(response.toolCalls).toMatchObject([{ name: "run", input: { code: expect.stringContaining("print(1)") } }])
-      expect(response.toolCalls[0]?.providerMetadata).toMatchObject({ [item.provider]: { custom: true } })
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.toolCalls[0]?.native).toMatchObject({ [item.provider]: { custom: true } })
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 }

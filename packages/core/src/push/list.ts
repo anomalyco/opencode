@@ -80,19 +80,10 @@ const decodeStored = Schema.decodeUnknownOption(Stored)
 const decodeSettings = Schema.decodeUnknownOption(Push.Settings)
 const decodeBell = Schema.decodeUnknownOption(Push.Bell)
 
-/** The production and dev notification relays, the only origins a phone's callback URL may be on. */
-export const relays = ["https://opencode-notify-relay.anomalyco.workers.dev", "https://notify.dev.opencode.ai"]
-
-// The token is base64url, the only characters the relay routes.
-const notifyPath = /^\/v2\/notify\/[A-Za-z0-9_-]+$/
-
 const validURL = (callbackURL: string) => {
   const url = URL.parse(callbackURL)
-  if (!url || url.href !== callbackURL) return false
-  if (url.protocol !== "https:") return false
-  if (url.username || url.password || url.search || url.hash) return false
-  if (!relays.includes(url.origin)) return false
-  return notifyPath.test(url.pathname)
+  if (!url || url.protocol !== "https:") return false
+  return !url.username && !url.password
 }
 
 const liveBells = (bells: Record<string, Push.Bell>, now: number) => {
@@ -174,7 +165,7 @@ const layer = Layer.effect(
     const register = Effect.fn("PushList.register")(function* (id: Push.DeviceID, input: Push.Register) {
       const now = yield* Clock.currentTimeMillis
       if (!validURL(input.callbackURL))
-        return yield* new InvalidError({ reason: "callbackURL must be a /v2/notify/ URL on a notification relay" })
+        return yield* new InvalidError({ reason: "callbackURL must be an https URL with no username or password" })
       if (input.expiresAt <= now) return yield* new InvalidError({ reason: "expiresAt must be in the future" })
 
       const existing = Option.filter(yield* readDevice(id), (stored) => stored.expiresAt > now)

@@ -982,7 +982,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode connesso",
   "provider.connect.console.noModels":
     "Il tuo account è connesso, ma quest'area di lavoro di Console non ha modelli disponibili. Controlla la configurazione in Console, poi aggiorna.",
-  "provider.connect.console.modelsLoading": "I modelli sono ancora in caricamento. Aggiorna per controllare di nuovo.",
   "provider.connect.console.refresh": "Aggiorna modelli",
   "provider.connect.console.openingBrowser": "Apertura del browser",
   "provider.connect.remote.label": "su {{server}}",
@@ -1402,8 +1401,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Ora in uso: {{account}}.",
   "settings.providers.account.removed.title": "{{account}} rimosso",
   "settings.providers.account.removed.description": "{{provider}} non userà più questo account.",
-  "settings.providers.console.available.one": "{{count}} provider disponibile",
-  "settings.providers.console.available.other": "{{count}} provider disponibili",
   "settings.providers.tag.account": "Account",
   "settings.models.enableAll": "Attiva tutti i modelli",
   "settings.models.disableAll": "Disattiva tutti i modelli",
@@ -1511,7 +1508,6 @@ export const dict = {
   "sidebar.inbox.elapsed.hours.many": "{{count}}h",
   "sidebar.inbox.elapsed.days.many": "{{count}}g",
   "settings.about.notices.crates.count.many": "{{count}} crate",
-  "settings.providers.console.available.many": "{{count}} provider disponibili",
   "lab.failed.many": "Impossibile caricare {{count}} pagine Lab",
   "usage.budget.modelsMore.many": "{{first}}, {{second}} +{{count}} altri",
 }

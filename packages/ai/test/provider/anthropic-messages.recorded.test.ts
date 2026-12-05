@@ -1,17 +1,15 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, AIError, Message, ToolCallPart } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
 import * as Anthropic from "../../src/providers/anthropic.js"
 import { weatherToolName } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
 
-const model = Anthropic.configure({
+const model = Anthropic.anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY ?? "fixture",
 }).model("claude-haiku-4-5-20251001")
 
 const malformedToolOrderRequest = ai.request({
-  id: "recorded_anthropic_malformed_tool_order",
   model,
   messages: [
     Message.assistant([
@@ -35,7 +33,7 @@ const recorded = recordedTests({
 describe("Anthropic Messages sad-path recorded", () => {
   recorded.effect.with("rejects malformed assistant tool order", { tags: ["tool", "sad-path"] }, () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(malformedToolOrderRequest).pipe(Effect.flip)
+      const error = yield* ai.generate(malformedToolOrderRequest).pipe(Effect.flip)
 
       expect(error).toBeInstanceOf(AIError)
       expect(error.reason).toMatchObject({ _tag: "InvalidRequest" })

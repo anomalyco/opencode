@@ -18,6 +18,8 @@ export interface Spec {
   readonly events?: boolean
   /** Offers no resources. */
   readonly resources?: false
+  /** Sends no instructions. */
+  readonly instructions?: false
 }
 
 export type Era = "modern" | "legacy"
@@ -31,6 +33,8 @@ export interface State {
   readonly added: string[]
   /** Serves skill files that no longer match their listed digests. */
   tampered?: boolean
+  /** Skill folders listed instead of the spec's, as by a server whose skills changed. */
+  skills?: ReadonlyArray<{ readonly path: string; readonly base?: string }>
 }
 
 export const SKILL = "---\nname: deploy\ndescription: Deploy the app\n---\n# Deploy\n\nRun scripts/run.sh.\n"
@@ -56,7 +60,7 @@ export function make(spec: Spec, state: State, changed: () => void) {
   const server = new McpServer(
     { name: "fixture", title: "Fixture", version: "1.0.0" },
     {
-      instructions: INSTRUCTIONS,
+      ...(spec.instructions === false ? {} : { instructions: INSTRUCTIONS }),
       capabilities: {
         prompts: {},
         ...(spec.events ? { extensions: { "io.modelcontextprotocol/events": {} } } : {}),
@@ -67,7 +71,12 @@ export function make(spec: Spec, state: State, changed: () => void) {
   server.server.setRequestHandler("tools/list", () =>
     Promise.resolve({
       tools: [
-        { name: "echo", title: "Echo", inputSchema: { ...object, properties: { text: { type: "string" } } } },
+        {
+          name: "echo",
+          title: "Echo",
+          inputSchema: { ...object, properties: { text: { type: "string" } } },
+          annotations: { readOnlyHint: true },
+        },
         { name: "confirm", inputSchema: object },
         { name: "ask", inputSchema: object },
         { name: "agree", inputSchema: object },
@@ -77,6 +86,7 @@ export function make(spec: Spec, state: State, changed: () => void) {
         {
           name: "typed",
           inputSchema: object,
+          annotations: { readOnlyHint: false, idempotentHint: true },
           outputSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
         },
         ...state.added.map((name) => ({ name, inputSchema: object })),
@@ -191,9 +201,10 @@ export function make(spec: Spec, state: State, changed: () => void) {
       Promise.resolve({ contents: [{ uri: uri.href, text: uri.href }] }),
     )
   }
-  const listed = Array.isArray(spec.skills)
+  const folders = state.skills ?? (Array.isArray(spec.skills) ? spec.skills : undefined)
+  const listed = folders
     ? Promise.all(
-        spec.skills.map((folder) =>
+        folders.map((folder) =>
           skillEntry(
             folder.path,
             { "SKILL.md": `---\nname: ${folder.path.split("/").at(-1)}\ndescription: ${folder.path}\n---\n` },
