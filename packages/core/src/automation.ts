@@ -147,6 +147,8 @@ const DISABLED_RETRY = HOUR
 /** How long an automation whose prompt failed waits before trying again. */
 const FAILED_RETRY = 5 * MINUTE
 const TICK_CONCURRENCY = 4
+/** How long a tick waits on one run. A code action's program alone may take 30 seconds. */
+const RUN_TIMEOUT = 2 * MINUTE
 
 const duration = (value: string) =>
   Option.match(durationMillis(value), {
@@ -732,6 +734,12 @@ const layer = Layer.effect(
           if (!row) return
           const now = yield* Clock.currentTimeMillis
           yield* runDue(row, now).pipe(
+            // A run that never ends (a plugin hook or activation that hangs) would hold the tick, and through its
+            // heartbeat the lease, so no automation in any process would run again. Give up and back off instead.
+            Effect.timeoutOrElse({
+              duration: RUN_TIMEOUT,
+              orElse: () => Effect.fail(new Error("Timed out after 2 minutes")),
+            }),
             Effect.catchCause((cause) => {
               if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
               const error = Cause.squash(cause)
