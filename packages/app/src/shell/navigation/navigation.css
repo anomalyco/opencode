@@ -1,0 +1,169 @@
+/* New navigation Sessions list. Rows are the tab rows (tab-nav.css); only what the list adds is styled here. */
+
+/* The Customize button sits at the end of the New session row, so the label stops short of it. */
+[data-slot="navigation-new-session-row"] > [data-titlebar-tab-action] {
+  padding-inline-end: 32px;
+}
+
+[data-slot="navigation-row"][data-archived] [data-titlebar-tab] {
+  opacity: 0.5;
+}
+
+[data-slot="navigation-row"][data-archived]:is(:hover, :focus-within, [data-selected]) [data-titlebar-tab] {
+  opacity: 1;
+}
+
+/* The shelf's divider runs the sidebar's full width, past the list's insets. */
+[data-slot="navigation-running-divider"] {
+  position: absolute;
+  top: 0;
+  inset-inline: calc(1px - var(--sidebar-inset-start, 11px)) calc(1px - var(--sidebar-inset-end, 3px));
+  height: 1px;
+  background: var(--v2-border-border-muted);
+  pointer-events: none;
+}
+
+/* Detailed rows number their project icon while ⌘ is held, as tab rows do. */
+[data-slot="navigation-row-icon"] :is([data-slot="project-avatar-initial"], [data-slot="project-avatar-label"]) {
+  transition:
+    opacity 160ms ease-out,
+    transform 160ms ease-out,
+    filter 160ms ease-out,
+    visibility 160ms;
+}
+
+[data-slot="navigation-row-icon"] [data-slot="project-avatar-label"] {
+  opacity: 0;
+  transform: translateY(6px);
+  filter: blur(1px);
+}
+
+[data-shortcut-hints] [data-slot="navigation-row-icon"] [data-slot="project-avatar-label"] {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+  filter: none;
+}
+
+[data-shortcut-hints]
+  [data-slot="navigation-row-icon"]
+  [data-slot="project-avatar-initial"]:has(~ [data-slot="project-avatar-label"]) {
+  opacity: 0;
+  transform: translateY(-6px);
+  filter: blur(1px);
+}
+
+[data-shortcut-hints] [data-slot="navigation-row-icon"] [data-slot="navigation-row-icon-dot"] {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="navigation-row-icon"] :is([data-slot="project-avatar-initial"], [data-slot="project-avatar-label"]) {
+    transition: none;
+  }
+}
+
+/*
+ * Inline row actions take the status mark's place while the pointer or focus is on the row. Behind them the row's own
+ * fill fades in, so the title fades out under the buttons instead of being cut. The fade widens with more buttons.
+ */
+[data-slot="navigation-row"] {
+  --navigation-row-fill: transparent;
+  --navigation-row-fade: 16px;
+}
+
+[data-slot="navigation-row"]:has(> [data-slot="navigation-row-actions"]:not([data-count="1"])) {
+  --navigation-row-fade: 24px;
+}
+
+[data-slot="navigation-row"]:is(:hover, :focus-within) {
+  --navigation-row-fill: var(--v2-overlay-simple-overlay-hover);
+}
+
+[data-slot="navigation-row"][data-selected] {
+  --navigation-row-fill: var(--v2-overlay-simple-overlay-pressed);
+}
+
+[data-slot="navigation-row-actions"] {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  margin-block: auto;
+  padding-inline: var(--navigation-row-fade) 4px;
+  border-start-end-radius: 6px;
+  border-end-end-radius: 6px;
+  background:
+    linear-gradient(to right, transparent, var(--navigation-row-fill) var(--navigation-row-fade)),
+    linear-gradient(to right, transparent, var(--v2-background-bg-deep) var(--navigation-row-fade));
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-slot="navigation-row-actions"]:dir(rtl) {
+  background:
+    linear-gradient(to left, transparent, var(--navigation-row-fill) var(--navigation-row-fade)),
+    linear-gradient(to left, transparent, var(--v2-background-bg-deep) var(--navigation-row-fade));
+}
+
+/* On a two-line row they sit on the first line, over the time. */
+[data-slot="navigation-row"][data-details="detailed"] > [data-slot="navigation-row-actions"] {
+  inset-block: 0 auto;
+  height: 32px;
+  border-end-end-radius: 0;
+}
+
+[data-slot="navigation-row"]:is(:hover, :focus-within):not(:has([data-editing="true"], [data-slot="navigation-rename"]))
+  > [data-slot="navigation-row-actions"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  [data-slot="navigation-row"]:has(> [data-slot="navigation-row-actions"]):is(:hover, :focus-within)
+    :is(
+      [data-slot="tab-status"],
+      [data-slot="tab-label"],
+      [data-slot="navigation-row-age"],
+      [data-slot="navigation-row-status"]
+    ) {
+    opacity: 0;
+  }
+}
+
+/* Group squares in menus line up with menu icons. */
+[data-component="menu-v2-item"] [data-slot="pinned-group-rect"] {
+  margin: 3px;
+}
+
+@media (forced-colors: active) {
+  [data-slot="navigation-row-link"][data-state="active"] {
+    background: Highlight;
+    color: HighlightText;
+  }
+}
+
+/* Under a project heading the hidden avatar takes no room; holding the mod key brings its slot back for the number. */
+[data-slot="navigation-row"][data-under-project] [data-slot="project-avatar-slot"] {
+  width: 0;
+  margin-inline-end: -8px;
+}
+
+[data-shortcut-hints] [data-slot="navigation-row"][data-under-project] [data-slot="project-avatar-slot"] {
+  width: 16px;
+  margin-inline-end: 0;
+}
+
+/* Session names are regular weight in text-base; rows sit with no gap between them. */
+[data-slot="navigation-row"] [data-slot="tab-link"] {
+  font-weight: var(--font-weight-regular);
+  color: var(--v2-text-text-base);
+}
+
+[data-component="navigation-list"] [data-titlebar-tab-list][data-orientation="vertical"] {
+  gap: 0;
+}

@@ -284,7 +284,7 @@ normalized transcripts differ. Transcripts are kept in `$TMPDIR/opencode-parity/
 `bun run parity:machines` covers each edge once and the seeded walks; `bun run parity:machines:deep` adds every path
 to the file's depth and the fault trials. The package has no `test` script, so the repository's `turbo test` does not
 run this suite on every pull request that touches a package it depends on, such as `@opencode/tui`. The Rust side
-runs the machine on the plugin's script twin, `parity/plugins/life/init.ts`, beside the TypeScript `tui.tsx`.
+runs the machine on the plugin's script twin, `parity/plugins/life/init.js`, beside the TypeScript `tui.tsx`.
 
 ## Plugin twins
 
@@ -302,13 +302,13 @@ Run them with `bun run cargo test -p opencode-plugin --lib twin::` and `-p openc
 The five in-repo script plugins are:
 
 - **Frozen traces:** `counter` (`crates/plugin/examples/script/counter`, trace in
-  `parity/fixtures/script/counter.json`) and `title` (`parity/plugins/title/init.ts`, trace in
+  `parity/fixtures/script/counter.json`) and `title` (`parity/plugins/title/init.js`, trace in
   `parity/fixtures/script/title.json`; also paired with `parity/plugins/title/tui.ts` in the `P.0b` PTY scenarios).
 - **Quick start:** `hello` (`crates/plugin/examples/script/hello`), covered by loader, script, TUI and CLI tests
   and paired with `parity/plugins/script-hello/tui.tsx` in the opt-in PTY test
   (`parity/scenarios/P.script/hello.script-pty.ts`, run by path with `bun run parity:pty`).
-- **State machines:** `life` (`parity/plugins/life/init.ts`, twin of `parity/plugins/life/tui.tsx`) and `other`
-  (`parity/plugins/other/init.ts`, the failing distractor beside `parity/plugins/other/tui.tsx`), driven against
+- **State machines:** `life` (`parity/plugins/life/init.js`, twin of `parity/plugins/life/tui.tsx`) and `other`
+  (`parity/plugins/other/init.js`, the failing distractor beside `parity/plugins/other/tui.tsx`), driven against
   `parity/machines/plugins.json` by `crates/tui/tests/all/plugin_machines.rs`.
 
 ### Ports outside the repository

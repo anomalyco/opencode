@@ -1,3 +1,4 @@
+import type { SessionMessageAssistantTool } from "@opencode/client/promise"
 import { Badge } from "@opencode/ui/badge"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { type UiI18n, useI18n } from "@opencode/ui/context/i18n"
@@ -7,7 +8,13 @@ import { TextShimmer } from "@opencode/ui/text-shimmer"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { createMemo, Show } from "solid-js"
 import { BasicTool } from "../../components/basic-tool"
-import { executeToolCallCount } from "../../message/current-tool-state"
+import {
+  currentToolError,
+  currentToolInput,
+  currentToolMetadata,
+  currentToolOutput,
+  executeToolCallCount,
+} from "../../message/current-tool-state"
 import { stripAnsi } from "../../tools/ansi"
 import { ExecuteDetails, toolInput, type ToolProps } from "../../tools/tool-renderer"
 import {
@@ -16,6 +23,79 @@ import {
   collapseExecuteCallsFromMetadata,
   splitToolNamespace,
 } from "../codemode"
+
+function formatExecuteError(
+  status: string | undefined,
+  metadata: ToolProps["metadata"],
+  errorText: string | undefined,
+  outputText: string | undefined,
+  i18n: UiI18n,
+) {
+  if (status !== "error" && metadata.error !== true) return undefined
+  const fallback = i18n.t("ui.toolErrorCard.failed")
+  const text = stripAnsi((status === "error" ? errorText : undefined) || outputText || fallback)
+
+  return text.replace(/^Error:\s*/, "").trim() || fallback
+}
+
+function formatExecuteOutput(
+  status: string | undefined,
+  metadata: ToolProps["metadata"],
+  outputText: string | undefined,
+) {
+  if (status !== "completed" || metadata.error === true) return ""
+  const text = (outputText ?? "").trimEnd()
+
+  return text && text !== "undefined" ? text : ""
+}
+
+/** Whether a parent `execute` tool part has finished streaming code that can be inspected in `ExecuteDetails`. */
+export function canViewExecuteCode(tool: SessionMessageAssistantTool | undefined): tool is SessionMessageAssistantTool {
+  if (!tool || tool.state.status === "streaming") return false
+
+  return !!(toolInput(currentToolInput(tool)).code ?? "").trimEnd()
+}
+
+/** Hover-only `</>` button that opens `ExecuteDetails` for the parent `execute` script of a flattened row. */
+export function ExecuteCodeAction(props: { tool: SessionMessageAssistantTool }) {
+  const i18n = useI18n()
+  const dialog = useDialog()
+  const code = createMemo(() => (toolInput(currentToolInput(props.tool)).code ?? "").trimEnd())
+
+  const error = createMemo(() =>
+    formatExecuteError(
+      props.tool.state.status,
+      currentToolMetadata(props.tool),
+      currentToolError(props.tool),
+      currentToolOutput(props.tool),
+      i18n,
+    ),
+  )
+
+  const output = createMemo(() =>
+    formatExecuteOutput(props.tool.state.status, currentToolMetadata(props.tool), currentToolOutput(props.tool)),
+  )
+
+  const openDetails = (event: MouseEvent) => {
+    event.stopPropagation()
+    dialog.show(() => (
+      <ExecuteDetails code={code()} output={output()} error={error()} status={props.tool.state.status} />
+    ))
+  }
+
+  return (
+    <Tooltip value={i18n.t("ui.tool.execute.viewCode")} placement="top">
+      <IconButton
+        icon={<Icon name="code" />}
+        size="normal"
+        variant="ghost"
+        aria-label={i18n.t("ui.tool.execute.viewCode")}
+        aria-haspopup="dialog"
+        onClick={openDetails}
+      />
+    </Tooltip>
+  )
+}
 
 /**
  * The New timeline's `Script` row, used when a Code Mode `execute` call stays unflattened
@@ -29,22 +109,8 @@ export function ScriptTool(props: ToolProps) {
   const dialog = useDialog()
   const pending = () => props.status === "streaming" || props.status === "running"
   const code = createMemo(() => (toolInput(props.input).code ?? "").trimEnd())
-
-  const error = createMemo(() => {
-    if (props.status !== "error" && props.metadata.error !== true) return undefined
-    const fallback = i18n.t("ui.toolErrorCard.failed")
-    const text = stripAnsi((props.status === "error" ? props.error : undefined) || props.output || fallback)
-
-    return text.replace(/^Error:\s*/, "").trim() || fallback
-  })
-
-  const output = createMemo(() => {
-    if (props.status !== "completed" || props.metadata.error === true) return ""
-    const text = (props.output ?? "").trimEnd()
-
-    return text && text !== "undefined" ? text : ""
-  })
-
+  const error = createMemo(() => formatExecuteError(props.status, props.metadata, props.error, props.output, i18n))
+  const output = createMemo(() => formatExecuteOutput(props.status, props.metadata, props.output))
   const summary = createMemo(() => scriptSummary(props.metadata, props.status, i18n))
   const viewable = () => props.status !== "streaming" && !!code()
 

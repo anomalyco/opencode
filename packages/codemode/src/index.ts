@@ -3,6 +3,7 @@ export * as Extension from "./codemode/extension.js"
 export * as Namespace from "./codemode/namespace.js"
 export * as Tool from "./codemode/tool.js"
 export * as OpenAPI from "./codemode/openapi/index.js"
+export { Host } from "psychoscript/effect"
 export {
   fromBytes,
   searchSignature,

@@ -44,7 +44,7 @@ opencode-util = { path = "crates/util" }
 
 # OpenTUI's Rust crates (`packages/rust` of anomalyco/opentui), pinned exactly to a release on crates.io. The crate
 # has no native library: script/opentui-native.ts installs the release's, checked against its table; see README.md.
-opentui = { version = "=0.9.10", features = ["static", "tokio", "tree-sitter"] }
+opentui = { version = "=0.9.13", features = ["static", "tokio", "tree-sitter"] }
 
 # Expected third-party crates, declared once so steps rarely edit manifests. A crate takes one with
 # `name.workspace = true` and adds features with `features = [...]`.
@@ -59,8 +59,8 @@ libc = "0.2"
 log = { version = "0.4", features = ["std"] }
 memchr = "2"
 # Script plugins, behind opencode-plugin's default feature `script`: psychoscript's VM and compiler.
-# Pinned to the `opencode-carrier` integration branch until the psychoscript changes land upstream.
-psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "52337cb6114aa93ad24e2303984257b41fda7c52" }
+# Pinned to the `opencode-carrier-0.2` integration branch until the psychoscript changes land upstream.
+psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "aeba13aa135062cd007ef122d1cb0f20b9860bb6" }
 notify = "8"
 percent-encoding = "2"
 rand = "0.10"
@@ -79,6 +79,7 @@ thiserror = "2"
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "process", "fs", "net", "signal"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 tokio-util = "0.7"
+unicode-segmentation = "1"
 unicode-width = "0.2"
 url = "2"
 # Win32 calls, for opencode-util's `win` module only (DW1); each use adds its features there.

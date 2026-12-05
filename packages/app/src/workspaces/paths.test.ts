@@ -123,6 +123,7 @@ test("groups and filters workspace inventory by project", () => {
 })
 
 test("reports every workspace deletion condition", () => {
+  // SAFETY: inspectWorkspaceDeletion only reads location.directory and time.archived.
   const session = (directory: string) => ({ location: { directory }, time: { created: 1, updated: 1 } }) as SessionInfo
   expect(
     inspectWorkspaceDeletion({
@@ -131,36 +132,46 @@ test("reports every workspace deletion condition", () => {
       sessions: [],
       status: "dirty",
     }),
-  ).toEqual({ active: true, linked: false, dirty: true })
+  ).toEqual({ active: true, linked: false, dirty: true, unchecked: false })
   expect(
     inspectWorkspaceDeletion({
       workspace: "/workspace",
       sessions: [session("/workspace/packages/app")],
       status: "dirty",
     }),
-  ).toEqual({ active: false, linked: true, dirty: true })
+  ).toEqual({ active: false, linked: true, dirty: true, unchecked: false })
   expect(inspectWorkspaceDeletion({ workspace: "/workspace", sessions: [], status: "dirty" })).toEqual({
     active: false,
     linked: false,
     dirty: true,
+    unchecked: false,
   })
   expect(inspectWorkspaceDeletion({ workspace: "/workspace", sessions: [], status: "clean" })).toEqual({
     active: false,
     linked: false,
     dirty: false,
+    unchecked: false,
+  })
+  expect(inspectWorkspaceDeletion({ workspace: "/workspace", sessions: [], status: "unchecked" })).toEqual({
+    active: false,
+    linked: false,
+    dirty: false,
+    unchecked: true,
   })
   expect(
     inspectWorkspaceDeletion({
       workspace: "/workspace",
       sessions: [
+        // SAFETY: inspectWorkspaceDeletion only reads location.directory and time.archived.
         { location: { directory: "/workspace" }, time: { created: 1, updated: 1, archived: 2 } } as SessionInfo,
       ],
       status: "clean",
     }),
-  ).toEqual({ active: false, linked: false, dirty: false })
+  ).toEqual({ active: false, linked: false, dirty: false, unchecked: false })
 })
 
 test("groups nested non-archived workspace sessions by latest activity", () => {
+  // SAFETY: sessionsForWorkspace only reads id, location.directory and time.
   const session = (id: string, directory: string, updated: number, archived?: number) =>
     ({ id, location: { directory }, time: { created: 1, updated, archived } }) as SessionInfo
 
@@ -178,6 +189,7 @@ test("groups nested non-archived workspace sessions by latest activity", () => {
 })
 
 test("merges workspace placement by freshness with authoritative server ties", () => {
+  // SAFETY: placement only reads id, location.directory and time.
   const session = (directory: string, updated: number) =>
     ({ id: "session", location: { directory }, time: { created: 1, updated } }) as SessionInfo
 

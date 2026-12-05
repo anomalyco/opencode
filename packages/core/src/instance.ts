@@ -6,13 +6,14 @@ import { AISDK } from "./aisdk.js"
 import { Model } from "./model.js"
 import { Provider } from "./provider.js"
 import { Command } from "./command.js"
+import { CodeModeSnapshotSweep } from "./codemode/snapshot-sweep.js"
 import { Config } from "./config.js"
 import { Flag } from "./flag.js"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Node } from "@opencode/util/effect/app-node"
 import { FileMutation } from "./file-mutation.js"
 import { FileWrite } from "./file-write.js"
-import { Environments } from "./environment/environments.js"
+import { Environments } from "./environments.js"
 import { Environment } from "./environment/index.js"
 import { Formatter } from "./formatter.js"
 import { FileSystem } from "./filesystem.js"
@@ -42,6 +43,7 @@ import { Reference } from "./reference.js"
 import { Rpc } from "./rpc.js"
 import { WebSearch } from "./websearch.js"
 import { ReferenceInstructions } from "./reference/instructions.js"
+import { ServerHandoff } from "./codemode/handoff-signal.js"
 import { SessionRunnerLLM } from "./session/runner/llm.js"
 import { SessionRunnerModel } from "./session/runner/model.js"
 import { SessionCompaction } from "./session/compaction.js"
@@ -100,6 +102,7 @@ const nodes = [
   Mcp.node,
   Permission.node,
   Tool.node,
+  CodeModeSnapshotSweep.node,
   ToolOutput.node,
   Image.node,
   SkillInstructions.node,
@@ -116,6 +119,7 @@ const nodes = [
   SessionContext.node,
   Snapshot.node,
   SessionRunnerLLM.node,
+  ServerHandoff.node,
   Vcs.node,
   // Start repository watches only after boot-critical filesystem and Git work.
   LocationWatcher.node,

@@ -309,6 +309,7 @@ mod tests {
         };
 
         assert_eq!(result(1).unwrap()["server"]["version"], "1.2.3");
+        assert_eq!(result(1).unwrap()["surface"], "terminal");
         assert_eq!(
             responses[1],
             json!({"jsonrpc": "2.0", "id": "type", "result": {"focused": {"editor": true}, "elements": []}})

@@ -7,7 +7,7 @@ import {
   type AssistantMessage,
   type MediaPart,
   type ProviderMetadata,
-  type TextPart,
+  TextPart,
 } from "@opencode/ai/effect"
 import type { Model } from "@opencode/schema/model"
 import { Option, Schema } from "effect"
@@ -67,7 +67,7 @@ const attachmentContent = (file: FileAttachment): Array<TextPart | MediaPart> =>
   if (file.mime === "application/x-directory") return [directoryAttachment(file)]
   if (imageMimes.has(file.mime) || file.mime === "application/pdf") {
     const location = attachmentLocation(file)
-    return [...(location === undefined ? [] : [Message.text(`Attached file: ${location}`)]), media(file)]
+    return [...(location === undefined ? [] : [TextPart.make(`Attached file: ${location}`)]), media(file)]
   }
   return []
 }
@@ -261,8 +261,8 @@ function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, providerMe
       ]
     case "user":
       const content = [
-        ...(message.skills ?? []).flatMap((skill) => (skill.text === undefined ? [] : [Message.text(skill.text)])),
-        ...(message.text === "" ? [] : [Message.text(message.text)]),
+        ...(message.skills ?? []).flatMap((skill) => (skill.text === undefined ? [] : [TextPart.make(skill.text)])),
+        ...(message.text === "" ? [] : [TextPart.make(message.text)]),
         ...userAttachmentContent(message.files ?? []),
       ]
       if (content.length === 0) return []

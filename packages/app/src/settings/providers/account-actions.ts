@@ -1,22 +1,15 @@
 import { showToast } from "@/shell/notifications/toast"
-import { consoleCatalogLoaded } from "@/providers/catalog/console"
-import { createConsoleCatalogSettler } from "@/providers/catalog/console-settle"
-import { useIntegrations } from "@/providers/catalog/integrations"
-import { useProviders } from "@/providers/catalog/providers"
-import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { useData } from "@/runtime/server/current"
 import { formatServerError } from "@/runtime/server/errors"
-import { activeProviderAccount, type ProviderAccount } from "./accounts"
+import type { ProviderAccount } from "./accounts"
 
 // Shared by the connect dialog and Settings so both switch, rename and remove accounts the same way.
 export function useProviderAccountActions(directory: () => string | undefined) {
   const language = useLanguage()
   const sdk = useServerSDK()
   const data = useData()
-  const providers = useProviders(directory)
-  const integrations = useIntegrations(directory)
 
   const location = () => {
     const value = directory()
@@ -36,37 +29,16 @@ export function useProviderAccountActions(directory: () => string | undefined) {
     ])
   }
 
-  // Stops polling when the caller (Settings or the connect dialog) goes away.
-  const settler = createConsoleCatalogSettler({
-    isLoaded: () => consoleCatalogLoaded(providers.connected()),
-    sync: () => {
-      const ref = location()
-      data.location.provider.invalidate(ref)
-      data.location.model.invalidate(ref)
-
-      return Promise.all([data.location.provider.sync(ref), data.location.model.sync(ref)]).then(() => undefined)
-    },
-  })
-
-  // The server already changed the credential, so a failed catalog read only delays the new account's catalog; it
-  // does not undo the change. A Zen API key shares the Console integration but has no workspace to wait for.
-  const settle = async (integrationID: string, wait: boolean) => {
-    await refresh().catch(() => undefined)
-
-    if (!wait || integrationID !== CONSOLE_INTEGRATION) return true
-    const account = activeProviderAccount(integrations.list().find((integration) => integration.id === integrationID))
-
-    if (account?.method !== "oauth") return true
-
-    return (await settler.settle()) !== "cancelled"
-  }
+  // The server already changed the credential, so a failed read only delays the new account's catalog; it does not
+  // undo the change. Like a sign-in, it reads once: the server's update events bring the account's providers.
+  const settle = () => refresh().catch(() => undefined)
 
   const fail = (message: string) => showToast({ title: language.t("common.requestFailed"), description: message })
 
   const activate = (input: { integrationID: string; provider: string; account: ProviderAccount }) =>
     sdk.api.credential.activate({ credentialID: input.account.id }).then(
       async () => {
-        if (!(await settle(input.integrationID, true))) return
+        await settle()
         showToast({
           variant: "success",
           icon: "circle-check",
@@ -80,7 +52,7 @@ export function useProviderAccountActions(directory: () => string | undefined) {
   const remove = (input: { integrationID: string; provider: string; account: ProviderAccount; final: boolean }) =>
     sdk.api.credential.remove({ credentialID: input.account.id }).then(
       async () => {
-        if (!(await settle(input.integrationID, !input.final))) return
+        await settle()
         showToast({
           variant: "success",
           icon: "circle-check",

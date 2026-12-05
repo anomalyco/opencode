@@ -51,7 +51,7 @@ interface State {
   readonly registrations: unknown[]
   readonly tokens: URLSearchParams[]
   readonly paths: string[]
-  aborted: boolean
+  readonly aborted: PromiseWithResolvers<true>
 }
 
 const issue = (body: Record<string, unknown> = {}): Token => ({
@@ -72,7 +72,8 @@ const answerToken = (token: Token, request: Request, state: State): Response | P
     case "Issue":
       return Response.json(token.body)
     case "Hang":
-      request.signal.addEventListener("abort", () => void (state.aborted = true))
+      if (request.signal.aborted) state.aborted.resolve(true)
+      request.signal.addEventListener("abort", () => state.aborted.resolve(true), { once: true })
       return new Promise<Response>(() => {})
     case "Unavailable":
       return new Response("upstream unavailable", { status: 503 })
@@ -94,7 +95,7 @@ const authServer = (options: Options = {}) => {
     registrations: [],
     tokens: [],
     paths: [],
-    aborted: false,
+    aborted: Promise.withResolvers<true>(),
   }
   const server = Bun.serve({
     port: 0,
@@ -267,6 +268,29 @@ const signIns: ReadonlyArray<{
         yield* authorization.submit(` ${redirect("pasted").href}\n`)
         expect((yield* authorization.callback).access).toBe("a2")
         expect(server.state.tokens.map((body) => body.get("code"))).toEqual(["pasted"])
+      }),
+  },
+  {
+    // A denial replayed from an earlier attempt fails this sign-in but isn't shown as the user cancelling.
+    name: "shows a cancelled page only for a denial carrying this sign-in's state",
+    run: (server) =>
+      Effect.gen(function* () {
+        const deny = (state?: string) =>
+          Effect.gen(function* () {
+            const { authorization, redirect } = yield* signIn(server.url, { client_id: "client" })
+            const back = redirect()
+            back.searchParams.delete("code")
+            back.searchParams.set("error", "access_denied")
+            if (state !== undefined) back.searchParams.set("state", state)
+            const response = yield* Effect.promise(() => fetch(back))
+            expect(response.status).toBe(400)
+            expect((yield* Effect.flip(authorization.callback)).message).toBe("access_denied")
+            return yield* Effect.promise(() => response.text())
+          })
+        expect(yield* deny()).toContain("Authorization cancelled")
+        const stale = yield* deny("another-sign-in")
+        expect(stale).toContain("Authorization failed")
+        expect(stale).not.toContain("Authorization cancelled")
       }),
   },
   {
@@ -620,6 +644,22 @@ const refreshes: ReadonlyArray<{
     },
   },
   {
+    name: "keeps the credential when a refresh ahead of expiry is rejected, and signs out only on the 401",
+    saved: (server) => ({
+      expires: Date.now() + 10_000,
+      metadata: { discovery: { authorizationServer: server.origin, resource: server.url } },
+    }),
+    run: async (server, saved) => {
+      server.state.token = { _tag: "Reject", error: "invalid_grant" }
+      const provider = await saved.provider()
+      expect([await provider.token(), await provider.token()]).toEqual(["a1", "a1"])
+      expect(server.state.tokens).toHaveLength(1)
+      expect((await saved.stored())?.access).toBe("a1")
+      expect(await unauthorized(provider, server.url, undefined, true)).toBeInstanceOf(UnauthorizedError)
+      expect(await saved.stored()).toBeUndefined()
+    },
+  },
+  {
     name: "refreshes the credential it was made with, not one signed in since",
     server: { guarded: true },
     run: async (server, saved) => {
@@ -696,8 +736,8 @@ const refreshes: ReadonlyArray<{
       server.state.token = { _tag: "Unavailable" }
       const failed = failure(await connect(await saved.provider(), server.url))
       expect(failed).toBeInstanceOf(McpClient.ConnectError)
-      expect(failed instanceof McpClient.ConnectError && [failed.answered, failed.message]).toEqual([
-        false,
+      expect(failed instanceof McpClient.ConnectError && [failed.refusal, failed.message]).toEqual([
+        undefined,
         "Could not refresh the OAuth token: HTTP 503 (temporarily_unavailable)",
       ])
       expect((await saved.stored())?.access).toBe("a1")
@@ -709,6 +749,14 @@ const refreshes: ReadonlyArray<{
     },
   },
   {
+    name: "needs a sign-in after one refresh when the server still refuses the refreshed token (#67044)",
+    run: async (server, saved) => {
+      const failed = failure(await connect(await saved.provider(), server.url))
+      expect(failed).toBeInstanceOf(McpClient.NeedsAuthError)
+      expect(server.state.tokens.map((body) => body.get("refresh_token"))).toEqual(["r1"])
+    },
+  },
+  {
     name: "fails without signing out when the token endpoint is unreachable",
     server: { guarded: true },
     run: async (server, saved) => {
@@ -716,7 +764,7 @@ const refreshes: ReadonlyArray<{
       closed.stop(true)
       server.state.tokenEndpoint = `${closed.url.origin}/token`
       const failed = failure(await connect(await saved.provider(), server.url))
-      expect(failed instanceof McpClient.ConnectError && failed.answered).toBe(false)
+      expect(failed instanceof McpClient.ConnectError && failed.refusal).toBe(undefined)
       expect((await saved.stored())?.access).toBe("a1")
       server.state.tokenEndpoint = undefined
       expect(Exit.isSuccess(await connect(await saved.provider(), server.url))).toBe(true)
@@ -786,7 +834,7 @@ const refreshes: ReadonlyArray<{
       )
       expect(error instanceof OAuthError && error.code).toBe("temporarily_unavailable")
       expect((await saved.stored())?.access).toBe("a1")
-      expect(server.state.aborted).toBe(true)
+      expect(await server.state.aborted.promise).toBe(true)
     },
   },
   {

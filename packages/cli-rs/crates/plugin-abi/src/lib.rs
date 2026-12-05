@@ -2829,8 +2829,9 @@ pub trait Read {
 }
 
 /// The user's settings a plugin reads ([`Read::setting`]) and writes ([`Host::set_setting`]), by name: the diff
-/// viewer's.
-pub const SETTINGS: [&str; 5] = ["diffs.source", "diffs.view", "diffs.fullscreen", "diffs.tree", "diffs.single"];
+/// viewer's and the prompt footer's.
+pub const SETTINGS: [&str; 6] =
+    ["diffs.source", "diffs.view", "diffs.fullscreen", "diffs.tree", "diffs.single", "prompt.hints"];
 
 /// What a command or an event handler reads and asks of the host. An effect waits until the outermost plugin
 /// callback has returned, and effects run in the order they were asked for.

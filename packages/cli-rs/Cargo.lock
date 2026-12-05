@@ -1333,6 +1333,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "unicode-segmentation",
  "unicode-width",
  "url",
 ]
@@ -1407,9 +1408,9 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "opentui"
-version = "0.9.10"
+version = "0.9.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0639cb15e27f4a882c99e765b8d0e6679c7fc39c3f48059c6703de075c48fa6"
+checksum = "d0d5fbe38f42bfbe94eae06e5f13b35b1f55ea75ee29afc3b045052b32f3bee2"
 dependencies = [
  "libc",
  "opentui-sys",
@@ -1425,9 +1426,9 @@ dependencies = [
 
 [[package]]
 name = "opentui-sys"
-version = "0.9.10"
+version = "0.9.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1a154f45fe14981c4462bad360546834c69dc3bd02cb5e592e99d5825791d28"
+checksum = "4fd61de661af3aa1b546e666101fcbfa034b564b2a18d9f1af2aaf5de1ed74ed"
 
 [[package]]
 name = "oxc_allocator"
@@ -1701,9 +1702,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "potential_utf"
@@ -1727,8 +1728,8 @@ dependencies = [
 
 [[package]]
 name = "psychoscript"
-version = "0.1.3"
-source = "git+https://github.com/anomalyco/psychoscript?rev=52337cb6114aa93ad24e2303984257b41fda7c52#52337cb6114aa93ad24e2303984257b41fda7c52"
+version = "0.2.0"
+source = "git+https://github.com/anomalyco/psychoscript?rev=aeba13aa135062cd007ef122d1cb0f20b9860bb6#aeba13aa135062cd007ef122d1cb0f20b9860bb6"
 dependencies = [
  "fixed_decimal",
  "icu_calendar",

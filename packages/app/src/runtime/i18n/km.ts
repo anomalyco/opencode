@@ -948,7 +948,6 @@ export const dict = {
   "provider.connect.console.connected": "បានភ្ជាប់ OpenCode",
   "provider.connect.console.noModels":
     "គណនីរបស់អ្នកបានភ្ជាប់ ប៉ុន្តែកន្លែងធ្វើការ Console នេះមិនមានម៉ូដែលដែលអាចប្រើបានទេ។ ពិនិត្យការរៀបចំរបស់វានៅក្នុង Console រួចផ្ទុកឡើងវិញ។",
-  "provider.connect.console.modelsLoading": "ម៉ូដែលរបស់អ្នកនៅតែកំពុងផ្ទុក។ ផ្ទុកឡើងវិញដើម្បីពិនិត្យម្តងទៀត។",
   "provider.connect.console.refresh": "ផ្ទុកម៉ូដែលឡើងវិញ",
   "provider.connect.console.openingBrowser": "កំពុងបើកកម្មវិធីរុករក",
   "provider.connect.remote.label": "នៅលើ {{server}}",
@@ -1361,8 +1360,6 @@ export const dict = {
   "settings.providers.account.switched.description": "ឥឡូវកំពុងប្រើ {{account}}។",
   "settings.providers.account.removed.title": "បានដកចេញ {{account}}",
   "settings.providers.account.removed.description": "{{provider}} នឹងលែងប្រើគណនីនេះទៀតហើយ។",
-  "settings.providers.console.available.one": "មានអ្នកផ្តល់សេវា {{count}}",
-  "settings.providers.console.available.other": "មានអ្នកផ្តល់សេវា {{count}}",
   "settings.providers.tag.account": "គណនី",
   "settings.models.enableAll": "បើកម៉ូដែលទាំងអស់",
   "settings.models.disableAll": "បិទម៉ូដែលទាំងអស់",

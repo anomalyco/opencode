@@ -9,6 +9,7 @@ use std::sync::Arc;
 use opencode_api::generated::{EventKind, SessionID, V2Event};
 use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_plugin::abi::{self, v2};
+use opencode_tui::dialogs::settings;
 use opencode_tui::panel::{Presentation, Target};
 use opencode_tui::{Deps, Route};
 use serde_json::{Value, json};
@@ -458,15 +459,22 @@ fn a_busy_tab_paints_on_its_own_and_stops_when_idle() {
             h.app.advance(opencode_ui::motion::SPINNER_INTERVAL * 5);
             assert_eq!(glyph(), Some((first + 5) % frames.len()), "{name}: a late frame");
             if name.contains("rail") {
-                h.app.resize(60, 30);
+                // Only the setting switches the rail and the strip; each starts its spinner again when shown.
+                let layout = |layout: &'static str| {
+                    settings::update(&h.tui, move |draft| {
+                        settings::set_path(draft, &["tabs", "layout"], json!(layout))
+                    });
+                    assert!(h.app.wait_until(WAIT, || (h.tui.frame.rail_width(&h.tui) > 0) == (layout == "vertical")));
+                };
+                layout("horizontal");
                 h.app.render();
                 h.app.advance(opencode_ui::motion::SPINNER_INTERVAL * 3);
                 assert_eq!(glyph(), Some(3), "{name}: the strip");
-                h.app.resize(120, 30);
+                layout("vertical");
                 assert_eq!(glyph(), Some(0), "{name}: the rail shown again");
-                h.app.resize(60, 30);
+                layout("horizontal");
                 assert_eq!(glyph(), Some(0), "{name}: the strip shown again");
-                h.app.resize(120, 30);
+                layout("vertical");
             }
         }
         h.app.resize(60, 30);
@@ -682,6 +690,13 @@ fn a_reload_keeps_the_rail_width_a_drag_committed() {
 }
 
 #[test]
+fn a_terminal_too_narrow_for_the_session_keeps_the_compact_rail() {
+    let h = mount(120, json!({ "tabs": { "layout": "vertical" } }));
+    h.open("ses_b");
+    h.app.resize(60, 30);
+    assert_eq!(h.tui.frame.rail_width(&h.tui), 5, "the tabs turned into the strip");
+}
+#[test]
 fn compact_rail_tooltip_hides_while_dragging_and_on_leave() {
     let h = mount(120, json!({ "tabs": { "layout": "vertical" } }));
     h.open("ses_b");
@@ -712,6 +727,7 @@ fn compact_rail_tooltip_follows_scroll() {
     h.wait_for("Write the docs");
     h.app.drag((41, 10), (3, 10));
     assert!(h.app.wait_until(WAIT, || h.tui.frame.rail_width(&h.tui) == 5), "no compact rail");
+    h.app.resize(120, 7);
     h.app.render();
 
     h.app.hover(2, 3);
@@ -742,4 +758,49 @@ fn compact_rail_tooltip_follows_scroll() {
         "tooltip left the tab when scroll clamped:\n{}",
         h.app.text()
     );
+}
+
+#[test]
+fn vertical_rail_scrolls_only_on_overflow() {
+    let memory = Memory::new(routes());
+    let config = support::config(support::decode(r#"{ "animations": false, "tabs": { "layout": "vertical" } }"#));
+    let h = support::mount(120, 30, Deps { config, ..support::deps(Arc::new(memory.clone())) });
+    let settle = |height: u16| {
+        h.app.resize(120, height);
+        assert!(h.app.wait_until(WAIT, || {
+            h.app.render();
+            memory.in_flight() == 0 && !h.app.needs_frame()
+        }));
+    };
+    h.wait_for("Fix the parser");
+    h.tui.navigate(support::session_route("ses_b"));
+    h.wait_for("Write the docs");
+
+    // Two tabs fit at height 8 wide (1 + 2*3 + 1) and height 9 compact (2 + 2*2 + 3).
+    for (compact, fit, short, marker) in [(false, 8, 6, "+ New session"), (true, 9, 7, "+")] {
+        if compact {
+            h.tui.navigate(support::session_route("ses_b"));
+            settle(30);
+            h.app.drag((41, 4), (3, 4));
+            assert!(h.app.wait_until(WAIT, || h.tui.frame.rail_width(&h.tui) == 5), "no compact rail");
+        }
+        let y = if compact { 3 } else { 1 };
+        for height in [30, fit] {
+            settle(height);
+            h.app.hover(2, y);
+            let before = h.app.render().text();
+            h.app.scroll(2, y, true);
+            assert!(!h.app.needs_frame() && h.app.render().text() == before, "compact={compact} height={height}");
+        }
+        h.tui.navigate(support::session_route("ses_a"));
+        settle(short);
+        assert!(!h.app.render().text().lines().nth(5).unwrap().trim_start().starts_with(marker));
+        h.app.scroll(2, 3, true);
+        h.app.scroll(2, 3, true);
+        let bottom = h.app.render().text();
+        assert!(bottom.lines().nth(5).unwrap().trim_start().starts_with(marker), "{bottom}");
+        assert!(!compact || bottom.lines().nth(1).unwrap().trim_start().starts_with('⌕'), "{bottom}");
+        h.app.scroll(2, 3, true);
+        assert!(!h.app.needs_frame() && h.app.render().text() == bottom, "compact={compact}: scrolled past end");
+    }
 }

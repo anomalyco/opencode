@@ -2,15 +2,15 @@ import { Effect, Schema, Stream } from "effect"
 import { Headers } from "effect/http"
 import { Framing } from "../route/framing.js"
 import type { AIError, HttpContext } from "../schema/index.js"
-import {
-  HttpTransport,
-  WebSocketTransport,
-  type ChannelCreate,
-  type ChannelObservation,
-  type Transport,
-  type WebSocketChannelDriver,
-  type WebSocketChannelExchange,
+import { HttpTransport } from "../route/transport/http.js"
+import type {
+  ChannelCreate,
+  ChannelObservation,
+  Transport,
+  WebSocketChannelDriver,
+  WebSocketChannelExchange,
 } from "../route/transport/index.js"
+import { WebSocketTransport } from "../route/transport/websocket.js"
 import * as ProviderShared from "./shared.js"
 import { OpenResponses } from "./open-responses.js"
 import { OpenResponsesContinuation } from "./open-responses-continuation.js"
@@ -167,7 +167,6 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
         if (!executeOptions?.webSocket || !prepared.channel) return yield* http.execute(prepared.http, request, runtime)
         let fallbackHttp: HttpContext | undefined
         const exchange: WebSocketChannelExchange = {
-          id: request.id ?? "request",
           connect: {
             url: prepared.channel.url,
             headers: prepared.channel.headers,

@@ -105,7 +105,7 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
           }
         : {}),
     },
-    options,
+    options: input.event.data.save?.length ? options : options.filter((o) => o.kind !== "allow_always"),
   })
   const selected = result.outcome.outcome === "selected" ? result.outcome.optionId : undefined
   return selected === "once" || selected === "always" ? selected : "reject"

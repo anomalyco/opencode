@@ -44,11 +44,13 @@ describe("acp permissions over the wire", () => {
           toolCalled(sessionID, "call_always", { path: "/workspace/file.ts" }),
           permissionAsked(sessionID, "perm_once", {
             action: "shell",
+            save: ["printf *"],
             metadata: { command: "printf hello" },
             source: { type: "tool", messageID: "msg_allow", id: "call_once" },
           }),
           permissionAsked(sessionID, "perm_always", {
             action: "read",
+            save: ["*"],
             metadata: { path: "/workspace/file.ts" },
             source: { type: "tool", messageID: "msg_allow", id: "call_always" },
           }),
@@ -158,6 +160,19 @@ describe("acp permissions over the wire", () => {
       ])
     },
   )
+  test("omits Always allow when a permission request has no save patterns", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) =>
+        turn(sessionID, id, permissionAsked(sessionID, "perm_nosave", { action: "shell" })),
+      permission: allowOnce,
+    })
+
+    expect(await acp.prompt(acp.sessionId, "hello")).toMatchObject({ stopReason: "end_turn" })
+    expect(acp.permissions[0]?.options).toEqual([
+      { optionId: "once", kind: "allow_once", name: "Allow once" },
+      { optionId: "reject", kind: "reject_once", name: "Reject" },
+    ])
+  })
 
   test.each<[string, string, string, (sessionID: string, id: string) => OpenCodeEventEncoded]>([
     ["session/request_permission", "perm", "reject", (sessionID, id) => permissionAsked(sessionID, id)],
