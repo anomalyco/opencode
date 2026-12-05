@@ -301,9 +301,17 @@ describe("SessionModelRequest HTTP hooks", () => {
           ),
       ]
       let edit = edits[0]!
+      const seen: unknown[] = []
       yield* hooks.register("session", "context", (event) =>
         Effect.sync(() => {
           event.messages = edit(event.messages)
+        }),
+      )
+      // A later plugin still reads `providerMetadata`, whatever the earlier one did.
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          const [reasoning] = event.messages[0]?.content ?? []
+          seen.push(reasoning?.type === "reasoning" ? reasoning.providerMetadata : undefined)
         }),
       )
       const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
@@ -315,6 +323,7 @@ describe("SessionModelRequest HTTP hooks", () => {
       })
 
       expect(content).toEqual([sent("edited"), sent("stored")])
+      expect(seen).toEqual([signed("edited"), signed("stored")])
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 

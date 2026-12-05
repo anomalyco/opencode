@@ -25,7 +25,6 @@ import { ID, make } from "@opencode/core/plugin/provider/claude-agent/index"
 import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { SessionInbox } from "@opencode/core/session/inbox"
-import { SessionHookMessage } from "@opencode/core/session/hook-message"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import os from "node:os"
@@ -503,10 +502,9 @@ describe("ClaudeAgentPlugin session hooks", () => {
       const context = yield* hooks.trigger("session", "context", event)
       expect(context.options.maxTokens).toBeUndefined()
       const flags: unknown[] = []
-      // As the request carries them once core takes the messages back from the hooks.
       for (const message of context.messages) {
-        const part = SessionHookMessage.fromHook(message).content[0]
-        flags.push(part && "native" in part ? part.native?.[ClaudeProvider.ID] : undefined)
+        const part = message.content[0]
+        flags.push(part && "providerMetadata" in part ? part.providerMetadata?.[ClaudeProvider.ID] : undefined)
       }
       expect(flags).toEqual([
         { toolError: true, toolAborted: true },

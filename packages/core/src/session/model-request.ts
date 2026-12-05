@@ -11,6 +11,7 @@ import {
   type LLMRequest,
   type Media,
   type MediaPart,
+  Message,
   SystemPart,
   ToolMessage,
   type ToolResultPart,
@@ -376,7 +377,11 @@ export const layer = Layer.effect(
         system: shaped.system,
         messages: boundMedia(
           unsupportedParts(
-            shaped.messages.map(SessionHookMessage.fromHook),
+            // Strip the stored metadata hooks could read, so it never reaches the provider.
+            shaped.messages.map(SessionHookMessage.fromHook).map((message) => {
+              const { metadata, ...rest } = message
+              return metadata === undefined ? message : Message.make(rest)
+            }),
             model.capabilities,
             model.model.provider,
             model.model.api.name,
