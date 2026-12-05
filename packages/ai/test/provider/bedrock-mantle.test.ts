@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Message } from "../../src/effect.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -10,6 +10,7 @@ import { withProcessEnv } from "../lib/env.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { recordedTests } from "../recorded-test.js"
+import { parisWeatherTool } from "../recorded-scenarios.js"
 import { generateResponse } from "../lib/response.js"
 
 const credentials = {
@@ -281,17 +282,6 @@ const mantleMessages = (modelID: string) =>
     region: "us-east-1",
   }).model(modelID, { api: "messages" })
 
-const weatherTool = ToolDefinition.make({
-  name: "get_weather",
-  description: "Get the current weather in a city",
-  inputSchema: {
-    type: "object",
-    properties: { city: { type: "string", enum: ["Paris"] } },
-    required: ["city"],
-    additionalProperties: false,
-  },
-})
-
 describe("Amazon Bedrock Mantle Messages recorded", () => {
   recordedMessages.effect.with(
     "replays signed thinking through a tool loop and native system update",
@@ -304,7 +294,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
           system: "You are a concise assistant.",
           prompt:
             "First calculate 37 * 43. Then call get_weather for Paris. After receiving the tool result, state both the product and the weather.",
-          tools: [weatherTool],
+          tools: [parisWeatherTool],
           native: {
             thinking: { type: "adaptive", display: "summarized" },
             effort: "medium",

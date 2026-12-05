@@ -1,11 +1,10 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
-import { LLMResponse } from "../../src/schema/index.js"
 import { Meta } from "../../src/providers/meta.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
-import { generateResponse } from "../lib/response.js"
+import { expectUsage, generateResponse } from "../lib/response.js"
 
 const meta = Meta.meta({ apiKey: process.env.META_API_KEY ?? "fixture" })
 const modelID = "muse-spark-1.3"
@@ -71,6 +70,7 @@ for (const api of ["responses", "chat"] as const) {
             expect(response.finish.reason).toBe("stop")
             expect(response.events.some((event) => event.type === "text-delta")).toBe(true)
             expectUsage(response)
+            expect(response.usage?.reasoningTokens).toBeGreaterThan(0)
             if (api === "chat") expect(response.reasoning).toBe("")
             if (api === "responses") {
               const reasoning = response.message.content.find((part) => part.type === "reasoning")
@@ -104,6 +104,7 @@ for (const api of ["responses", "chat"] as const) {
           expect(first.toolCalls[0]).toMatchObject({ name: "lookup_weather", input: { city: "Paris" } })
           expect(first.events.some((event) => event.type === "tool-input-delta")).toBe(true)
           expectUsage(first)
+          expect(first.usage?.reasoningTokens).toBeGreaterThan(0)
 
           const followUp = {
             ...request,
@@ -168,15 +169,9 @@ for (const api of ["responses", "chat"] as const) {
           expect(second.text).toContain("Paris")
           expect(second.text.toLowerCase()).toContain("sunny")
           expectUsage(second)
+          expect(second.usage?.reasoningTokens).toBeGreaterThan(0)
         }),
       90_000,
     )
   })
-}
-
-function expectUsage(response: LLMResponse) {
-  expect(response.usage?.inputTokens).toBeGreaterThan(0)
-  expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.usage?.reasoningTokens).toBeGreaterThan(0)
-  expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
 }
