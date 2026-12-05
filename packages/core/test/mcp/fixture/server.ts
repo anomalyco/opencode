@@ -20,6 +20,8 @@ export interface Spec {
   readonly resources?: false
   /** Sends no instructions. */
   readonly instructions?: false
+  /** Offers a `sleep` tool that answers after the caller's `ms`, for tests that need a call in flight. */
+  readonly delay?: boolean
 }
 
 export type Era = "modern" | "legacy"
@@ -89,6 +91,15 @@ export function make(spec: Spec, state: State, changed: () => void) {
           annotations: { readOnlyHint: false, idempotentHint: true },
           outputSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
         },
+        ...(spec.delay
+          ? [
+              {
+                name: "sleep",
+                inputSchema: object,
+                annotations: { readOnlyHint: true },
+              },
+            ]
+          : []),
         ...state.added.map((name) => ({ name, inputSchema: object })),
       ],
     }),
@@ -173,6 +184,12 @@ export function make(spec: Spec, state: State, changed: () => void) {
           : Promise.reject(new Error("result takes a tool result"))
       case "typed":
         return Promise.resolve({ content: [], structuredContent: { ok: true } })
+      case "sleep": {
+        const ms = typeof args.ms === "number" ? args.ms : 0
+        return new Promise<CallToolResult>((resolve) =>
+          setTimeout(() => resolve({ content: [{ type: "text" as const, text: `slept ${ms}` }] }), ms),
+        )
+      }
       case "change":
         state.added.push(`added_${state.added.length + 1}`)
         changed()
