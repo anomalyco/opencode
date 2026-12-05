@@ -8,6 +8,32 @@ const scrollTop = (list: Locator) =>
 const frames = (list: Locator) =>
   list.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
 
+test("sizes the variant flyout from its longest label", async ({ mount, page }) => {
+  await mount("app-dialog-model-selector--variant-labels")
+  const search = page.getByRole("combobox", { name: "Search models" })
+  await search.fill("Variant Labels")
+
+  const row = page.getByRole("option", { name: /Variant Labels/ })
+  await search.press("ArrowDown")
+  await expect(row).toHaveAttribute("aria-selected", "true")
+
+  const flyout = page.locator('[data-slot="model-dialog-flyout"]')
+  await expect(flyout).toBeVisible()
+
+  const content = flyout
+    .locator('[data-component="menu-v2-item"]')
+    .filter({ hasText: "No thinking medium" })
+    .locator('[data-slot="menu-v2-item-content"]')
+
+  await expect(content).toHaveCSS("white-space", "nowrap")
+  await expect(content).toHaveCSS("overflow", "hidden")
+  await expect(content).toHaveCSS("text-overflow", "ellipsis")
+
+  const width = await flyout.evaluate((element) => element.getBoundingClientRect().width)
+  expect(width).toBeGreaterThan(160)
+  expect(width).toBeLessThanOrEqual(240)
+})
+
 test("unfavoriting a model from its flyout keeps the list where it is", async ({ mount, page }) => {
   await mount("app-dialog-model-selector--long-list")
   const list = page.getByRole("dialog").getByRole("listbox")
