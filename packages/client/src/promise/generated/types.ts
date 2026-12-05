@@ -4,6 +4,7 @@ export type ServerInfo = {
   version: string
   pid: number
   hostname?: string | undefined
+  bootstrap?: boolean | undefined
   urls: Array<string>
   paths: { tmp: string }
   capabilities?: { persistentPty?: boolean | undefined } | undefined
