@@ -32,8 +32,9 @@ export async function connect(
     child.stdout.destroy()
     if (!child.pid) return
     if (process.platform === "win32") {
-      execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {})
-      child.kill("SIGKILL")
+      execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, (error) => {
+        if (error && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+      })
       return
     }
     try {
@@ -51,7 +52,12 @@ export async function connect(
         await Promise.race([
           reaped,
           new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, CLOSE_TIMEOUT_MS)
+            timer = setTimeout(() => {
+              if (process.platform === "win32" && child.exitCode === null && child.signalCode === null) {
+                child.kill("SIGKILL")
+              }
+              resolve()
+            }, CLOSE_TIMEOUT_MS)
             timer.unref()
           }),
         ])
