@@ -11,6 +11,7 @@ import { FileWrite } from "../../file-write.js"
 import { Flag } from "../../flag.js"
 import { Machines } from "../../machine/machines.js"
 import { Permission } from "../../permission.js"
+import { Workspace } from "../../workspace.js"
 
 const ListOutput = Schema.Struct({ machines: Schema.Array(Machines.Info) })
 const COPY_CHUNK_BYTES = 4 * 1024 * 1024
@@ -84,7 +85,14 @@ export const Plugin = {
           output: { from: source.resource, to: target.resource },
           content: `${move ? "Moved" : "Copied"} ${source.resource} to ${target.resource}.`,
         }
-        if (source.machine && target.machine && source.machine !== target.machine) {
+        // Two paired workers transfer directly; a workspace sandbox is not a machine on this home, so a transfer with
+        // one streams through the server instead.
+        if (
+          source.machine !== undefined &&
+          target.machine !== undefined &&
+          !Workspace.isID(source.machine) &&
+          !Workspace.isID(target.machine)
+        ) {
           yield* machines.copy(
             { machine: source.machine, path: source.absolute },
             { machine: target.machine, path: target.absolute },

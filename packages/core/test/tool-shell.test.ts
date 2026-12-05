@@ -281,6 +281,29 @@ const mixedOutputCommand = isWindows
   ? "[Console]::Out.Write('stdout'); Start-Sleep -Milliseconds 50; [Console]::Error.Write('stderr'); Start-Sleep -Milliseconds 100"
   : "printf stdout; sleep 0.05; printf stderr >&2"
 const idleCommand = isWindows ? "Start-Sleep -Seconds 60" : "sleep 60"
+// Another machine: its command starts there and no next server takes it over, even while the daemon hands off.
+const remoteEnvironment = () => {
+  const memory = Environment.makeMemoryDriver()
+  const spawnToFile: NonNullable<Environment.Driver["spawnToFile"]> = () =>
+    Effect.gen(function* () {
+      const exit = yield* Deferred.make<Environment.SpawnedFileExit>()
+      return {
+        pid: 1,
+        exit: Deferred.await(exit),
+        kill: (options) =>
+          Deferred.succeed(exit, { code: null, signal: options?.killSignal ?? "SIGTERM" }).pipe(Effect.asVoid),
+      }
+    })
+  return Environment.make(
+    Environment.ID.make("remote-handoff"),
+    { ...memory, spawnToFile },
+    {
+      local: false,
+      path: path.posix,
+      shell: "sh",
+    },
+  )
+}
 const startingCommand = isWindows
   ? "[Console]::Out.Write('server starting'); Start-Sleep -Seconds 60"
   : "printf 'server starting'; sleep 60"
@@ -3619,6 +3642,30 @@ describe("ShellTool stopped", () => {
             )
           }),
       )
+
+  fakeDaemonIt.live("hands off only commands the daemon runs, never one on another machine", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, () =>
+        Effect.gen(function* () {
+          const pty = yield* PersistentPty.Service
+          const shell = yield* Shell.Service
+          const local = yield* shell.create({ command: idleCommand, cwd: tmp.path })
+          yield* pty.handoff()
+          const remote = yield* shell.create({
+            command: idleCommand,
+            cwd: "/repo",
+            environment: remoteEnvironment(),
+          })
+          expect(shell.handoffPrepared(local.id)).toBe(true)
+          expect(shell.handoffPrepared(remote.id)).toBe(false)
+          // Neither command may outlive the test.
+          yield* shell.stop(local.id, "killed")
+          yield* shell.stop(remote.id, "killed")
+        }),
+      )
+    }),
+  )
 
   fakeDaemonIt.live("records which call waits on a daemon command, and keeps no timeout for a restart", () =>
     withTempDir((tmp) => {

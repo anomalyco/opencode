@@ -177,8 +177,8 @@ export interface Interface {
   readonly release: (id: Shell.ID) => Effect.Effect<void, NotFoundError>
   /** Runs `effect` until it ends or the server stops, outliving this Location (e.g. a job's completion notice). */
   readonly watch: DaemonInterface["watch"]
-  /** Whether the server is handing its daemon commands over to the next one, which takes them over. */
-  readonly handoffPrepared: () => boolean
+  /** Whether the server is handing this daemon-run command over to the next one, which takes it over. */
+  readonly handoffPrepared: (id: Shell.ID) => boolean
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Shell") {}
@@ -996,7 +996,7 @@ const layer = () =>
         remove: Effect.fn("Shell.remove")((id: Shell.ID) => withRun(id, (_run, pool) => pool.remove(id))),
         release: Effect.fn("Shell.release")((id: Shell.ID) => withRun(id, (_run, pool) => pool.release(id))),
         watch: daemon.watch,
-        handoffPrepared: daemon.handoffPrepared,
+        handoffPrepared: (id) => daemonRuns?.get(id) !== undefined && daemon.handoffPrepared(),
       })
     }),
   )

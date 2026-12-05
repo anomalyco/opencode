@@ -17,7 +17,9 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { Tool } from "@opencode/core/tool"
 import { MachineTools } from "@opencode/core/tool/plugin/machine"
+import { Environments } from "@opencode/core/environments"
 import { Workspace } from "@opencode/core/workspace"
+import { WorkspaceDriver } from "@opencode/core/workspace/driver"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { location } from "./fixture/location"
 import { permissionLayer } from "./lib/permission"
@@ -28,11 +30,40 @@ import { codeModeListings, executeTool, registerToolPlugin, toolIdentity, toolNo
 
 /** Every approval the tools asked for, in order. */
 const assertions: Permission.AssertInput[] = []
+
+/** The sandbox provider the graphs bind: a memory filesystem per workspace, shared by every connection to it. */
+const workspaceDriver = () => {
+  const files = new Map<Workspace.ID, Environment.Driver>()
+  return WorkspaceDriver.make({
+    create: ({ workspaceID }) => Effect.succeed({ binding: { workspaceID } }),
+    connect: ({ workspaceID }) =>
+      Effect.sync(() => {
+        const existing = files.get(workspaceID)
+        if (existing) return existing
+        const driver = Environment.makeMemoryDriver()
+        files.set(workspaceID, driver)
+        return driver
+      }),
+    suspendForIdle: () => Effect.void,
+    destroy: () => Effect.void,
+  })
+}
+
 const makeGraph = (options?: { readonly environment?: Environment.Interface; readonly directory?: string }) =>
   AppNodeBuilder.build(
-    LayerNode.group([Environment.node, Tool.node, Machines.node, FileAccess.node, FileWrite.node, Permission.node]),
+    LayerNode.group([
+      Environment.node,
+      Environments.node,
+      Tool.node,
+      Machines.node,
+      FileAccess.node,
+      FileWrite.node,
+      Permission.node,
+      Workspace.node,
+    ]),
     [
       ...toolNodeReplacements(permissionLayer({ assert: (input) => Effect.sync(() => void assertions.push(input)) })),
+      WorkspaceDriver.node.replace(WorkspaceDriver.registryNode({ fake: workspaceDriver() })),
       ...(options?.environment
         ? [Environment.node.replace(Layer.succeed(Environment.Service, options.environment))]
         : []),
@@ -179,6 +210,46 @@ describe("MachineTools", () => {
       // One link served both.
       expect(gpu.worker.received.filter((message) => message.type === "peer-connect")).toHaveLength(1)
     }).pipe(Effect.provide(graph)),
+  )
+
+  on.effect("streams a transfer with a workspace through this server rather than for a peer link", () =>
+    withTempDir((tmp) => {
+      const work = path.join(tmp.path, "work")
+      return Effect.gen(function* () {
+        yield* Effect.promise(() => fs.mkdir(work, { recursive: true }))
+        const registry = yield* setup("machines")
+        const machines = yield* Machines.Service
+        const workspaces = yield* Workspace.Service
+        const environments = yield* Environments.Service
+        const gpu = yield* paired(machines, "gpu", makePeers())
+        yield* gpu.files.mkdir("/srv")
+
+        const first = Environment.ID.make("wrk_machine_copy")
+        const second = Environment.ID.make("wrk_machine_copy_2")
+        yield* workspaces.create({ id: Workspace.ID.make(first), provider: "fake" })
+        yield* workspaces.create({ id: Workspace.ID.make(second), provider: "fake" })
+        const sandbox = yield* environments.get(first)
+        yield* sandbox.files.write("/data.bin", bytes("from-workspace"))
+        const destination = yield* environments.get(second)
+        yield* destination.files.mkdir("/out")
+
+        expect(
+          yield* run(
+            registry,
+            `return await tools.machine.copy({ from: "wrk_machine_copy:/data.bin", to: "gpu:/srv/data.bin" })`,
+          ),
+        ).toContain("gpu:/srv/data.bin")
+        expect(text((yield* gpu.files.read("/srv/data.bin")).bytes)).toBe("from-workspace")
+
+        // A sandbox is not a machine on this home, so even two of them stream through the server.
+        yield* run(
+          registry,
+          `return await tools.machine.copy({ from: "gpu:/srv/data.bin", to: "wrk_machine_copy_2:/out/copy.bin" })`,
+        )
+        expect(text((yield* destination.files.read("/out/copy.bin")).bytes)).toBe("from-workspace")
+        expect(gpu.worker.received.map((message) => message.type)).not.toContain("peer-connect")
+      }).pipe(Effect.provide(makeGraph({ directory: work })))
+    }),
   )
 
   on.effect("maps a port on one machine to a port on another until unforwarded", () =>
