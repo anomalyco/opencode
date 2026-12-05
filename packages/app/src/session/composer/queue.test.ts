@@ -4,8 +4,8 @@ import { Session } from "@opencode/schema/session"
 import { extractPromptFromMessage } from "@/composer/prompt"
 import { blobDataUrl, setMediaBlobLoader } from "@/runtime/persistence/drafts"
 import { buildPromptRequest } from "@/composer/request"
-import { reattachQueuedAttachmentMentions, undoQueuedPrompt } from "./queue"
-import { queuedPromptAttachments, queuedPromptRows, type SentEdit } from "./queue-machine"
+import { undoQueuedPrompt } from "./queue"
+import { isPristine, queuedPrompt, queuedPromptAttachments, queuedPromptRows, type SentEdit } from "./queue-machine"
 
 const queued = [
   {
@@ -273,67 +273,67 @@ describe("queuedPromptAttachments", () => {
     expect(queuedPromptRows([item])[0]?.attachments).toBe(3)
   })
 
-  test("preserves surviving app, TUI, and path attachment mentions through a queue edit", () => {
+  test("restores app, TUI, and path attachment mentions as structured pills for queue edits", () => {
+    const sessionID = Session.ID.make("ses_0123456789abcdefghijklmnop")
+    const prefix = `@session:${sessionID} `
+    const displayText = `${prefix}@shot-2.png and [Image 1] with @clip-2.mp4`
+
     const item = {
       ...queued[0],
       payload: {
-        text: "Compare @shot-2.png and [Image 1] with @clip-2.mp4\nAttached file (@clip-2.mp4): `/tmp/clip.mp4`",
+        text: displayText + "\nAttached file (@clip-2.mp4): `/tmp/clip.mp4`",
         files: [
           {
             data: "AAA",
             mime: "image/png",
             source: { type: "inline" as const },
             name: "shot.png",
-            mention: { start: 8, end: 19, text: "@shot-2.png" },
+            mention: { start: prefix.length, end: prefix.length + 11, text: "@shot-2.png" },
           },
           {
             data: "BBB",
             mime: "image/png",
             source: { type: "inline" as const },
             name: "tui.png",
-            mention: { start: 24, end: 33, text: "[Image 1]" },
+            mention: { start: prefix.length + 16, end: prefix.length + 25, text: "[Image 1]" },
           },
         ],
         metadata: {
-          displayText: "Compare @shot-2.png and [Image 1] with @clip-2.mp4",
+          displayText,
           comments: [],
           attachments: [
             {
               name: "clip.mp4",
               mime: "video/mp4",
               path: "/tmp/clip.mp4",
-              mentions: [{ start: 39, end: 50, text: "@clip-2.mp4" }],
+              mentions: [{ start: prefix.length + 31, end: prefix.length + 42, text: "@clip-2.mp4" }],
             },
           ],
         },
       },
     } satisfies SessionInboxInfo
 
-    const sessionID = Session.ID.make("ses_0123456789abcdefghijklmnop")
-    const suffix = " @shot-2.png + [Image 1] + @clip-2.mp4"
-    const editedText = `@Auth${suffix}`
-    const attachments = queuedPromptAttachments(item)
+    const restored = queuedPrompt(item)
+    expect(isPristine(item, restored)).toBe(true)
 
-    const prompt = [
-      { type: "session" as const, id: sessionID, content: "@Auth", start: 0, end: 5 },
-      { type: "text" as const, content: suffix, start: 5, end: editedText.length },
-      ...attachments,
-    ]
-
-    const request = reattachQueuedAttachmentMentions(
-      item,
-      prompt,
-      buildPromptRequest({
-        prompt,
-        context: [],
-        images: attachments.flatMap((part) => (part.type === "image" ? [{ ...part, dataUrl: part.blob.url }] : [])),
-        text: editedText,
-        sessionDirectory: "/repo",
-      }),
+    // Degrading a pill to plain text is no longer pristine and does not re-link on buildPromptRequest.
+    const plain = restored.map((part) =>
+      part.type === "attachment" && part.content === "@shot-2.png"
+        ? { type: "text" as const, content: part.content, start: part.start, end: part.end }
+        : part,
     )
 
-    const prefix = `@session:${sessionID} `
-    expect(request.displayText).toBe(`@session:${sessionID}${suffix}`)
+    expect(isPristine(item, plain)).toBe(false)
+
+    const request = buildPromptRequest({
+      prompt: restored,
+      context: [],
+      images: restored.flatMap((part) => (part.type === "image" ? [{ ...part, dataUrl: part.blob.url }] : [])),
+      text: displayText,
+      sessionDirectory: "/repo",
+    })
+
+    expect(request.displayText).toBe(displayText)
     expect(request.files).toEqual([
       {
         uri: "data:image/png;base64,AAA",
@@ -345,7 +345,7 @@ describe("queuedPromptAttachments", () => {
         uri: "data:image/png;base64,BBB",
         mime: "image/png",
         name: "tui.png",
-        mention: { start: prefix.length + 14, end: prefix.length + 23, text: "[Image 1]" },
+        mention: { start: prefix.length + 16, end: prefix.length + 25, text: "[Image 1]" },
       },
     ])
     expect(request.attachments).toEqual([
@@ -353,10 +353,20 @@ describe("queuedPromptAttachments", () => {
         name: "clip.mp4",
         mime: "video/mp4",
         path: "/tmp/clip.mp4",
-        mentions: [{ start: prefix.length + 26, end: prefix.length + 37, text: "@clip-2.mp4" }],
+        mentions: [{ start: prefix.length + 31, end: prefix.length + 42, text: "@clip-2.mp4" }],
       },
     ])
     expect(request.text).toContain("Attached file (@clip-2.mp4): `/tmp/clip.mp4`")
+
+    const unlinked = buildPromptRequest({
+      prompt: plain,
+      context: [],
+      images: plain.flatMap((part) => (part.type === "image" ? [{ ...part, dataUrl: part.blob.url }] : [])),
+      text: displayText,
+      sessionDirectory: "/repo",
+    })
+
+    expect(unlinked.files[0]).toEqual({ uri: "data:image/png;base64,AAA", mime: "image/png", name: "shot.png" })
   })
 
   test("undoQueuedPrompt pins media:<hash> attachments locally before inbox.cancel sweeps the server blob", async () => {
