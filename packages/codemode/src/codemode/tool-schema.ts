@@ -78,6 +78,8 @@ const hasUnresolvedRef = (schema: JsonSchema, definitions: Readonly<Record<strin
 
 const docTags = (schema: JsonSchema): Array<string> => {
   const tags: Array<string> = []
+  // The constraints describe the value the tool receives, not the type shown in its place.
+  if (typeof schema.tsType === "string") return tags
   if (schema.deprecated === true) tags.push("@deprecated")
   if (schema.default !== undefined) {
     try {
@@ -151,6 +153,9 @@ const renderSchema = (
   seen: ReadonlySet<string> = new Set(),
 ): string => {
   if (depth > MAX_RENDER_DEPTH) return "unknown"
+  // A host may give a value's TypeScript type where JSON Schema can't express it, such as a function the tool receives
+  // as its source text. `tsType` is the name json-schema-to-typescript gives this keyword.
+  if (typeof schema.tsType === "string") return schema.tsType
   const nested =
     schema.definitions === undefined && schema.$defs === undefined
       ? ctx

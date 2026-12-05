@@ -232,7 +232,11 @@ const standardJsonSchema = (schema: StandardSchemaV1<any, any>, io: "input" | "o
 }
 
 const toJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema => {
-  const document = Schema.toJsonSchemaDocument(schema, { onExcessProperty: "error" })
+  const document = Schema.toJsonSchemaDocument(schema, {
+    onExcessProperty: "error",
+    // Code Mode signatures show a `tsType` annotation in place of the rendered type.
+    includeAnnotationKey: (key) => key === "tsType",
+  })
   // Effect emits valid JSON Schema that some inference providers handle poorly. Simplify it
   // without changing validation: `{ type: "integer", allOf: [{ minimum: 0 }] }` becomes
   // `{ type: "integer", minimum: 0 }` only when no keyword would be overwritten. Named schemas

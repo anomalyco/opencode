@@ -235,6 +235,28 @@ describe("AutomationTools", () => {
     }),
   )
 
+  it.effect("shows a code action's code as a function in Code Mode, and as a string to direct calls", () =>
+    Effect.gen(function* () {
+      const { registry } = yield* setup()
+      const found = yield* executeTool(registry, {
+        sessionID,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-search",
+          name: "execute",
+          input: { code: 'return (await search({ query: "automation.create" })).items[0]' },
+        },
+      })
+      const text = found.content?.[0]?.type === "text" ? found.content[0].text : ""
+      expect(text).toContain("code: (input: { state: unknown; now: number; runs: number;")
+      const direct = yield* registry.snapshot(
+        PermissionPolicy.fromRules([{ action: "execute", resource: "*", effect: "deny" }]),
+      )
+      expect(JSON.stringify(direct.definitions.find((tool) => tool.name === "automation_create"))).not.toContain("tsType")
+    }),
+  )
+
   it.effect("takes a code action's code as a function in Code Mode", () =>
     Effect.gen(function* () {
       const { registry, rows } = yield* setup()

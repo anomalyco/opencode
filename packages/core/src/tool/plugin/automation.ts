@@ -2,6 +2,7 @@ export * as AutomationTools from "./automation.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import { Automation as AutomationSchema } from "@opencode/schema/automation"
 import { optional } from "@opencode/schema/schema"
 import { absurd, DateTime, Effect, Option, Schema } from "effect"
 import { Automation } from "../../automation.js"
@@ -41,6 +42,37 @@ export const IDInput = Schema.Struct({
 })
 
 const RemoveOutput = Schema.Struct({ id: Automation.ID, removed: Schema.Boolean })
+
+// Code Mode passes a function in a tool argument as its source text, so a program writes a code action's code as a
+// function. Its signature shows that function; the tool still receives a string.
+const CodeModeCodeAction = Schema.Struct({
+  ...AutomationSchema.CodeActionInput.fields,
+  code: AutomationSchema.CodeActionInput.fields.code.annotate({
+    tsType:
+      "(input: { state: unknown; now: number; runs: number; args: unknown; event?: { id: string; timestamp: string; data: unknown } }) => Promise<void | { state?: unknown; done?: boolean; send?: { prompt: string; to?: { subagent: string } } }>",
+    description: [
+      "Runs on each trigger with no model (32 KB output cap).",
+      "It runs on its own later: it can use its input, tools and globals, but not variables from this script, so pass values in args.",
+      'Call tools statically as tools.<ns>.<tool>(...) or tools["ns-name"].tool(...); each is authorized once at creation to run unattended.',
+      "A shell command still running at its timeout is stopped and the call throws; it never moves to the background.",
+      "state starts null and is whatever the last run returned as state; now is epoch ms; runs counts earlier runs; event (event triggers only) has data following the event type's payloadSchema.",
+      "done: true stops. Return at most one send per run: { send: { prompt } } steers the creating session; { send: { prompt, to: { subagent } } } starts a permitted child that does not report back. No session IDs. Return nothing to stay quiet. A rejected send commits neither state nor done.",
+      'Example: code: async (input) => { if (input.runs < 2) return; return { done: true, send: { prompt: "Three checks elapsed. Review the build." } } }',
+    ].join(" "),
+  }),
+})
+
+const CodeModeRequest = Schema.Struct({
+  ...AutomationSchema.Request.fields,
+  action: Schema.Union([
+    AutomationSchema.PromptActionInput,
+    CodeModeCodeAction,
+    AutomationSchema.ShellActionInput,
+  ]).annotate({
+    description:
+      'What it does: { type: "prompt", prompt, to? } sends a prompt; { type: "code", code, args? } runs a function; { type: "shell", command } runs a fixed shell command.',
+  }),
+})
 
 export const Plugin = {
   id: "opencode.tool.automation",
@@ -95,7 +127,7 @@ export const Plugin = {
             "Create an automation that runs a prompt, a Code Mode script, or a shell command once at a set time, on an interval, on a cron, or when an MCP server sends an event.",
           input: Automation.Request,
           output: View,
-          options: { namespace: "automation", codemode: true },
+          options: { namespace: "automation", codemode: { input: CodeModeRequest } },
           execute: (input, context) =>
             automations
               .create({ ...input, sessionID: context.sessionID }, Permission.invocation(context))
