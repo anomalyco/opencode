@@ -24,6 +24,8 @@ export const Info = Schema.Struct({
   id: ID,
   name: Name,
   model: Model.Ref.pipe(optional),
+  /** Models tried in order when the model fails with a retryable error. */
+  fallback: Schema.mutable(Schema.Array(Model.Ref)).pipe(optional),
   request: Provider.Request,
   system: Schema.String.pipe(optional),
   /**

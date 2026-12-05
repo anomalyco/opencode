@@ -54,6 +54,15 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionRunnerModel") {}
 
+/**
+ * The model to try for a retry attempt. Attempt 2 uses the first fallback, later attempts walk the list,
+ * and any attempt past its end reuses the last fallback. `undefined` means keep the selected model.
+ */
+export const fallback = (agent: Agent.Info, attempt: number | undefined) => {
+  if (attempt === undefined || !agent.fallback?.length) return
+  return agent.fallback.at(Math.min(Math.max(attempt - 2, 0), agent.fallback.length - 1))
+}
+
 /** Builds a Resolved whose catalog identity mirrors the route model. Test or embedding seam. */
 export const resolved = (
   model: LanguageModel,

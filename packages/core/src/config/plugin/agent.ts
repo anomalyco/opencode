@@ -3,6 +3,7 @@ export * as ConfigAgentPlugin from "./agent.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Document, Info, type Entry } from "@opencode/schema/config"
 import { ConfigAgent } from "@opencode/schema/config/agent"
+import { Model } from "@opencode/schema/model"
 import path from "path"
 import { Effect, Result, SchemaIssue, SchemaParser } from "effect"
 import { Agent } from "../../agent.js"
@@ -88,6 +89,14 @@ export const Plugin = define({
                 providerID: item.model.providerID,
                 ...(item.model.variant === undefined ? {} : { variant: item.model.variant }),
               }
+            if (item.fallback !== undefined)
+              agent.fallback = item.fallback.map((selection) =>
+                Model.Ref.make({
+                  providerID: selection.providerID,
+                  id: selection.model,
+                  ...(selection.variant === undefined ? {} : { variant: selection.variant }),
+                }),
+              )
             if (item.request !== undefined) {
               Object.assign(agent.request.headers, item.request.headers ?? {})
               Object.assign(agent.request.body, item.request.body ?? {})
