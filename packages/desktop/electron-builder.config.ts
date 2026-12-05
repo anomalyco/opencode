@@ -292,7 +292,8 @@ export function getConfig() {
         dmg: { icon: "resources/icons/icon.icns" },
         publish: updateFeed("latest"),
         deb: { fpm: [metainfoFpm(appId), legacyDesktopEntryFpm] },
-        rpm: { packageName: "opencode", fpm: [rpmNoBuildIdLinksFpm, metainfoFpm(appId), legacyDesktopEntryFpm] },
+        // Give Desktop a separate RPM identity from distribution packages for the CLI.
+        rpm: { packageName: "opencode-desktop", fpm: [rpmNoBuildIdLinksFpm, metainfoFpm(appId), legacyDesktopEntryFpm] },
       }
     }
   }
