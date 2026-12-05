@@ -5,6 +5,7 @@ import type { ComposerStateTarget } from "@/composer/submission-state"
 import type { ContextItem, ImageAttachmentPart, PathAttachmentPart, Prompt } from "@/composer/state"
 import { appendPrompt, clonePrompt, isAttachment, promptLength } from "@/composer/prompt-parts"
 import { readPromptPresentation } from "@/composer/comment-note"
+import type { NoteComment, QuoteComment } from "@/composer/schema"
 import { type BlobReference, createLegacyBlobReference } from "@/runtime/persistence/drafts"
 
 export type QueuedPrompt = Extract<SessionInboxInfo, { type: "user" }>
@@ -28,9 +29,16 @@ export type ActiveEdit = {
 export type QueueRow = {
   readonly id: string
   readonly text: string
+  // Without text, the row shows the first quote, or else the first note, in its place.
+  readonly preview?: QueuePreview
+  readonly quotes: number
   readonly attachments: number
   readonly pending?: boolean
 }
+
+export type QueuePreview =
+  | { readonly type: "quote"; readonly text: string; readonly comment?: string }
+  | { readonly type: "note"; readonly label: string; readonly icon: string; readonly comment?: string }
 
 // An edit confirmed from the composer. `moved` maps each inbox ID the edit replaces to the ID admitted in its place:
 // the original's replacement and, for a queued edit, the prompts after it, re-admitted to keep their order.
@@ -836,7 +844,7 @@ export function queuedPromptRows(
   const listed = new Set(queued.map((item) => item.id))
   const moves = sent.flatMap((edit) => Object.entries(edit.moved))
 
-  return queued.flatMap((item): { id: string; text: string; attachments: number; pending?: boolean }[] => {
+  return queued.flatMap((item): QueueRow[] => {
     // The latest edit of this prompt, on its original row or, once that is gone, on its replacement.
     const edit = sent.findLast((entry) => entry.original === item.id || entry.moved[entry.original] === item.id)
 
@@ -848,18 +856,45 @@ export function queuedPromptRows(
     // Text-only edits preserve the original context suffix. A context-only edit currently loads that suffix as text.
     const comments = !edit || presentation?.displayText.trim() ? (presentation?.comments ?? []) : []
 
+    const text = edit ? edit.text : (presentation?.displayText.trim() ?? queuedPromptText(item))
+
+    // File comments already contribute their context file, so they count with the files.
+    const quotes = comments.filter(
+      (comment): comment is NoteComment | QuoteComment => comment.type === "quote" || comment.type === "note",
+    )
+
+    const preview = text ? undefined : queuePreview(quotes)
+
     return [
       {
         id: item.id,
-        text: edit ? edit.text : (presentation?.displayText.trim() ?? queuedPromptText(item)),
-        attachments:
-          (edit ? edit.attachments : (item.payload.files?.length ?? 0) + (presentation?.attachments.length ?? 0)) +
-          // File comments already contribute their context file; quotes and plugin notes have no file.
-          comments.filter((comment) => comment.type === "quote" || comment.type === "note").length,
+        text,
+        ...(preview && { preview }),
+        quotes: quotes.length - (preview ? 1 : 0),
+        attachments: edit
+          ? edit.attachments
+          : (item.payload.files?.length ?? 0) + (presentation?.attachments.length ?? 0),
         pending: moves.some(([old, next]) => old === item.id || next === item.id) ? true : undefined,
       },
     ]
   })
+}
+
+function queuePreview(comments: readonly (NoteComment | QuoteComment)[]): QueuePreview | undefined {
+  const quote = comments.find((entry): entry is QuoteComment => entry.type === "quote" && !!entry.text.trim())
+
+  if (quote)
+    return { type: "quote", text: quote.text.trim(), ...(quote.comment?.trim() && { comment: quote.comment.trim() }) }
+  const note = comments.find((entry): entry is NoteComment => entry.type === "note")
+
+  if (!note) return undefined
+
+  return {
+    type: "note",
+    label: note.title?.trim() || note.label,
+    icon: note.icon,
+    ...(note.comment.trim() && { comment: note.comment.trim() }),
+  }
 }
 
 // Whether the composer still holds the queued prompt exactly as it was loaded.

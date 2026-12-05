@@ -1,10 +1,10 @@
 import { app, BrowserWindow } from "electron"
+import { sameLoopbackServer } from "@opencode/app/loopback"
 import { builtins } from "@opencode/gui-plugins/main"
 import {
   pluginIdAvailable,
   runsOn,
   shipsPluginGui,
-  type BridgeLayout,
   type BridgeMenubarItem,
   type Entry,
   type Scope,
@@ -59,7 +59,7 @@ import {
 import { SidecarCredentials } from "../service/sidecar-credentials"
 import type { Database } from "../storage/database"
 import type { StateStore } from "../storage/state"
-import { getLastFocusedWindow, getMainWindows, onMainWindow } from "../windows"
+import { getLastFocusedWindow, getMainWindows, getRendererWindows, onMainWindow, onRendererWindow } from "../windows"
 import { PluginError } from "./error"
 import { createLifecycle, type ErrorLog, type Instance, type Revision } from "./lifecycle"
 import { createManager } from "./manager"
@@ -231,7 +231,7 @@ export function createHost(input: {
   const closed = new Set<(win: BrowserWindow) => void>()
   let nextEntry = 0
 
-  const broadcast = (event: DesktopEvent) => getMainWindows().forEach((win) => emitIpcEvent(win.webContents, event))
+  const broadcast = (event: DesktopEvent) => getRendererWindows().forEach((win) => emitIpcEvent(win.webContents, event))
   const changed = () => broadcast(new PluginsChanged({ list: installed() }))
 
   const subscribers = (ipc: string, window?: number) => {
@@ -330,7 +330,8 @@ export function createHost(input: {
       id,
       url: endpoint.url,
       headers: authorization ? { authorization } : {},
-      sameMachine: !!sidecar && URL.canParse(endpoint.url) && new URL(endpoint.url).origin === sidecar.url,
+      // The window's rule for a local server, so the pane offers extensions exactly where pages share the profile.
+      sameMachine: sameLoopbackServer(endpoint.url, sidecar?.url),
       password: endpoint.password,
     }
   }
@@ -939,7 +940,7 @@ export function createHost(input: {
     })),
   ]
 
-  const wire = (win: BrowserWindow) => {
+  const wire = (win: BrowserWindow, main: boolean) => {
     const window = win.id
     const forget = () => input.subscriptions.forEach((ids) => ids.delete(window))
     win.webContents.on(
@@ -955,13 +956,15 @@ export function createHost(input: {
       embeds.releaseWindow(window)
       forget()
       input.servers.delete(window)
-      closed.forEach((listener) => listener(win))
+
+      if (main) closed.forEach((listener) => listener(win))
     })
   }
 
   // The host lives as long as the app, so it never stops following windows and the locale.
-  getMainWindows().forEach(wire)
-  onMainWindow(wire)
+  const mainWindows = new Set(getMainWindows())
+  getRendererWindows().forEach((win) => wire(win, mainWindows.has(win)))
+  onRendererWindow((win, id) => wire(win, id !== "settings"))
 
   onNativeTranslations(() => dispatch({ type: "locale.changed", locale: nativeLocale() }))
 
@@ -1053,7 +1056,7 @@ export function createHost(input: {
         throw new PluginError("output", { cause, message: String(cause) })
       })
     },
-    embed: (window: number, id: string, layout?: BridgeLayout) => embeds.layout(window, id, layout),
+    embed: embeds.layout,
     capture: (window: number, id: string) =>
       embeds.capture(window, id).then((image) => (image ? new Uint8Array(image.toJPEG(90)) : undefined)),
     listMenubarItems,

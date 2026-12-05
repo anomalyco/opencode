@@ -2,12 +2,20 @@ import { Effect } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import {
   EmbeddingModel,
+  type EmbeddingModelRoute,
   EmbeddingResponse,
-  EmbeddingUsage,
   type EmbeddingOptions,
   type EmbeddingRequest,
 } from "../embedding.js"
-import { ProviderID, type HttpOptions, type AIError, type ProviderOptions } from "../schema/index.js"
+import {
+  mergeTransport,
+  ProviderID,
+  type AIError,
+  type NativeOptions,
+  type TransportOptions,
+  type Usage,
+} from "../schema/index.js"
+import { addUsage } from "../loop.js"
 import { Auth } from "./auth.js"
 import { Endpoint } from "./endpoint.js"
 import { MediaProtocol } from "./media-protocol.js"
@@ -28,15 +36,14 @@ export interface Protocol {
 
 export const protocol = (input: Protocol) => input
 
-export interface Patch {
+/** Headers, timeouts and `http` overlays merge into the route's; every model of the route starts from them. */
+export interface Patch extends TransportOptions {
   readonly id?: string
   readonly provider?: string | ProviderID
   /** ProviderMetadata namespace for responses; defaults to the provider. */
   readonly providerMetadataKey?: string
   readonly endpoint?: Endpoint.EndpointPatch<MediaProtocol.Body, EmbeddingRequest>
   readonly auth?: Auth.Definition
-  readonly headers?: Record<string, string>
-  readonly http?: HttpOptions
   /**
    * Most values one HTTP request may carry. Longer requests are split into requests of this size, sent a few at a
    * time, and joined back in value order.
@@ -44,20 +51,17 @@ export interface Patch {
   readonly maxValues?: number
 }
 
-export interface Route {
+export interface Route extends TransportOptions {
   readonly id: string
   readonly provider: ProviderID
   readonly providerMetadataKey: string
   readonly protocol: Protocol
   readonly endpoint: Endpoint.Definition<MediaProtocol.Body, EmbeddingRequest>
   readonly auth: Auth.Definition
-  readonly headers?: Record<string, string>
-  readonly http?: HttpOptions
   readonly maxValues?: number
-  readonly with: (patch: Patch) => Route
   readonly model: <Options extends EmbeddingOptions = EmbeddingOptions>(input: {
     readonly id: string
-    readonly providerOptions?: ProviderOptions
+    readonly native?: NativeOptions
   }) => EmbeddingModel<Options>
 }
 
@@ -70,50 +74,39 @@ export interface MakeInput extends Omit<Patch, "endpoint"> {
 
 export const make = (input: MakeInput): Route => {
   const provider = ProviderID.make(input.provider)
-  const route: Omit<Route, "with" | "model"> = {
+  const route: Omit<Route, "model"> = {
     id: input.id,
     provider,
     providerMetadataKey: input.providerMetadataKey ?? provider,
     protocol: input.protocol,
     endpoint: input.endpoint,
     auth: input.auth ?? Auth.none,
-    headers: input.headers,
-    http: input.http,
+    ...mergeTransport(input),
     maxValues: input.maxValues,
   }
   return {
     ...route,
-    with: (patch) =>
-      make({
-        ...route,
-        ...patch,
-        // A new provider gets its own metadata key unless the patch names one.
-        providerMetadataKey:
-          patch.providerMetadataKey ?? (patch.provider === undefined ? route.providerMetadataKey : undefined),
-        endpoint: patch.endpoint === undefined ? route.endpoint : Endpoint.merge(route.endpoint, patch.endpoint),
-        headers: patch.headers === undefined ? route.headers : { ...route.headers, ...patch.headers },
-        http: patch.http ?? route.http,
-        maxValues: patch.maxValues ?? route.maxValues,
-      }),
-    model: <Options extends EmbeddingOptions>(model: {
-      readonly id: string
-      readonly providerOptions?: ProviderOptions
-    }) =>
-      EmbeddingModel.make<Options>({
+    model: <Options extends EmbeddingOptions>(model: { readonly id: string; readonly native?: NativeOptions }) => {
+      const modelRoute: EmbeddingModelRoute<Options> = {
+        id: route.id,
+        generate: split(route.maxValues, transport(route).generate),
+      }
+      return EmbeddingModel.make<Options>({
         id: model.id,
         provider,
-        http: route.http,
-        providerOptions: model.providerOptions,
-        route: { id: route.id, generate: split(route.maxValues, transport(route).generate) },
-      }),
+        transport: mergeTransport(route),
+        native: model.native,
+        route: modelRoute,
+      })
+    },
   }
 }
 
 const CONCURRENCY = 4
 
 /**
- * Splits a request whose values exceed `maxValues` and joins the parts: vectors in value order, `inputTokens` summed
- * when every part reports it, and each part's metadata in order under `providerMetadata[key].responses`.
+ * Splits a request whose values exceed `maxValues` and joins the parts: vectors in value order, usage summed when
+ * every part reports it, and each part's metadata in order under `providerMetadata[key].responses`.
  */
 const split =
   (maxValues: number | undefined, generate: Generate): Generate =>
@@ -126,12 +119,11 @@ const split =
       concurrency: CONCURRENCY,
     }).pipe(
       Effect.map((responses) => {
-        const tokens = responses.map((response) => response.usage?.inputTokens)
         const keys = [...new Set(responses.flatMap((response) => Object.keys(response.providerMetadata ?? {})))]
         return new EmbeddingResponse({
           embeddings: responses.flatMap((response) => response.embeddings),
-          usage: tokens.every((count) => count !== undefined)
-            ? new EmbeddingUsage({ inputTokens: tokens.reduce((sum, count) => sum + count, 0) })
+          usage: responses.every((response) => response.usage !== undefined)
+            ? responses.reduce<Usage | undefined>((total, response) => addUsage(total, response.usage), undefined)
             : undefined,
           providerMetadata:
             keys.length === 0
@@ -147,10 +139,10 @@ const split =
     )
   }
 
-type Generate = EmbeddingModel["route"]["generate"]
+type Generate = EmbeddingModelRoute["generate"]
 
 // The HTTP plumbing (URL, query, auth, headers, `http` overlays, surrogate sanitizing) is the one media routes use.
-const transport = (route: Omit<Route, "with" | "model">) =>
+const transport = (route: Omit<Route, "model">) =>
   MediaRoute.inline({
     protocol: MediaProtocol.inline<EmbeddingRequest, EmbeddingResponse>(
       MediaProtocol.identity({ id: route.id, name: route.protocol.name, provider: route.provider }),
@@ -169,7 +161,6 @@ const transport = (route: Omit<Route, "with" | "model">) =>
     ),
     endpoint: route.endpoint,
     auth: route.auth,
-    headers: route.headers,
   })
 
 export * as EmbeddingRoute from "./embedding.js"

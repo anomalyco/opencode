@@ -4,14 +4,20 @@ import { app, BrowserWindow } from "electron"
 import type { Event } from "electron"
 import { Context, Effect, Layer } from "effect"
 import { DeepLinks } from "../deep-links"
+import { jumpList, jumpTask } from "../native/jump-list"
+import { deepLinkArguments, takeLaunchLinks } from "./launch-links"
 import { DesktopLogging, scoped } from "../native/logging"
+import { sendMenuCommand } from "../native/menu"
+import { onNativeTranslations } from "../native/translations"
 import { DesktopStorage } from "../storage"
-import { safeWebContentsURL } from "../windows/state"
-import { getLastFocusedWindow, mainWindows } from "../windows"
+import { safeWebContentsOrigin } from "../windows/state"
+import { getLastFocusedWindow, getMainWindows, mainWindows } from "../windows"
 import type { Scope } from "@opencode/plugin/gui/host"
 import { marks } from "./marks"
+import { createBackgroundNotice } from "./background-notice"
 import {
   createDriver,
+  isQuitting,
   preventsQuit,
   quitsWhenAllWindowsClosed,
   restoresWindows,
@@ -32,6 +38,7 @@ export interface Interface {
    */
   readonly restart: (keep: Scope, handoff?: Handoff) => Promise<void>
   readonly createWindow: () => BrowserWindow
+  readonly openSettingsWindow: (url?: string) => BrowserWindow
   readonly restoreWindows: () => BrowserWindow[]
 }
 
@@ -90,6 +97,7 @@ const runtime = Layer.effect(
     })
 
     const createWindow = windows.create
+    const openSettingsWindow = windows.openSettings
     const restoreWindows = windows.restore
 
     const focusWindow = (win: BrowserWindow | null) => {
@@ -100,17 +108,43 @@ const runtime = Layer.effect(
       win.focus()
     }
 
-    const deepLinks = yield* DeepLinks.make(focusWindow)
+    const deepLinks = DeepLinks.make(focusWindow)
 
-    const secondInstance = (_event: Event, argv: string[]) => {
-      const urls = argv.filter((arg) => arg.startsWith("opencode://"))
+    // A development build's jump list would start Electron without the app, so only installed builds set one.
+    if (process.platform === "win32" && app.isPackaged) {
+      const setJumpList = () => {
+        const result = app.setJumpList(jumpList(process.execPath))
 
-      if (urls.length) {
-        runFork(Effect.logInfo("deep link received via second-instance", { urls }))
-        deepLinks.receive(urls)
+        if (result !== "ok") runFork(Effect.logWarning("jump list not set", { result }))
       }
 
-      if (!urls.length) focusWindow(getLastFocusedWindow())
+      setJumpList()
+      const stopJumpList = onNativeTranslations(setJumpList)
+      yield* Effect.addFinalizer(() => Effect.sync(stopJumpList))
+    }
+
+    const secondInstance = (_event: Event, argv: string[]) => {
+      const task = process.platform === "win32" ? jumpTask(argv) : undefined
+
+      if (task === "new-window") {
+        createWindow()
+
+        return
+      }
+
+      if (task === "new-session") {
+        const win = getLastFocusedWindow() ?? createWindow()
+        focusWindow(win)
+        sendMenuCommand(win, "tab.new", false)
+
+        return
+      }
+
+      const urls = deepLinkArguments(argv)
+
+      if (!urls.length) return focusWindow(getLastFocusedWindow())
+      runFork(Effect.logInfo("deep link received via second-instance", { urls }))
+      deepLinks.receive(urls)
     }
 
     const openUrl = (event: Event, url: string) => {
@@ -119,7 +153,24 @@ const runtime = Layer.effect(
       deepLinks.receive([url])
     }
 
+    const notice = createBackgroundNotice({
+      parent: () => getLastFocusedWindow() ?? undefined,
+      quit: () => app.quit(),
+      openSettings: () => {
+        const win = getLastFocusedWindow() ?? restoreWindows()[0] ?? createWindow()
+        focusWindow(win)
+        sendMenuCommand(win, "settings.open", false)
+      },
+    })
+
     const beforeQuit = (event: Event) => {
+      // Only a quit the user starts gets the notice: relaunches, update handoffs and OS signals are already stopping.
+      if (!isQuitting(driver.state()) && notice.holdsQuit()) {
+        event.preventDefault()
+
+        return
+      }
+
       if (preventsQuit(driver.state())) event.preventDefault()
       driver.dispatch({ type: "before.quit" })
     }
@@ -135,8 +186,13 @@ const runtime = Layer.effect(
       webContents: Electron.WebContents,
       details: Electron.RenderProcessGoneDetails,
     ) => {
+      // Every page's process reports here, a plugin's views included (the in-app browser's pages), and logs go into
+      // bug reports: the origin only. A window's own line has its address (recovery.ts).
       runFork(
-        scoped("window", Effect.logError("app render process gone", { url: safeWebContentsURL(webContents), details })),
+        scoped(
+          "window",
+          Effect.logError("app render process gone", { origin: safeWebContentsOrigin(webContents), details }),
+        ),
       )
     }
 
@@ -149,7 +205,7 @@ const runtime = Layer.effect(
     const activate = () => {
       if (!restoresWindows(driver.state())) return
 
-      if (BrowserWindow.getAllWindows().length === 0) restoreWindows()
+      if (getMainWindows().length === 0) restoreWindows()
     }
 
     let windowsWired = false
@@ -162,6 +218,15 @@ const runtime = Layer.effect(
     app.on("render-process-gone", renderProcessGone)
     process.on("SIGINT", signal)
     process.on("SIGTERM", signal)
+
+    // The router waits for a window to be ready, so the links the app was started with open once one is.
+    const launched = takeLaunchLinks()
+
+    if (launched.length) {
+      runFork(Effect.logInfo("deep link received at launch", { urls: launched }))
+      deepLinks.receive(launched)
+    }
+
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         app.off("second-instance", secondInstance)
@@ -185,6 +250,7 @@ const runtime = Layer.effect(
       state: driver.state,
       restart: driver.restart,
       createWindow,
+      openSettingsWindow,
       restoreWindows: () => {
         // A quit that started while the layers loaded (the user closed the first window) opens no new window.
         if (!restoresWindows(driver.state())) return []

@@ -7,6 +7,7 @@ import type { Types } from "effect"
 import { createSimpleContext } from "../context/helper"
 import { useTuiPaths } from "../context/runtime"
 import { appendText, readText, writeText } from "../util/persistence"
+import { promptOffsetIndex } from "./display"
 
 export type PastedText = {
   text: string
@@ -29,6 +30,13 @@ export type PromptInfo = Types.DeepMutable<Pick<PromptInput.Prompt, "text" | "ag
 export type PromptPartRef = {
   type: "file" | "agent" | "skill" | "pasted"
   index: number
+}
+
+// A chip's extmark data. Undo restores it with the mark, so a restored chip keeps its part.
+export type ChipData = {
+  file?: PromptFile
+  agent?: NonNullable<PromptInfo["agents"]>[number]
+  skill?: NonNullable<PromptInfo["skills"]>[number]
 }
 
 export const emptyPrompt = (): PromptInfo => ({ text: "", files: [], agents: [], skills: [], pasted: [] })
@@ -61,6 +69,64 @@ export function appendPrompt(prompt: PromptInfo, following: PromptInfo, widthMet
   }
 }
 
+/**
+ * Removes a prompt an undo or revert appended, leaving anything typed after it. It only removes the
+ * text when it is still where {@link appendPrompt} put it, so edited prompts are left alone.
+ * Chips and pasted text inside the removed range go with it, and later ranges shift left.
+ */
+export function removePrompt(
+  prompt: PromptInfo,
+  removed: PromptInfo,
+  at: number,
+  widthMethod: WidthMethod,
+): PromptInfo {
+  if (!removed.text || prompt.text.slice(at, at + removed.text.length) !== removed.text) return prompt
+  const end = at + removed.text.length
+  const separator = at >= 2 && prompt.text.slice(at - 2, at) === "\n\n"
+  const start = separator ? at - 2 : at
+  const prefix = prompt.text.slice(0, start)
+  const suffix = prompt.text.slice(end)
+  const joiner = prefix && suffix && !prefix.endsWith("\n") && !suffix.startsWith("\n") ? "\n\n" : ""
+  const text = prefix + joiner + suffix
+  const from = measureEditText(prompt.text.slice(0, start), { widthMethod })
+  const to = measureEditText(prompt.text.slice(0, end), { widthMethod })
+
+  // A range that overlaps the removed prompt belongs to it; one after it moves by the same edit.
+  const shift = <T extends { start: number; end: number }>(range: T): T | undefined => {
+    if (range.start < to && range.end > from) return
+    if (range.start < from) return { ...range }
+    const move = (offset: number) => {
+      const oldIndex = promptOffsetIndex(prompt.text, offset, widthMethod)
+      return measureEditText(text.slice(0, start + joiner.length + (oldIndex - end)), { widthMethod })
+    }
+    return { ...range, start: move(range.start), end: move(range.end) }
+  }
+
+  return {
+    ...prompt,
+    text,
+    files: prompt.files?.flatMap((part) => {
+      if (!part.mention) return [part]
+      const mention = shift(part.mention)
+      return mention ? [{ ...part, mention }] : []
+    }),
+    agents: prompt.agents?.flatMap((part) => {
+      if (!part.mention) return [part]
+      const mention = shift(part.mention)
+      return mention ? [{ ...part, mention }] : []
+    }),
+    skills: prompt.skills?.flatMap((part) => {
+      if (!part.mention) return [part]
+      const mention = shift(part.mention)
+      return mention ? [{ ...part, mention }] : []
+    }),
+    pasted: prompt.pasted.flatMap((part) => {
+      const source = shift(part.source)
+      return source ? [{ ...part, source }] : []
+    }),
+  }
+}
+
 export const MAX_HISTORY_ENTRIES = 50
 
 export function parsePromptHistory(text: string) {
@@ -90,7 +156,7 @@ export function parsePromptInfo(value: unknown): PromptInfo | undefined {
   return input as PromptInfo
 }
 
-export const { use: usePromptHistory, provider: PromptHistoryProvider } = createSimpleContext({
+const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimpleContext({
   name: "PromptHistory",
   init: () => {
     const paths = useTuiPaths()
@@ -104,26 +170,15 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
         writeText(historyPath, lines.map((line) => JSON.stringify(line)).join("\n") + "\n").catch(() => {})
     })
 
-    const [store, setStore] = createStore({ index: 0, history: [] as PromptInfo[] })
+    const [store, setStore] = createStore({ history: [] as PromptInfo[] })
 
     return {
-      move(direction: 1 | -1, input: string) {
-        if (!store.history.length) return undefined
-        const current = store.history.at(store.index)
-        if (!current) return undefined
-        if (current.text !== input && input.length) return
-        const next = store.index + direction
-        if (Math.abs(next) > store.history.length || next > 0) return
-        setStore("index", next)
-        if (next === 0) return emptyPrompt()
-        return store.history.at(next)
+      get entries() {
+        return store.history
       },
       append(item: PromptInfo) {
         const entry = structuredClone(unwrap(item))
-        if (isDuplicateEntry(store.history.at(-1), entry)) {
-          setStore("index", 0)
-          return
-        }
+        if (isDuplicateEntry(store.history.at(-1), entry)) return
         let trimmed = false
         setStore(
           produce((draft) => {
@@ -132,7 +187,6 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
               draft.history = draft.history.slice(-MAX_HISTORY_ENTRIES)
               trimmed = true
             }
-            draft.index = 0
           }),
         )
 
@@ -145,3 +199,36 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
     }
   },
 })
+
+export { PromptHistoryProvider }
+
+export function usePromptHistory(currentDraft = emptyPrompt) {
+  const history = useHistoryEntries()
+  let index = 0
+  let draft: PromptInfo | undefined
+  function reset() {
+    index = 0
+    draft = undefined
+  }
+  return {
+    move(direction: 1 | -1, input: string) {
+      const next = index + direction
+      if (next < -history.entries.length || next > 0) return
+      if (index < 0 && input && history.entries.at(index)?.text !== input) return
+      if (index === 0) draft = structuredClone({ ...currentDraft(), text: input })
+      index = next
+      if (next !== 0) {
+        const entry = history.entries.at(next)
+        return entry ? { ...emptyPrompt(), ...structuredClone(unwrap(entry)) } : undefined
+      }
+      const restored = draft
+      draft = undefined
+      return restored
+    },
+    reset,
+    append(item: PromptInfo) {
+      reset()
+      history.append(item)
+    },
+  }
+}

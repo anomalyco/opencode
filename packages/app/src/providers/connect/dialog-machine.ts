@@ -55,15 +55,9 @@ export type ProviderDialogStep =
   | {
       readonly kind: "no-models"
       readonly returnTo: ProviderReturnTarget
-      /** The workspace providers had not loaded when the wait ran out. */
-      readonly catalogPending: boolean
       readonly connect: ProviderConnectState
     }
-  | {
-      readonly kind: "models"
-      readonly selectedModel: string
-      readonly collapsed: Readonly<Record<string, boolean>>
-    }
+  | { readonly kind: "models" }
 
 /** What the server lists for the selected integration. The server lists the active account first. */
 export type ProviderAccounts = {
@@ -97,12 +91,12 @@ export type ProviderDialogState =
   | (DialogMeta & { readonly status: "disposed" })
 
 export type ProviderCatalogSnapshot = {
-  /** The Console workspace providers had not loaded when the wait ran out. */
-  readonly pending: boolean
-  readonly firstModel: string | undefined
+  readonly hasModels: boolean
+  /** The provider's model to select right after sign-in instead of opening the models step. */
+  readonly signInModel?: ModelChoice
 }
 
-export type ModelChoice = { readonly providerID: string; readonly modelID: string }
+export type ModelChoice = { readonly providerID: string; readonly modelID: string; readonly variant?: string }
 
 export type ProviderDialogEvent =
   | {
@@ -140,13 +134,12 @@ export type ProviderDialogEvent =
       readonly session: number
       readonly check: number
       readonly hasProblem: boolean
-      readonly firstModel: string | undefined
+      readonly hasModels: boolean
     }
   | { readonly type: "link.copied"; readonly session: number; readonly attemptID: string; readonly copied: boolean }
-  | { readonly type: "model.selected"; readonly modelKey: string }
-  | { readonly type: "group.collapsed"; readonly providerID: string; readonly collapsed: boolean }
   | { readonly type: "model.confirmed"; readonly selection: ModelChoice }
-  | { readonly type: "back" }
+  /** A breadcrumb in the header: the provider list, or the provider's accounts or sign-in methods. */
+  | { readonly type: "navigate"; readonly target: ProviderBackTarget }
   | { readonly type: "disposed" }
 
 export type ProviderDialogEffect =
@@ -182,7 +175,6 @@ export type ProviderDialogEffect =
     }
   | { readonly type: "claude.timer.stop" }
   | { readonly type: "claude.confirm"; readonly session: number; readonly check: number }
-  | { readonly type: "settle.cancel" }
   | { readonly type: "models.reveal"; readonly provider: string }
   | { readonly type: "connected.notify"; readonly provider: string }
   | { readonly type: "toast.connected"; readonly provider: string }
@@ -255,7 +247,11 @@ export function transitionProviderDialog(
 
   if (event.type === "provider.cleared") return toPicker(state)
 
-  if (event.type === "back") return back(state)
+  if (event.type === "navigate") {
+    if (event.target === "picker") return toPicker(state)
+
+    return event.target === providerBackTarget(state) ? back(state) : unchanged(state)
+  }
 
   if (event.type === "accounts.synced") return synced(state, event.accounts)
 
@@ -274,18 +270,6 @@ export function transitionProviderDialog(
   if (step.kind === "claude") return claude(state, step, event)
 
   if (step.kind === "models") {
-    if (event.type === "model.selected")
-      return unchanged({ ...state, step: { ...step, selectedModel: event.modelKey } })
-
-    if (event.type === "group.collapsed") {
-      if (!!step.collapsed[event.providerID] === event.collapsed) return unchanged(state)
-
-      return unchanged({
-        ...state,
-        step: { ...step, collapsed: { ...step.collapsed, [event.providerID]: event.collapsed } },
-      })
-    }
-
     if (event.type !== "model.confirmed") return unchanged(state)
 
     return {
@@ -338,11 +322,14 @@ export function providerBackTarget(state: ProviderDialogState): ProviderBackTarg
 /** Which dialog shell the step uses: the searchable list, the model choice, or a provider step. */
 export type ProviderDialogFrame = "picker" | "models" | "accounts" | "provider"
 
-export type ProviderDialogTitle = "connect" | "console-error" | "console-sign-in" | "anthropic-max"
+/** The header path of a provider step: the provider list, then the provider. A crumb with a `target` links back. */
+export type ProviderDialogCrumb =
+  | { readonly kind: "root"; readonly target?: "picker" }
+  | { readonly kind: "provider"; readonly target?: "accounts" | "methods" }
 
 export type ProviderDialogBody =
   | { readonly kind: "picker" }
-  | { readonly kind: "models"; readonly selectedModel: string; readonly collapsed: Readonly<Record<string, boolean>> }
+  | { readonly kind: "models" }
   | {
       readonly kind: "accounts"
       readonly action: AccountStepAction
@@ -351,8 +338,11 @@ export type ProviderDialogBody =
       readonly canAdd: boolean
     }
   | { readonly kind: "claude"; readonly checking: boolean; readonly canCheck: boolean; readonly timedOut: boolean }
-  | { readonly kind: "no-models"; readonly catalogPending: boolean; readonly refreshing: boolean }
+  | { readonly kind: "no-models"; readonly refreshing: boolean }
   | { readonly kind: "console-sign-in"; readonly copy: "idle" | "copied" | "failed" }
+  /** OpenCode's first screen: the account sign-in, with its API key as the way out. Values are method indexes. */
+  | { readonly kind: "console-start"; readonly signIn: number; readonly apiKey: number | undefined }
+  | { readonly kind: "console-key"; readonly signIn: number | undefined }
   | { readonly kind: ProviderConnectScreen }
 
 export function selectProviderDialogView(state: ProviderDialogState) {
@@ -361,7 +351,6 @@ export function selectProviderDialogView(state: ProviderDialogState) {
   const connect = step && "connect" in step ? selectProviderConnectView(step.connect) : undefined
   const target = providerBackTarget(state)
   const body = selectBody(state, connect)
-  const isConsole = provider?.provider === CONSOLE_INTEGRATION
 
   const frame: ProviderDialogFrame = !step
     ? "picker"
@@ -374,17 +363,7 @@ export function selectProviderDialogView(state: ProviderDialogState) {
     frame,
     connect,
     body,
-    canBack: target !== undefined,
-    title: ((): ProviderDialogTitle => {
-      if (isConsole && connect?.status === "failed") return "console-error"
-
-      if (body.kind === "console-sign-in") return "console-sign-in"
-
-      if (provider?.provider === "anthropic" && connect?.method?.label?.toLowerCase().includes("max"))
-        return "anthropic-max"
-
-      return "connect"
-    })(),
+    crumbs: crumbs(state, target),
     // Closing on a stray backdrop click would abandon a sign-in the user is finishing in the browser.
     preventBackdropDismiss: !!provider && !provider.closed && !!connect?.authorizing,
     completed: state.completed,
@@ -394,6 +373,15 @@ export function selectProviderDialogView(state: ProviderDialogState) {
 
 export type ProviderDialogView = ReturnType<typeof selectProviderDialogView>
 
+function crumbs(state: ProviderDialogState, target: ProviderBackTarget | undefined): readonly ProviderDialogCrumb[] {
+  if (state.status !== "provider" || state.step.kind === "models") return []
+
+  return [
+    { kind: "root", target: state.standalone ? undefined : "picker" },
+    { kind: "provider", target: target === "picker" ? undefined : target },
+  ]
+}
+
 function selectBody(
   state: ProviderDialogState,
   connect: ReturnType<typeof selectProviderConnectView> | undefined,
@@ -402,7 +390,7 @@ function selectBody(
 
   const step = state.step
 
-  if (step.kind === "models") return { kind: "models", selectedModel: step.selectedModel, collapsed: step.collapsed }
+  if (step.kind === "models") return { kind: "models" }
 
   if (step.kind === "accounts") {
     const busy = step.action.type === "activating" || step.action.type === "removing"
@@ -435,8 +423,16 @@ function selectBody(
     }
   }
 
-  if (step.kind === "no-models")
-    return { kind: "no-models", catalogPending: step.catalogPending, refreshing: connect.status === "refreshing" }
+  if (step.kind === "no-models") return { kind: "no-models", refreshing: connect.status === "refreshing" }
+
+  if (state.provider === CONSOLE_INTEGRATION && (connect.screen === "methods" || connect.screen === "key")) {
+    const signIn = connect.methods.findIndex((method) => method.type === "oauth")
+    const apiKey = connect.methods.findIndex((method) => method.type === "key")
+
+    if (connect.screen === "key") return { kind: "console-key", signIn: signIn < 0 ? undefined : signIn }
+
+    if (signIn >= 0) return { kind: "console-start", signIn, apiKey: apiKey < 0 ? undefined : apiKey }
+  }
 
   if (state.provider === CONSOLE_INTEGRATION && connect.screen === "browser") {
     const copy = step.copy?.attemptID === connect.authorization?.attemptID ? step.copy : undefined
@@ -478,11 +474,7 @@ function back(state: ProviderState): ProviderDialogTransition {
 
   const result = transitionProviderConnect(step.connect, { type: "back" })
 
-  const effects = [
-    ...stopClaude(step),
-    ...settleCancel(step.connect, result.state),
-    ...wrap(state.session, state.provider, result),
-  ]
+  const effects = [...stopClaude(step), ...wrap(state.session, state.provider, result)]
 
   if (target === "accounts")
     return {
@@ -684,7 +676,7 @@ function claude(
     return unchanged(state)
 
   if (event.hasProblem) return set({ status: "idle" })
-  const finished = finish(state, event.firstModel)
+  const finished = finish(state, event.hasModels)
 
   return {
     state: finished.state,
@@ -700,7 +692,7 @@ function connectTransition(
   catalog?: ProviderCatalogSnapshot,
 ): ProviderDialogTransition {
   const complete = result.effects.find((effect) => effect.type === "complete")
-  const effects = [...settleCancel(step.connect, result.state), ...wrap(state.session, state.provider, result)]
+  const effects = wrap(state.session, state.provider, result)
 
   if (result.state === step.connect && complete === undefined) return unchanged(state, effects)
 
@@ -747,13 +739,18 @@ function connectTransition(
   // just unlocked. Show everything the connected integration offers.
   const reveal: ProviderDialogEffect[] = [...notify, { type: "models.reveal", provider: state.provider }]
 
-  if (catalog?.pending)
+  if (catalog?.signInModel)
     return {
-      state: { ...notified, step: { kind: "no-models", returnTo, catalogPending: true, connect: result.state } },
-      effects: reveal,
+      state: { ...notified, completed: true, closed: true },
+      effects: [
+        ...reveal,
+        { type: "toast.connected", provider: state.provider },
+        { type: "dialog.close" },
+        { type: "model.apply", selection: catalog.signInModel },
+      ],
     }
 
-  const finished = finish(notified, catalog?.firstModel, result.state, returnTo)
+  const finished = finish(notified, !!catalog?.hasModels, result.state, returnTo)
 
   return { state: finished.state, effects: [...reveal, ...finished.effects] }
 }
@@ -762,21 +759,21 @@ function connectTransition(
 // open so the workspace can be fixed.
 function finish(
   state: ProviderState,
-  firstModel: string | undefined,
+  hasModels: boolean,
   connect?: ProviderConnectState,
   returnTo: ProviderReturnTarget = "picker",
 ): ProviderDialogTransition {
   const announce: ProviderDialogEffect[] = [{ type: "toast.connected", provider: state.provider }]
 
-  if (firstModel)
+  if (hasModels)
     return {
-      state: { ...state, step: { kind: "models", selectedModel: firstModel, collapsed: {} } },
+      state: { ...state, step: { kind: "models" } },
       effects: announce,
     }
 
   if (state.provider === CONSOLE_INTEGRATION && connect)
     return {
-      state: { ...state, step: { kind: "no-models", returnTo, catalogPending: false, connect } },
+      state: { ...state, step: { kind: "no-models", returnTo, connect } },
       effects: announce,
     }
 
@@ -821,24 +818,11 @@ function leave(state: ProviderState): ProviderDialogEffect[] {
   if (!("connect" in step)) return []
   const result = transitionProviderConnect(step.connect, { type: "disposed" })
 
-  return [
-    ...stopClaude(step),
-    ...settleCancel(step.connect, result.state),
-    ...wrap(state.session, state.provider, result),
-  ]
+  return [...stopClaude(step), ...wrap(state.session, state.provider, result)]
 }
 
 function stopClaude(step: ProviderDialogStep): ProviderDialogEffect[] {
   return step.kind === "claude" && step.phase.status !== "idle" ? [{ type: "claude.timer.stop" }] : []
-}
-
-// The Console wait belongs to one refresh; a sign-in that leaves it before it finished stops the polling.
-function settleCancel(prev: ProviderConnectState, next: ProviderConnectState): ProviderDialogEffect[] {
-  if (prev.status !== "refreshing" || next.status === "connected") return []
-
-  if (next.status === "refreshing" && next.attempt === prev.attempt) return []
-
-  return [{ type: "settle.cancel" }]
 }
 
 function wrap(session: number, provider: string, result: ProviderConnectTransition): ProviderDialogEffect[] {

@@ -1,8 +1,8 @@
 export * as Observability from "./observability.js"
 
-import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem"
+import { filesystem } from "./effect/app-node-platform.js"
 import { LayerNode } from "./effect/layer-node.js"
-import { Effect, Layer, Logger, References, Schema } from "effect"
+import { Layer, Logger, References, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { OtlpExporter, OtlpSerialization } from "effect/observability"
 import { Logging } from "./observability/logging.js"
@@ -29,26 +29,23 @@ export function layer(
     channel: options.channel ?? "local",
   }
   const local = Logger.layer(Logging.loggers(app.channel === "local", app.channel), { mergeWithExisting: false }).pipe(
-    Layer.provide(NodeFileSystem.layer),
+    Layer.provide(LayerNode.compile(filesystem)),
     Layer.orDie,
     Layer.merge(Layer.succeed(References.MinimumLogLevel, Logging.minimumLogLevel())),
   )
-  return Layer.unwrap(
-    Effect.gen(function* () {
-      const logs = Logger.layer(
-        [...Logging.loggers(app.channel === "local", app.channel), ...Otlp.loggers(options, app)],
-        { mergeWithExisting: false },
-      ).pipe(
-        Layer.provide(NodeFileSystem.layer),
-        Layer.provide(OtlpSerialization.layerJson),
-        Layer.provide(FetchHttpClient.layer),
-        Layer.provide(OtlpExporter.layerFlusher),
-        Layer.orDie,
-        Layer.merge(Layer.succeed(References.MinimumLogLevel, Logging.minimumLogLevel())),
-      )
-      return Layer.merge(logs, yield* Otlp.tracingLayer(options, app))
-    }),
-  ).pipe(Layer.catchCause(() => local))
+  if (!options.endpoint) return local
+  const logs = Logger.layer(
+    [...Logging.loggers(app.channel === "local", app.channel), ...Otlp.loggers(options, app)],
+    { mergeWithExisting: false },
+  ).pipe(
+    Layer.provide(LayerNode.compile(filesystem)),
+    Layer.provide(OtlpSerialization.layerJson),
+    Layer.provide(FetchHttpClient.layer),
+    Layer.provide(OtlpExporter.layerFlusher),
+    Layer.orDie,
+    Layer.merge(Layer.succeed(References.MinimumLogLevel, Logging.minimumLogLevel())),
+  )
+  return Layer.merge(logs, Otlp.tracingLayer(options, app)).pipe(Layer.catchCause(() => local))
 }
 
 // Layer.suspend: constructing the loggers eagerly at module scope performs

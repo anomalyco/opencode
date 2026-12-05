@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { ai } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
-import { Endpoint } from "../src/route.js"
+import * as Endpoint from "../src/route/endpoint.js"
 import { LanguageModel } from "../src/schema/index.js"
 
 const request = () =>
@@ -9,7 +9,7 @@ const request = () =>
     model: LanguageModel.make({
       id: "model-1",
       provider: "test",
-      route: OpenAIChat.route,
+      api: OpenAIChat.api,
     }),
     prompt: "hello",
   })

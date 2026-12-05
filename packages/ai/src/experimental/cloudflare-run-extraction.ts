@@ -1,6 +1,9 @@
 import { Effect, Schema } from "effect"
 import { ExtractionAnswers, ExtractionModel, ExtractionResponse, type ExtractionRequest } from "./extraction.js"
 import { JsonObject, ProviderShared } from "../protocols/shared.js"
+import { Provider } from "../provider.js"
+import { CloudflareShared } from "../providers/cloudflare-shared.js"
+import { Auth } from "../route/auth.js"
 import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { MediaRoute } from "../route/media.js"
@@ -38,7 +41,7 @@ export const protocol = MediaProtocol.inline<ExtractionRequest, ExtractionRespon
     from: (request) =>
       Effect.succeed(
         MediaProtocol.json({
-          ...mergeJsonRecords(request.providerOptions, request.http?.body),
+          ...mergeJsonRecords(request.native, request.http?.body),
           model: request.model.id,
           state: request.input,
           fields: Object.fromEntries(
@@ -99,15 +102,25 @@ export const model = (input: MediaRoute.ModelInput) =>
   new ExtractionModel({
     id: input.id,
     provider: route.provider,
-    http: input.http,
+    transport: input.transport,
     route: MediaRoute.inline({
       protocol,
       endpoint: Endpoint.path<MediaProtocol.Body, ExtractionRequest>(({ request }) => `/${request.model.id}`, {
         baseURL: input.baseURL,
       }),
       auth: input.auth,
-      headers: input.headers,
     }),
+  })
+
+/** Experimental: Clairic extraction on Cloudflare Workers AI's Run API, at `accountId` or a `baseURL` ending in `/ai/v1`. */
+export const cloudflareWorkersAIExtractionModel = (
+  modelID: string,
+  settings: { readonly accountId?: string; readonly baseURL?: string; readonly apiKey?: string | false } = {},
+) =>
+  model({
+    id: modelID,
+    auth: Auth.fromAuthentication(Provider.apiKey(CloudflareShared.workersAIAuthEnvVars), settings.apiKey),
+    baseURL: CloudflareShared.runBaseURL(settings, "cloudflare-workers-ai", "CloudflareWorkersAI"),
   })
 
 export const CloudflareRunExtraction = { protocol, model } as const

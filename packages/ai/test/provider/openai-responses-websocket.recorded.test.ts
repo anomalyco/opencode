@@ -3,20 +3,20 @@ import { Effect, Stream } from "effect"
 import { Socket } from "effect/socket"
 import { ai, Message, ToolRuntime } from "../../src/effect.js"
 import {
-  LLMClient,
   WebSocketTransport,
   type ChannelCheckpoint,
   type ChannelObservation,
   type WebSocketChannelExchange,
   type WebSocketChannelExecutor,
   type WebSocketConnection,
-} from "../../src/route.js"
-import { configure } from "../../src/providers/openai.js"
+} from "../../src/route/transport/index.js"
+import { openai } from "../../src/providers/openai.js"
 import { decodeJson } from "../../src/protocols/shared.js"
 import { weatherRuntimeTool, weatherTool } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
-const model = configure({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).responses("gpt-5.5")
+const model = openai({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).model("gpt-5.5")
 const recorded = recordedTests({
   prefix: "openai-responses-websocket",
   provider: "openai",
@@ -116,7 +116,6 @@ describe("OpenAI Responses WebSocket recorded", () => {
     Effect.gen(function* () {
       const channel = yield* makeChannel
       const request = ai.request({
-        id: "recorded_openai_responses_websocket_tool",
         model,
         system: "Call get_weather once, then reply exactly: Paris is sunny.",
         prompt: "What is the weather in Paris?",
@@ -124,11 +123,11 @@ describe("OpenAI Responses WebSocket recorded", () => {
         maxTokens: 50,
         cache: "none",
       })
-      const first = yield* LLMClient.generate(request, { webSocket: channel.executor })
+      const first = yield* generateResponse(request, { webSocket: channel.executor })
       const call = first.toolCalls[0]
       if (!call) yield* Effect.die("Expected get_weather tool call")
       const result = yield* ToolRuntime.dispatch([weatherRuntimeTool], call)
-      const second = yield* LLMClient.generate(
+      const second = yield* generateResponse(
         {
           ...request,
           messages: [
@@ -143,8 +142,9 @@ describe("OpenAI Responses WebSocket recorded", () => {
       expect(second.text).toBe("Paris is sunny.")
       expect(channel.opens()).toBe(1)
       expect(channel.sent).toHaveLength(2)
+      // The system prompt leads the first send's input, so the continuation does not repeat it.
+      expect(channel.sent[1]).not.toHaveProperty("instructions")
       expect(channel.sent[1]).toMatchObject({
-        instructions: "Call get_weather once, then reply exactly: Paris is sunny.",
         previous_response_id: expect.any(String),
         input: [{ type: "function_call_output", call_id: call.id, output: expect.any(String) }],
       })
@@ -155,16 +155,15 @@ describe("OpenAI Responses WebSocket recorded", () => {
     Effect.gen(function* () {
       const channel = yield* makeChannel
       const request = ai.request({
-        id: "recorded_openai_responses_websocket_reconnect",
         model,
         system: "Follow the user's exact reply instruction.",
         prompt: "Reply exactly: Alpha.",
         maxTokens: 30,
         cache: "none",
       })
-      const first = yield* LLMClient.generate(request, { webSocket: channel.executor })
+      const first = yield* generateResponse(request, { webSocket: channel.executor })
       yield* channel.reconnect()
-      const second = yield* LLMClient.generate(
+      const second = yield* generateResponse(
         { ...request, messages: [...request.messages, first.message, Message.user("Reply exactly: Beta.")] },
         { webSocket: channel.executor },
       )
@@ -173,8 +172,8 @@ describe("OpenAI Responses WebSocket recorded", () => {
       expect(second.text).toBe("Beta.")
       expect(channel.opens()).toBe(2)
       expect(channel.sent[1]).not.toHaveProperty("previous_response_id")
-      expect(channel.sent[1]).toMatchObject({ instructions: "Follow the user's exact reply instruction." })
       expect(conversation(channel.sent[1])).toMatchObject([
+        { type: "message", role: "developer", content: "Follow the user's exact reply instruction." },
         { type: "message", role: "user", content: [{ type: "input_text", text: "Reply exactly: Alpha." }] },
         { role: "assistant", status: "completed", content: [{ type: "output_text", text: "Alpha." }] },
         { type: "message", role: "user", content: [{ type: "input_text", text: "Reply exactly: Beta." }] },
@@ -186,21 +185,20 @@ describe("OpenAI Responses WebSocket recorded", () => {
     Effect.gen(function* () {
       const channel = yield* makeChannel
       const request = ai.request({
-        id: "recorded_openai_responses_websocket_rejection",
         model,
         system: "Follow the user's exact reply instruction.",
         prompt: "Reply exactly: Ready.",
         maxTokens: 30,
         cache: "none",
       })
-      const first = yield* LLMClient.generate(request, { webSocket: channel.executor })
+      const first = yield* generateResponse(request, { webSocket: channel.executor })
       const continuation = {
         ...request,
         messages: [...request.messages, first.message, Message.user("Reply exactly: Recovered.")],
       }
       yield* channel.reconnect(true)
-      const rejected = yield* LLMClient.generate(continuation, { webSocket: channel.executor }).pipe(Effect.flip)
-      const recovered = yield* LLMClient.generate(continuation, { webSocket: channel.executor })
+      const rejected = yield* ai.generate(continuation, { webSocket: channel.executor }).pipe(Effect.flip)
+      const recovered = yield* generateResponse(continuation, { webSocket: channel.executor })
 
       expect(rejected).toMatchObject({
         reason: { _tag: "Transport", delivery: "rejected", recovery: "retry-full" },
@@ -209,8 +207,8 @@ describe("OpenAI Responses WebSocket recorded", () => {
       expect(channel.opens()).toBe(2)
       expect(channel.sent[1]).toHaveProperty("previous_response_id", expect.any(String))
       expect(channel.sent[2]).not.toHaveProperty("previous_response_id")
-      expect(channel.sent[2]).toMatchObject({ instructions: "Follow the user's exact reply instruction." })
       expect(conversation(channel.sent[2])).toMatchObject([
+        { type: "message", role: "developer", content: "Follow the user's exact reply instruction." },
         { type: "message", role: "user", content: [{ type: "input_text", text: "Reply exactly: Ready." }] },
         { role: "assistant", status: "completed", content: [{ type: "output_text", text: "Ready." }] },
         { type: "message", role: "user", content: [{ type: "input_text", text: "Reply exactly: Recovered." }] },

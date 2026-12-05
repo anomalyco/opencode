@@ -297,6 +297,16 @@ export const settings: Setting[] = [
     keywords: ["attachments", "clipboard", "images", "prompt"],
   },
   {
+    title: "Shortcut hints",
+    category: "Input",
+    path: ["prompt", "hints"],
+    description: "Whether agent and command shortcuts are shown under the prompt",
+    default: true,
+    values: [false, true],
+    labels: ["off", "on"],
+    keywords: ["footer hints", "keybind hints", "tab agents", "ctrl+p commands", "prompt"],
+  },
+  {
     title: "Leader timeout",
     category: "Input",
     path: ["leader", "timeout"],
@@ -403,7 +413,8 @@ export function DialogConfig(props: { current?: string }) {
       if (!result || typeof result !== "object") return undefined
       return (result as Record<string, unknown>)[key]
     }, config.data)
-    if (setting.path.join(".") === "theme.name") return current ?? themes.selected
+    // The theme context resolves aliases and missing themes, so it names what is actually shown.
+    if (setting.path.join(".") === "theme.name") return themes.selected
     return current ?? setting.default
   }
   const values = (setting: Setting) =>

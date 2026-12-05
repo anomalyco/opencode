@@ -1,10 +1,10 @@
 import { Effect, Schema, Stream } from "effect"
-import { Generation, ProgressEvent, QueuedEvent, type AwaitOptions } from "./generation.js"
+import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./generation.js"
 import { Media } from "./media.js"
 import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
-import { AIError, MediaUsage, ProviderMetadata, ProviderOptions, type BaseRequest } from "./schema/index.js"
-import { TranscriptionClient, Service } from "./transcription-client.js"
+import { AIError, ProviderMetadata, NativeOptions, Usage, type BaseRequest } from "./schema/index.js"
+import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -52,8 +52,8 @@ export class TranscriptionModel<Options extends TranscriptionOptions = Transcrip
     return new TranscriptionModel<Options>({
       id: input.id,
       provider: route.protocol.provider,
-      http: input.http,
-      providerOptions: input.providerOptions,
+      transport: input.transport,
+      native: input.native,
       route: composeRoute(route, input, collectResponse) as TranscriptionRoute,
     })
   }
@@ -80,13 +80,13 @@ const TranscriptionRequestSchema = Schema.Struct({
   timestamps: Schema.optional(TranscriptionTimestamps),
   diarize: Schema.optional(Schema.Boolean),
   speakers: Schema.optional(Schema.Int),
-  providerOptions: Schema.optional(ProviderOptions),
+  native: Schema.optional(NativeOptions),
 })
 
 /** A normalized transcription request, the plain object `Transcription.request(...)` returns. */
 export type TranscriptionRequest<Model extends TranscriptionModel = TranscriptionModel> = Omit<
   typeof TranscriptionRequestSchema.Type,
-  "model" | "providerOptions"
+  "model" | "native"
 > &
   BaseRequest<Model, TranscriptionModelOptions<Model>>
 
@@ -95,14 +95,21 @@ export type TranscriptionModelOptions<Model> = Model extends TranscriptionModel<
 /** Input accepted by `Transcription.request` and the calls; a `TranscriptionRequest` is also a valid input. */
 export type TranscriptionRequestInput<Model extends TranscriptionModel = TranscriptionModel> = Omit<
   TranscriptionRequest<Model>,
-  "providerOptions"
+  "audio" | "native"
 > & {
-  readonly providerOptions?: NoInfer<TranscriptionModelOptions<Model>>
+  /** An asset or plain data with a detectable type: bytes, an `ArrayBuffer`, a `URL`, or a data, http(s) or base64 string. */
+  readonly audio: Media.Input
+  readonly native?: NoInfer<TranscriptionModelOptions<Model>>
 }
 
 // ---------------------------------------------------------------------------
-// Response and events
+// Job, status, response and events
 // ---------------------------------------------------------------------------
+
+/** A submitted transcription on a queued route. Store `id` with the model to read the job later, from any process. */
+export type TranscriptionJob = Job
+
+export type TranscriptionStatus = Status
 
 /** Speaker labels are provider-native (`A`, `0`, `spk:0`, `speaker_0`, or a known speaker name). */
 export const TranscriptionSegment = Schema.Struct({
@@ -129,7 +136,7 @@ const transcriptFields = {
   /** Provider-native language as detected or echoed (`en`, `english`, `en_us`), lowercased but not normalized. */
   language: Schema.optional(Schema.String),
   durationSeconds: Schema.optional(Schema.Number),
-  usage: Schema.optional(MediaUsage),
+  usage: Schema.optional(Usage),
   providerMetadata: Schema.optional(ProviderMetadata),
 }
 
@@ -139,7 +146,8 @@ export class TranscriptionResponse extends Schema.Class<TranscriptionResponse>("
 
 export const TranscriptionTextDeltaEvent = Schema.Struct({
   type: Schema.tag("text-delta"),
-  delta: Schema.String,
+  /** Transcript text since the previous delta, like text streaming's `TextDelta`. */
+  text: Schema.String,
 }).annotate({ identifier: "Transcription.Event.TextDelta" })
 
 export const TranscriptionSegmentEvent = Schema.Struct({
@@ -152,26 +160,16 @@ export const TranscriptionFinishEvent = Schema.Struct({
   ...transcriptFields,
 }).annotate({ identifier: "Transcription.Event.Finish" })
 
-const transcriptionEventTagged = Schema.Union([
-  QueuedEvent,
+export const TranscriptionEvent = Schema.Union([
   ProgressEvent,
   TranscriptionTextDeltaEvent,
   TranscriptionSegmentEvent,
   TranscriptionFinishEvent,
 ]).pipe(Schema.toTaggedUnion("type"))
-export const TranscriptionEvent = Object.assign(transcriptionEventTagged, {
-  is: {
-    generationQueued: transcriptionEventTagged.guards["generation-queued"],
-    generationProgress: transcriptionEventTagged.guards["generation-progress"],
-    textDelta: transcriptionEventTagged.guards["text-delta"],
-    segment: transcriptionEventTagged.guards.segment,
-    finish: transcriptionEventTagged.guards.finish,
-  },
-})
-export type TranscriptionEvent = Schema.Schema.Type<typeof transcriptionEventTagged>
+export type TranscriptionEvent = Schema.Schema.Type<typeof TranscriptionEvent>
 
 const collectResponse = (events: ReadonlyArray<TranscriptionEvent>): Effect.Effect<TranscriptionResponse> => {
-  const finish = events.find(TranscriptionEvent.is.finish)
+  const finish = events.find((event) => event.type === "finish")
   // Every transcription protocol's `finish` emits the terminal event or fails, so a completed stream always has one.
   if (finish === undefined) return Effect.die(new Error("The transcription stream completed without a finish event"))
   const { type: _type, ...transcript } = finish
@@ -187,6 +185,7 @@ export const request = <const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
 ): TranscriptionRequest<Model> => ({
   ...input,
+  audio: Media.make(input.audio),
 })
 
 const validate = Schema.decodeUnknownSync(TranscriptionRequestSchema)
@@ -201,36 +200,56 @@ const requestEffect = (input: TranscriptionRequestInput) =>
 export function generate<const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
   options?: AwaitOptions,
-): Effect.Effect<TranscriptionResponse, AIError, Service>
+): Effect.Effect<TranscriptionResponse, AIError, AI.Service>
 export function generate(input: TranscriptionRequestInput, options?: AwaitOptions) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => TranscriptionClient.generate(request, options)))
+  return requestEffect(input).pipe(
+    Effect.flatMap((request) => AI.Service.use((ai) => ai.transcription.generate(request, options))),
+  )
 }
 
 export function stream<const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
   options?: AwaitOptions,
-): Stream.Stream<TranscriptionEvent, AIError, Service>
+): Stream.Stream<TranscriptionEvent, AIError, AI.Service>
 export function stream(input: TranscriptionRequestInput, options?: AwaitOptions) {
-  return Stream.unwrap(requestEffect(input).pipe(Effect.map((request) => TranscriptionClient.stream(request, options))))
+  return Stream.unwrap(
+    requestEffect(input).pipe(
+      Effect.flatMap((request) => AI.Service.useSync((ai) => ai.transcription.stream(request, options))),
+    ),
+  )
 }
 
-/** Inline and streaming routes fail with `UnsupportedOperation`. */
+/** Submit a transcription and return at once; nothing polls. Inline and stream routes fail with `UnsupportedOperation`. */
 export function start<const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
-): Effect.Effect<Generation<TranscriptionResponse>, AIError, Service>
+): Effect.Effect<TranscriptionJob, AIError, AI.Service>
 export function start(input: TranscriptionRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => TranscriptionClient.start(request)))
+  return requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.transcription.start(request))))
 }
 
-export const resume = (
+/** One status read for a job ID. */
+export const status = (
   model: TranscriptionModel,
-  token: unknown,
-): Effect.Effect<Generation<TranscriptionResponse>, AIError, Service> => TranscriptionClient.resume(model, token)
+  id: string,
+): Effect.Effect<TranscriptionStatus, AIError, AI.Service> => AI.Service.use((ai) => ai.transcription.status(model, id))
+
+/** The finished transcript; fails while the job is still running, or with the provider's reason when it failed. */
+export const result = (
+  model: TranscriptionModel,
+  id: string,
+): Effect.Effect<TranscriptionResponse, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.transcription.result(model, id))
+
+/** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
+export const cancel = (model: TranscriptionModel, id: string): Effect.Effect<void, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.transcription.cancel(model, id))
 
 export const Transcription = {
   request,
   generate,
   stream,
   start,
-  resume,
+  status,
+  result,
+  cancel,
 } as const

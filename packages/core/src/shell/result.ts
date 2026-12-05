@@ -2,6 +2,7 @@ export * as ShellResult from "./result.js"
 
 import os from "os"
 import type { Shell } from "@opencode/schema/shell"
+import { BackgroundResult } from "../session/background-result.js"
 
 export type Result = {
   info: Shell.Info
@@ -10,6 +11,9 @@ export type Result = {
 }
 
 type Output = { output: string; truncated: boolean; exit?: number; signal?: string; timeout?: boolean; killed?: string }
+
+/** What the model reads for a command that printed nothing; the output itself stays empty. A failed exit has its own notice. */
+export const noOutput = (exit?: number) => (exit === 0 ? "(no output, exit code 0)" : "(no output)")
 
 const missing = "Shell command output is no longer available."
 export const unavailable: Shell.Output = {
@@ -41,7 +45,7 @@ export function interrupted(result: Result) {
     ? [unavailable.output, stopped]
     : capture.truncated
       ? [capture.output, stopped]
-      : capture.output === "(no output)"
+      : capture.output === ""
         ? ["", `[no output; output file: ${result.info.file}]\n\n${stopped}`]
         : [capture.output.replace(/\n$/, ""), `[full output saved to ${result.info.file}]\n\n${stopped}`]
   return { output, notice, message: output ? `${output}\n\n${notice}` : notice }
@@ -81,7 +85,10 @@ export function notification(input: {
   output?: Output
 }) {
   return {
-    text: `<shell id="${input.jobID ?? input.shellID}" state="${input.state}" command="${input.command}">\n${input.text}\n</shell>`,
+    text: BackgroundResult.render(
+      `kind="shell" id="${input.jobID ?? input.shellID}" state="${input.state}" command="${input.command}"`,
+      input.text,
+    ),
     metadata: {
       source: "shell",
       shellID: input.shellID,
@@ -104,7 +111,7 @@ export function userNotification(result: Result) {
     shellID: result.info.id,
     command: result.info.command,
     state: result.info.status === "killed" ? "cancelled" : "completed",
-    text: [captured.output, status].filter((item) => item !== undefined && item !== "").join("\n\n"),
+    text: [captured.output || noOutput(captured.exit), status].filter((item) => item !== undefined && item !== "").join("\n\n"),
     output: captured,
   })
   return { ...message, text: `The following shell command was executed by the user:\n${message.text}` }

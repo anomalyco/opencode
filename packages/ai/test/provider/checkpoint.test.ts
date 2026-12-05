@@ -1,14 +1,15 @@
 import { expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { ai, LLMClient } from "../../src/effect.js"
-import { Azure, OpenAI } from "../../src/providers.js"
+import { AI, ai } from "../../src/effect.js"
+import { Azure } from "../../src/providers/azure.js"
+import { OpenAI } from "../../src/providers/openai.js"
 import { testEffect } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 
 const checkpoint = { type: "compaction", id: "cmp_1", encrypted_content: "opaque" }
 const request = ai.request({
-  model: OpenAI.configure({ apiKey: "fixture" }).responses("fixture"),
+  model: OpenAI.openai({ apiKey: "fixture" }).model("fixture"),
   prompt: "hello",
 })
 const trigger = { mechanism: "trigger" } as const
@@ -26,7 +27,6 @@ testEffect(
         model: "fixture",
         stream: true,
         store: true,
-        instructions: "Keep the context",
         parallel_tool_calls: false,
         prompt_cache_key: "session-key",
         service_tier: "priority",
@@ -37,8 +37,13 @@ testEffect(
         text: { verbosity: "high", format: { type: "json_object" } },
         prompt_cache_retention: "24h",
         prompt_cache_options: { mode: "session", ttl: "1h" },
-        input: [{ role: "user", content: [{ type: "input_text", text: "hello" }] }, { type: "compaction_trigger" }],
+        input: [
+          { role: "developer", content: "Keep the context" },
+          { role: "user", content: [{ type: "input_text", text: "hello" }] },
+          { type: "compaction_trigger" },
+        ],
       })
+      expect(body.instructions).toBeUndefined()
       expect(body.tools).toHaveLength(1)
       expect(body.tools[0].name).toBe("lookup")
       expect(body.max_output_tokens).toBeUndefined()
@@ -68,10 +73,10 @@ testEffect(
       model: request.model,
       system: "Keep the context",
       prompt: "hello",
-      promptCacheKey: "session-key",
+      affinity: "session-key",
       tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object", properties: {} } }],
       toolChoice: { type: "tool", name: "lookup" },
-      providerOptions: {
+      native: {
         store: true,
         reasoningEffort: "high",
         reasoningSummary: "auto",
@@ -80,8 +85,8 @@ testEffect(
         maxToolCalls: 1,
         textVerbosity: "low",
       },
-      headers: { "chatgpt-account-id": "fixture-account", "x-beta-features": "remote_compaction_v2" },
       http: {
+        headers: { "chatgpt-account-id": "fixture-account", "x-beta-features": "remote_compaction_v2" },
         query: { trace: "request" },
         body: {
           service_tier: "priority",
@@ -131,9 +136,9 @@ testEffect(
 ).effect("keeps explicit verbosity on a trigger checkpoint for prompt cache reuse", () =>
   ai.compact(
     ai.request({
-      model: OpenAI.configure({ apiKey: "fixture" }).responses("gpt-5.5"),
+      model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-5.5"),
       prompt: "Hello.",
-      providerOptions: { textVerbosity: "low" },
+      native: { textVerbosity: "low" },
       http: { body: { text: { format: { type: "json_object" } } } },
     }),
     trigger,
@@ -154,10 +159,10 @@ testEffect(
 ).effect("keeps the effective body-overlay verbosity and text formatting", () =>
   ai.compact(
     ai.request({
-      model: OpenAI.configure({ apiKey: "fixture" }).responses("gpt-5.5"),
+      model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-5.5"),
       prompt: "Hello.",
       maxTokens: 20_000,
-      providerOptions: { textVerbosity: "low" },
+      native: { textVerbosity: "low" },
       http: { body: { text: { verbosity: "high", format: { type: "json_object" } } } },
     }),
     trigger,
@@ -179,7 +184,7 @@ testEffect(
     const error = yield* ai
       .compact(
         ai.request({
-          model: OpenAI.configure({ apiKey: "fixture" }).responses("gpt-5.5"),
+          model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-5.5"),
           prompt: "Hello.",
           maxTokens: 128,
         }),
@@ -275,9 +280,9 @@ testEffect(dynamicResponse(() => Effect.die("Must reject before sending"))).effe
   "endpoint support does not grant trigger support, including for untyped callers",
   () =>
     Effect.gen(function* () {
-      const client = yield* LLMClient.Service
+      const client = yield* AI.Service
       const unsupported = ai.request({
-        model: Azure.configure({ resourceName: "fixture" }).responses("fixture"),
+        model: Azure.azure({ resourceName: "fixture" }).model("fixture"),
         prompt: "Hello",
       })
       expect(ai.canCompact(unsupported)).toBe(true)

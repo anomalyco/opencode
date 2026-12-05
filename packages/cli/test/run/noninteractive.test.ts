@@ -257,6 +257,7 @@ function successfulGrep(inboxID: string): V2Event[] {
 async function run(input: {
   turn: (inboxID: string) => V2Event[]
   pendingForms?: FormInfo[]
+  auto?: boolean
   standalone?: boolean
   format?: "default" | "json"
   cancel?: (input: { sessionID: string; formID: string }) => Promise<void>
@@ -292,6 +293,7 @@ async function run(input: {
   })()
   spyOn(sdk.event, "subscribe").mockImplementation((() => stream) as typeof sdk.event.subscribe)
   spyOn(sdk.permission, "list").mockImplementation(() => ok([]) as never)
+  spyOn(sdk.permission, "reply").mockImplementation(() => ok(undefined) as never)
   spyOn(sdk.session.form, "list").mockImplementation(
     (request) => ok(input.pendingForms?.filter((item) => item.sessionID === request.sessionID) ?? []) as never,
   )
@@ -338,7 +340,7 @@ async function run(input: {
     files: [],
     thinking: false,
     format: input.format ?? "default",
-    auto: false,
+    auto: input.auto ?? false,
     standalone: input.standalone ?? false,
     signal: input.signal ?? new AbortController().signal,
     renderTool: input.renderTool ?? (() => Promise.resolve()),
@@ -670,6 +672,47 @@ describe("runNonInteractivePrompt", () => {
     expect(lists).toEqual([])
   })
 
+  test("waits for a subagent's report and the parent turn it triggers before exiting", async () => {
+    const lists: ExperimentalJobListOutput[] = [[subagentJob], []]
+    const output = await capture({
+      format: "json",
+      jobs: () => lists.shift() ?? [],
+      messages: (messageID) => [
+        idleMessage("failed", "msg_report_idle"),
+        { id: messageID, type: "user", text: "hello", time: { created: 1 } },
+      ],
+      turn: (id) => [
+        prompted(id),
+        settled(),
+        {
+          id: "evt_report_text",
+          created: 2,
+          type: "session.text.ended",
+          durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+          data: { sessionID: "ses_1", assistantMessageID: "msg_report_answer", ordinal: 0, text: "Report handled." },
+        },
+        {
+          id: "evt_report_failed",
+          created: 3,
+          type: "session.execution.failed",
+          durable: { aggregateID: "ses_1", seq: 3, version: 1 },
+          data: { sessionID: "ses_1", error: { type: "unknown", message: "report turn failed" } },
+        },
+      ],
+    })
+    const events = jsonLines(output.stdout)
+    expect(events.find((event) => event.type === "background_wait")).toMatchObject({
+      jobs: [{ id: "ses_child", kind: "subagent" }],
+    })
+    expect(output.stdout).toContain("Report handled.")
+    // The first turn succeeded; the report-triggered turn decides the exit code.
+    expect(output.exitCode).toBe(1)
+    expect(events.find((event) => event.type === "error")).toMatchObject({
+      error: { message: "Execution failed" },
+    })
+    expect(lists).toEqual([])
+  })
+
   test("a recovered step failure exits 0, reports its retry once, and still waits for background work", async () => {
     const lists: ExperimentalJobListOutput[] = [[shellJob("sh_train", "python train.py")], []]
     const retry = { attempt: 1, error: { type: "provider.transport", message: "Recovered transport error" } }
@@ -856,5 +899,39 @@ describe("runNonInteractivePrompt", () => {
     controller.abort()
     closed.reject(new ClientError("Transport", { detail: "ECONNRESET" }))
     expect(await output).toMatchObject({ stdout: "", stderr: "", exitCode: 0 })
+  })
+
+  test("--auto approves ordinary permission requests and rejects required ones", async () => {
+    const sdk = await run({
+      auto: true,
+      turn: (id) => [
+        prompted(id),
+        {
+          id: "evt_perm_normal",
+          created: 1,
+          type: "permission.asked",
+          location,
+          data: { id: "per_normal", sessionID: "ses_1", action: "read", resources: [".env"] },
+        },
+        {
+          id: "evt_perm_required",
+          created: 2,
+          type: "permission.asked",
+          location,
+          data: {
+            id: "per_req",
+            sessionID: "ses_1",
+            action: "shell",
+            resources: ["git push"],
+            metadata: { required: true },
+          },
+        },
+        settled(),
+      ],
+    })
+    expect(sdk.permission.reply).toHaveBeenCalledWith({ sessionID: "ses_1", requestID: "per_normal", decision: "once" })
+    expect(sdk.permission.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionID: "ses_1", requestID: "per_req", decision: "reject" }),
+    )
   })
 })

@@ -18,8 +18,10 @@ function index(input: Partial<Parameters<typeof settingsSearchIndex>[0]> = {}) {
     servers,
     selected: "local",
     desktop: false,
+    linux: false,
     browser: false,
     mobile: false,
+    classicQuestions: false,
     translate: (key) => strings.get(key) ?? key,
     ...input,
   })
@@ -57,10 +59,14 @@ describe("settings search index", () => {
     expect(targets({})).toContain("settings-tab-layout")
     expect(targets({ desktop: true })).toContain("settings-pinch-zoom")
     expect(targets({ desktop: true })).toContain("settings-zoom")
+    expect(targets({ desktop: true })).not.toContain("settings-smooth-scrolling")
+    expect(targets({ desktop: true, linux: true })).toContain("settings-smooth-scrolling")
     expect(targets({ browser: true })).not.toContain("settings-experimental-browser")
     expect(targets({})).not.toContain("settings-show-project-icon")
     expect(targets({})).not.toContain("settings-mobile-titlebar-bottom")
     expect(targets({ mobile: true })).toContain("settings-mobile-titlebar-bottom")
+    expect(targets({})).not.toContain("settings-question-submit-key")
+    expect(targets({ classicQuestions: true })).toContain("settings-question-submit-key")
   })
 
   test("uses section labels and stable identities independent of translated text", () => {
@@ -75,9 +81,13 @@ describe("settings search index", () => {
         .map((item) => item.page),
     ).toEqual(["Desktop notifications", "Sound effects"])
     expect(rankSettings("follow-up behavior", items)[0].page).toBe("Preferences / General")
-    expect(rankSettings("new question UI", items)[0].view).toMatchObject({
+    expect(rankSettings("fold long messages", items)[0]).toMatchObject({
+      page: "Preferences / Timeline",
+      view: { tab: "general", target: "settings-fold-user-messages" },
+    })
+    expect(rankSettings("new timeline", items)[0].view).toMatchObject({
       tab: "experimental",
-      target: "settings-new-question-ui",
+      target: "settings-new-timeline",
     })
     expect(rankSettings("capsule", items)[0].view).toMatchObject({
       tab: "general",

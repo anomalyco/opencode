@@ -1,24 +1,22 @@
-import {
-  Anthropic,
-  Google,
-  Groq,
-  OpenAI,
-  OpenAICompatible,
-  OpenCode,
-  OpenRouter,
-  VercelAIGateway,
-  XAI,
-} from "../src/providers/index.js"
+import { Anthropic } from "../src/providers/anthropic.js"
+import { Google } from "../src/providers/google.js"
+import { Groq } from "../src/providers/groq.js"
+import { OpenAI } from "../src/providers/openai.js"
+import { OpenAICompatible } from "../src/providers/openai-compatible.js"
+import { OpenCode } from "../src/providers/opencode.js"
+import { OpenRouter } from "../src/providers/openrouter.js"
+import { VercelAIGateway } from "../src/providers/vercel-ai-gateway.js"
+import { XAI } from "../src/providers/xai.js"
 
 OpenAI.model("gpt-5")
-OpenAI.chatModel("gpt-5")
-OpenAI.imageModel("gpt-image-1")
+OpenAI.openai().model("gpt-5", { api: "chat-completions" })
+OpenAI.openai().model("gpt-image-1", { api: "openai-images" })
 Anthropic.model("claude-sonnet-4-6")
 Google.model("gemini-2.5-flash")
 Groq.model("llama-3.3-70b-versatile")
-OpenRouter.decisionModel("openai/gpt-5")
+OpenRouter.openrouter().model("openai/gpt-5", { api: "system-one" })
 XAI.model("grok-4")
-OpenCode.decisionModel("decision")
+OpenCode.opencode().model("decision", { api: "system-one" })
 
 OpenAI.model("gpt-5", { apiKey: "key" })
 Anthropic.model("claude-sonnet-4-6", { apiKey: "key" })
@@ -26,12 +24,12 @@ Anthropic.model("claude-sonnet-4-6", { apiKey: "key" })
 // @ts-expect-error OpenAI-compatible models still require a base URL.
 OpenAICompatible.model("model")
 
-const groqConfig: Groq.Config = { apiKey: "key" }
-const xaiConfig: XAI.Config = { apiKey: "key" }
-const gatewayConfig: VercelAIGateway.Config = { apiKey: "key" }
-const compatibleConfig: OpenAICompatible.Config = { baseURL: "https://example.com/v1" }
+const groqConfig: Groq.Settings = { apiKey: "key" }
+const xaiConfig: XAI.Settings = { apiKey: "key" }
+const gatewayConfig: VercelAIGateway.Settings = { apiKey: "key" }
+const compatibleConfig: OpenAICompatible.Settings = { baseURL: "https://example.com/v1" }
 
-Groq.configure(groqConfig)
-XAI.configure(xaiConfig)
-VercelAIGateway.configure(gatewayConfig)
-OpenAICompatible.configure(compatibleConfig)
+Groq.groq(groqConfig)
+XAI.xai(xaiConfig)
+VercelAIGateway.vercelAIGateway(gatewayConfig)
+OpenAICompatible.openaiCompatible(compatibleConfig)

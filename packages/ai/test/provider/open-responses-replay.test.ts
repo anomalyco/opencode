@@ -1,19 +1,23 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message } from "../../src/effect.js"
-import { OpenAI } from "../../src/providers.js"
-import { configure } from "../../src/providers/openai-compatible-responses.js"
-import { compileRequest, LLMClient } from "../../src/route/client.js"
+import { ai, StreamEvent, Message } from "../../src/effect.js"
+import { Meta } from "../../src/providers/meta.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 for (const model of [
-  OpenAI.configure({ apiKey: "test-key" }).responses("example-model"),
-  configure({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model("example-model"),
+  OpenAI.openai({ apiKey: "test-key" }).model("example-model"),
+  openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model(
+    "example-model",
+  ),
 ]) {
-  describe(`${model.route.protocol} message replay`, () => {
-    const key = model.route.providerMetadataKey ?? "openresponses"
+  describe(`${model.api.protocol.id} message replay`, () => {
+    const key = model.api.metadataKey ?? "openresponses"
 
     it.effect("marks assistant text completed regardless of stored status", () =>
       Effect.gen(function* () {
@@ -73,7 +77,7 @@ for (const model of [
 
     it.effect("replays truncated text as completed while retaining the response finish reason", () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(ai.request({ model, prompt: "Respond" })).pipe(
+        const response = yield* generateResponse(ai.request({ model, prompt: "Respond" })).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents(
@@ -99,8 +103,8 @@ for (const model of [
             ),
           ),
         )
-        expect(response.finishReason.normalized).toBe("length")
-        expect(response.events.filter(LLMEvent.is.textEnd)).toHaveLength(1)
+        expect(response.finish.reason).toBe("length")
+        expect(response.events.filter((event) => event.type === "text-end")).toHaveLength(1)
         const prepared = yield* compileRequest(
           ai.request({ model, messages: [response.message, Message.user("Continue")] }),
         )
@@ -118,3 +122,79 @@ for (const model of [
     )
   })
 }
+
+describe("Responses replay of commentary after a tool call in the same turn", () => {
+  const compatible = openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" })
+  const call = (key: string, id: string, input: Record<string, unknown>) => ({
+    type: "tool-call" as const,
+    id,
+    name: "execute",
+    input,
+    providerMetadata: { [key]: { itemId: `fc_${id}` } },
+  })
+  const commentary = (key: string, id: string, text: string) => ({
+    type: "text" as const,
+    text,
+    providerMetadata: { [key]: { itemId: id, phase: "commentary" } },
+  })
+
+  for (const [model, keepsPhase] of [
+    [Meta.meta({ apiKey: "test-key" }).model("muse-ember-1.0", { api: "responses" }), false],
+    [OpenAI.openai({ apiKey: "test-key" }).model("muse-ember-1.0"), false],
+    [compatible.model("meta/muse-spark-1.3"), false],
+    [OpenAI.openai({ apiKey: "test-key" }).model("gpt-6.1"), true],
+    [compatible.model("example-model"), true],
+  ] as const) {
+    it.effect(`${keepsPhase ? "keeps" : "drops"} the phase for ${model.api.protocol.id} ${model.id}`, () =>
+      Effect.gen(function* () {
+        const key = model.api.metadataKey ?? "openresponses"
+        const prepared = yield* compileRequest(
+          ai.request({
+            model,
+            messages: [
+              Message.user("Check the fillet"),
+              Message.make({
+                role: "assistant",
+                content: [
+                  commentary(key, "msg_before", "Reading the schematic."),
+                  call(key, "call_a", {}),
+                  commentary(key, "msg_after", "Checking the fillet."),
+                  call(key, "call_b", { code: "1" }),
+                ],
+              }),
+              Message.make({
+                role: "tool",
+                content: [
+                  { type: "tool-result", id: "call_a", name: "execute", result: { type: "error", value: "Bad input" } },
+                  { type: "tool-result", id: "call_b", name: "execute", result: { type: "text", value: "1" } },
+                ],
+              }),
+            ],
+          }),
+        )
+        expect(prepared.body.input.slice(1)).toEqual([
+          {
+            type: "message",
+            role: "assistant",
+            id: "msg_before",
+            phase: "commentary",
+            status: "completed",
+            content: [{ type: "output_text", text: "Reading the schematic." }],
+          },
+          { type: "function_call", id: "fc_call_a", call_id: "call_a", name: "execute", arguments: "{}" },
+          {
+            type: "message",
+            role: "assistant",
+            id: "msg_after",
+            ...(keepsPhase ? { phase: "commentary" } : {}),
+            status: "completed",
+            content: [{ type: "output_text", text: "Checking the fillet." }],
+          },
+          { type: "function_call", id: "fc_call_b", call_id: "call_b", name: "execute", arguments: '{"code":"1"}' },
+          { type: "function_call_output", call_id: "call_a", output: "Bad input" },
+          { type: "function_call_output", call_id: "call_b", output: "1" },
+        ])
+      }),
+    )
+  }
+})

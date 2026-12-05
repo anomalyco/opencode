@@ -1,25 +1,23 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, ImageClient, Media } from "../../src/effect.js"
+import { AI, ai, Media } from "../../src/effect.js"
 import type { ImageRequestInput } from "../../src/image.js"
-import { MiniMax } from "../../src/providers.js"
+import { MiniMax } from "../../src/providers/minimax.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 
-const minimax = MiniMax.configure({ apiKey: "test" })
+const minimax = MiniMax.minimax({ apiKey: "test" })
+const image = (id: string) => minimax.model(id, { api: "minimax-images" })
 const imageResponse = JSON.stringify({ data: { image_urls: ["https://cdn.minimax.test/a.jpeg"] } })
 
 /** The JSON body MiniMax receives for a request. */
-const sent = (
-  request: Omit<ImageRequestInput<ReturnType<typeof minimax.image>>, "model" | "prompt">,
-  model = "image-01",
-) =>
+const sent = (request: Omit<ImageRequestInput<ReturnType<typeof image>>, "model" | "prompt">, model = "image-01") =>
   Effect.gen(function* () {
     let body: unknown
-    yield* ai.image.generate({ model: minimax.image(model), prompt: "test", ...request }).pipe(
+    yield* ai.image.generate({ model: image(model), prompt: "test", ...request }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provide(
             dynamicResponse((input) => {
               body = JSON.parse(input.text)
@@ -33,17 +31,15 @@ const sent = (
   })
 
 const failure = (
-  request: Omit<ImageRequestInput<ReturnType<typeof minimax.image>>, "model" | "prompt">,
+  request: Omit<ImageRequestInput<ReturnType<typeof image>>, "model" | "prompt">,
   model = "image-01",
   response = imageResponse,
 ) =>
   ai.image
-    .generate({ model: minimax.image(model), prompt: "test", ...request })
+    .generate({ model: image(model), prompt: "test", ...request })
     .pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
-          Layer.provide(fixedResponse(response, { headers: { "content-type": "application/json" } })),
-        ),
+        AI.layer.pipe(Layer.provide(fixedResponse(response, { headers: { "content-type": "application/json" } }))),
       ),
       Effect.flip,
     )
@@ -52,19 +48,18 @@ describe("MiniMax Images", () => {
   it.effect("generates through the MiniMax image API", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: MiniMax.configure({
+        model: MiniMax.minimax({
           apiKey: "test",
           baseURL: "https://api.minimax.test/v1",
           headers: { "x-default": "yes" },
-          http: { body: { configured: true } },
-        }).image("image-01"),
+          body: { configured: true },
+        }).model("image-01", { api: "minimax-images" }),
         prompt: "A girl stands by the library window",
         n: 2,
         aspect: "16:9",
         images: [Media.url("https://example.test/face.jpg")],
-        providerOptions: { responseFormat: "url", response_format: "base64", promptOptimizer: true, seed: 7 },
-        headers: { "x-request": "yes" },
-        http: { body: { future_option: "http" } },
+        native: { responseFormat: "url", response_format: "base64", promptOptimizer: true, seed: 7 },
+        http: { headers: { "x-request": "yes" }, body: { future_option: "http" } },
       })
 
       expect(response.images).toHaveLength(2)
@@ -78,7 +73,7 @@ describe("MiniMax Images", () => {
       expect(response.providerMetadata).toEqual({ minimax: { id: "trace-1", successCount: 2, failedCount: 0 } })
     }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provide(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -119,7 +114,7 @@ describe("MiniMax Images", () => {
   it.effect("asks for base64 by default and keeps an explicit url format", () =>
     Effect.gen(function* () {
       expect(yield* sent({})).toEqual({ model: "image-01", prompt: "test", response_format: "base64" })
-      expect(yield* sent({ providerOptions: { responseFormat: "url" } })).toMatchObject({ response_format: "url" })
+      expect(yield* sent({ native: { responseFormat: "url" } })).toMatchObject({ response_format: "url" })
     }),
   )
 
@@ -193,10 +188,10 @@ describe("MiniMax Images", () => {
       })
       expect(images.reason._tag).toBe("UnsupportedOperation")
 
-      const both = yield* failure({ aspect: "16:9", providerOptions: { width: 1024, height: 512 } })
+      const both = yield* failure({ aspect: "16:9", native: { width: 1024, height: 512 } })
       expect(both.reason._tag).toBe("InvalidRequest")
 
-      expect(yield* sent({ providerOptions: { width: 1024, height: 512 } })).toMatchObject({ width: 1024, height: 512 })
+      expect(yield* sent({ native: { width: 1024, height: 512 } })).toMatchObject({ width: 1024, height: 512 })
     }),
   )
 

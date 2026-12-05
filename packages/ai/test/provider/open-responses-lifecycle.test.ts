@@ -1,22 +1,24 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { ai, LLMEvent } from "../../src/effect.js"
+import { ai, StreamEvent } from "../../src/effect.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
-import { configure } from "../../src/providers/openai-compatible-responses.js"
-import { LLMClient } from "../../src/route.js"
+import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
+import { protocolStream } from "../lib/response.js"
 import { sseEvents } from "../lib/sse.js"
 
 const request = ai.request({
-  model: configure({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model("example-model"),
+  model: openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model(
+    "example-model",
+  ),
   prompt: "Respond.",
 })
 const completed = { type: "response.completed", response: { id: "resp_1" } }
 
 const collect = (...input: OpenResponses.Event[]) =>
   Effect.gen(function* () {
-    const events = yield* LLMClient.stream(request).pipe(
+    const events = yield* protocolStream(request).pipe(
       Stream.runCollect,
       Effect.provide(fixedResponse(sseEvents(...input))),
     )
@@ -28,7 +30,7 @@ const collect = (...input: OpenResponses.Event[]) =>
   })
 
 // Deliberately local to these basic-item fixtures, not a general stream validator.
-function expectLifecycle(events: ReadonlyArray<LLMEvent>, completed: boolean) {
+function expectLifecycle(events: ReadonlyArray<StreamEvent>, completed: boolean) {
   const active = { text: new Set<string>(), reasoning: new Set<string>() }
   const tools = new Map<string, "started" | "ended" | "called">()
   events.forEach((event) => {
@@ -63,11 +65,8 @@ function expectLifecycle(events: ReadonlyArray<LLMEvent>, completed: boolean) {
       expect([...tools.values()].every((status) => status === "called")).toBe(true)
     }
   })
-  expect(events.filter(LLMEvent.is.stepStart)).toHaveLength(1)
-  expect(events[0]?.type).toBe("step-start")
-  expect(events.filter(LLMEvent.is.stepFinish)).toHaveLength(1)
-  expect(events.filter(LLMEvent.is.finish)).toHaveLength(1)
-  expect(events.slice(-2).map((event) => event.type)).toEqual(["step-finish", "finish"])
+  expect(events.filter((event) => event.type === "finish")).toHaveLength(1)
+  expect(events.at(-1)?.type).toBe("finish")
 }
 
 describe("Open Responses basic-item lifecycles", () => {
@@ -336,7 +335,7 @@ describe("Open Responses basic-item lifecycles", () => {
         },
         completed,
       )
-      const call = events.find(LLMEvent.is.toolCall)
+      const call = events.find((event) => event.type === "tool-call")
       expect(call).toMatchObject({ id: "call_1", name: "lookup", input: { query: "weather" } })
       expect(call?.providerMetadata?.["openai-compatible"]).toMatchObject({
         itemId: expect.stringMatching(/^fc_[0-9a-f]{32}$/),
@@ -367,10 +366,11 @@ describe("Open Responses basic-item lifecycles", () => {
           providerMetadata,
         },
       ])
-      expect(events.filter(LLMEvent.is.finish)).toEqual([
+      expect(events.filter((event) => event.type === "finish")).toEqual([
         {
           type: "finish",
-          reason: { normalized: "tool-calls", raw: undefined },
+          reason: "tool-calls",
+          raw: undefined,
           providerMetadata: { "openai-compatible": { responseId: "resp_1", serviceTier: undefined } },
         },
       ])
@@ -400,7 +400,7 @@ describe("Open Responses basic-item lifecycles", () => {
           },
         },
       )
-      expect(events.slice(5, -2)).toEqual([
+      expect(events.slice(4, -1)).toEqual([
         {
           type: "tool-input-end",
           id: "call_1",
@@ -432,9 +432,11 @@ describe("Open Responses basic-item lifecycles", () => {
         { type: "response.output_item.done", item: { type: "message", id: "" } },
         completed,
       )
-      expect(events.filter(LLMEvent.is.reasoningDelta).map((event) => event.text)).toEqual(["Thinking"])
-      expect(events.filter(LLMEvent.is.textDelta).map((event) => event.text)).toEqual(["Answer"])
-      expect(events.filter(LLMEvent.is.reasoningEnd)).toEqual([
+      expect(events.filter((event) => event.type === "reasoning-delta").map((event) => event.text)).toEqual([
+        "Thinking",
+      ])
+      expect(events.filter((event) => event.type === "text-delta").map((event) => event.text)).toEqual(["Answer"])
+      expect(events.filter((event) => event.type === "reasoning-end")).toEqual([
         {
           type: "reasoning-end",
           id: ":0",
@@ -457,8 +459,8 @@ describe("Open Responses basic-item lifecycles", () => {
           },
         },
       )
-      expect(events.filter(LLMEvent.is.toolCall)).toEqual([])
-      expect(events.filter(LLMEvent.is.finish).map((event) => event.reason.normalized)).toEqual(["stop"])
+      expect(events.filter((event) => event.type === "tool-call")).toEqual([])
+      expect(events.filter((event) => event.type === "finish").map((event) => event.reason)).toEqual(["stop"])
     }),
   )
 
@@ -475,7 +477,7 @@ describe("Open Responses basic-item lifecycles", () => {
       )
       // Generic terminal closure does not repeat the message's phase metadata.
       const providerMetadata = { "openai-compatible": { itemId: "fc_1" } }
-      expect(events.slice(4, -2)).toEqual([
+      expect(events.slice(3, -1)).toEqual([
         { type: "tool-input-end", id: "call_1", name: "lookup", providerMetadata },
         { type: "tool-call", id: "call_1", name: "lookup", input: {}, providerMetadata },
         { type: "text-end", id: "msg_1" },
@@ -511,13 +513,16 @@ describe("Open Responses basic-item lifecycles", () => {
           },
         },
       )
-      expect(events.filter(LLMEvent.is.toolInputEnd)).toEqual([])
-      expect(events.filter(LLMEvent.is.toolCall)).toEqual([])
-      expect(events.filter(LLMEvent.is.reasoningEnd)).toEqual([{ type: "reasoning-end", id: "rs_1:0" }])
-      expect(events.filter(LLMEvent.is.finish)).toEqual([
+      expect(events.filter((event) => event.type === "tool-input-end")).toEqual([])
+      expect(events.filter((event) => event.type === "tool-call")).toEqual([])
+      expect(events.filter((event) => event.type === "reasoning-end")).toEqual([
+        { type: "reasoning-end", id: "rs_1:0" },
+      ])
+      expect(events.filter((event) => event.type === "finish")).toEqual([
         {
           type: "finish",
-          reason: { normalized: "length", raw: "max_output_tokens" },
+          reason: "length",
+          raw: "max_output_tokens",
           providerMetadata: { "openai-compatible": { responseId: "resp_1", serviceTier: undefined } },
         },
       ])

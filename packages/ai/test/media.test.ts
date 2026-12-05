@@ -3,8 +3,8 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { Effect, Ref, Schema } from "effect"
 import { FileSystem } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, AIError, Media, Message, ToolCallPart } from "../src/effect.js"
-import { OpenAI } from "../src/providers.js"
+import { ai, AIError, Media, Message, ToolCallPart, MediaPart } from "../src/effect.js"
+import { OpenAI } from "../src/providers/openai.js"
 import { compileRequest } from "../src/route/client.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, scriptedResponses } from "./lib/http.js"
@@ -42,7 +42,7 @@ describe("Media", () => {
 
   it.effect("rejects local file references as request errors without breaking construction or decoding", () =>
     Effect.gen(function* () {
-      const model = OpenAI.configure({ apiKey: "test" }).responses("video-model")
+      const model = OpenAI.openai({ apiKey: "test" }).model("video-model")
       const restored = yield* Schema.decodeUnknownEffect(Media.AssetSchema)({
         source: { type: "url", url: " FILE:/C:/clips/video.mp4", mediaType: "video/mp4" },
       })
@@ -51,7 +51,7 @@ describe("Media", () => {
         Media.ref("openai", "file:///Users/example/clip.mp4", "video/mp4"),
         restored,
       ]) {
-        const error = yield* compileRequest(ai.request({ model, prompt: [Message.media(asset)] })).pipe(Effect.flip)
+        const error = yield* compileRequest(ai.request({ model, prompt: [MediaPart.make(asset)] })).pipe(Effect.flip)
         expect(error.reason._tag).toBe("InvalidRequest")
         expect(error.message).toContain("Media.file(path)")
       }
@@ -209,8 +209,8 @@ describe("Media", () => {
     Effect.sync(() => {
       const codec = Schema.fromJsonString(Message)
       const message = Message.user([
-        Message.media(Media.base64("AQID", "image/png", { info: { width: 1, height: 1 } }), { filename: "a.png" }),
-        Message.media(Media.url("https://example.test/b.pdf", { mediaType: "application/pdf", expiresAt: 7 })),
+        MediaPart.make(Media.base64("AQID", "image/png", { info: { width: 1, height: 1 } }), { filename: "a.png" }),
+        MediaPart.make(Media.url("https://example.test/b.pdf", { mediaType: "application/pdf", expiresAt: 7 })),
       ])
       const json = Schema.encodeSync(codec)(message)
       expect(json).not.toContain("null")
@@ -309,5 +309,32 @@ describe("Media", () => {
       const missing = yield* Media.file(`${dir}/missing.png`).pipe(Effect.flip)
       expect(missing.reason._tag).toBe("InvalidRequest")
     }).pipe(Effect.provide(NodeFileSystem.layer), Effect.provide(scriptedResponses(["unused"]))),
+  )
+
+  it.effect("streams a URL download into place and leaves an existing file alone when the download fails", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const dir = yield* fs.makeTempDirectoryScoped()
+      const target = `${dir}/clip.mp4`
+
+      yield* Media.write(Media.url("https://cdn.example.test/ok.mp4"), target)
+      expect(yield* fs.readFile(target)).toEqual(Uint8Array.from([7, 8, 9]))
+
+      const error = yield* Media.write(Media.url("https://cdn.example.test/expired.mp4"), target).pipe(Effect.flip)
+      expect(error.reason.http?.status).toBe(404)
+      expect(yield* fs.readFile(target)).toEqual(Uint8Array.from([7, 8, 9]))
+      expect(yield* fs.readDirectory(dir)).toEqual(["clip.mp4"])
+    }).pipe(
+      Effect.provide(NodeFileSystem.layer),
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.succeed(
+            input.request.url.endsWith("/ok.mp4")
+              ? input.respond(Uint8Array.from([7, 8, 9]), { headers: { "content-type": "video/mp4" } })
+              : input.respond("file expired", { status: 404 }),
+          ),
+        ),
+      ),
+    ),
   )
 })

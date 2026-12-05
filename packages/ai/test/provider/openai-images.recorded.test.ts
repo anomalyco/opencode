@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
 import { ai, ImageEvent, Media } from "../../src/effect.js"
-import { OpenAI } from "../../src/providers.js"
+import { OpenAI } from "../../src/providers/openai.js"
 import { dimensions } from "../lib/image.js"
 import { recordedTests } from "../recorded-test.js"
 
-const model = OpenAI.configure({
+const model = OpenAI.openai({
   apiKey: process.env.OPENAI_API_KEY ?? "fixture",
-}).image("gpt-image-1-mini")
+}).model("gpt-image-1-mini", { api: "openai-images" })
 
 const recorded = recordedTests({
   prefix: "openai-images",
@@ -23,7 +23,7 @@ describe("OpenAI Images recorded", () => {
         model,
         prompt: "A simple flat black circle centered on a plain white background.",
         aspect: "1:1",
-        providerOptions: { outputFormat: "jpeg", quality: "low", outputCompression: 10 },
+        native: { outputFormat: "jpeg", quality: "low", outputCompression: 10 },
       })
 
       expect(response.images).toHaveLength(1)
@@ -54,7 +54,7 @@ describe("OpenAI Images recorded", () => {
               "image/jpeg",
             ),
           ],
-          providerOptions: { size: "1024x1024", outputFormat: "jpeg", quality: "low", outputCompression: 10 },
+          native: { size: "1024x1024", outputFormat: "jpeg", quality: "low", outputCompression: 10 },
         })
 
         expect(response.images[0].mediaType).toBe("image/jpeg")
@@ -71,18 +71,22 @@ describe("OpenAI Images recorded", () => {
             prompt: "A simple flat black circle centered on a plain white background.",
             aspect: "1:1",
             resolution: "1K",
-            providerOptions: { outputFormat: "jpeg", quality: "low", outputCompression: 10, partialImages: 1 },
+            native: { outputFormat: "jpeg", quality: "low", outputCompression: 10, partialImages: 1 },
           })
           .pipe(Stream.runCollect),
       )
 
       expect(events.map((event) => event.type)).toEqual(["image-partial", "image", "finish"])
-      const image = events.find(ImageEvent.is.image)
+      const image = events.find((event) => event.type === "image")
       expect(image?.image.mediaType).toBe("image/jpeg")
       expect(image?.image.info).toEqual({ format: "jpeg", width: 1024, height: 1024 })
       expect(dimensions(yield* image!.image.bytes())).toEqual({ width: 1024, height: 1024 })
-      const finish = events.find(ImageEvent.is.finish)
-      expect(finish?.usage).toMatchObject({ type: "tokens" })
+      const finish = events.find((event) => event.type === "finish")
+      expect(finish?.usage).toMatchObject({
+        inputTokens: expect.any(Number),
+        outputTokens: expect.any(Number),
+        image: { output: { tokens: expect.any(Number) } },
+      })
       expect(finish?.providerMetadata).toEqual({
         openai: { outputFormat: "jpeg", size: "1024x1024", quality: "low", background: "opaque" },
       })

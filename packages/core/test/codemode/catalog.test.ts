@@ -94,17 +94,25 @@ describe("CodeModeCatalog.summarize", () => {
   })
 
   test("retains only the rendered portion of inline descriptions", () => {
-    const catalog = CodeModeCatalog.summarize({
-      tools: [entry("alpha.one", `Summary\n${"detail".repeat(10_000)}`)],
-    })
+    const catalog = CodeModeCatalog.summarize(
+      { tools: [entry("alpha.one", `Summary\n${"detail".repeat(10_000)}`)] },
+      { budget: Infinity },
+    )
     expect(catalog.namespaces[0]?.entries[0]?.line).toEndWith("// Summary")
   })
 
-  test("limits inline descriptions to 120 characters", () => {
-    const catalog = CodeModeCatalog.summarize({ tools: [entry("alpha.one", "x".repeat(121))] })
-    const description = catalog.namespaces[0]?.entries[0]?.line.split(" // ")[1]
-    expect(description).toHaveLength(120)
+  test("limits inline descriptions to 2,000 characters", () => {
+    const listing = CodeModeCatalog.lookup({ tools: [entry("alpha.one", "x".repeat(2_001))] })
+    const description = listing("alpha.one")?.line.split(" // ")[1]
+    expect(description).toHaveLength(2_000)
     expect(description).toEndWith("...")
+  })
+
+  test("shows pinned tools' full descriptions", () => {
+    const tool = entry("alpha.one", `Summary  \n\n  indented ${"x".repeat(2_001)}\nLast\n`, undefined, true)
+    expect(CodeModeCatalog.summarize({ tools: [tool] }, { budget: 0 }).namespaces[0]?.entries[0]?.line).toBe(
+      `  - ${tool.signature} // Summary\n    //\n    //   indented ${"x".repeat(2_001)}\n    // Last`,
+    )
   })
 
   test("always retains namespace descriptions and charges them before tool listings", () => {
@@ -129,28 +137,150 @@ describe("CodeModeCatalog.summarize", () => {
     expect(catalog.namespaces[0]?.entries.map((item) => item.path)).toEqual(["alpha.a"])
   })
 
-  test("renders only the signatures it selects, and the next one it tries", () => {
-    const rendered = new Set<string>()
-    const tools = Array.from({ length: 500 }, (_, index): CodeModeCatalog.Tool => {
-      const path = `bulk.tool${String(index).padStart(3, "0")}`
-      return {
-        type: "tool",
-        name: path,
-        description: path,
-        get signature() {
-          rendered.add(path)
-          return `tools.${path}({ q: string }): Promise<string>`
-        },
-      }
-    })
-    const catalog = CodeModeCatalog.summarize({ tools }, { budget: 100 })
-    expect(rendered.size).toBe(shown(catalog) + 1)
+  test("does not render signatures that cannot fit in the remaining budget", () => {
+    const makeTools = (rendered: Set<string>) =>
+      Array.from({ length: 500 }, (_, index): CodeModeCatalog.Tool => {
+        const path = `bulk.tool${String(index).padStart(3, "0")}`
+        return {
+          type: "tool",
+          name: path,
+          description: path,
+          get signature() {
+            rendered.add(path)
+            return `tools.${path}({ q: string }): Promise<string>`
+          },
+        }
+      })
+
+    const renderedPartial = new Set<string>()
+    const partial = CodeModeCatalog.summarize({ tools: makeTools(renderedPartial) }, { budget: 100 })
+    expect(renderedPartial.size).toBe(shown(partial))
+
+    const renderedZero = new Set<string>()
+    const zero = CodeModeCatalog.summarize({ tools: makeTools(renderedZero) }, { budget: 0 })
+    expect(shown(zero)).toBe(0)
+    expect(renderedZero.size).toBe(0)
+  })
+
+  test("skips an oversized candidate and keeps selecting later fitting tools", () => {
+    const first = entry("alpha.a", "First")
+    const second = entry("alpha.b", "Second")
+    const huge = entry("alpha.c", "Huge", `tools.alpha.c({\n  ${"long".repeat(80)}: string,\n}): Promise<string>`)
+    const last = entry("alpha.d", "Last")
+    const tools = [first, second, huge, last]
+    const find = CodeModeCatalog.lookup({ tools })
+    const headerCost = CodeModeCatalog.cost(
+      CodeModeCatalog.namespaceLine({
+        name: "alpha",
+        tools: tools.map((tool) => tool.name),
+        entries: [],
+      }),
+    )
+    const budget =
+      headerCost +
+      CodeModeCatalog.cost(find("alpha.a")!.line) +
+      CodeModeCatalog.cost(find("alpha.b")!.line) +
+      CodeModeCatalog.cost(find("alpha.d")!.line)
+
+    const catalog = CodeModeCatalog.summarize({ tools }, { budget })
+    expect(catalog.namespaces[0]?.entries.map((item) => item.path)).toEqual(["alpha.a", "alpha.b", "alpha.d"])
+    expect(find("alpha.c")?.line).toBe(`  - ${huge.signature} // Huge`)
+  })
+
+  test("does not let a huge first candidate hide later small tools", () => {
+    const huge = entry("alpha.a", "Huge", `tools.alpha.a({\n  ${"long".repeat(80)}: string,\n}): Promise<string>`)
+    const second = entry("alpha.b", "Second")
+    const third = entry("alpha.c", "Third")
+    const tools = [huge, second, third]
+    const find = CodeModeCatalog.lookup({ tools })
+    const headerCost = CodeModeCatalog.cost(
+      CodeModeCatalog.namespaceLine({
+        name: "alpha",
+        tools: tools.map((tool) => tool.name),
+        entries: [],
+      }),
+    )
+    const budget =
+      headerCost + CodeModeCatalog.cost(find("alpha.b")!.line) + CodeModeCatalog.cost(find("alpha.c")!.line)
+
+    const catalog = CodeModeCatalog.summarize({ tools }, { budget })
+    expect(catalog.namespaces[0]?.entries.map((item) => item.path)).toEqual(["alpha.b", "alpha.c"])
+  })
+
+  test("skips a tool larger than the whole budget without looping or making remaining negative", () => {
+    const huge = entry("alpha.a", "Huge", `tools.alpha.a({\n  ${"long".repeat(200)}: string,\n}): Promise<string>`)
+    const small = entry("alpha.b", "Small")
+    const budget = 50
+    const find = CodeModeCatalog.lookup({ tools: [huge, small] })
+    expect(CodeModeCatalog.cost(find("alpha.a")!.line)).toBeGreaterThan(budget)
+
+    const onlyHuge = CodeModeCatalog.summarize({ tools: [huge] }, { budget })
+    expect(onlyHuge.total).toBe(1)
+    expect(onlyHuge.namespaces[0]?.entries).toEqual([])
+
+    const mixed = CodeModeCatalog.summarize({ tools: [huge, small] }, { budget })
+    const namespace = mixed.namespaces[0]!
+    expect(namespace.entries.map((item) => item.path)).toEqual(["alpha.b"])
+    const spent =
+      CodeModeCatalog.cost(CodeModeCatalog.namespaceLine({ ...namespace, entries: [] })) +
+      namespace.entries.reduce((total, item) => total + CodeModeCatalog.cost(item.line), 0)
+    expect(spent).toBeLessThanOrEqual(budget)
+  })
+
+  test("keeps round-robin selection across namespaces when one hits an oversized candidate", () => {
+    const alphaFirst = entry("alpha.a", "Small")
+    const alphaHuge = entry("alpha.b", "Huge", `tools.alpha.b({\n  ${"long".repeat(80)}: string,\n}): Promise<string>`)
+    const alphaLast = entry("alpha.c", "Small")
+    const betaFirst = entry("beta.a", "Small")
+    const betaSecond = entry("beta.b", "Small")
+    const betaThird = entry("beta.c", "Small")
+    const tools = [alphaFirst, alphaHuge, alphaLast, betaFirst, betaSecond, betaThird]
+    const find = CodeModeCatalog.lookup({ tools })
+    const headerCost = [
+      { name: "alpha", tools: ["alpha.a", "alpha.b", "alpha.c"], entries: [] },
+      { name: "beta", tools: ["beta.a", "beta.b", "beta.c"], entries: [] },
+    ].reduce((total, namespace) => total + CodeModeCatalog.cost(CodeModeCatalog.namespaceLine(namespace)), 0)
+    const smallCost = CodeModeCatalog.cost(find("alpha.a")!.line)
+
+    // Round 1 selects alpha.a and beta.a; round 2 skips alpha.b and selects beta.b.
+    const threeSmall = CodeModeCatalog.summarize({ tools }, { budget: headerCost + smallCost * 3 })
+    expect(threeSmall.namespaces.map((namespace) => namespace.entries.map((item) => item.path))).toEqual([
+      ["alpha.a"],
+      ["beta.a", "beta.b"],
+    ])
+
+    // Round 3 returns to alpha and selects alpha.c before beta.c.
+    const fourSmall = CodeModeCatalog.summarize({ tools }, { budget: headerCost + smallCost * 4 })
+    expect(fourSmall.namespaces.map((namespace) => namespace.entries.map((item) => item.path))).toEqual([
+      ["alpha.a", "alpha.c"],
+      ["beta.a", "beta.b"],
+    ])
   })
 })
 
 describe("CodeModeInstructions.render", () => {
+  test("lists only namespaces and pinned tools by default", () => {
+    const pinned = entry("notes.read", "Read a note", undefined, true)
+    const instructions = render([lookup, pinned, entry("notes.write", "Write a note")])
+    expect(instructions).toContain("- notes (2 tools, 1 shown)")
+    expect(instructions).toContain(`  - ${pinned.signature} // Read a note`)
+    expect(instructions).not.toContain("tools.notes.write(")
+    expect(instructions).toContain("- orders (1 tool, none shown)")
+    expect(instructions).not.toContain("tools.orders.lookup(")
+    expect(instructions).toContain("The catalog is partial.")
+    expect(instructions).toContain("- search(query: string | {")
+  })
+
+  test("treats a catalog of only pinned tools as complete by default", () => {
+    const pinned = entry("notes.read", "Read a note", undefined, true)
+    const instructions = render([pinned])
+    expect(instructions).toContain("- notes (1 tool)\n")
+    expect(instructions).toContain("The catalog is complete. Do not guess tool names.")
+    expect(instructions).not.toContain("search")
+  })
+
   test("inlines complete catalogs without search guidance", () => {
-    const instructions = render([lookup])
+    const instructions = render([lookup], Infinity)
     expect(instructions).toContain("## Code Mode tools (call only inside `execute`)")
     expect(instructions).toContain("- orders (1 tool)")
     expect(instructions).toContain(`  - ${lookup.signature} // Look up an order by ID`)
@@ -171,7 +301,7 @@ describe("CodeModeInstructions.render", () => {
     expect(partial).toContain(
       "The catalog is partial. Before calling a tool that is not listed below, find it with the global `search(...)` function. Do not guess tool names.",
     )
-    expect(partial).toContain("- search({")
+    expect(partial).toContain("- search(query: string | {")
     expect(partial).toContain("  /** @integer @exclusiveMinimum 0 */\n  limit?: number,")
     expect(partial).toContain("  /** @integer @minimum 0 */\n  offset?: number,")
     expect(partial).not.toContain("tools.orders.lookup(input:")
@@ -225,7 +355,7 @@ describe("CodeModeInstructions.update", () => {
     const changed = { ...echo, signature: "tools.notes.echo({\n  text: string,\n}): Promise<string>" }
     const added = entry("notes.list", "List notes")
     const unchanged = Array.from({ length: 5 }, (_, index) => entry(`stable.tool${index}`, `Stable ${index}`))
-    const text = update([echo, lookup, ...unchanged], [changed, added, ...unchanged])
+    const text = update([echo, lookup, ...unchanged], [changed, added, ...unchanged], Infinity)
     expect(text).toBe(
       [
         "The Code Mode tool catalog has changed.",
@@ -248,6 +378,7 @@ describe("CodeModeInstructions.update", () => {
     const text = update(
       [{ type: "namespace", name: "notes", description: "Old description", tools: [echo] }],
       [{ type: "namespace", name: "notes", description: "New description", tools: [echo] }],
+      Infinity,
     )
     expect(text).toContain("New tools are available:\n- notes (1 tool) // New description")
     expect(text).not.toContain("Old description")
@@ -261,6 +392,36 @@ describe("CodeModeInstructions.update", () => {
     expect(update([echo], [{ ...echo, pinned: true }])).toBeUndefined()
   })
 
+  test("uses the summary selection for new namespaces without adding signatures or a search hint", () => {
+    const stable = entry("stable.keep", "Keep")
+    const added = Array.from({ length: 5 }, (_, index) => entry(`browser.tool${index}`, `Tool ${index}`))
+    const current = [stable, ...added]
+    const summary = CodeModeCatalog.summarize({ tools: current }, { budget: 0 })
+    expect(summary.namespaces.every((namespace) => namespace.entries.length === 0)).toBe(true)
+
+    const text = update([stable], current, 0)
+    expect(text).toBe(
+      ["The Code Mode tool catalog has changed.", "New tools are available:\n- browser (5 tools, none shown)"].join(
+        "\n\n",
+      ),
+    )
+  })
+
+  test("includes pinned entries for new namespaces beyond the update budget", () => {
+    const stable = entry("stable.keep", "Keep")
+    const pinned = entry(
+      "notes.pinned",
+      "Pinned",
+      `tools.notes.pinned({\n  ${"long".repeat(2_000)}: string,\n}): Promise<string>`,
+      true,
+    )
+
+    const text = update([stable], [stable, pinned], 0)
+    expect(text).toContain("- notes (1 tool)")
+    expect(text).toContain(`  - ${pinned.signature} // Pinned`)
+    expect(text).not.toContain("none shown")
+  })
+
   test("shows a new tool's signature even when the catalog would not", () => {
     const alpha = Array.from({ length: 10 }, (_, index) => entry(`alpha.tool${index}`, `Tool ${index}`))
     expect(update(alpha, [...alpha, entry("alpha.tool10", "Tool 10")], 0)).toContain(
@@ -270,19 +431,33 @@ describe("CodeModeInstructions.update", () => {
 
   test("counts new tools past the update budget", () => {
     const bulk = Array.from({ length: 300 }, (_, index) => entry(`bulk.tool${index}`, `Tool ${index}`))
-    expect(update([bulk[0]!], bulk)).toMatch(/ {2}- \d+ more; search for them\n/)
+    expect(update([bulk[0]!], bulk, 2_000)).toMatch(/ {2}- \d+ more; search for them\n/)
+    const listings = CodeModeCatalog.summarize({ tools: bulk }, { budget: Infinity }).namespaces[0]!.entries.filter(
+      (item) => item.path !== "bulk.tool0",
+    )
+    const fits = listings.findIndex(
+      (_, index) =>
+        listings.slice(0, index + 1).reduce((total, item) => total + CodeModeCatalog.cost(item.line), 0) > 1_000,
+    )
+    expect(update([bulk[0]!], bulk, 2_000)).toContain(
+      [
+        "New tools are available in addition to those previously listed:",
+        ...listings.slice(0, fits).map((item) => item.line),
+        `  - ${listings.length - fits} more; search for them`,
+      ].join("\n"),
+    )
   })
 
   test("shows a changed signature the model was shown even when the tool is no longer shown", () => {
     const before = Array.from({ length: 200 }, (_, index) => entry(`ns.tool${String(index).padStart(3, "0")}`, "Tool"))
-    const last = CodeModeCatalog.summarize({ tools: before }).namespaces[0]!.entries.at(-1)!.path
+    const last = CodeModeCatalog.summarize({ tools: before }, { budget: 2_000 }).namespaces[0]!.entries.at(-1)!.path
     const signature = `tools.${last}({\n  key: string,\n}): Promise<string>`
     // An arriving namespace takes the room the tool was shown in, in the same step its signature changes.
     const arriving = Array.from({ length: 40 }, (_, index) => entry(`aa.tool${index}`, "Tool"))
     const after = [...arriving, ...before.map((tool) => (tool.name === last ? { ...tool, signature } : tool))]
-    const current = CodeModeCatalog.summarize({ tools: after }).namespaces.find((namespace) => namespace.name === "ns")
+    const current = CodeModeCatalog.summarize({ tools: after }, { budget: 2_000 }).namespaces.find((namespace) => namespace.name === "ns")
     expect(current?.entries.map((item) => item.path)).not.toContain(last)
-    expect(update(before, after)).toContain(
+    expect(update(before, after, 2_000)).toContain(
       `Changed tool listings supersede the previously listed ones:\n  - ${signature} // Tool`,
     )
   })
@@ -293,7 +468,7 @@ describe("CodeModeInstructions.update", () => {
     const wide = Array.from({ length: 30 }, (_, index) =>
       entry(`wide.tool${index}`, `Tool ${index}`, signature(`tool${index}`)),
     )
-    const text = update([echo], [echo, ...wide])!
+    const text = update([echo], [echo, ...wide], Infinity)!
     expect(CodeModeCatalog.cost(text)).toBeGreaterThan(1_000)
     expect(text).toContain("- wide (30 tools)\n")
     expect(text).not.toContain("search")
@@ -301,12 +476,12 @@ describe("CodeModeInstructions.update", () => {
 
   test("introduces search once, when the catalog stops listing every tool", () => {
     const wide = Array.from({ length: 200 }, (_, index) => entry(`bulk.tool${index}`, `Tool ${index}`))
-    const text = update([echo], [echo, ...wide])
+    const text = update([echo], [echo, ...wide], 2_000)
     expect(text).toStartWith("The Code Mode tool catalog has changed.\n\nNew tools are available:\n- bulk (200 tools")
     expect(text).toContain("You can also look up tools that aren't listed with the global `search(...)` function")
-    expect(text).toContain("- search({")
-    expect(update([echo, ...wide], [echo, ...wide, entry("bulk.more", "More")])).not.toContain("search(")
-    expect(update([echo, ...wide], [echo])).not.toContain("search(")
+    expect(text).toContain("- search(query: string | {")
+    expect(update([echo, ...wide], [echo, ...wide, entry("bulk.more", "More")], 2_000)).not.toContain("search(")
+    expect(update([echo, ...wide], [echo], 2_000)).not.toContain("search(")
   })
 
   test("falls back to full replacement when the delta is larger than the catalog", () => {
