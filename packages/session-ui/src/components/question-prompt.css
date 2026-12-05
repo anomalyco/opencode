@@ -89,6 +89,7 @@
     font-weight: 530;
     line-height: var(--line-height-compact);
     color: var(--v2-text-text-base);
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
     -webkit-user-select: text;
     user-select: text;

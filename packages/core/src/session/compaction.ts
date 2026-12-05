@@ -1,20 +1,18 @@
 export * as SessionCompaction from "./compaction.js"
 
 import {
+  AI,
   ai,
   AIError,
   type ContentPart,
   InvalidProviderOutputError,
-  isContextOverflowFailure,
-  LLMClient,
-  LLMEvent,
   type LLMRequest,
   Message,
   type ToolEntry,
   UnknownProviderError,
   type Usage,
 } from "@opencode/ai/effect"
-import type { StreamOptions } from "@opencode/ai/route"
+import type { StreamOptions } from "@opencode/ai/internal"
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
 import type { SessionError } from "@opencode/schema/session-error"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -22,7 +20,7 @@ import { Cause, Clock, Context, DateTime, Effect, Exit, Fiber, Layer, Result, Sc
 import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
-import { llmClient } from "../effect/app-node-platform.js"
+import { aiClient } from "../effect/app-node-platform.js"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { Model } from "../model.js"
@@ -260,7 +258,7 @@ export const layer = Layer.effect(
     const bus = yield* Bus.Service
     const flags = yield* Flag.Service
     const jobs = yield* Job.Service
-    const llm = yield* LLMClient.Service
+    const llm = yield* AI.Service
     const catalog = yield* Model.Service
     const models = yield* SessionRunnerModel.Service
     const db = (yield* Database.Service).db
@@ -626,7 +624,7 @@ export const layer = Layer.effect(
             .compact(request, { mechanism: "endpoint", http: prepared.options.http })
             .pipe(Effect.flatMap((response) => toResult(response.replacement, response.usage)))
         }
-        return unsupported(`Native compaction is not supported for ${request.model.provider}/${request.model.route.id}`)
+        return unsupported(`Native compaction is not supported for ${request.model.provider}/${request.model.api.name}`)
       }
 
       return yield* deliver(trigger, prepared, budget, send)
@@ -703,14 +701,14 @@ export const layer = Layer.effect(
         const cause = attempt.failure
         if (!(cause instanceof AIError)) return yield* Effect.fail(cause)
         const error = toSessionError(cause)
-        const tooLarge = cause.reason._tag === "InvalidRequest" && cause.reason.classification === "payload-too-large"
+        const tooLarge = cause.details.kind === "payload-too-large"
 
         if (tooLarge && (request === prepared.request || request === shrink.history)) {
           asText = true
           continue
         }
 
-        if (tooLarge || isContextOverflowFailure(cause)) {
+        if (tooLarge || cause.details.kind === "context-overflow") {
           const step = SHRINK_STEPS[rejections]
           if (step === undefined) return yield* Effect.fail<Failure>({ error })
           rejected ??= size ? total(size) : estimateRequest(request)
@@ -729,7 +727,7 @@ export const layer = Layer.effect(
           agent: context.agent.id,
           model: context.model.ref,
           hook: prepared.retry,
-          retry: SessionRunnerRetry.isRetryable(cause),
+          retry: cause.isRetryable,
         })
         if (!decision.retry) return yield* Effect.fail<Failure>({ error })
         yield* Effect.sleep(decision.delay)
@@ -831,13 +829,13 @@ export const layer = Layer.effect(
         Stream.runFoldEffect(
           (): Streamed => ({ text: "" }),
           (streamed, event): Effect.Effect<Streamed, AIError | Failure> => {
-            if (LLMEvent.is.textDelta(event)) {
+            if (event.type === "text-delta") {
               const next = { ...streamed, text: streamed.text + event.text }
               if (background) return Effect.succeed(next)
               return bus.publish(SessionEvent.Compaction.Delta, { sessionID, text: event.text }).pipe(Effect.as(next))
             }
 
-            if (!LLMEvent.is.finish(event)) return Effect.succeed(streamed)
+            if (event.type !== "finish") return Effect.succeed(streamed)
             return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
               Effect.andThen((): Effect.Effect<Streamed, AIError | Failure> => {
                 switch (event.reason) {
@@ -1006,7 +1004,7 @@ export const node = makeLocationNode({
     Database.node,
     Flag.node,
     Job.node,
-    llmClient,
+    aiClient,
     Model.node,
     SessionModelRequest.node,
     SessionRunnerModel.node,

@@ -133,6 +133,7 @@ traduce. Consulta las [URL base](/console/harnesses#base-urls) para el conjunto 
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Tinsel Alpha Free           | tinsel-alpha-free           | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free         | seaglass-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -294,6 +295,7 @@ Console cobra por uso. Los precios se indican **por 1M de tokens**, salvo cuando
 | Modelo                              | Entrada         | Salida            | Lectura en caché   | Escritura en caché |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------------ |
 | Big Pickle                          | Gratis          | Gratis            | Gratis             | -                  |
+| Tinsel Alpha Free                   | Gratis          | Gratis            | Gratis             | -                  |
 | Tidepool Alpha Free                 | Gratis          | Gratis            | Gratis             | -                  |
 | Seaglass Alpha Free                 | Gratis          | Gratis            | Gratis             | -                  |
 | Iceman Free                         | Gratis          | Gratis            | Gratis             | -                  |
@@ -344,8 +346,8 @@ Console cobra por uso. Los precios se indican **por 1M de tokens**, salvo cuando
 | Claude Haiku 5.5 (> 100K tokens)    | $0.50           | $2.50             | $0.05              | $0.625             |
 | Claude Haiku 4.5                    | $1.00           | $5.00             | $0.10              | $1.25              |
 | Gemini 4 Neon                       | $3.00           | $15.00            | $0.15              | -                  |
-| Gemini 4 Carbon (50% de descuento)  | ~~$4.00~~ $2.00 | ~~$20.00~~ $10.00 | ~~$0.20~~ $0.10    | -                  |
-| Gemini 4 Argon (50% de descuento)   | ~~$4.00~~ $2.00 | ~~$20.00~~ $10.00 | ~~$0.20~~ $0.10    | -                  |
+| Gemini 4 Carbon                     | $4.00           | $20.00            | $0.20              | -                  |
+| Gemini 4 Argon                      | $4.00           | $20.00            | $0.20              | -                  |
 | Gemini 4 Hydrogen                   | $1.50           | $7.50             | $0.075             | -                  |
 | Gemini 3.8 Flash (50% de descuento) | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75   | ~~$0.15~~ $0.075   | -                  |
 | Gemini 3.7 Flash (50% de descuento) | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75   | ~~$0.15~~ $0.075   | -                  |
@@ -404,8 +406,6 @@ Console cobra por uso. Los precios se indican **por 1M de tokens**, salvo cuando
 
 </div>
 
-**Gemini 4 Carbon y Gemini 4 Argon:** el descuento del 50% se aplica hasta el 30 de noviembre de 2026.
-
 **Gemini 3.8 Flash, Gemini 3.7 Flash y Gemini 3.6 Flash:** el descuento del 50% se aplica hasta el 31 de diciembre de 2026.
 
 Puede que veas [modelos de bajo costo](/models), como Haiku, Nano o Flash, en tu historial de uso. OpenCode usa estos
@@ -449,6 +449,7 @@ Los modelos de embedding solo cobran por tokens de entrada. Los precios son **po
 - Nemotron 3.5 Lightning Free está disponible en OpenCode por tiempo limitado. El equipo aprovecha este tiempo para recopilar comentarios y mejorar el modelo.
 - Nemotron 3.5 Super VL Free está disponible en OpenCode por tiempo limitado. El equipo aprovecha este tiempo para recopilar comentarios y mejorar el modelo.
 - Big Pickle es un modelo stealth que es gratis en OpenCode por tiempo limitado. El equipo aprovecha este tiempo para recopilar comentarios y mejorar el modelo.
+- Tinsel Alpha Free es un modelo stealth que es gratis en OpenCode por tiempo limitado. El equipo aprovecha este tiempo para recopilar comentarios y mejorar el modelo. Solo está disponible en ciertas regiones.
 - Tidepool Alpha Free es un modelo stealth que es gratis en OpenCode por tiempo limitado. El equipo aprovecha este tiempo para recopilar comentarios y mejorar el modelo.
 - Seaglass Alpha Free es un modelo stealth que es gratis en OpenCode por tiempo limitado. El equipo aprovecha este tiempo para recopilar comentarios y mejorar el modelo.
 - Iceman Free es un modelo stealth que es gratis en OpenCode por tiempo limitado. El equipo aprovecha este tiempo para recopilar comentarios y mejorar el modelo.
@@ -501,6 +502,7 @@ los [presupuestos](/console/budgets) limitan el gasto mensual del espacio de tra
 Todos nuestros modelos están alojados en Estados Unidos y la UE. Nuestros proveedores siguen una política de retención cero y no usan tus datos para entrenar modelos, con las siguientes excepciones:
 
 - Big Pickle: durante su periodo gratis, los datos recopilados pueden usarse para mejorar el modelo.
+- Tinsel Alpha Free: Los datos no se usan para entrenar modelos. Los datos se conservan durante 30 días.
 - Tidepool Alpha Free: durante su periodo gratis, los datos recopilados se conservan y se usan para mejorar el modelo.
 - Seaglass Alpha Free: durante su periodo gratis, los datos recopilados se conservan y se usan para mejorar el modelo.
 - Iceman Free: durante su periodo gratis, los datos recopilados se conservan y se usan para mejorar el modelo.

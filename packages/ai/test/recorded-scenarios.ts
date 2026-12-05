@@ -5,12 +5,11 @@ import {
   type AssistantMessage,
   type FinishReason,
   type LanguageModel,
-  type LLM,
-  LLMEvent,
+  type LLMRequestInput,
+  StreamEvent,
   type LLMRequest,
   Media,
   Message,
-  ToolChoice,
   ToolDefinition,
 } from "../src/effect.js"
 import { LLMResponse } from "../src/schema/index.js"
@@ -87,22 +86,22 @@ const restroomImage = () =>
 export const runWeatherToolLoop = (request: LLMRequest) =>
   ai.loop({ ...request, tools: [weatherRuntimeTool] }).pipe(Stream.runCollect)
 
-export const expectFinish = (events: ReadonlyArray<LLMEvent>, reason: FinishReason) =>
+export const expectFinish = (events: ReadonlyArray<StreamEvent>, reason: FinishReason) =>
   expect(events.at(-1)).toMatchObject({ type: "finish", reason: reason })
 
-export const expectWeatherToolLoop = (events: ReadonlyArray<LLMEvent>) => {
-  const finishes = events.filter(LLMEvent.is.finish)
+export const expectWeatherToolLoop = (events: ReadonlyArray<StreamEvent>) => {
+  const finishes = events.filter((event) => event.type === "finish")
   expect(finishes).toHaveLength(1)
   expect(finishes[0]?.reason).toBe("stop")
 
-  const stepFinishes = events.filter(LLMEvent.is.stepFinish)
+  const stepFinishes = events.filter((event) => event.type === "step-finish")
   expect(stepFinishes.map((event) => event.reason)).toEqual(["tool-calls", "stop"])
 
-  const toolCalls = events.filter(LLMEvent.is.toolCall)
+  const toolCalls = events.filter((event) => event.type === "tool-call")
   expect(toolCalls).toHaveLength(1)
   expect(toolCalls[0]).toMatchObject({ type: "tool-call", name: weatherToolName, input: { city: "Paris" } })
 
-  const toolResults = events.filter(LLMEvent.is.toolResult)
+  const toolResults = events.filter((event) => event.type === "tool-result")
   expect(toolResults).toHaveLength(1)
   expect(toolResults[0]).toMatchObject({
     type: "tool-result",
@@ -115,7 +114,7 @@ export const expectWeatherToolLoop = (events: ReadonlyArray<LLMEvent>) => {
   expect(output.trim().length).toBeGreaterThan(0)
 }
 
-export const expectGoldenWeatherToolLoop = (events: ReadonlyArray<LLMEvent>) => {
+export const expectGoldenWeatherToolLoop = (events: ReadonlyArray<StreamEvent>) => {
   expectWeatherToolLoop(events)
   expect(LLMResponse.text({ events }).trim()).toMatch(/^Paris is sunny\.?$/)
 }
@@ -157,9 +156,9 @@ type AssistantStep = {
   readonly system?: string
   readonly maxTokens?: number
   readonly finish?: FinishReason
-  readonly tools?: LLM.LLMRequestInput["tools"]
-  readonly toolChoice?: LLM.LLMRequestInput["toolChoice"]
-  readonly providerOptions?: LLMRequest["providerOptions"]
+  readonly tools?: LLMRequestInput["tools"]
+  readonly toolChoice?: LLMRequestInput["toolChoice"]
+  readonly native?: LLMRequest["native"]
   readonly assert?: (response: LLMResponse) => void
 }
 type ConversationStep = UserStep | AssistantStep
@@ -178,12 +177,12 @@ const assistant = {
   ): ConversationStep => ({ type: "assistant", toolCall: { name, input }, finish: "tool-calls", ...options }),
   expectEncryptedReasoningText: (
     text: AssistantTextExpectation,
-    options?: Omit<AssistantStep, "type" | "text" | "reasoning" | "toolCall" | "providerOptions">,
+    options?: Omit<AssistantStep, "type" | "text" | "reasoning" | "toolCall" | "native">,
   ): ConversationStep => ({
     type: "assistant",
     text,
     reasoning: "openai-encrypted",
-    providerOptions: encryptedReasoningOptions,
+    native: encryptedReasoningOptions,
     ...options,
   }),
 }
@@ -197,9 +196,11 @@ const assertAssistantText = (actual: string, expected: AssistantTextExpectation)
 }
 
 const assertAssistantToolCall = (response: LLMResponse, expected: NonNullable<AssistantStep["toolCall"]>) => {
-  expect(response.toolCalls).toMatchObject([
-    { type: "tool-call", id: expect.any(String), name: expected.name, input: expected.input },
-  ])
+  // Bun's toMatchObject writes asymmetric matchers such as expect.any(String) into the received object,
+  // which would corrupt the tool call before it is replayed, so check the id separately.
+  expect(response.toolCalls).toHaveLength(1)
+  expect(response.toolCalls[0]?.id).toBeString()
+  expect(response.toolCalls[0]).toMatchObject({ type: "tool-call", name: expected.name, input: expected.input })
 }
 
 // The generated golden scenarios only model one assistant shape at a time:
@@ -209,8 +210,8 @@ const assistantMessageFromResponse = (response: LLMResponse, step: AssistantStep
   const content: Array<AssistantMessage["content"][number]> = []
   if (step.reasoning === "openai-encrypted") {
     const reasoning = response.events.find(
-      (event): event is Extract<LLMEvent, { readonly type: "reasoning-end" }> =>
-        LLMEvent.is.reasoningEnd(event) && typeof event.providerMetadata?.openai?.itemId === "string",
+      (event): event is Extract<StreamEvent, { readonly type: "reasoning-end" }> =>
+        event.type === "reasoning-end" && typeof event.providerMetadata?.openai?.itemId === "string",
     )
     if (!reasoning) throw new Error("OpenAI Responses did not return reasoning metadata")
     expect(reasoning.providerMetadata?.openai?.reasoningEncryptedContent).toEqual(expect.any(String))
@@ -239,7 +240,7 @@ const runGeneratedConversation = (context: GoldenScenarioContext, steps: Readonl
           messages,
           tools: step.tools,
           toolChoice: step.toolChoice,
-          providerOptions: step.providerOptions,
+          native: step.native,
           ...generation(context, step.maxTokens ?? context.maxTokens ?? 80),
         }),
       )
@@ -257,7 +258,7 @@ const runTextScenario = (context: GoldenScenarioContext) =>
     assistant.expectText(/^Hello!?$/, {
       system: "You are concise.",
       maxTokens: context.maxTokens ?? 40,
-      providerOptions: context.model.route.id === "gemini" ? { thinkingConfig: { thinkingBudget: 0 } } : undefined,
+      native: context.model.api.name === "generate-content" ? { thinkingConfig: { thinkingBudget: 0 } } : undefined,
     }),
   ])
 
@@ -270,7 +271,7 @@ const runToolCallScenario = (context: GoldenScenarioContext) =>
       {
         system: "Call tools exactly as requested.",
         tools: [weatherTool],
-        toolChoice: ToolChoice.make(weatherTool),
+        toolChoice: { type: "tool", name: weatherTool.name },
         maxTokens: context.maxTokens ?? 80,
       },
     ),
@@ -339,7 +340,7 @@ const runReasoningScenario = (context: GoldenScenarioContext) =>
     user("Think briefly, then reply exactly with: Hello!"),
     assistant.expectText(/^Hello!?$/, {
       system: "Show concise reasoning when the provider supports visible reasoning summaries.",
-      providerOptions: { reasoningEffort: "low", reasoningSummary: "auto" },
+      native: { reasoningEffort: "low", reasoningSummary: "auto" },
       maxTokens: context.maxTokens ?? 120,
       assert: (response) => expect(response.usage?.reasoningTokens ?? 0).toBeGreaterThan(0),
     }),
@@ -353,7 +354,7 @@ const runReasoningContinuationScenario = (context: GoldenScenarioContext) =>
       maxTokens: context.maxTokens ?? 120,
     }),
     user("Now reply exactly with: Done."),
-    assistant.expectText(/^Done\.?$/, { maxTokens: 40, providerOptions: encryptedReasoningOptions }),
+    assistant.expectText(/^Done\.?$/, { maxTokens: 40, native: encryptedReasoningOptions }),
   ])
 
 const runToolLoopScenario = (context: GoldenScenarioContext) =>
@@ -416,7 +417,7 @@ const pushText = (summary: Array<Record<string, unknown>>, type: "text" | "reaso
   summary.push({ type, value })
 }
 
-export const eventSummary = (events: ReadonlyArray<LLMEvent>) => {
+export const eventSummary = (events: ReadonlyArray<StreamEvent>) => {
   const summary: Array<Record<string, unknown>> = []
   for (const event of events) {
     if (event.type === "text-delta") {

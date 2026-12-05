@@ -1,8 +1,9 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
 import {
   AIError,
-  LLMEvent,
+  StreamEvent,
   type LanguageModelCompatibility,
   type LLMRequest,
   type Capabilities,
@@ -166,7 +167,7 @@ const MARKER = "__ENCRYPTED_REASONING__"
 // ---------------------------------------------------------------------------
 
 const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.providerOptions ?? {})
+  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   const body = yield* OpenAIChat.fromRequest(request, {
     cacheControl: cacheControl(),
     assistant: (source, message) => {
@@ -228,7 +229,7 @@ const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: LLMR
 // Venice normalization around the shared Chat state machine
 // ---------------------------------------------------------------------------
 
-const step = Effect.fn("VeniceChat.step")(function* (state: State, event: typeof Event.Type) {
+const step = Effect.fnUntraced(function* (state: State, event: typeof Event.Type) {
   if (typeof event.error === "string")
     return yield* new AIError({
       reason: classifyProviderFailure({
@@ -303,9 +304,9 @@ const step = Effect.fn("VeniceChat.step")(function* (state: State, event: typeof
   ] as const
 })
 
-const onHalt = Effect.fn("VeniceChat.onHalt")(function* (state: State) {
+const onHalt = Effect.fnUntraced(function* (state: State) {
   const events = yield* OpenAIChat.finishEvents(state.shared)
-  return events.flatMap((event): LLMEvent[] => {
+  return events.flatMap((event): StreamEvent[] => {
     if (
       event.type !== "reasoning-end" &&
       event.type !== "text-end" &&
@@ -324,7 +325,7 @@ const onHalt = Effect.fn("VeniceChat.onHalt")(function* (state: State) {
       },
     }
     if (event.type === "reasoning-end" && state.pending)
-      return [LLMEvent.reasoningDelta({ id: event.id, text: state.pending }), { ...event, providerMetadata }]
+      return [StreamEvent.reasoningDelta({ id: event.id, text: state.pending }), { ...event, providerMetadata }]
     return [{ ...event, providerMetadata }]
   })
 })
@@ -351,6 +352,16 @@ export const protocol = Protocol.make({
     terminal: (event) => event === "[DONE]",
     onHalt,
   },
+})
+
+/** Venice's Chat Completions dialect. */
+export const api = Api.http({
+  name: "chat-completions",
+  kind: "language",
+  protocol,
+  path: OpenAIChat.PATH,
+  framing: OpenAIChat.framing,
+  capabilities,
 })
 
 export * as VeniceChat from "./venice-chat.js"

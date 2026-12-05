@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Media } from "../../src/effect.js"
-import { Google } from "../../src/providers.js"
+import { Google } from "../../src/providers/google.js"
 import { dimensions } from "../lib/image.js"
 import { recordedTests } from "../recorded-test.js"
 
-const model = Google.configure({
+const model = Google.google({
   apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "fixture",
-}).image("gemini-3.1-flash-image")
+}).model("gemini-3.1-flash-image", { api: "google-images" })
 
 const recorded = recordedTests({
   prefix: "google-images",
@@ -27,6 +27,7 @@ describe("Google Images recorded", () => {
 
       expect(response.images).toHaveLength(1)
       expect(response.images[0].mediaType).toMatch(/^image\//)
+      expect(response.usage?.image?.output?.tokens).toBeGreaterThan(0)
       expect((yield* response.images[0].bytes()).length).toBeGreaterThan(0)
     }),
   )

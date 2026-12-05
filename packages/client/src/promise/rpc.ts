@@ -52,7 +52,11 @@ export interface RpcApi<Options = RpcCallOptions> {
 
 export function makeRpc(
   raw: ReturnType<typeof make>,
-  events: { subscribe(options?: Pick<RequestOptions, "signal">): AsyncIterable<EventSubscribeOutput> },
+  events: {
+    subscribe(
+      options?: Pick<RequestOptions, "signal"> & { readonly types?: ReadonlyArray<EventSubscribeOutput["type"]> },
+    ): AsyncIterable<EventSubscribeOutput>
+  },
 ): RpcApi {
   return (definition) => {
     const subscribe = (
@@ -67,7 +71,8 @@ export function makeRpc(
           const signal = options?.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal
           const iterator = (async function* () {
             try {
-              for await (const published of events.subscribe({ signal })) {
+              // Select the RPC type upstream so unrelated events never fill this subscriber's queue.
+              for await (const published of events.subscribe({ signal, types: [type] })) {
                 if (signal.aborted) return
                 if (published.type !== type) continue
                 // SAFETY: The exact RPC type was selected above; Promise contracts require no client-side transform.

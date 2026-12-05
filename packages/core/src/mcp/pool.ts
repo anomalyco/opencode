@@ -56,7 +56,7 @@ export interface Interface {
    * and every later start for that key skips straight to that.
    */
   readonly connection: (input: Input) => McpConnection.Connection
-  /** Prunes expired saved tool listings once for this pool. The caller decides whether resilience is enabled. */
+  /** Prunes expired saved tool listings once for this pool. */
   readonly maintenance: Effect.Effect<void>
   /** Serializes unshared remote endpoint handshakes across Locations on the same host. */
   readonly endpointLoads: KeyedMutex.KeyedMutex<string>
@@ -82,10 +82,7 @@ type LocalKey = Omit<McpConnection.Spec, "name" | "directory" | "target"> & {
   readonly cwd: string
 }
 
-export const key = (input: RemoteKey | LocalKey) => catalogKey(input)
-
-/** A saved catalog may use a local server's tools from another directory as a fallback until its first listing. */
-export const catalogKey = (input: RemoteKey | (Omit<LocalKey, "cwd"> & { readonly cwd?: string })) => {
+export const key = (input: RemoteKey | LocalKey) => {
   const spec = {
     clientInfo: input.clientInfo ?? null,
     skills: input.skills ?? false,
@@ -154,7 +151,7 @@ interface Holder {
   readonly changed: (kind: McpConnection.Kind) => void
 }
 
-type Outcome = "connected" | "private" | McpConnection.Failure
+type Outcome = "connected" | "private" | { readonly failure: McpConnection.Failure; readonly refusal?: "missing" }
 
 interface Slot {
   readonly connection: McpConnection.Connection
@@ -235,17 +232,17 @@ export const layer = Layer.effect(
             connected: Effect.void,
             // A server that answered but refused the pooled handshake, such as one that wants roots, may
             // still accept the Location's own connection; anything unreachable would only fail again.
-            failed: (failure, answered) =>
+            failed: (failure, refusal) =>
               Effect.gen(function* () {
                 detach(key, slot)
-                if (answered) {
+                if (refusal === "answered") {
                   unpoolable.set(key, "refused")
                   yield* Effect.logWarning("mcp pool ignored: server refused the shared connection", {
                     server: spec.name,
                     error: failure.error,
                   })
                 }
-                yield* Deferred.succeed(slot.outcome, answered ? "private" : failure)
+                yield* Deferred.succeed(slot.outcome, refusal === "answered" ? "private" : { failure, refusal })
               }),
             legacy: (version) =>
               Effect.gen(function* () {
@@ -295,7 +292,9 @@ export const layer = Layer.effect(
         Effect.onError((cause) =>
           Effect.suspend(() => {
             detach(key, slot)
-            return Deferred.succeed(slot.outcome, { status: "failed", error: String(Cause.squash(cause)) })
+            return Deferred.succeed(slot.outcome, {
+              failure: { status: "failed", error: String(Cause.squash(cause)) },
+            })
           }),
         ),
       )
@@ -395,9 +394,9 @@ export const layer = Layer.effect(
             yield* clear
             return false
           }
-          if ("status" in outcome) {
+          if ("failure" in outcome) {
             yield* clear
-            yield* input.events.failed(outcome, false)
+            yield* input.events.failed(outcome.failure, outcome.refusal)
             return true
           }
           const raw = outcome.client

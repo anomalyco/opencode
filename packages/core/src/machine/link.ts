@@ -7,7 +7,7 @@ import { Identity } from "./identity.js"
 import { Machine } from "./index.js"
 import { Machines } from "./machines.js"
 import { Noise } from "./noise.js"
-import { FromWorker, Hello, ToWorker } from "./wire.js"
+import { FromWorker, Hello, ToWorker, WORKER_VERSION } from "./wire.js"
 
 // The handshake that opens a link between the home (the OpenCode server) and a machine that connects to it: a worker
 // today, any client later. The side that opens the connection calls `dial`; the home calls `accept`. Both end holding
@@ -68,6 +68,11 @@ const CipherStateSnapshot = Schema.Struct({ key: Schema.Uint8ArrayFromBase64Url,
 export const Resumable = Schema.Struct({
   machine: Environment.ID,
   hello: Hello,
+  /**
+   * The worker key the handshake proved, base64url. Absent in a state saved before it was carried, whose link is still
+   * the one that key proved when it was opened.
+   */
+  key: Schema.optionalKey(Schema.String),
   transport: Schema.Struct({ send: CipherStateSnapshot, receive: CipherStateSnapshot }),
 })
 export type Resumable = typeof Resumable.Type
@@ -80,6 +85,11 @@ export interface ServeOptions {
    * called during the handshake: a link cut before its hello cannot be resumed.
    */
   readonly persist?: (state: Resumable | undefined) => void
+  /**
+   * Called once `hello-refused` has been handed to the carrier, so an endpoint that drops refused handshakes at once
+   * can close gracefully when an authenticated worker's hello was rejected and let the hint reach it.
+   */
+  readonly helloRefused?: () => void
 }
 
 /** The carrier ended: the connection under it closed. */
@@ -217,6 +227,25 @@ const serveWith = Effect.fnUntraced(function* (
   if (parsed._tag === "Rejected") {
     yield* logRefusal(accepted.machine, parsed.reason)
     yield* refused(accepted.machine, parsed.reason)
+    // Tells a worker on another protocol which protocols this home speaks and, when it is the older one, a version it
+    // would serve, so it can update itself. Best effort: the refusal stands whether or not this reaches it.
+    if (parsed.reason.type === "protocol-mismatch") {
+      const sent = yield* toWorker
+        .encode({
+          type: "hello-refused",
+          reason: "protocol-mismatch",
+          minProtocol: PROTOCOL,
+          maxProtocol: PROTOCOL,
+          ...(parsed.reason.worker < parsed.reason.server ? { recommendedVersion: WORKER_VERSION } : {}),
+        })
+        .pipe(
+          Effect.flatMap((bytes) => Frames.write(carrier, accepted.ciphers.send, bytes)),
+          Effect.as(true),
+          Effect.timeout(DEADLINE),
+          Effect.orElseSucceed(() => false),
+        )
+      if (sent) options.helloRefused?.()
+    }
     return yield* new Refused()
   }
   return yield* open(carrier, { ...accepted, hello: parsed.hello }, options)
@@ -228,6 +257,7 @@ const open = Effect.fnUntraced(function* (
   link: {
     readonly machine: Environment.ID
     readonly hello: Hello
+    readonly key?: string
     readonly transport: Noise.Transport
     readonly ciphers: Frames.Ciphers
   },
@@ -240,7 +270,12 @@ const open = Effect.fnUntraced(function* (
     const transport = link.transport.snapshot()
     persist?.(
       Result.isSuccess(transport) && !half.sending && !half.receiving
-        ? { machine: link.machine, hello: link.hello, transport: transport.success }
+        ? {
+            machine: link.machine,
+            hello: link.hello,
+            ...(link.key === undefined ? {} : { key: link.key }),
+            transport: transport.success,
+          }
         : undefined,
     )
   }
@@ -268,7 +303,13 @@ const open = Effect.fnUntraced(function* (
   const frames = yield* Frames.open(carrier, ciphers, workerCodec)
   return {
     machine: link.machine,
-    connection: { hello: link.hello, send: frames.send, messages: frames.messages, describe: carrier.describe },
+    connection: {
+      hello: link.hello,
+      ...(link.key === undefined ? {} : { key: link.key }),
+      send: frames.send,
+      messages: frames.messages,
+      describe: carrier.describe,
+    },
   }
 })
 
@@ -278,7 +319,8 @@ const open = Effect.fnUntraced(function* (
  * Runs `accept`'s handshake, then requires the worker's first message to be a valid hello, all inside the same ten
  * seconds. Returns the machine the handshake proved, which the hello cannot change, and a `Connection` for the driver:
  * the caller serves it with `Machines.connect(machine, connection)` in the scope the link's fibers live in, and closes
- * that scope and the carrier once it returns. Anything else before that is `Refused`, as with `accept`.
+ * that scope and the carrier once it returns. Anything else before that is `Refused`, as with `accept`, except that a
+ * paired worker whose hello fails with a protocol mismatch is sent a best-effort `hello-refused` hint first.
  */
 export const serve = Effect.fn("Link.serve")(function* (
   carrier: Carrier,
@@ -310,7 +352,17 @@ export const resume = Effect.fn("Link.resume")(function* (
     sent: Number(state.transport.send.nonce % BigInt(interval)),
     received: Number(state.transport.receive.nonce % BigInt(interval)),
   })
-  return yield* open(carrier, { machine: state.machine, hello: state.hello, transport, ciphers }, options)
+  return yield* open(
+    carrier,
+    {
+      machine: state.machine,
+      hello: state.hello,
+      ...(state.key === undefined ? {} : { key: state.key }),
+      transport,
+      ciphers,
+    },
+    options,
+  )
 })
 
 /**
@@ -355,7 +407,7 @@ const handshake = Effect.fnUntraced(function* (carrier: Carrier, authenticate: A
   const transport = yield* Effect.fromResult(noise.split())
   const ciphers = Frames.rekeying(transport, fixed.rekeyInterval ?? REKEY_INTERVAL)
   yield* carrier.send(yield* Effect.fromResult(ciphers.send.encrypt(text(toWelcomeName(machine)))))
-  return { machine, transport, ciphers }
+  return { machine, key: Buffer.from(key).toString("base64url"), transport, ciphers }
 })
 
 /**

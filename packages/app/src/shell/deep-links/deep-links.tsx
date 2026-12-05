@@ -8,6 +8,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { usePluginServers } from "@/runtime/plugin/servers"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
+import { showToast } from "@/shell/notifications/toast"
 import { useTabs } from "@/shell/tabs/tabs"
 import {
   INITIAL_DEEP_LINK_STATE,
@@ -18,6 +19,7 @@ import {
   type FolderDeepLink,
 } from "./machine"
 import { promptPreview } from "./prompt-preview"
+import { findSession } from "./session"
 
 /** Opens the `opencode://` links the desktop app receives, for as long as the shell lives. */
 export function useDeepLinks() {
@@ -26,6 +28,7 @@ export function useDeepLinks() {
   const global = useGlobal()
   const tabs = useTabs()
   const dialog = useDialog()
+  const language = useLanguage()
   const pluginServers = usePluginServers()
 
   const own = createMemo(() => servers.list.find(ServerConnection.builtin))
@@ -42,6 +45,7 @@ export function useDeepLinks() {
   })
 
   const machine = { state: INITIAL_DEEP_LINK_STATE }
+  const lifecycle = new AbortController()
 
   const dispatch = (event: DeepLinkEvent) => {
     const next = transitionDeepLinks(machine.state, event)
@@ -74,13 +78,13 @@ export function useDeepLinks() {
     if (!conn) return
     const server = ServerConnection.key(conn)
 
-    opening.last = opening.last.then(() => openLink(server, link))
+    opening.last = opening.last.then(() => openLink(server, link, lifecycle.signal))
     // A tab that failed to open must not stop the links after it.
     opening.last = opening.last.catch((error) => console.error("[deep-links] failed to open", error))
   }
 
-  const openLink = async (own: ServerConnection.Key, link: DeepLink) => {
-    if (link.type === "session") return openSession(own, link.sessionID)
+  const openLink = async (own: ServerConnection.Key, link: DeepLink, signal: AbortSignal) => {
+    if (link.type === "session") return openSession(own, link.sessionID, signal)
     const ctx = untrack(() => global.serverCtx(own))
 
     if (!ctx) return
@@ -94,26 +98,53 @@ export function useDeepLinks() {
     await tabs.newDraft({ server: own, directory: project.worktree }, prompt)
   }
 
-  // The app's own server first, then the others in list order; the first that has the session opens it.
-  const openSession = async (own: ServerConnection.Key, sessionID: string) => {
+  // The app's own server first, then the others, all asked at once; the first in that list that has the session
+  // opens it, and a subagent's session opens under its root session's tab. A lookup that finds nothing, or runs
+  // out of time, says so.
+  const openSession = async (own: ServerConnection.Key, sessionID: string, signal: AbortSignal) => {
     const others = untrack(() => servers.list)
       .map(ServerConnection.key)
       .filter((key) => key !== own)
 
-    for (const key of [own, ...others]) {
-      const api = untrack(() => global.serverCtx(key))?.sdk.api
+    const result = await findSession(
+      {
+        sessionID,
+        servers: [own, ...others],
+        cached: (server, id) => untrack(() => global.serverCtx(server)?.data.session.get(id)),
+        fetch: (server, id, fetchSignal) => {
+          const ctx = untrack(() => global.serverCtx(server))
 
-      if (!api) continue
+          if (!ctx) return Promise.resolve(undefined)
 
-      const found = await api.session.get({ sessionID }).then(
-        () => true,
-        () => false,
-      )
+          return ctx.sdk.api.session.get({ sessionID: id }, { signal: fetchSignal }).then(
+            (session) => {
+              ctx.data.session.remember(session)
 
-      if (found) return tabs.select(tabs.addSessionTab({ server: key, sessionId: sessionID }))
+              return session
+            },
+            () => undefined,
+          )
+        },
+      },
+      signal,
+    )
+
+    // The window went away: nothing to open the tab for, and nothing to tell the user.
+    if (signal.aborted) return
+
+    if (result.status === "not-found") {
+      showToast({ title: language.t("session.error.notFound") })
+
+      return
     }
 
-    console.warn("[deep-links] no server has session", sessionID)
+    const child = result.rootID !== sessionID
+    const route = child ? { routeSessionId: sessionID, routeParentId: result.session.parentID } : {}
+    const tab = tabs.addSessionTab({ server: result.server, sessionId: result.rootID, ...route })
+
+    if (tab.type !== "session") return
+    tabs.rememberSessionRoute(tab, sessionID, result.session.parentID)
+    tabs.select({ ...tab, ...route })
   }
 
   createEffect(() => {
@@ -123,7 +154,10 @@ export function useDeepLinks() {
 
   const stop = platform.onDeepLinks?.((urls) => dispatch({ type: "links.received", urls }))
 
-  if (stop) onCleanup(stop)
+  onCleanup(() => {
+    lifecycle.abort()
+    stop?.()
+  })
 }
 
 function DialogOpenDeepLink(props: { link: FolderDeepLink; onOpen: () => void }) {

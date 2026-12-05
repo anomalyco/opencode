@@ -1,12 +1,12 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message } from "../../src/effect.js"
+import { ai, StreamEvent, Message } from "../../src/effect.js"
 import { Meta } from "../../src/providers/meta.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
-const meta = Meta.configure({ apiKey: process.env.META_API_KEY ?? "fixture" })
+const meta = Meta.meta({ apiKey: process.env.META_API_KEY ?? "fixture" })
 const recorded = recordedTests({
   prefix: "meta-search",
   provider: "meta",
@@ -22,12 +22,12 @@ for (const api of ["responses", "messages"] as const) {
     () =>
       Effect.gen(function* () {
         const request = ai.request({
-          model: meta[api]("muse-spark-1.3"),
+          model: meta.model("muse-spark-1.3", { api }),
           prompt:
             "Use web search to find NASA's page identifying the first person to walk on the Moon. Answer in one sentence with a source citation.",
           tools: [Meta.webSearch()],
           maxTokens: 2048,
-          providerOptions:
+          native:
             api === "responses"
               ? { reasoningEffort: "low", include: ["reasoning.encrypted_content", "web_search_call.results"] }
               : { effort: "low" },
@@ -40,13 +40,13 @@ for (const api of ["responses", "messages"] as const) {
         expect(first.text.toLowerCase()).toContain("armstrong")
         expect(
           first.events.some(
-            (event) => LLMEvent.is.toolCall(event) && event.providerExecuted && event.name === "web_search",
+            (event) => event.type === "tool-call" && event.providerExecuted && event.name === "web_search",
           ),
         ).toBe(true)
         expect(first.finish.reason).toBe("stop")
         if (api === "responses") {
           const results = first.events
-            .filter(LLMEvent.is.toolResult)
+            .filter((event) => event.type === "tool-result")
             .filter((event) => event.providerExecuted && event.name === "web_search")
           expect(results.length).toBeGreaterThan(0)
           expect(structuredClone(results[0]?.result)).toMatchObject({

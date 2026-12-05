@@ -1,7 +1,7 @@
-import { configure } from "@opencode/ai/providers/groq"
+import { groq } from "@opencode/ai/providers/groq"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message, ToolChoice, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { LLMResponse } from "../../src/schema/index.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
@@ -33,14 +33,12 @@ describe("Groq recorded", () => {
     () =>
       Effect.gen(function* () {
         const request = ai.request({
-          model: configure({
+          model: groq({
             apiKey,
-            providerOptions: {
-              includeReasoning: false,
-              reasoningEffort: "low",
-              serviceTier: "on_demand",
-              user: "recorded-test",
-            },
+            includeReasoning: false,
+            reasoningEffort: "low",
+            serviceTier: "on_demand",
+            user: "recorded-test",
           }).model("openai/gpt-oss-20b"),
           prompt: "Reply with exactly one word: hello",
           maxTokens: 512,
@@ -60,7 +58,7 @@ describe("Groq recorded", () => {
         const response = yield* generateResponse(request)
         expect(response.text.toLowerCase().trim()).toBe("hello")
         expect(response.reasoning).toBe("")
-        expect(response.events.some(LLMEvent.is.textDelta)).toBe(true)
+        expect(response.events.some((event) => event.type === "text-delta")).toBe(true)
         expectUsage(response)
       }),
     60_000,
@@ -69,17 +67,13 @@ describe("Groq recorded", () => {
   for (const item of [
     {
       name: "continues Qwen parallel tool calls",
-      model: configure({ apiKey, providerOptions: { parallelToolCalls: true, reasoningEffort: "none" } }).model(
-        "qwen/qwen3.6-27b",
-      ),
+      model: groq({ apiKey, parallelToolCalls: true, reasoningEffort: "none" }).model("qwen/qwen3.6-27b"),
       cities: ["Paris", "London"],
       reasoning: false,
     },
     {
       name: "replays GPT OSS reasoning through a tool loop",
-      model: configure({ apiKey, providerOptions: { includeReasoning: true, reasoningEffort: "low" } }).model(
-        "openai/gpt-oss-20b",
-      ),
+      model: groq({ apiKey, includeReasoning: true, reasoningEffort: "low" }).model("openai/gpt-oss-20b"),
       cities: ["Paris"],
       reasoning: true,
     },
@@ -117,12 +111,12 @@ describe("Groq recorded", () => {
           expectUsage(first)
           if (item.reasoning) {
             expect(first.reasoning.length).toBeGreaterThan(0)
-            expect(first.events.some(LLMEvent.is.reasoningDelta)).toBe(true)
+            expect(first.events.some((event) => event.type === "reasoning-delta")).toBe(true)
           }
 
           const followUp = {
             ...request,
-            toolChoice: ToolChoice.make("none"),
+            toolChoice: { type: "none" },
             messages: [
               ...request.messages,
               first.message,
@@ -156,10 +150,7 @@ describe("Groq recorded", () => {
     () =>
       Effect.gen(function* () {
         const request = ai.request({
-          model: configure({
-            apiKey,
-            providerOptions: { reasoningEffort: "default" },
-          }).model("qwen/qwen3.6-27b"),
+          model: groq({ apiKey, reasoningEffort: "default" }).model("qwen/qwen3.6-27b"),
           prompt:
             "What is 173 multiplied by 219? Think through the arithmetic, then reply with only the final integer.",
           maxTokens: 2048,
@@ -172,7 +163,7 @@ describe("Groq recorded", () => {
         expect(response.text.replaceAll(",", "").trim()).toBe("37887")
         expect(response.text).not.toContain("<think>")
         expect(response.reasoning.length).toBeGreaterThan(0)
-        expect(response.events.some(LLMEvent.is.reasoningDelta)).toBe(true)
+        expect(response.events.some((event) => event.type === "reasoning-delta")).toBe(true)
         expect(response.usage?.providerMetadata).toHaveProperty("groq")
         expectUsage(response)
       }),
@@ -184,5 +175,5 @@ function expectUsage(response: LLMResponse) {
   expect(response.usage).toBeDefined()
   expect(response.usage?.inputTokens).toBeGreaterThan(0)
   expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+  expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
 }

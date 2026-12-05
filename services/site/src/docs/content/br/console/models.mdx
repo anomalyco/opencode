@@ -133,6 +133,7 @@ converte as requisições. Consulte [URLs base](/console/harnesses#base-urls) pa
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Tinsel Alpha Free           | tinsel-alpha-free           | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free         | seaglass-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -295,6 +296,7 @@ indicado.
 | Modelo                              | Entrada         | Saída             | Leitura em cache   | Gravação em cache |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | Grátis            | Grátis              | Grátis               | -            |
+| Tinsel Alpha Free                   | Grátis            | Grátis              | Grátis               | -            |
 | Tidepool Alpha Free                 | Grátis            | Grátis              | Grátis               | -            |
 | Seaglass Alpha Free                 | Grátis            | Grátis              | Grátis               | -            |
 | Iceman Free                         | Grátis            | Grátis              | Grátis               | -            |
@@ -345,8 +347,8 @@ indicado.
 | Claude Haiku 5.5 (> 100K tokens)    | $0.50           | $2.50             | $0.05              | $0.625       |
 | Claude Haiku 4.5                    | $1.00           | $5.00             | $0.10              | $1.25        |
 | Gemini 4 Neon                       | $3.00           | $15.00            | $0.15              | -            |
-| Gemini 4 Carbon (50% de desconto)           | ~~$4.00~~ $2.00 | ~~$20.00~~ $10.00 | ~~$0.20~~ $0.10    | -            |
-| Gemini 4 Argon (50% de desconto)            | ~~$4.00~~ $2.00 | ~~$20.00~~ $10.00 | ~~$0.20~~ $0.10    | -            |
+| Gemini 4 Carbon                             | $4.00           | $20.00            | $0.20              | -            |
+| Gemini 4 Argon                              | $4.00           | $20.00            | $0.20              | -            |
 | Gemini 4 Hydrogen                   | $1.50           | $7.50             | $0.075             | -            |
 | Gemini 3.8 Flash (50% de desconto)          | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75   | ~~$0.15~~ $0.075   | -            |
 | Gemini 3.7 Flash (50% de desconto)          | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75   | ~~$0.15~~ $0.075   | -            |
@@ -405,8 +407,6 @@ indicado.
 
 </div>
 
-**Gemini 4 Carbon e Gemini 4 Argon:** O desconto de 50% vale até 30 de novembro de 2026.
-
 **Gemini 3.8 Flash, Gemini 3.7 Flash e Gemini 3.6 Flash:** O desconto de 50% vale até 31 de dezembro de 2026.
 
 Você pode notar [modelos de baixo custo](/models), como Haiku, Nano ou Flash, no seu histórico de uso. O OpenCode usa esses
@@ -450,6 +450,7 @@ Os modelos de embedding cobram apenas por tokens de entrada. Os preços são **p
 - O Nemotron 3.5 Lightning Free está disponível no OpenCode por tempo limitado. A equipe usa esse período para coletar feedback e melhorar o modelo.
 - O Nemotron 3.5 Super VL Free está disponível no OpenCode por tempo limitado. A equipe usa esse período para coletar feedback e melhorar o modelo.
 - O Big Pickle é um modelo stealth grátis no OpenCode por tempo limitado. A equipe usa esse período para coletar feedback e melhorar o modelo.
+- O Tinsel Alpha Free é um modelo stealth grátis no OpenCode por tempo limitado. A equipe usa esse período para coletar feedback e melhorar o modelo. Está disponível apenas em algumas regiões.
 - O Tidepool Alpha Free é um modelo stealth grátis no OpenCode por tempo limitado. A equipe usa esse período para coletar feedback e melhorar o modelo.
 - O Seaglass Alpha Free é um modelo stealth grátis no OpenCode por tempo limitado. A equipe usa esse período para coletar feedback e melhorar o modelo.
 - O Iceman Free é um modelo stealth grátis no OpenCode por tempo limitado. A equipe usa esse período para coletar feedback e melhorar o modelo.
@@ -502,6 +503,7 @@ A [recarga automática](/console/billing#auto-recharge) compra créditos quando 
 Todos os nossos modelos são hospedados nos EUA e na UE. Nossos provedores seguem uma política de retenção zero e não usam seus dados para treinar modelos, com as seguintes exceções:
 
 - Big Pickle: durante o período grátis, os dados coletados podem ser usados para melhorar o modelo.
+- Tinsel Alpha Free: Os dados não são usados para treinar modelos. Os dados são retidos por 30 dias.
 - Tidepool Alpha Free: durante o período grátis, os dados coletados são retidos e usados para melhorar o modelo.
 - Seaglass Alpha Free: durante o período grátis, os dados coletados são retidos e usados para melhorar o modelo.
 - Iceman Free: durante o período grátis, os dados coletados são retidos e usados para melhorar o modelo.

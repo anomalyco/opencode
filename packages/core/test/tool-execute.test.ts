@@ -5,7 +5,7 @@ import { CodeModeDiffs } from "@opencode/core/codemode/diffs"
 import { CodeModeApi } from "@opencode/core/codemode/api"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { ai, LanguageModel } from "@opencode/ai/effect"
-import { OpenAI } from "@opencode/ai/providers"
+import { openai } from "@opencode/ai/providers"
 import { compileRequest } from "@opencode/ai/testing"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -42,7 +42,14 @@ const createCodeMode = (
   services?: Context.Context<CodeModeTool.Services>,
   api?: Context.Context<CodeModeTool.Api>,
 ) =>
-  CodeModeTool.create({ tools }, (_, tool, input, context) => execute(tool, input, context), permission, services, api)
+  CodeModeTool.create(
+    { tools },
+    { full: services !== undefined, agents: false },
+    (_, tool, input, context) => execute(tool, input, context),
+    permission,
+    services,
+    api,
+  )
 
 test("execute takes raw code as freeform text, and Code Mode calls freeform tools with a string", async () => {
   const input = Schema.Struct({ text: Schema.NonEmptyString })
@@ -103,7 +110,7 @@ test("execute rows cap long input strings, and cut them to a preview once a scri
 })
 
 test("with full_codemode, raw-text models set execute's timeout and background on a first line", async () => {
-  const base = OpenAI.model("gpt-5.4", { apiKey: "test" })
+  const base = openai({ apiKey: "test" }).model("gpt-5.4")
   const model = LanguageModel.update(base, {
     capabilities: { ...base.capabilities, tools: { ...base.capabilities?.tools, freeform: ["text", "lark", "regex"] } },
   })
@@ -603,7 +610,7 @@ describe("execute output", () => {
 
   test("a program that only warns shows just its warnings", async () => {
     expect(await run('const rejected = Promise.reject(new Error("boom"))')).toBe(
-      "Warnings:\n- [ExecutionFailure] Unhandled rejection from an un-awaited promise: Error: boom",
+      "Warnings:\n- [ExecutionFailure] Unhandled rejection from an un-awaited promise: Error: boom\n    at <program>:1:33",
     )
   })
 
@@ -1040,10 +1047,20 @@ test("executions share the prepared runtime of an inventory while keeping per-ca
     execute: (input) => Effect.succeed({ content: (input as { value: string }).value }),
   }
   const inventory = { tools: new Map([["echo", echo]]) }
-  const codeMode = CodeModeTool.create(inventory, (_, tool, input, context) => execute(tool, input, context), allowAll)
+  const codeMode = CodeModeTool.create(
+    inventory,
+    CodeModeTool.plain,
+    (_, tool, input, context) => execute(tool, input, context),
+    allowAll,
+  )
   const run = (id: string) => {
     const progress: Array<Tool.Metadata> = []
-    return CodeModeTool.create(inventory, (_, tool, input, context) => execute(tool, input, context), allowAll)
+    return CodeModeTool.create(
+      inventory,
+      CodeModeTool.plain,
+      (_, tool, input, context) => execute(tool, input, context),
+      allowAll,
+    )
       .execute(
         { code: `return await tools.echo({ value: "${id}" })` },
         { ...context, id: Tool.CallID.make(id), progress: (update) => Effect.sync(() => progress.push(update)) },

@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { Content } from "@opencode/schema/tool"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LLMEvent, toDefinitions, ToolCallPart, ToolChoice, ToolOutput } from "../src/effect.js"
+import { ai, LanguageModel, StreamEvent, ToolCallPart, ToolOutput } from "../src/effect.js"
 import { LLMResponse } from "../src/schema/index.js"
-import { Auth, LLMClient } from "../src/route.js"
+import { Auth } from "../src/route/auth.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
-import { ToolFailure, tool, type ToolExecuteContext } from "../src/tool.js"
+import { toDefinitions, ToolFailure, tool, type ToolExecuteContext } from "../src/tool.js"
 import { ToolRuntime } from "../src/tool-runtime.js"
 import { it } from "./lib/effect.js"
 import * as TestToolRuntime from "./lib/tool-runtime.js"
@@ -15,9 +15,15 @@ import { dynamicResponse, scriptedResponses } from "./lib/http.js"
 import { deltaChunk, finishChunk, toolCallChunk } from "./lib/openai-chunks.js"
 import { sseEvents } from "./lib/sse.js"
 
-const model = OpenAIChat.route
-  .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-  .model({ id: "gpt-4o-mini" })
+const model = LanguageModel.make({
+  id: "gpt-4o-mini",
+  provider: "openai",
+  api: OpenAIChat.api.with({
+    baseURL: "https://api.openai.test/v1/",
+    auth: Auth.bearer("test"),
+    metadataKey: "openai",
+  }),
+})
 const Json = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(Json)
 
@@ -72,7 +78,7 @@ const schema_only_weather = tool({
   output: Schema.Struct({ temperature: Schema.Number, condition: Schema.String }),
 })
 
-describe("LLMClient tools", () => {
+describe("AI tools", () => {
   it.effect("uses the selected model route when adding runtime tools", () =>
     Effect.gen(function* () {
       const layer = scriptedResponses([
@@ -110,7 +116,7 @@ describe("LLMClient tools", () => {
         request: {
           ...baseRequest,
           maxTokens: 50,
-          toolChoice: ToolChoice.make("auto"),
+          toolChoice: { type: "auto" },
         },
         tools: [get_weather],
       }).pipe(Stream.runCollect, Effect.provide(layer))
@@ -157,7 +163,7 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      const result = events.find(LLMEvent.is.toolResult)
+      const result = events.find((event) => event.type === "tool-result")
       expect(result).toMatchObject({
         type: "tool-result",
         id: "call_1",
@@ -186,14 +192,14 @@ describe("LLMClient tools", () => {
 
       const dispatched = yield* ToolRuntime.dispatch(
         [projected],
-        LLMEvent.toolCall({ id: "call_projected", name: "projected", input: { prefix: "count" } }),
+        StreamEvent.toolCall({ id: "call_projected", name: "projected", input: { prefix: "count" } }),
       )
 
       expect(calls).toEqual([{ id: "call_projected", input: { prefix: "count" }, output: { count: "2" } }])
       expect(dispatched.result).toEqual({ type: "text", value: "count:2" })
       expect(dispatched.output).toEqual({ structured: { count: "2" }, content: [{ type: "text", text: "count:2" }] })
       expect(dispatched.events).toEqual([
-        LLMEvent.toolResult({
+        StreamEvent.toolResult({
           id: "call_projected",
           name: "projected",
           result: { type: "text", value: "count:2" },
@@ -215,11 +221,11 @@ describe("LLMClient tools", () => {
       const providerMetadata = { google: { thoughtSignature: "provider_sig" } }
       const dispatched = yield* ToolRuntime.dispatch(
         [text],
-        LLMEvent.toolCall({ id: "call_1", name: "text", input: {}, providerMetadata }),
+        StreamEvent.toolCall({ id: "call_1", name: "text", input: {}, providerMetadata }),
       )
 
       expect(dispatched.events).toEqual([
-        LLMEvent.toolResult({
+        StreamEvent.toolResult({
           id: "call_1",
           name: "text",
           result: { type: "text", value: "hello" },
@@ -230,10 +236,10 @@ describe("LLMClient tools", () => {
 
       const failed = yield* ToolRuntime.dispatch(
         [],
-        LLMEvent.toolCall({ id: "call_2", name: "missing", input: {}, providerMetadata }),
+        StreamEvent.toolCall({ id: "call_2", name: "missing", input: {}, providerMetadata }),
       )
       expect(failed.events).toEqual([
-        LLMEvent.toolResult({
+        StreamEvent.toolResult({
           id: "call_2",
           name: "missing",
           result: {
@@ -264,10 +270,12 @@ describe("LLMClient tools", () => {
       })
 
       expect(
-        (yield* ToolRuntime.dispatch([text], LLMEvent.toolCall({ id: "call_text", name: "text", input: {} }))).output,
+        (yield* ToolRuntime.dispatch([text], StreamEvent.toolCall({ id: "call_text", name: "text", input: {} })))
+          .output,
       ).toEqual({ structured: "hello", content: [{ type: "text", text: "hello" }] })
       expect(
-        (yield* ToolRuntime.dispatch([json], LLMEvent.toolCall({ id: "call_json", name: "json", input: {} }))).output,
+        (yield* ToolRuntime.dispatch([json], StreamEvent.toolCall({ id: "call_json", name: "json", input: {} })))
+          .output,
       ).toEqual({ structured: { ok: true }, content: [] })
     }),
   )
@@ -287,7 +295,7 @@ describe("LLMClient tools", () => {
 
       const dispatched = yield* ToolRuntime.dispatch(
         [image],
-        LLMEvent.toolCall({ id: "call_image", name: "image", input: {} }),
+        StreamEvent.toolCall({ id: "call_image", name: "image", input: {} }),
       )
 
       expect(dispatched.output).toEqual({
@@ -366,7 +374,7 @@ describe("LLMClient tools", () => {
 
       const dispatched = yield* ToolRuntime.dispatch(
         [remote],
-        LLMEvent.toolCall({ id: "call_remote", name: "remote", input: {} }),
+        StreamEvent.toolCall({ id: "call_remote", name: "remote", input: {} }),
       )
 
       expect(dispatched.output).toEqual({
@@ -425,7 +433,7 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      expect(events.find(LLMEvent.is.toolResult)).toMatchObject({
+      expect(events.find((event) => event.type === "tool-result")).toMatchObject({
         type: "tool-result",
         id: "call_1",
         name: "screenshot",
@@ -452,12 +460,12 @@ describe("LLMClient tools", () => {
 
       const dispatched = yield* ToolRuntime.dispatch(
         [eventful],
-        LLMEvent.toolCall({ id: "call_1", name: "eventful", input: {} }),
+        StreamEvent.toolCall({ id: "call_1", name: "eventful", input: {} }),
       )
 
       expect(dispatched.result).toEqual(callerOwned)
       expect(dispatched.events).toEqual([
-        LLMEvent.toolResult({
+        StreamEvent.toolResult({
           id: "call_1",
           name: "eventful",
           result: callerOwned,
@@ -479,13 +487,13 @@ describe("LLMClient tools", () => {
 
       const dispatched = yield* ToolRuntime.dispatch(
         [dynamic],
-        LLMEvent.toolCall({ id: "call_1", name: "dynamic", input: {} }),
+        StreamEvent.toolCall({ id: "call_1", name: "dynamic", input: {} }),
       )
 
       expect(dispatched.result).toEqual({ type: "json", value: malformed })
       expect(dispatched.output).toEqual({ structured: malformed, content: [] })
       expect(dispatched.events).toEqual([
-        LLMEvent.toolResult({
+        StreamEvent.toolResult({
           id: "call_1",
           name: "dynamic",
           result: { type: "json", value: malformed },
@@ -509,8 +517,8 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      expect(events.filter(LLMEvent.is.finish)).toHaveLength(1)
-      expect(events.find(LLMEvent.is.toolResult)).toMatchObject({ type: "tool-result", id: "call_1" })
+      expect(events.filter((event) => event.type === "finish")).toHaveLength(1)
+      expect(events.find((event) => event.type === "tool-result")).toMatchObject({ type: "tool-result", id: "call_1" })
     }),
   )
 
@@ -539,7 +547,7 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      expect(events.some(LLMEvent.is.toolResult)).toBe(true)
+      expect(events.some((event) => event.type === "tool-result")).toBe(true)
       expect(context).toEqual({ id: "call_ctx", name: "contextual" })
     }),
   )
@@ -551,14 +559,13 @@ describe("LLMClient tools", () => {
       ])
 
       const events = Array.from(
-        yield* LLMClient.stream({ ...baseRequest, tools: toDefinitions([schema_only_weather]) }).pipe(
-          Stream.runCollect,
-          Effect.provide(layer),
-        ),
+        yield* ai
+          .stream({ ...baseRequest, tools: toDefinitions([schema_only_weather]) })
+          .pipe(Stream.runCollect, Effect.provide(layer)),
       )
 
-      expect(events.find(LLMEvent.is.toolCall)).toMatchObject({ type: "tool-call", id: "call_1" })
-      expect(events.find(LLMEvent.is.toolResult)).toBeUndefined()
+      expect(events.find((event) => event.type === "tool-call")).toMatchObject({ type: "tool-call", id: "call_1" })
+      expect(events.find((event) => event.type === "tool-result")).toBeUndefined()
     }),
   )
 
@@ -606,9 +613,15 @@ describe("LLMClient tools", () => {
       yield* TestToolRuntime.runTools({
         request: {
           ...baseRequest,
-          model: AnthropicMessages.route
-            .with({ auth: Auth.header("x-api-key", "test") })
-            .model({ id: "claude-sonnet-4-5" }),
+          model: LanguageModel.make({
+            id: "claude-sonnet-4-5",
+            provider: "anthropic",
+            api: AnthropicMessages.api.with({
+              baseURL: "https://api.anthropic.com/v1",
+              auth: Auth.header("x-api-key", "test"),
+              metadataKey: "anthropic",
+            }),
+          }),
         },
         tools: [get_weather],
       }).pipe(Stream.runCollect, Effect.provide(layer))
@@ -682,11 +695,17 @@ describe("LLMClient tools", () => {
 
       yield* TestToolRuntime.runTools({
         request: ai.request({
-          model: OpenAIResponses.route
-            .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-            .model({ id: "gpt-5.5" }),
+          model: LanguageModel.make({
+            id: "gpt-5.5",
+            provider: "openai",
+            api: OpenAIResponses.api.with({
+              baseURL: "https://api.openai.test/v1/",
+              auth: Auth.bearer("test"),
+              metadataKey: "openai",
+            }),
+          }),
           prompt: "Use the tool.",
-          providerOptions: { store: false, include: ["reasoning.encrypted_content"] },
+          native: { store: false, include: ["reasoning.encrypted_content"] },
         }),
         tools: [get_weather],
       }).pipe(Stream.runCollect, Effect.provide(layer))
@@ -717,8 +736,8 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      expect(events.filter(LLMEvent.is.toolResult)).toHaveLength(1)
-      expect(events.find(LLMEvent.is.toolResult)).toMatchObject({
+      expect(events.filter((event) => event.type === "tool-result")).toHaveLength(1)
+      expect(events.find((event) => event.type === "tool-result")).toMatchObject({
         type: "tool-result",
         id: "call_1",
         name: "missing_tool",
@@ -744,7 +763,7 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      expect(events.filter(LLMEvent.is.toolResult)).toEqual([
+      expect(events.filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({
           id: "call_1",
           name: "get_weather",
@@ -768,7 +787,7 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      expect(events.filter(LLMEvent.is.toolResult)).toEqual([
+      expect(events.filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({
           id: "call_1",
           name: "get_weather",
@@ -821,9 +840,9 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      expect(events.filter(LLMEvent.is.finish)).toHaveLength(1)
-      expect(events.filter(LLMEvent.is.stepStart).map((event) => event.index)).toEqual([0, 1])
-      expect(events.filter(LLMEvent.is.stepFinish).map((event) => event.index)).toEqual([0, 1])
+      expect(events.filter((event) => event.type === "finish")).toHaveLength(1)
+      expect(events.filter((event) => event.type === "step-start").map((event) => event.index)).toEqual([0, 1])
+      expect(events.filter((event) => event.type === "step-finish").map((event) => event.index)).toEqual([0, 1])
     }),
   )
 
@@ -871,17 +890,25 @@ describe("LLMClient tools", () => {
         yield* TestToolRuntime.runTools({
           request: {
             ...baseRequest,
-            model: AnthropicMessages.route
-              .with({ auth: Auth.header("x-api-key", "test") })
-              .model({ id: "claude-sonnet-4-5" }),
+            model: LanguageModel.make({
+              id: "claude-sonnet-4-5",
+              provider: "anthropic",
+              api: AnthropicMessages.api.with({
+                baseURL: "https://api.anthropic.com/v1",
+                auth: Auth.header("x-api-key", "test"),
+                metadataKey: "anthropic",
+              }),
+            }),
           },
           tools: [],
         }).pipe(Stream.runCollect, Effect.provide(layer)),
       )
 
       expect(streams).toBe(1)
-      expect(events.filter(LLMEvent.is.toolResult).filter((event) => event.result.type === "error")).toEqual([])
-      expect(events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(
+        events.filter((event) => event.type === "tool-result").filter((event) => event.result.type === "error"),
+      ).toEqual([])
+      expect(events.filter((event) => event.type === "tool-call")).toEqual([
         {
           type: "tool-call",
           id: "srvtoolu_abc",
@@ -917,7 +944,7 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      const results = events.filter(LLMEvent.is.toolResult)
+      const results = events.filter((event) => event.type === "tool-result")
       expect(results).toHaveLength(2)
       expect(results.map((event) => event.id).toSorted()).toEqual(["c1", "c2"])
     }),

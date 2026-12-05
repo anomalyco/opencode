@@ -1,10 +1,11 @@
 import { Effect, Option, Schema } from "effect"
 import type { Content } from "@opencode/schema/tool"
-import { HttpTransport } from "../route/transport/index.js"
+import { Api } from "../api.js"
+import { HttpTransport } from "../route/transport/http.js"
 import { Protocol } from "../route/protocol.js"
 import {
   AIError,
-  LLMEvent,
+  StreamEvent,
   ProviderInternalError,
   Usage,
   type FinishReason,
@@ -525,11 +526,10 @@ export const namedTool = (name: string, custom: ReadonlyMap<string, OpenAIFreefo
 })
 
 export const lowerToolChoice = (
-  protocolName: string,
   toolChoice: NonNullable<LLMRequest["toolChoice"]>,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) =>
-  ProviderShared.matchToolChoice(protocolName, toolChoice, {
+  ProviderShared.matchToolChoice(toolChoice, {
     auto: () => "auto" as const,
     none: () => "none" as const,
     required: () => "required" as const,
@@ -911,7 +911,7 @@ export const fromRequestWithAdapter = Effect.fn("OpenResponses.fromRequestWithAd
     tools: definitions.length === 0 ? undefined : yield* lowerTools(definitions, adapter, custom),
     tool_choice:
       allowedToolChoice(options, custom) ??
-      (request.toolChoice ? yield* lowerToolChoice(adapter.name, request.toolChoice, custom) : undefined),
+      (request.toolChoice ? lowerToolChoice(request.toolChoice, custom) : undefined),
   }
 })
 
@@ -990,13 +990,13 @@ const mapFinishReason = (event: Event, hasFunctionCall: boolean): FinishReason =
   return hasFunctionCall ? "tool-calls" : "unknown"
 }
 
-export const metadataKey = (model: LLMRequest["model"]) => model.route.providerMetadataKey ?? "openresponses"
+export const metadataKey = (model: LLMRequest["model"]) => Api.record(model.api).metadataKey ?? "openresponses"
 
 export const providerMetadata = (state: ParserState, metadata: Record<string, unknown>): ProviderMetadata => ({
   [state.providerMetadataKey]: metadata,
 })
 
-export type StepResult = readonly [ParserState, ReadonlyArray<LLMEvent>]
+export type StepResult = readonly [ParserState, ReadonlyArray<StreamEvent>]
 
 const NO_EVENTS: StepResult["1"] = []
 
@@ -1008,7 +1008,7 @@ export const terminal = (event: Event) => TERMINAL_TYPES.has(event.type)
 
 const onOutputTextDelta = (state: ParserState, event: Event, id: string): StepResult => {
   if (!event.delta || state.message?.id !== id) return [state, NO_EVENTS]
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   const phase = state.message.phase
   const metadata = providerMetadata(state, { itemId: id, ...(phase === undefined ? {} : { phase }) })
   const lifecycle = Lifecycle.textStart(state.lifecycle, events, id, metadata)
@@ -1020,7 +1020,7 @@ const onOutputTextDone = (state: ParserState, event: Event, id: string): StepRes
     if (state.lifecycle.text.has(id) || event.text === undefined) return [state, NO_EVENTS]
     return onOutputTextDelta(state, { ...event, delta: event.text }, id)
   }
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   return [{ ...state, lifecycle: Lifecycle.textEnd(state.lifecycle, events, id) }, events]
 }
 
@@ -1077,7 +1077,7 @@ const startReasoningSummaryPart = (state: ParserState, itemID: string, index: nu
   const item = state.reasoningItems[itemID]
   if (!item || index === 0 || item.summaryParts[index] !== undefined) return [state, NO_EVENTS]
 
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   const lifecycle = Object.entries(item.summaryParts)
     .filter((entry) => entry[1] !== "concluded")
     .reduce(
@@ -1121,7 +1121,7 @@ export const onReasoningDelta = (state: ParserState, event: Event, itemID: strin
   const [started, emitted] = startReasoningSummaryPart(state, itemID, index)
   const current = started.reasoningItems[itemID]
   if (!current) return [started, emitted]
-  const events: LLMEvent[] = [...emitted]
+  const events: StreamEvent[] = [...emitted]
   return [
     {
       ...started,
@@ -1165,7 +1165,7 @@ const onOutputItemAdded = (state: ParserState, event: NormalizedEvent): StepResu
   if (item.type === "message") {
     const phase = messagePhase(item.phase)
     // A new message closes earlier messages, including ones that never streamed.
-    const events: LLMEvent[] = []
+    const events: StreamEvent[] = []
     const lifecycle = [...state.lifecycle.text]
       .filter((id) => id !== item.id)
       .reduce((lifecycle, id) => {
@@ -1191,7 +1191,7 @@ const onOutputItemAdded = (state: ParserState, event: NormalizedEvent): StepResu
   }
   if (item.type === "reasoning") {
     if (state.reasoningItems[item.id] !== undefined) return [state, NO_EVENTS]
-    const events: LLMEvent[] = []
+    const events: StreamEvent[] = []
     return [
       {
         ...state,
@@ -1212,7 +1212,7 @@ const onOutputItemAdded = (state: ParserState, event: NormalizedEvent): StepResu
   if (state.tools[item.id] !== undefined) return [state, NO_EVENTS]
   const custom = item.type === "custom_tool_call"
   const metadata = providerMetadata(state, OpenAIFreeform.metadata(item.id, custom))
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   const lifecycle = Lifecycle.start(state.lifecycle)
   const tools = ToolStream.start(state.tools, item.id, {
     id: item.call_id,
@@ -1228,7 +1228,7 @@ const onOutputItemAdded = (state: ParserState, event: NormalizedEvent): StepResu
     { ...state, lifecycle, tools: opened?.tools ?? tools },
     [
       ...events,
-      LLMEvent.toolInputStart({
+      StreamEvent.toolInputStart({
         id: item.call_id,
         name: item.name ?? "",
         namespace: item.namespace,
@@ -1291,7 +1291,7 @@ const onFunctionCallArgumentsDelta = Effect.fnUntraced(function* (state: ParserS
     `${state.name} tool argument delta is missing its tool call`,
   )
   if (ToolStream.isError(result)) return yield* result
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
   events.push(...result.events)
   return [{ ...state, lifecycle, tools: result.tools }, events] satisfies StepResult
@@ -1304,10 +1304,10 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
     if (typeof item.encrypted_content !== "string")
       return yield* ProviderShared.eventError(state.id, "Compaction output is missing its encrypted content")
     if (state.completedCompactions.has(item.id)) return [state, NO_EVENTS] satisfies StepResult
-    const events: LLMEvent[] = []
+    const events: StreamEvent[] = []
     const lifecycle = Lifecycle.start(state.lifecycle)
     events.push(
-      LLMEvent.compaction({
+      StreamEvent.compaction({
         provider: state.provider,
         id: item.id,
         encrypted: item.encrypted_content,
@@ -1332,7 +1332,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
     }
     const text = content.length > 0 ? content.join("") : undefined
     const metadata = providerMetadata(state, { itemId: item.id, ...(phase === undefined ? {} : { phase }) })
-    const events: LLMEvent[] = []
+    const events: StreamEvent[] = []
     const lifecycle = text ? Lifecycle.textStart(state.lifecycle, events, item.id, metadata) : state.lifecycle
     return [
       {
@@ -1367,14 +1367,14 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
       item.id,
       custom ? undefined : item.arguments,
     )
-    const events: LLMEvent[] = []
+    const events: StreamEvent[] = []
     const finished = [...(closed?.events ?? []), ...(result.events ?? [])]
     // A done-only call never streamed a start event, so open its lifecycle here.
     const resultEvents =
       registered || finished.length === 0
         ? finished
         : [
-            LLMEvent.toolInputStart({
+            StreamEvent.toolInputStart({
               id: item.call_id,
               name: item.name,
               namespace: item.namespace,
@@ -1389,7 +1389,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
         ...state,
         lifecycle,
         hasFunctionCall:
-          resultEvents.some((event) => LLMEvent.is.toolCall(event) || LLMEvent.is.toolInputError(event)) ||
+          resultEvents.some((event) => event.type === "tool-call" || event.type === "tool-input-error") ||
           state.hasFunctionCall,
         tools: result.tools,
       },
@@ -1413,7 +1413,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
       if (decoded) content.push(decoded.text)
     }
     const itemText = joinReasoningText(summary) ?? joinReasoningText(content)
-    const events: LLMEvent[] = []
+    const events: StreamEvent[] = []
     const reasoningItem = state.reasoningItems[item.id]
     if (reasoningItem) {
       const fragments = Object.entries(reasoningItem.summaryParts)
@@ -1429,8 +1429,8 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
       return [{ ...state, lifecycle, reasoningItems }, events] satisfies StepResult
     }
     const lifecycle = Lifecycle.start(state.lifecycle)
-    events.push(LLMEvent.reasoningStart({ id: item.id, providerMetadata: metadata }))
-    events.push(LLMEvent.reasoningEnd({ id: item.id, providerMetadata: metadata, text: itemText }))
+    events.push(StreamEvent.reasoningStart({ id: item.id, providerMetadata: metadata }))
+    events.push(StreamEvent.reasoningEnd({ id: item.id, providerMetadata: metadata, text: itemText }))
     return [{ ...state, lifecycle }, events] satisfies StepResult
   }
 
@@ -1439,7 +1439,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
 
 const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event: Event) {
   let current = state
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   if (event.type === "response.completed") {
     // An output item's array position is its output index.
     for (const item of (event.response?.output ?? []).map((item, index) => resolveItem(state, item, index))) {
@@ -1473,7 +1473,7 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
       tools: pending.tools,
       hasFunctionCall:
         current.hasFunctionCall ||
-        pending.events.some((event) => LLMEvent.is.toolCall(event) || LLMEvent.is.toolInputError(event)),
+        pending.events.some((event) => event.type === "tool-call" || event.type === "tool-input-error"),
     }
     events.push(...pending.events)
   }
@@ -1643,5 +1643,14 @@ export const protocol = Protocol.make({
 })
 
 export const httpTransport = HttpTransport.sseJson.with<OpenResponsesBody>()
+
+/** The provider-neutral Responses baseline that Responses-compatible hosts serve. */
+export const api = Api.http({
+  name: "responses",
+  kind: "language",
+  protocol,
+  path: PATH,
+  transport: httpTransport,
+})
 
 export * as OpenResponses from "./open-responses.js"

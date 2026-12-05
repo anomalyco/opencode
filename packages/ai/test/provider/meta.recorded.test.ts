@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { LLMResponse } from "../../src/schema/index.js"
 import { Meta } from "../../src/providers/meta.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
-const meta = Meta.configure({ apiKey: process.env.META_API_KEY ?? "fixture" })
+const meta = Meta.meta({ apiKey: process.env.META_API_KEY ?? "fixture" })
 const modelID = "muse-spark-1.3"
 const weather = ToolDefinition.make({
   name: "lookup_weather",
@@ -37,10 +37,10 @@ for (const api of ["responses", "chat"] as const) {
         () =>
           Effect.gen(function* () {
             const request = ai.request({
-              model: meta[api](modelID),
+              model: meta.model(modelID, { api: api === "responses" ? "responses" : "chat-completions" }),
               prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
               maxTokens: 1024,
-              providerOptions: {
+              native: {
                 reasoningEffort: effort,
                 ...(api === "responses" && effort === "high" ? { reasoningSummary: "auto" } : {}),
               },
@@ -69,7 +69,7 @@ for (const api of ["responses", "chat"] as const) {
             const response = yield* generateResponse(request)
             expect(response.text.replaceAll(",", "").trim()).toBe("37887")
             expect(response.finish.reason).toBe("stop")
-            expect(response.events.some(LLMEvent.is.textDelta)).toBe(true)
+            expect(response.events.some((event) => event.type === "text-delta")).toBe(true)
             expectUsage(response)
             if (api === "chat") expect(response.reasoning).toBe("")
             if (api === "responses") {
@@ -87,12 +87,12 @@ for (const api of ["responses", "chat"] as const) {
       () =>
         Effect.gen(function* () {
           const request = ai.request({
-            model: meta[api](modelID),
+            model: meta.model(modelID, { api: api === "responses" ? "responses" : "chat-completions" }),
             prompt:
               "Look up the current weather in Paris using lookup_weather before answering. After receiving the result, report Paris's weather in one short sentence.",
             tools: [weather],
             toolChoice: "auto",
-            providerOptions: { reasoningEffort: "low" },
+            native: { reasoningEffort: "low" },
             maxTokens: 1024,
           })
           const compiled = yield* compileRequest(request)
@@ -102,7 +102,7 @@ for (const api of ["responses", "chat"] as const) {
           expect(first.finish.reason).toBe("tool-calls")
           expect(first.toolCalls).toHaveLength(1)
           expect(first.toolCalls[0]).toMatchObject({ name: "lookup_weather", input: { city: "Paris" } })
-          expect(first.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
+          expect(first.events.some((event) => event.type === "tool-input-delta")).toBe(true)
           expectUsage(first)
 
           const followUp = {
@@ -178,5 +178,5 @@ function expectUsage(response: LLMResponse) {
   expect(response.usage?.inputTokens).toBeGreaterThan(0)
   expect(response.usage?.outputTokens).toBeGreaterThan(0)
   expect(response.usage?.reasoningTokens).toBeGreaterThan(0)
-  expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+  expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
 }

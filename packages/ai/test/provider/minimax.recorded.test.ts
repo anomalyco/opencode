@@ -1,14 +1,14 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, type LanguageModel, LLMEvent, Message, ToolChoice, ToolDefinition } from "../../src/effect.js"
+import { ai, type LanguageModel, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { LLMResponse } from "../../src/schema/index.js"
-import { MiniMax } from "../../src/providers.js"
+import { MiniMax } from "../../src/providers/minimax.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.MINIMAX_API_KEY ?? "fixture"
-const minimax = MiniMax.configure({ apiKey })
+const minimax = MiniMax.minimax({ apiKey })
 const weather = ToolDefinition.make({
   name: "get_weather",
   description: "Get the current weather in a city",
@@ -32,7 +32,7 @@ const textCases: ReadonlyArray<{
     name: "M3 streams text with thinking disabled",
     api: "messages",
     protocol: "anthropic-messages",
-    model: MiniMax.configure({ apiKey, providerOptions: { thinking: { type: "disabled" } } }).model("MiniMax-M3"),
+    model: MiniMax.minimax({ apiKey, thinking: { type: "disabled" } }).model("MiniMax-M3"),
     reasoning: false,
     body: { thinking: { type: "disabled" } },
   },
@@ -40,7 +40,7 @@ const textCases: ReadonlyArray<{
     name: "M3 streams adaptive thinking",
     api: "messages",
     protocol: "anthropic-messages",
-    model: MiniMax.configure({ apiKey, providerOptions: { thinking: { type: "adaptive" } } }).messages("MiniMax-M3"),
+    model: MiniMax.minimax({ apiKey, thinking: { type: "adaptive" } }).model("MiniMax-M3", { api: "messages" }),
     reasoning: true,
     body: { thinking: { type: "adaptive" } },
   },
@@ -56,7 +56,7 @@ const textCases: ReadonlyArray<{
     name: "M3 streams text with thinking disabled",
     api: "chat",
     protocol: "minimax-chat",
-    model: MiniMax.configure({ apiKey, providerOptions: { thinking: { type: "disabled" } } }).chat("MiniMax-M3"),
+    model: MiniMax.minimax({ apiKey, thinking: { type: "disabled" } }).model("MiniMax-M3", { api: "chat-completions" }),
     reasoning: false,
     body: { thinking: { type: "disabled" }, reasoning_split: true },
   },
@@ -64,7 +64,7 @@ const textCases: ReadonlyArray<{
     name: "M3 streams text with effort none",
     api: "responses",
     protocol: "open-responses",
-    model: MiniMax.configure({ apiKey, providerOptions: { reasoningEffort: "none" } }).responses("MiniMax-M3"),
+    model: MiniMax.minimax({ apiKey, reasoningEffort: "none" }).model("MiniMax-M3", { api: "responses" }),
     reasoning: false,
     body: { reasoning: { effort: "none" } },
   },
@@ -96,8 +96,8 @@ describe("MiniMax recorded", () => {
           expect(response.text.replaceAll(",", "").trim()).toBe("37887")
           expect(response.text).not.toContain("<think>")
           expect(response.reasoning.length > 0).toBe(item.reasoning)
-          expect(response.events.some(LLMEvent.is.reasoningDelta)).toBe(item.reasoning)
-          expect(response.events.some(LLMEvent.is.textDelta)).toBe(true)
+          expect(response.events.some((event) => event.type === "reasoning-delta")).toBe(item.reasoning)
+          expect(response.events.some((event) => event.type === "text-delta")).toBe(true)
           expectUsage(response)
         }),
       60_000,
@@ -122,14 +122,14 @@ describe("MiniMax recorded", () => {
             model: minimax.model("MiniMax-M3"),
             prompt: "Use get_weather to look up the current weather in Paris.",
             tools: [weather],
-            toolChoice: ToolChoice.named("get_weather"),
+            toolChoice: { type: "tool", name: "get_weather" },
             maxTokens: 512,
           }),
         )
         expect(response.finish.reason).toBe("tool-calls")
         expect(response.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
         expect(response.reasoning).toBe("")
-        expect(response.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
+        expect(response.events.some((event) => event.type === "tool-input-delta")).toBe(true)
         expectUsage(response)
       }),
     60_000,
@@ -140,19 +140,19 @@ describe("MiniMax recorded", () => {
       api: "messages",
       protocol: "anthropic-messages",
       mode: "adaptive thinking",
-      model: MiniMax.configure({ apiKey, providerOptions: { thinking: { type: "adaptive" } } }).model("MiniMax-M3"),
+      model: MiniMax.minimax({ apiKey, thinking: { type: "adaptive" } }).model("MiniMax-M3"),
     },
     {
       api: "chat",
       protocol: "minimax-chat",
       mode: "default thinking",
-      model: minimax.chat("MiniMax-M3"),
+      model: minimax.model("MiniMax-M3", { api: "chat-completions" }),
     },
     {
       api: "responses",
       protocol: "open-responses",
       mode: "effort minimal",
-      model: MiniMax.configure({ apiKey, providerOptions: { reasoningEffort: "minimal" } }).responses("MiniMax-M3"),
+      model: MiniMax.minimax({ apiKey, reasoningEffort: "minimal" }).model("MiniMax-M3", { api: "responses" }),
     },
   ]
 
@@ -182,12 +182,12 @@ describe("MiniMax recorded", () => {
           expect(first.toolCalls).toHaveLength(1)
           expect(first.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
           expect(first.reasoning.length).toBeGreaterThan(0)
-          expect(first.events.some(LLMEvent.is.reasoningDelta)).toBe(true)
+          expect(first.events.some((event) => event.type === "reasoning-delta")).toBe(true)
           expectUsage(first)
 
           const followUp = {
             ...request,
-            toolChoice: ToolChoice.make("none"),
+            toolChoice: { type: "none" },
             messages: [
               ...request.messages,
               first.message,
@@ -254,5 +254,5 @@ describe("MiniMax recorded", () => {
 function expectUsage(response: LLMResponse) {
   expect(response.usage?.inputTokens).toBeGreaterThan(0)
   expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+  expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
 }

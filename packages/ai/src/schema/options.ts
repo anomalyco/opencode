@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { ModelID, ProviderID } from "./ids.js"
-import type { AnyRoute, CompactionOperations } from "../route/client.js"
+import type { Api } from "../api.js"
+import type { CompactionOperations } from "../route/client.js"
 import { isRecord } from "../utils/record.js"
 
 export const JsonSchema = Schema.Record(Schema.String, Schema.Unknown)
@@ -36,17 +37,16 @@ const mergeStringRecords = (
   return Object.keys(result).length === 0 ? undefined : result
 }
 
-export const ProviderOptions = Schema.Record(Schema.String, Schema.Unknown)
-export type ProviderOptions = Schema.Schema.Type<typeof ProviderOptions>
+export const NativeOptions = Schema.Record(Schema.String, Schema.Unknown)
+export type NativeOptions = Schema.Schema.Type<typeof NativeOptions>
 
 export const ProviderMetadata = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)).annotate({
-  identifier: "LLM.ProviderMetadata",
+  identifier: "AI.ProviderMetadata",
 })
 export type ProviderMetadata = Schema.Schema.Type<typeof ProviderMetadata>
 
-export const mergeProviderOptions = (
-  ...items: ReadonlyArray<ProviderOptions | undefined>
-): ProviderOptions | undefined => mergeJsonRecords(...items)
+export const mergeNativeOptions = (...items: ReadonlyArray<NativeOptions | undefined>): NativeOptions | undefined =>
+  mergeJsonRecords(...items)
 
 /** Milliseconds for an HTTP timeout, or `false` to disable it. */
 export const HttpTimeout = Schema.Union([Schema.Number.check(Schema.isGreaterThan(0)), Schema.Literal(false)])
@@ -112,9 +112,9 @@ export interface TransportOptions {
 }
 
 /** The fields every request shares, whatever its modality. */
-export interface BaseRequest<Model, Options = ProviderOptions> {
+export interface BaseRequest<Model, Options = NativeOptions> {
   readonly model: Model
-  readonly providerOptions?: Options
+  readonly native?: Options
   readonly http?: RequestHttpOptions
 }
 
@@ -147,38 +147,30 @@ export const mergeTransport = (...items: ReadonlyArray<TransportOptions | undefi
 }
 
 /** Portable sampling knobs, set at the top level of text requests, model defaults and route defaults. */
-export interface GenerationOptionsFields {
-  readonly maxTokens?: number
-  readonly temperature?: number
-  readonly topP?: number
-  readonly topK?: number
-  readonly frequencyPenalty?: number
-  readonly presencePenalty?: number
-  readonly seed?: number
-  readonly stop?: ReadonlyArray<string>
-}
-
-/** The keys of `GenerationOptionsFields`, for splitting a flat record into portable knobs and provider options. */
-export const GENERATION_KEYS: ReadonlySet<string> = new Set([
-  "maxTokens",
-  "temperature",
-  "topP",
-  "topK",
-  "frequencyPenalty",
-  "presencePenalty",
-  "seed",
-  "stop",
-] satisfies ReadonlyArray<keyof GenerationOptionsFields>)
+export const GenerationOptions = Schema.Struct({
+  maxTokens: Schema.optionalKey(Schema.Number),
+  temperature: Schema.optionalKey(Schema.Number),
+  topP: Schema.optionalKey(Schema.Number),
+  topK: Schema.optionalKey(Schema.Number),
+  frequencyPenalty: Schema.optionalKey(Schema.Number),
+  presencePenalty: Schema.optionalKey(Schema.Number),
+  seed: Schema.optionalKey(Schema.Number),
+  stop: Schema.optionalKey(Schema.Array(Schema.String)),
+})
+export interface GenerationOptionsFields extends Schema.Schema.Type<typeof GenerationOptions> {}
 
 /** Pick the generation knobs out of each item; later items win per knob. */
 export const mergeGeneration = (...items: ReadonlyArray<GenerationOptionsFields | undefined>) =>
   Object.fromEntries(
-    [...GENERATION_KEYS].map((key) => [key, last(items.map((item) => item?.[key as keyof GenerationOptionsFields]))]),
+    Object.keys(GenerationOptions.fields).map((key) => [
+      key,
+      last(items.map((item) => item?.[key as keyof GenerationOptionsFields])),
+    ]),
   ) as GenerationOptionsFields
 
 /** Request options a model applies under each request: the same keys as a request, and the request wins. */
 export interface RequestOptions extends TransportOptions, GenerationOptionsFields {
-  readonly providerOptions?: ProviderOptions
+  readonly native?: NativeOptions
 }
 
 /** Merge model options; later items win per key. Empty results are `undefined`. */
@@ -188,7 +180,7 @@ export const mergeRequestOptions = (
   const merged = Object.entries({
     ...mergeTransport(...items),
     ...mergeGeneration(...items),
-    providerOptions: mergeProviderOptions(...items.map((item) => item?.providerOptions)),
+    native: mergeNativeOptions(...items.map((item) => item?.native)),
   }).filter(([, value]) => value !== undefined)
   return merged.length === 0 ? undefined : (Object.fromEntries(merged) as RequestOptions)
 }
@@ -216,7 +208,7 @@ export const LanguageModelCacheFormatCompatibility = Schema.Literals(["anthropic
 export type LanguageModelCacheFormatCompatibility = Schema.Schema.Type<typeof LanguageModelCacheFormatCompatibility>
 
 export class LanguageModelCompatibility extends Schema.Class<LanguageModelCompatibility>(
-  "LLM.LanguageModelCompatibility",
+  "AI.LanguageModelCompatibility",
 )({
   sanitizer: Schema.optional(LanguageModelSanitizerCompatibility),
   reasoningField: Schema.optional(Schema.String),
@@ -308,14 +300,34 @@ export interface Capabilities {
   readonly serviceTier?: ReadonlyArray<OpenString<"flex" | "priority" | "fast" | "ultrafast" | "standby">>
 }
 
+/** Capability layers merged in order: a later layer's fields replace an earlier one's, one level deep. */
+export const mergeCapabilities = (...layers: ReadonlyArray<Capabilities | undefined>): Capabilities | undefined => {
+  const defined = layers.filter((layer) => layer !== undefined)
+  if (defined.length === 0) return undefined
+  return defined.reduce<Capabilities>(
+    (merged, layer) =>
+      Object.fromEntries(
+        [...new Set([...Object.keys(merged), ...Object.keys(layer)])].flatMap((key) => {
+          const before = merged[key as keyof Capabilities]
+          const after = layer[key as keyof Capabilities]
+          if (after === undefined) return before === undefined ? [] : [[key, before]]
+          if (isRecord(before) && isRecord(after)) return [[key, { ...before, ...after }]]
+          return [[key, after]]
+        }),
+      ),
+    {},
+  )
+}
+
 export class LanguageModel<
-  Options extends ProviderOptions = ProviderOptions,
+  Options extends NativeOptions = NativeOptions,
   Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
 > {
-  declare protected readonly _ProviderOptions: Options
+  declare protected readonly _NativeOptions: Options
   readonly id: ModelID
   readonly provider: ProviderID
-  readonly route: AnyRoute<Compact>
+  /** The API the model is reached through. */
+  readonly api: Api.LanguageApi<string, NativeOptions, Compact>
   readonly options?: RequestOptions
   readonly capabilities?: Capabilities
   readonly compatibility?: LanguageModelCompatibility
@@ -323,68 +335,71 @@ export class LanguageModel<
   constructor(input: LanguageModel.ConstructorInput<Compact>) {
     this.id = input.id
     this.provider = input.provider
-    this.route = input.route
+    this.api = input.api
     this.options = input.options
     this.capabilities = input.capabilities
     this.compatibility = input.compatibility
   }
 
   static make<
-    Options extends ProviderOptions = ProviderOptions,
+    Options extends NativeOptions = NativeOptions,
     Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
   >(input: LanguageModel.Input<Compact>) {
     return new LanguageModel<Options, Compact>({
       id: ModelID.make(input.id),
       provider: ProviderID.make(input.provider),
-      route: input.route,
-      // The route's options are a preset under the model's own.
-      options: mergeRequestOptions(input.route.options, input.options),
+      api: input.api,
+      // The API's options are a preset under the model's own.
+      options: mergeRequestOptions(apiOptions((input.api as Api.Language).options, input.id), input.options),
       capabilities: input.capabilities,
       compatibility:
         input.compatibility === undefined ? undefined : LanguageModelCompatibility.make(input.compatibility),
     })
   }
 
-  static input<Options extends ProviderOptions, Compact extends CompactionOperations | undefined>(
+  static input<Options extends NativeOptions, Compact extends CompactionOperations | undefined>(
     model: LanguageModel<Options, Compact>,
   ): LanguageModel.ConstructorInput<Compact> {
     return {
       id: model.id,
       provider: model.provider,
-      route: model.route,
+      api: model.api,
       options: model.options,
       capabilities: model.capabilities,
       compatibility: model.compatibility,
     }
   }
 
-  static update<Options extends ProviderOptions, Compact extends CompactionOperations | undefined>(
+  static update<Options extends NativeOptions, Compact extends CompactionOperations | undefined>(
     model: LanguageModel<Options>,
-    patch: Partial<LanguageModel.Input<Compact>> & { readonly route: AnyRoute<Compact> },
+    patch: Partial<LanguageModel.Input<Compact>> & { readonly api: Api.LanguageApi<string, NativeOptions, Compact> },
   ): LanguageModel<Options, Compact>
-  static update<Options extends ProviderOptions, Compact extends CompactionOperations | undefined>(
+  static update<Options extends NativeOptions, Compact extends CompactionOperations | undefined>(
     model: LanguageModel<Options, Compact>,
-    patch: Partial<Omit<LanguageModel.Input, "route">> & { readonly route?: undefined },
+    patch: Partial<Omit<LanguageModel.Input, "api">> & { readonly api?: undefined },
   ): LanguageModel<Options, Compact>
-  static update<Options extends ProviderOptions>(
+  static update<Options extends NativeOptions>(
     model: LanguageModel<Options>,
     patch: Partial<LanguageModel.Input>,
   ): LanguageModel<Options>
-  static update<Options extends ProviderOptions>(model: LanguageModel<Options>, patch: Partial<LanguageModel.Input>) {
+  static update<Options extends NativeOptions>(model: LanguageModel<Options>, patch: Partial<LanguageModel.Input>) {
     if (Object.keys(patch).length === 0) return model
     return LanguageModel.make<Options>({
       ...LanguageModel.input(model),
       ...patch,
-      route: patch.route ?? model.route,
+      api: patch.api ?? model.api,
     })
   }
 }
+
+const apiOptions = (value: Api.Options | undefined, modelID: string) =>
+  typeof value === "function" ? value(modelID) : value
 
 export namespace LanguageModel {
   export type ConstructorInput<Compact extends CompactionOperations | undefined = CompactionOperations | undefined> = {
     readonly id: ModelID
     readonly provider: ProviderID
-    readonly route: AnyRoute<Compact>
+    readonly api: Api.LanguageApi<string, NativeOptions, Compact>
     readonly options?: RequestOptions
     readonly capabilities?: Capabilities
     readonly compatibility?: LanguageModelCompatibility
@@ -402,11 +417,11 @@ export namespace LanguageModel {
 
 export type LanguageModelInput = LanguageModel.Input
 
-export type LanguageModelProviderOptions<SelectedModel> =
+export type LanguageModelNativeOptions<SelectedModel> =
   SelectedModel extends LanguageModel<infer Options> ? Options : never
 
 export const LanguageModelSchema = Schema.declare((value): value is LanguageModel => value instanceof LanguageModel, {
-  expected: "LLM.LanguageModel",
+  expected: "AI.LanguageModel",
 })
 
 // Provider cache lifetime such as "5m", "30m", "1h" or "24h", in models.dev's duration format. It is sent as given;
@@ -416,7 +431,7 @@ export const CacheTTL = Schema.TemplateLiteral([Schema.Number, Schema.Literals([
 )
 export type CacheTTL = typeof CacheTTL.Type
 
-export class CacheHint extends Schema.Class<CacheHint>("LLM.CacheHint")({
+export class CacheHint extends Schema.Class<CacheHint>("AI.CacheHint")({
   type: Schema.Literals(["ephemeral", "persistent"]),
   ttl: Schema.optional(CacheTTL),
 }) {}
@@ -429,15 +444,18 @@ export class CacheHint extends Schema.Class<CacheHint>("LLM.CacheHint")({
 // parts, and the conversation tail so recent prefixes remain reusable during
 // tool loops.
 //
-// Pass `"none"` to opt out entirely (the legacy behavior). Pass the granular
-// object form to choose placements exactly; an object with only `ttl` keeps
-// the automatic placements and sets their lifetime. Routes without inline
-// markers send `ttl` as a request-level cache option where one exists.
+// Pass `"none"` to opt out entirely (the legacy behavior). In the object form,
+// a key that is set replaces that placement (`false` turns it off) and an
+// omitted key keeps the automatic placement, so `{ tools: false }` is
+// `"auto"` without the tools breakpoint and `{ ttl }` is `"auto"` with that
+// lifetime. Routes without inline markers send `ttl` as a request-level cache
+// option where one exists.
 export const CachePolicyObject = Schema.Struct({
   tools: Schema.optional(Schema.Boolean),
   system: Schema.optional(Schema.Boolean),
   messages: Schema.optional(
     Schema.Union([
+      Schema.Literal(false),
       Schema.Literal("latest-user-message"),
       Schema.Literal("latest-assistant"),
       Schema.Struct({ tail: Schema.Natural }),

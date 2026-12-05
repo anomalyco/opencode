@@ -3,25 +3,26 @@ import { Effect, Schema, Stream } from "effect"
 import {
   ai,
   LanguageModel,
-  LLMEvent,
+  StreamEvent,
   Message,
   tool,
   ToolCallPart,
   ToolDefinition,
   ToolNamespace,
-  toDefinitions,
   type LLMRequest,
 } from "../src/effect.js"
-import { AI } from "../src/index.js"
+import { toDefinitions } from "../src/tool.js"
+import { PromiseAPI } from "./lib/promise-api.js"
 import { Gemini } from "../src/protocols/gemini.js"
 import { TestLLM } from "../src/testing.js"
-import { Auth } from "../src/route.js"
-import { compileRequest } from "../src/route/client.js"
+import { Auth } from "../src/route/auth.js"
+import { compileRequest, prepareTransport } from "../src/route/client.js"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
 import { gatewayProtocol } from "../src/protocols/utils/gateway-protocol.js"
-import { GoogleVertexMessages, OpenAI } from "../src/providers.js"
+import { GoogleVertex } from "../src/providers/google-vertex.js"
+import { OpenAI } from "../src/providers/openai.js"
 import { planToolUpdates, type ToolUpdate } from "../src/tool-updates.js"
 import { it, testEffect } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
@@ -45,25 +46,51 @@ const ALL: ReadonlyArray<ToolUpdate> = ["add", "remove", "replace"]
 const updates = (list: ReadonlyArray<ToolUpdate>) => ({ tools: { updates: list } })
 
 const anthropic = (id: string, list?: ReadonlyArray<ToolUpdate>) =>
-  AnthropicMessages.route
-    .with({ endpoint: { baseURL: "https://api.anthropic.test/v1/" }, auth: Auth.header("x-api-key", "test") })
-    .model({ id, capabilities: list === undefined ? undefined : updates(list) })
+  LanguageModel.make({
+    id,
+    provider: "anthropic",
+    api: AnthropicMessages.api.with({
+      baseURL: "https://api.anthropic.test/v1/",
+      auth: Auth.header("x-api-key", "test"),
+      metadataKey: "anthropic",
+    }),
+    capabilities: list === undefined ? undefined : updates(list),
+  })
 
 const openai = (id: string, list?: ReadonlyArray<ToolUpdate>) =>
-  OpenAIResponses.route
-    .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-    .model({ id, capabilities: list === undefined ? undefined : updates(list) })
-
-const chat = OpenAIChat.route
-  .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-  .model({ id: "gpt-4.1-mini", capabilities: updates(ALL) })
-
-const gemini = Gemini.route
-  .with({
-    endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-    auth: Auth.header("x-goog-api-key", "test"),
+  LanguageModel.make({
+    id,
+    provider: "openai",
+    api: OpenAIResponses.api.with({
+      baseURL: "https://api.openai.test/v1/",
+      auth: Auth.bearer("test"),
+      metadataKey: "openai",
+      options: { native: { store: false, include: ["reasoning.encrypted_content"] } },
+    }),
+    capabilities: list === undefined ? undefined : updates(list),
   })
-  .model({ id: "gemini-3.5-flash", capabilities: updates(ALL) })
+
+const chat = LanguageModel.make({
+  id: "gpt-4.1-mini",
+  provider: "openai",
+  api: OpenAIChat.api.with({
+    baseURL: "https://api.openai.test/v1/",
+    auth: Auth.bearer("test"),
+    metadataKey: "openai",
+  }),
+  capabilities: updates(ALL),
+})
+
+const gemini = LanguageModel.make({
+  id: "gemini-3.5-flash",
+  provider: "google",
+  api: Gemini.api.with({
+    baseURL: "https://generativelanguage.test/v1beta/",
+    auth: Auth.header("x-goog-api-key", "test"),
+    metadataKey: "google",
+  }),
+  capabilities: updates(ALL),
+})
 
 const opus5 = anthropic("claude-opus-5", ALL)
 const astra = openai("gpt-6-astra", ALL)
@@ -276,12 +303,12 @@ describe("ai.loop", () => {
       const client = yield* TestLLM.Test
       yield* client.push(
         TestLLM.toolCalls(
-          LLMEvent.toolCall({ id: "call-1", name: "lookup", input: { query: "weather" } }),
-          LLMEvent.toolCall({ id: "call-2", name: "remove_me", input: {} }),
+          StreamEvent.toolCall({ id: "call-1", name: "lookup", input: { query: "weather" } }),
+          StreamEvent.toolCall({ id: "call-2", name: "remove_me", input: {} }),
         ),
         TestLLM.text("Done.", "text-1"),
       )
-      const removeMe = AI.tool({
+      const removeMe = PromiseAPI.tool({
         name: "remove_me",
         description: "Removed before the model calls it.",
         input: Schema.Struct({}),
@@ -299,7 +326,7 @@ describe("ai.loop", () => {
 
       expect(requests[0].tools.map((entry) => entry.name)).toEqual(["remove_me"])
       expect(requests[0].messages[1]).toEqual(Message.make(Message.tools({ add: [lookup], remove: ["remove_me"] })))
-      expect(Array.from(events).filter(LLMEvent.is.toolResult)).toEqual([
+      expect(Array.from(events).filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({ id: "call-1", result: { type: "text", value: "found weather" } }),
         expect.objectContaining({ id: "call-2", result: expect.objectContaining({ type: "error" }) }),
       ])
@@ -315,8 +342,10 @@ describe("protocol wrappers", () => {
     })
     expect(wrapped.toolUpdates).toBe(AnthropicMessages.protocol.toolUpdates)
 
-    const vertex = GoogleVertexMessages.configure({ accessToken: "test", location: "global", project: "test" })
-    expect(vertex.model("claude-opus-5").route.toolUpdates).toBe(AnthropicMessages.protocol.toolUpdates)
+    const vertex = GoogleVertex.googleVertex({ accessToken: "test", location: "global", project: "test" })
+    expect(vertex.model("claude-opus-5", { api: "messages" }).api.protocol.toolUpdates).toBe(
+      AnthropicMessages.protocol.toolUpdates,
+    )
   })
 })
 
@@ -519,7 +548,7 @@ describe("Anthropic Messages tool updates", () => {
       ] as const) {
         const request = ai.request({ model: opus5, tools: [read, edit], messages })
         const compiled = yield* compileRequest(request)
-        const prepared = yield* AnthropicMessages.route.prepareTransport(compiled.body, request)
+        const prepared = yield* prepareTransport(compiled.model.api, compiled.body, request)
         expect(prepared.request.headers["anthropic-beta"]!.split(",").includes("inline-tools-2026-09-15")).toBe(
           expected,
         )
@@ -826,7 +855,7 @@ describe("OpenAI Responses tool updates", () => {
           model: astra,
           tools: [read, edit],
           messages: conversation,
-          providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 9000 }] },
+          native: { contextManagement: [{ type: "compaction", compactThreshold: 9000 }] },
         }),
       )
 

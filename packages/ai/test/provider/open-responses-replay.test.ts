@@ -1,8 +1,9 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message } from "../../src/effect.js"
-import { Meta, OpenAI } from "../../src/providers.js"
-import { configure } from "../../src/providers/openai-compatible-responses.js"
+import { ai, StreamEvent, Message } from "../../src/effect.js"
+import { Meta } from "../../src/providers/meta.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
@@ -10,11 +11,13 @@ import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 
 for (const model of [
-  OpenAI.configure({ apiKey: "test-key" }).responses("example-model"),
-  configure({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model("example-model"),
+  OpenAI.openai({ apiKey: "test-key" }).model("example-model"),
+  openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model(
+    "example-model",
+  ),
 ]) {
-  describe(`${model.route.protocol} message replay`, () => {
-    const key = model.route.providerMetadataKey ?? "openresponses"
+  describe(`${model.api.protocol.id} message replay`, () => {
+    const key = model.api.metadataKey ?? "openresponses"
 
     it.effect("marks assistant text completed regardless of stored status", () =>
       Effect.gen(function* () {
@@ -101,7 +104,7 @@ for (const model of [
           ),
         )
         expect(response.finish.reason).toBe("length")
-        expect(response.events.filter(LLMEvent.is.textEnd)).toHaveLength(1)
+        expect(response.events.filter((event) => event.type === "text-end")).toHaveLength(1)
         const prepared = yield* compileRequest(
           ai.request({ model, messages: [response.message, Message.user("Continue")] }),
         )
@@ -121,7 +124,7 @@ for (const model of [
 }
 
 describe("Responses replay of commentary after a tool call in the same turn", () => {
-  const compatible = configure({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" })
+  const compatible = openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" })
   const call = (key: string, id: string, input: Record<string, unknown>) => ({
     type: "tool-call" as const,
     id,
@@ -136,15 +139,15 @@ describe("Responses replay of commentary after a tool call in the same turn", ()
   })
 
   for (const [model, keepsPhase] of [
-    [Meta.configure({ apiKey: "test-key" }).responses("muse-ember-1.0"), false],
-    [OpenAI.configure({ apiKey: "test-key" }).responses("muse-ember-1.0"), false],
+    [Meta.meta({ apiKey: "test-key" }).model("muse-ember-1.0", { api: "responses" }), false],
+    [OpenAI.openai({ apiKey: "test-key" }).model("muse-ember-1.0"), false],
     [compatible.model("meta/muse-spark-1.3"), false],
-    [OpenAI.configure({ apiKey: "test-key" }).responses("gpt-6.1"), true],
+    [OpenAI.openai({ apiKey: "test-key" }).model("gpt-6.1"), true],
     [compatible.model("example-model"), true],
   ] as const) {
-    it.effect(`${keepsPhase ? "keeps" : "drops"} the phase for ${model.route.protocol} ${model.id}`, () =>
+    it.effect(`${keepsPhase ? "keeps" : "drops"} the phase for ${model.api.protocol.id} ${model.id}`, () =>
       Effect.gen(function* () {
-        const key = model.route.providerMetadataKey ?? "openresponses"
+        const key = model.api.metadataKey ?? "openresponses"
         const prepared = yield* compileRequest(
           ai.request({
             model,

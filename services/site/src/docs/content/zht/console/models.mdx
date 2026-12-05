@@ -133,6 +133,7 @@ API 金鑰，即可在 OpenCode 或其他編碼 agent 中使用它們。
 | Qwen3 Embedding 8B | qwen3-embedding-8b | `https://opencode.ai/inference/openai/v1/embeddings` | `@ai-sdk/openai-compatible` |
 | BGE M3 | bge-m3 | `https://opencode.ai/inference/openai/v1/embeddings` | `@ai-sdk/openai-compatible` |
 | Big Pickle | big-pickle | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
+| Tinsel Alpha Free   | tinsel-alpha-free   | `https://opencode.ai/inference/openai/v1/responses`        | `@ai-sdk/openai`            |
 | Tidepool Alpha Free | tidepool-alpha-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free | seaglass-alpha-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Iceman Free | iceman-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
@@ -298,6 +299,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | 模型 | 輸入 | 輸出 | 快取讀取 | 快取寫入 |
 | --- | --- | --- | --- | --- |
 | Big Pickle | 免費 | 免費 | 免費 | - |
+| Tinsel Alpha Free   | 免費 | 免費 | 免費 | - |
 | Tidepool Alpha Free | 免費 | 免費 | 免費 | - |
 | Seaglass Alpha Free | 免費 | 免費 | 免費 | - |
 | Iceman Free | 免費 | 免費 | 免費 | - |
@@ -348,8 +350,8 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | Claude Haiku 5.5 (> 100K tokens) | $0.50 | $2.50 | $0.05 | $0.625 |
 | Claude Haiku 4.5 | $1.00 | $5.00 | $0.10 | $1.25 |
 | Gemini 4 Neon | $3.00 | $15.00 | $0.15 | - |
-| Gemini 4 Carbon（50% 折扣） | ~~$4.00~~ $2.00 | ~~$20.00~~ $10.00 | ~~$0.20~~ $0.10 | - |
-| Gemini 4 Argon（50% 折扣） | ~~$4.00~~ $2.00 | ~~$20.00~~ $10.00 | ~~$0.20~~ $0.10 | - |
+| Gemini 4 Carbon | $4.00 | $20.00 | $0.20 | - |
+| Gemini 4 Argon | $4.00 | $20.00 | $0.20 | - |
 | Gemini 4 Hydrogen | $1.50 | $7.50 | $0.075 | - |
 | Gemini 3.8 Flash（50% 折扣） | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75 | ~~$0.15~~ $0.075 | - |
 | Gemini 3.7 Flash（50% 折扣） | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75 | ~~$0.15~~ $0.075 | - |
@@ -408,8 +410,6 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 
 </div>
 
-**Gemini 4 Carbon 與 Gemini 4 Argon：** 50% 折扣適用至 2026 年 11 月 30 日。
-
 **Gemini 3.8 Flash、Gemini 3.7 Flash 與 Gemini 3.6 Flash：** 50% 折扣適用至 2026 年 12 月 31 日。
 
 你可能會在用量記錄中看到[低成本模型](/models)，例如 Haiku、Nano 或 Flash。OpenCode 會使用這些
@@ -453,6 +453,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 - Nemotron 3.5 Lightning Free 在 OpenCode 上限時提供。團隊正利用這段時間收集意見回饋並改進模型。
 - Nemotron 3.5 Super VL Free 在 OpenCode 上限時提供。團隊正利用這段時間收集意見回饋並改進模型。
 - Big Pickle 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
+- Tinsel Alpha Free 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。僅在部分地區提供。
 - Tidepool Alpha Free 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
 - Seaglass Alpha Free 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
 - Iceman Free 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
@@ -505,6 +506,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 我們所有的模型都託管在美國與歐盟。我們的供應商遵循零保留政策，不會將你的資料用於模型訓練，但下列例外：
 
 - Big Pickle：在免費期間，收集的資料可能用於改進模型。
+- Tinsel Alpha Free：資料不會用於模型訓練。資料保留 30 天。
 - Tidepool Alpha Free：在免費期間，收集的資料會保留並用於改進模型。
 - Seaglass Alpha Free：在免費期間，收集的資料會保留並用於改進模型。
 - Iceman Free：在免費期間，收集的資料會保留並用於改進模型。

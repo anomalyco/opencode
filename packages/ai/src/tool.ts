@@ -111,9 +111,13 @@ export type FreeformOption<Input extends ToolInput> =
  * A tool holds only its options. Its codecs and `ToolDefinition` are derived
  * once per tool object and cached outside it.
  */
-export interface Tool<Input extends ToolInput = any, Success extends ToolOutputSchema = any> {
+export interface Tool<
+  Input extends ToolInput = any,
+  Success extends ToolOutputSchema = any,
+  Name extends string = string,
+> {
   /** The tool name the model sees and calls. */
-  readonly name: string
+  readonly name: Name
   readonly description: string
   readonly input: Input
   readonly output?: Input extends ToolOutputSchema ? Success : JsonSchema.JsonSchema
@@ -128,11 +132,12 @@ export interface ToolChangesInput {
   readonly remove?: ReadonlyArray<Tool | ToolEntryInput | string>
 }
 
-/** A tool with an `execute` handler, which `LLM.loop` and `ToolRuntime.dispatch` can run. */
-export type ExecutableTool<Input extends ToolInput = any, Success extends ToolOutputSchema = any> = Tool<
-  Input,
-  Success
-> & {
+/** A tool with an `execute` handler, which `ai.loop` and `ToolRuntime.dispatch` can run. */
+export type ExecutableTool<
+  Input extends ToolInput = any,
+  Success extends ToolOutputSchema = any,
+  Name extends string = string,
+> = Tool<Input, Success, Name> & {
   readonly execute: ToolExecute<Input, Success>
 }
 
@@ -148,8 +153,9 @@ export type ToolOptions<
   Input extends ToolInput,
   Success extends ToolOutputSchema,
   Execute = ToolExecute<Input, Success>,
+  Name extends string = string,
 > = {
-  readonly name: string
+  readonly name: Name
   readonly description: string
   readonly input: Input
   readonly freeform?: FreeformOption<Input>
@@ -174,8 +180,9 @@ export const tool = <
   Input extends ToolInput = typeof Schema.Unknown,
   Success extends ToolOutputSchema = typeof Schema.Unknown,
   Result extends Effect.Effect<ToolOutputValue<Success>, ToolFailure> | NoExecute = NoExecute,
+  const Name extends string = string,
 >(
-  config: ToolOptions<Input, Success, (input: ToolInputType<Input>, context?: ToolExecuteContext) => Result>,
+  config: ToolOptions<Input, Success, (input: ToolInputType<Input>, context?: ToolExecuteContext) => Result, Name>,
 ) => build(config, config.execute)
 
 declare const noExecute: unique symbol
@@ -183,14 +190,14 @@ declare const noExecute: unique symbol
 export type NoExecute = { readonly [noExecute]: never }
 
 /** @internal Builds a tool for both clients from its options and an Effect `execute`. */
-export function build<Input extends ToolInput, Success extends ToolOutputSchema, Result>(
-  config: ToolOptions<Input, Success, (...args: never) => Result>,
+export function build<Input extends ToolInput, Success extends ToolOutputSchema, Result, Name extends string>(
+  config: ToolOptions<Input, Success, (...args: never) => Result, Name>,
   execute: ((input: ToolInputType<Input>, context?: ToolExecuteContext) => unknown) | undefined,
 ): 0 extends 1 & Result // `any`
-  ? ExecutableTool<Input, Success>
+  ? ExecutableTool<Input, Success, Name>
   : [Result, NoExecute] extends [NoExecute, Result]
-    ? Tool<Input, Success>
-    : ExecutableTool<Input, Success>
+    ? Tool<Input, Success, Name>
+    : ExecutableTool<Input, Success, Name>
 export function build(
   config: Omit<ToolOptions<ToolInput, ToolOutputSchema, unknown>, "output"> & {
     readonly output?: ToolOutputSchema | JsonSchema.JsonSchema
@@ -237,7 +244,7 @@ export const isTool = (item: Tool | ToolEntryInput): item is Tool => "input" in 
 export const toEntry = (item: Tool | ToolEntryInput) =>
   isTool(item) ? compiled(item).definition : ToolEntry.make(item)
 
-/** The `ToolDefinition[]` that `LLMRequest.tools` expects, in array order. */
+/** @internal The `ToolDefinition[]` for `tools`, in array order. Public callers pass `Tool` values to `ai.request`. */
 export const toDefinitions = (tools: ReadonlyArray<Tool>): ReadonlyArray<ToolDefinitionClass> =>
   tools.map((item) => compiled(item).definition)
 

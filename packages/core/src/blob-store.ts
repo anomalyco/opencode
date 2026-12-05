@@ -1,7 +1,8 @@
 export * as BlobStore from "./blob-store.js"
 
+import { createHash } from "node:crypto"
 import path from "path"
-import { and, asc, desc, eq, gt, lt, or } from "drizzle-orm"
+import { and, asc, desc, eq, gt, lt, or, sql } from "drizzle-orm"
 import { Media } from "@opencode/ai/effect"
 import { BlobStore } from "@opencode/schema/blob-store"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -34,7 +35,7 @@ export class UnavailableError extends Schema.TaggedError<UnavailableError>()("Bl
   message: Schema.String,
 }) {}
 
-/** Every blob is a file here, named by its ID; the table holds what's known about it. */
+/** Every blob is a file here, named by the SHA-256 of its bytes and shared by blobs with the same bytes; the table holds what's known about each blob. */
 export const DIRECTORY = "blobs"
 const LIST_LIMIT = 50
 
@@ -57,9 +58,10 @@ export interface Interface {
     options?: WriteOptions,
   ) => Effect.Effect<Info, E | UnavailableError>
   readonly get: (id: ID) => Effect.Effect<Info, NotFoundError>
-  /** Newest first, one session's blobs or every blob, a page at a time. A cursor carries its filter, so one given with it is ignored. */
+  /** Newest first, one session's blobs or every blob, optionally only those whose mime type starts with a prefix, a page at a time. A cursor carries its filter, so one given with it is ignored. */
   readonly list: (input?: {
     readonly sessionID?: SessionSchema.ID
+    readonly mime?: string
     readonly limit?: number
     readonly cursor?: ListCursor
   }) => Effect.Effect<
@@ -85,19 +87,28 @@ const layer = Layer.effect(
     const global = yield* Global.Service
     const db = (yield* Database.Service).db
     const directory = path.join(global.data, DIRECTORY)
-    const file = (id: ID) => path.join(directory, id)
+    const file = (hash: string) => path.join(directory, hash)
     const missing = (id: string) => new NotFoundError({ id, message: `Blob not found: ${id}` })
-    const readFile = (id: ID, range: Range) =>
-      fs.stream(file(id), { offset: range.offset, bytesToRead: range.length })
+    const readFile = (target: string, range: Range) =>
+      fs.stream(target, { offset: range.offset, bytesToRead: range.length })
 
-    const get = Effect.fn("BlobStore.get")(function* (id: ID) {
+    const find = Effect.fnUntraced(function* (id: ID) {
       const row = yield* db.select().from(BlobV2Table).where(eq(BlobV2Table.id, id)).get().pipe(Effect.orDie)
       if (row === undefined) return yield* missing(id)
-      return toInfo(row)
+      return row
+    })
+
+    const get = Effect.fn("BlobStore.get")(function* (id: ID) {
+      return toInfo(yield* find(id))
     })
 
     const list = Effect.fn("BlobStore.list")(function* (
-      input: { readonly sessionID?: SessionSchema.ID; readonly limit?: number; readonly cursor?: ListCursor } = {},
+      input: {
+        readonly sessionID?: SessionSchema.ID
+        readonly mime?: string
+        readonly limit?: number
+        readonly cursor?: ListCursor
+      } = {},
     ) {
       const anchor =
         input.cursor === undefined
@@ -106,6 +117,7 @@ const layer = Layer.effect(
               Effect.mapError(() => new InvalidCursorError({ message: "Invalid cursor" })),
             )
       const sessionID = anchor ? anchor.sessionID : input.sessionID
+      const mime = anchor ? anchor.mime : input.mime
       // Newest first. IDs sort by age only within one cycle of their clock, so they only break ties of time.
       const previous = anchor?.direction === "previous"
       const after =
@@ -123,7 +135,14 @@ const layer = Layer.effect(
       const rows = yield* db
         .select()
         .from(BlobV2Table)
-        .where(and(sessionID === undefined ? undefined : eq(BlobV2Table.session_id, sessionID), after))
+        .where(
+          and(
+            sessionID === undefined ? undefined : eq(BlobV2Table.session_id, sessionID),
+            // A literal, case-sensitive prefix: LIKE ignores case, and LIKE and GLOB both read wildcards in the value.
+            mime === undefined ? undefined : sql`substr(${BlobV2Table.mime}, 1, length(${mime})) = ${mime}`,
+            after,
+          ),
+        )
         .orderBy(
           ...(previous
             ? [asc(BlobV2Table.time_created), desc(BlobV2Table.id)]
@@ -139,18 +158,19 @@ const layer = Layer.effect(
         data,
         cursor: {
           previous: first
-            ? ListCursor.make({ sessionID, time: first.time.created, id: first.id, direction: "previous" })
+            ? ListCursor.make({ sessionID, mime, time: first.time.created, id: first.id, direction: "previous" })
             : undefined,
-          next: last ? ListCursor.make({ sessionID, time: last.time.created, id: last.id, direction: "next" }) : undefined,
+          next: last
+            ? ListCursor.make({ sessionID, mime, time: last.time.created, id: last.id, direction: "next" })
+            : undefined,
         },
       }
     })
 
     const content = Effect.fn("BlobStore.content")(function* (id: ID, range?: Range) {
-      const info = yield* get(id)
-      const wanted = range ?? { offset: 0, length: info.bytes }
-      if (!(yield* fs.exists(file(id)).pipe(Effect.orElseSucceed(() => false)))) return yield* missing(id)
-      return readFile(id, wanted).pipe(Stream.orDie)
+      const row = yield* find(id)
+      if (!(yield* fs.exists(file(row.hash)).pipe(Effect.orElseSucceed(() => false)))) return yield* missing(id)
+      return readFile(file(row.hash), range ?? { offset: 0, length: row.bytes }).pipe(Stream.orDie)
     })
 
     const update = Effect.fn("BlobStore.update")(function* (
@@ -169,44 +189,57 @@ const layer = Layer.effect(
       return toInfo(row)
     })
 
+    // In one write transaction with the check, so a write of the same bytes can't land between them and lose its file.
     const remove = Effect.fn("BlobStore.remove")(function* (id: ID) {
-      const removed = yield* db
-        .delete(BlobV2Table)
-        .where(eq(BlobV2Table.id, id))
-        .returning({ id: BlobV2Table.id })
-        .get()
-        .pipe(Effect.orDie)
-      if (removed === undefined) return yield* missing(id)
-      yield* fs.remove(file(id), { force: true }).pipe(Effect.ignore)
+      yield* db
+        .transaction((tx) =>
+          Effect.gen(function* () {
+            const removed = yield* tx
+              .delete(BlobV2Table)
+              .where(eq(BlobV2Table.id, id))
+              .returning({ hash: BlobV2Table.hash })
+              .get()
+            if (removed === undefined) return yield* missing(id)
+            const shared = yield* tx
+              .select({ id: BlobV2Table.id })
+              .from(BlobV2Table)
+              .where(eq(BlobV2Table.hash, removed.hash))
+              .limit(1)
+              .get()
+            if (shared === undefined) yield* fs.remove(file(removed.hash), { force: true }).pipe(Effect.ignore)
+          }),
+        )
+        .pipe(Effect.catch((error) => (error instanceof NotFoundError ? Effect.fail(error) : Effect.die(error))))
     })
 
-    const store = Effect.fnUntraced(function* <E>(
-      id: ID,
-      stream: Stream.Stream<Uint8Array, E>,
-      options: WriteOptions,
-    ) {
-      const part = file(id) + ".part"
+    const store = Effect.fnUntraced(function* <E>(id: ID, stream: Stream.Stream<Uint8Array, E>, options: WriteOptions) {
+      const part = path.join(directory, id + ".part")
       const unavailable = (cause: unknown) =>
         new UnavailableError({ message: `Could not store blob ${id}: ${String(cause)}` })
-      const bytes = yield* Effect.scoped(
+      const written = yield* Effect.scoped(
         Effect.gen(function* () {
           yield* fs.makeDirectory(directory, { recursive: true }).pipe(Effect.mapError(unavailable))
           const handle = yield* fs.open(part, { flag: "w", mode: 0o600 }).pipe(Effect.mapError(unavailable))
-          const written = { bytes: 0 }
+          const hash = createHash("sha256")
+          const total = { bytes: 0 }
           yield* stream.pipe(
             Stream.runForEach((chunk) =>
               handle.writeAll(chunk).pipe(
                 Effect.mapError(unavailable),
-                Effect.tap(() => Effect.sync(() => (written.bytes += chunk.length))),
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    hash.update(chunk)
+                    total.bytes += chunk.length
+                  }),
+                ),
               ),
             ),
           )
           yield* handle.sync.pipe(Effect.mapError(unavailable))
-          return written.bytes
+          return { bytes: total.bytes, hash: hash.digest("hex") }
         }),
       )
-      yield* fs.rename(part, file(id)).pipe(Effect.mapError(unavailable))
-      const head = yield* readFile(id, { offset: 0, length: 64 }).pipe(
+      const head = yield* readFile(part, { offset: 0, length: 64 }).pipe(
         Stream.runCollect,
         Effect.map((chunks) => Buffer.concat([...chunks])),
         Effect.mapError(unavailable),
@@ -216,8 +249,9 @@ const layer = Layer.effect(
       const row: Row = {
         id,
         session_id: options.sessionID ?? null,
+        hash: written.hash,
         mime,
-        bytes,
+        bytes: written.bytes,
         name: options.name ?? null,
         // Read from the bytes in a follow-up; empty until then.
         width: null,
@@ -227,7 +261,15 @@ const layer = Layer.effect(
         time_created: now,
         time_updated: now,
       }
-      yield* db.insert(BlobV2Table).values(row).run().pipe(Effect.mapError(unavailable))
+      // The row and the file land together; renaming over a file with the same bytes changes nothing.
+      yield* db
+        .transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx.insert(BlobV2Table).values(row).run()
+            yield* fs.rename(part, file(written.hash))
+          }),
+        )
+        .pipe(Effect.mapError(unavailable))
       return toInfo(row)
     })
 
@@ -235,12 +277,7 @@ const layer = Layer.effect(
       Effect.suspend(() => {
         const id = ID.create()
         return store(id, stream, options).pipe(
-          Effect.onError(() =>
-            Effect.all(
-              [fs.remove(file(id) + ".part", { force: true }), fs.remove(file(id), { force: true })],
-              { discard: true },
-            ).pipe(Effect.ignore),
-          ),
+          Effect.onError(() => fs.remove(path.join(directory, id + ".part"), { force: true }).pipe(Effect.ignore)),
         )
       }).pipe(Effect.withSpan("BlobStore.write"))
 

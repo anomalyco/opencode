@@ -93,6 +93,7 @@ const environment = Layer.succeed(
     path,
     files,
     spawner: Environment.makeMemoryDriver().spawner,
+    spawnToFile: Environment.execSpawnToFile(Environment.makeMemoryDriver().spawner, path),
   }),
 )
 const seed = (file: string, content: string | Uint8Array = "x\n") =>

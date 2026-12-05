@@ -1,2 +1,6 @@
-export { embeddingModel as model } from "../google.js"
+import { Provider } from "../../provider.js"
+import { google } from "../google.js"
+
 export type { Settings } from "../google.js"
+
+export const model = Provider.entrypoint(google, { api: "google-embed-content" })

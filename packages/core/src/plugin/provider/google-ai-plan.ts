@@ -1,12 +1,14 @@
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { define } from "@opencode/plugin/effect/plugin"
-import { Clock, Deferred, Effect, Option, Schema } from "effect"
+import { Model } from "@opencode/schema/model"
+import { Clock, Deferred, Effect, Exit, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import type { ServerResponse } from "node:http"
 import { Credential } from "../../credential.js"
 import { Flag } from "../../flag.js"
 import { Integration } from "../../integration.js"
 import { OauthDPoP } from "../../oauth/dpop.js"
+import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
@@ -83,6 +85,8 @@ export const GoogleAIPlanPlugin = define({
   effect: Effect.fn(function* (ctx) {
     if (!(yield* Flag.enabled("google_ai_plan"))) return
     const http = yield* HttpClient.HttpClient
+    const integrations = yield* Integration.Service
+    const credentials = yield* Credential.Service
     yield* ctx.integration.transform((editor) => {
       editor.update(integrationID, (integration) => {
         integration.name = name
@@ -101,9 +105,10 @@ export const GoogleAIPlanPlugin = define({
         editor.update(google, (integration) => {
           integration.name = "Gemini API key"
         })
-      const key = editor.method.list(google).find((method) => method.type === "key")
-      if (key?.type === "key")
-        editor.method.update({ integrationID: google, method: { ...key, label: "Gemini API key" } })
+      const key = editor.method
+        .list(google)
+        .find((method): method is Extract<typeof method, { type: "key" }> => method.type === "key")
+      if (key) editor.method.update({ integrationID: google, method: { ...key, label: "Gemini API key" } })
     })
     yield* ctx.provider.transform((editor) => {
       const google = editor.get(Provider.ID.make("google"))
@@ -114,25 +119,30 @@ export const GoogleAIPlanPlugin = define({
           name,
           integrationID,
           package: modelPackage,
-          settings: { baseURL },
+          // Google requires clients to allow requests on this endpoint up to 60 minutes.
+          settings: { baseURL, headerTimeout: 3_600_000, chunkTimeout: 3_600_000 },
         },
         // In the order of `models`, so Hydrogen, Google's recommended default, is the first choice after sign-in.
-        models: Object.keys(models)
-          .flatMap((id) => Array.from(google.models.values()).filter((model) => model.id === id))
-          .map((model) => ({
-            ...model,
-            providerID,
-            name: models[model.id] ?? model.name,
-            package: modelPackage,
-            // The catalog may have spelled the efforts for generateContent; respell them for Interactions.
-            variants: Variant.resolve({ ...model, package: modelPackage }, [
-              { type: "effort", values: model.variants.map((variant) => variant.id) },
-            ]),
-            // Show thinking with Google's default thinking level too, not only with a named effort.
-            settings: { ...model.settings, thinkingSummaries: "auto" },
-            // Usage counts against the plan.
-            cost: [],
-          })),
+        models: Object.entries(models).flatMap(([id, display]) => {
+          const model = google.models.get(Model.ID.make(id))
+          if (!model) return []
+          return [
+            {
+              ...model,
+              providerID,
+              name: display,
+              package: modelPackage,
+              // The catalog may have spelled the efforts for generateContent; respell them for Interactions.
+              variants: Variant.resolve({ ...model, package: modelPackage }, [
+                { type: "effort", values: model.variants.map((variant) => variant.id) },
+              ]),
+              // Show thinking with Google's default thinking level too, not only with a named effort.
+              settings: { ...model.settings, thinkingSummaries: "auto" },
+              // Usage counts against the plan.
+              cost: [],
+            },
+          ]
+        }),
       })
     })
     // Google's recommended default for new sessions, unless the user configured one.
@@ -179,10 +189,10 @@ export const GoogleAIPlanPlugin = define({
         // 402 and a "usage limit" 429 are quota errors, which OpenCode shows once and doesn't retry. Any other 429 is
         // a per-minute limit and keeps its headers, so OpenCode waits Retry-After and retries.
         const keep = status === 429 && !unavailable
-        event.response = Response.json(
-          { error: { message: copy } },
-          { status: keep ? 429 : 402, headers: keep ? event.response.headers : undefined },
-        )
+        const headers = keep ? new Headers(event.response.headers) : undefined
+        // Google's guidance: without a Retry-After, wait 15 seconds (or the time the message gives).
+        if (headers && !headers.has("retry-after")) headers.set("retry-after", String(Math.ceil(wait) || 15))
+        event.response = Response.json({ error: { message: copy } }, { status: keep ? 429 : 402, headers })
       }),
       { providerID },
     )
@@ -198,51 +208,69 @@ export const GoogleAIPlanPlugin = define({
         }),
       { providerID },
     )
+    // Google's guidance: on a 401, refresh the access token and replay the request once.
+    yield* ctx.session.hook(
+      "retry",
+      Effect.fn(function* (event) {
+        if (event.error.status !== 401 || event.attempt !== 2) return
+        const connection = yield* integrations.connection.active(integrationID)
+        if (connection?.type !== "credential") return
+        const current = yield* credentials.get(connection.id)
+        if (current?.value.type !== "oauth" || current.value.methodID !== methodID) return
+        const rejected = current.value.access
+        const refreshed = yield* credentials
+          .refresh(current.id, {
+            stale: (value) => value.access === rejected,
+            refresh: (value) => refresh(http, value),
+          })
+          .pipe(Effect.orElseSucceed(() => undefined))
+        if (refreshed) event.decision = { retry: true, delay: 0 }
+      }),
+      { providerID },
+    )
   }),
 } satisfies PluginInternal.InternalPlugin)
 
 const authorize = (http: HttpClient.HttpClient, storage: Context["storage"]) =>
   Effect.gen(function* () {
     const reconsent = (yield* storage.get(reconsentKey)) === true
-    const verifier = random()
-    const challenge = yield* Effect.promise(() => sha256(verifier))
+    const { verifier, challenge } = yield* OauthLoopback.pkce()
     const state = random()
     const nonce = random()
     const key = yield* Effect.promise(OauthDPoP.key)
     // `response` is the browser's pending callback request; a pasted redirect has none.
     const callback = yield* Deferred.make<{ code: string; response?: ServerResponse }, Error>()
-    const { createServer } = yield* Effect.promise(() => import("node:http"))
-    const { EventEmitter } = yield* Effect.promise(() => import("node:events"))
-    const server = createServer((request, response) => {
-      const url = new URL(request.url ?? "/", "http://127.0.0.1")
-      if (request.method !== "GET" || url.pathname !== "/oauth2callback") {
-        response.writeHead(404).end()
-        return
-      }
-      // A stray request (a stale tab, a prefetch) must not end the sign-in, so only a matching state settles it.
-      if (url.searchParams.get("state") !== state) {
-        response.writeHead(400).end("Invalid OAuth state")
-        return
-      }
-      const error = callbackError(url.searchParams)
-      if (error) {
-        response.writeHead(400, { "Content-Type": "text/html" }).end(OauthCallbackPage.error(error, { provider: name }))
-        Effect.runSync(Deferred.fail(callback, new Error(error)))
-        return
-      }
-      if (!Effect.runSync(Deferred.succeed(callback, { code: url.searchParams.get("code") ?? "", response })))
-        response.writeHead(409).end("OAuth callback already received")
+    const { port } = yield* OauthLoopback.listenLoopback({
+      port: 0,
+      closeConnections: true,
+      handler: (request, response) => {
+        const url = new URL(request.url ?? "/", "http://127.0.0.1")
+        if (request.method !== "GET" || url.pathname !== "/oauth2callback") {
+          response.writeHead(404).end()
+          return
+        }
+        // A stray request (a stale tab, a prefetch) must not end the sign-in, so only a matching state settles it.
+        if (url.searchParams.get("state") !== state) {
+          response.writeHead(400).end("Invalid OAuth state")
+          return
+        }
+        const error = callbackError(url.searchParams)
+        if (error) {
+          response
+            .writeHead(400, { "Content-Type": "text/html" })
+            .end(
+              url.searchParams.get("error") === "access_denied"
+                ? OauthCallbackPage.cancelled({ provider: name })
+                : OauthCallbackPage.error(error, { provider: name }),
+            )
+          Deferred.doneUnsafe(callback, Exit.fail(new Error(error)))
+          return
+        }
+        if (!Deferred.doneUnsafe(callback, Exit.succeed({ code: url.searchParams.get("code") ?? "", response })))
+          response.writeHead(409).end("OAuth callback already received")
+      },
     })
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        server.close()
-        server.closeAllConnections()
-      }),
-    )
-    yield* Effect.tryPromise(() => EventEmitter.once(server.listen(0, "127.0.0.1"), "listening"))
-    const address = server.address()
-    if (!address || typeof address === "string") return yield* Effect.fail(new Error("Missing OAuth callback port"))
-    const redirect = `http://127.0.0.1:${address.port}/oauth2callback`
+    const redirect = `http://127.0.0.1:${port}/oauth2callback`
     return {
       mode: "auto" as const,
       url: `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
@@ -261,16 +289,7 @@ const authorize = (http: HttpClient.HttpClient, storage: Context["storage"]) =>
       instructions: "Complete Google sign-in in your browser.",
       callback: Effect.gen(function* () {
         const request = yield* Deferred.await(callback)
-        const respond = (error?: string) =>
-          Effect.sync(() =>
-            request.response
-              ?.writeHead(error ? 400 : 200, { "Content-Type": "text/html" })
-              .end(
-                error
-                  ? OauthCallbackPage.error(error, { provider: name })
-                  : OauthCallbackPage.success({ provider: name }),
-              ),
-          )
+        const respond = (error?: string) => OauthLoopback.answer(request.response, name, error)
         return yield* signIn(http, storage, { code: request.code, redirect, verifier, nonce, key }).pipe(
           Effect.tap(() => respond()),
           Effect.tapError((error) => respond(error.message)),
@@ -309,8 +328,9 @@ const signIn = (
       },
       { key: input.key, jti: yield* Effect.promise(() => sha256(input.code)) },
     )
-    const tokens = parse(result)
-    if (!tokens) return yield* Effect.fail(failed(result))
+    const tokens = result.tokens
+    if (!tokens)
+      return yield* Effect.fail(new Error(`Google sign-in failed: ${result.error ?? `HTTP ${result.status}`}`))
     if (!tokens.refresh_token) {
       yield* storage.set(reconsentKey, true)
       return yield* Effect.fail(new Error("Google didn't return a refresh token. Sign in again to approve access."))
@@ -352,23 +372,32 @@ const refresh = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
     const metadata = Option.getOrUndefined(decodeMetadata(value.metadata))
     if (!metadata) return yield* Effect.fail(new Error(`Sign in again to keep using your ${name}.`))
     const form = { grant_type: "refresh_token", refresh_token: value.refresh }
-    const key = metadata.dpopKey
-    const first = yield* post(http, form, { key, jti: random(24), nonce: metadata.dpopNonce })
-    // Sign-in and refresh use separate nonces, so the first refresh always asks for one; retry once with it.
-    const result =
-      first.status === 400 && first.error === "use_dpop_nonce" && first.nonce
-        ? yield* post(http, form, { key, jti: random(24), nonce: first.nonce })
-        : first
+    const proof: { key: OauthDPoP.Key; nonce?: string; iat?: number } = {
+      key: metadata.dpopKey,
+      nonce: metadata.dpopNonce,
+    }
+    let result = yield* post(http, form, { ...proof, jti: random(24) })
+    // Two rejections are fixed by retrying once each, in either order. A stale nonce (and none at all after sign-in,
+    // since sign-in and refresh use separate nonces) gets `use_dpop_nonce` with a fresh nonce. A clock more than 10s
+    // ahead of Google's gets `invalid_dpop_proof`; the retry takes the proof time from the response's `Date` header.
+    for (let retry = 0; retry < 2; retry++) {
+      if (result.error === "use_dpop_nonce" && result.nonce && proof.nonce !== result.nonce) proof.nonce = result.nonce
+      else if (result.error === "invalid_dpop_proof" && proof.iat === undefined && result.serverTime)
+        proof.iat = result.serverTime
+      else break
+      result = yield* post(http, form, { ...proof, jti: random(24) })
+    }
     if (result.error === "invalid_grant" || result.error === "unauthorized_client")
       return yield* Effect.fail(new Error(`Your ${name} sign-in expired. Sign in with Google again.`))
-    const tokens = parse(result)
-    if (!tokens) return yield* Effect.fail(failed(result))
+    const tokens = result.tokens
+    if (!tokens)
+      return yield* Effect.fail(new Error(`Google sign-in failed: ${result.error ?? `HTTP ${result.status}`}`))
     return Credential.OAuth.make({
       ...value,
       access: tokens.access_token,
       refresh: tokens.refresh_token ?? value.refresh,
       expires: (yield* Clock.currentTimeMillis) + tokens.expires_in * 1000,
-      metadata: { ...metadata, dpopNonce: result.nonce ?? first.nonce ?? metadata.dpopNonce },
+      metadata: { ...metadata, dpopNonce: result.nonce ?? proof.nonce },
     })
   })
 
@@ -386,10 +415,10 @@ const revoke = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
 const post = (
   http: HttpClient.HttpClient,
   form: Record<string, string>,
-  proof: { key: OauthDPoP.Key; jti: string; nonce?: string },
+  proof: { key: OauthDPoP.Key; jti: string; nonce?: string; iat?: number },
 ) =>
   Effect.gen(function* () {
-    const iat = Math.floor((yield* Clock.currentTimeMillis) / 1000)
+    const iat = proof.iat ?? Math.floor((yield* Clock.currentTimeMillis) / 1000)
     const dpop = yield* Effect.promise(() => OauthDPoP.proof({ ...proof, url: tokenURL, iat }))
     const response = yield* http
       .execute(
@@ -401,21 +430,15 @@ const post = (
       .pipe(Effect.mapError(() => new Error("Couldn't reach Google. Check your connection and try again.")))
     const text = yield* response.text.pipe(Effect.orElseSucceed(() => ""))
     const error = Option.getOrUndefined(decodeError(text))?.error
+    const serverTime = Date.parse(response.headers["date"] ?? "")
     return {
       status: response.status,
-      text,
+      tokens: response.status === 200 ? Option.getOrUndefined(decodeTokens(text)) : undefined,
       error: typeof error === "string" ? error : undefined,
       nonce: response.headers["dpop-nonce"],
+      serverTime: Number.isNaN(serverTime) ? undefined : Math.floor(serverTime / 1000),
     }
   })
-
-function parse(result: { status: number; text: string }) {
-  return result.status === 200 ? Option.getOrUndefined(decodeTokens(result.text)) : undefined
-}
-
-function failed(result: { status: number; error?: string }) {
-  return new Error(`Google sign-in failed: ${result.error ?? `HTTP ${result.status}`}`)
-}
 
 function callbackError(params: URLSearchParams) {
   if (params.get("error") === "access_denied") return "Google sign-in was cancelled."

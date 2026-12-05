@@ -2,16 +2,11 @@ import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { Headers, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
-import { ai, AIError, HttpContext, InvalidProviderOutputError, isRetryable, TransportError } from "../src/effect.js"
-import {
-  LLMClient,
-  RequestExecutor,
-  WebSocketTransport,
-  type HttpMiddleware,
-  type WebSocketChannelExecutor,
-} from "../src/route.js"
-import { route } from "../src/protocols/openai-chat.js"
-import { configure } from "../src/providers/openai.js"
+import { ai, AIError, HttpContext, InvalidProviderOutputError, LanguageModel, TransportError } from "../src/effect.js"
+import { RequestExecutor, type HttpMiddleware } from "../src/route/executor.js"
+import { WebSocketTransport, type WebSocketChannelExecutor } from "../src/route/transport/index.js"
+import { OpenAIChat } from "../src/protocols/openai-chat.js"
+import { openai } from "../src/providers/openai.js"
 import { dynamicResponse, fixedResponse, handlerLayer, systemError, truncatedStream } from "./lib/http.js"
 import { deltaChunk } from "./lib/openai-chunks.js"
 import { sseEvents, sseRaw } from "./lib/sse.js"
@@ -212,7 +207,7 @@ describe("RequestExecutor", () => {
       expect(error.reason.cause).toBeInstanceOf(TypeError)
       expect(error.reason.http).toMatchObject({ status: 200 })
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read", code: "ECONNRESET" })
-      expect(isRetryable(error)).toBeTrue()
+      expect(error.isRetryable).toBeTrue()
     }).pipe(
       Effect.provide(
         truncatedStream(
@@ -231,7 +226,7 @@ describe("RequestExecutor", () => {
       expectAIError(error)
       expect(error.message).toBe("Connection lost while reading the response")
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read", code: undefined })
-      expect(isRetryable(error)).toBeTrue()
+      expect(error.isRetryable).toBeTrue()
     }).pipe(Effect.provide(truncatedStream(['data: {"type":"ping"}\n\n'], new DOMException("aborted", "AbortError")))),
   )
 
@@ -789,25 +784,31 @@ describe("RequestExecutor", () => {
   it.effect("does not re-execute after a successful response reaches stream parsing", () =>
     Effect.gen(function* () {
       const attempts = yield* Ref.make(0)
-      const model = route.with({ endpoint: { baseURL: "https://api.openai.test/v1" } }).model({ id: "gpt-4o-mini" })
-      const error = yield* LLMClient.generate(ai.request({ model, prompt: "Say hello." })).pipe(
-        Effect.provide(
-          dynamicResponse((input) =>
-            Ref.update(attempts, (value) => value + 1).pipe(
-              Effect.as(
-                input.respond(
-                  sseRaw(
-                    `data: ${JSON.stringify(deltaChunk({ role: "assistant", content: "Hello" }))}`,
-                    "data: not-json",
+      const model = LanguageModel.make({
+        id: "gpt-4o-mini",
+        provider: "openai",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1", metadataKey: "openai" }),
+      })
+      const error = yield* ai
+        .generate(ai.request({ model, prompt: "Say hello." }))
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
+              Ref.update(attempts, (value) => value + 1).pipe(
+                Effect.as(
+                  input.respond(
+                    sseRaw(
+                      `data: ${JSON.stringify(deltaChunk({ role: "assistant", content: "Hello" }))}`,
+                      "data: not-json",
+                    ),
+                    { headers: { "content-type": "text/event-stream" } },
                   ),
-                  { headers: { "content-type": "text/event-stream" } },
                 ),
               ),
             ),
           ),
-        ),
-        Effect.flip,
-      )
+          Effect.flip,
+        )
 
       expectAIError(error)
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput" })
@@ -820,7 +821,7 @@ describe("RequestExecutor", () => {
 })
 
 describe("WebSocket channel execution", () => {
-  const model = configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses("gpt-4.1-mini")
+  const model = openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini")
   const request = ai.request({ model, prompt: "Say hello." })
   const frames = [
     JSON.stringify({ type: "response.output_item.added", item: { type: "message", id: "msg_1" } }),
@@ -1069,17 +1070,14 @@ describe("WebSocket channel execution", () => {
       expect(response.text).toBe("Hi")
       expect(yield* Ref.get(commits)).toBe(1)
 
-      yield* LLMClient.generate(request, { webSocket: executor(Stream.make("not-json")) }).pipe(
-        Effect.provide(fixedResponse("")),
-        Effect.flip,
-      )
+      yield* ai
+        .generate(request, { webSocket: executor(Stream.make("not-json")) })
+        .pipe(Effect.provide(fixedResponse("")), Effect.flip)
       expect(yield* Ref.get(commits)).toBe(1)
 
-      yield* LLMClient.stream(request, { webSocket: executor(Stream.fromArray(frames)) }).pipe(
-        Stream.take(1),
-        Stream.runDrain,
-        Effect.provide(fixedResponse("")),
-      )
+      yield* ai
+        .stream(request, { webSocket: executor(Stream.fromArray(frames)) })
+        .pipe(Stream.take(1), Stream.runDrain, Effect.provide(fixedResponse("")))
       expect(yield* Ref.get(commits)).toBe(1)
     }),
   )
@@ -1099,11 +1097,9 @@ describe("WebSocket channel execution", () => {
             complete: Ref.update(commits, (value) => value + 1),
           }),
       }
-      const fiber = yield* LLMClient.stream(request, { webSocket: executor }).pipe(
-        Stream.runDrain,
-        Effect.provide(fixedResponse("")),
-        Effect.forkChild({ startImmediately: true }),
-      )
+      const fiber = yield* ai
+        .stream(request, { webSocket: executor })
+        .pipe(Stream.runDrain, Effect.provide(fixedResponse("")), Effect.forkChild({ startImmediately: true }))
 
       yield* Deferred.await(started)
       yield* Fiber.interrupt(fiber)

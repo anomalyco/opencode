@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Cause, Deferred, Effect, Exit, Fiber } from "effect"
 import { eq } from "drizzle-orm"
-import { LLMEvent } from "@opencode/ai/effect"
+import { StreamEvent } from "@opencode/ai/effect"
 import { Money } from "@opencode/schema/money"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -21,7 +21,7 @@ import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Snapshot } from "@opencode/core/snapshot"
-import { createLLMEventPublisher } from "@opencode/core/session/runner/publish-llm-event"
+import { createStreamEventPublisher } from "@opencode/core/session/runner/publish-stream-event"
 import { SessionUsage } from "@opencode/core/session/usage"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { it, testEffect } from "./lib/effect"
@@ -58,7 +58,7 @@ const capture = (
   }
   return {
     published,
-    publisher: createLLMEventPublisher(bus, {
+    publisher: createStreamEventPublisher(bus, {
       sessionID,
       agent: Agent.ID.make("build"),
       model: {
@@ -73,8 +73,46 @@ const capture = (
   }
 }
 
-const call = LLMEvent.toolCall({ id: "call-image", name: "read", input: { path: "pixel.png" } })
-const hostedResult = LLMEvent.toolResult({
+test("ignores a repeated tool input start before any input arrives", async () => {
+  const { published, publisher } = capture()
+  const start = StreamEvent.toolInputStart({ id: "call-repeat", name: "read" })
+  await Effect.runPromise(publisher.publish(start))
+  await Effect.runPromise(publisher.publish(start))
+  await Effect.runPromise(
+    publisher.publish(StreamEvent.toolInputDelta({ id: "call-repeat", name: "read", text: '{"path":"a"}' })),
+  )
+  await Effect.runPromise(publisher.publish(StreamEvent.toolInputEnd({ id: "call-repeat", name: "read" })))
+  await Effect.runPromise(
+    publisher.publish(StreamEvent.toolCall({ id: "call-repeat", name: "read", input: { path: "a" } })),
+  )
+
+  const types = published.map((event) => event.type)
+  expect(types.filter((type) => type === "session.tool.input.started.1")).toHaveLength(1)
+  expect(published.find((event) => event.type === "session.tool.input.ended.1")?.data).toMatchObject({
+    text: '{"path":"a"}',
+  })
+  expect(published.find((event) => event.type === "session.tool.called.1")?.data).toMatchObject({
+    input: { path: "a" },
+  })
+})
+
+test("rejects a repeated tool input start after input arrives", async () => {
+  const { publisher } = capture()
+  const start = StreamEvent.toolInputStart({ id: "call-repeat", name: "read" })
+  await Effect.runPromise(publisher.publish(start))
+  await Effect.runPromise(
+    publisher.publish(StreamEvent.toolInputDelta({ id: "call-repeat", name: "read", text: '{"path":"a"}' })),
+  )
+
+  const exit = await Effect.runPromiseExit(publisher.publish(start))
+  expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true)
+  if (!Exit.isFailure(exit)) return
+  const defect = Cause.squash(exit.cause)
+  expect(defect instanceof Error && defect.message).toBe("Duplicate tool input start: call-repeat")
+})
+
+const call = StreamEvent.toolCall({ id: "call-image", name: "read", input: { path: "pixel.png" } })
+const hostedResult = StreamEvent.toolResult({
   id: "call-image",
   name: "read",
   result: {
@@ -116,10 +154,10 @@ test("local tool success serializes media base64 once through canonical content"
 
 test("provider-executed success derives content and retains provider result state", async () => {
   const { published, publisher } = capture()
-  await Effect.runPromise(publisher.publish(LLMEvent.toolCall({ ...call, providerExecuted: true })))
+  await Effect.runPromise(publisher.publish(StreamEvent.toolCall({ ...call, providerExecuted: true })))
   await Effect.runPromise(
     publisher.publish(
-      LLMEvent.toolResult({
+      StreamEvent.toolResult({
         ...hostedResult,
         providerExecuted: true,
         providerMetadata: { anthropic: { result: { type: "content", value: [] } } },
@@ -158,7 +196,7 @@ testEffect(
       .insert(SessionTable)
       .values({ id: sessionID, project_id: Project.ID.global, slug: "publish", directory: "/project", version: "test" })
       .run()
-    const publisher = createLLMEventPublisher(
+    const publisher = createStreamEventPublisher(
       {
         publish: (definition, data, options) =>
           (definition.type === SessionEvent.Tool.Success.type ? Deferred.succeed(queued, undefined) : Effect.void).pipe(
@@ -174,7 +212,7 @@ testEffect(
         started: 0,
       },
     )
-    yield* publisher.publish(LLMEvent.toolCall({ ...call, providerExecuted: true }))
+    yield* publisher.publish(StreamEvent.toolCall({ ...call, providerExecuted: true }))
     yield* Effect.acquireRelease(
       bus.listen((event) =>
         event.type === SessionEvent.Renamed.type
@@ -189,7 +227,7 @@ testEffect(
       .pipe(Effect.forkScoped({ startImmediately: true }))
     yield* Deferred.await(held)
     const publication = yield* publisher
-      .publish(LLMEvent.toolResult({ ...hostedResult, providerExecuted: true }))
+      .publish(StreamEvent.toolResult({ ...hostedResult, providerExecuted: true }))
       .pipe(Effect.forkScoped({ startImmediately: true }))
     yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined))
     yield* Deferred.await(queued)
@@ -234,7 +272,7 @@ test("interrupted progress metadata remains in the terminal failure snapshot", a
 
 test("interrupted subagent failures expose their existing child session to the model", async () => {
   const { published, publisher } = capture("anthropic", { interruptProgress: true })
-  const subagent = LLMEvent.toolCall({
+  const subagent = StreamEvent.toolCall({
     id: "call-subagent",
     name: "subagent",
     input: { agent: "general", description: "Recover child", prompt: "Continue working" },
@@ -300,12 +338,12 @@ test("reasoning state from start, empty delta, and end is merged", async () => {
   const { published, publisher } = capture()
   await Effect.runPromise(
     publisher.publish(
-      LLMEvent.reasoningStart({ id: "reasoning", providerMetadata: { anthropic: { blockType: "thinking" } } }),
+      StreamEvent.reasoningStart({ id: "reasoning", providerMetadata: { anthropic: { blockType: "thinking" } } }),
     ),
   )
   await Effect.runPromise(
     publisher.publish(
-      LLMEvent.reasoningDelta({
+      StreamEvent.reasoningDelta({
         id: "reasoning",
         text: "",
         providerMetadata: { anthropic: { signature: "signed" }, gateway: { traceID: "trace" } },
@@ -314,7 +352,7 @@ test("reasoning state from start, empty delta, and end is merged", async () => {
   )
   await Effect.runPromise(
     publisher.publish(
-      LLMEvent.reasoningEnd({ id: "reasoning", providerMetadata: { anthropic: { stopReason: "tool_use" } } }),
+      StreamEvent.reasoningEnd({ id: "reasoning", providerMetadata: { anthropic: { stopReason: "tool_use" } } }),
     ),
   )
 
@@ -327,16 +365,18 @@ for (const kind of ["text", "reasoning"] as const) {
   it.effect(`publishes the trailing ${kind} chunk while the provider is paused`, () =>
     Effect.gen(function* () {
       const { published, publisher } = capture()
-      yield* publisher.publish(LLMEvent[kind === "text" ? "textStart" : "reasoningStart"]({ id: kind }))
+      yield* publisher.publish(StreamEvent[kind === "text" ? "textStart" : "reasoningStart"]({ id: kind }))
       yield* publisher.publish(
-        LLMEvent[kind === "text" ? "textDelta" : "reasoningDelta"]({ id: kind, text: "Running the comm" }),
+        StreamEvent[kind === "text" ? "textDelta" : "reasoningDelta"]({ id: kind, text: "Running the comm" }),
       )
       yield* TestClock.adjust("100 millis")
       expect(
         published.filter((event) => event.type === `session.${kind}.delta`).map((event) => event.data),
       ).toMatchObject([{ delta: "Running the comm" }])
 
-      yield* publisher.publish(LLMEvent[kind === "text" ? "textDelta" : "reasoningDelta"]({ id: kind, text: "and." }))
+      yield* publisher.publish(
+        StreamEvent[kind === "text" ? "textDelta" : "reasoningDelta"]({ id: kind, text: "and." }),
+      )
       yield* TestClock.adjust("100 millis")
       expect(
         published.filter((event) => event.type === `session.${kind}.delta`).map((event) => event.data),
@@ -352,10 +392,10 @@ it.effect("batches text deltas and flushes pending text before the terminal even
     const { published, publisher } = capture()
     yield* Effect.forEach(
       [
-        LLMEvent.textStart({ id: "text" }),
-        LLMEvent.textDelta({ id: "text", text: "one" }),
-        LLMEvent.textDelta({ id: "text", text: " two" }),
-        LLMEvent.textDelta({ id: "text", text: " three" }),
+        StreamEvent.textStart({ id: "text" }),
+        StreamEvent.textDelta({ id: "text", text: "one" }),
+        StreamEvent.textDelta({ id: "text", text: " two" }),
+        StreamEvent.textDelta({ id: "text", text: " three" }),
       ],
       publisher.publish,
       { discard: true },
@@ -369,9 +409,9 @@ it.effect("batches text deltas and flushes pending text before the terminal even
       { delta: "one two three" },
     ])
 
-    yield* publisher.publish(LLMEvent.textDelta({ id: "text", text: " four" }))
-    yield* publisher.publish(LLMEvent.textDelta({ id: "text", text: " five" }))
-    yield* publisher.publish(LLMEvent.textEnd({ id: "text" }))
+    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: " four" }))
+    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: " five" }))
+    yield* publisher.publish(StreamEvent.textEnd({ id: "text" }))
     expect(published.slice(-2).map((event) => event.type)).toEqual(["session.text.delta", "session.text.ended.1"])
     expect(published.at(-2)?.data).toMatchObject({ delta: " four five" })
     const count = published.length
@@ -389,11 +429,11 @@ it.effect("publishes batched deltas before the next block starts", () =>
         .filter((type) => type !== "session.step.started.1" && type !== "session.step.first-token.1")
     yield* Effect.forEach(
       [
-        LLMEvent.reasoningStart({ id: "reasoning" }),
-        LLMEvent.reasoningDelta({ id: "reasoning", text: "Plan the edits." }),
-        LLMEvent.textStart({ id: "text" }),
-        LLMEvent.textDelta({ id: "text", text: "Now the edits:" }),
-        LLMEvent.toolInputStart({ id: "call", name: "edit" }),
+        StreamEvent.reasoningStart({ id: "reasoning" }),
+        StreamEvent.reasoningDelta({ id: "reasoning", text: "Plan the edits." }),
+        StreamEvent.textStart({ id: "text" }),
+        StreamEvent.textDelta({ id: "text", text: "Now the edits:" }),
+        StreamEvent.toolInputStart({ id: "call", name: "edit" }),
       ],
       publisher.publish,
       { discard: true },
@@ -409,9 +449,9 @@ it.effect("publishes batched deltas before the next block starts", () =>
     expect(published.filter((event) => event.type === "session.step.first-token.1")).toHaveLength(1)
 
     // Blocks stay open: later chunks still batch, and nothing is published twice.
-    yield* publisher.publish(LLMEvent.textDelta({ id: "text", text: " more" }))
+    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: " more" }))
     yield* TestClock.adjust("1 second")
-    yield* publisher.publish(LLMEvent.textEnd({ id: "text" }))
+    yield* publisher.publish(StreamEvent.textEnd({ id: "text" }))
     expect(published.filter((event) => event.type === "session.text.delta").map((event) => event.data)).toMatchObject([
       { delta: "Now the edits:" },
       { delta: " more" },
@@ -429,13 +469,13 @@ it.effect("retains new chunks and orders text-end behind an in-flight timer publ
     const { published, publisher } = capture("anthropic", {
       beforeTextDelta: Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
     })
-    yield* publisher.publish(LLMEvent.textStart({ id: "text" }))
-    yield* publisher.publish(LLMEvent.textDelta({ id: "text", text: "comm" }))
+    yield* publisher.publish(StreamEvent.textStart({ id: "text" }))
+    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "comm" }))
     yield* TestClock.adjust("100 millis")
     yield* Deferred.await(entered)
-    yield* publisher.publish(LLMEvent.textDelta({ id: "text", text: "and." }))
+    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "and." }))
     const ending = yield* publisher
-      .publish(LLMEvent.textEnd({ id: "text" }))
+      .publish(StreamEvent.textEnd({ id: "text" }))
       .pipe(Effect.forkChild({ startImmediately: true }))
     expect(published.some((event) => event.type === "session.text.ended.1")).toBe(false)
     yield* Deferred.succeed(release, undefined)
@@ -453,12 +493,12 @@ test("authoritative end values replace accumulated deltas in the durable ended e
   await Effect.runPromise(
     Effect.forEach(
       [
-        LLMEvent.textStart({ id: "text" }),
-        LLMEvent.textDelta({ id: "text", text: "Hel" }),
-        LLMEvent.textEnd({ id: "text", text: "Hello!" }),
-        LLMEvent.reasoningStart({ id: "reasoning" }),
-        LLMEvent.reasoningDelta({ id: "reasoning", text: "Thin" }),
-        LLMEvent.reasoningEnd({ id: "reasoning", text: "Thinking done." }),
+        StreamEvent.textStart({ id: "text" }),
+        StreamEvent.textDelta({ id: "text", text: "Hel" }),
+        StreamEvent.textEnd({ id: "text", text: "Hello!" }),
+        StreamEvent.reasoningStart({ id: "reasoning" }),
+        StreamEvent.reasoningDelta({ id: "reasoning", text: "Thin" }),
+        StreamEvent.reasoningEnd({ id: "reasoning", text: "Thinking done." }),
       ],
       publisher.publish,
       { discard: true },
@@ -476,10 +516,10 @@ test("tool input deltas are accumulated without being published", async () => {
   await Effect.runPromise(
     Effect.forEach(
       [
-        LLMEvent.toolInputStart({ id: "call", name: "read" }),
-        LLMEvent.toolInputDelta({ id: "call", name: "read", text: '{"path":' }),
-        LLMEvent.toolInputDelta({ id: "call", name: "read", text: '"file.txt"}' }),
-        LLMEvent.toolInputEnd({ id: "call", name: "read" }),
+        StreamEvent.toolInputStart({ id: "call", name: "read" }),
+        StreamEvent.toolInputDelta({ id: "call", name: "read", text: '{"path":' }),
+        StreamEvent.toolInputDelta({ id: "call", name: "read", text: '"file.txt"}' }),
+        StreamEvent.toolInputEnd({ id: "call", name: "read" }),
       ],
       publisher.publish,
       { discard: true },
@@ -496,7 +536,7 @@ test("provider-executed tool metadata is flattened using the route key", async (
   const { published, publisher } = capture("openai")
   await Effect.runPromise(
     publisher.publish(
-      LLMEvent.toolCall({
+      StreamEvent.toolCall({
         id: "hosted",
         name: "web_search",
         input: { query: "Effect" },
@@ -507,7 +547,7 @@ test("provider-executed tool metadata is flattened using the route key", async (
   )
   await Effect.runPromise(
     publisher.publish(
-      LLMEvent.toolResult({
+      StreamEvent.toolResult({
         id: "hosted",
         name: "web_search",
         result: { type: "json", value: { found: true } },
@@ -550,7 +590,7 @@ test("step start waits for the pending start snapshot", async () => {
 test("finish records settlement without publishing step ended", async () => {
   const { published, publisher } = capture()
   await Effect.runPromise(publisher.startAssistant())
-  await Effect.runPromise(publisher.publish(LLMEvent.finish({ reason: "stop" })))
+  await Effect.runPromise(publisher.publish(StreamEvent.finish({ reason: "stop" })))
 
   expect(published.map((event) => event.type)).toEqual(["session.step.started.1"])
   expect(publisher.record().finish).toMatchObject({ finish: "stop" })
@@ -561,7 +601,7 @@ test("content-filter finish retains failure evidence until step closeout", async
   await Effect.runPromise(publisher.startAssistant())
   await Effect.runPromise(
     publisher.publish(
-      LLMEvent.finish({
+      StreamEvent.finish({
         reason: "content-filter",
         raw: "refusal",
         providerMetadata: {
@@ -617,9 +657,9 @@ test("content-filter finish preserves partial streamed text and never ends the s
   await Effect.runPromise(
     Effect.forEach(
       [
-        LLMEvent.textStart({ id: "text" }),
-        LLMEvent.textDelta({ id: "text", text: "Partial" }),
-        LLMEvent.finish({ reason: "content-filter" }),
+        StreamEvent.textStart({ id: "text" }),
+        StreamEvent.textDelta({ id: "text", text: "Partial" }),
+        StreamEvent.finish({ reason: "content-filter" }),
       ],
       (event) => publisher.publish(event),
       { discard: true },
@@ -639,7 +679,7 @@ test("content-filter failure explains the refusal when the provider gives a reas
   await Effect.runPromise(publisher.startAssistant())
   await Effect.runPromise(
     publisher.publish(
-      LLMEvent.finish({
+      StreamEvent.finish({
         reason: "content-filter",
         raw: "refusal",
         detail: "This request was declined because it could enable cyber harm.",

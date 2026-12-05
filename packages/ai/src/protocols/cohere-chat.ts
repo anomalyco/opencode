@@ -1,9 +1,8 @@
 import { Effect, Schema, SchemaGetter } from "effect"
-import { Route } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
-import { LLMEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
+import { StreamEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
 import { JsonObject, ProviderShared } from "./shared.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -19,7 +18,7 @@ const Options = Schema.Struct({
     }),
   ),
 })
-export type ProviderOptionsInput = Schema.Schema.Type<typeof Options>
+export type NativeOptionsInput = Schema.Schema.Type<typeof Options>
 
 const Content = Schema.Union([
   Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
@@ -144,7 +143,7 @@ type State = {
 const TOOL_CHOICE = { auto: undefined, none: "NONE", required: "REQUIRED", tool: "REQUIRED" } as const
 
 const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.providerOptions ?? {})
+  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   const definitions = ProviderShared.flattenTools(request.tools)
   const messages: (typeof Message.Type)[] = request.system.length
     ? [
@@ -276,7 +275,7 @@ const mapUsage = (usage: typeof NativeUsage.Type) =>
 
 // Lifecycle deltas open blocks on demand and ends are no-ops for closed blocks, so content-start needs no handling.
 const step = Effect.fnUntraced(function* (state: State, event: Event) {
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   switch (event.type) {
     case "message-start":
       return [{ ...state, lifecycle: Lifecycle.start(state.lifecycle) }, events] as const
@@ -342,12 +341,14 @@ export const protocol = Protocol.make({
     terminal: (event) => event.type === "message-end",
   },
 })
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "cohere",
-  providerMetadataKey: "cohere",
+
+/** Cohere's native v2 Chat API. */
+export const api = Api.http({
+  name: "cohere-chat",
+  kind: "language",
   protocol,
-  endpoint: Endpoint.path("/chat", { baseURL: DEFAULT_BASE_URL }),
+  path: "/chat",
   framing: Framing.sse,
 })
+
 export * as CohereChat from "./cohere-chat.js"

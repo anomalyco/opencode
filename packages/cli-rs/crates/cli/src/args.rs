@@ -287,7 +287,7 @@ const YOLO: Param = Param::Flag(boolean("yolo", "").hidden());
 const DANGEROUSLY: Param = Param::Flag(boolean("dangerously-skip-permissions", "").hidden());
 const CONTINUE: Param = Param::Flag(boolean("continue", "Continue the last session").alias(&["c"]));
 const SESSION: Param = Param::Flag(string("session", SESSION_TEXT).alias(&["s"]));
-const PROMPT: Param = Param::Flag(string("prompt", "Prompt to use"));
+const PROMPT: Param = Param::Flag(string("prompt", "Prompt to use").alias(&["p"]));
 const NO_PLUGINS: Param =
     Param::Flag(boolean("no-plugins", "Start with no external plugins (script, TypeScript)").own());
 const AGENT: Param = Param::Flag(string("agent", "Agent to use"));
@@ -515,6 +515,16 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
             ]),
             Spec::new("list", "List machines"),
             Spec::new("remove", "Remove a machine").params(&[Param::Arg(arg("name", MACHINE_NAME))]),
+            Spec::new("update", "Update a machine's worker").params(&[
+                Param::Arg(optional("name", MACHINE_NAME)),
+                Param::Flag(boolean("all", "Update every online machine")),
+                Param::Flag(string(
+                    "to",
+                    "Worker version to update to, such as 0.2.0 (default: the one this server recommends)",
+                )),
+                Param::Flag(boolean("force", "Stop running commands and port forwards instead of waiting for them")),
+                Param::Flag(boolean("wait", "Wait until each machine reconnects on the new version")),
+            ]),
         ]),
         Spec::new("pair", "Print one-time links to connect a browser or app").params(&[
             Param::Flag(string("url", "Use an external HTTP(S) server URL in pairing links").check(Check::ServerUrl)),
@@ -529,7 +539,7 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
         ]),
         Spec::new("serve", "Start the v2 API and web server").params(&[
             Param::Flag(string("hostname", "")),
-            Param::Flag(int("port", "")),
+            Param::Flag(int("port", "").check(Check::Between(0, 65_535))),
             Param::Flag(
                 string("cors", "Additional allowed CORS origin (repeat for multiple origins)")
                     .check(Check::NonEmpty)
@@ -945,6 +955,7 @@ pub enum MachineCommand {
     Add(MachineAddArgs),
     List,
     Remove(MachineRemoveArgs),
+    Update(MachineUpdateArgs),
 }
 
 #[derive(Debug)]
@@ -957,6 +968,15 @@ pub struct MachineAddArgs {
 #[derive(Debug)]
 pub struct MachineRemoveArgs {
     pub name: String,
+}
+
+#[derive(Debug)]
+pub struct MachineUpdateArgs {
+    pub name: Option<String>,
+    pub all: bool,
+    pub to: Option<String>,
+    pub force: bool,
+    pub wait: bool,
 }
 
 #[derive(Debug)]
@@ -1158,6 +1178,13 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
                     replace: v.flag("replace"),
                 })),
                 ["list"] => Some(MachineCommand::List),
+                ["update"] => Some(MachineCommand::Update(MachineUpdateArgs {
+                    name: v.string("name"),
+                    all: v.flag("all"),
+                    to: v.string("to"),
+                    force: v.flag("force"),
+                    wait: v.flag("wait"),
+                })),
                 _ => Some(MachineCommand::Remove(MachineRemoveArgs { name: v.text("name") })),
             },
         }),

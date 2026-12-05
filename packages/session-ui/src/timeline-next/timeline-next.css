@@ -413,7 +413,7 @@
   }
 
   [data-component="collapsed-tool-group"] > [data-component="collapsible"].tool-collapsible {
-    --tool-content-gap: 12px;
+    --tool-content-gap: var(--timeline-gap-s);
     row-gap: 0;
 
     > [data-slot="collapsible-trigger"] {
@@ -423,8 +423,8 @@
     }
 
     > [data-slot="collapsible-trigger"][aria-expanded="true"] {
-      height: calc(var(--line-height-compact) + 6px + 12px);
-      padding-bottom: 12px;
+      height: calc(var(--line-height-compact) + 6px + var(--timeline-gap-s));
+      padding-bottom: var(--timeline-gap-s);
       margin-bottom: 0;
     }
   }
@@ -472,14 +472,17 @@
     text-box: trim-start text;
   }
 
-  [data-component="context-tool-group-list"] {
-    gap: 12px;
-    padding-top: 0;
-  }
-
+  [data-component="context-tool-group-list"],
   [data-component="timeline-event-list"] {
     gap: var(--timeline-gap-s);
     padding-top: 0;
+  }
+
+  /* Override the current timeline's extra 8px sibling margin in message-part.css so items keep the 16px small gap. */
+  [data-component="context-tool-group-list"]
+    > [data-slot="context-tool-group-item"]
+    + [data-slot="context-tool-group-item"]:not([data-script-change]) {
+    margin-top: 0;
   }
 
   [data-component="context-tool-group-list"] [data-slot="context-tool-group-item"],
@@ -507,14 +510,6 @@
       padding-bottom: var(--timeline-gap-s);
       height: calc(var(--line-height-compact) + 6px + var(--timeline-gap-s));
     }
-  }
-
-  /* An open group's header stands 12px above its first item (after the rule above, which would give it the small gap). */
-  [data-component="collapsed-tool-group"]
-    > [data-component="collapsible"].tool-collapsible
-    > [data-slot="collapsible-trigger"][aria-expanded="true"] {
-    height: calc(var(--line-height-compact) + 6px + 12px);
-    padding-bottom: 12px;
   }
 
   /* A script's static title's text sits above its first call's text as far as one call's text sits above the next:

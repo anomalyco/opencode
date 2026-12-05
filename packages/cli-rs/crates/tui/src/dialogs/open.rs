@@ -12,7 +12,9 @@ use opencode_ui::select::{FooterHint, Gutter, Select};
 use std::collections::HashSet;
 use unicode_width::UnicodeWidthStr;
 
-use super::session_list::{attention, basename, dialog_theme, now_ms, project_name, running, status_gutter, title};
+use super::session_list::{
+    attention, basename, dialog_theme, now_ms, project_name, running, session_label, status_gutter, title,
+};
 use crate::features::events::Handled;
 use crate::prelude::*;
 use crate::routes::session::form::quiet;
@@ -316,23 +318,25 @@ impl Open {
 
     fn find_exact(self: &Rc<Self>, value: &str) {
         let Some(tui) = self.tui() else { return };
-        let exact =
-            value.len() == 30 && value.starts_with("ses_") && value[4..].chars().all(|c| c.is_ascii_alphanumeric());
-        if !exact {
+        let Some(id) = crate::features::session_links::parse_id(value) else {
             self.state.borrow_mut().matched = None;
             return;
-        }
+        };
         let client = tui.data.client().clone();
-        let id = SessionID(value.to_owned());
+        let id = SessionID(id.to_owned());
+        let query = id.clone();
         tui.app.spawn(
             async move {
                 client
-                    .session_get(&SessionGetInput { session_id: id.clone() })
+                    .session_get(&SessionGetInput { session_id: query.clone() })
                     .await
                     .ok()
-                    .filter(|session| session.id == id)
+                    .filter(|session| session.id == query)
             },
             bind!(self, |open, _, session| {
+                if crate::features::session_links::parse_id(&open.state.borrow().filter) != Some(id.as_str()) {
+                    return;
+                }
                 open.state.borrow_mut().matched = session;
                 open.refresh();
             }),
@@ -465,7 +469,10 @@ impl Open {
         let current = tui.tabs.current(&tui);
         let mut options: Vec<SelectOption<Target>> = tui.data.read(|store| {
             let mut seen = HashSet::new();
-            let matched = state.matched.as_ref();
+            let matched = state
+                .matched
+                .as_ref()
+                .filter(|matched| crate::features::session_links::parse_id(&state.filter) == Some(matched.id.as_str()));
             let mut sessions: Vec<&SessionInfo> = store
                 .sessions()
                 .into_iter()
@@ -507,20 +514,7 @@ impl Open {
             recent
                 .into_iter()
                 .map(|session| {
-                    let project = store.project(&session.project_id);
-                    let name = project_name(project).unwrap_or_default();
-                    let base = basename(session.location.directory.as_str());
-                    let label = if !name.is_empty()
-                        && Some(session.location.directory.as_str())
-                            != project.map(|project| project.canonical.as_str())
-                        && name.to_lowercase() != base.to_lowercase()
-                    {
-                        format!("{name} · {base}")
-                    } else if name.is_empty() {
-                        base.to_owned()
-                    } else {
-                        name
-                    };
+                    let label = session_label(session, store.project(&session.project_id));
                     let mark = attention(store, &session.id);
                     let mut option = SelectOption::new(title(session), Target::Session(session.id.clone()))
                         .search_text(format!("{} {}", session.id.0, session.location.directory.0))
