@@ -71,7 +71,8 @@ function full(file: string, options?: Options, bin?: string) {
   const shell = FSUtil.windowsPath(file)
   if (path.win32.dirname(shell) !== ".") {
     if (shell.startsWith("/") && name(shell) === "bash") return gitbash(options, bin) || shell
-    return shell
+    // cmd.exe parses its own command line and takes the "/c" in "C:/Windows/System32/cmd.exe" as its switch.
+    return name(shell) === "cmd" ? path.win32.normalize(shell) : shell
   }
   if (name(shell) === "bash") return gitbash(options, bin) || findExecutable(shell, bin) || shell
   return findExecutable(shell, bin) || shell

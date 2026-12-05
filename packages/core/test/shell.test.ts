@@ -105,6 +105,11 @@ describe("shell", () => {
       })
     })
 
+    test("resolves cmd.exe named with forward slashes to its native path", () => {
+      const cmd = process.env.COMSPEC || "C:\\Windows\\System32\\cmd.exe"
+      expect(ShellSelect.resolve({ priority: "config" }, cmd.replaceAll("\\", "/"))).toBe(path.win32.normalize(cmd))
+    })
+
     test("resolves /usr/bin/bash from env to Git Bash", async () => {
       const bash = ShellSelect.gitbash()
       if (!bash) return
