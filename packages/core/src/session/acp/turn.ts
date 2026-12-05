@@ -20,14 +20,14 @@ import { createStreamEventPublisher } from "../runner/publish-stream-event.js"
 import type { SessionSchema } from "../schema.js"
 import { KV } from "../../kv.js"
 import { SessionStore } from "../store.js"
-import { connect } from "#acp-connection"
+import { connectAntigravity } from "../../plugin/provider/antigravity/connection.js"
 import { orderedWrites } from "./writes.js"
 import { checkpoint, content, fingerprint } from "./history.js"
 import { Mapping, mappingKey } from "./mapping.js"
 import { cancelled, output } from "./output.js"
 import { SessionAcpPermission } from "./permission.js"
 
-type Peer = Awaited<ReturnType<typeof connect>>
+type Peer = Awaited<ReturnType<typeof connectAntigravity>>
 type Input = {
   readonly command: readonly [string, ...string[]]
   readonly cwd: string
@@ -231,7 +231,7 @@ export const make = Effect.gen(function* () {
                 }
                 const client: Client = { requestPermission: cancelled, sessionUpdate: () => {} }
                 const open = async (resume?: { sessionId: string; legacy: boolean }) => {
-                  const peer = await connect(
+                  const peer = await connectAntigravity(
                     input.command,
                     input.cwd,
                     {
@@ -559,7 +559,7 @@ export const make = Effect.gen(function* () {
                 }
                 const client: Client = { requestPermission: cancelled, sessionUpdate: () => {} }
                 const open = async (resume?: { sessionId: string; legacy: boolean }) => {
-                  const peer = await connect(
+                  const peer = await connectAntigravity(
                     input.command,
                     input.cwd,
                     {
@@ -741,7 +741,7 @@ export const generateTitle = Effect.fn("SessionAcpTurn.generateTitle")(function*
   async function generate(signal: AbortSignal) {
     let outputText = ""
     const client: Client = { requestPermission: cancelled, sessionUpdate: () => {} }
-    const peer = await connect(
+    const peer = await connectAntigravity(
       input.command,
       input.cwd,
       {

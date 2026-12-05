@@ -5,7 +5,7 @@ import { Flag } from "../../../flag.js"
 import { Model } from "../../../model.js"
 import { Provider } from "../../../provider.js"
 import type { PluginInternal } from "../../internal.js"
-import { connect } from "#acp-connection"
+import { connectAntigravity } from "./connection.js"
 import { which } from "../../../util/which.js"
 import { antigravityCommand } from "./command.js"
 import { catalog, registerContextLimitReloader } from "./models.js"
@@ -120,7 +120,7 @@ async function discover(directory: string, signal: AbortSignal) {
       })
     },
   }
-  const agent = await connect(
+  const agent = await connectAntigravity(
     antigravityCommand,
     directory,
     {

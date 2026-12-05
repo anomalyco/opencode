@@ -1,18 +1,6 @@
-import type { Client, NewSessionResponse, SessionConfigOption } from "@agentclientprotocol/sdk"
+import type { Client } from "@agentclientprotocol/sdk"
 import { spawn } from "node:child_process"
 import { Writable } from "node:stream"
-import { Schema } from "effect"
-
-const LegacyModels = Schema.Struct({
-  currentModelId: Schema.String,
-  availableModels: Schema.Array(Schema.Struct({ modelId: Schema.String, name: Schema.String })),
-})
-const decodeModels = Schema.decodeUnknownSync(LegacyModels)
-
-function choices(option: SessionConfigOption | undefined) {
-  if (option?.type !== "select") return []
-  return option.options.flatMap((item) => ("options" in item ? item.options : [item]))
-}
 
 export type Connect = typeof connect
 
@@ -21,7 +9,7 @@ export async function connect(
   cwd: string,
   client: Client,
   signal: AbortSignal,
-  resume?: { sessionId: string; legacy: boolean },
+  resume?: { sessionId: string; legacy?: boolean },
 ) {
   const { ClientSideConnection, ndJsonStream } = await import("@agentclientprotocol/sdk")
   signal.throwIfAborted()
@@ -33,8 +21,8 @@ export async function connect(
   })
   const exited = Promise.withResolvers<never>()
   const reaped = new Promise<void>((resolve) => child.once("close", () => resolve()))
-  child.once("error", (cause) => exited.reject(new Error(`Cannot start agy acp: ${cause.message}`)))
-  child.once("exit", (code, signal) => exited.reject(new Error(`agy acp exited (${code ?? signal})`)))
+  child.once("error", (cause) => exited.reject(new Error(`Cannot start ACP agent: ${cause.message}`)))
+  child.once("exit", (code, signal) => exited.reject(new Error(`ACP agent exited (${code ?? signal})`)))
   // The child can exit while no request is outstanding.
   void exited.promise.catch(() => {})
   const stop = () => {
@@ -95,8 +83,8 @@ export async function connect(
   signal.addEventListener("abort", interrupt, { once: true })
   try {
     const initialized = await rpc(connection.initialize({ protocolVersion: 1, clientCapabilities: {} }))
-    if (initialized.protocolVersion !== 1) throw new Error("agy acp does not support ACP protocol version 1")
-    const session: NewSessionResponse & { models?: unknown } = resume
+    if (initialized.protocolVersion !== 1) throw new Error("ACP agent does not support ACP protocol version 1")
+    const session = resume
       ? {
           ...(await rpc(
             initialized.agentCapabilities?.sessionCapabilities?.resume
@@ -109,39 +97,21 @@ export async function connect(
         }
       : await rpc(connection.newSession({ cwd, mcpServers: [] }))
     signal.throwIfAborted()
-    const option = session.configOptions?.find((entry) => entry.category === "model")
-    // agy publishes exact model/thinking-level combinations via the legacy model list.
-    const published = session.models == null ? undefined : decodeModels(session.models)
-    const legacy = published !== undefined || resume?.legacy === true
-    const nativeModels = choices(option).map((model) => ({ id: model.value, name: model.name }))
-    const models = published?.availableModels.map((model) => ({ id: model.modelId, name: model.name })) ?? nativeModels
-    if (!resume && !models.length) throw new Error("ACP agent returned no selectable models")
-    if (resume && !legacy && option?.type !== "select")
-      throw new Error("ACP restored session did not advertise a model selector")
     const sessionId = session.sessionId
     return {
       close,
       closed: Promise.race([connection.closed, reaped]),
-      models,
-      legacy,
+      session,
       image: initialized.agentCapabilities?.promptCapabilities?.image === true,
       prompt: (prompt: Parameters<typeof connection.prompt>[0]["prompt"], written?: () => void) => {
         promptWritten = written
         return rpc(connection.prompt({ sessionId, prompt }))
       },
       cancel: () => rpc(connection.cancel({ sessionId })),
-      select: async (id: string) => {
-        if ((!resume || published) && !models.some((model) => model.id === id))
-          throw new Error(`ACP agent does not offer model ${id}`)
-        if (legacy) {
-          await rpc(connection.extMethod("session/set_model", { sessionId, modelId: id }))
-          return
-        }
-        if (option?.type !== "select") throw new Error("agy acp did not advertise a model selector")
-        const selected = await rpc(connection.setSessionConfigOption({ sessionId, configId: option.id, value: id }))
-        const model = selected.configOptions.find((entry) => entry.id === option.id)
-        if (model?.type !== "select" || model.currentValue !== id) throw new Error(`agy acp did not select model ${id}`)
-      },
+      setConfig: (configId: string, value: string) =>
+        rpc(connection.setSessionConfigOption({ sessionId, configId, value })),
+      extension: (method: string, params: Record<string, unknown>) =>
+        rpc(connection.extMethod(method, { ...params, sessionId })),
       sessionId,
     }
   } catch (cause) {
