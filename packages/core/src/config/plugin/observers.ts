@@ -5,8 +5,8 @@ import type { Context, Plugin } from "@opencode/plugin/effect/plugin"
 import type { Entry } from "@opencode/schema/config"
 import { Global } from "@opencode/util/global"
 import { Effect, type Scope } from "effect"
-import path from "path"
 import { Config } from "../../config.js"
+import { FileAccess } from "../../file-access.js"
 import { LocationWatcherPolicy } from "../../filesystem/location-watcher-policy.js"
 import { Image } from "../../image.js"
 import { Location } from "../../location.js"
@@ -146,11 +146,7 @@ export const worktree = observer({
           if (entry.type !== "document" || !entry.info.worktree) continue
           const directory = entry.info.worktree.directory
           editor.configure({
-            directory: AbsolutePath.make(
-              directory.startsWith("~/")
-                ? path.join(global.home, directory.slice(2))
-                : path.resolve(location.project.canonical, directory),
-            ),
+            directory: AbsolutePath.make(FileAccess.resolvePath(location.project.canonical, directory, global.home)),
           })
         }
       })
