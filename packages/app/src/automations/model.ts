@@ -119,7 +119,7 @@ export function createAutomationsController() {
   })
 
   const change = useMutation(() => ({
-    mutationFn: async (input: { entry: AutomationEntry; operation: "pause" | "resume" | "delete" }) => {
+    mutationFn: async (input: { entry: AutomationEntry; operation: "pause" | "resume" | "run" | "delete" }) => {
       await input.entry.ctx.sdk.api.experimental.automation[input.operation]({ automationID: input.entry.row.id })
     },
     onSuccess: (_, { entry }) =>
@@ -149,7 +149,11 @@ export function createAutomationsController() {
     // Project names only tell rows apart when they differ.
     context: (entry: { projectName: string }) => (multiProject() ? [entry.projectName] : []),
     busy: () => change.isPending,
-    update: (entry: AutomationEntry, operation: "pause" | "resume" | "delete") => {
+    // Shown from the click, before the server reports the run it started.
+    running: (entry: AutomationEntry) =>
+      !!entry.row.running ||
+      (change.isPending && change.variables?.operation === "run" && change.variables.entry.key === entry.key),
+    update: (entry: AutomationEntry, operation: "pause" | "resume" | "run" | "delete") => {
       if (!change.isPending) change.mutate({ entry, operation })
     },
     openSession(entry: AutomationEntry, sessionId: string) {

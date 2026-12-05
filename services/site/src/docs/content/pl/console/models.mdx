@@ -133,6 +133,7 @@ tłumaczy. Pełny zestaw opisują [bazowe URL-e](/console/harnesses#base-urls).
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Tinsel Alpha Free           | tinsel-alpha-free           | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free         | seaglass-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -302,6 +303,7 @@ zaznaczono inaczej.
 | Model                               | Wejście           | Wyjście            | Odczyt z cache        | Zapis do cache |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | Darmowe            | Darmowe              | Darmowe               | -            |
+| Tinsel Alpha Free                   | Darmowe            | Darmowe              | Darmowe               | -            |
 | Tidepool Alpha Free                 | Darmowe            | Darmowe              | Darmowe               | -            |
 | Seaglass Alpha Free                 | Darmowe            | Darmowe              | Darmowe               | -            |
 | Iceman Free                         | Darmowe            | Darmowe              | Darmowe               | -            |
@@ -352,8 +354,8 @@ zaznaczono inaczej.
 | Claude Haiku 5.5 (> 100K tokens)    | $0.50           | $2.50             | $0.05              | $0.625       |
 | Claude Haiku 4.5                    | $1.00           | $5.00             | $0.10              | $1.25        |
 | Gemini 4 Neon                       | $3.00           | $15.00            | $0.15              | -            |
-| Gemini 4 Carbon (50% off)           | ~~$4.00~~ $2.00 | ~~$20.00~~ $10.00 | ~~$0.20~~ $0.10    | -            |
-| Gemini 4 Argon (50% off)            | ~~$4.00~~ $2.00 | ~~$20.00~~ $10.00 | ~~$0.20~~ $0.10    | -            |
+| Gemini 4 Carbon                     | $4.00           | $20.00            | $0.20              | -            |
+| Gemini 4 Argon                      | $4.00           | $20.00            | $0.20              | -            |
 | Gemini 4 Hydrogen                   | $1.50           | $7.50             | $0.075             | -            |
 | Gemini 3.8 Flash (50% off)          | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75   | ~~$0.15~~ $0.075   | -            |
 | Gemini 3.7 Flash (50% off)          | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75   | ~~$0.15~~ $0.075   | -            |
@@ -412,8 +414,6 @@ zaznaczono inaczej.
 
 </div>
 
-**Gemini 4 Carbon i Gemini 4 Argon:** Rabat 50% obowiązuje do 30 listopada 2026 r.
-
 **Gemini 3.8 Flash, Gemini 3.7 Flash i Gemini 3.6 Flash:** Rabat 50% obowiązuje do 31 grudnia 2026 r.
 
 W historii użycia możesz zauważyć [tanie modele](/models), takie jak Haiku, Nano czy Flash. OpenCode używa ich do
@@ -462,6 +462,7 @@ Modele osadzeń pobierają opłatę tylko za tokeny wejściowe. Ceny są **za 1 
   zbieranie opinii i ulepszanie modelu.
 - Big Pickle to model typu stealth, darmowy w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas na
   zbieranie opinii i ulepszanie modelu.
+- Tinsel Alpha Free to model typu stealth, darmowy w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas Jest dostępny tylko w niektórych regionach.
 - Tidepool Alpha Free to model typu stealth, darmowy w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas
   na zbieranie opinii i ulepszanie modelu.
 - Seaglass Alpha Free to model typu stealth, darmowy w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas
@@ -524,6 +525,7 @@ Wszystkie nasze modele są hostowane w USA i UE. Nasi dostawcy stosują polityk�
 Twoich danych do trenowania modeli, z następującymi wyjątkami:
 
 - Big Pickle: W okresie darmowego dostępu zebrane dane mogą być wykorzystane do ulepszania modelu.
+- Tinsel Alpha Free: Dane nie są wykorzystywane do trenowania modeli. Dane są przechowywane przez 30 dni.
 - Tidepool Alpha Free: W okresie darmowego dostępu zebrane dane są przechowywane i wykorzystywane do ulepszania modelu.
 - Seaglass Alpha Free: W okresie darmowego dostępu zebrane dane są przechowywane i wykorzystywane do ulepszania modelu.
 - Iceman Free: W okresie darmowego dostępu zebrane dane są przechowywane i wykorzystywane do ulepszania modelu.

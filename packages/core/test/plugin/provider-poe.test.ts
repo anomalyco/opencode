@@ -1,5 +1,5 @@
-import { ai } from "@opencode/ai/effect"
-import { LLMClient, RequestExecutor } from "@opencode/ai/route"
+import { AI, ai } from "@opencode/ai/effect"
+import { RequestExecutor } from "@opencode/ai/internal"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -70,12 +70,14 @@ const fixture = Effect.gen(function* () {
     const resolver = yield* ModelResolver.Service
     const resolved = yield* resolver.resolve(Model.Ref.make({ providerID, id: modelID }))
     if (!resolved) throw new Error("Expected Poe model")
-    expect(resolved.model.route.id).toBe("openai-compatible-chat")
-    return yield* LLMClient.stream(ai.request({ model: resolved.model, prompt: "Hello" })).pipe(
-      Stream.runCollect,
-      Effect.provide(LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
-      Effect.provideService(HttpClient.HttpClient, http),
-    )
+    expect(resolved.model.api.name).toBe("chat-completions")
+    return yield* ai
+      .stream(ai.request({ model: resolved.model, prompt: "Hello" }))
+      .pipe(
+        Stream.runCollect,
+        Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
+        Effect.provideService(HttpClient.HttpClient, http),
+      )
   }).pipe(Effect.provide(ModelResolver.layer))
   return { requests, replies, integrations, credentials, status, connect, send }
 })

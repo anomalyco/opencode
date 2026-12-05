@@ -1,4 +1,4 @@
-import { LLMEvent, type FinishDetails, type ProviderMetadata, type Usage } from "../../schema/index.js"
+import { StreamEvent, type FinishDetails, type NativeMetadata, type Usage } from "../../schema/index.js"
 
 export interface State {
   /** The response has started streaming events. */
@@ -11,60 +11,55 @@ export const initial = (): State => ({ started: false, text: new Set(), reasonin
 
 export const start = (state: State): State => (state.started ? state : { ...state, started: true })
 
-export const textStart = (state: State, events: LLMEvent[], id: string, providerMetadata?: ProviderMetadata): State => {
+export const textStart = (state: State, events: StreamEvent[], id: string, native?: NativeMetadata): State => {
   if (state.text.has(id)) return state
   const stepped = start(state)
-  events.push(LLMEvent.textStart({ id, providerMetadata }))
+  events.push(StreamEvent.textStart({ id, native }))
   return { ...stepped, text: new Set([...stepped.text, id]) }
 }
 
 export const textDelta = (
   state: State,
-  events: LLMEvent[],
+  events: StreamEvent[],
   id: string,
   text: string,
-  providerMetadata?: ProviderMetadata,
+  native?: NativeMetadata,
 ): State => {
   const started = textStart(state, events, id)
-  events.push(LLMEvent.textDelta({ id, text, providerMetadata }))
+  events.push(StreamEvent.textDelta({ id, text, native }))
   return started
 }
 
-export const reasoningStart = (
-  state: State,
-  events: LLMEvent[],
-  id: string,
-  providerMetadata?: ProviderMetadata,
-): State => {
+export const reasoningStart = (state: State, events: StreamEvent[], id: string, native?: NativeMetadata): State => {
   if (state.reasoning.has(id)) return state
   const stepped = start(state)
-  events.push(LLMEvent.reasoningStart({ id, providerMetadata }))
+  events.push(StreamEvent.reasoningStart({ id, native }))
   return { ...stepped, reasoning: new Set([...stepped.reasoning, id]) }
 }
 
 export const reasoningDelta = (
   state: State,
-  events: LLMEvent[],
+  events: StreamEvent[],
   id: string,
   text: string,
-  providerMetadata?: ProviderMetadata,
+  native?: NativeMetadata,
 ): State => {
-  const started = reasoningStart(state, events, id, providerMetadata)
-  events.push(LLMEvent.reasoningDelta({ id, text, providerMetadata }))
+  const started = reasoningStart(state, events, id, native)
+  events.push(StreamEvent.reasoningDelta({ id, text, native }))
   return started
 }
 
 export const reasoningEnd = (
   state: State,
-  events: LLMEvent[],
+  events: StreamEvent[],
   id: string,
-  providerMetadata?: ProviderMetadata,
+  native?: NativeMetadata,
   /** Authoritative complete value; replaces accumulated deltas when present. */
   text?: string,
 ): State => {
   if (!state.reasoning.has(id)) return state
   const stepped = start(state)
-  events.push(LLMEvent.reasoningEnd({ id, text, providerMetadata }))
+  events.push(StreamEvent.reasoningEnd({ id, text, native }))
   const reasoning = new Set(stepped.reasoning)
   reasoning.delete(id)
   return { ...stepped, reasoning }
@@ -72,36 +67,36 @@ export const reasoningEnd = (
 
 export const textEnd = (
   state: State,
-  events: LLMEvent[],
+  events: StreamEvent[],
   id: string,
-  providerMetadata?: ProviderMetadata,
+  native?: NativeMetadata,
   /** Authoritative complete value; replaces accumulated deltas when present. */
   text?: string,
 ): State => {
   if (!state.text.has(id)) return state
   const stepped = start(state)
-  events.push(LLMEvent.textEnd({ id, text, providerMetadata }))
+  events.push(StreamEvent.textEnd({ id, text, native }))
   const open = new Set(stepped.text)
   open.delete(id)
   return { ...stepped, text: open }
 }
 
-const closeOpenBlocks = (state: State, events: LLMEvent[]): State => {
-  for (const id of state.reasoning) events.push(LLMEvent.reasoningEnd({ id }))
-  for (const id of state.text) events.push(LLMEvent.textEnd({ id }))
+const closeOpenBlocks = (state: State, events: StreamEvent[]): State => {
+  for (const id of state.reasoning) events.push(StreamEvent.reasoningEnd({ id }))
+  for (const id of state.text) events.push(StreamEvent.textEnd({ id }))
   return { ...state, text: new Set(), reasoning: new Set() }
 }
 
 export const finish = (
   state: State,
-  events: LLMEvent[],
+  events: StreamEvent[],
   input: FinishDetails & {
     readonly usage?: Usage
-    readonly providerMetadata?: ProviderMetadata
+    readonly native?: NativeMetadata
   },
 ): State => {
   const closed = closeOpenBlocks(state, events)
-  events.push(LLMEvent.finish(input))
+  events.push(StreamEvent.finish(input))
   return { ...closed, started: false }
 }
 

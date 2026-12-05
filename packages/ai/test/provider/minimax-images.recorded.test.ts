@@ -1,11 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Media } from "../../src/effect.js"
-import { MiniMax } from "../../src/providers.js"
+import { MiniMax } from "../../src/providers/minimax.js"
 import { dimensions } from "../lib/image.js"
 import { recordedTests } from "../recorded-test.js"
 
-const model = MiniMax.configure({ apiKey: process.env.MINIMAX_API_KEY ?? "fixture" }).image("image-01")
+const model = MiniMax.minimax({ apiKey: process.env.MINIMAX_API_KEY ?? "fixture" }).image("image-01", {
+  api: "minimax-images",
+})
 
 const recorded = recordedTests({
   prefix: "minimax-images",
@@ -27,7 +29,7 @@ describe("MiniMax Images recorded", () => {
       expect(response.images).toHaveLength(1)
       expect(response.images[0].mediaType).toMatch(/^image\/(jpeg|png)$/)
       expect(dimensions(yield* response.images[0].bytes())).toEqual({ width: 512, height: 512 })
-      expect(response.providerMetadata?.minimax).toBeDefined()
+      expect(response.native?.minimax).toBeDefined()
     }),
   )
 

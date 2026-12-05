@@ -133,6 +133,7 @@ Console. Полный набор см. в разделе [Базовые URL](/c
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Tinsel Alpha Free           | tinsel-alpha-free           | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free         | seaglass-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -295,6 +296,7 @@ Console использует оплату по факту. Ниже цены **�
 | Модель                              | Вход            | Выход             | Чтение кэша        | Запись кэша  |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | Бесплатно       | Бесплатно         | Бесплатно          | -            |
+| Tinsel Alpha Free                   | Бесплатно       | Бесплатно         | Бесплатно          | -            |
 | Tidepool Alpha Free                 | Бесплатно       | Бесплатно         | Бесплатно          | -            |
 | Seaglass Alpha Free                 | Бесплатно       | Бесплатно         | Бесплатно          | -            |
 | Iceman Free                         | Бесплатно       | Бесплатно         | Бесплатно          | -            |
@@ -345,8 +347,8 @@ Console использует оплату по факту. Ниже цены **�
 | Claude Haiku 5.5 (> 100K tokens)    | $0.50           | $2.50             | $0.05              | $0.625       |
 | Claude Haiku 4.5                    | $1.00           | $5.00             | $0.10              | $1.25        |
 | Gemini 4 Neon                       | $3.00           | $15.00            | $0.15              | -            |
-| Gemini 4 Carbon (50% off)           | ~~$4.00~~ $2.00 | ~~$20.00~~ $10.00 | ~~$0.20~~ $0.10    | -            |
-| Gemini 4 Argon (50% off)            | ~~$4.00~~ $2.00 | ~~$20.00~~ $10.00 | ~~$0.20~~ $0.10    | -            |
+| Gemini 4 Carbon                     | $4.00           | $20.00            | $0.20              | -            |
+| Gemini 4 Argon                      | $4.00           | $20.00            | $0.20              | -            |
 | Gemini 4 Hydrogen                   | $1.50           | $7.50             | $0.075             | -            |
 | Gemini 3.8 Flash (50% off)          | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75   | ~~$0.15~~ $0.075   | -            |
 | Gemini 3.7 Flash (50% off)          | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75   | ~~$0.15~~ $0.075   | -            |
@@ -405,8 +407,6 @@ Console использует оплату по факту. Ниже цены **�
 
 </div>
 
-**Gemini 4 Carbon и Gemini 4 Argon:** скидка 50% действует до 30 ноября 2026 года.
-
 **Gemini 3.8 Flash, Gemini 3.7 Flash и Gemini 3.6 Flash:** скидка 50% действует до 31 декабря 2026 года.
 
 В истории использования могут появляться [недорогие модели](/models), такие как Haiku, Nano или Flash. OpenCode использует их
@@ -450,6 +450,7 @@ Console использует оплату по факту. Ниже цены **�
 - Nemotron 3.5 Lightning Free доступна в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
 - Nemotron 3.5 Super VL Free доступна в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
 - Big Pickle — скрытая модель, бесплатная в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
+- Tinsel Alpha Free — скрытая модель, бесплатная в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели. Доступна только в некоторых регионах.
 - Tidepool Alpha Free — скрытая модель, бесплатная в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
 - Seaglass Alpha Free — скрытая модель, бесплатная в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
 - Iceman Free — скрытая модель, бесплатная в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
@@ -502,6 +503,7 @@ Console использует оплату по факту. Ниже цены **�
 Все наши модели размещены в США и ЕС. Наши провайдеры придерживаются политики нулевого хранения и не используют ваши данные для обучения моделей, за следующими исключениями:
 
 - Big Pickle: в течение бесплатного периода собранные данные могут использоваться для улучшения модели.
+- Tinsel Alpha Free: Данные не используются для обучения моделей. Данные хранятся 30 дней.
 - Tidepool Alpha Free: в течение бесплатного периода собранные данные сохраняются и используются для улучшения модели.
 - Seaglass Alpha Free: в течение бесплатного периода собранные данные сохраняются и используются для улучшения модели.
 - Iceman Free: в течение бесплатного периода собранные данные сохраняются и используются для улучшения модели.

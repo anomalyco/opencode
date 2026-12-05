@@ -1389,6 +1389,8 @@ pub struct SessionMessageToolStateRunning {
     pub status: tag::Running,
     pub input: IndexMap<String, serde_json::Value>,
     pub metadata: IndexMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -4166,6 +4168,30 @@ pub struct SessionToolCalled {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionToolDurableData {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionID,
+    #[serde(rename = "assistantMessageID")]
+    pub assistant_message_id: SessionMessageID,
+    pub id: String,
+    pub data: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionToolDurable {
+    pub id: EventID,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub r#type: tag::SessionToolDurable,
+    pub durable: SessionCreatedDurable,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationRef>,
+    pub data: SessionToolDurableData,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SessionToolSuccessData {
     #[serde(rename = "sessionID")]
     pub session_id: SessionID,
@@ -4542,6 +4568,7 @@ pub enum SessionEventDurable {
     SessionToolInputStarted(SessionToolInputStarted),
     SessionToolInputEnded(SessionToolInputEnded),
     SessionToolCalled(SessionToolCalled),
+    SessionToolDurable(SessionToolDurable),
     SessionToolSuccess(SessionToolSuccess),
     SessionToolFailed(SessionToolFailed),
     SessionRetryScheduled(SessionRetryScheduled),
@@ -4603,6 +4630,7 @@ impl SessionEventDurable {
             Some("session.tool.input.started") => raw.variant().map(Self::SessionToolInputStarted),
             Some("session.tool.input.ended") => raw.variant().map(Self::SessionToolInputEnded),
             Some("session.tool.called") => raw.variant().map(Self::SessionToolCalled),
+            Some("session.tool.durable") => raw.variant().map(Self::SessionToolDurable),
             Some("session.tool.success") => raw.variant().map(Self::SessionToolSuccess),
             Some("session.tool.failed") => raw.variant().map(Self::SessionToolFailed),
             Some("session.retry.scheduled") => raw.variant().map(Self::SessionRetryScheduled),
@@ -4660,6 +4688,7 @@ impl SessionEventDurable {
             Self::SessionToolInputStarted(value) => value.r#type.as_str(),
             Self::SessionToolInputEnded(value) => value.r#type.as_str(),
             Self::SessionToolCalled(value) => value.r#type.as_str(),
+            Self::SessionToolDurable(value) => value.r#type.as_str(),
             Self::SessionToolSuccess(value) => value.r#type.as_str(),
             Self::SessionToolFailed(value) => value.r#type.as_str(),
             Self::SessionRetryScheduled(value) => value.r#type.as_str(),
@@ -4715,6 +4744,7 @@ impl SessionEventDurable {
             Self::SessionToolInputStarted(value) => value.id.as_str(),
             Self::SessionToolInputEnded(value) => value.id.as_str(),
             Self::SessionToolCalled(value) => value.id.as_str(),
+            Self::SessionToolDurable(value) => value.id.as_str(),
             Self::SessionToolSuccess(value) => value.id.as_str(),
             Self::SessionToolFailed(value) => value.id.as_str(),
             Self::SessionRetryScheduled(value) => value.id.as_str(),
@@ -4770,6 +4800,7 @@ impl SessionEventDurable {
             Self::SessionToolInputStarted(value) => value.created,
             Self::SessionToolInputEnded(value) => value.created,
             Self::SessionToolCalled(value) => value.created,
+            Self::SessionToolDurable(value) => value.created,
             Self::SessionToolSuccess(value) => value.created,
             Self::SessionToolFailed(value) => value.created,
             Self::SessionRetryScheduled(value) => value.created,
@@ -4825,6 +4856,7 @@ impl SessionEventDurable {
             Self::SessionToolInputStarted(value) => value.metadata.as_ref(),
             Self::SessionToolInputEnded(value) => value.metadata.as_ref(),
             Self::SessionToolCalled(value) => value.metadata.as_ref(),
+            Self::SessionToolDurable(value) => value.metadata.as_ref(),
             Self::SessionToolSuccess(value) => value.metadata.as_ref(),
             Self::SessionToolFailed(value) => value.metadata.as_ref(),
             Self::SessionRetryScheduled(value) => value.metadata.as_ref(),
@@ -4880,6 +4912,7 @@ impl SessionEventDurable {
             Self::SessionToolInputStarted(value) => value.durable.aggregate_id.as_str(),
             Self::SessionToolInputEnded(value) => value.durable.aggregate_id.as_str(),
             Self::SessionToolCalled(value) => value.durable.aggregate_id.as_str(),
+            Self::SessionToolDurable(value) => value.durable.aggregate_id.as_str(),
             Self::SessionToolSuccess(value) => value.durable.aggregate_id.as_str(),
             Self::SessionToolFailed(value) => value.durable.aggregate_id.as_str(),
             Self::SessionRetryScheduled(value) => value.durable.aggregate_id.as_str(),
@@ -4937,6 +4970,7 @@ impl SessionEventDurable {
             Self::SessionToolInputStarted(value) => value.durable.seq,
             Self::SessionToolInputEnded(value) => value.durable.seq,
             Self::SessionToolCalled(value) => value.durable.seq,
+            Self::SessionToolDurable(value) => value.durable.seq,
             Self::SessionToolSuccess(value) => value.durable.seq,
             Self::SessionToolFailed(value) => value.durable.seq,
             Self::SessionRetryScheduled(value) => value.durable.seq,
@@ -4994,6 +5028,7 @@ impl SessionEventDurable {
             Self::SessionToolInputStarted(value) => value.durable.version,
             Self::SessionToolInputEnded(value) => value.durable.version,
             Self::SessionToolCalled(value) => value.durable.version,
+            Self::SessionToolDurable(value) => value.durable.version,
             Self::SessionToolSuccess(value) => value.durable.version,
             Self::SessionToolFailed(value) => value.durable.version,
             Self::SessionRetryScheduled(value) => value.durable.version,
@@ -5051,6 +5086,7 @@ impl SessionEventDurable {
             Self::SessionToolInputStarted(value) => value.location.as_ref(),
             Self::SessionToolInputEnded(value) => value.location.as_ref(),
             Self::SessionToolCalled(value) => value.location.as_ref(),
+            Self::SessionToolDurable(value) => value.location.as_ref(),
             Self::SessionToolSuccess(value) => value.location.as_ref(),
             Self::SessionToolFailed(value) => value.location.as_ref(),
             Self::SessionRetryScheduled(value) => value.location.as_ref(),
@@ -5106,6 +5142,7 @@ impl SessionEventDurable {
             Self::SessionToolInputStarted(value) => value.data.session_id.as_str(),
             Self::SessionToolInputEnded(value) => value.data.session_id.as_str(),
             Self::SessionToolCalled(value) => value.data.session_id.as_str(),
+            Self::SessionToolDurable(value) => value.data.session_id.as_str(),
             Self::SessionToolSuccess(value) => value.data.session_id.as_str(),
             Self::SessionToolFailed(value) => value.data.session_id.as_str(),
             Self::SessionRetryScheduled(value) => value.data.session_id.as_str(),
@@ -5189,6 +5226,7 @@ impl SessionLogItem {
             | Some("session.tool.input.started")
             | Some("session.tool.input.ended")
             | Some("session.tool.called")
+            | Some("session.tool.durable")
             | Some("session.tool.success")
             | Some("session.tool.failed")
             | Some("session.retry.scheduled")
@@ -5320,6 +5358,8 @@ pub struct ModelCompatibility {
     pub stream_usage: Option<bool>,
     #[serde(rename = "cacheFormat", default, skip_serializing_if = "Option::is_none")]
     pub cache_format: Option<ModelCacheFormat>,
+    #[serde(rename = "requireSignature", default, skip_serializing_if = "Option::is_none")]
+    pub require_signature: Option<bool>,
     #[serde(rename = "supportsThinkingBlockBinding", default, skip_serializing_if = "Option::is_none")]
     pub supports_thinking_block_binding: Option<bool>,
     #[serde(rename = "supportsEffortUpdates", default, skip_serializing_if = "Option::is_none")]
@@ -6460,6 +6500,8 @@ pub struct ProviderCompatibility {
     pub stream_usage: Option<bool>,
     #[serde(rename = "cacheFormat", default, skip_serializing_if = "Option::is_none")]
     pub cache_format: Option<ModelCacheFormat>,
+    #[serde(rename = "requireSignature", default, skip_serializing_if = "Option::is_none")]
+    pub require_signature: Option<bool>,
     #[serde(rename = "mediaInput", default, skip_serializing_if = "Option::is_none")]
     pub media_input: Option<ModelMediaInput>,
 }
@@ -9491,6 +9533,7 @@ pub enum V2Event {
     SessionToolInputDelta(SessionToolInputDelta),
     SessionToolInputEnded(SessionToolInputEnded),
     SessionToolCalled(SessionToolCalled),
+    SessionToolDurable(SessionToolDurable),
     SessionToolProgress(SessionToolProgress),
     SessionToolSuccess(SessionToolSuccess),
     SessionToolFailed(SessionToolFailed),
@@ -9609,6 +9652,7 @@ impl V2Event {
             Some("session.tool.input.delta") => raw.variant().map(Self::SessionToolInputDelta),
             Some("session.tool.input.ended") => raw.variant().map(Self::SessionToolInputEnded),
             Some("session.tool.called") => raw.variant().map(Self::SessionToolCalled),
+            Some("session.tool.durable") => raw.variant().map(Self::SessionToolDurable),
             Some("session.tool.progress") => raw.variant().map(Self::SessionToolProgress),
             Some("session.tool.success") => raw.variant().map(Self::SessionToolSuccess),
             Some("session.tool.failed") => raw.variant().map(Self::SessionToolFailed),
@@ -9723,6 +9767,7 @@ impl V2Event {
             Self::SessionToolInputDelta(value) => value.r#type.as_str(),
             Self::SessionToolInputEnded(value) => value.r#type.as_str(),
             Self::SessionToolCalled(value) => value.r#type.as_str(),
+            Self::SessionToolDurable(value) => value.r#type.as_str(),
             Self::SessionToolProgress(value) => value.r#type.as_str(),
             Self::SessionToolSuccess(value) => value.r#type.as_str(),
             Self::SessionToolFailed(value) => value.r#type.as_str(),
@@ -9835,6 +9880,7 @@ impl V2Event {
             Self::SessionToolInputDelta(value) => value.id.as_str(),
             Self::SessionToolInputEnded(value) => value.id.as_str(),
             Self::SessionToolCalled(value) => value.id.as_str(),
+            Self::SessionToolDurable(value) => value.id.as_str(),
             Self::SessionToolProgress(value) => value.id.as_str(),
             Self::SessionToolSuccess(value) => value.id.as_str(),
             Self::SessionToolFailed(value) => value.id.as_str(),
@@ -9947,6 +9993,7 @@ impl V2Event {
             Self::SessionToolInputDelta(value) => Some(value.created),
             Self::SessionToolInputEnded(value) => Some(value.created),
             Self::SessionToolCalled(value) => Some(value.created),
+            Self::SessionToolDurable(value) => Some(value.created),
             Self::SessionToolProgress(value) => Some(value.created),
             Self::SessionToolSuccess(value) => Some(value.created),
             Self::SessionToolFailed(value) => Some(value.created),
@@ -10058,6 +10105,7 @@ impl V2Event {
             Self::SessionToolInputDelta(value) => value.metadata.as_ref(),
             Self::SessionToolInputEnded(value) => value.metadata.as_ref(),
             Self::SessionToolCalled(value) => value.metadata.as_ref(),
+            Self::SessionToolDurable(value) => value.metadata.as_ref(),
             Self::SessionToolProgress(value) => value.metadata.as_ref(),
             Self::SessionToolSuccess(value) => value.metadata.as_ref(),
             Self::SessionToolFailed(value) => value.metadata.as_ref(),
@@ -10158,6 +10206,7 @@ impl V2Event {
             Self::SessionToolInputStarted(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionToolInputEnded(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionToolCalled(value) => Some(value.durable.aggregate_id.as_str()),
+            Self::SessionToolDurable(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionToolSuccess(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionToolFailed(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionRetryScheduled(value) => Some(value.durable.aggregate_id.as_str()),
@@ -10270,6 +10319,7 @@ impl V2Event {
             Self::SessionToolInputStarted(value) => Some(value.durable.seq),
             Self::SessionToolInputEnded(value) => Some(value.durable.seq),
             Self::SessionToolCalled(value) => Some(value.durable.seq),
+            Self::SessionToolDurable(value) => Some(value.durable.seq),
             Self::SessionToolSuccess(value) => Some(value.durable.seq),
             Self::SessionToolFailed(value) => Some(value.durable.seq),
             Self::SessionRetryScheduled(value) => Some(value.durable.seq),
@@ -10382,6 +10432,7 @@ impl V2Event {
             Self::SessionToolInputStarted(value) => Some(value.durable.version),
             Self::SessionToolInputEnded(value) => Some(value.durable.version),
             Self::SessionToolCalled(value) => Some(value.durable.version),
+            Self::SessionToolDurable(value) => Some(value.durable.version),
             Self::SessionToolSuccess(value) => Some(value.durable.version),
             Self::SessionToolFailed(value) => Some(value.durable.version),
             Self::SessionRetryScheduled(value) => Some(value.durable.version),
@@ -10508,6 +10559,7 @@ pub enum EventKind {
     SessionToolInputDelta,
     SessionToolInputEnded,
     SessionToolCalled,
+    SessionToolDurable,
     SessionToolProgress,
     SessionToolSuccess,
     SessionToolFailed,
@@ -10569,7 +10621,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// How many kinds there are, `Unknown` included.
-    pub const COUNT: usize = 106;
+    pub const COUNT: usize = 107;
 
     /// The kind an event whose `type` is `tag` decodes to.
     pub fn from_tag(tag: &str) -> Self {
@@ -10623,6 +10675,7 @@ impl EventKind {
             "session.tool.input.delta" => Self::SessionToolInputDelta,
             "session.tool.input.ended" => Self::SessionToolInputEnded,
             "session.tool.called" => Self::SessionToolCalled,
+            "session.tool.durable" => Self::SessionToolDurable,
             "session.tool.progress" => Self::SessionToolProgress,
             "session.tool.success" => Self::SessionToolSuccess,
             "session.tool.failed" => Self::SessionToolFailed,
@@ -10742,6 +10795,7 @@ impl V2Event {
             Self::SessionToolInputDelta(_) => EventKind::SessionToolInputDelta,
             Self::SessionToolInputEnded(_) => EventKind::SessionToolInputEnded,
             Self::SessionToolCalled(_) => EventKind::SessionToolCalled,
+            Self::SessionToolDurable(_) => EventKind::SessionToolDurable,
             Self::SessionToolProgress(_) => EventKind::SessionToolProgress,
             Self::SessionToolSuccess(_) => EventKind::SessionToolSuccess,
             Self::SessionToolFailed(_) => EventKind::SessionToolFailed,
@@ -11036,6 +11090,7 @@ string_type!(BlobListCursor, "`Blob.ListCursor`");
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalBlobListInput {
     pub session_id: Option<SessionID>,
+    pub mime: Option<String>,
     pub limit: Option<i64>,
     pub cursor: Option<BlobListCursor>,
 }
@@ -11466,6 +11521,15 @@ pub struct ExperimentalAutomationResumeInput {
 /// Output of `Client::experimental_automation_resume`.
 pub type ExperimentalAutomationResumeOutput = AutomationInfo;
 
+/// Input of `Client::experimental_automation_run`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalAutomationRunInput {
+    pub automation_id: AutomationID,
+}
+
+/// Output of `Client::experimental_automation_run`.
+pub type ExperimentalAutomationRunOutput = AutomationInfo;
+
 /// Input of `Client::experimental_automation_delete`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalAutomationDeleteInput {
@@ -11716,6 +11780,8 @@ pub struct MachineStatusOnline {
     pub os: String,
     pub arch: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<MachineTransport>,
 }
 
@@ -11897,6 +11963,86 @@ pub type ExperimentalMachineAddOutput = MachineInvite;
 pub struct ExperimentalMachineRemoveInput {
     pub name: String,
 }
+
+literal_enum! {
+/// `Machine.UpdateMode`
+MachineUpdateMode {
+    Drain => "drain",
+    Force => "force",
+}
+}
+
+/// Input of `Client::experimental_machine_update`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMachineUpdateInput {
+    pub name: String,
+    pub version: Option<String>,
+    pub mode: Option<MachineUpdateMode>,
+}
+
+string_type!(MachineVersion, "`Machine.Version`");
+
+literal_enum! {
+/// `Machine.UpdateState`
+MachineUpdateState {
+    Downloading => "downloading",
+    Draining => "draining",
+    Restarting => "restarting",
+    UpToDate => "up-to-date",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineUpdateResult {
+    pub machine: String,
+    pub version: MachineVersion,
+    pub state: MachineUpdateState,
+    #[serde(rename = "runningProcesses", default, skip_serializing_if = "Option::is_none")]
+    pub running_processes: Option<i64>,
+    #[serde(rename = "activeForwards", default, skip_serializing_if = "Option::is_none")]
+    pub active_forwards: Option<i64>,
+}
+
+/// Output of `Client::experimental_machine_update`.
+pub type ExperimentalMachineUpdateOutput = MachineUpdateResult;
+
+/// Input of `Client::experimental_machine_file_ticket`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMachineFileTicketInput {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineFileTicket {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<i64>,
+}
+
+/// Output of `Client::experimental_machine_file_ticket`.
+pub type ExperimentalMachineFileTicketOutput = MachineFileTicket;
+
+/// Input of `Client::experimental_machine_file_read`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMachineFileReadInput {
+    pub path: String,
+    pub ticket: Option<String>,
+}
+
+/// Input of `Client::experimental_machine_file_list`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMachineFileListInput {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineFileEntry {
+    pub path: String,
+    pub r#type: FileSystemEntryType,
+}
+
+/// Output of `Client::experimental_machine_file_list`.
+pub type ExperimentalMachineFileListOutput = Vec<MachineFileEntry>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PushSettings {
@@ -12847,6 +12993,8 @@ pub struct ConfigGetInput {
     pub location: Option<LocationQueryInput>,
 }
 
+string_type!(ConfigModelShort, "`Config.ModelShort`");
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDocumentInfoModelObject {
     #[serde(rename = "providerID")]
@@ -12859,7 +13007,7 @@ pub struct ConfigEntryDocumentInfoModelObject {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ConfigEntryDocumentInfoModel {
-    String(String),
+    String(ConfigModelShort),
     Object(ConfigEntryDocumentInfoModelObject),
     /// A shape this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
@@ -12909,6 +13057,8 @@ literal_enum! {
 ConfigEntryDocumentInfoPoliciesItemAction {
     ProviderUse => "provider.use",
     ToolUse => "tool.use",
+    ExperimentalToolAuto => "experimental.tool.auto",
+    ExperimentalPermissionSave => "experimental.permission.save",
     IntegrationConnect => "integration.connect",
     IntegrationUse => "integration.use",
     McpUse => "mcp.use",
@@ -13636,8 +13786,6 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_api: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mcp_resilience: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_skills: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_jobs: Option<bool>,
@@ -13791,10 +13939,23 @@ pub struct ConfigShellOption {
 /// Output of `Client::config_shells`.
 pub type ConfigShellsOutput = Vec<ConfigShellOption>;
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalConfigUpdateInputAgentsTitle {
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub model: Option<Option<ConfigModelShort>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalConfigUpdateInputAgents {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<ExperimentalConfigUpdateInputAgentsTitle>,
+}
+
 /// Input of `Client::experimental_config_update`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalConfigUpdateInput {
-    pub shell: Option<String>,
+    pub shell: Option<Option<String>>,
+    pub agents: Option<ExperimentalConfigUpdateInputAgents>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -14652,18 +14813,19 @@ pub mod tag {
         SessionStepStreamed = "session.step.streamed", SessionSynthetic = "session.synthetic",
         SessionTextDelta = "session.text.delta", SessionTextEnded = "session.text.ended",
         SessionTextStarted = "session.text.started", SessionToolCalled = "session.tool.called",
-        SessionToolFailed = "session.tool.failed", SessionToolInputDelta = "session.tool.input.delta",
-        SessionToolInputEnded = "session.tool.input.ended", SessionToolInputStarted = "session.tool.input.started",
-        SessionToolProgress = "session.tool.progress", SessionToolSuccess = "session.tool.success",
-        SessionUnarchived = "session.unarchived", SessionUsageRecorded = "session.usage.recorded",
-        SessionUsageUpdated = "session.usage.updated", SessionViewed = "session.viewed", Shell = "shell",
-        ShellCreated = "shell.created", ShellDeleted = "shell.deleted", ShellExited = "shell.exited", Skill = "skill",
-        SkillUpdated = "skill.updated", Snapshot = "snapshot", Streaming = "streaming", String = "string",
-        Subagent = "subagent", Summary = "summary", Synthetic = "synthetic", System = "system", Text = "text",
-        Through = "through", Tool = "tool", TuiCommandExecute = "tui.command.execute",
-        TuiPromptAppend = "tui.prompt.append", TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show",
-        Unpaired = "unpaired", Uri = "uri", Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated",
-        Video = "video", Webrtc = "webrtc", WebsearchUpdated = "websearch.updated", Websocket = "websocket",
-        WorktreeResolved = "worktree.resolved", WorktreeUpdated = "worktree.updated",
+        SessionToolDurable = "session.tool.durable", SessionToolFailed = "session.tool.failed",
+        SessionToolInputDelta = "session.tool.input.delta", SessionToolInputEnded = "session.tool.input.ended",
+        SessionToolInputStarted = "session.tool.input.started", SessionToolProgress = "session.tool.progress",
+        SessionToolSuccess = "session.tool.success", SessionUnarchived = "session.unarchived",
+        SessionUsageRecorded = "session.usage.recorded", SessionUsageUpdated = "session.usage.updated",
+        SessionViewed = "session.viewed", Shell = "shell", ShellCreated = "shell.created",
+        ShellDeleted = "shell.deleted", ShellExited = "shell.exited", Skill = "skill", SkillUpdated = "skill.updated",
+        Snapshot = "snapshot", Streaming = "streaming", String = "string", Subagent = "subagent", Summary = "summary",
+        Synthetic = "synthetic", System = "system", Text = "text", Through = "through", Tool = "tool",
+        TuiCommandExecute = "tui.command.execute", TuiPromptAppend = "tui.prompt.append",
+        TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show", Unpaired = "unpaired", Uri = "uri",
+        Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated", Video = "video", Webrtc = "webrtc",
+        WebsearchUpdated = "websearch.updated", Websocket = "websocket", WorktreeResolved = "worktree.resolved",
+        WorktreeUpdated = "worktree.updated",
     }
 }

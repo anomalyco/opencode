@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use opencode_api::client::Client;
 use opencode_api::generated::{
-    LocationPublicInfo, Project, SessionInfo, SessionListInput, SessionListInputOrder, SessionRemoveInput,
+    LocationPublicInfo, Project, SessionGetInput, SessionInfo, SessionListInput, SessionListInputOrder,
+    SessionRemoveInput,
 };
 use opencode_local::cli_config::TabsScope;
 use opencode_store::state::State as Store;
@@ -72,10 +73,14 @@ pub fn show(tui: &Tui) {
             props.on_select = Some(Rc::new(bind!(weak, |list, option: &SelectOption<SessionID>| {
                 let Some(tui) = list.tui.upgrade() else { return };
                 let id = option.value.clone();
+                let location = list.session_location(&tui, &id);
                 let app = tui.app.clone();
                 app.defer(bind!(tui, |tui, _| {
                     // Closed first, so the new view takes the focus.
                     tui.dialogs.clear();
+                    if let Some(location) = location {
+                        crate::features::location::set(&tui, location);
+                    }
                     tui.show_session(id);
                 }));
             })));
@@ -221,8 +226,9 @@ impl List {
             let location = store.location(Some(&picker))?.info.as_ref()?;
             Some(list_input(location, &query, all_projects))
         });
+        let read_query = query.clone();
         tui.app.spawn(
-            async move { read(&client, &input?).await },
+            async move { read(&client, &input?, &read_query).await },
             bind!(self, |list, _, sessions| {
                 {
                     let mut state = list.state.borrow_mut();
@@ -389,6 +395,17 @@ impl List {
         })
     }
 
+    fn session_location(&self, tui: &Tui, id: &SessionID) -> Option<Location> {
+        let picker = picker_location(tui);
+        tui.data.read(|store| {
+            let location = store.location(Some(&picker)).and_then(|data| data.info.as_ref());
+            self.sessions(store, location)
+                .iter()
+                .find(|session| &session.id == id)
+                .map(|session| Location::from(&session.location))
+        })
+    }
+
     /// `sessions()`: the read's results, or the loaded sessions while a read is pending or failed.
     fn sessions(&self, store: &Store, location: Option<&LocationPublicInfo>) -> Vec<SessionInfo> {
         let state = self.state.borrow();
@@ -451,11 +468,15 @@ impl List {
         };
         let delete_key = tui.keymap.shortcut("session.delete").unwrap_or_default();
         let to_delete = self.state.borrow().to_delete.clone();
+        let exact_id = crate::features::session_links::parse_id(&self.state.borrow().filter).map(str::to_owned);
         let picker = picker_location(&tui);
         tui.data.read(|store| {
             let location = store.location(Some(&picker)).and_then(|data| data.info.as_ref());
-            let sessions: Vec<SessionInfo> =
-                self.sessions(store, location).into_iter().filter(|session| session.parent_id.is_none()).collect();
+            let sessions: Vec<SessionInfo> = self
+                .sessions(store, location)
+                .into_iter()
+                .filter(|session| session.parent_id.is_none() || exact_id.as_deref() == Some(session.id.as_str()))
+                .collect();
             let by_id: HashMap<&SessionID, &SessionInfo> =
                 sessions.iter().map(|session| (&session.id, session)).collect();
             let pinned: Vec<&SessionID> = pinned_ids.iter().filter(|id| by_id.contains_key(id)).collect();
@@ -509,7 +530,13 @@ fn local_sessions(
     location: Option<&LocationPublicInfo>,
     query: &str,
 ) -> Vec<SessionInfo> {
-    let query = query.to_lowercase();
+    let raw = query.trim();
+    if let Some(exact) =
+        crate::features::session_links::parse_id(raw).and_then(|id| store.session(&SessionID(id.to_owned())))
+    {
+        return vec![exact.clone()];
+    }
+    let query = raw.to_lowercase();
     store
         .sessions()
         .into_iter()
@@ -521,7 +548,9 @@ fn local_sessions(
                     }))
         })
         .filter(|session| {
-            query.is_empty() || (session.parent_id.is_none() && title(session).to_lowercase().contains(&query))
+            query.is_empty()
+                || (session.parent_id.is_none()
+                    && (title(session).to_lowercase().contains(&query) || session.id.0.to_lowercase().contains(&query)))
         })
         .cloned()
         .collect()
@@ -549,14 +578,26 @@ fn list_input(location: &LocationPublicInfo, query: &str, all_projects: bool) ->
     input
 }
 
-async fn read(client: &Client, input: &SessionListInput) -> Option<Vec<SessionInfo>> {
-    client.session_list(input).await.map(|response| response.data).ok()
+async fn read(client: &Client, input: &SessionListInput, query: &str) -> Option<Vec<SessionInfo>> {
+    let exact_id = crate::features::session_links::parse_id(query).map(|id| SessionID(id.to_owned()));
+    let exact = async {
+        let id = exact_id?;
+        client.session_get(&SessionGetInput { session_id: id.clone() }).await.ok().filter(|session| session.id == id)
+    };
+    let (listed, exact) = futures_util::future::join(client.session_list(input), exact).await;
+    let listed = listed.ok()?.data;
+    Some(match exact {
+        Some(exact) => {
+            std::iter::once(exact.clone()).chain(listed.into_iter().filter(|session| session.id != exact.id)).collect()
+        }
+        None => listed,
+    })
 }
 
 fn picker_location(tui: &Tui) -> Location {
     let session = match &*tui.route() {
         Route::Session { id } => {
-            tui.data.read(|state| state.session(&id).map(|session| Location::new(session.location.directory.0.clone())))
+            tui.data.read(|state| state.session(&id).map(|session| Location::from(&session.location)))
         }
         _ => None,
     };
@@ -604,6 +645,21 @@ pub fn project_name(project: Option<&Project>) -> Option<String> {
         .and_then(|project| project.name.clone())
         .filter(|name| !name.is_empty())
         .or_else(|| Some(basename(canonical).to_owned()))
+}
+
+pub fn session_label(session: &SessionInfo, project: Option<&Project>) -> String {
+    let name = project_name(project).unwrap_or_default();
+    let base = basename(session.location.directory.as_str());
+    if !name.is_empty()
+        && Some(session.location.directory.as_str()) != project.map(|project| project.canonical.as_str())
+        && name.to_lowercase() != base.to_lowercase()
+    {
+        format!("{name} · {base}")
+    } else if name.is_empty() {
+        base.to_owned()
+    } else {
+        name
+    }
 }
 
 /// `sessionTabs.status(id).attention` as `sessionStatusGutter` marks it: `!` while a family member waits on a

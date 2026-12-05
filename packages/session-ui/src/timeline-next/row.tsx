@@ -1063,7 +1063,7 @@ export function createNextTimelineRowRenderer(input: {
                           component={href() ? "a" : "div"}
                           data-slot="session-timeline-notice"
                           data-outcome={content().outcome}
-                          class={`block w-full truncate ${props.grouped ? "py-1" : ""} text-13-regular leading-text-compact text-v2-text-text-faint ${inset()}`}
+                          class={`block w-full truncate text-13-regular leading-text-compact text-v2-text-text-faint ${inset()}`}
                           classList={{ "cursor-pointer hover:text-v2-text-text-base": clickable() }}
                           href={href()}
                           role={clickable() && !href() ? (shellID() ? "button" : "link") : undefined}
@@ -1095,7 +1095,7 @@ export function createNextTimelineRowRenderer(input: {
                       }
                     >
                       <div data-slot="session-timeline-notice" class={`w-full ${inset()}`}>
-                        <div class="flex min-h-5 min-w-0 items-center gap-2 overflow-hidden">
+                        <div class="flex min-h-4 min-w-0 items-center gap-2 overflow-hidden">
                           <bdi
                             dir="auto"
                             class="shrink-0 text-[13px] font-[530] leading-text-compact tracking-[-0.04px] text-v2-text-text-faint"

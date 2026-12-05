@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test"
+import { toStandardJsonSchema } from "@valibot/to-json-schema"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LLMEvent, Message } from "../src/effect.js"
+import * as v from "valibot"
+import { z } from "zod"
+import { ai, LanguageModel, StreamEvent, Message } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
-import { Auth } from "../src/route.js"
+import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
-import { Anthropic, OpenAI } from "../src/providers.js"
+import { Anthropic } from "../src/providers/anthropic.js"
+import { OpenAI } from "../src/providers/openai.js"
 import { toDefinitions, tool } from "../src/tool.js"
 import { TestLLM } from "../src/testing.js"
 import { it, testEffect } from "./lib/effect.js"
@@ -21,9 +25,11 @@ type OpenAIChatBody = {
   }>
 }
 
-const model = OpenAIChat.route
-  .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-  .model({ id: "gpt-4o-mini" })
+const model = LanguageModel.make({
+  id: "gpt-4o-mini",
+  provider: "openai",
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
+})
 
 const Json = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(Json)
@@ -201,6 +207,73 @@ describe("ai.generate with schema", () => {
   )
 })
 
+describe("ai.generate with a Standard Schema", () => {
+  const answering = (input: string, bodies: OpenAIChatBody[]) =>
+    dynamicResponse((request) =>
+      Effect.sync(() => {
+        bodies.push(decodeBody(request.text))
+        return request.respond(
+          sseEvents(toolCallChunk("call_1", "generate_object", input), finishChunk("tool_calls")),
+          {
+            headers: { "content-type": "text/event-stream" },
+          },
+        )
+      }),
+    )
+
+  it.effect("sends a Zod schema's JSON Schema and decodes the answer with it", () =>
+    Effect.gen(function* () {
+      const bodies: OpenAIChatBody[] = []
+      const response = yield* ai
+        .generate({
+          model,
+          prompt: "Return a structured weather report.",
+          schema: z.object({ city: z.string(), unit: z.enum(["C", "F"]).default("C") }),
+        })
+        .pipe(Effect.provide(answering('{"city":"Paris"}', bodies)))
+
+      expect(response.object).toEqual({ city: "Paris", unit: "C" })
+      expect(bodies[0].tool_choice).toEqual({ type: "function", function: { name: "generate_object" } })
+      expect(bodies[0].tools?.[0]?.function.parameters).toEqual({
+        type: "object",
+        properties: { city: { type: "string" }, unit: { type: "string", enum: ["C", "F"], default: "C" } },
+        required: ["city"],
+      })
+    }),
+  )
+
+  it.effect("sends a Valibot schema's JSON Schema and decodes the answer with it", () =>
+    Effect.gen(function* () {
+      const bodies: OpenAIChatBody[] = []
+      const response = yield* ai
+        .generate({
+          model,
+          prompt: "Extract the user.",
+          schema: toStandardJsonSchema(v.object({ name: v.string(), age: v.number() })),
+        })
+        .pipe(Effect.provide(answering('{"name":"Ada","age":30}', bodies)))
+
+      expect(response.object).toEqual({ name: "Ada", age: 30 })
+      expect(bodies[0].tools?.[0]?.function.parameters).toMatchObject({
+        type: "object",
+        properties: { name: { type: "string" }, age: { type: "number" } },
+        required: ["name", "age"],
+      })
+    }),
+  )
+
+  it.effect("fails with a decode error when the answer does not match a Zod schema", () =>
+    Effect.gen(function* () {
+      const error = yield* ai
+        .generate({ model, prompt: "Return a structured value.", schema: z.object({ value: z.number() }) })
+        .pipe(Effect.provide(answering('{"value":"not-a-number"}', [])), Effect.flip)
+
+      expect(error.message).toContain("schema decode failed")
+      expect(error.partial && Message.toolCalls(error.partial.message)[0]?.input).toEqual({ value: "not-a-number" })
+    }),
+  )
+})
+
 describe("schema on ai.stream and ai.loop", () => {
   const City = Schema.Struct({ city: Schema.String })
   const scripted = testEffect(TestLLM.testLayer())
@@ -215,7 +288,10 @@ describe("schema on ai.stream and ai.loop", () => {
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       yield* client.push(
-        TestLLM.complete({ reason: "length" }, LLMEvent.toolCall({ id: "call-1", name: "generate_object", input: {} })),
+        TestLLM.complete(
+          { reason: "length" },
+          StreamEvent.toolCall({ id: "call-1", name: "generate_object", input: {} }),
+        ),
       )
 
       const error = yield* ai.generate({ model, prompt: "Pick a city.", schema: City, maxTokens: 1 }).pipe(Effect.flip)
@@ -278,9 +354,9 @@ describe("schema on ai.stream and ai.loop", () => {
       const messages = [Message.user("Pick a city."), answer.message, Message.user("Why that one?")]
 
       for (const target of [
-        OpenAI.configure({ apiKey: "test" }).chat("gpt-4o-mini"),
-        OpenAI.configure({ apiKey: "test" }).responses("gpt-5"),
-        Anthropic.configure({ apiKey: "test" }).model("claude-sonnet-4-5"),
+        OpenAI.openai({ apiKey: "test" }).model("gpt-4o-mini", { api: "chat-completions" }),
+        OpenAI.openai({ apiKey: "test" }).model("gpt-5"),
+        Anthropic.anthropic({ apiKey: "test" }).model("claude-sonnet-4-5"),
       ]) {
         const body = encodeJson((yield* compileRequest(ai.request({ model: target, messages }))).body)
         expect(body).not.toContain("generate_object")
@@ -310,7 +386,7 @@ describe("schema on ai.stream and ai.loop", () => {
         yield* ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City }).pipe(Stream.runCollect),
       )
 
-      expect(events.filter(LLMEvent.is.toolResult).map((event) => event.name)).toEqual(["echo"])
+      expect(events.filter((event) => event.type === "tool-result").map((event) => event.name)).toEqual(["echo"])
       expect(events.filter((event) => event.type === "finish").map((event) => event.object)).toEqual([
         { city: "Paris" },
       ])
@@ -318,25 +394,27 @@ describe("schema on ai.stream and ai.loop", () => {
     }),
   )
 
-  scripted.effect("loop ends at a step that calls the answer tool alongside another tool", () =>
+  scripted.effect("loop ends with the answer of a step that also calls other tools, after running them", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       yield* client.push(
         TestLLM.toolCalls(
-          LLMEvent.toolCall({ id: "call-1", name: "echo", input: { value: "Paris" } }),
-          LLMEvent.toolCall({ id: "call-2", name: "generate_object", input: { city: "Paris" } }),
+          StreamEvent.toolCall({ id: "call-1", name: "echo", input: { value: "Paris" } }),
+          StreamEvent.toolCall({ id: "call-2", name: "generate_object", input: { city: "Paris" } }),
         ),
       )
 
-      const events = Array.from(
-        yield* ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City }).pipe(Stream.runCollect),
-      )
+      const result = yield* ai.collect(ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City }))
 
-      expect(events.some(LLMEvent.is.toolResult)).toBe(false)
-      expect(events.filter((event) => event.type === "finish").map((event) => event.object)).toEqual([
-        { city: "Paris" },
-      ])
       expect(yield* client.requests()).toHaveLength(1)
+      expect(result.object).toEqual({ city: "Paris" })
+      expect(result.messages.map((message) => message.role)).toEqual(["assistant", "tool", "tool"])
+      expect(Message.toolCalls(result.messages[0]).map((call) => call.id)).toEqual(["call-1", "call-2"])
+      expect(result.messages.slice(1).map((message) => message.content[0])).toEqual([
+        expect.objectContaining({ id: "call-1", result: { type: "text", value: "Paris" } }),
+        expect.objectContaining({ id: "call-2", result: { type: "text", value: "Received." } }),
+      ])
+      expect(result.message).toBe(result.messages[0])
     }),
   )
 })

@@ -145,7 +145,10 @@ describe("CodeMode", () => {
         })
       })
       // Input blocks are a full Code Mode feature, which needs the session's services; the program here uses none.
-      const full = yield* tools.snapshot(undefined, { services: Context.empty() as never })
+      const full = yield* tools.snapshot(undefined, {
+        mode: { full: true, agents: false },
+        services: Context.empty() as never,
+      })
       const run = (code: string, snapshot = full) =>
         snapshot
           .execute({
@@ -185,18 +188,26 @@ describe("CodeMode", () => {
       expect(yield* run(["// @input: note <<'EOF'", "a", "b", "EOF", "const x = ;"].join("\n"))).toContain(
         "\n    at <program>:5:",
       )
-      // Only a strict opener starts a block; anything else is a plain comment.
+      // Spacing and the tag's quotes are lenient, as in shell heredocs.
       expect(
         yield* run(
           [
             '// @input: double <<"EOF"',
+            "d",
+            "EOF",
             "// @input: bare <<EOF",
+            "b",
+            "EOF",
             "  // @input: indented <<'EOF'",
-            "//@input: tight <<'EOF'",
-            "return typeof inputs",
+            "i",
+            "EOF",
+            "//@input:tight<<'EOF'",
+            "t",
+            "EOF",
+            "return [inputs.double, inputs.bare, inputs.indented, inputs.tight].join()",
           ].join("\n"),
         ),
-      ).toBe("undefined")
+      ).toBe("d,b,i,t")
       // A block after program code is still a block.
       expect(
         yield* run(

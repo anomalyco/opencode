@@ -961,7 +961,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode जडान भयो",
   "provider.connect.console.noModels":
     "तपाईंको खाता जडान भयो, तर यो Console कार्यस्थानमा कुनै मोडेल उपलब्ध छैन। Console मा यसको सेटअप जाँच गरी रिफ्रेस गर्नुहोस्।",
-  "provider.connect.console.modelsLoading": "तपाईंका मोडेलहरू अझै लोड हुँदैछन्। फेरि जाँच गर्न रिफ्रेस गर्नुहोस्।",
   "provider.connect.console.refresh": "मोडेलहरू रिफ्रेस गर्नुहोस्",
   "provider.connect.console.openingBrowser": "ब्राउजर खोल्दै",
   "provider.connect.remote.label": "{{server}} मा",
@@ -1378,8 +1377,6 @@ export const dict = {
   "settings.providers.account.switched.description": "अब {{account}} प्रयोग हुँदैछ।",
   "settings.providers.account.removed.title": "{{account}} हटाइयो",
   "settings.providers.account.removed.description": "{{provider}} ले अब यो खाता प्रयोग गर्ने छैन।",
-  "settings.providers.console.available.one": "{{count}} प्रदायक उपलब्ध",
-  "settings.providers.console.available.other": "{{count}} प्रदायकहरू उपलब्ध",
   "settings.providers.tag.account": "खाता",
   "settings.models.enableAll": "सबै मोडेलहरू सक्षम गर्नुहोस्",
   "settings.models.disableAll": "सबै मोडेलहरू असक्षम गर्नुहोस्",

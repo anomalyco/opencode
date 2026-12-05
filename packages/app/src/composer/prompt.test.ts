@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import type { SessionMessageUser } from "@opencode/client/promise"
 import { extractPromptContext, extractPromptFromMessage, type PromptSource } from "./prompt"
+import { attachmentMentionLabels } from "./prompt-parts"
 import { buildPromptRequest } from "./request"
 import { contextItemKey, Prompt } from "./schema"
 
@@ -96,6 +97,13 @@ describe("extractPromptFromMessage", () => {
       files: [
         { data: "AAA", mime: "image/png", source: { type: "uri", uri: "https://example.com/a.png" }, name: "a.png" },
         { data: "", mime: "image/png", source: { type: "uri", uri: "blob:http://app/handoff" }, name: "b.png" },
+        {
+          data: "",
+          mime: "image/png",
+          source: { type: "uri", uri: "blob:http://app/handoff-mentioned" },
+          name: "c.png",
+          mention: { start: 0, end: 6, text: "@c.png" },
+        },
       ],
       time: { created: 1 },
     } satisfies SessionMessageUser
@@ -316,5 +324,174 @@ describe("extractPromptFromMessage", () => {
     expect(extractPromptContext(message, { directory: "/repo" }).files).toEqual([
       { type: "file", path: "src/context.ts", name: "context.ts" },
     ])
+  })
+
+  test("restores mentioned inline media and path attachments and round-trips through buildPromptRequest", () => {
+    const message = {
+      id: "msg_att",
+      type: "user",
+      text: "Compare @shot.png and @shot.png with @clip.mp4\nAttached file: `/tmp/clip.mp4`",
+      metadata: {
+        displayText: "Compare @shot.png and @shot.png with @clip.mp4",
+        comments: [],
+        attachments: [
+          {
+            name: "clip.mp4",
+            mime: "video/mp4",
+            path: "/tmp/clip.mp4",
+            mentions: [{ start: 37, end: 46, text: "@clip.mp4" }],
+          },
+        ],
+      },
+      files: [
+        {
+          data: "AAA",
+          mime: "image/png",
+          source: { type: "inline" },
+          name: "shot.png",
+          mention: { start: 8, end: 17, text: "@shot.png" },
+        },
+        {
+          data: "AAA",
+          mime: "image/png",
+          source: { type: "inline" },
+          name: "shot.png",
+          mention: { start: 22, end: 31, text: "@shot.png" },
+        },
+      ],
+      time: { created: 1 },
+    } satisfies SessionMessageUser
+
+    const restored = extractPromptFromMessage(message)
+    expect(restored).toEqual([
+      { type: "text", content: "Compare ", start: 0, end: 8 },
+      {
+        type: "attachment",
+        attachmentID: "msg_att:file:0",
+        filename: "shot.png",
+        mime: "image/png",
+        content: "@shot.png",
+        start: 8,
+        end: 17,
+      },
+      { type: "text", content: " and ", start: 17, end: 22 },
+      {
+        type: "attachment",
+        attachmentID: "msg_att:file:0",
+        filename: "shot.png",
+        mime: "image/png",
+        content: "@shot.png",
+        start: 22,
+        end: 31,
+      },
+      { type: "text", content: " with ", start: 31, end: 37 },
+      {
+        type: "attachment",
+        attachmentID: "msg_att:path:0",
+        filename: "clip.mp4",
+        mime: "video/mp4",
+        content: "@clip.mp4",
+        start: 37,
+        end: 46,
+      },
+      {
+        type: "image",
+        id: "msg_att:file:0",
+        filename: "shot.png",
+        mime: "image/png",
+        blob: { id: "data:image/png;base64,AAA", url: "data:image/png;base64,AAA" },
+      },
+      {
+        type: "path",
+        id: "msg_att:path:0",
+        filename: "clip.mp4",
+        mime: "video/mp4",
+        path: "/tmp/clip.mp4",
+      },
+    ])
+
+    const request = buildPromptRequest({
+      prompt: restored,
+      context: [],
+      images: [
+        {
+          type: "image",
+          id: "msg_att:file:0",
+          filename: "shot.png",
+          mime: "image/png",
+          dataUrl: "data:image/png;base64,AAA",
+        },
+      ],
+      text: "Compare @shot.png and @shot.png with @clip.mp4",
+      sessionDirectory: "/repo",
+    })
+
+    expect(request.files).toEqual([
+      {
+        uri: "data:image/png;base64,AAA",
+        mime: "image/png",
+        name: "shot.png",
+        mention: { start: 8, end: 17, text: "@shot.png" },
+      },
+      {
+        uri: "data:image/png;base64,AAA",
+        mime: "image/png",
+        name: "shot.png",
+        mention: { start: 22, end: 31, text: "@shot.png" },
+      },
+    ])
+    expect(request.attachments).toEqual([
+      {
+        name: "clip.mp4",
+        mime: "video/mp4",
+        path: "/tmp/clip.mp4",
+        mentions: [{ start: 37, end: 46, text: "@clip.mp4" }],
+      },
+    ])
+  })
+})
+
+describe("attachmentMentionLabels", () => {
+  test("disambiguates duplicate attachment filenames without colliding with existing names", () => {
+    const labels = attachmentMentionLabels([
+      { type: "path", id: "1", filename: "shot.png", mime: "image/png", path: "/a/shot.png" },
+      { type: "path", id: "2", filename: "shot-2.png", mime: "image/png", path: "/a/shot-2.png" },
+      { type: "path", id: "3", filename: "shot.png", mime: "image/png", path: "/b/shot.png" },
+      { type: "path", id: "4", filename: ".env", mime: "text/plain", path: "/a/.env" },
+      { type: "path", id: "5", filename: ".env", mime: "text/plain", path: "/b/.env" },
+    ])
+
+    expect(Object.fromEntries(labels)).toEqual({
+      "1": "shot.png",
+      "2": "shot-2.png",
+      "3": "shot-3.png",
+      "4": ".env",
+      "5": ".env-2",
+    })
+  })
+
+  test("preserves existing pill labels and avoids colliding with them after siblings are removed", () => {
+    const labels = attachmentMentionLabels(
+      [
+        { type: "path", id: "b", filename: "shot.png", mime: "image/png", path: "/b/shot.png" },
+        { type: "path", id: "c", filename: "shot.png", mime: "image/png", path: "/c/shot.png" },
+      ],
+      [
+        {
+          type: "attachment",
+          attachmentID: "b",
+          filename: "shot.png",
+          mime: "image/png",
+          content: "@shot-2.png",
+          start: 0,
+          end: 11,
+        },
+      ],
+    )
+
+    expect(Object.fromEntries(labels)).toEqual({
+      b: "shot-2.png",
+      c: "shot.png",
+    })
   })
 })

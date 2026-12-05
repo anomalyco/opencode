@@ -145,6 +145,16 @@ describe("composer persistence schemas", () => {
         text,
         { type: "agent", content: "@build", start: 5, end: 11, name: "build" },
         { type: "skill", content: "@effect", start: 11, end: 18, id: "effect", name: "Effect" },
+        {
+          type: "attachment",
+          content: "@shot.png",
+          start: 18,
+          end: 27,
+          attachmentID: "att_1",
+          filename: "shot.png",
+          mime: "image/png",
+        },
+        { type: "attachment", content: "@bad", start: 27, end: 31, attachmentID: 42 },
         { type: "agent", content: "@broken", start: 18, end: 25, name: 42 },
         {
           type: "file",
@@ -162,8 +172,8 @@ describe("composer persistence schemas", () => {
       retry: { id: "msg_retry", fingerprint: "42:abc", agent: "build" },
     })
 
-    expect(value.prompt.map((part) => part.type)).toEqual(["text", "agent", "skill", "file"])
-    expect(value.prompt[3]).toEqual({
+    expect(value.prompt.map((part) => part.type)).toEqual(["text", "agent", "skill", "attachment", "file"])
+    expect(value.prompt[4]).toEqual({
       type: "file",
       path: "src/app.ts",
       content: "@src/app.ts",

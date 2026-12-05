@@ -521,9 +521,9 @@ test("keeps command selection on the keyboard until the pointer moves", async ({
 
   const menu = component.locator('[data-component="composer-suggestions"]')
 
-  const testCommand = menu.getByRole("button", { name: "/test", exact: true })
+  const testCommand = menu.getByRole("option", { name: "/test", exact: true })
 
-  const review = menu.getByRole("button", { name: "/review", exact: true })
+  const review = menu.getByRole("option", { name: "/review", exact: true })
 
   await page.evaluate(() => document.fonts.ready.then(() => undefined))
   await expect(testCommand).toHaveAttribute("data-active", "")

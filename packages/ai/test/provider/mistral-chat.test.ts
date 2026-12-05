@@ -1,17 +1,16 @@
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, LanguageModel, LLMEvent, Media, Message, SystemPart, ToolDefinition } from "../../src/effect.js"
-import { Mistral } from "../../src/providers/index.js"
-import { MistralChat } from "../../src/protocols/index.js"
-import { LLMClient } from "../../src/route.js"
+import { ai, LanguageModel, StreamEvent, Media, Message, SystemPart, ToolDefinition } from "../../src/effect.js"
+import { Mistral } from "../../src/providers/mistral.js"
+import { MistralChat } from "../../src/protocols/mistral-chat.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = Mistral.configure({ apiKey: "fixture" }).model("mistral-large-latest")
+const model = Mistral.mistral({ apiKey: "fixture" }).model("mistral-large-latest")
 const request = ai.request({ model, prompt: "Hello" })
 const chunk = (delta: object, finishReason: string | null = null, usage?: object) => ({
   choices: [{ delta, finish_reason: finishReason }],
@@ -22,18 +21,13 @@ describe("Mistral Chat", () => {
   test("exposes native provider and protocol identities", async () => {
     const entrypoint = await import("@opencode/ai/providers/mistral")
 
-    expect(Mistral.id).toBe("mistral")
+    expect(Mistral.mistral({ apiKey: "fixture" }).id).toBe("mistral")
     expect(MistralChat.protocol.id).toBe("mistral-chat")
-    expect(Mistral.route).toMatchObject({
-      id: "mistral-chat",
-      provider: "mistral",
-      providerMetadataKey: "mistral",
-      protocol: "mistral-chat",
-    })
-    expect(Mistral.route.endpoint).toMatchObject({
-      baseURL: "https://api.mistral.ai/v1",
-      path: "/chat/completions",
-    })
+    expect(model.provider).toBe("mistral")
+    expect(model.api.name).toBe("mistral-chat")
+    expect(model.api.metadataKey).toBe("mistral")
+    expect(model.api.protocol.id).toBe("mistral-chat")
+    expect(model.api.baseURL).toBe("https://api.mistral.ai/v1")
     expect(entrypoint.model).toBeFunction()
   })
 
@@ -71,7 +65,7 @@ describe("Mistral Chat", () => {
           frequencyPenalty: 0.1,
           presencePenalty: 0.3,
           stop: ["done"],
-          providerOptions: {
+          native: {
             safePrompt: true,
             documentImageLimit: 3,
             documentPageLimit: 8,
@@ -165,7 +159,7 @@ describe("Mistral Chat", () => {
           model,
           affinity: "common-key",
           messages: [Message.assistant("Earlier"), Message.user("Continue"), Message.assistant("Prefix")],
-          providerOptions: { promptCacheKey: "native-key", promptMode: "reasoning" },
+          native: { promptCacheKey: "native-key", promptMode: "reasoning" },
         }),
       )
       expect(prepared.body.prompt_cache_key).toBe("native-key")
@@ -197,7 +191,7 @@ describe("Mistral Chat", () => {
           prompt: "Hello",
           affinity: "common-key",
           cache: "none",
-          providerOptions: { promptCacheKey: "native-key" },
+          native: { promptCacheKey: "native-key" },
         }),
       )
       expect(uncached.body.prompt_cache_key).toBeUndefined()
@@ -207,7 +201,7 @@ describe("Mistral Chat", () => {
           model: LanguageModel.update(model, { capabilities: { cache: { affinity: false } } }),
           prompt: "Hello",
           affinity: "common-key",
-          providerOptions: { promptCacheKey: "native-key" },
+          native: { promptCacheKey: "native-key" },
         }),
       )
       expect(unsupported.body.prompt_cache_key).toBeUndefined()
@@ -226,7 +220,7 @@ describe("Mistral Chat", () => {
         ai.request({
           model,
           prompt: "Hello",
-          providerOptions: { reasoningEffort: "high", promptMode: "reasoning" },
+          native: { reasoningEffort: "high", promptMode: "reasoning" },
         }),
       ).pipe(Effect.flip)
       expect(conflict.message).toContain("mutually exclusive")
@@ -343,9 +337,9 @@ describe("Mistral Chat", () => {
 
       expect(response.reasoning).toBe("Consider")
       expect(response.text).toBe("Answer")
-      expect(response.events.find(LLMEvent.is.reasoningStart)?.providerMetadata).toBeUndefined()
+      expect(response.events.find((event) => event.type === "reasoning-start")?.native).toBeUndefined()
       expect(
-        response.events.filter(LLMEvent.is.reasoningDelta).map((event) => [event.text, event.providerMetadata]),
+        response.events.filter((event) => event.type === "reasoning-delta").map((event) => [event.text, event.native]),
       ).toEqual([
         ["Con", undefined],
         ["sider", undefined],
@@ -354,7 +348,7 @@ describe("Mistral Chat", () => {
         {
           type: "reasoning",
           text: "Consider",
-          providerMetadata: {
+          native: {
             mistral: {
               thinking: {
                 type: "thinking",
@@ -402,13 +396,13 @@ describe("Mistral Chat", () => {
           ),
         ),
       )
-      expect(response.events.find(LLMEvent.is.reasoningStart)?.providerMetadata).toBeUndefined()
-      expect(response.events.filter(LLMEvent.is.reasoningDelta)).toEqual([])
+      expect(response.events.find((event) => event.type === "reasoning-start")?.native).toBeUndefined()
+      expect(response.events.filter((event) => event.type === "reasoning-delta")).toEqual([])
       expect(response.message.content).toEqual([
         {
           type: "reasoning",
           text: "",
-          providerMetadata: {
+          native: {
             mistral: { thinking: { type: "thinking", thinking: [], marker: "opaque" } },
           },
         },
@@ -450,13 +444,13 @@ describe("Mistral Chat", () => {
       expect(
         response.events.filter(
           (event) =>
-            LLMEvent.is.toolInputStart(event) ||
-            LLMEvent.is.toolInputDelta(event) ||
-            LLMEvent.is.toolInputEnd(event) ||
-            LLMEvent.is.toolCall(event),
+            event.type === "tool-input-start" ||
+            event.type === "tool-input-delta" ||
+            event.type === "tool-input-end" ||
+            event.type === "tool-call",
         ),
       ).toEqual([
-        { type: "tool-input-start", id: "Ab12Cd34E", name: "lookup", providerMetadata: undefined },
+        { type: "tool-input-start", id: "Ab12Cd34E", name: "lookup", native: undefined },
         {
           type: "tool-input-delta",
           id: "Ab12Cd34E",
@@ -471,17 +465,17 @@ describe("Mistral Chat", () => {
           text: '"Paris"}',
           input: { city: "Paris" },
         },
-        { type: "tool-input-end", id: "Ab12Cd34E", name: "lookup", providerMetadata: undefined },
+        { type: "tool-input-end", id: "Ab12Cd34E", name: "lookup", native: undefined },
         {
           type: "tool-call",
           id: "Ab12Cd34E",
           name: "lookup",
           input: { city: "Paris" },
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
       ])
-      expect(response.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "tool-call")).toHaveLength(1)
     }),
   )
 
@@ -509,7 +503,7 @@ describe("Mistral Chat", () => {
 
       expect(response.finish).toEqual({ reason: "tool-calls", raw: "stop" })
       expect(response.toolCalls).toMatchObject([{ name: "lookup", input: { city: "Paris" } }])
-      expect(response.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "tool-call")).toHaveLength(1)
     }),
   )
 
@@ -622,9 +616,9 @@ describe("Mistral Chat", () => {
         { prompt_tokens: 5, completion_tokens: 2, prompt_token_details: { cached_tokens: 2 } },
         { prompt_tokens: 5, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 3 } },
       ]) {
-        const response = yield* LLMClient.generate(request).pipe(
-          Effect.provide(fixedResponse(sseEvents(chunk({}, "stop", usage)))),
-        )
+        const response = yield* ai
+          .generate(request)
+          .pipe(Effect.provide(fixedResponse(sseEvents(chunk({}, "stop", usage)))))
         expect(response.usage).toMatchObject({
           inputTokens: 5,
           outputTokens: 2,
@@ -651,9 +645,7 @@ describe("Mistral Chat", () => {
         ["tool_calls", "tool-calls"],
         ["future_reason", "unknown"],
       ] as const) {
-        const response = yield* LLMClient.generate(request).pipe(
-          Effect.provide(fixedResponse(sseEvents(chunk({}, raw)))),
-        )
+        const response = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(chunk({}, raw)))))
         expect(response.finish).toEqual({ reason: normalized, raw })
       }
 
@@ -662,10 +654,7 @@ describe("Mistral Chat", () => {
         ["network_error", "ProviderInternal"],
       ] as const) {
         const event = { ...chunk({}, raw), diagnostics: { trace: "failure" } }
-        const error = yield* LLMClient.generate(request).pipe(
-          Effect.provide(fixedResponse(sseEvents(event))),
-          Effect.flip,
-        )
+        const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
         expect(error).toMatchObject({
           _tag: "AI.Error",
           reason: { _tag: tag, body: JSON.stringify(event), http: { status: 200 } },
@@ -686,8 +675,8 @@ describe("Mistral Chat", () => {
         ),
       )
       expect(truncated.finish).toEqual({ reason: "length", raw: "length" })
-      expect(truncated.events.some(LLMEvent.is.toolCall)).toBe(false)
-      expect(truncated.events.some(LLMEvent.is.toolInputEnd)).toBe(false)
+      expect(truncated.events.some((event) => event.type === "tool-call")).toBe(false)
+      expect(truncated.events.some((event) => event.type === "tool-input-end")).toBe(false)
     }),
   )
 
@@ -729,30 +718,32 @@ describe("Mistral Chat", () => {
   )
 
   it.effect("uses environment bearer auth and custom package settings", () =>
-    LLMClient.generate(
-      ai.request({
-        model: Mistral.model("fixture-model", {
-          baseURL: "https://mistral.test/v1",
-          headers: { "x-app": "test" },
-          body: { service_tier: "priority" },
-          providerOptions: { safePrompt: true },
-        }),
-        prompt: "Hello",
-      }),
-    ).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-            expect(web.url).toBe("https://mistral.test/v1/chat/completions")
-            expect(web.headers.get("authorization")).toBe("Bearer secret")
-            expect(web.headers.get("x-app")).toBe("test")
-            expect(input.text).toContain('"service_tier":"priority"')
-            return input.respond(sseEvents(chunk({}, "stop")), { headers: { "content-type": "text/event-stream" } })
+    ai
+      .generate(
+        ai.request({
+          model: Mistral.model("fixture-model", {
+            baseURL: "https://mistral.test/v1",
+            headers: { "x-app": "test" },
+            body: { service_tier: "priority" },
+            safePrompt: true,
           }),
+          prompt: "Hello",
+        }),
+      )
+      .pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+              expect(web.url).toBe("https://mistral.test/v1/chat/completions")
+              expect(web.headers.get("authorization")).toBe("Bearer secret")
+              expect(web.headers.get("x-app")).toBe("test")
+              expect(input.text).toContain('"service_tier":"priority"')
+              return input.respond(sseEvents(chunk({}, "stop")), { headers: { "content-type": "text/event-stream" } })
+            }),
+          ),
         ),
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { MISTRAL_API_KEY: "secret" } }))),
       ),
-      Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { MISTRAL_API_KEY: "secret" } }))),
-    ),
   )
 })

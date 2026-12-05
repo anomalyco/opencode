@@ -35,7 +35,7 @@ fn echo_start(files: &[(&str, &str)], limit: Duration, memory: usize) -> Result<
 }
 
 fn script_sources(init: &str) -> Sources {
-    Sources::from_files([("plugin.toml", "id = \"test.script\"\ncontract = \"2.0\""), ("init.ts", init)])
+    Sources::from_files([("plugin.toml", "id = \"test.script\"\ncontract = \"2.0\""), ("init.js", init)])
 }
 
 fn running(host: &Rc<TestHost>, definition: crate::Definition) -> Rc<Registry> {
@@ -121,7 +121,7 @@ fn cpu<R>(f: impl FnOnce() -> R) -> (Duration, R) {
     (crate::contain::thread_cpu().unwrap().saturating_sub(start), result)
 }
 
-/// A plugin in `dir` whose `init.ts` holds an array literal of `items` numbers: about `2 * items` bytes.
+/// A plugin in `dir` whose `init.js` holds an array literal of `items` numbers: about `2 * items` bytes.
 fn big_plugin(dir: &Path, items: usize) {
     fs::create_dir_all(dir).unwrap();
     fs::write(dir.join(MANIFEST), "id = \"test.big\"\n").unwrap();
@@ -129,7 +129,7 @@ fn big_plugin(dir: &Path, items: usize) {
         "import {{ define }} from \"opencode:plugin\"\nconst big = [{}]\nexport default define(() => {{ void big }})\n",
         "1,".repeat(items)
     );
-    fs::write(dir.join("init.ts"), init).unwrap();
+    fs::write(dir.join("init.js"), init).unwrap();
 }
 
 fn checked(body: &str) -> (Vec<String>, Option<String>) {
@@ -137,7 +137,7 @@ fn checked(body: &str) -> (Vec<String>, Option<String>) {
     let registry = plugin_with(
         &host,
         &format!(
-            "  setup.command({{ name: \"check\" }}, (host) => {{\n    const say = (message: string) => host.toast({{ variant: \"info\", message }})\n    {body}\n  }})"
+            "  setup.command({{ name: \"check\" }}, (host) => {{\n    const say = (message) => host.toast({{ variant: \"info\", message }})\n    {body}\n  }})"
         ),
     );
     run_cmd(&host, "check", None);
@@ -150,14 +150,14 @@ fn checked(body: &str) -> (Vec<String>, Option<String>) {
 fn a_script_error_names_the_plugin_the_file_and_the_line() {
     let syntax = "import { define } from \"opencode:plugin\"\n\nconst = 1\n";
     let err = define(&script_sources(syntax), None).err().unwrap();
-    assert!(err.starts_with("test.script: init.ts:3:"), "{err}");
+    assert!(err.starts_with("test.script: init.js:3:"), "{err}");
 
-    let util = "export function width(node: { text: string }) {\n  return node.text.length\n}\n";
+    let util = "export function width(node) {\n  return node.text.length\n}\n";
     let init = r#"import { define } from "opencode:plugin"
-import { width } from "./lib/util.ts"
+import { width } from "./lib/util.js"
 export default define((setup) => {
   setup.command({ name: "boom" }, () => {
-    void width(null as unknown as { text: string })
+    void width(null)
   })
   setup.command({ name: "raw" }, () => {
     throw "raw boom"
@@ -165,15 +165,15 @@ export default define((setup) => {
 })
 "#;
     let mut srcs = script_sources(init);
-    srcs.files.insert("lib/util.ts".into(), util.as_bytes().to_vec());
+    srcs.files.insert("lib/util.js".into(), util.as_bytes().to_vec());
 
     let h = host();
     let reg = running(&h, define(&srcs, None).unwrap().0);
     run_cmd(&h, "boom", None);
     let error = failure(&reg, "test.script").unwrap();
-    assert!(error.starts_with("test.script: lib/util.ts:2:") && error.contains("TypeError:"), "{error}");
+    assert!(error.starts_with("test.script: lib/util.js:2:") && error.contains("TypeError:"), "{error}");
     let traceback = error.split_once("\nstack traceback:\n").map(|(_, frames)| frames).unwrap_or_default();
-    assert!(traceback.contains("lib/util.ts:2:") && traceback.contains("init.ts:5:"), "{error}");
+    assert!(traceback.contains("lib/util.js:2:") && traceback.contains("init.js:5:"), "{error}");
     for noise in ["opencode:entry", "opencode:plugin", "opencode:host"] {
         assert!(!error.contains(noise), "{noise}: {error}");
     }
@@ -199,10 +199,10 @@ export default define((setup) => {
     run_cmd(&h, "big", None);
     let error = failure(&reg, "test.script").unwrap();
     assert!(error.len() < 4096 + 200, "{} bytes: {:?}", error.len(), error.get(..200));
-    assert!(error.starts_with("test.script: init.ts:4:"), "{:?}", error.get(..200));
+    assert!(error.starts_with("test.script: init.js:4:"), "{:?}", error.get(..200));
     assert!(error.contains(r"\u{1b}]0;title\u{7}EEE") && !error.contains('\u{1b}'));
     let (message, frames) = error.split_once("\nstack traceback:\n").unwrap_or((&error, ""));
-    assert!(message.ends_with(" bytes)") && frames.contains("init.ts:4:"), "{error}");
+    assert!(message.ends_with(" bytes)") && frames.contains("init.js:4:"), "{error}");
 }
 
 #[test]
@@ -420,13 +420,13 @@ import { define } from "opencode:plugin"
 export default define((setup) => {
   setup.handler(() => ({ text: () => {} }))
   setup.handler(() => { const s = "a".repeat(1024 * 1024); return Array.from({ length: 40 }, () => s) })
-  setup.handler(() => { let d: unknown = "leaf"; for (let i = 0; i < 140; i++) d = [d]; return d })
+  setup.handler(() => { let d = "leaf"; for (let i = 0; i < 140; i++) d = [d]; return d })
 })
 "#;
     for (idx, expected) in
         [(0, &["TypeError", "function"][..]), (1, &["RangeError"][..]), (2, &["depth", "TypeError"][..])]
     {
-        let mut act = echo_start(&[("init.ts", js)], Duration::from_secs(2), MEMORY).unwrap();
+        let mut act = echo_start(&[("init.js", js)], Duration::from_secs(2), MEMORY).unwrap();
         let err = act.call(idx, vec![]).unwrap_err();
         assert!(expected.iter().any(|needle| err.contains(needle)), "case {idx}: {err}");
     }
@@ -439,7 +439,7 @@ fn crossing_bounds_stop_shared_dags_sparse_arrays_and_uncatchable_refusals() {
     let render_built = |build: &str| -> (Option<String>, Duration) {
         let h = host();
         let init = format!(
-            "import {{ define, show }} from \"opencode:plugin\"\nlet node: unknown\n{build}\nexport default define((setup) => {{\n  setup.slot({{ path: \"home.footer\" }}, () => show(node))\n}})\n"
+            "import {{ define, show }} from \"opencode:plugin\"\nlet node\n{build}\nexport default define((setup) => {{\n  setup.slot({{ path: \"home.footer\" }}, () => show(node))\n}})\n"
         );
         let reg = running(&h, define(&script_sources(&init), None).unwrap().0);
         let (used, _) = cpu(|| footer_text(&h, &reg));
@@ -546,7 +546,7 @@ fn a_render_that_asks_for_an_effect_fails() {
             "read.toast",
             r#"import { define } from "opencode:plugin"
 export default define((setup) => {
-  setup.slot({ path: "home.footer" }, (read) => { (read as any).toast({ variant: "info", message: "from a render" }) })
+  setup.slot({ path: "home.footer" }, (read) => { read.toast({ variant: "info", message: "from a render" }) })
 })"#,
             "test.script:",
             "not a function",
@@ -567,7 +567,7 @@ export default define((setup) => {
 export default define((setup) => {
   setup.slot({ path: "home.footer" }, async () => show(text("async render")))
 })"#,
-            "test.script: init.ts:3:",
+            "test.script: init.js:3:",
             "TypeError: a render cannot wait",
         ),
         (
@@ -581,7 +581,7 @@ async function slowRender() {
 export default define((setup) => {
   setup.slot({ path: "home.footer" }, slowRender)
 })"#,
-            "test.script: init.ts:3:",
+            "test.script: init.js:3:",
             "TypeError: a render cannot wait",
         ),
     ] {
@@ -596,15 +596,15 @@ export default define((setup) => {
         (
             "define async",
             "import { define } from \"opencode:plugin\"\n\nexport default define(async () => {\n  await Promise.resolve()\n})\n",
-            "test.script: init.ts:3:",
+            "test.script: init.js:3:",
         ),
         (
             "bare async default",
             "export default async function setup() {\n  await Promise.resolve()\n}\n",
-            "test.script: init.ts:1:",
+            "test.script: init.js:1:",
         ),
     ] {
-        let compiled = vm::Compiled::new(&script_sources(src), "test.script", "init.ts", bind::PRELUDE).unwrap();
+        let compiled = vm::Compiled::new(&script_sources(src), "test.script", "init.js", bind::PRELUDE).unwrap();
         let mut reg = abi::Registered::new("test.script", None);
         let err = bind::setup(&compiled, &mut reg.setup(), Duration::from_millis(100), MEMORY, None)
             .err()
@@ -629,7 +629,7 @@ export default define((setup) => {
   })
 })
 "#;
-    let srcs = Sources::from_files([("plugin.toml", "id = \"test.script.print\""), ("init.ts", init)]);
+    let srcs = Sources::from_files([("plugin.toml", "id = \"test.script.print\""), ("init.js", init)]);
     let reg = running(&h, define(&srcs, None).unwrap().0);
     run_cmd(&h, "print", None);
     assert_eq!(failure(&reg, "test.script.print"), None);
@@ -647,7 +647,7 @@ export default define((setup) => {
 fn render_arity_and_lazy_changed_deliver_exact_fields() {
     let init = r#"
 import { define, show, span, text } from "opencode:plugin"
-const line = (s: string) => show(text([span(s)]))
+const line = (s) => show(text([span(s)]))
 export default define((setup) => {
   setup.slot({ path: "home.footer" }, () => line("zero"))
   setup.slot({ path: "home.footer" }, (_read, input) => line("two:" + String(input.session_id)))
@@ -660,12 +660,12 @@ export default define((setup) => {
     const m = spread.messages ? spread.messages[0][1] : "none"
     return line([keys, input.session_id, s1, s2, l, m, changed.local, changed.all].map(String).join("|"))
   })
-  setup.slot({ path: "home.footer" }, (...args: any[]) => line("rest:" + (args[2].sessions ? args[2].sessions.length : 0)))
+  setup.slot({ path: "home.footer" }, (...args) => line("rest:" + (args[2].sessions ? args[2].sessions.length : 0)))
   setup.route("r0", () => line("route0"))
   setup.route("r2", (_read, changed) => line("route2:" + Object.keys(changed).sort().join(",") + ":" + String(changed.all)))
 })
 "#;
-    let compiled = vm::Compiled::new(&script_sources(init), "test.arity", "init.ts", bind::PRELUDE).unwrap();
+    let compiled = vm::Compiled::new(&script_sources(init), "test.arity", "init.js", bind::PRELUDE).unwrap();
     let mut reg = abi::Registered::new("test.arity", None);
     let _plugin = bind::setup(&compiled, &mut reg.setup(), Duration::from_millis(100), MEMORY, None).unwrap();
 
@@ -890,7 +890,7 @@ fn the_cpu_budget_holds_for_each_stretch_of_a_task() {
     h.reply();
     h.app.advance(Duration::from_millis(1));
     let error = failure(&reg, "test.script").expect("the error failed the plugin");
-    assert!(error.contains("init.ts:") && error.contains("after the reply"), "{error}");
+    assert!(error.contains("init.js:") && error.contains("after the reply"), "{error}");
 }
 
 #[test]
@@ -965,7 +965,7 @@ export default define((setup) => {
 })
 "#;
     let mut registered = abi::Registered::new("test.script", None);
-    let compiled = vm::Compiled::new(&script_sources(init), "test.script", "init.ts", bind::PRELUDE).unwrap();
+    let compiled = vm::Compiled::new(&script_sources(init), "test.script", "init.js", bind::PRELUDE).unwrap();
     let _plugin = bind::setup(&compiled, &mut registered.setup(), Duration::from_millis(100), MEMORY, None).unwrap();
     let handler = registered.layers()[0].1.clone();
     let key = |bind: &str| -> abi::interact::Event {
@@ -1163,25 +1163,34 @@ fn no_vm_is_made_without_a_script_plugin() {
 fn a_manifest_reads_its_flat_keys() {
     let srcs = Sources::from_files([
         ("plugin.toml", "# a comment\nid = \"example.hello\"\nname = \"Hello\"\ncontract = \"2.0\"\n"),
-        ("init.ts", "export default () => {}"),
+        ("init.js", "export default () => {}"),
     ]);
     let manifest = parse_manifest(&srcs).unwrap();
-    assert_eq!((manifest.id.as_str(), manifest.entry.as_str()), ("example.hello", "init.ts"));
-
-    let js_only =
-        Sources::from_files([("plugin.toml", "id = \"example.js\"\n"), ("init.js", "export default () => {}")]);
-    assert_eq!(parse_manifest(&js_only).unwrap().entry, "init.js");
+    assert_eq!((manifest.id.as_str(), manifest.entry.as_str()), ("example.hello", "init.js"));
 
     let err = |toml: &str| parse_manifest(&Sources::from_files([("plugin.toml", toml)])).unwrap_err();
     for (toml, expected) in [
         ("id = \"x\"\ncontract = \"1.0\"", "contract 1.0"),
         ("id = [\"x\"]", "only `key = \"string\"`"),
-        ("entry = \"../x.ts\"\nid = \"x\"", "not a .ts or .js file"),
+        ("entry = \"../x.js\"\nid = \"x\"", "not a .js file"),
         ("entry = \"types.d.ts\"\nid = \"x\"", "declaration file"),
     ] {
         let got = err(toml);
         assert!(got.contains(expected), "{toml}: {got}");
     }
+}
+
+#[test]
+fn typescript_is_refused_as_javascript_only() {
+    let ts = Sources::from_files([("plugin.toml", "id = \"test.ts\"\n"), ("init.ts", "export default () => {}")]);
+    let err = define(&ts, None).err().expect("init.ts refused");
+    assert_eq!(err, "script plugins are JavaScript: rename init.ts to init.js and remove its types");
+
+    // A `.js` plugin that imports a `.ts` module hears the same refusal, naming the module.
+    let mut imported = script_sources("import { x } from \"./lib/x.ts\"\nexport default () => x\n");
+    imported.files.insert("lib/x.ts".into(), b"export const x = 1".to_vec());
+    let err = define(&imported, None).err().expect("./lib/x.ts refused");
+    assert_eq!(err, "script plugins are JavaScript: rename ./lib/x.ts to ./lib/x.js and remove its types");
 }
 
 #[test]
@@ -1273,7 +1282,7 @@ fn a_plugin_that_allocates_past_its_cap_fails() {
     ] {
         let h = host();
         let init = format!(
-            "import {{ define }} from \"opencode:plugin\"\nlet keep: string[] = []\nfunction fill() {{\n  for (let i = 0; ; i++) keep.push(\"x\".repeat(1024) + i)\n}}\nexport default define((setup) => {{\n  setup.command({{ name: \"hog\" }}, {handler})\n}})\n"
+            "import {{ define }} from \"opencode:plugin\"\nlet keep = []\nfunction fill() {{\n  for (let i = 0; ; i++) keep.push(\"x\".repeat(1024) + i)\n}}\nexport default define((setup) => {{\n  setup.command({{ name: \"hog\" }}, {handler})\n}})\n"
         );
         let reg = running(&h, define_with(&script_sources(&init), None, 4 << 20).unwrap().0);
         run_cmd(&h, "hog", None);
@@ -1339,9 +1348,9 @@ fn a_build_holds_the_files_its_key_names() {
     let temp = opencode_util::temp::tempdir().unwrap();
     let dir = temp.path().join("plugin");
     install_script("hello", &dir);
-    let good = fs::read(dir.join("init.ts")).unwrap();
+    let good = fs::read(dir.join("init.js")).unwrap();
     let key = crate::pipe::tree::light(&dir).unwrap();
-    fs::write(dir.join("init.ts"), "export default define((setup) => { const = 1 })").unwrap();
+    fs::write(dir.join("init.js"), "export default define((setup) => { const = 1 })").unwrap();
     let mut retries = 0;
     let sources = crate::source::read_wanted_with(
         &dir,
@@ -1350,7 +1359,7 @@ fn a_build_holds_the_files_its_key_names() {
         || true,
         || {
             retries += 1;
-            fs::write(dir.join("init.ts"), &good).unwrap();
+            fs::write(dir.join("init.js"), &good).unwrap();
         },
     )
     .expect("sources")
@@ -1383,14 +1392,14 @@ fn a_build_for_a_plugin_that_went_is_dropped() {
 fn a_plugin_runs_under_small_and_tight_caps() {
     let init = r#"
 import { define } from "opencode:plugin"
-let keep: unknown[] = []
+let keep = []
 export default define((setup) => {
   setup.handler(() => { for (let i = 0; i < 64; i++) keep.push("x".repeat(512) + keep.length) })
   setup.handler(() => "idle")
 })
 "#;
     for (cap, free) in [(1 << 20, 200 << 10), (4 << 20, 400 << 10)] {
-        let mut act = echo_start(&[("init.ts", init)], Duration::from_secs(10), cap).unwrap();
+        let mut act = echo_start(&[("init.js", init)], Duration::from_secs(10), cap).unwrap();
         while (act.heap_bytes().unwrap_or(0) as usize) + free < cap {
             act.call(0, vec![]).unwrap();
         }
@@ -1403,23 +1412,23 @@ fn the_sandbox_holds_a_plugin_to_its_own_files() {
     let h = host();
     let init = r#"
 import { define, KEEP } from "opencode:plugin"
-import { value as mine } from "./mine.ts"
-function refused(f: () => unknown): string {
+import { value as mine } from "./mine.js"
+function refused(f) {
   try { f(); return "allowed" } catch (err) { return String(err) }
 }
 export default define((setup) => {
   setup.command({ name: "probe" }, (host) => {
-    const seen: Record<string, string> = {
+    const seen = {
       eval: typeof eval, fetch: typeof fetch, setTimeout: typeof setTimeout, setInterval: typeof setInterval,
       process: typeof process, Intl: typeof Intl, Proxy: typeof Proxy, Reflect: typeof Reflect,
-      hostGlobal: typeof __opencode_host, setProto: typeof (Object as Record<string, unknown>).setPrototypeOf,
+      hostGlobal: typeof __opencode_host, setProto: typeof Object.setPrototypeOf,
       funcCtor: refused(() => Function("return 1")),
-      reqUp: refused(() => require("../escape.ts")),
+      reqUp: refused(() => require("../escape.js")),
       reqAbs: refused(() => require("/etc/passwd")),
       reqFs: refused(() => require("fs")),
       reqHost: refused(() => require("opencode:host")),
-      frozenHost: refused(() => { (host as Record<string, unknown>).toast = null }),
-      frozenKeep: refused(() => { (KEEP as Record<string, unknown>).type = "x" }),
+      frozenHost: refused(() => { host.toast = null }),
+      frozenKeep: refused(() => { KEEP.type = "x" }),
       mine,
     }
     host.toast({ variant: "info", message: Object.keys(seen).sort().map((k) => k + "=" + seen[k]).join("\n") })
@@ -1427,7 +1436,7 @@ export default define((setup) => {
 })
 "#;
     let mut srcs = script_sources(init);
-    srcs.files.insert("mine.ts".into(), b"export const value = 'own'".to_vec());
+    srcs.files.insert("mine.js".into(), b"export const value = 'own'".to_vec());
     let reg = running(&h, define(&srcs, None).unwrap().0);
     run_cmd(&h, "probe", None);
     assert_eq!(failure(&reg, "test.script"), None);
@@ -1444,45 +1453,40 @@ export default define((setup) => {
     }
     assert_eq!(seen["mine"], "own");
 
-    for bad in ["../escape.ts", "./../escape.ts", "/etc/passwd", "fs", "opencode:host"] {
+    for bad in ["../escape.js", "./../escape.js", "/etc/passwd", "fs", "opencode:host"] {
         let escape = format!("import x from {bad:?}\nexport default () => x\n");
         assert!(define(&script_sources(&escape), None).is_err(), "{bad} compiled");
     }
 }
 
 #[test]
-fn imports_resolve_cache_erase_types_and_refuse_cycles() {
+fn imports_resolve_and_refuse_cycles() {
     let temp = opencode_util::temp::tempdir().unwrap();
     let dir = temp.path().join("plugin");
     let init = r#"
 import { contract, define } from "opencode:plugin"
-import type { Boxed } from "./x.ts"
-import { box as one } from "./x.ts"
-import { box as two } from "./lib/again.ts"
-import { one as libOne } from "./lib/one.ts"
-import { sibling } from "./lib/sibling.ts"
+import { box as one } from "./x.js"
+import { box as two } from "./lib/again.js"
+import { one as libOne } from "./lib/one.js"
+import { sibling } from "./lib/sibling.js"
 export default define((setup) => {
   setup.command({ name: "probe" }, (host) => {
-    const typed: Boxed = one satisfies Boxed
     host.toast({
       variant: "info",
-      message: [(one === two) + ":" + typed.loads, libOne, sibling, contract as string].join("|"),
+      message: [(one === two) + ":" + one.loads, libOne, sibling, contract].join("|"),
     })
   })
 })
 "#;
     for (path, text) in [
         ("plugin.toml", "id = \"test.script\"\ncontract = \"2.0\""),
-        ("init.ts", init),
-        (
-            "x.ts",
-            "export interface Boxed { loads: number }\nlet loads = 0; loads += 1; export const box: Boxed = { loads }",
-        ),
-        ("two.ts", "export const two = 'root'"),
-        ("lib/again.ts", "export { box } from '../x.ts'"),
-        ("lib/one.ts", "import { two } from './two.ts'\nexport const one = 'lib/one:' + two"),
-        ("lib/two.ts", "export const two = 'lib/two'"),
-        ("lib/sibling.ts", "import { box } from '../x.ts'\nexport const sibling = 'sib:' + box.loads"),
+        ("init.js", init),
+        ("x.js", "let loads = 0; loads += 1; export const box = { loads }"),
+        ("two.js", "export const two = 'root'"),
+        ("lib/again.js", "export { box } from '../x.js'"),
+        ("lib/one.js", "import { two } from './two.js'\nexport const one = 'lib/one:' + two"),
+        ("lib/two.js", "export const two = 'lib/two'"),
+        ("lib/sibling.js", "import { box } from '../x.js'\nexport const sibling = 'sib:' + box.loads"),
     ] {
         fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
         fs::write(dir.join(path), text).unwrap();
@@ -1496,22 +1500,22 @@ export default define((setup) => {
     assert_eq!((failure(&reg, "test.script"), said(&h)), (None, vec!["true:1|lib/one:lib/two|sib:1|2.0".into()]));
 
     // A cycle fails at build time naming the modules in the cycle.
-    let mut cyclic = script_sources("import { a } from './a.ts'\nexport default () => a\n");
-    cyclic.files.insert("a.ts".into(), b"import { b } from './b.ts'\nexport const a = b".to_vec());
-    cyclic.files.insert("b.ts".into(), b"import { a } from './a.ts'\nexport const b = a".to_vec());
+    let mut cyclic = script_sources("import { a } from './a.js'\nexport default () => a\n");
+    cyclic.files.insert("a.js".into(), b"import { b } from './b.js'\nexport const a = b".to_vec());
+    cyclic.files.insert("b.js".into(), b"import { a } from './a.js'\nexport const b = a".to_vec());
     let err = define(&cyclic, None).err().expect("cycle refused");
     assert!(
-        (err.contains("Circular") || err.contains("cycle")) && err.contains("a.ts") && err.contains("b.ts"),
+        (err.contains("Circular") || err.contains("cycle")) && err.contains("a.js") && err.contains("b.js"),
         "{err}"
     );
 
     // 40 KB of nesting overflowed the compiler's stack and aborted the client: it fails at build time, naming the file.
     let deep = format!("export const a = {}{}", "[".repeat(20_000), "]".repeat(20_000));
-    let mut nested = script_sources("import { a } from './a.ts'\nexport default () => a\n");
-    nested.files.insert("a.ts".into(), deep.clone().into_bytes());
+    let mut nested = script_sources("import { a } from './a.js'\nexport default () => a\n");
+    nested.files.insert("a.js".into(), deep.clone().into_bytes());
     for sources in [script_sources(&deep), nested] {
         let err = define(&sources, None).err().expect("nesting refused");
-        assert!(err.contains("nested too deeply") && err.contains(".ts"), "{err}");
+        assert!(err.contains("nested more than 2000 levels deep") && err.contains(".js"), "{err}");
     }
 }
 
@@ -1590,9 +1594,10 @@ fn a_script_command_starts_disabled_and_one_declines() {
 fn the_guides_script_wait_runs_as_written() {
     let guide = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/plugins.md")).unwrap();
     let body = guide
-        .split("```ts\n")
-        .find(|block| block.starts_with("setup.command({ name: \"x.clear\""))
-        .and_then(|block| block.split("```").next())
+        .split("```")
+        .filter_map(|block| block.split_once('\n'))
+        .map(|(_, body)| body)
+        .find(|body| body.starts_with("setup.command({ name: \"x.clear\""))
         .expect("the guide's script wait");
     let h = host();
     let reg = plugin_with(&h, body);
@@ -1656,7 +1661,7 @@ fn every_operation_is_one_request_in_script_rust_and_the_generated_client() {
             (sdk, script) => panic!("{name}: Rust {sdk:?}, Script {script:?}"),
         }
     }
-    assert_eq!((samples.len(), refused.len()), (195, 7), "refused: {refused:?}");
+    assert_eq!((samples.len(), refused.len()), (200, 7), "refused: {refused:?}");
 
     let expected_ns: std::collections::BTreeSet<String> =
         client::names().filter_map(|n| n.split('.').next().map(str::to_owned)).collect();

@@ -129,6 +129,7 @@ Console は OpenCode の他のプロバイダーと同じように動作しま�
 | Qwen3 Embedding 8B | qwen3-embedding-8b | `https://opencode.ai/inference/openai/v1/embeddings` | `@ai-sdk/openai-compatible` |
 | BGE M3 | bge-m3 | `https://opencode.ai/inference/openai/v1/embeddings` | `@ai-sdk/openai-compatible` |
 | Big Pickle | big-pickle | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
+| Tinsel Alpha Free   | tinsel-alpha-free   | `https://opencode.ai/inference/openai/v1/responses`        | `@ai-sdk/openai`            |
 | Tidepool Alpha Free | tidepool-alpha-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free | seaglass-alpha-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Iceman Free | iceman-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
@@ -281,6 +282,7 @@ Console は従量課金制です。以下は **100 万トークンあたり**の
 | モデル | 入力 | 出力 | キャッシュ読み取り | キャッシュ書き込み |
 | --- | --- | --- | --- | --- |
 | Big Pickle | 無料 | 無料 | 無料 | - |
+| Tinsel Alpha Free   | 無料 | 無料 | 無料 | - |
 | Tidepool Alpha Free | 無料 | 無料 | 無料 | - |
 | Seaglass Alpha Free | 無料 | 無料 | 無料 | - |
 | Iceman Free | 無料 | 無料 | 無料 | - |
@@ -331,8 +333,8 @@ Console は従量課金制です。以下は **100 万トークンあたり**の
 | Claude Haiku 5.5（100K トークン超） | $0.50 | $2.50 | $0.05 | $0.625 |
 | Claude Haiku 4.5 | $1.00 | $5.00 | $0.10 | $1.25 |
 | Gemini 4 Neon | $3.00 | $15.00 | $0.15 | - |
-| Gemini 4 Carbon（50% オフ） | ~~$4.00~~ $2.00 | ~~$20.00~~ $10.00 | ~~$0.20~~ $0.10 | - |
-| Gemini 4 Argon（50% オフ） | ~~$4.00~~ $2.00 | ~~$20.00~~ $10.00 | ~~$0.20~~ $0.10 | - |
+| Gemini 4 Carbon | $4.00 | $20.00 | $0.20 | - |
+| Gemini 4 Argon | $4.00 | $20.00 | $0.20 | - |
 | Gemini 4 Hydrogen | $1.50 | $7.50 | $0.075 | - |
 | Gemini 3.8 Flash（50% オフ） | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75 | ~~$0.15~~ $0.075 | - |
 | Gemini 3.7 Flash（50% オフ） | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75 | ~~$0.15~~ $0.075 | - |
@@ -391,8 +393,6 @@ Console は従量課金制です。以下は **100 万トークンあたり**の
 
 </div>
 
-**Gemini 4 Carbon と Gemini 4 Argon：** 50% 割引は 2026 年 11 月 30 日まで適用されます。
-
 **Gemini 3.8 Flash、Gemini 3.7 Flash、Gemini 3.6 Flash：** 50% 割引は 2026 年 12 月 31 日まで適用されます。
 
 使用履歴に、Haiku、Nano、Flash などの[低コストモデル](/models)が表示されることがあります。OpenCode はセッションのタイトル生成にこれらのモデルを使用します。
@@ -435,6 +435,7 @@ Console は従量課金制です。以下は **100 万トークンあたり**の
 - Nemotron 3.5 Lightning Free は、期間限定で OpenCode 上で利用できます。チームはこの期間にフィードバックを収集し、モデルの改善に役立てています。
 - Nemotron 3.5 Super VL Free は、期間限定で OpenCode 上で利用できます。チームはこの期間にフィードバックを収集し、モデルの改善に役立てています。
 - Big Pickle は、期間限定で OpenCode 上で無料のステルスモデルです。チームはこの期間にフィードバックを収集し、モデルの改善に役立てています。
+- Tinsel Alpha Free は、期間限定で OpenCode 上で無料のステルスモデルです。チームはこの期間にフィードバックを収集し、モデルの改善に役立てています。一部の地域でのみ利用できます。
 - Tidepool Alpha Free は、期間限定で OpenCode 上で無料のステルスモデルです。チームはこの期間にフィードバックを収集し、モデルの改善に役立てています。
 - Seaglass Alpha Free は、期間限定で OpenCode 上で無料のステルスモデルです。チームはこの期間にフィードバックを収集し、モデルの改善に役立てています。
 - Iceman Free は、期間限定で OpenCode 上で無料のステルスモデルです。チームはこの期間にフィードバックを収集し、モデルの改善に役立てています。
@@ -486,6 +487,7 @@ OpenCode で無料モデルを非表示にするには、`OPENCODE_DISABLE_FREE_
 すべてのモデルは米国と EU でホストされています。プロバイダーはゼロ保持ポリシーに従い、あなたのデータをモデルの学習に使用しません。ただし次の例外があります。
 
 - Big Pickle：無料期間中、収集されたデータがモデルの改善に使用される場合があります。
+- Tinsel Alpha Free：データはモデルのトレーニングには使用されません。データは30日間保持されます。
 - Tidepool Alpha Free：無料期間中、収集されたデータは保持され、モデルの改善に使用されます。
 - Seaglass Alpha Free：無料期間中、収集されたデータは保持され、モデルの改善に使用されます。
 - Iceman Free：無料期間中、収集されたデータは保持され、モデルの改善に使用されます。

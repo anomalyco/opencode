@@ -76,6 +76,7 @@ export const start = Effect.fnUntraced(function* <A>(input: {
                 polling,
                 Effect.sleep(interval).pipe(
                   Effect.andThen(FiberHandle.run(loading, refresh, { onlyIfMissing: true })),
+                  Effect.flatMap(Fiber.await),
                   Effect.forever,
                 ),
                 { onlyIfMissing: true },

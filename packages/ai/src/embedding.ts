@@ -2,15 +2,16 @@ import { Effect, Schema } from "effect"
 import { AI } from "./ai.js"
 import type { Execute } from "./embedding-client.js"
 import { Media } from "./media.js"
-import { tryRequest } from "./media-model.js"
+import { tryRequest, type builtRoute } from "./media-model.js"
 import {
   type AIError,
   type BaseRequest,
   type TransportOptions,
   ModelID,
   ProviderID,
-  ProviderMetadata,
-  ProviderOptions,
+  NativeMetadata,
+  NativeOptions,
+  Usage,
 } from "./schema/index.js"
 
 // ---------------------------------------------------------------------------
@@ -36,7 +37,7 @@ export type EmbeddingInputType = "query" | "document"
 
 export type EmbeddingOptions = Record<string, unknown>
 
-/** What an embedding model's route does; `EmbeddingRoute.make(...).model(...)` builds one from a protocol. */
+/** What an embedding model's route does; `Api.bind` builds one from an embedding API. */
 export interface EmbeddingModelRoute<Options extends EmbeddingOptions = EmbeddingOptions> {
   readonly id: string
   generate(
@@ -49,18 +50,20 @@ export class EmbeddingModel<Options extends EmbeddingOptions = EmbeddingOptions>
   declare protected readonly _Options: Options
   readonly id: ModelID
   readonly provider: ProviderID
-  readonly route: EmbeddingModelRoute<Options>
+  /** Its name; how it encodes requests and reaches its host stays internal. */
+  readonly route: EmbeddingModel.Route
   /** Deployment `http` settings, below each request's own. */
   readonly transport?: TransportOptions
-  /** Defaults under each request's `providerOptions`, such as options a provider package reads from its settings. */
-  readonly providerOptions?: ProviderOptions
+  /** Defaults under each request's `native`, such as options a provider package reads from its settings. */
+  readonly native?: NativeOptions
 
   constructor(input: EmbeddingModel.Input<Options>) {
     this.id = input.id
     this.provider = input.provider
-    this.route = input.route
+    // The full route is the view's runtime value; `routeOf` reads it back.
+    this.route = input.route as EmbeddingModel.Route
     this.transport = input.transport
-    this.providerOptions = input.providerOptions
+    this.native = input.native
   }
 
   static make<Options extends EmbeddingOptions = EmbeddingOptions>(input: EmbeddingModel.MakeInput<Options>) {
@@ -73,12 +76,19 @@ export class EmbeddingModel<Options extends EmbeddingOptions = EmbeddingOptions>
 }
 
 export namespace EmbeddingModel {
+  /** An embedding model's route as public types show it. */
+  export interface Route {
+    readonly id: string
+    readonly [builtRoute]: true
+  }
+
   export interface Input<Options extends EmbeddingOptions = EmbeddingOptions> {
     readonly id: ModelID
     readonly provider: ProviderID
-    readonly route: EmbeddingModelRoute<Options>
+    /** A model copied from another passes the route it carries. */
+    readonly route: EmbeddingModelRoute<Options> | Route
     readonly transport?: TransportOptions
-    readonly providerOptions?: ProviderOptions
+    readonly native?: NativeOptions
   }
 
   export interface MakeInput<Options extends EmbeddingOptions = EmbeddingOptions>
@@ -106,7 +116,7 @@ const EmbeddingRequestSchema = Schema.Struct({
   ),
   dimensions: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   inputType: Schema.optional(Schema.Literals(["query", "document"])),
-  providerOptions: Schema.optional(ProviderOptions),
+  native: Schema.optional(NativeOptions),
 })
 
 /** A normalized embedding request, the plain object `ai.embedding.request(...)` returns. */
@@ -126,16 +136,11 @@ export interface EmbeddingRequestInput<Model extends EmbeddingModel = EmbeddingM
   readonly inputType?: EmbeddingInputType
 }
 
-/** What embedding hosts report; their raw usage stays in the response's `providerMetadata`. */
-export class EmbeddingUsage extends Schema.Class<EmbeddingUsage>("Embedding.Usage")({
-  inputTokens: Schema.optional(Schema.Number),
-}) {}
-
 export class EmbeddingResponse extends Schema.Class<EmbeddingResponse>("Embedding.Response")({
   /** One vector per value, in value order. */
   embeddings: Schema.Array(Schema.Array(Schema.Number)),
-  usage: Schema.optional(EmbeddingUsage),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  usage: Schema.optional(Usage),
+  native: Schema.optional(NativeMetadata),
 }) {}
 
 // ---------------------------------------------------------------------------

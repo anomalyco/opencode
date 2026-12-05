@@ -1007,6 +1007,29 @@ function mockHandlers(
 
             return Effect.succeed({ data: updated })
           }),
+        automationRun: (ctx) =>
+          Effect.suspend(() => {
+            const list = config.automations ?? []
+            const index = list.findIndex((item) => item.id === ctx.params.automationID)
+
+            if (index === -1) return Effect.fail(new MockNotFound({ message: `Automation not found: ${ctx.params.automationID}` }))
+
+            const item = list[index]!
+
+            const updated: AutomationInfo = {
+              ...item,
+              runCount: item.runCount + 1,
+              lastRunAt: Date.now(),
+              lastOutcome: "fired",
+              // Like the server, a shell command is still running when the request returns.
+              ...(item.action.type === "shell" && { running: true }),
+              time: { ...item.time, updated: Date.now() },
+            }
+
+            list[index] = updated
+
+            return Effect.succeed({ data: updated })
+          }),
         automationDelete: (ctx) =>
           Effect.suspend(() => {
             const list = config.automations ?? []

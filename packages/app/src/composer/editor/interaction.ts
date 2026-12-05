@@ -28,7 +28,7 @@ import {
   type ComposerSavedDraft,
 } from "../suggestions/machine"
 import { getCursorPosition, setCursorPosition, setSelectionRange } from "./dom"
-import { clonePrompt, isAttachment, promptLength } from "../prompt-parts"
+import { clonePrompt, insertAttachmentMention, isAttachment, promptLength } from "../prompt-parts"
 import type { ComposerDelivery, ComposerQueue } from "../adapter"
 import { isCommentItem } from "../state"
 import { createQuoteCommentController, type QuoteCommentController } from "../quote-comment-machine"
@@ -211,14 +211,19 @@ export function createComposerEditor(input: {
           current: () => draft.state.prompt,
           cursor: () => draft.state.cursor,
           set: (prompt, cursor) => {
+            const inlineChanged = !sameInlineParts(draft.state.prompt, prompt)
             draft.setPrompt(prompt, cursor)
             dispatch(DRAFT_EDITED)
+
+            if (inlineChanged && cursor !== undefined && editor && document.activeElement === editor)
+              restoreFocus(cursor)
           },
         }),
         editor: () => editor,
         focusEditor: () => editor?.focus(),
         addPart,
         setDraggingType: (type) => dispatch({ type: type ? "drag.enter" : "drag.leave" }),
+        shouldMentionPaste: () => mode() === "normal",
       })
     : undefined
 
@@ -311,8 +316,12 @@ export function createComposerEditor(input: {
 
       const sessions = input.searchSessions?.(query) ?? []
 
-      // Only session titles contain spaces; fuzzy matches elsewhere would keep the popover over prose.
-      if (/\s/.test(query)) return sessions
+      // Only session titles and attachment filenames contain spaces; fuzzy matches elsewhere would keep the popover over prose.
+      if (/\s/.test(query)) {
+        const attachments = input.context().filter((item) => item.kind === "attachment" && item.label.includes(" "))
+
+        return [...attachments, ...sessions]
+      }
 
       const fixed = input.context().filter((item) => item.kind !== "file")
       const recent = input.context().filter((item) => item.kind === "file" && item.recent)
@@ -325,6 +334,8 @@ export function createComposerEditor(input: {
     filterKeys: ["label"],
     skipFilter: (item) => item.kind === "session" || (item.kind === "file" && !item.recent),
     groupBy: (item) => {
+      if (item.kind === "attachment") return "attachment"
+
       if (item.kind === "session") return "session"
 
       if (item.kind === "reference") return "reference"
@@ -340,7 +351,7 @@ export function createComposerEditor(input: {
       return "file"
     },
     sortGroupsBy: (a, b) => {
-      const order = ["skill", "agent", "session", "reference", "resource", "recent", "file"]
+      const order = ["attachment", "skill", "agent", "session", "reference", "resource", "recent", "file"]
 
       return order.indexOf(a.category) - order.indexOf(b.category)
     },
@@ -679,6 +690,22 @@ export function createComposerEditor(input: {
     openAttachment(attachment: ComposerAttachment, origin?: HTMLElement) {
       input.openAttachment?.(attachment, origin)
     },
+    mentionAttachment(attachment: ComposerAttachment) {
+      const current = draft.state.prompt
+
+      if (!current.some((part) => isAttachment(part) && part.id === attachment.id)) return
+      const cursor = Math.min(draft.state.cursor ?? promptLength(current), promptLength(current))
+      const currentPopover = readState().popover
+
+      const range =
+        currentPopover.type === "context" ? activeMentionRange(current, cursor, currentPopover.query) : undefined
+
+      const inserted = insertAttachmentMention(current, cursor, attachment, range)
+      draft.setPrompt(inserted.prompt, inserted.cursor)
+      dispatch({ type: "popover.close" })
+      dispatch(DRAFT_EDITED)
+      restoreFocus(inserted.cursor)
+    },
     /** The image an attachment shows, whether its bytes are in the draft store or in a file at its path. */
     previewAttachment(attachment: ComposerAttachment): Promise<string | undefined> {
       if (!attachment.mime.startsWith("image/")) return Promise.resolve(undefined)
@@ -836,10 +863,43 @@ export function createComposerEditor(input: {
 
 export type ComposerEditorModel = ReturnType<typeof createComposerEditor>
 
-export function shouldHandlePasteAsAttachment(clipboard: DataTransfer | null, readClipboardImage: boolean) {
+function sameInlineParts(a: ComposerPersistedState["prompt"], b: ComposerPersistedState["prompt"]) {
+  const inlineA = a.filter((part) => !isAttachment(part))
+  const inlineB = b.filter((part) => !isAttachment(part))
+
+  if (inlineA.length !== inlineB.length) return false
+
+  return inlineA.every((part, index) => {
+    const other = inlineB[index]!
+
+    return part.type === other.type && part.content === other.content
+  })
+}
+
+function activeMentionRange(prompt: ComposerPersistedState["prompt"], cursor: number, query: string) {
+  const start = cursor - query.length - 1
+
+  if (start < 0) return undefined
+  const text = prompt.map((part) => (isAttachment(part) ? "" : part.content)).join("")
+
+  if (text.slice(start, cursor) !== `@${query}`) return undefined
+
+  return { start, end: cursor }
+}
+
+export function shouldHandlePasteAsAttachment(
+  clipboard: (Pick<DataTransfer, "types"> & { items: ArrayLike<Pick<DataTransferItem, "kind">> }) | null,
+  readClipboardImage: boolean,
+) {
+  const types = Array.from(clipboard?.types ?? [])
+
+  // Word, Excel and other Office apps add RTF and a rendered image beside the text; paste the text.
+  // Browsers' "Copy image" also puts text/plain and text/html next to the image, but never RTF.
+  if (types.includes("text/plain") && types.includes("text/rtf")) return false
+
   if (Array.from(clipboard?.items ?? []).some((item) => item.kind === "file")) return true
 
-  if (Array.from(clipboard?.types ?? []).some((type) => type.startsWith("text/"))) return false
+  if (types.some((type) => type.startsWith("text/"))) return false
 
   return readClipboardImage
 }

@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { DecisionRoute } from "../route/decision.js"
-import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { SystemOne } from "./system-one.js"
 
@@ -36,7 +36,7 @@ export const protocol = DecisionRoute.protocol({
           SystemOne.toResponse(
             "answers" in output.value.result ? output.value.result : output.value.result.result,
             context.request,
-            context.providerMetadataKey,
+            context.metadataKey,
             output.invalid,
           ),
         ),
@@ -44,12 +44,12 @@ export const protocol = DecisionRoute.protocol({
   },
 })
 
-/** Providers set the Run API base, `.../client/v4/accounts/{account}/ai/run`, with `route.with(...)`. */
-export const route = DecisionRoute.make({
-  id: ID,
-  provider: "cloudflare-workers-ai",
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "cloudflare-run-decisions",
+  kind: "decision",
   protocol,
-  endpoint: Endpoint.path(""),
+  path: "",
 })
 
-export const CloudflareRunDecisions = { protocol, route } as const
+export const CloudflareRunDecisions = { protocol, api } as const

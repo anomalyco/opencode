@@ -173,4 +173,45 @@ describe("Composer store", () => {
     ])
     expect(prompt.state.cursor).toBe(19)
   })
+
+  test("degrades linked attachment mention pills to plain text when their attachment is removed", () => {
+    const prompt = createPromptStore()
+
+    prompt.addText(" @not")
+    prompt.addMention({
+      type: "attachment",
+      attachmentID: "attachment-1",
+      filename: "notes.txt",
+      mime: "text/plain",
+      content: "@notes.txt",
+      start: 0,
+      end: 0,
+    })
+    prompt.addText("done")
+
+    expect(prompt.state.prompt).toEqual([
+      { type: "text", content: "old ", start: 0, end: 4 },
+      {
+        type: "attachment",
+        attachmentID: "attachment-1",
+        filename: "notes.txt",
+        mime: "text/plain",
+        content: "@notes.txt",
+        start: 4,
+        end: 14,
+      },
+      { type: "text", content: " done", start: 14, end: 19 },
+      {
+        type: "image",
+        id: "attachment-1",
+        filename: "notes.txt",
+        mime: "text/plain",
+        blob: { id: "a", url: "blob:a" },
+      },
+    ])
+
+    prompt.removeAttachment("attachment-1")
+
+    expect(prompt.state.prompt).toEqual([{ type: "text", content: "old @notes.txt done", start: 0, end: 19 }])
+  })
 })

@@ -109,16 +109,28 @@ pub fn inline_hook(
     });
 }
 
-/// Each inline math span as `math` renders it, in the span's style under the renderer's own. With markers shown
-/// (no conceal), math keeps its source, as other markup does.
+/// Each inline math span as `math` renders it, in the span's style under the renderer's own. TeX that does not
+/// render shows as typed, with its delimiters. With markers shown (no conceal), math keeps its source, as other
+/// markup does.
 fn math_spans(math: &InlineMathRenderer, spans: Vec<InlineSpan>, cx: &InlineContext<'_>) -> Vec<InlineSpan> {
     if !cx.conceal {
         return spans;
     }
+    // Math spans come in source order, so each one's typed form is searched for after the previous one.
+    let mut from = 0;
     spans
         .into_iter()
-        .flat_map(|span| {
-            let Some(rendered) = span.math.as_deref().and_then(|tex| math(tex)) else { return vec![span] };
+        .flat_map(|mut span| {
+            let Some(tex) = span.math.clone() else { return vec![span] };
+            let typed = typed_math(cx.source, &tex, from);
+            from = typed.as_ref().map_or(from, |typed| typed.1);
+            let rendered = math(&tex).filter(|pieces| pieces.iter().any(|piece| !piece.content.is_empty()));
+            let Some(rendered) = rendered else {
+                if let Some((text, _)) = typed {
+                    span.span.content = text.into();
+                }
+                return vec![span];
+            };
             let base = span.span.style;
             rendered
                 .into_iter()
@@ -135,6 +147,20 @@ fn math_spans(math: &InlineMathRenderer, spans: Vec<InlineSpan>, cx: &InlineCont
                 .collect()
         })
         .collect()
+}
+
+/// OpenTUI's math spans hold the TeX without its delimiters, so TeX that does not render takes them back from the
+/// block's source: the first `$…$` or `\(…\)` around it at or after byte `from`, and the byte after it.
+fn typed_math(source: &str, tex: &str, from: usize) -> Option<(String, usize)> {
+    let rest = source.get(from..)?;
+    [format!("${tex}$"), format!("\\({tex}\\)")]
+        .into_iter()
+        .filter_map(|text| rest.find(&text).map(|at| (from + at, text)))
+        .min_by_key(|(at, _)| *at)
+        .map(|(at, text)| {
+            let end = at + text.len();
+            (text, end)
+        })
 }
 
 /// The widget's colors from the TUI theme's `markdown` tokens, for the parts the syntax theme leaves unstyled. The
@@ -776,5 +802,37 @@ mod native {
 
     fn err(operation: &'static str, status: sys::ot_status) -> opentui::Error {
         opentui::Error::Native { operation, status: opentui::Status::from_code(status) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use opencode_util::rng::SplitMix64;
+
+    use super::typed_math;
+
+    // Math typed in either form, between text that may hold the same TeX bare or a stray `$`: searching from where
+    // the previous one ended finds each one, in order, with the delimiters it was typed with.
+    #[test]
+    fn typed_math_finds_each_span_in_source_order() {
+        let mut rng = SplitMix64(23);
+        let texes = ["x", "a+b", "\\frac{1}{2}", "x", "bad"];
+        let fillers = ["", " ", " and ", " x costs $5 ", " a+b "];
+        for _ in 0..2000 {
+            let (mut source, mut typed) = (String::new(), Vec::new());
+            for _ in 0..1 + rng.below(4) {
+                source.push_str(fillers[rng.below(fillers.len() as u64) as usize]);
+                let tex = texes[rng.below(texes.len() as u64) as usize];
+                let text = if rng.below(2) == 0 { format!("${tex}$") } else { format!("\\({tex}\\)") };
+                source.push_str(&text);
+                typed.push((tex, text, source.len()));
+            }
+            source.push_str(fillers[rng.below(fillers.len() as u64) as usize]);
+            let mut from = 0;
+            for (tex, text, end) in typed {
+                assert_eq!(typed_math(&source, tex, from), Some((text, end)), "{source:?}");
+                from = end;
+            }
+        }
     }
 }

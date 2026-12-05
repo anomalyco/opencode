@@ -79,6 +79,8 @@ export type Info = {
   error?: string
   metadata?: Record<string, unknown>
   notificationID?: SessionMessage.ID
+  /** Cancelled with `quiet`: the caller reported the cancel itself, so no completion notice follows. */
+  quiet?: true
 }
 
 type Active = {
@@ -174,8 +176,10 @@ export interface Interface {
   readonly block: (input: BlockInput) => Effect.Effect<BlockResult | undefined>
   readonly background: (id: string) => Effect.Effect<Info | undefined>
   readonly backgroundAll: (input: BackgroundAllInput) => Effect.Effect<Info[]>
-  readonly cancel: (id: string) => Effect.Effect<Info | undefined>
-  readonly cancelSession: (sessionID: SessionSchema.ID) => Effect.Effect<Info[]>
+  /** With `quiet`, no completion notice follows and the job's outbox row is removed. */
+  readonly cancel: (id: string, options?: { readonly quiet?: boolean }) => Effect.Effect<Info | undefined>
+  /** With `quiet`, like a quiet `cancel` for each job: none of them sends a notice. */
+  readonly cancelSession: (sessionID: SessionSchema.ID, options?: { readonly quiet?: boolean }) => Effect.Effect<Info[]>
   readonly pendingBackground: Effect.Effect<readonly Background[]>
   readonly runningBackground: Effect.Effect<readonly Recovery[]>
   readonly backgroundJobs: Effect.Effect<readonly JobList.Item[]>
@@ -437,7 +441,7 @@ export const make = Effect.gen(function* () {
   const wait: Interface["wait"] = Effect.fn("Job.wait")(function* (input) {
     const job = (yield* SynchronizedRef.get(state.jobs)).get(input.id)
     if (!job) return { timedOut: false }
-    return yield* Effect.gen(function* () {
+    return yield* Effect.gen(function* (): Effect.fn.Return<WaitResult> {
       if (job.info.status !== "running") return { info: snapshot(job), timedOut: false }
       if (input.timeout === undefined) return { info: yield* Deferred.await(job.done), timedOut: false }
       if (input.timeout <= 0) return { info: snapshot(job), timedOut: true }
@@ -449,6 +453,8 @@ export const make = Effect.gen(function* () {
       Effect.tap((result) =>
         result.info?.status === "running" || job.recovery ? Effect.void : consume(input.id, job.scope),
       ),
+      // A quietly cancelled job is gone, as if it had been acknowledged: its caller reported it, so no one else does.
+      Effect.map((result) => (result.info?.quiet ? { timedOut: false } : result)),
     )
   })
 
@@ -556,7 +562,11 @@ export const make = Effect.gen(function* () {
     return result.map((item) => item.info)
   })
 
-  const cancelInternal = Effect.fnUntraced(function* (id: string, persist = true) {
+  // "caller" saves a cancelled outbox row for its notice, "quiet" leaves no row and no entry because the caller
+  // reports the cancel itself, and "teardown" (cancelSession) only stops the work.
+  // Uninterruptible: once the entry says cancelled, the rest must run, or waiters hang and the work keeps going.
+  const cancelInternal = Effect.fnUntraced(function* (id: string, mode: "caller" | "quiet" | "teardown") {
+    const quiet = mode === "quiet"
     const completed_at = yield* Clock.currentTimeMillis
     const result = yield* SynchronizedRef.modifyEffect(
       state.jobs,
@@ -564,18 +574,22 @@ export const make = Effect.gen(function* () {
         const job = jobs.get(id)
         if (!job) return [{}, jobs]
         if (job.info.status !== "running") return [{ info: snapshot(job), generation: job.scope }, jobs]
+        // Settling work is already reporting its outcome, so a quiet cancel can't keep it from notifying.
+        if (quiet && job.settling) return [{ info: snapshot(job) }, jobs]
         const next = {
           ...job,
           blockingSessions: new Map<SessionSchema.ID, number>(),
-          cancelledByCaller: persist,
+          cancelledByCaller: mode !== "teardown",
           info: {
             ...job.info,
             status: "cancelled" as const,
             completed_at,
+            ...(quiet ? { quiet: true as const } : {}),
           },
         }
         // Settling work owns its outbox row: the settlement commit writes or deletes it.
-        if (persist && !job.settling) yield* persistBackground(next)
+        if (quiet && job.info.notificationID) yield* deleteBackgroundRow(job.info.notificationID)
+        else if (mode === "caller" && !job.settling) yield* persistBackground(next)
         return [
           {
             info: snapshot(next),
@@ -589,21 +603,34 @@ export const make = Effect.gen(function* () {
         ]
       }),
     )
-    if (result.cancel) yield* result.cancel
+    // A failing hook must not keep the job from settling.
+    if (result.cancel) yield* Effect.ignoreCause(result.cancel)
     if (result.info && result.done) yield* Deferred.succeed(result.done, result.info)
     if (result.done) yield* updated(result.listed)
     if (result.scope) yield* Scope.close(result.scope, Exit.void)
     if (result.generation) yield* consume(id, result.generation)
+    // Nothing acknowledges a quiet cancel, so its entry goes now. Notifiers already waiting got its info above.
+    if (result.info?.quiet && result.scope) {
+      const scope = result.scope
+      yield* SynchronizedRef.update(state.jobs, (jobs) => {
+        if (jobs.get(id)?.scope !== scope) return jobs
+        const next = new Map(jobs)
+        next.delete(id)
+        return next
+      })
+    }
     return result.info
-  })
+  }, Effect.uninterruptible)
 
-  const cancel: Interface["cancel"] = Effect.fn("Job.cancel")((id) => cancelInternal(id, true))
+  const cancel: Interface["cancel"] = Effect.fn("Job.cancel")((id, options) =>
+    cancelInternal(id, options?.quiet ? "quiet" : "caller"),
+  )
 
-  const cancelSession: Interface["cancelSession"] = Effect.fn("Job.cancelSession")(function* (sessionID) {
+  const cancelSession: Interface["cancelSession"] = Effect.fn("Job.cancelSession")(function* (sessionID, options) {
     const ids = [...(yield* SynchronizedRef.get(state.jobs)).values()]
       .filter((job) => job.info.status === "running" && matchesSession(job, sessionID))
       .map((job) => job.info.id)
-    const cancelled = yield* Effect.forEach(ids, (id) => cancelInternal(id, false))
+    const cancelled = yield* Effect.forEach(ids, (id) => cancelInternal(id, options?.quiet ? "quiet" : "teardown"))
     yield* db
       .delete(JobTable)
       .where(or(eq(JobTable.session_id, sessionID), eq(JobTable.child_session_id, sessionID)))

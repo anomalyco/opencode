@@ -62,6 +62,9 @@ pub struct SelectOption<T> {
     pub title: String,
     pub value: T,
     pub description: Option<String>,
+    /// Replaces the description with spans, each in its own color, or in the description's for `None`; a color of
+    /// its own stays on the highlighted row.
+    pub description_spans: Option<Vec<(String, Option<Color>)>>,
     pub search_text: Option<String>,
     /// Replaces the description while the list is flattened by a search (`searchDescription`).
     pub search_description: Option<String>,
@@ -99,6 +102,7 @@ impl<T> SelectOption<T> {
             title: title.into(),
             value,
             description: None,
+            description_spans: None,
             search_text: None,
             search_description: None,
             search_footer: None,
@@ -402,6 +406,7 @@ impl<T: PartialEq> Row<T> {
             && self.footer.as_deref() == footer
             && row.title == option.title
             && row.title_spans == option.title_spans
+            && row.description_spans == option.description_spans
             && row.title_width == option.title_width
             && row.truncate == option.truncate
             && row.fg == option.fg
@@ -689,6 +694,11 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         self.render();
     }
 
+    /// Asks `options` again for the current filter.
+    pub fn reload(&self) {
+        self.set_options((self.props().options)(&self.filter()));
+    }
+
     fn props(&self) -> &SelectProps<T> {
         &self.0.props
     }
@@ -696,6 +706,15 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
     fn index_of(&self, value: &T) -> Option<usize> {
         let state = self.0.state.borrow();
         state.flat.iter().position(|&index| state.filtered[index].value == *value)
+    }
+
+    /// [`Self::index_of`] for a list that shows a value in several categories, such as a model under Recent and
+    /// under its provider: the copy in `category` where there is one.
+    fn index_in(&self, value: &T, category: Option<&str>) -> Option<usize> {
+        let state = self.0.state.borrow();
+        let option = |at: usize| &state.filtered[state.flat[at]];
+        let copies: Vec<usize> = (0..state.flat.len()).filter(|&at| option(at).value == *value).collect();
+        copies.iter().copied().find(|&at| option(at).category.as_deref() == category).or(copies.first().copied())
     }
 
     fn count(&self) -> usize {
@@ -853,7 +872,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             self.remember_selection();
             return;
         };
-        match self.index_of(&value) {
+        match self.index_in(&value, category.as_deref()) {
             Some(index) => {
                 let moved = {
                     let state = self.0.state.borrow();
@@ -1374,7 +1393,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
                 ),
             );
         }
-        self.row_mouse(&view, option.value.clone());
+        self.row_mouse(&view, option.value.clone(), option.category.clone());
         Row {
             option: option.clone(),
             description: description.map(str::to_owned),
@@ -1393,17 +1412,19 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         footer: Option<&str>,
         active: bool,
     ) -> View {
-        let current = self.props().current.as_ref() == Some(&option.value);
+        // A value shown twice is marked current once, on its first copy.
+        let current = self.props().current.as_ref() == Some(&option.value)
+            && self.index_of(&option.value) == self.index_in(&option.value, option.category.as_deref());
         option_row(&self.0.cx, option, description, footer, active, current)
     }
 
-    fn row_mouse(&self, row: &View, value: T) {
+    fn row_mouse(&self, row: &View, value: T, category: Option<String>) {
         row.mouse_pointer(MousePointer::POINTER).on_mouse(bind!(self.0, |inner, _cx, event| {
             let select = Select(inner);
             if select.props().locked {
                 return;
             }
-            let index = select.index_of(&value);
+            let index = select.index_in(&value, category.as_deref());
             match event.kind {
                 // TS also selects the row on press. Here the press leaves the rows alone: rebuilding them would
                 // detach the widget the release goes to, and the release selects the row anyway.
@@ -1569,8 +1590,16 @@ fn option_row<T>(
         Some(spans) => spans.iter().map(|(part, color)| part.clone().fg(color.unwrap_or(text))).collect(),
         None => vec![shown_title(option).fg(text)],
     };
-    if let Some(description) = description {
-        spans.push(format!(" {description}").fg(secondary));
+    match &option.description_spans {
+        Some(parts) => {
+            spans.push(" ".to_owned().fg(secondary));
+            spans.extend(parts.iter().map(|(part, color)| part.clone().fg(color.unwrap_or(secondary))));
+        }
+        None => {
+            if let Some(description) = description {
+                spans.push(format!(" {description}").fg(secondary));
+            }
+        }
     }
     // TS gives the title `paddingLeft={3}`, which Core 0.8.4 lays out but does not paint (anomalyco/opentui#2054). The
     // row grows into the same width without it, so leaving it out draws the title where TS does.

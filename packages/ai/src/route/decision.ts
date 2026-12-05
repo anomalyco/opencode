@@ -3,18 +3,13 @@ import type { HttpClientResponse } from "effect/http"
 import {
   DecisionModel,
   DecisionModelCompatibility,
+  type DecisionModelRoute,
   type DecisionOptions,
   type DecisionPart,
   type DecisionRequest,
   type DecisionResponse,
 } from "../decision.js"
-import {
-  mergeTransport,
-  ProviderID,
-  type AIError,
-  type ProviderOptions,
-  type TransportOptions,
-} from "../schema/index.js"
+import { mergeTransport, ProviderID, type AIError, type NativeOptions, type TransportOptions } from "../schema/index.js"
 import { Auth } from "./auth.js"
 import { Endpoint } from "./endpoint.js"
 import { RequestExecutor } from "./executor.js"
@@ -31,7 +26,7 @@ export interface Protocol {
   readonly response: {
     readonly decode: (
       response: HttpClientResponse.HttpClientResponse,
-      context: { readonly request: DecisionRequest; readonly providerMetadataKey: string },
+      context: { readonly request: DecisionRequest; readonly metadataKey: string },
     ) => Effect.Effect<DecisionResponse, AIError>
   }
 }
@@ -42,8 +37,8 @@ export const protocol = (input: Protocol) => input
 export interface Patch extends TransportOptions {
   readonly id?: string
   readonly provider?: string | ProviderID
-  /** ProviderMetadata namespace for responses; defaults to the provider. */
-  readonly providerMetadataKey?: string
+  /** NativeMetadata namespace for responses; defaults to the provider. */
+  readonly metadataKey?: string
   readonly endpoint?: Endpoint.EndpointPatch<MediaProtocol.Body, DecisionRequest>
   readonly auth?: Auth.Definition
 }
@@ -51,15 +46,14 @@ export interface Patch extends TransportOptions {
 export interface Route extends TransportOptions {
   readonly id: string
   readonly provider: ProviderID
-  readonly providerMetadataKey: string
+  readonly metadataKey: string
   readonly protocol: Protocol
   readonly endpoint: Endpoint.Definition<MediaProtocol.Body, DecisionRequest>
   readonly auth: Auth.Definition
-  readonly with: (patch: Patch) => Route
   readonly model: <Options extends DecisionOptions = DecisionOptions>(input: {
     readonly id: string
     readonly compatibility?: DecisionModelCompatibility.Input
-    readonly providerOptions?: ProviderOptions
+    readonly native?: NativeOptions
   }) => DecisionModel<Options>
 }
 
@@ -72,10 +66,10 @@ export interface MakeInput extends Omit<Patch, "endpoint"> {
 
 export const make = (input: MakeInput): Route => {
   const provider = ProviderID.make(input.provider)
-  const route: Omit<Route, "with" | "model"> = {
+  const route: Omit<Route, "model"> = {
     id: input.id,
     provider,
-    providerMetadataKey: input.providerMetadataKey ?? provider,
+    metadataKey: input.metadataKey ?? provider,
     protocol: input.protocol,
     endpoint: input.endpoint,
     auth: input.auth ?? Auth.none,
@@ -83,37 +77,27 @@ export const make = (input: MakeInput): Route => {
   }
   return {
     ...route,
-    with: (patch) =>
-      make({
-        ...route,
-        ...patch,
-        // A new provider gets its own metadata key unless the patch names one.
-        providerMetadataKey:
-          patch.providerMetadataKey ?? (patch.provider === undefined ? route.providerMetadataKey : undefined),
-        endpoint: patch.endpoint === undefined ? route.endpoint : Endpoint.merge(route.endpoint, patch.endpoint),
-        ...mergeTransport(route, patch),
-      }),
     model: <Options extends DecisionOptions>(model: {
       readonly id: string
       readonly compatibility?: DecisionModelCompatibility.Input
-      readonly providerOptions?: ProviderOptions
+      readonly native?: NativeOptions
     }) => {
-      const send = transport(route)
+      const modelRoute: DecisionModelRoute<Options> = { id: route.id, generate: transport(route) }
       return DecisionModel.make<Options>({
         id: model.id,
         provider,
         transport: mergeTransport(route),
-        providerOptions: model.providerOptions,
+        native: model.native,
         compatibility:
           model.compatibility === undefined ? undefined : DecisionModelCompatibility.make(model.compatibility),
-        route: { id: route.id, generate: send },
+        route: modelRoute,
       })
     },
   }
 }
 
 // The HTTP plumbing (URL, query, auth, headers, `http` overlays, surrogate sanitizing) is the one media routes use.
-const transport = (route: Omit<Route, "with" | "model">) => {
+const transport = (route: Omit<Route, "model">) => {
   const identity = MediaProtocol.identity({ id: route.id, name: route.protocol.name, provider: route.provider })
   const composed = MediaRoute.inline({
     protocol: MediaProtocol.inline<DecisionRequest, DecisionResponse>(identity, {
@@ -124,7 +108,7 @@ const transport = (route: Omit<Route, "with" | "model">) => {
         decode: (response, context) =>
           route.protocol.response.decode(response, {
             request: context.request,
-            providerMetadataKey: route.providerMetadataKey,
+            metadataKey: route.metadataKey,
           }),
       },
     }),

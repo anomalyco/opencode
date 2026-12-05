@@ -1,14 +1,16 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { AI, Media, ai } from "../src/effect.js"
-import { Google } from "../src/providers.js"
+import { Google } from "../src/providers/google.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const model = Google.configure({ apiKey: "test", baseURL: "https://google.test/v1beta" }).video("gemini-omni-1.2-flash")
+const model = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).video("gemini-omni-1.2-flash", {
+  api: "google-interactions-video",
+})
 const id = "v1_abc"
 const started = { id: "v1_abc", status: "in_progress", object: "interaction", model: "gemini-omni-1.2-flash" }
 // "AAAAIGZ0eXBpc29t" is the base64 of an MP4 `ftyp` box header.
@@ -16,7 +18,13 @@ const completed = {
   id: "v1_abc",
   status: "completed",
   model: "gemini-omni-1.2-flash",
-  usage: { total_input_tokens: 17, total_output_tokens: 5793, total_thought_tokens: 361, total_tokens: 6171 },
+  usage: {
+    total_input_tokens: 17,
+    total_output_tokens: 5793,
+    total_thought_tokens: 361,
+    total_tokens: 6171,
+    output_tokens_by_modality: [{ modality: "video", tokens: 5793 }],
+  },
   steps: [
     { type: "user_input", content: [{ type: "text", text: "x" }] },
     { type: "thought", signature: "sig" },
@@ -45,11 +53,11 @@ describe("ai.video.start / Google Interactions", () => {
         .start({
           model,
           prompt: "A balloon drifts upward",
-          duration: "3 seconds",
+          duration: 3,
           aspect: "9:16",
           resolution: "4K",
           sound: true,
-          providerOptions: { service_tier: "flex", response_format: { delivery: "uri" } },
+          native: { service_tier: "flex", response_format: { delivery: "uri" } },
           http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
@@ -132,7 +140,7 @@ describe("ai.video.start / Google Interactions", () => {
     }),
   )
 
-  it.effect("sends frames with references without a task, and lets providerOptions set one", () =>
+  it.effect("sends frames with references without a task, and lets native set one", () =>
     Effect.gen(function* () {
       const image = Media.fromDataUrl("data:image/png;base64,AQID")
       const mixed = yield* sent({ model, prompt: "x", start: image, references: [image] })
@@ -142,7 +150,7 @@ describe("ai.video.start / Google Interactions", () => {
         model,
         prompt: "Make it anime",
         references: [Media.url("https://example.test/in.mp4", { mediaType: "video/mp4" })],
-        providerOptions: { generation_config: { video_config: { task: "edit" } } },
+        native: { generation_config: { video_config: { task: "edit" } } },
       })
       expect(edit.body.generation_config).toEqual({ video_config: { task: "edit" } })
     }),
@@ -227,8 +235,15 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
       expect(response.videos[0].source.type).toBe("bytes")
       expect(response.videos[0].mediaType).toBe("video/mp4")
       expect(response.videos[0].inline()?.base64).toBe("AAAAIGZ0eXBpc29t")
-      expect(response.usage).toMatchObject({ type: "tokens", input: 17, output: 5793, total: 6171 })
-      expect(response.providerMetadata).toEqual({
+      // `total_output_tokens` leaves out the 361 thinking tokens, which `outputTokens` includes.
+      expect(response.usage).toMatchObject({
+        inputTokens: 17,
+        outputTokens: 6154,
+        reasoningTokens: 361,
+        totalTokens: 6171,
+        video: { output: { tokens: 5793 } },
+      })
+      expect(response.native).toEqual({
         google: { interactionId: "v1_abc", model: "gemini-omni-1.2-flash", status: "completed" },
       })
     }).pipe(Effect.provide(layer((input) => Effect.succeed(json(input, completed))))),

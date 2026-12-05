@@ -12,16 +12,19 @@ import {
   DEFAULT_THEME_ID,
   parseColorScheme,
   selectColorScheme,
+  selectCommittedThemeId,
   selectMode,
   selectThemeId,
   selectThemesLoading,
   transitionTheme,
   type ColorScheme,
+  type ResolvedMode,
   type ThemeEffect,
   type ThemeEvent,
   type ThemeMachineState,
   type ThemeTransition,
 } from "./machine"
+import { getBundledThemeSwatch, resolveThemeSwatch, type ThemeSwatchColors } from "./swatch"
 
 export type { ColorScheme } from "./machine"
 
@@ -33,6 +36,12 @@ const STORAGE_KEYS = {
 } as const
 
 const THEME_STYLE_ID = "oc-theme"
+
+const THEME_TRANSITION_STYLE_ID = "oc-theme-no-transition"
+
+let transitionFrameA: number | undefined
+
+let transitionFrameB: number | undefined
 
 let files: Record<string, () => Promise<{ default: DesktopTheme }>> | undefined
 
@@ -172,7 +181,16 @@ function resolveRootHex(tokens: Record<string, string>, key: string, fallback: s
   return fallback
 }
 
-function applyThemeCss(theme: DesktopTheme, themeId: string, mode: "light" | "dark") {
+const themeCssCache = new WeakMap<DesktopTheme, Partial<Record<ResolvedMode, string>>>()
+
+const themeRootBgCache = new WeakMap<DesktopTheme, Partial<Record<ResolvedMode, string>>>()
+
+function getThemeCss(theme: DesktopTheme, mode: ResolvedMode) {
+  const cachedCss = themeCssCache.get(theme)?.[mode]
+  const cachedBg = themeRootBgCache.get(theme)?.[mode]
+
+  if (cachedCss && cachedBg) return { fullCss: cachedCss, rootBg: cachedBg }
+
   const isDark = mode === "dark"
   const variant = isDark ? theme.dark : theme.light
   const tokens = resolveThemeVariant(variant, isDark)
@@ -187,6 +205,54 @@ function applyThemeCss(theme: DesktopTheme, themeId: string, mode: "light" | "da
   ${css}
   ${v2}
 }`
+
+  const cssEntry = themeCssCache.get(theme) ?? {}
+  cssEntry[mode] = fullCss
+  themeCssCache.set(theme, cssEntry)
+
+  const bgEntry = themeRootBgCache.get(theme) ?? {}
+  bgEntry[mode] = rootBg
+  themeRootBgCache.set(theme, bgEntry)
+
+  return { fullCss, rootBg }
+}
+
+function suppressThemeTransitions() {
+  const schedule = globalThis.requestAnimationFrame
+
+  if (!schedule) return
+
+  if (transitionFrameA !== undefined) globalThis.cancelAnimationFrame(transitionFrameA)
+
+  if (transitionFrameB !== undefined) globalThis.cancelAnimationFrame(transitionFrameB)
+  transitionFrameA = undefined
+  transitionFrameB = undefined
+
+  const existing = document.getElementById(THEME_TRANSITION_STYLE_ID)
+
+  if (!existing) {
+    const element = document.createElement("style")
+    element.id = THEME_TRANSITION_STYLE_ID
+    element.textContent = "*, *::before, *::after { transition: none !important; }"
+    document.head.appendChild(element)
+  }
+
+  transitionFrameA = schedule(() => {
+    transitionFrameA = undefined
+    transitionFrameB = schedule(() => {
+      transitionFrameB = undefined
+      document.getElementById(THEME_TRANSITION_STYLE_ID)?.remove()
+    })
+  })
+}
+
+function applyThemeCss(theme: DesktopTheme, themeId: string, mode: ResolvedMode) {
+  const { fullCss, rootBg } = getThemeCss(theme, mode)
+  const prevTheme = document.documentElement.dataset.theme
+  const prevMode = document.documentElement.dataset.colorScheme
+
+  // Suppress CSS transitions for one paint so tinted chrome snaps together instead of trailing 120ms behind.
+  if (prevTheme && (prevTheme !== themeId || prevMode !== mode)) suppressThemeTransitions()
 
   document.getElementById("oc-theme-preload")?.remove()
   ensureThemeStyleElement().textContent = fullCss
@@ -342,9 +408,21 @@ export const { use: useTheme, provider: ThemeProvider } = createSimpleContext({
     return {
       /** The theme the window shows: a previewed one, the selected one, or the default while that one is not coming. */
       themeId: createMemo(() => selectThemeId(state(), knownThemes())),
+      /** The committed theme ID (never changes during previewTheme). */
+      committedThemeId: createMemo(() => selectCommittedThemeId(state(), knownThemes())),
       colorScheme: createMemo(() => selectColorScheme(state())),
       /** The mode the window shows, a previewed scheme included. */
       mode: createMemo(() => selectMode(state())),
+      swatch: (id: string, targetMode?: ResolvedMode): ThemeSwatchColors | undefined => {
+        const m = targetMode ?? selectMode(state())
+        const bundled = getBundledThemeSwatch(id, m)
+
+        if (bundled) return bundled
+
+        const loaded = state().themes[id]
+
+        return loaded ? resolveThemeSwatch(loaded, m) : undefined
+      },
       // Bundled and registered themes in one list, alphabetical by name.
       ids: () =>
         [...themeIDs(), ...Object.keys(state().themes).filter((id) => !knownThemes().has(id))].toSorted((a, b) =>

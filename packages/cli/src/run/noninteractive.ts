@@ -95,7 +95,8 @@ export async function runNonInteractivePrompt(input: Input) {
   }
 
   const replyPermission = async (request: PermissionRequest) => {
-    if (!input.auto)
+    const approve = input.auto && request.metadata?.required !== true
+    if (!approve)
       UI.println(
         UI.Style.TEXT_WARNING_BOLD + "!",
         UI.Style.TEXT_NORMAL +
@@ -105,8 +106,8 @@ export async function runNonInteractivePrompt(input: Input) {
       .reply({
         sessionID: request.sessionID,
         requestID: request.id,
-        decision: input.auto ? "once" : "reject",
-        ...(input.auto ? {} : { message: PERMISSION_REJECTED_FEEDBACK }),
+        decision: approve ? "once" : "reject",
+        ...(approve ? {} : { message: PERMISSION_REJECTED_FEEDBACK }),
       })
       .catch(() => {})
   }
@@ -269,7 +270,9 @@ export async function runNonInteractivePrompt(input: Input) {
           ? input.client.shell.remove({ id: job.shellID, location: { directory: input.location.directory } })
           : job.kind === "subagent"
             ? input.client.session.interrupt({ sessionID: job.childSessionID })
-            : Promise.resolve()
+            : job.kind === "codemode"
+              ? input.client.experimental.job.cancel({ id: job.id })
+              : Promise.resolve()
         ).catch(() => {}),
       ),
     ])
@@ -277,12 +280,8 @@ export async function runNonInteractivePrompt(input: Input) {
       const ended = state.ended.promise
       await input.client.experimental.session.wait({ sessionID: input.sessionID })
       const pending = await background()
-      // Image, video and Code Mode jobs can't be cancelled through the API, so waiting on them would only hold the exit.
-      if (
-        !pending ||
-        (pending.length > 0 &&
-          pending.every((job) => job.kind === "image" || job.kind === "video" || job.kind === "codemode"))
-      )
+      // Image and video jobs can't be cancelled through the API, so waiting on them would only hold the exit.
+      if (!pending || (pending.length > 0 && pending.every((job) => job.kind === "image" || job.kind === "video")))
         return
       await ended
     }

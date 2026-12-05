@@ -37,7 +37,7 @@ type Handle = { readonly name: string; readonly target: FileAccess.Target; reado
 // `bytes` function says which file a value passed to `Bun.write` or `fetch` is, and its type.
 const handles = new WeakMap<Function, Handle & { readonly type: string }>()
 
-// A run gets `Bun` only with the session's file services (see `CodeModeTool.create`).
+// A run gets `Bun` only in full Code Mode, which also gives it the session's file services (see `CodeModeTool.create`).
 const service = <I, S>(key: Context.Key<I, S>) =>
   Effect.flatMap(Effect.serviceOption(key), (found) =>
     Option.isSome(found)

@@ -1,15 +1,17 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { AI, Media, ai } from "../src/effect.js"
-import { BytePlus, Volcengine } from "../src/providers.js"
+import { BytePlus } from "../src/providers/byteplus.js"
+import { Volcengine } from "../src/providers/volcengine.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const model = Volcengine.configure({ apiKey: "test", baseURL: "https://ark.test/api/v3" }).video(
+const model = Volcengine.volcengine({ apiKey: "test", baseURL: "https://ark.test/api/v3" }).video(
   "doubao-seedance-2-0-260128",
+  { api: "seedance-video" },
 )
 const id = "cgt-1"
 const succeeded = {
@@ -46,11 +48,11 @@ describe("ai.video.start / Seedance", () => {
           prompt: "The kitten yawns at the camera",
           start: Media.image(Media.fromDataUrl("data:image/png;base64,AQID")),
           end: "https://example.test/last.png",
-          duration: "5 seconds",
+          duration: 5,
           aspect: "16:9",
           resolution: "720p",
           sound: false,
-          providerOptions: { watermark: true, return_last_frame: true, future_option: 1 },
+          native: { watermark: true, return_last_frame: true, future_option: 1 },
           http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
@@ -154,11 +156,11 @@ describe("ai.video.start / Seedance", () => {
     }),
   )
 
-  it.effect("adds providerOptions.draft_task as a draft_task content item and omits an empty prompt", () =>
+  it.effect("adds native.draft_task as a draft_task content item and omits an empty prompt", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
       yield* ai.video
-        .start({ model, prompt: "", providerOptions: { draft_task: { id: "cgt-draft" }, resolution: "720p" } })
+        .start({ model, prompt: "", native: { draft_task: { id: "cgt-draft" }, resolution: "720p" } })
         .pipe(
           Effect.provide(layer((input) => observe(calls, input).pipe(Effect.map(() => json(input, { id: "cgt-5" }))))),
         )
@@ -183,8 +185,12 @@ describe("ai.video.start / Seedance", () => {
   it.effect("uses each provider's Ark host and its own provider ID", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
-      const byteplus = BytePlus.configure({ apiKey: "bp" }).video("dreamina-seedance-2-0-260128")
-      const volcengine = Volcengine.configure({ apiKey: "ark" }).video("doubao-seedance-2-0-260128")
+      const byteplus = BytePlus.byteplus({ apiKey: "bp" }).video("dreamina-seedance-2-0-260128", {
+        api: "seedance-video",
+      })
+      const volcengine = Volcengine.volcengine({ apiKey: "ark" }).video("doubao-seedance-2-0-260128", {
+        api: "seedance-video",
+      })
       yield* Effect.gen(function* () {
         yield* ai.video.start({ model: byteplus, prompt: "x", references: [Media.ref("byteplus", "a1")] })
         yield* ai.video.start({ model: volcengine, prompt: "x" })
@@ -266,8 +272,12 @@ describe("ai.video.status / result / cancel / Seedance", () => {
         expiresAt: (1779348874 + 24 * 60 * 60) * 1000,
       })
       expect(response.videos[0].info).toEqual({ durationSeconds: 5 })
-      expect(response.usage).toEqual({ type: "tokens", output: 108900, total: 108900 })
-      expect(response.providerMetadata).toEqual({
+      expect(response.usage).toEqual({
+        outputTokens: 108900,
+        totalTokens: 108900,
+        video: { output: { tokens: 108900 } },
+      })
+      expect(response.native).toEqual({
         volcengine: {
           taskId: "cgt-1",
           model: "doubao-seedance-2-0-260128",
@@ -303,7 +313,7 @@ describe("ai.video.status / result / cancel / Seedance", () => {
       expect(response.videos[0].mediaType).toBe("video/quicktime")
       expect(response.videos[0].info).toEqual({ durationSeconds: 57 / 24 })
       expect(response.videos[0].expiresAt).toBeGreaterThan(0)
-      expect(response.providerMetadata?.volcengine).toMatchObject({
+      expect(response.native?.volcengine).toMatchObject({
         frames: 57,
         outputFormat: "mov",
         lastFrameUrl: "https://ark-content.test/l.jpg",

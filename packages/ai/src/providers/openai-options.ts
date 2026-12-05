@@ -1,4 +1,4 @@
-import { mergeProviderOptions, type ProviderOptions } from "../schema/index.js"
+import { mergeNativeOptions, type NativeOptions } from "../schema/index.js"
 import type { Options, ResponseIncludable, ServiceTier } from "../protocols/utils/open-responses-options.js"
 import type { ContextManagement, ReasoningContext, ReasoningMode } from "../protocols/openai-responses.js"
 
@@ -17,12 +17,12 @@ export type OpenAIOptionsInput = Omit<Options, "serviceTier"> & {
   readonly [key: string]: unknown
 }
 
-export type OpenAIProviderOptionsInput = OpenAIOptionsInput
+export type OpenAINativeOptionsInput = OpenAIOptionsInput
 
 const definedEntries = (input: Record<string, unknown>) =>
   Object.entries(input).filter((entry) => entry[1] !== undefined)
 
-const openAIProviderOptions = (options: OpenAIOptionsInput | undefined): ProviderOptions | undefined => {
+const openAINativeOptions = (options: OpenAIOptionsInput | undefined): NativeOptions | undefined => {
   const result = Object.fromEntries(
     definedEntries({
       store: options?.store,
@@ -37,10 +37,10 @@ const openAIProviderOptions = (options: OpenAIOptionsInput | undefined): Provide
   return result
 }
 
-export const gpt5DefaultOptions = (modelID: string): ProviderOptions | undefined => {
+export const gpt5DefaultOptions = (modelID: string): NativeOptions | undefined => {
   const id = modelID.toLowerCase()
   if (!id.includes("gpt-5") || id.includes("gpt-5-chat") || id.includes("gpt-5-pro")) return undefined
-  return openAIProviderOptions({
+  return openAINativeOptions({
     reasoningEffort: "medium",
     reasoningSummary: "auto",
     // GPT-5 reasoning models are configured stateless (`store: false`) by
@@ -52,15 +52,5 @@ export const gpt5DefaultOptions = (modelID: string): ProviderOptions | undefined
   })
 }
 
-export const openAIDefaultOptions = (modelID: string): ProviderOptions | undefined =>
-  mergeProviderOptions(openAIProviderOptions({ store: false }), gpt5DefaultOptions(modelID))
-
-export const withOpenAIOptions = <Options extends { readonly providerOptions?: ProviderOptions }>(
-  modelID: string,
-  options: Options,
-): Omit<Options, "providerOptions"> & { readonly providerOptions?: ProviderOptions } => {
-  return {
-    ...options,
-    providerOptions: mergeProviderOptions(openAIDefaultOptions(modelID), options.providerOptions),
-  }
-}
+export const openAIDefaultOptions = (modelID: string): NativeOptions | undefined =>
+  mergeNativeOptions(openAINativeOptions({ store: false }), gpt5DefaultOptions(modelID))

@@ -40,10 +40,12 @@ test("shows a pending question dock", async ({ page }) => {
   await expectSessionTitle(page, title)
 
   const question = page.locator('[data-component="dock-prompt"][data-kind="question"]')
-  await expect(question).toBeVisible()
+  const minimal = question.getByRole("option", { name: /Minimal/ })
   await expect(question.getByText("Which implementation should be used?")).toBeVisible()
-  await expect(question.getByRole("radio", { name: /Minimal/ })).toBeVisible()
-  await expect(question.getByRole("radio", { name: /Extended/ })).toBeVisible()
+  await expect(question.getByRole("listbox")).toBeFocused()
+  await expect(minimal).toBeVisible()
+  await expect(question.getByRole("option", { name: /Extended/ })).toBeVisible()
+  await expect(question.getByRole("button", { name: "Dismiss", exact: true })).toBeVisible()
   await expect(page.locator('[data-component="composer"]')).toHaveCount(0)
 
   const rejectRequests: string[] = []
@@ -55,67 +57,25 @@ test("shows a pending question dock", async ({ page }) => {
       rejectRequests.push(request.url())
   })
 
-  await question.getByRole("button", { name: "Minimize question" }).click()
-  await expect(question).toBeVisible()
-  await expect(question.getByText("Which implementation should be used?")).toBeVisible()
-  await expect(question.getByText("Select one answer")).toBeHidden()
-  await expect(question.getByRole("radio", { name: /Minimal/ })).toBeHidden()
-  await expect(question.getByRole("radio", { name: /Extended/ })).toBeHidden()
-  await expect(question.getByRole("button", { name: "Dismiss" })).toBeVisible()
-  await expect(question.getByRole("button", { name: "Submit" })).toBeVisible()
-  await expect(page.locator('[data-component="question-minimized-dock"]')).toHaveCount(0)
-  expect(rejectRequests).toEqual([])
-
-  await question.getByRole("button", { name: "Restore question" }).click()
-  await expect(question).toBeVisible()
-  await expect(question.getByText("Which implementation should be used?")).toBeVisible()
-  await expect(question.getByRole("radio", { name: /Minimal/ })).toBeVisible()
-  expect(rejectRequests).toEqual([])
-
-  await question.getByRole("radio", { name: /Minimal/ }).click()
-
-  const reply = page.waitForRequest(
-    (request) =>
-      request.method() === "POST" &&
-      new URL(request.url()).pathname === `/api/session/${sessionID}/form/frm_question_request/reply`,
-  )
-
-  await question.getByRole("button", { name: "Submit" }).click()
+  const reply = waitForReply(page, "frm_question_request")
+  await minimal.click()
   expect((await reply).postDataJSON()).toEqual({ answer: { q0: "minimal" } })
+  expect(rejectRequests).toEqual([])
 })
 
 test("replies with predefined choices and the edited custom multiselect answer", async ({ page }) => {
   await mockServer(page, {
-    forms: [
-      {
-        id: "frm_question_multiselect",
-        sessionID,
-        title: "Questions",
-        metadata: { kind: "question" },
-        fields: [
-          {
-            key: "q0",
-            type: "multiselect",
-            title: "Include",
-            description: "Which supporting surfaces should remain visible?",
-            options: [
-              { value: "files", label: "Changed files" },
-              { value: "terminal", label: "Terminal" },
-            ],
-            custom: true,
-          },
-        ],
-      },
-    ],
+    forms: [includeForm("frm_question_multiselect")],
   })
 
   await page.goto(sessionHref(sessionID))
   await expectSessionTitle(page, title)
   const question = page.locator('[data-component="dock-prompt"][data-kind="question"]')
-  const files = question.getByRole("checkbox", { name: "Changed files", exact: true })
-  const terminal = question.getByRole("checkbox", { name: "Terminal", exact: true })
-  const custom = question.getByRole("checkbox", { name: "Type your own answer…", exact: true })
-  const input = question.getByRole("textbox", { name: "Type your own answer…", exact: true })
+  const list = question.getByRole("listbox")
+  const files = question.getByRole("option", { name: "Changed files", exact: true })
+  const terminal = question.getByRole("option", { name: "Terminal", exact: true })
+  const custom = question.getByRole("checkbox", { name: "Type your answer…", exact: true })
+  const input = question.getByRole("textbox", { name: "Type your answer…", exact: true })
   const cancellations: string[] = []
   page.on("request", (request) => {
     if (
@@ -125,48 +85,37 @@ test("replies with predefined choices and the edited custom multiselect answer",
       cancellations.push(request.url())
   })
 
-  await expect(files).not.toBeChecked()
+  await expect(files).toHaveAttribute("aria-selected", "false")
   await files.click()
   await input.fill("Original custom answer")
   await expect(custom).toBeChecked()
-  await expect(files).toBeChecked()
+  await expect(files).toHaveAttribute("aria-selected", "true")
   await terminal.click()
-  await expect(terminal).toBeChecked()
+  await expect(terminal).toHaveAttribute("aria-selected", "true")
   await expect(custom).toBeChecked()
-  await expect(files).toBeChecked()
 
   await custom.click()
   await expect(custom).not.toBeChecked()
   await expect(input).toHaveValue("Original custom answer")
-  await expect(files).toBeChecked()
-  await expect(terminal).toBeChecked()
+  await expect(files).toHaveAttribute("aria-selected", "true")
+  await expect(terminal).toHaveAttribute("aria-selected", "true")
   await input.focus()
   await expect(custom).not.toBeChecked()
-  await expect(files).toBeChecked()
-  await expect(terminal).toBeChecked()
   await custom.click()
   await expect(custom).toBeChecked()
   await expect(input).toHaveValue("Original custom answer")
-  await expect(files).toBeChecked()
-  await expect(terminal).toBeChecked()
 
   await input.fill("Updated custom answer")
   await input.press("Escape")
-  await expect(input).not.toBeFocused()
-  await expect(question.getByRole("button", { name: "Submit", exact: true })).toBeEnabled()
+  await expect(list).toBeFocused()
   await expect(input).toHaveValue("Updated custom answer")
   await expect(custom).toBeChecked()
-  await expect(files).toBeChecked()
-  await expect(terminal).toBeChecked()
+  await expect(files).toHaveAttribute("aria-selected", "true")
+  await expect(terminal).toHaveAttribute("aria-selected", "true")
   expect(cancellations).toEqual([])
 
-  const reply = page.waitForRequest(
-    (request) =>
-      request.method() === "POST" &&
-      new URL(request.url()).pathname === `/api/session/${sessionID}/form/frm_question_multiselect/reply`,
-  )
-
-  await question.getByRole("button", { name: "Submit", exact: true }).press("Control+Enter")
+  const reply = waitForReply(page, "frm_question_multiselect")
+  await list.press("Control+Enter")
   expect((await reply).postDataJSON()).toEqual({ answer: { q0: ["files", "terminal", "Updated custom answer"] } })
   expect(cancellations).toEqual([])
 })
@@ -197,7 +146,7 @@ const waitForReply = (page: Page, id: string) =>
       request.method() === "POST" && new URL(request.url()).pathname === `/api/session/${sessionID}/form/${id}/reply`,
   )
 
-test.describe("classic question dock", () => {
+test.describe("question dock keys", () => {
   test("Enter submits a multiselect answer, and Shift+Enter marks answers and breaks custom lines", async ({
     page,
   }) => {
@@ -208,18 +157,21 @@ test.describe("classic question dock", () => {
     await expectSessionTitle(page, title)
 
     const question = page.locator('[data-component="dock-prompt"][data-kind="question"]')
-    const files = question.getByRole("checkbox", { name: "Changed files", exact: true })
-    const terminal = question.getByRole("checkbox", { name: "Terminal", exact: true })
-    const custom = question.getByRole("checkbox", { name: "Type your own answer…", exact: true })
-    const input = question.getByRole("textbox", { name: "Type your own answer…", exact: true })
-    const submit = question.getByRole("button", { name: "Submit", exact: true })
+    const list = question.getByRole("listbox")
+    const files = question.getByRole("option", { name: "Changed files", exact: true })
+    const terminal = question.getByRole("option", { name: "Terminal", exact: true })
+    const custom = question.getByRole("checkbox", { name: "Type your answer…", exact: true })
+    const input = question.getByRole("textbox", { name: "Type your answer…", exact: true })
+    const send = question.getByRole("button", { name: "Send", exact: true })
 
-    await expect(submit).toHaveAttribute("aria-keyshortcuts", "Enter Meta+Enter Control+Enter")
-    await files.press("Shift+Enter")
-    await expect(files).toBeChecked()
-    await terminal.press("Shift+Enter")
-    await terminal.press("Shift+Enter")
-    await expect(terminal).not.toBeChecked()
+    await expect(send).toHaveAttribute("aria-keyshortcuts", "Enter Meta+Enter Control+Enter")
+    await expect(list).toBeFocused()
+    await list.press("Shift+Enter")
+    await expect(files).toHaveAttribute("aria-selected", "true")
+    await list.press("ArrowDown")
+    await list.press("Shift+Enter")
+    await list.press("Shift+Enter")
+    await expect(terminal).toHaveAttribute("aria-selected", "false")
 
     const height = await input.evaluate((el) => el.getBoundingClientRect().height)
     await input.click()
@@ -243,14 +195,17 @@ test.describe("classic question dock", () => {
     await expectSessionTitle(page, title)
 
     const question = page.locator('[data-component="dock-prompt"][data-kind="question"]')
-    const files = question.getByRole("checkbox", { name: "Changed files", exact: true })
-    const terminal = question.getByRole("checkbox", { name: "Terminal", exact: true })
+    const list = question.getByRole("listbox")
+    const terminal = question.getByRole("option", { name: "Terminal", exact: true })
 
-    await terminal.press("Space")
-    await expect(terminal).toBeChecked()
+    await expect(list).toBeFocused()
+    await list.press("ArrowDown")
+    await list.press("Space")
+    await expect(terminal).toHaveAttribute("aria-selected", "true")
+    await list.press("ArrowUp")
 
     const reply = waitForReply(page, "frm_question_enter_option")
-    await files.press("Enter")
+    await list.press("Enter")
     expect((await reply).postDataJSON()).toEqual({ answer: { q0: ["terminal"] } })
   })
 
@@ -281,16 +236,56 @@ test.describe("classic question dock", () => {
     await page.goto(sessionHref(sessionID))
     await expectSessionTitle(page, title)
 
-    const question = page.locator('[data-component="dock-prompt"][data-kind="question"]')
+    const list = page.locator('[data-component="dock-prompt"][data-kind="question"]').getByRole("listbox")
+    await expect(list).toBeFocused()
+    await list.press("ArrowDown")
+
     const reply = waitForReply(page, "frm_question_single_enter")
-    await question.getByRole("radio", { name: /Extended/ }).press("Enter")
+    await list.press("Enter")
     expect((await reply).postDataJSON()).toEqual({ answer: { q0: "extended" } })
   })
 
-  test("with Cmd/Ctrl+Enter set to submit, Enter marks answers and breaks custom lines", async ({ page }) => {
+  test("a number answers a single-choice question and sends it", async ({ page }) => {
+    await mockServer(page, {
+      forms: [
+        {
+          id: "frm_question_single_number",
+          sessionID,
+          title: "Questions",
+          metadata: { kind: "question" },
+          fields: [
+            {
+              key: "q0",
+              type: "string",
+              title: "Implementation",
+              description: "Which implementation should be used?",
+              options: [
+                { value: "minimal", label: "Minimal" },
+                { value: "extended", label: "Extended" },
+              ],
+              custom: true,
+            },
+          ],
+        },
+      ],
+    })
+    await page.goto(sessionHref(sessionID))
+    await expectSessionTitle(page, title)
+
+    const list = page.locator('[data-component="dock-prompt"][data-kind="question"]').getByRole("listbox")
+    await expect(list).toBeFocused()
+
+    const reply = waitForReply(page, "frm_question_single_number")
+    await list.press("2")
+    expect((await reply).postDataJSON()).toEqual({ answer: { q0: "extended" } })
+  })
+
+  test("on the classic dock with Cmd/Ctrl+Enter set to submit, Enter marks answers and breaks custom lines", async ({
+    page,
+  }) => {
     await mockServer(page, {
       forms: [includeForm("frm_question_mod_enter")],
-      seed: { settings: { general: { questionSubmitKey: "mod+enter" } } },
+      seed: { settings: { general: { questionComposer: false, questionSubmitKey: "mod+enter" } } },
     })
     await page.goto(sessionHref(sessionID))
     await expectSessionTitle(page, title)
@@ -324,6 +319,32 @@ test.describe("classic question dock", () => {
     expect((await reply).postDataJSON()).toEqual({ answer: { q0: ["files", "One\nTwo"] } })
   })
 
+  test("the New question UI sends with Enter whatever the submit key setting", async ({ page }) => {
+    await mockServer(page, {
+      forms: [includeForm("frm_question_ignores_key")],
+      seed: { settings: { general: { questionSubmitKey: "mod+enter" } } },
+    })
+    await page.goto(sessionHref(sessionID))
+    await expectSessionTitle(page, title)
+
+    const question = page.locator('[data-component="dock-prompt"][data-kind="question"]')
+    const input = question.getByRole("textbox", { name: "Type your answer…", exact: true })
+
+    await expect(question.getByRole("button", { name: "Send", exact: true })).toHaveAttribute(
+      "aria-keyshortcuts",
+      "Enter Meta+Enter Control+Enter",
+    )
+    await input.click()
+    await input.pressSequentially("One")
+    await input.press("Shift+Enter")
+    await input.pressSequentially("Two")
+    await expect(input).toHaveValue("One\nTwo")
+
+    const reply = waitForReply(page, "frm_question_ignores_key")
+    await input.press("Enter")
+    expect((await reply).postDataJSON()).toEqual({ answer: { q0: ["One\nTwo"] } })
+  })
+
   test("refits a wrapped custom answer when the dock narrows and widens", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 1000 })
     await mockServer(page, {
@@ -331,11 +352,20 @@ test.describe("classic question dock", () => {
     })
     await page.goto(sessionHref(sessionID))
 
-    const input = page.getByRole("textbox", { name: "Type your own answer…", exact: true })
+    const input = page.getByRole("textbox", { name: "Type your answer…", exact: true })
 
     await expect(input).toBeEditable()
     await input.fill(
       "A wrapping answer with enough text to take several lines when the question dock becomes narrow. ".repeat(3),
+    )
+    // Focusing the field shows the custom answer's mark, which narrows the field as it grows in; measure once it has.
+    await input.evaluate((el) =>
+      Promise.all(
+        el
+          .closest('[data-slot="question-footer"]')!
+          .getAnimations({ subtree: true })
+          .map((animation) => animation.finished),
+      ),
     )
 
     const wide = await input.evaluate((el) => el.clientHeight)
@@ -350,25 +380,7 @@ test.describe("classic question dock", () => {
 })
 
 test("keeps a choice when a custom answer with its value is turned off, and replies once", async ({ page }) => {
-  const form = {
-    id: "frm_question_once",
-    sessionID,
-    title: "Questions",
-    metadata: { kind: "question" },
-    fields: [
-      {
-        key: "q0",
-        type: "multiselect",
-        title: "Include",
-        description: "Which supporting surfaces should remain visible?",
-        options: [
-          { value: "files", label: "Changed files" },
-          { value: "terminal", label: "Terminal" },
-        ],
-        custom: true,
-      },
-    ],
-  }
+  const form = includeForm("frm_question_once")
 
   const replies: unknown[] = []
   const transport = await installSseTransport(page, { server: SERVER, retry: 20 })
@@ -385,10 +397,10 @@ test("keeps a choice when a custom answer with its value is turned off, and repl
   await expectSessionTitle(page, title)
 
   const question = page.locator('[data-component="dock-prompt"][data-kind="question"]')
-  const files = question.getByRole("checkbox", { name: "Changed files", exact: true })
-  const custom = question.getByRole("checkbox", { name: "Type your own answer…", exact: true })
-  const input = question.getByRole("textbox", { name: "Type your own answer…", exact: true })
-  const submit = question.getByRole("button", { name: "Submit", exact: true })
+  const files = question.getByRole("option", { name: "Changed files", exact: true })
+  const custom = question.getByRole("checkbox", { name: "Type your answer…", exact: true })
+  const input = question.getByRole("textbox", { name: "Type your answer…", exact: true })
+  const send = question.getByRole("button", { name: "Send", exact: true })
   const dismiss = question.getByRole("button", { name: "Dismiss", exact: true })
 
   await files.click()
@@ -396,7 +408,7 @@ test("keeps a choice when a custom answer with its value is turned off, and repl
   await expect(custom).toBeChecked()
   await custom.click()
   await expect(custom).not.toBeChecked()
-  await expect(files).toBeChecked()
+  await expect(files).toHaveAttribute("aria-selected", "true")
 
   const reply = page.waitForResponse(
     (response) =>
@@ -404,11 +416,11 @@ test("keeps a choice when a custom answer with its value is turned off, and repl
       new URL(response.url()).pathname === `/api/session/${sessionID}/form/frm_question_once/reply`,
   )
 
-  await submit.click()
+  await send.click()
   expect((await reply).request().postDataJSON()).toEqual({ answer: { q0: ["files"] } })
 
   // The server has the answer but has not announced the form settled yet, so nothing can send it again.
-  await expect(submit).toBeDisabled()
+  await expect(send).toBeDisabled()
   await expect(dismiss).toBeDisabled()
   await expect(files).toHaveAttribute("aria-disabled", "true")
 
@@ -435,7 +447,7 @@ test("shows a pending permission dock", async ({ page }) => {
           permission: "shell",
           patterns: ["git status", "git diff"],
           metadata: {},
-          always: [],
+          always: ["git status *", "git diff *"],
         },
       ],
     },
@@ -463,6 +475,32 @@ test("shows a pending permission dock", async ({ page }) => {
   await expect(page.locator('[data-component="composer"]')).toBeVisible()
 })
 
+test("scrolls a long permission resource list within the dock", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  const patterns = Array.from({ length: 40 }, (_, index) => `echo step-${index + 1}`)
+  await mockServer(page, {
+    sessionPermissions: {
+      [sessionID]: [{ id: "permission-long", sessionID, permission: "shell", patterns, metadata: {}, always: [] }],
+    },
+  })
+
+  await page.goto(sessionHref(sessionID))
+  await expectSessionTitle(page, title)
+
+  const permission = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  const list = permission.locator('[data-slot="permission-patterns"]')
+  await expect(list.locator("code")).toHaveCount(patterns.length)
+  await expect(permission.getByRole("button", { name: "Allow once" })).toBeInViewport()
+
+  const size = await list.evaluate((element) => ({ client: element.clientHeight, scroll: element.scrollHeight }))
+  expect(size.scroll).toBeGreaterThan(size.client)
+  expect(size.client).toBeLessThanOrEqual(240)
+
+  await list.evaluate((element) => element.scrollTo({ top: element.scrollHeight }))
+  await expect(list.getByText("echo step-40", { exact: true })).toBeInViewport()
+  await expect(permission.getByRole("button", { name: "Allow once" })).toBeInViewport()
+})
+
 test("sends one permission reply and closes the dock when it lands, before permission.replied", async ({ page }) => {
   await mockServer(page, {
     sessionPermissions: {
@@ -473,7 +511,7 @@ test("sends one permission reply and closes the dock when it lands, before permi
           permission: "shell",
           patterns: ["git status"],
           metadata: {},
-          always: [],
+          always: ["git status *"],
         },
       ],
     },

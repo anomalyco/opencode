@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect"
 import {
-  LLMEvent,
+  StreamEvent,
   type ToolCallPart,
   ToolFailure,
   ToolOutput,
@@ -18,7 +18,7 @@ export interface ToolSettlement {
 }
 
 export interface DispatchResult extends ToolSettlement {
-  readonly events: ReadonlyArray<LLMEvent>
+  readonly events: ReadonlyArray<StreamEvent>
 }
 
 /** Execute one canonical tool call without owning provider IO or continuation. */
@@ -41,20 +41,22 @@ export const dispatch = (tools: ReadonlyArray<Tool>, call: ToolCallPart): Effect
   )
 }
 
-/** A call the loop answers before the next step. With `error`, it is not run and the model gets the error back. */
+/** A call the loop answers after a step. With `error` or `result`, it is not run and the model gets that back. */
 export interface PendingCall {
   readonly call: ToolCallPart
   readonly error?: string
+  readonly result?: ToolResultValueType
 }
 
 /** Run a step's tool calls concurrently, with results in call order. */
 export const runTools = (tools: ReadonlyArray<Tool>, calls: ReadonlyArray<PendingCall>) =>
   Effect.forEach(
     calls,
-    (item) =>
-      item.error === undefined
-        ? dispatch(tools, item.call)
-        : Effect.succeed(result(item.call, { type: "error", value: item.error })),
+    (item) => {
+      if (item.error !== undefined) return Effect.succeed(result(item.call, { type: "error", value: item.error }))
+      if (item.result !== undefined) return Effect.succeed(result(item.call, item.result))
+      return dispatch(tools, item.call)
+    },
     { concurrency: "unbounded" },
   )
 
@@ -96,13 +98,13 @@ const result = (call: ToolCallPart, value: ToolResultValueType | ToolSettlement)
     result: settlement.result,
     output: settlement.output,
     events: [
-      LLMEvent.toolResult({
+      StreamEvent.toolResult({
         id: call.id,
         name: call.name,
         namespace: call.namespace,
         result: settlement.result,
         output: settlement.output,
-        providerMetadata: call.providerMetadata,
+        native: call.native,
       }),
     ],
   }

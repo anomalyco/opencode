@@ -1,4 +1,4 @@
-import { Option, Schema } from "effect"
+import { Option, Schema, SchemaTransformation } from "effect"
 import { withStatics } from "@opencode/schema/schema"
 import { Tool } from "@opencode/schema/tool"
 import {
@@ -7,8 +7,8 @@ import {
   type CachePolicy,
   JsonSchema,
   type LanguageModel,
-  type LanguageModelProviderOptions,
-  ProviderMetadata,
+  type LanguageModelNativeOptions,
+  NativeMetadata,
   ReasoningEffort,
   type GenerationOptionsFields,
 } from "./options.js"
@@ -16,6 +16,34 @@ import { ProviderID } from "./ids.js"
 import { Media } from "../media.js"
 import { Json } from "../utils/json.js"
 import { toEntry, type ToolChangesInput } from "../tool.js"
+
+/** `native` under its earlier name, which part and message constructors and decoding still accept. */
+export interface DeprecatedNative {
+  /** @deprecated Use `native`. */
+  readonly providerMetadata?: NativeMetadata
+}
+
+// Moves the deprecated `providerMetadata` to `native`, which wins when both are given.
+const withNative = <A extends object>(input: A): A => {
+  if (!Object.hasOwn(input, "providerMetadata")) return input
+  const { providerMetadata, ...rest } = input as A & DeprecatedNative & { readonly native?: NativeMetadata }
+  return { ...rest, native: rest.native ?? providerMetadata } as A
+}
+
+// Decodes the deprecated `providerMetadata` key as `native`; encoding writes only `native`.
+const decodesProviderMetadata = <S extends Schema.Top & { readonly fields: Schema.Struct.Fields }>(schema: S) =>
+  Schema.Struct({
+    ...Object.fromEntries(Object.entries(schema.fields).map(([key, field]) => [key, Schema.toEncoded(field)])),
+    providerMetadata: Schema.optional(NativeMetadata),
+  }).pipe(
+    Schema.decodeTo(
+      schema,
+      SchemaTransformation.transform({
+        decode: (value) => withNative(value) as S["Encoded"],
+        encode: (value: S["Encoded"]) => value as DeprecatedNative,
+      }),
+    ),
+  ) as unknown as Schema.Codec<S["Type"], S["Encoded"] & DeprecatedNative>
 
 export const MessageRole = Schema.Literals(["system", "user", "assistant", "tool"])
 export type MessageRole = Schema.Schema.Type<typeof MessageRole>
@@ -25,7 +53,7 @@ const systemPartSchema = Schema.Struct({
   text: Schema.String,
   cache: Schema.optional(CacheHint),
   metadata: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-}).annotate({ identifier: "LLM.SystemPart" })
+}).annotate({ identifier: "AI.SystemPart" })
 export type SystemPart = Schema.Schema.Type<typeof systemPartSchema>
 
 // Typed as a plain codec so the schema's own object `make` doesn't overload this one.
@@ -39,14 +67,18 @@ const textPartSchema = Schema.Struct({
   type: Schema.Literal("text"),
   text: Schema.String,
   cache: Schema.optional(CacheHint),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Content.Text" })
-export type TextPart = Schema.Schema.Type<typeof textPartSchema>
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Content.Text" })
+export type TextPart = Schema.Schema.Type<typeof textPartSchema> & DeprecatedNative
 
-export const TextPart: Schema.Codec<TextPart, typeof textPartSchema.Encoded> & {
-  readonly make: (text: string, options?: Omit<TextPart, "type" | "text">) => TextPart
-} = withStatics(textPartSchema, {
-  make: (text: string, options?: Omit<TextPart, "type" | "text">): TextPart => ({ type: "text", text, ...options }),
+export const TextPart: Schema.Codec<TextPart, typeof textPartSchema.Encoded & DeprecatedNative> & {
+  readonly make: (text: string, options?: Omit<TextPart, "type" | "text"> & DeprecatedNative) => TextPart
+} = withStatics(decodesProviderMetadata(textPartSchema), {
+  make: (text: string, options: Omit<TextPart, "type" | "text"> & DeprecatedNative = {}): TextPart => ({
+    type: "text",
+    text,
+    ...withNative(options),
+  }),
 })
 
 const mediaPartSchema = Schema.Struct({
@@ -54,22 +86,23 @@ const mediaPartSchema = Schema.Struct({
   media: Media.AssetSchema,
   filename: Schema.optional(Schema.String),
   cache: Schema.optional(CacheHint),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Content.Media" })
-export type MediaPart = Schema.Schema.Type<typeof mediaPartSchema>
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Content.Media" })
+export type MediaPart = Schema.Schema.Type<typeof mediaPartSchema> & DeprecatedNative
 
 /** A media part as input: `media` may be plain data, with `mediaType` naming its type when the content can't. */
-export type MediaPartInput = Omit<MediaPart, "media"> & {
-  readonly media: Media.Input
-  readonly mediaType?: string
-}
+export type MediaPartInput = Omit<MediaPart, "media"> &
+  DeprecatedNative & {
+    readonly media: Media.Input
+    readonly mediaType?: string
+  }
 
 const mediaPart = (input: MediaPartInput): MediaPart => {
-  const { mediaType, ...part } = input
+  const { mediaType, providerMetadata: _, ...part } = withNative(input)
   return { ...part, media: Media.make(input.media, mediaType) }
 }
 
-export const MediaPart = withStatics(mediaPartSchema, {
+export const MediaPart = withStatics(decodesProviderMetadata(mediaPartSchema), {
   // Typed through `MediaPartInput` so packages that infer types from `MediaPart` can still emit declarations.
   make: (media: MediaPartInput["media"], options?: Omit<MediaPartInput, "type" | "media">): MediaPart =>
     mediaPart({ type: "media", media, ...options }),
@@ -93,18 +126,12 @@ const toolResultValueSchema = Schema.Union([
     value: Schema.Array(Tool.Content),
   }),
 ])
-  .annotate({ identifier: "LLM.ToolResult" })
+  .annotate({ identifier: "AI.ToolResult" })
   .pipe(Schema.toTaggedUnion("type"))
 export type ToolResultValue = Schema.Schema.Type<typeof toolResultValueSchema>
 const isToolResultValue = Schema.is(toolResultValueSchema)
 
 export const ToolResultValue = withStatics(toolResultValueSchema, {
-  is: {
-    json: toolResultValueSchema.guards.json,
-    text: toolResultValueSchema.guards.text,
-    error: toolResultValueSchema.guards.error,
-    content: toolResultValueSchema.guards.content,
-  },
   make: (value: unknown, type: ToolResultValue["type"] = "json"): ToolResultValue => {
     if (isToolResultValue(value)) return value
     if (type === "content") return { type, value: Array.isArray(value) ? value : [] }
@@ -121,7 +148,7 @@ export const ToolOutput = withStatics(
   Schema.Struct({
     structured: Schema.Unknown,
     content: Schema.Array(Tool.Content),
-  }).annotate({ identifier: "LLM.ToolOutput" }),
+  }).annotate({ identifier: "AI.ToolOutput" }),
   {
     make: (structured: unknown, content: ReadonlyArray<Tool.Content> = []): ToolOutput => ({ structured, content }),
     fromResultValue: (result: ToolResultValue): ToolOutput | undefined => {
@@ -152,70 +179,72 @@ const toolResultText = (value: unknown) => {
   return Option.getOrElse(encodeJsonOption(value), () => String(value))
 }
 
-export const ToolCallPart = withStatics(
-  Schema.Struct({
-    type: Schema.Literal("tool-call"),
-    id: Schema.String,
-    name: Schema.String,
-    namespace: Schema.optional(Schema.String),
-    input: Schema.Unknown,
-    providerExecuted: Schema.optional(Schema.Boolean),
-    cache: Schema.optional(CacheHint),
-    providerMetadata: Schema.optional(ProviderMetadata),
-  }).annotate({ identifier: "LLM.Content.ToolCall" }),
-  {
-    make: (input: Omit<ToolCallPart, "type">): ToolCallPart => ({ type: "tool-call", ...input }),
-  },
-)
-export type ToolCallPart = Schema.Schema.Type<typeof ToolCallPart>
+const toolCallPartSchema = Schema.Struct({
+  type: Schema.Literal("tool-call"),
+  id: Schema.String,
+  name: Schema.String,
+  namespace: Schema.optional(Schema.String),
+  input: Schema.Unknown,
+  providerExecuted: Schema.optional(Schema.Boolean),
+  cache: Schema.optional(CacheHint),
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Content.ToolCall" })
+export type ToolCallPart = Schema.Schema.Type<typeof toolCallPartSchema> & DeprecatedNative
 
-export const ToolResultPart = withStatics(
-  Schema.Struct({
-    type: Schema.Literal("tool-result"),
-    id: Schema.String,
-    name: Schema.String,
-    namespace: Schema.optional(Schema.String),
-    result: ToolResultValue,
-    providerExecuted: Schema.optional(Schema.Boolean),
-    cache: Schema.optional(CacheHint),
-    providerMetadata: Schema.optional(ProviderMetadata),
-  }).annotate({ identifier: "LLM.Content.ToolResult" }),
-  {
-    make: (
-      input: Omit<ToolResultPart, "type" | "result"> & {
+export const ToolCallPart = withStatics(decodesProviderMetadata(toolCallPartSchema), {
+  make: (input: Omit<ToolCallPart, "type"> & DeprecatedNative): ToolCallPart => ({
+    type: "tool-call",
+    ...withNative(input),
+  }),
+})
+
+const toolResultPartSchema = Schema.Struct({
+  type: Schema.Literal("tool-result"),
+  id: Schema.String,
+  name: Schema.String,
+  namespace: Schema.optional(Schema.String),
+  result: ToolResultValue,
+  providerExecuted: Schema.optional(Schema.Boolean),
+  cache: Schema.optional(CacheHint),
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Content.ToolResult" })
+export type ToolResultPart = Schema.Schema.Type<typeof toolResultPartSchema> & DeprecatedNative
+
+export const ToolResultPart = withStatics(decodesProviderMetadata(toolResultPartSchema), {
+  make: (
+    input: Omit<ToolResultPart, "type" | "result"> &
+      DeprecatedNative & {
         readonly result: unknown
         readonly resultType?: ToolResultValue["type"]
       },
-    ): ToolResultPart => ({
-      type: "tool-result",
-      id: input.id,
-      name: input.name,
-      namespace: input.namespace,
-      result: ToolResultValue.make(input.result, input.resultType),
-      providerExecuted: input.providerExecuted,
-      cache: input.cache,
-      providerMetadata: input.providerMetadata,
-    }),
-  },
-)
-export type ToolResultPart = Schema.Schema.Type<typeof ToolResultPart>
+  ): ToolResultPart => ({
+    type: "tool-result",
+    id: input.id,
+    name: input.name,
+    namespace: input.namespace,
+    result: ToolResultValue.make(input.result, input.resultType),
+    providerExecuted: input.providerExecuted,
+    cache: input.cache,
+    native: input.native ?? input.providerMetadata,
+  }),
+})
 
 const reasoningPartSchema = Schema.Struct({
   type: Schema.Literal("reasoning"),
   text: Schema.String,
   encrypted: Schema.optional(Schema.String),
   cache: Schema.optional(CacheHint),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Content.Reasoning" })
-export type ReasoningPart = Schema.Schema.Type<typeof reasoningPartSchema>
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Content.Reasoning" })
+export type ReasoningPart = Schema.Schema.Type<typeof reasoningPartSchema> & DeprecatedNative
 
-export const ReasoningPart: Schema.Codec<ReasoningPart, typeof reasoningPartSchema.Encoded> & {
-  readonly make: (text: string, options?: Omit<ReasoningPart, "type" | "text">) => ReasoningPart
-} = withStatics(reasoningPartSchema, {
-  make: (text: string, options?: Omit<ReasoningPart, "type" | "text">): ReasoningPart => ({
+export const ReasoningPart: Schema.Codec<ReasoningPart, typeof reasoningPartSchema.Encoded & DeprecatedNative> & {
+  readonly make: (text: string, options?: Omit<ReasoningPart, "type" | "text"> & DeprecatedNative) => ReasoningPart
+} = withStatics(decodesProviderMetadata(reasoningPartSchema), {
+  make: (text: string, options: Omit<ReasoningPart, "type" | "text"> & DeprecatedNative = {}): ReasoningPart => ({
     type: "reasoning",
     text,
-    ...options,
+    ...withNative(options),
   }),
 })
 
@@ -238,7 +267,7 @@ const compactionPartSchema = Schema.Struct({
       { message: "Compaction requires either encrypted content or a summary" },
     ),
   )
-  .annotate({ identifier: "LLM.Content.Compaction" })
+  .annotate({ identifier: "AI.Content.Compaction" })
 export type CompactionPart = typeof compactionPartSchema.Type
 export const CompactionPart = withStatics(compactionPartSchema, {
   make: (input: Omit<CompactionPart, "type" | "encrypted" | "text"> & CompactionContent): CompactionPart =>
@@ -250,7 +279,7 @@ const effortPartSchema = Schema.Struct({
   type: Schema.Literal("effort"),
   effort: Schema.optional(ReasoningEffort),
   previous: Schema.optional(ReasoningEffort),
-}).annotate({ identifier: "LLM.Content.Effort" })
+}).annotate({ identifier: "AI.Content.Effort" })
 export type EffortPart = Schema.Schema.Type<typeof effortPartSchema>
 
 export const EffortPart: Schema.Codec<EffortPart, typeof effortPartSchema.Encoded> & {
@@ -259,7 +288,7 @@ export const EffortPart: Schema.Codec<EffortPart, typeof effortPartSchema.Encode
   make: (input: Omit<EffortPart, "type"> = {}): EffortPart => ({ type: "effort", ...input }),
 })
 
-const contentPartSchema = Schema.Union([
+export const ContentPart = Schema.Union([
   TextPart,
   MediaPart,
   ToolCallPart,
@@ -268,42 +297,57 @@ const contentPartSchema = Schema.Union([
   CompactionPart,
   EffortPart,
 ]).pipe(Schema.toTaggedUnion("type"))
-export type ContentPart = Schema.Schema.Type<typeof contentPartSchema>
-
-export const ContentPart = withStatics(contentPartSchema, {
-  is: {
-    text: contentPartSchema.guards.text,
-    media: contentPartSchema.guards.media,
-    toolCall: contentPartSchema.guards["tool-call"],
-    toolResult: contentPartSchema.guards["tool-result"],
-    reasoning: contentPartSchema.guards.reasoning,
-    compaction: contentPartSchema.guards.compaction,
-    effort: contentPartSchema.guards.effort,
-  },
-})
+export type ContentPart = Schema.Schema.Type<typeof ContentPart>
 
 /** Tools changed here: `add` appends or redefines tools by name, `remove` drops them by name. */
 export const ToolChanges = Schema.Struct({
   add: Schema.Array(Schema.suspend((): Schema.Codec<ToolEntry> => ToolEntry)),
   remove: Schema.Array(Schema.String),
-}).annotate({ identifier: "LLM.ToolChanges" })
+}).annotate({ identifier: "AI.ToolChanges" })
 export type ToolChanges = Schema.Schema.Type<typeof ToolChanges>
 
-export class SystemMessage extends Schema.Class<SystemMessage>("LLM.SystemMessage")({
+type MakeIn<Fields extends Schema.Struct.Fields> = Schema.Struct<Fields>["Type"]
+
+/** Constructor input whose parts may still use the deprecated `providerMetadata`. */
+type WithDeprecatedParts<Props> = Props extends { readonly content: ReadonlyArray<infer Part> }
+  ? Omit<Props, "content"> & { readonly content: ReadonlyArray<Part & DeprecatedNative> }
+  : never
+
+const withNativeParts = <Props extends { readonly content: ReadonlyArray<object> }>(input: Props) => ({
+  ...input,
+  content: input.content.map(withNative),
+})
+
+const systemMessageFields = {
   id: Schema.optional(Schema.String),
   role: Schema.Literal("system"),
   content: Schema.Array(Schema.Union([TextPart, EffortPart]).pipe(Schema.toTaggedUnion("type"))),
   tools: Schema.optional(ToolChanges),
-}) {}
+}
 
-export class UserMessage extends Schema.Class<UserMessage>("LLM.UserMessage")({
+export class SystemMessage extends Schema.Class<SystemMessage>("AI.SystemMessage")(systemMessageFields) {
+  constructor(input: WithDeprecatedParts<MakeIn<typeof systemMessageFields>>, options?: Schema.MakeOptions) {
+    super(withNativeParts(input), options)
+  }
+}
+
+const userMessageFields = {
   id: Schema.optional(Schema.String),
   role: Schema.Literal("user"),
   content: Schema.Array(Schema.Union([TextPart, MediaPart]).pipe(Schema.toTaggedUnion("type"))),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}) {}
+  native: Schema.optional(NativeMetadata),
+}
 
-export class AssistantMessage extends Schema.Class<AssistantMessage>("LLM.AssistantMessage")({
+export class UserMessage extends Schema.Class<UserMessage>("AI.UserMessage")(userMessageFields) {
+  constructor(
+    input: WithDeprecatedParts<MakeIn<typeof userMessageFields>> & DeprecatedNative,
+    options?: Schema.MakeOptions,
+  ) {
+    super(withNative(withNativeParts(input)), options)
+  }
+}
+
+const assistantMessageFields = {
   id: Schema.optional(Schema.String),
   role: Schema.Literal("assistant"),
   content: Schema.Array(
@@ -311,14 +355,29 @@ export class AssistantMessage extends Schema.Class<AssistantMessage>("LLM.Assist
       Schema.toTaggedUnion("type"),
     ),
   ),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}) {}
+  native: Schema.optional(NativeMetadata),
+}
 
-export class ToolMessage extends Schema.Class<ToolMessage>("LLM.ToolMessage")({
+export class AssistantMessage extends Schema.Class<AssistantMessage>("AI.AssistantMessage")(assistantMessageFields) {
+  constructor(
+    input: WithDeprecatedParts<MakeIn<typeof assistantMessageFields>> & DeprecatedNative,
+    options?: Schema.MakeOptions,
+  ) {
+    super(withNative(withNativeParts(input)), options)
+  }
+}
+
+const toolMessageFields = {
   id: Schema.optional(Schema.String),
   role: Schema.Literal("tool"),
   content: Schema.Array(ToolResultPart),
-}) {}
+}
+
+export class ToolMessage extends Schema.Class<ToolMessage>("AI.ToolMessage")(toolMessageFields) {
+  constructor(input: WithDeprecatedParts<MakeIn<typeof toolMessageFields>>, options?: Schema.MakeOptions) {
+    super(withNativeParts(input), options)
+  }
+}
 
 export type Message = SystemMessage | UserMessage | AssistantMessage | ToolMessage
 
@@ -348,10 +407,12 @@ export namespace Message {
   export type Input = SystemInput | UserInput | AssistantInput | ToolInput
 }
 
-const messageSchema = Schema.Union([SystemMessage, UserMessage, AssistantMessage, ToolMessage]).pipe(
-  Schema.toTaggedUnion("role"),
-  Schema.annotate({ identifier: "LLM.Message" }),
-)
+const messageSchema = Schema.Union([
+  SystemMessage,
+  decodesProviderMetadata(UserMessage),
+  decodesProviderMetadata(AssistantMessage),
+  ToolMessage,
+]).pipe(Schema.toTaggedUnion("role"), Schema.annotate({ identifier: "AI.Message" }))
 
 const isParts = <Part extends { readonly type: string }>(
   input: Part | ReadonlyArray<Part>,
@@ -462,7 +523,7 @@ const toolDefinitionFields = {
 
 export type ToolDefinitionInput = Schema.Struct.Type<typeof toolDefinitionFields>
 
-export class ToolDefinition extends Schema.Class<ToolDefinition>("LLM.ToolDefinition")({
+export class ToolDefinition extends Schema.Class<ToolDefinition>("AI.ToolDefinition")({
   type: Schema.Literal("tool"),
   ...toolDefinitionFields,
 }) {
@@ -510,7 +571,7 @@ export const ToolNamespace: Schema.Codec<ToolNamespace> & {
     name: Schema.String,
     description: Schema.optional(Schema.UndefinedOr(Schema.String)),
     tools: Schema.Array(Schema.suspend((): Schema.Codec<ToolEntry> => ToolEntry)),
-  }).annotate({ identifier: "LLM.ToolNamespace" }),
+  }).annotate({ identifier: "AI.ToolNamespace" }),
   {
     make: (input: ToolNamespace | ToolNamespaceInput): ToolNamespace => ({
       ...input,
@@ -527,7 +588,7 @@ export const ToolEntry: Schema.Codec<ToolEntry> & {
 } = withStatics(
   Schema.Union([ToolDefinition, ToolNamespace]).pipe(
     Schema.toTaggedUnion("type"),
-    Schema.annotate({ identifier: "LLM.ToolEntry" }),
+    Schema.annotate({ identifier: "AI.ToolEntry" }),
   ),
   {
     make: (input: ToolEntryInput): ToolEntry =>
@@ -542,7 +603,7 @@ const toolChoiceSchema = Schema.Union([
   Schema.Struct({ type: Schema.Literal("none"), disableParallelToolUse }),
   Schema.Struct({ type: Schema.Literal("required"), disableParallelToolUse }),
   Schema.Struct({ type: Schema.Literal("tool"), name: Schema.String, disableParallelToolUse }),
-]).pipe(Schema.toTaggedUnion("type"), Schema.annotate({ identifier: "LLM.ToolChoice" }))
+]).pipe(Schema.toTaggedUnion("type"), Schema.annotate({ identifier: "AI.ToolChoice" }))
 
 /** How the model may use tools: a mode (`auto`, `none`, `required`) or one tool forced by name. */
 export type ToolChoice = typeof toolChoiceSchema.Type
@@ -560,7 +621,7 @@ export const ToolChoice: Schema.Codec<ToolChoice> = toolChoiceSchema
  * `{ ...request, messages: [...request.messages, next] }`, or pass the edited object back to `ai.request`.
  */
 export interface LLMRequest<Model extends LanguageModel = LanguageModel>
-  extends BaseRequest<Model, LanguageModelProviderOptions<Model>>,
+  extends BaseRequest<Model, LanguageModelNativeOptions<Model>>,
     GenerationOptionsFields {
   readonly system: ReadonlyArray<SystemPart>
   readonly messages: ReadonlyArray<Message>

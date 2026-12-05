@@ -119,6 +119,14 @@ function matchMention(element: HTMLElement, prompt: ComposerPrompt) {
   if (part.type === "skill" && (element.dataset.id !== part.id || element.dataset.name !== part.name)) return false
 
   if (
+    part.type === "attachment" &&
+    (element.dataset.attachmentId !== part.attachmentID ||
+      element.dataset.filename !== part.filename ||
+      element.dataset.mime !== part.mime)
+  )
+    return false
+
+  if (
     part.type === "file" &&
     (element.dataset.path !== part.path ||
       element.dataset.mime !== (part.mime || undefined) ||
@@ -368,4 +376,21 @@ export function setSelectionRange(parent: HTMLElement, start: number, end: numbe
   const selection = window.getSelection()
   selection?.removeAllRanges()
   selection?.addRange(range)
+}
+
+/**
+ * The element ID of suggestion row `index` in list `listID`. Rows are numbered rather than named after their item ID,
+ * which can hold a file path with spaces, and an `aria-activedescendant` IDREF cannot contain whitespace.
+ */
+export function suggestionOptionID(listID: string, index: number) {
+  return `${listID}-option-${index}`
+}
+
+/** The ID of the active suggestion row in `items`, for the input's `aria-activedescendant`; undefined when none is. */
+export function activeSuggestionOptionID(listID: string, items: readonly { id: string }[], activeID?: string) {
+  if (!activeID) return undefined
+
+  const index = items.findIndex((item) => item.id === activeID)
+
+  return index < 0 ? undefined : suggestionOptionID(listID, index)
 }

@@ -1,5 +1,6 @@
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
+import { Loader } from "@opencode/ui/loader"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { Predicate } from "effect"
 import { createMemo, For, Match, Show, Switch, type JSX } from "solid-js"
@@ -10,6 +11,7 @@ import type { AutomationItem } from "./model"
 
 export function AutomationListRow(props: {
   entry: AutomationItem
+  running: boolean
   selected: boolean
   onSelect: () => void
 }) {
@@ -44,11 +46,16 @@ export function AutomationListRow(props: {
       class="group flex w-full shrink-0 items-start gap-2 rounded-[6px] px-1.5 py-1.5 text-start text-v2-text-text-muted transition-colors hover:bg-v2-background-bg-layer-01 hover:text-v2-text-text-base focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-v2-border-border-focus data-[state=active]:bg-v2-background-bg-layer-03 data-[state=active]:text-v2-text-text-base"
     >
       <span class="relative inline-flex size-4 shrink-0 items-center justify-center">
-        <Icon
-          name={icon()}
-          class="shrink-0 text-v2-icon-icon-muted transition-colors group-hover:text-v2-icon-icon-base group-data-[state=active]:text-v2-icon-icon-base"
-        />
-        <Show when={dot()}>
+        <Show
+          when={!props.running}
+          fallback={<Loader class="size-3.5 shrink-0" />}
+        >
+          <Icon
+            name={icon()}
+            class="shrink-0 text-v2-icon-icon-muted transition-colors group-hover:text-v2-icon-icon-base group-data-[state=active]:text-v2-icon-icon-base"
+          />
+        </Show>
+        <Show when={!props.running && dot()}>
           {(item) => (
             <span
               title={item().label}
@@ -70,7 +77,7 @@ export function AutomationListRow(props: {
           <bdi>{props.entry.trigger}</bdi>
         </span>
       </span>
-      <Show when={dot()}>
+      <Show when={props.running ? { label: language.t("automations.status.running") } : dot()}>
         {(item) => <span class="sr-only">{item().label}</span>}
       </Show>
     </button>
@@ -80,8 +87,10 @@ export function AutomationListRow(props: {
 export function AutomationInspector(props: {
   entry: AutomationItem
   busy: boolean
+  running: boolean
   context: string[]
   onTogglePause: () => void
+  onRunNow: () => void
   onFixInSession: () => void
   onOpenSession: (id: string) => void
   onDelete: () => void
@@ -185,6 +194,8 @@ export function AutomationInspector(props: {
   const live = () => row().status === "active" && !!event()
 
   const headerStatus = () => {
+    if (props.running) return t("automations.status.running")
+
     if (failed()) return t("automations.note.failed")
 
     if (expired() && row().expires)
@@ -226,14 +237,23 @@ export function AutomationInspector(props: {
           </h2>
           <p class="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13px] leading-5 font-[440] tracking-[-0.04px] text-v2-text-text-muted">
             <span
+              aria-live="polite"
               classList={{
-                "inline-flex items-center gap-1.5 text-v2-state-fg-danger": failed(),
+                "inline-flex items-center gap-1.5 text-v2-text-text-base": props.running,
+                "inline-flex items-center gap-1.5 text-v2-state-fg-danger": failed() && !props.running,
                 "inline-flex items-center gap-1.5 text-v2-state-fg-success": live() && !failed(),
-                "text-v2-text-text-base": row().status === "active" && !live() && !failed(),
+                "text-v2-text-text-base": row().status === "active" && !live() && !failed() && !props.running,
               }}
             >
-              <Show when={failed() || live()}>
-                <span class="size-1.5 shrink-0 rounded-full bg-current" aria-hidden="true" />
+              <Show
+                when={props.running}
+                fallback={
+                  <Show when={failed() || live()}>
+                    <span class="size-1.5 shrink-0 rounded-full bg-current" aria-hidden="true" />
+                  </Show>
+                }
+              >
+                <Loader class="size-3 shrink-0 self-center" />
               </Show>
               {headerStatus()}
             </span>
@@ -269,6 +289,21 @@ export function AutomationInspector(props: {
         </div>
 
         <div class="flex shrink-0 items-center gap-2">
+          <Show when={row().status === "active" && !event()}>
+            <Show
+              when={props.running}
+              fallback={
+                <Button type="button" variant="neutral" size="small" disabled={props.busy} onClick={props.onRunNow}>
+                  {t("automations.action.runNow")}
+                </Button>
+              }
+            >
+              <Button type="button" variant="loading" size="small" class="!ps-1.5">
+                <Loader class="size-3.5 shrink-0" />
+                {t("automations.action.running")}
+              </Button>
+            </Show>
+          </Show>
           <Show when={row().status !== "done"}>
             <Button type="button" variant="neutral" size="small" disabled={props.busy} onClick={props.onTogglePause}>
               {t(row().status === "paused" ? "automations.action.resume" : "automations.action.pause")}

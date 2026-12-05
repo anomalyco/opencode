@@ -1542,12 +1542,15 @@ describe("CodeMode public contract", () => {
     expect(elapsedMs).toBeLessThan(3_000)
   })
 
-  test("CodeMode.parse matches execute diagnostics without running the program", async () => {
-    expect(CodeMode.parse('throw new Error("not run")')).toBeUndefined()
+  test("CodeMode.compile matches execute diagnostics without running the program", async () => {
+    const compiled = CodeMode.compile("return 1 + 1")
+    expect(compiled.ok).toBe(true)
+    if (compiled.ok)
+      expect(await Effect.runPromise(CodeMode.make().execute(compiled.value))).toMatchObject({ ok: true, value: 2 })
     for (const code of ["const x: string = 'a'", "return (", "  \n "]) {
       const result = await Effect.runPromise(CodeMode.execute({ code }))
       expect(result.ok).toBe(false)
-      if (!result.ok) expect(CodeMode.parse(code)).toStrictEqual(result.error)
+      if (!result.ok) expect(CodeMode.compile(code)).toStrictEqual({ ok: false, error: result.error })
     }
   })
 })
