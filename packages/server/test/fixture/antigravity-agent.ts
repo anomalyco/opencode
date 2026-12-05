@@ -11,6 +11,7 @@ const writeState = () => Bun.write(statePath(state.sessionId), JSON.stringify(st
 let model = ""
 let pending: string | number | undefined
 let permission: string | number | undefined
+let permissionTool = "read"
 const send = (message: object) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }))
 const reply = (id: string | number, result: object) => send({ id, result })
 const update = (update: object) => send({ method: "session/update", params: { sessionId: state.sessionId, update } })
@@ -22,8 +23,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     const accepted = request.result.outcome.optionId === "yes"
     const result = {
       sessionUpdate: "tool_call_update",
-      toolCallId: "read",
-      status: "completed",
+      toolCallId: permissionTool,
+      status: accepted ? "completed" : "failed",
       rawOutput: accepted ? "ACP_TOOL_RESULT" : "denied",
     }
     update(result)
@@ -145,8 +146,28 @@ for await (const line of createInterface({ input: process.stdin })) {
         )
       )
         text("fixture received PNG")
+      if (input.includes("permission case:")) {
+        // The request's tool call is the JSON after the marker, so a test can probe any permission mapping.
+        const toolCall = JSON.parse(input.slice(input.lastIndexOf("permission case:") + "permission case:".length))
+        permission = request.id
+        permissionTool = toolCall.toolCallId
+        send({
+          id: "permission",
+          method: "session/request_permission",
+          params: {
+            sessionId: state.sessionId,
+            toolCall,
+            options: [
+              { kind: "allow_once", name: "Allow", optionId: "yes" },
+              { kind: "reject_once", name: "Reject", optionId: "no" },
+            ],
+          },
+        })
+        break
+      }
       if (input.endsWith("ask permission") || input.endsWith("ask permission before crash")) {
         permission = request.id
+        permissionTool = "read"
         send({
           id: "permission",
           method: "session/request_permission",
@@ -157,7 +178,8 @@ for await (const line of createInterface({ input: process.stdin })) {
               toolCallId: "read",
               kind: "read",
               rawInput: { fixturePID: process.pid },
-              locations: [{ path: process.cwd() }],
+              // Reading .env asks under the default rules, like OpenCode's own read tool.
+              locations: [{ path: join(process.cwd(), ".env") }],
             },
             options: [
               { kind: "allow_once", name: "Allow", optionId: "yes" },

@@ -43,7 +43,7 @@ The plugin skips registration where opencode cannot start local processes
   discovery fails and the provider stays empty; the turn path reports
   `Model <id> is unavailable; check agy and its available models`.
   Other providers are unaffected.
-- Discovery runs at startup and retries every 15 seconds up to 8 times, so installing
+- With no cached catalog, discovery runs at startup and retries every 15 seconds up to 8 times, so installing
   or signing in shortly after opencode starts does not require a restart. Model lists
   are a snapshot; later changes need a provider reload or restart.
 
@@ -150,12 +150,22 @@ live in opencode's database, so an opencode restart can restore the same ACP ses
 
 ## Permissions, Cancellation, Errors
 
-- The agent's permission request is mapped to opencode's permission system only when the
-  operation is unambiguous: `read`/`edit` with absolute locations, or `execute` with a
-  non-empty command. Everything else is denied. This keeps opencode's permission UI and
-  rules usable without guessing what an unmapped tool would do.
-- The provider hooks permission evaluation so an opencode "allow" default cannot turn an
-  explicit agent request into silent approval; it asks the user instead.
+- The agent's permission request is checked the way opencode's own tool for the same
+  work would check it, so rules, saved "always" answers and defaults apply exactly as
+  for native calls:
+  - `execute` with a command in its raw input goes through the shell tool's checks:
+    each subcommand against `shell` rules, directories it touches against
+    `external_directory`, and "always" saved per command prefix. A command the scanner
+    cannot analyze is denied when a `shell` deny rule exists. A title is never taken
+    as the command.
+  - `read` and `edit` resolve their paths like the file tools: project-relative
+    resources, an `external_directory` approval first for paths outside the project,
+    and the ACP diff as the edit approval's preview.
+  - `fetch` with a URL asks for `webfetch` on that URL.
+  - Everything else (delete, move, other) is rejected without asking, and the tool's
+    result says the action has no matching opencode permission.
+- When the agent offers no "once" option, its "always" option answers instead. opencode
+  still checks every request itself.
 - `session.interrupt` aborts the request, sends ACP `session/cancel`, and records an
   aborted assistant. When the turn ends, any pending permission prompt is cancelled
   and the existing permission event tells clients to dismiss it.
@@ -219,7 +229,9 @@ results, remote ACP session IDs, raw peer errors, or credentials.
 ## Tests
 
 `packages/server/test/antigravity.test.ts` uses a controllable ACP agent through the
-existing HTTP API. It covers model discovery, per-turn routing, history in both
+existing HTTP API. It covers model discovery, permission requests checked against
+session rules (shell subcommands, project-relative edit rules, external directories with
+diff previews, webfetch, unsupported kinds), per-turn routing, history in both
 directions, mixed prompt/notice batches, history after native compaction, manual
 `/compact` and automatic compaction via Antigravity, ACP session reuse, restoration
 rejection, rewind after failure, a peer that exits and is resumed, permission allow

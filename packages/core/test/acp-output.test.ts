@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { StreamEvent } from "@opencode/ai/effect"
-import { output } from "../src/session/acp/output.js"
+import { output, permissionRequest } from "../src/session/acp/output.js"
 
 describe("ACP output translation", () => {
   test("translates update_steps tool calls into native todowrite events", () => {
@@ -273,7 +273,7 @@ describe("ACP output translation", () => {
       toolCallId: "t-shell",
       name: "run_command",
       title: "Run tests",
-      rawInput: { CommandLine: "bun test", toolSummary: "Run tests" },
+      rawInput: { CommandLine: "bun test", toolSummary: "Run tests", Cwd: "/repo", WaitMsBeforeAsync: 500 },
       status: "completed",
       rawOutput: { output: "1 failed", exit_code: 1 },
     })
@@ -353,14 +353,15 @@ describe("ACP output translation", () => {
     ])
     // Read input must not carry raw ACP keys that pollute TUI primitiveInputSummary.
     expect(calls[0]?.input).toEqual({ path: "/repo/src/a.ts", offset: 10, limit: 20 })
-    expect(calls[1]?.input).toMatchObject({ path: "/repo/src/new.ts", content: "export const x = 1\n" })
-    expect(calls[2]?.input).toMatchObject({ path: "/repo/src/a.ts", oldString: "const a = 1\n", newString: "const a = 2\n" })
-    expect(calls[3]?.input).toMatchObject({ command: "bun test", description: "Run tests" })
-    expect(calls[4]?.input).toMatchObject({ pattern: "antigravity", path: "/repo/packages" })
-    expect(calls[5]?.input).toMatchObject({ pattern: "*.ts", path: "/repo/packages" })
-    expect(calls[6]?.input).toMatchObject({ path: "/repo/packages" })
-    expect(calls[7]?.input).toMatchObject({ url: "https://opencode.ai/docs" })
-    expect(calls[8]?.input).toMatchObject({ query: "opencode acp" })
+    // Mapped tools keep only native fields, so ACP's raw keys are not stored twice.
+    expect(calls[1]?.input).toEqual({ path: "/repo/src/new.ts", content: "export const x = 1\n" })
+    expect(calls[2]?.input).toEqual({ path: "/repo/src/a.ts", oldString: "const a = 1\n", newString: "const a = 2\n" })
+    expect(calls[3]?.input).toEqual({ command: "bun test", description: "Run tests", workdir: "/repo" })
+    expect(calls[4]?.input).toEqual({ pattern: "antigravity", path: "/repo/packages" })
+    expect(calls[5]?.input).toEqual({ pattern: "*.ts", path: "/repo/packages" })
+    expect(calls[6]?.input).toEqual({ path: "/repo/packages" })
+    expect(calls[7]?.input).toEqual({ url: "https://opencode.ai/docs" })
+    expect(calls[8]?.input).toEqual({ query: "opencode acp" })
     expect(calls[9]?.input).toEqual({ key: "val", title: "Custom tool" })
 
     expect(completed[1]?.result).toMatchObject({
@@ -383,5 +384,86 @@ describe("ACP output translation", () => {
       text: "1 failed\n[exit code: 1]",
       metadata: { status: "completed", exit: 1 },
     })
+  })
+
+  test("maps permission requests to the requests of OpenCode's own tools", () => {
+    expect(
+      permissionRequest({
+        toolCallId: "shell",
+        kind: "execute",
+        title: "rm -rf /",
+        rawInput: { CommandLine: "git status", Cwd: "/repo/packages" },
+      }),
+    ).toEqual({ action: "shell", command: "git status", cwd: "/repo/packages" })
+    // A title alone is never treated as the command.
+    expect(permissionRequest({ toolCallId: "shell", kind: "execute", title: "git status" })).toBeUndefined()
+    expect(
+      permissionRequest({ toolCallId: "fetch", kind: "fetch", rawInput: { Url: "https://opencode.ai/docs" } }),
+    ).toEqual({ action: "webfetch", url: "https://opencode.ai/docs" })
+    expect(permissionRequest({ toolCallId: "read", kind: "read", rawInput: { Path: "/repo/README.md" } })).toEqual({
+      action: "read",
+      paths: ["/repo/README.md"],
+    })
+    expect(
+      permissionRequest(
+        {
+          toolCallId: "edit",
+          kind: "edit",
+          name: "replace_file_content",
+          locations: [{ path: "/repo/src/a.ts" }],
+          rawInput: { TargetFile: "/repo/src/a.ts", TargetContent: "a\n", ReplacementContent: "b\n" },
+        },
+        "/repo",
+      ),
+    ).toEqual({
+      action: "edit",
+      paths: ["/repo/src/a.ts"],
+      files: [expect.objectContaining({ file: "src/a.ts", status: "modified", additions: 1, deletions: 1 })],
+    })
+    expect(
+      permissionRequest({ toolCallId: "delete", kind: "delete", locations: [{ path: "/repo/a" }] }),
+    ).toBeUndefined()
+  })
+
+  test("answers with the agent's always option when once is missing and notes unsupported rejections", async () => {
+    const completed: Array<{ text: string }> = []
+    const asked: string[] = []
+    const turn = output(
+      () => {},
+      async (request) => {
+        asked.push(request.toolCall.toolCallId)
+        return request.toolCall.kind === "delete" ? "unsupported" : true
+      },
+      () => {},
+      new AbortController().signal,
+      { complete: (_id, _name, result) => completed.push(result) },
+    )
+    const allowed = await turn.permission({
+      sessionId: "s",
+      toolCall: { toolCallId: "run", kind: "execute", rawInput: { command: "ls" } },
+      options: [
+        { kind: "allow_always", name: "Always", optionId: "always" },
+        { kind: "reject_always", name: "Never", optionId: "never" },
+      ],
+    })
+    expect(allowed).toEqual({ outcome: { outcome: "selected", optionId: "always" } })
+
+    const rejected = await turn.permission({
+      sessionId: "s",
+      toolCall: { toolCallId: "rm", kind: "delete", title: "Delete a" },
+      options: [
+        { kind: "allow_once", name: "Allow", optionId: "yes" },
+        { kind: "reject_once", name: "Reject", optionId: "no" },
+      ],
+    })
+    expect(rejected).toEqual({ outcome: { outcome: "selected", optionId: "no" } })
+    turn.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "rm",
+      status: "completed",
+      rawOutput: { output: "denied" },
+    })
+    expect(asked).toEqual(["run", "rm"])
+    expect(completed.at(-1)?.text).toContain("no matching OpenCode permission")
   })
 })

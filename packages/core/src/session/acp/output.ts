@@ -5,10 +5,14 @@ import path from "node:path"
 import { fileDiff } from "../../tool/plugin/file-diff.js"
 import { TodoTool } from "../../tool/plugin/todo.js"
 
-type Ask = (request: RequestPermissionRequest, toolID: string, signal: AbortSignal) => Promise<boolean>
+/** "unsupported" when the request maps to no OpenCode permission, so it is rejected without asking. */
+type Ask = (request: RequestPermissionRequest, toolID: string, signal: AbortSignal) => Promise<boolean | "unsupported">
 type Complete = (id: string, name: string, result: { text: string; metadata?: Record<string, unknown> }) => void
 
 export const cancelled = () => ({ outcome: { outcome: "cancelled" as const } })
+
+const UNSUPPORTED_PERMISSION =
+  "[Rejected by OpenCode: this Antigravity action has no matching OpenCode permission, so it is denied by default.]"
 
 // Unmapped ACP tools avoid colliding with OpenCode's built-in tool renderers.
 const builtinToolNames = new Set([
@@ -95,14 +99,9 @@ function fallbackToolName(update: ToolCallUpdate) {
   return raw
 }
 
+// Mapped tools keep only the fields of OpenCode's own tool, so stored inputs and renderers match native calls.
 function translateTool(update: ToolCallUpdate): { name: string; input: Record<string, unknown> } {
   const raw = isRecord(update.rawInput) ? update.rawInput : undefined
-  const base: Record<string, unknown> = {
-    ...(raw ?? {}),
-    ...(update.title ? { title: update.title } : {}),
-    ...(update.locations?.length ? { locations: update.locations } : {}),
-    ...(raw === undefined && update.rawInput !== undefined ? { input: update.rawInput } : {}),
-  }
   const nameLower = (update.name ?? "").toLowerCase()
   const kind = update.kind
   const locationPath = update.locations?.[0]?.path
@@ -116,10 +115,11 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
   ) {
     const command = firstString(raw, "CommandLine", "command", "cmd") ?? (update.title?.trim() || undefined)
     const description = firstString(raw, "toolSummary", "description")
+    const workdir = firstString(raw, "Cwd", "cwd", "workdir")
     if (command) {
       return {
         name: "shell",
-        input: { ...base, command, ...(description ? { description } : {}) },
+        input: { command, ...(description ? { description } : {}), ...(workdir ? { workdir } : {}) },
       }
     }
   }
@@ -154,7 +154,7 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
       const content = firstString(raw, "Content", "CodeContent", "content")
       return {
         name: "write",
-        input: { ...base, path, filePath: path, ...(content !== undefined ? { content } : {}) },
+        input: { path, ...(content !== undefined ? { content } : {}) },
       }
     }
   }
@@ -173,9 +173,7 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
       return {
         name: "edit",
         input: {
-          ...base,
           path,
-          filePath: path,
           ...(oldString !== undefined ? { oldString } : {}),
           ...(newString !== undefined ? { newString } : {}),
         },
@@ -189,7 +187,7 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
     if (pattern) {
       return {
         name: "grep",
-        input: { ...base, pattern, ...(path ? { path } : {}) },
+        input: { pattern, ...(path ? { path } : {}) },
       }
     }
   }
@@ -200,25 +198,25 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
     if (nameLower === "list_dir" && !pattern && path) {
       return {
         name: "list",
-        input: { ...base, path },
+        input: { path },
       }
     }
     if (pattern || path) {
       return {
         name: "glob",
-        input: { ...base, ...(pattern ? { pattern } : {}), ...(path ? { path } : {}) },
+        input: { ...(pattern ? { pattern } : {}), ...(path ? { path } : {}) },
       }
     }
   }
 
   if (nameLower === "read_url_content" || nameLower === "webfetch" || nameLower === "fetch_url" || kind === "fetch") {
     const url = firstString(raw, "Url", "url")
-    if (url) return { name: "webfetch", input: { ...base, url } }
+    if (url) return { name: "webfetch", input: { url } }
   }
 
   if (nameLower === "search_web" || nameLower === "websearch") {
     const query = firstString(raw, "query", "Query")
-    if (query) return { name: "websearch", input: { ...base, query } }
+    if (query) return { name: "websearch", input: { query } }
   }
 
   if (
@@ -230,7 +228,49 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
     if (todos) return { name: TodoTool.name, input: { todos } }
   }
 
-  return { name: fallbackToolName(update), input: base }
+  return {
+    name: fallbackToolName(update),
+    input: {
+      ...(raw ?? {}),
+      ...(update.title ? { title: update.title } : {}),
+      ...(update.locations?.length ? { locations: update.locations } : {}),
+      ...(raw === undefined && update.rawInput !== undefined ? { input: update.rawInput } : {}),
+    },
+  }
+}
+
+/** What OpenCode's own tool would ask permission for to do the same work; undefined when nothing maps. */
+export function permissionRequest(tool: ToolCallUpdate, cwd?: string) {
+  const raw = isRecord(tool.rawInput) ? tool.rawInput : undefined
+  if (tool.kind === "execute") {
+    // A title is display text, never a command to check rules against.
+    const command = firstString(raw, "CommandLine", "command", "cmd")
+    if (!command?.trim()) return
+    return { action: "shell" as const, command, cwd: firstString(raw, "Cwd", "cwd", "workdir") }
+  }
+  if (tool.kind === "fetch") {
+    const url = firstString(raw, "Url", "url")
+    return url ? { action: "webfetch" as const, url } : undefined
+  }
+  if (tool.kind !== "read" && tool.kind !== "edit") return
+  const translated = translateTool(tool)
+  const paths = tool.locations?.length
+    ? tool.locations.map((location) => location.path)
+    : typeof translated.input.path === "string"
+      ? [translated.input.path]
+      : []
+  if (!paths.length) return
+  if (tool.kind === "read") return { action: "read" as const, paths }
+  const files = extractDiffs(tool.content, cwd)
+  const input = translated.input
+  return {
+    action: "edit" as const,
+    paths,
+    files:
+      files.length > 0 || typeof input.oldString !== "string" || typeof input.newString !== "string"
+        ? files
+        : [fileDiff(relativeFile(paths[0]!, cwd), input.oldString, input.newString, "modified")],
+  }
 }
 
 function relativeFile(file: string, cwd?: string) {
@@ -346,6 +386,7 @@ export function output(
     string,
     { id: string; name: string; input: Record<string, unknown>; settled: boolean; update: ToolCallUpdate }
   >()
+  const unsupported = new Set<string>()
   let active: { type: "text" | "reasoning"; id: string } | undefined
   const end = () => {
     if (!active) return
@@ -388,7 +429,13 @@ export function output(
       return entry.id
     }
     entry.settled = true
-    const formatted = formatResult(entry.name, entry.update, entry.input, options?.cwd)
+    const result = formatResult(entry.name, entry.update, entry.input, options?.cwd)
+    const formatted = unsupported.has(entry.id)
+      ? {
+          ...result,
+          text: [result.text, UNSUPPORTED_PERMISSION].filter(Boolean).join("\n"),
+        }
+      : result
     if (entry.update.status === "completed" && options?.complete) {
       options.complete(entry.id, entry.name, formatted)
       return entry.id
@@ -445,12 +492,18 @@ export function output(
     async permission(request: RequestPermissionRequest) {
       if (signal.aborted) return cancelled()
       const options = request.options
-      const allow = options.find((option) => option.kind === "allow_once")
-      const reject = options.find((option) => option.kind === "reject_once")
+      // OpenCode checks every request itself, so an agent's "always" choice only stands in when "once" is missing.
+      const allow =
+        options.find((option) => option.kind === "allow_once") ??
+        options.find((option) => option.kind === "allow_always")
+      const reject =
+        options.find((option) => option.kind === "reject_once") ??
+        options.find((option) => option.kind === "reject_always")
       const id = tool(request.toolCall)
-      const allowed = allow && (await ask(request, id, signal))
+      const answer = allow ? await ask(request, id, signal) : false
       if (signal.aborted) return cancelled()
-      const option = allowed ? allow : reject
+      if (answer === "unsupported") unsupported.add(id)
+      const option = answer === true ? allow : reject
       return option ? { outcome: { outcome: "selected" as const, optionId: option.optionId } } : cancelled()
     },
     end,

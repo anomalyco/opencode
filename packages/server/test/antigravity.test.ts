@@ -206,7 +206,7 @@ test("switches providers through the session API and preserves ACP context", () 
       expect(reviewTools).toHaveLength(1)
       expect(reviewTools?.[0]).toMatchObject({
         name: "read",
-        state: { status: "completed", input: { path: tmp.path } },
+        state: { status: "completed", input: { path: path.join(tmp.path, ".env") } },
       })
       const acp = review.split(":")[1]!
       expect(review).toStartWith(`gemini-two:${acp}:`)
@@ -346,17 +346,98 @@ test("switches providers through the session API and preserves ACP context", () 
       const shellTool = usageAssistant?.content.find((part) => part.type === "tool")
       expect(shellTool).toMatchObject({
         name: "shell",
-        state: {
-          status: "completed",
-          input: {
-            command: "echo hi",
-            description: "Say hi",
-            CommandLine: "echo hi",
-            WaitMsBeforeAsync: 5000,
-          },
-          content: [{ type: "text", text: "hi\n" }],
-        },
+        state: { status: "completed", content: [{ type: "text", text: "hi\n" }] },
       })
+      expect(shellTool?.type === "tool" ? shellTool.state.input : undefined).toEqual({
+        command: "echo hi",
+        description: "Say hi",
+      })
+
+      // Permission requests are checked as OpenCode's own tools would check the same work.
+      const outside = yield* tmpdirScoped()
+      const guarded = yield* call<{ id: string }>("/api/session", {
+        location: { directory: tmp.path },
+        title: "ACP permission rules",
+        // OpenCode allows everything by default, so ask first to show that the specific rules decide.
+        permissions: [
+          { action: "shell", resource: "*", effect: "ask" },
+          { action: "shell", resource: "git status", effect: "allow" },
+          { action: "shell", resource: "rm *", effect: "deny" },
+          { action: "edit", resource: "*", effect: "ask" },
+          { action: "edit", resource: "src/*", effect: "allow" },
+          { action: "external_directory", resource: "*", effect: "ask" },
+          { action: "webfetch", resource: "*", effect: "ask" },
+        ],
+      })
+      const guardedRoot = `/api/session/${guarded.id}`
+      yield* call(`${guardedRoot}/model`, { model: { providerID: "antigravity", id: "gemini-one" } })
+      const ask = (toolCall: object) =>
+        call(`${guardedRoot}/prompt`, { text: `permission case:${JSON.stringify(toolCall)}` })
+      const guardedPending = () =>
+        call<{ id: string; action: string; resources: string[] }[]>(`${guardedRoot}/permission`).pipe(
+          Effect.flatMap((data) => (data[0] ? Effect.succeed(data[0]) : Effect.fail("waiting for permission"))),
+          Effect.retry({ schedule: Schedule.spaced("25 millis"), times: 100 }),
+        )
+      const settled = () =>
+        call(`/api/experimental/session/${guarded.id}/wait`, {}).pipe(
+          Effect.andThen(call<SessionMessage.Info[]>(`${guardedRoot}/message?order=asc&limit=200`)),
+          Effect.map((items) => {
+            const message = items.findLast((item) => item.type === "assistant")
+            if (message?.type !== "assistant") throw new Error("No assistant message")
+            return message
+          }),
+        )
+      const reply = (message: SessionMessage.Info) =>
+        message.type === "assistant"
+          ? message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("")
+          : ""
+
+      yield* ask({ toolCallId: "allowed", kind: "execute", rawInput: { CommandLine: "git status" } })
+      expect(reply(yield* settled())).toEndWith("permission:true")
+      yield* ask({
+        toolCallId: "denied",
+        kind: "execute",
+        title: "git status",
+        rawInput: { CommandLine: "git status && rm -rf build" },
+      })
+      expect(reply(yield* settled())).toEndWith("permission:false")
+      // A relative edit rule matches an absolute ACP location inside the project.
+      yield* ask({
+        toolCallId: "inside",
+        kind: "edit",
+        locations: [{ path: path.join(tmp.path, "src", "a.ts") }],
+        content: [{ type: "diff", path: path.join(tmp.path, "src", "a.ts"), oldText: "a\n", newText: "b\n" }],
+      })
+      expect(reply(yield* settled())).toEndWith("permission:true")
+      yield* ask({
+        toolCallId: "outside",
+        kind: "edit",
+        locations: [{ path: path.join(outside.path, "a.ts") }],
+        content: [{ type: "diff", path: path.join(outside.path, "a.ts"), oldText: "a\n", newText: "b\n" }],
+      })
+      const external = yield* guardedPending()
+      expect(external.action).toBe("external_directory")
+      yield* call(`${guardedRoot}/permission/${external.id}/reply`, { decision: "once" })
+      const edit = yield* guardedPending().pipe(
+        Effect.filterOrFail(
+          (request) => request.id !== external.id,
+          () => "waiting for edit permission",
+        ),
+        Effect.retry({ schedule: Schedule.spaced("25 millis"), times: 100 }),
+      )
+      expect(edit).toMatchObject({ action: "edit", metadata: { files: [{ status: "modified" }] } })
+      yield* call(`${guardedRoot}/permission/${edit.id}/reply`, { decision: "reject" })
+      expect(reply(yield* settled())).toEndWith("permission:false")
+      yield* ask({ toolCallId: "fetch", kind: "fetch", rawInput: { Url: "https://opencode.ai/docs" } })
+      const fetch = yield* guardedPending()
+      expect(fetch).toMatchObject({ action: "webfetch", resources: ["https://opencode.ai/docs"] })
+      yield* call(`${guardedRoot}/permission/${fetch.id}/reply`, { decision: "once" })
+      expect(reply(yield* settled())).toEndWith("permission:true")
+      yield* ask({ toolCallId: "delete", kind: "delete", title: "Delete a.ts", locations: [{ path: "a.ts" }] })
+      const unsupported = yield* settled()
+      expect(reply(unsupported)).toEndWith("permission:false")
+      expect(JSON.stringify(unsupported.content)).toContain("no matching OpenCode permission")
+      expect(yield* call(`${guardedRoot}/permission`)).toEqual([])
       const refreshedModels = yield* call<Model.Info[]>("/api/model")
       expect(
         refreshedModels.find((model) => model.providerID === "antigravity" && model.id === "gemini-4-neon")?.limit,

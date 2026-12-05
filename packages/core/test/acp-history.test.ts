@@ -97,5 +97,26 @@ describe("ACP history handoff", () => {
       ],
     }
     expect(() => content([], [inlinePdf], model, true)).toThrow("ACP agent cannot accept attachment inline.pdf")
+
+    // Only the request being sent fails: once it is history, the attachment is named, not sent.
+    const pasted: SessionMessage.Info = {
+      ...inlinePdf,
+      text: "what is in this screenshot",
+      files: [
+        {
+          name: "paste.png",
+          mime: "image/png",
+          data: Buffer.from("png").toString("base64"),
+          source: { type: "inline" },
+        },
+      ],
+    }
+    expect(() => content([], [pasted], model, false)).toThrow("ACP agent cannot accept attachment paste.png")
+    const next = content([pasted, inlinePdf], [userMessage("continue")], model, false)
+    expect(next.blocks.slice(0, next.currentOffset)).toContainEqual({
+      type: "text",
+      text: expect.stringContaining('{"type":"attachment","name":"paste.png","mime":"image/png"}'),
+    })
+    expect(next.blocks.slice(next.currentOffset)).toEqual([{ type: "text", text: "continue" }])
   })
 })

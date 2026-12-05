@@ -1,16 +1,15 @@
 export * as SessionAcpTurn from "./turn.js"
 
-import type { Client, RequestPermissionRequest } from "@agentclientprotocol/sdk"
+import type { Client } from "@agentclientprotocol/sdk"
 import type { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import type { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
+import { Tool } from "@opencode/schema/tool"
 import { Cause, Clock, Effect, Exit, Option, Schema, Stream } from "effect"
 import { createHash } from "node:crypto"
-import { isAbsolute } from "node:path"
 import { TextBoundary } from "@opencode/util/text-boundary"
 import { Bus } from "../../bus.js"
-import { Permission } from "../../permission.js"
 import { Snapshot } from "../../snapshot.js"
 import { buildPrompt } from "../compaction.js"
 import { SessionEvent } from "../event.js"
@@ -25,6 +24,7 @@ import { connect } from "#acp-connection"
 import { checkpoint, content, fingerprint } from "./history.js"
 import { Mapping, mappingKey } from "./mapping.js"
 import { cancelled, output } from "./output.js"
+import { SessionAcpPermission } from "./permission.js"
 
 type Peer = Awaited<ReturnType<typeof connect>>
 type Input = {
@@ -136,29 +136,10 @@ const invalidSession = (error: unknown) =>
     error.message,
   )
 
-function permissionInput(tool: RequestPermissionRequest["toolCall"]) {
-  if (tool.kind === "execute") {
-    const input = tool.rawInput
-    if (!input || typeof input !== "object") return
-    const command =
-      "command" in input && typeof input.command === "string"
-        ? input.command
-        : "CommandLine" in input && typeof input.CommandLine === "string"
-          ? input.CommandLine
-          : undefined
-    if (!command?.trim()) return
-    return { action: "bash", resources: [command] }
-  }
-  if (tool.kind !== "read" && tool.kind !== "edit") return
-  const resources = (tool.locations ?? []).map((location) => location.path)
-  if (!resources.length || resources.some((path) => !isAbsolute(path))) return
-  return { action: tool.kind === "read" ? "read" : "edit", resources }
-}
-
 export const make = Effect.gen(function* () {
   const bus = yield* Bus.Service
   const snapshots = yield* Snapshot.Service
-  const permission = yield* Permission.Service
+  const authorize = yield* SessionAcpPermission.make
   const store = yield* SessionStore.Service
   const kv = yield* KV.Service
   const sessions = new Map<
@@ -330,29 +311,20 @@ export const make = Effect.gen(function* () {
                 const turn = output(
                   (event) => enqueue(publisher.publish(event)),
                   async (request, id, signal) => {
-                    const mapped = permissionInput(request.toolCall)
-                    if (!mapped) return false
                     await writes
                     return runEffect(
-                      permission.assert(
+                      authorize(
+                        request.toolCall,
                         {
-                          ...mapped,
                           sessionID: input.sessionID,
                           agent: input.agent,
-                          source: { type: "tool", messageID: assistantMessageID, id },
-                          metadata: {
-                            antigravity: true,
-                            title: request.toolCall.title,
-                            input: request.toolCall.rawInput,
-                          },
+                          messageID: assistantMessageID,
+                          id: Tool.CallID.make(id),
                         },
-                        { notifyOnInterrupt: true },
+                        input.cwd,
                       ),
                       { signal },
-                    ).then(
-                      () => true,
-                      () => false,
-                    )
+                    ).catch(() => false)
                   },
                   (id, update) =>
                     enqueue(publisher.progress(id, { title: update.title ?? null, acpStatus: update.status ?? null })),

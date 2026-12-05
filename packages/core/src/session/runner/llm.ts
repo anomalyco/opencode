@@ -12,6 +12,9 @@ import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
 import { Environments } from "../../environments.js"
+import { Agent } from "../../agent.js"
+import { FileAccess } from "../../file-access.js"
+import { ShellSelect } from "../../shell/select.js"
 import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
@@ -665,6 +668,9 @@ export const node = makeLocationNode({
     Model.node,
     Permission.node,
     Environment.node,
+    FileAccess.node,
+    ShellSelect.node,
+    Agent.node,
     Flag.node,
     LocationLifecycle.node,
     Environments.node,

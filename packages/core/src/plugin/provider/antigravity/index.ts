@@ -99,12 +99,6 @@ export const AntigravityPlugin = define({
         })),
       })
     })
-    yield* ctx.permission.hook("evaluate", (event) =>
-      Effect.sync(() => {
-        // Do not silently translate OpenCode's default allow into an approval the agent explicitly requested.
-        if (event.metadata?.antigravity === true && event.effect === "allow") event.effect = "ask"
-      }),
-    )
     yield* Effect.suspend(() => {
       if (!which(antigravityCommand[0])) return Effect.fail(`${antigravityCommand[0]} not found on PATH`)
       return Effect.tryPromise({
