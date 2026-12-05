@@ -11,12 +11,23 @@ const writeState = () => Bun.write(statePath(state.sessionId), JSON.stringify(st
 let model = ""
 let reportedLimit: number | undefined
 let permission: string | number | undefined
+// Setup usage_update can be deferred so a test can prove the client does not attribute it to a turn.
+let pendingUsage: { size: number; when: "on-prompt" | "after-output" } | undefined
 const limitFor = (id: string) => (id.startsWith("new-model") ? 1_000_000 : 524_288)
+const usageBehavior = async () => (await Bun.file(".acp-fixture-usage").text().catch(() => "")).trim()
+const emitUsage = (size: number) => {
+  reportedLimit = size
+  update({ sessionUpdate: "usage_update", used: 0, size })
+}
 const emitLimit = (id: string) => {
   const size = limitFor(id)
   if (reportedLimit === size) return
-  reportedLimit = size
-  update({ sessionUpdate: "usage_update", used: 0, size })
+  emitUsage(size)
+}
+const flushPendingUsage = (when: "on-prompt" | "after-output") => {
+  if (pendingUsage?.when !== when) return
+  emitUsage(pendingUsage.size)
+  pendingUsage = undefined
 }
 let permissionTool = "read"
 const send = (message: object) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }))
@@ -129,12 +140,21 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       model = request.params.modelId
       reply(request.id, {})
+      const behavior = await usageBehavior()
+      if (behavior === "on-prompt" || behavior === "after-output") {
+        // The after-output sentinel proves the documented limitation: once the turn produced
+        // output, ACP cannot tell this notification from the turn's own.
+        pendingUsage = { size: behavior === "after-output" ? 777_777 : limitFor(model), when: behavior }
+        break
+      }
       emitLimit(model)
       break
     case "session/prompt": {
       const input = request.params.prompt.map((part: { text?: string }) => part.text).join("\n")
       state.transcript.push(input)
       await writeState()
+      // Arrives after the prompt frame was written but before any output for the turn.
+      flushPendingUsage("on-prompt")
       if (input.includes("Output only the summary.")) {
         const behavior = await Bun.file(".acp-fixture-compaction")
           .text()
@@ -163,6 +183,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         break
       }
       text(`${model}:${state.sessionId}:${input}`)
+      // Arrives once the turn has produced output, where ACP cannot tell it from the turn's own.
+      flushPendingUsage("after-output")
       if (
         request.params.prompt.some(
           (part: { type: string; mimeType?: string }) => part.type === "image" && part.mimeType === "image/png",
@@ -259,6 +281,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         break
       }
       if (input.endsWith("report high usage")) {
+        // A real agent produces output before its usage_update; the client only accepts one after that.
+        text(`${model}:${state.sessionId}:${input}`)
         update({ sessionUpdate: "usage_update", used: 90000, size: 100000 })
         reply(request.id, { stopReason: "end_turn" })
         break

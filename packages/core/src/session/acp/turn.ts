@@ -113,6 +113,10 @@ const causeMessage = (cause: Cause.Cause<string>) =>
 
 const stopReasons = new Set(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"])
 
+// Only a turn in progress produces these. Setup also sends config, command and mode updates,
+// so those are not evidence that the agent has started the prompt.
+const turnOutput = new Set(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"])
+
 function cancelOnAbort(peer: Peer, signal: AbortSignal) {
   let kill: ReturnType<typeof setTimeout> | undefined
   const abort = () => {
@@ -236,7 +240,6 @@ export const make = Effect.gen(function* () {
                     },
                     AbortSignal.any([signal, AbortSignal.timeout(SETUP_MS)]),
                     resume,
-                    !!trace,
                   )
                   const entry = { cwd: input.cwd, peer, client, closed: false }
                   sessions.set(input.sessionID, entry)
@@ -306,6 +309,8 @@ export const make = Effect.gen(function* () {
                 const peer = owner.peer
                 const reported = new Set<string>()
                 let usageUpdate: UsageSnapshot | undefined
+                let dispatched = false
+                let produced = false
                 const permissionLifetime = new AbortController()
                 const permissionSignal = AbortSignal.any([signal, permissionLifetime.signal])
                 const pendingPermissions = new Set<ReturnType<Client["requestPermission"]>>()
@@ -347,11 +352,16 @@ export const make = Effect.gen(function* () {
                 )
                 owner.client.sessionUpdate = ({ sessionId, update }) => {
                   if (sessionId !== peer.sessionId) return
-                  if (update.sessionUpdate === "usage_update") {
+                  const kind = update.sessionUpdate
+                  if (kind === "usage_update") {
+                    // ACP attaches no model or request to usage_update, so a setup or resume
+                    // notification that trails the prompt write cannot be told apart from this
+                    // turn's own occupancy. Accept one only once the agent produced this turn.
+                    if (!dispatched || !produced) return
                     usageUpdate = { used: update.used, size: update.size }
                     return
                   }
-                  const kind = update.sessionUpdate
+                  if (turnOutput.has(kind)) produced = true
                   if (
                     trace &&
                     !reported.has(kind) &&
@@ -388,7 +398,10 @@ export const make = Effect.gen(function* () {
                       imageBlocks: current.filter((part) => part.type === "image").length,
                     })
                   }
-                  const response = await peer.prompt(prompt.blocks, trace && (() => trace("prompt.written")))
+                  const response = await peer.prompt(prompt.blocks, () => {
+                    dispatched = true
+                    trace?.("prompt.written")
+                  })
                   trace?.("peer.response", {
                     stopReason: stopReasons.has(response.stopReason) ? response.stopReason : "unknown",
                     usageReported: response.usage != null,

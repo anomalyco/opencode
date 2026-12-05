@@ -22,7 +22,6 @@ export async function connect(
   client: Client,
   signal: AbortSignal,
   resume?: { sessionId: string; legacy: boolean },
-  traceWrites?: boolean,
 ) {
   const { ClientSideConnection, ndJsonStream } = await import("@agentclientprotocol/sdk")
   signal.throwIfAborted()
@@ -73,23 +72,23 @@ export async function connect(
     maxMessageBytes: 16 * 1024 * 1024,
   })
   let promptWritten: (() => void) | undefined
+  // The prompt frame's write is what tells a turn that setup notifications can no longer be told
+  // apart from its own, so this marker must not depend on the opt-in trace.
   const connection = new ClientSideConnection(() => client, {
     ...stream,
-    writable: traceWrites
-      ? new WritableStream({
-          async write(message) {
-            const written =
-              message && "method" in message && message.method === "session/prompt" ? promptWritten : undefined
-            const writer = stream.writable.getWriter()
-            try {
-              await writer.write(message)
-            } finally {
-              writer.releaseLock()
-            }
-            written?.()
-          },
-        })
-      : stream.writable,
+    writable: new WritableStream({
+      async write(message) {
+        const written =
+          message && "method" in message && message.method === "session/prompt" ? promptWritten : undefined
+        const writer = stream.writable.getWriter()
+        try {
+          await writer.write(message)
+        } finally {
+          writer.releaseLock()
+        }
+        written?.()
+      },
+    }),
   })
   const rpc = <T>(request: Promise<T>) => Promise.race([exited.promise, request])
   const interrupt = () => stop()

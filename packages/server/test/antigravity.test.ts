@@ -501,6 +501,24 @@ test("switches providers through the session API and preserves ACP context", () 
         "gemini-4-neon": 524288,
         "new-model": 1000000,
       })
+      // A setup usage_update carries no model. Deferred until the prompt arrives, it trails the
+      // prompt write but precedes any output, so it must not be attributed to the selected model.
+      yield* Effect.promise(() => Bun.write(path.join(tmp.path, ".acp-fixture-usage"), "on-prompt"))
+      yield* send("antigravity", "gemini-two", "late setup usage before output")
+      yield* wait()
+      expect(yield* last()).toContain("late setup usage before output")
+      expect(yield* pluginStorage.get("antigravity:context-limits")).toEqual({ "gemini-4-neon": 1048576 })
+      // Once the turn produced output, the same notification cannot be told apart from the turn's
+      // own usage, so it is recorded. This is the documented ACP limitation, not a regression.
+      yield* Effect.promise(() => Bun.write(path.join(tmp.path, ".acp-fixture-usage"), "after-output"))
+      yield* send("antigravity", "gemini-two", "late setup usage after output")
+      yield* wait()
+      expect(yield* last()).toContain("late setup usage after output")
+      expect(yield* pluginStorage.get("antigravity:context-limits")).toEqual({
+        "gemini-4-neon": 1048576,
+        "gemini-two": 777777,
+      })
+      yield* Effect.promise(() => Bun.write(path.join(tmp.path, ".acp-fixture-usage"), ""))
       expect(logs.some((entry) => entry[0] === "ACP prompt trace")).toBe(false)
       const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
       const userID = "msg_private-custom-input-id"

@@ -189,7 +189,14 @@ live in opencode's database, so an opencode restart can restore the same ACP ses
   is updated to `size` and cumulative multi-step turn prompt tokens are scaled to
   `used` (preserving cache hit ratio) so context meters reflect real occupancy. When
   the agent reports nothing, counters are 0 and `usageReported: false`; cost is 0
-  because opencode has no billing data.
+  because opencode has no billing data. `usage_update` names neither a model nor a
+  request, so a turn records one only after its `session/prompt` frame was written and
+  the agent already produced output (text, reasoning, a tool call, or a plan); a setup
+  or resume notification that trails the write is dropped instead of being charged to
+  the selected model. A setup notification that arrives only after the first output
+  cannot be told apart and may still be attributed, until a later observation for that
+  model replaces it. The conservative cost is that an agent which reports usage before
+  producing anything has that report ignored for the turn.
 
 ## Lifecycle
 
