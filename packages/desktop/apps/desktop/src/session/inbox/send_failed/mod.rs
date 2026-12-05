@@ -94,6 +94,10 @@ impl SendFailedHost for App {
         *self.route == Route::here(session.to_owned())
     }
 
+    fn is_session_starting(&self, session: &str) -> bool {
+        self.queue.starts.has(session)
+    }
+
     fn composer(&self) -> &TextEdit {
         &self.composer
     }

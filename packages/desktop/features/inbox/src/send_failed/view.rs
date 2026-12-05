@@ -30,11 +30,19 @@ fn footer_spec(host: &dyn SendFailedHost, id: &str) -> Option<FooterSpec> {
         let label = match &sent.phase {
             Phase::Sending { then: Some(AfterCheck::Edit), .. } | Phase::Unconfirmed { then: Some(AfterCheck::Edit), .. } => "Checking delivery before editing".into(),
             Phase::Sending { then: Some(AfterCheck::Delete), .. } | Phase::Unconfirmed { then: Some(AfterCheck::Delete), .. } => "Checking delivery before deleting".into(),
-            // Past `SLOW_SEND` it says why the wait goes on: the server hasn't answered yet.
+            // Past `SLOW_SEND` it says why the wait goes on (kept for starts intentionally).
             Phase::Sending { then: None, slow: super::SlowSend::Slow, .. } => opencode_i18n::t!("rune.send.slow").into(),
+            // New-session starts already have a live status lane ("Starting session" while in
+            // `Starts`, and "Working" via `App::session_busy` after `session.created` promotion
+            // or relaunch), matching `Phase::Preparing` and official Desktop
+            // (`packages/app/src/new-session/machine.ts`).
+            Phase::Sending { then: None, .. } if sent.creates() => return None,
             Phase::Sending { then: None, .. } => "Sending…".into(),
             Phase::Waiting { why } if why == "waiting for connection" => "Waiting for connection…".into(),
             Phase::Waiting { why } if !why.is_empty() => format!("Retrying · {why}"),
+            // `last_settled_message` skips `State::Waiting`, so only hide empty-reason
+            // `Waiting` while this window's `Starts` still owns the status lane.
+            Phase::Waiting { .. } if sent.creates() && host.is_session_starting(&sent.session) => return None,
             Phase::Waiting { .. } => "Waiting to send…".to_owned(),
             Phase::Unconfirmed { why, .. } if why.is_empty() => "Checking delivery…".into(),
             Phase::Unconfirmed { why, .. } => format!("Checking delivery · {why}"),
@@ -78,8 +86,12 @@ pub fn footer_version(host: &dyn SendFailedHost, id: &str) -> u64 {
     let unsent = host.unsent();
     if let Some(s) = unsent.durable(id) {
         let mut version = DefaultHasher::new();
-        // Past `SLOW_SEND` the footer says why the wait goes on: a new version.
-        (s.state(), s.then(), s.why(), unsent.slow(id)).hash(&mut version);
+        // Distinguish `Preparing` from `Waiting` (both map to `State::Waiting`), track
+        // `creates()` (downgraded on `Found::Missing`), and only read `is_session_starting` for
+        // creating empty-reason `Waiting` rows so other prompts do not subscribe to `Starts`.
+        let preparing = matches!(s.phase, Phase::Preparing);
+        let starting_wait = s.creates() && matches!(&s.phase, Phase::Waiting { why } if why.is_empty()) && host.is_session_starting(&s.session);
+        (s.state(), preparing, s.then(), s.why(), unsent.slow(id), s.creates(), starting_wait).hash(&mut version);
         return version.finish() | 8;
     }
     match unsent.state(id) {

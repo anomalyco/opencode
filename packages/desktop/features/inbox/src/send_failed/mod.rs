@@ -108,6 +108,8 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
 
     /// Whether the window currently shows `session` on the checked-out server (`Route::here`).
     fn is_session_here(&self, session: &str) -> bool;
+    /// Whether this window holds an active pending start for `session` (`Starts::has`).
+    fn is_session_starting(&self, _session: &str) -> bool { false }
 
     /// Active composer text editor.
     fn composer(&self) -> &TextEdit;
