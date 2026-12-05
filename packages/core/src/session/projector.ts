@@ -236,8 +236,11 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
         // A fork owns neither the original session's subagents nor its background jobs, and a summary
         // references the first message it kept, which the fork copied under a new ID.
         if (row.type !== "compaction" || !row.data.metadata) return copy
-        const hasLists = "subagents" in row.data.metadata || "background" in row.data.metadata
-        const { subagents: _, background: ___, ...rest } = row.data.metadata
+        const hasLists =
+          "subagents" in row.data.metadata ||
+          "background" in row.data.metadata ||
+          "omittedRunningSubagents" in row.data.metadata
+        const { subagents: _, background: ___, omittedRunningSubagents: _omitted, ...rest } = row.data.metadata
         const keepID = rest.keepID
         const kept = Schema.is(SessionMessage.ID)(keepID)
           ? yield* db
