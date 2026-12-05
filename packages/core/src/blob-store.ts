@@ -12,6 +12,7 @@ import { Context, Duration, Effect, Layer, Schedule, Schema, Stream } from "effe
 import { Database } from "./database/database.js"
 import type { SessionSchema } from "./session/schema.js"
 import { BlobV2Table } from "./blob-store/sql.js"
+import { BlobRefTable } from "./session/sql.js"
 
 export const ID = BlobStore.ID
 export type ID = BlobStore.ID
@@ -28,6 +29,12 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("BlobStor
 }) {}
 
 export class InvalidCursorError extends Schema.TaggedError<InvalidCursorError>()("BlobStore.InvalidCursorError", {
+  message: Schema.String,
+}) {}
+
+/** A message or pending prompt still shows this blob, so it can't be deleted on its own. */
+export class InUseError extends Schema.TaggedError<InUseError>()("BlobStore.InUseError", {
+  id: Schema.String,
   message: Schema.String,
 }) {}
 
@@ -106,7 +113,7 @@ export interface Interface {
     id: ID,
     patch: { readonly name?: string; readonly metadata?: Metadata },
   ) => Effect.Effect<Info, NotFoundError>
-  readonly remove: (id: ID) => Effect.Effect<void, NotFoundError>
+  readonly remove: (id: ID) => Effect.Effect<void, NotFoundError | InUseError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/BlobStore") {}
@@ -244,6 +251,14 @@ const layer = Layer.effect(
       yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            const shown = yield* tx
+              .select({ id: BlobRefTable.blob_id })
+              .from(BlobRefTable)
+              .where(eq(BlobRefTable.blob_id, id))
+              .limit(1)
+              .get()
+            if (shown !== undefined)
+              return yield* new InUseError({ id, message: `Blob ${id} is still shown in a session` })
             const removed = yield* tx
               .delete(BlobV2Table)
               .where(eq(BlobV2Table.id, id))
@@ -259,7 +274,11 @@ const layer = Layer.effect(
             if (shared === undefined) yield* unlink(file(removed.hash))
           }),
         )
-        .pipe(Effect.catch((error) => (error instanceof NotFoundError ? Effect.fail(error) : Effect.die(error))))
+        .pipe(
+          Effect.catch((error) =>
+            error instanceof NotFoundError || error instanceof InUseError ? Effect.fail(error) : Effect.die(error),
+          ),
+        )
     })
 
     const store = Effect.fnUntraced(function* <E>(id: ID, stream: Stream.Stream<Uint8Array, E>, options: WriteOptions) {
