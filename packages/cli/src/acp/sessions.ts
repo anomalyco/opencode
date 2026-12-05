@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
-import type { McpServer, SessionConfigOption } from "@agentclientprotocol/sdk"
+import type { McpServer, SessionConfigOption, SessionModeState } from "@agentclientprotocol/sdk"
 import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client/effect"
 import { Goal } from "@opencode/schema/goal"
 import { Mcp } from "@opencode/schema/mcp"
@@ -9,7 +9,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Cause, Deferred, Effect, Exit, Queue, Ref, Scope, Stream } from "effect"
 import type { ACPCatalog, Catalog } from "./catalog"
 import { ACPClient } from "./client"
-import { availableCommands, configOptions, type Change, type Selection } from "./config-option"
+import { availableCommands, configOptions, modeState, type Change, type Selection } from "./config-option"
 import { ACPConnection } from "./connection"
 import { ACPError } from "./error"
 
@@ -26,7 +26,10 @@ export interface Interface {
     session: Session.Info,
     cwd: string,
     mcpServers: readonly SupportedMcpServer[],
-  ) => Effect.Effect<{ readonly attached: Attached; readonly configOptions: SessionConfigOption[] }, ACPError.Failure>
+  ) => Effect.Effect<
+    { readonly attached: Attached; readonly configOptions: SessionConfigOption[]; readonly modes: SessionModeState },
+    ACPError.Failure
+  >
   readonly detach: (sessionID: string) => Effect.Effect<void>
   readonly release: (attached: Attached) => Effect.Effect<void>
   readonly require: (sessionID: string) => Effect.Effect<Attached, ACPError.SessionNotFoundError>
@@ -158,6 +161,13 @@ export const make = Effect.fnUntraced(function* (input: {
         update: { sessionUpdate: "config_option_update", configOptions: options },
       })
     }
+    const mode = modeState(next, { ...selection, ...patch }).currentModeId
+    if (mode !== modeState(previous, selection).currentModeId) {
+      yield* input.connection.sessionUpdate({
+        sessionId: attached.id,
+        update: { sessionUpdate: "current_mode_update", currentModeId: mode },
+      })
+    }
     if (!isDeepStrictEqual(next.commands, previous.commands)) yield* sendCommands(attached.id, next)
   })
 
@@ -232,9 +242,11 @@ export const make = Effect.fnUntraced(function* (input: {
           ),
         )
       }).pipe(Effect.ignore, Effect.forkIn(entry.scope))
+      const selection = yield* Ref.get(entry.attached.selection)
       return {
         attached: entry.attached,
-        configOptions: configOptions(current, yield* Ref.get(entry.attached.selection)),
+        configOptions: configOptions(current, selection),
+        modes: modeState(current, selection),
       }
     }),
     detach: Effect.fn("cli.acp.sessions.detach")(function* (sessionID) {
