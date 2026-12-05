@@ -18,6 +18,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./effect": "./src/effect/index.ts",
+    "./environment": "./src/environment/index.ts",
+    "./environment/effect": "./src/environment/effect.ts",
     "./workerd": "./src/workerd.ts",
     "./workerd/effect": "./src/effect/workerd.ts"
   },
