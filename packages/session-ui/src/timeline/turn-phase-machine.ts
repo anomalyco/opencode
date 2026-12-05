@@ -1,6 +1,13 @@
 import type { PartRef } from "./timeline-row"
 
-export type TurnLimitKind = "free-limit" | "go-limit" | "budget-limit" | "model-budget-limit"
+export type TurnLimitKind =
+  | "free-limit"
+  | "go-limit"
+  | "budget-limit"
+  | "model-budget-limit"
+  | "go-ended"
+  | "go-lapsed"
+  | "go-paused"
 
 export type TurnErrorInfo = {
   readonly text: string
