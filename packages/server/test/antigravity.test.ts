@@ -495,6 +495,12 @@ test("switches providers through the session API and preserves ACP context", () 
         context: 1048576,
         output: 0,
       })
+      const pluginStorage = storage(kv, "opencode.provider.antigravity")
+      expect(yield* pluginStorage.get("antigravity:context-limits")).toEqual({ "gemini-4-neon": 1048576 })
+      expect(yield* pluginStorage.get("antigravity:probed-limits")).toMatchObject({
+        "gemini-4-neon": 524288,
+        "new-model": 1000000,
+      })
       expect(logs.some((entry) => entry[0] === "ACP prompt trace")).toBe(false)
       const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
       const userID = "msg_private-custom-input-id"

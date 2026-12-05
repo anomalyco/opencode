@@ -12,6 +12,7 @@ import { catalog, registerContextLimitReloader } from "./models.js"
 
 const ID = Provider.ID.antigravity
 const CONTEXT_LIMITS_KEY = "antigravity:context-limits"
+const PROBED_LIMITS_KEY = "antigravity:probed-limits"
 const CATALOG_KEY = "antigravity:catalog"
 const StoredLimits = Schema.Record(Schema.String, Schema.Number)
 const StoredCatalog = Schema.Struct({
@@ -33,24 +34,91 @@ const StoredCatalog = Schema.Struct({
 
 const INITIAL_USAGE_MS = 150
 const MODEL_USAGE_MS = 100
+const PROBE_TIMEOUT_MS = 5_000
+
+export type UsageProbe = {
+  readonly current: () => number | undefined
+  readonly seq: () => number
+  readonly wait: (afterSeq: number, ms: number, signal: AbortSignal) => Promise<void>
+}
+
+export async function probeContextLimits(
+  agent: {
+    readonly select: (id: string) => Promise<void>
+    readonly close: () => Promise<void>
+  },
+  models: readonly { readonly id: string; readonly modelID: string }[],
+  usage: UsageProbe,
+  signal: AbortSignal,
+  options?: { readonly initialMs?: number; readonly modelMs?: number; readonly timeoutMs?: number },
+) {
+  const limits: Record<string, number> = {}
+  const deadline = AbortSignal.timeout(options?.timeoutMs ?? PROBE_TIMEOUT_MS)
+  const probeSignal = AbortSignal.any([signal, deadline])
+  const stop = () => {
+    void agent.close().catch(() => {})
+  }
+  probeSignal.addEventListener("abort", stop, { once: true })
+  try {
+    await usage.wait(0, options?.initialMs ?? INITIAL_USAGE_MS, probeSignal)
+    if (signal.aborted) throw signal.reason
+    if (deadline.aborted || usage.current() === undefined) return limits
+    // Best-effort: agy acp emits usage_update on session/new and whenever session/set_model
+    // switches to a model with a different context window. Probing only covers representative
+    // catalog models and never blocks returning the discovered model list on timeout.
+    for (const model of models) {
+      if (signal.aborted) throw signal.reason
+      if (deadline.aborted) break
+      const before = usage.seq()
+      let onAbort: (() => void) | undefined
+      try {
+        await Promise.race([
+          agent.select(model.modelID),
+          new Promise<never>((_, reject) => {
+            onAbort = () => reject(probeSignal.reason)
+            probeSignal.addEventListener("abort", onAbort, { once: true })
+          }),
+        ])
+      } catch {
+        if (signal.aborted) throw signal.reason
+        if (deadline.aborted) break
+        continue
+      } finally {
+        if (onAbort) probeSignal.removeEventListener("abort", onAbort)
+      }
+      await usage.wait(before, options?.modelMs ?? MODEL_USAGE_MS, probeSignal)
+      if (signal.aborted) throw signal.reason
+      if (deadline.aborted) break
+      const limit = usage.current()
+      if (limit !== undefined) limits[model.id] = limit
+    }
+    return limits
+  } finally {
+    probeSignal.removeEventListener("abort", stop)
+  }
+}
 
 async function discover(directory: string, signal: AbortSignal) {
   let observedLimit: number | undefined
   let usageSeq = 0
   let notifyUsage: (() => void) | undefined
-  const waitForUsage = (afterSeq: number, ms: number) => {
-    if (usageSeq > afterSeq || signal.aborted) return Promise.resolve()
-    return new Promise<void>((resolve) => {
-      const done = () => {
-        clearTimeout(timer)
-        signal.removeEventListener("abort", done)
-        if (notifyUsage === done) notifyUsage = undefined
-        resolve()
-      }
-      notifyUsage = done
-      signal.addEventListener("abort", done, { once: true })
-      const timer = setTimeout(done, ms)
-    })
+  const usage: UsageProbe = {
+    current: () => observedLimit,
+    seq: () => usageSeq,
+    wait: (afterSeq, ms, waitSignal) => {
+      if (usageSeq > afterSeq || waitSignal.aborted) return Promise.resolve()
+      return new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer)
+          waitSignal.removeEventListener("abort", done)
+          if (notifyUsage === done) notifyUsage = undefined
+          resolve()
+        }
+        notifyUsage = done
+        waitSignal.addEventListener("abort", done, { once: true })
+        const timer = setTimeout(done, ms)
+      })
+    },
   }
   const agent = await connect(
     antigravityCommand,
@@ -69,24 +137,7 @@ async function discover(directory: string, signal: AbortSignal) {
   )
   try {
     const models = catalog(agent.models, agent.legacy)
-    const limits: Record<string, number> = {}
-    await waitForUsage(0, INITIAL_USAGE_MS)
-    if (observedLimit !== undefined) {
-      // agy acp emits usage_update on session/new and whenever session/set_model switches to a
-      // model with a different context window, so selecting each catalog model populates real
-      // limits up front without sending a prompt.
-      for (const model of models) {
-        if (signal.aborted) break
-        const before = usageSeq
-        try {
-          await agent.select(model.modelID)
-        } catch {
-          continue
-        }
-        await waitForUsage(before, MODEL_USAGE_MS)
-        if (observedLimit !== undefined) limits[model.id] = observedLimit
-      }
-    }
+    const limits = await probeContextLimits(agent, models, usage, signal)
     return { models, image: agent.image, limits }
   } finally {
     await agent.close()
@@ -115,17 +166,23 @@ export const AntigravityPlugin = define({
           })),
         }
       : undefined
-    const storedLimits = Schema.decodeUnknownOption(StoredLimits)(yield* ctx.storage.get(CONTEXT_LIMITS_KEY))
-    const limits = new Map<string, number>(
-      Option.isSome(storedLimits)
-        ? Object.entries(storedLimits.value).filter(([, size]) => Number.isFinite(size) && size > 0)
-        : [],
-    )
+    const decodeLimits = (raw: unknown) => {
+      const parsed = Schema.decodeUnknownOption(StoredLimits)(raw)
+      return new Map<string, number>(
+        Option.isSome(parsed)
+          ? Object.entries(parsed.value).filter(([, size]) => Number.isFinite(size) && size > 0)
+          : [],
+      )
+    }
+    // Verified limits come from real turn usage_update events and always take precedence over
+    // best-effort discovery probing.
+    const verifiedLimits = decodeLimits(yield* ctx.storage.get(CONTEXT_LIMITS_KEY))
+    let probedLimits = decodeLimits(yield* ctx.storage.get(PROBED_LIMITS_KEY))
     yield* Effect.acquireRelease(
       Effect.sync(() =>
-        registerContextLimitReloader(ctx.location.directory, limits, () =>
+        registerContextLimitReloader(ctx.location.directory, verifiedLimits, () =>
           ctx.storage
-            .set(CONTEXT_LIMITS_KEY, Object.fromEntries(limits))
+            .set(CONTEXT_LIMITS_KEY, Object.fromEntries(verifiedLimits))
             .pipe(Effect.ignore, Effect.andThen(ctx.provider.reload())),
         ),
       ),
@@ -139,7 +196,7 @@ export const AntigravityPlugin = define({
           modelID: Model.ID.make(model.modelID),
           name: model.name,
           variants: model.variants,
-          limit: { context: limits.get(model.id) ?? 0, output: 0 },
+          limit: { context: verifiedLimits.get(model.id) ?? probedLimits.get(model.id) ?? 0, output: 0 },
           capabilities: { tools: false, input: discovered?.image ? ["text", "image"] : ["text"], output: ["text"] },
         })),
       })
@@ -159,18 +216,19 @@ export const AntigravityPlugin = define({
         const nextCatalog = { models: result.models, image: result.image }
         const catalogChanged = JSON.stringify(discovered) !== JSON.stringify(nextCatalog)
         discovered = nextCatalog
-        let limitsChanged = false
-        for (const [modelID, size] of Object.entries(result.limits)) {
-          if (limits.get(modelID) === size) continue
-          limits.set(modelID, size)
-          limitsChanged = true
-        }
+        const nextProbed = new Map<string, number>(
+          Object.entries(result.limits).filter(([, size]) => Number.isFinite(size) && size > 0),
+        )
+        const probedChanged =
+          nextProbed.size !== probedLimits.size ||
+          [...nextProbed.entries()].some(([modelID, size]) => probedLimits.get(modelID) !== size)
+        probedLimits = nextProbed
         return Effect.all([
           ctx.storage.set(CATALOG_KEY, nextCatalog).pipe(Effect.ignore),
-          limitsChanged
-            ? ctx.storage.set(CONTEXT_LIMITS_KEY, Object.fromEntries(limits)).pipe(Effect.ignore)
+          probedChanged
+            ? ctx.storage.set(PROBED_LIMITS_KEY, Object.fromEntries(probedLimits)).pipe(Effect.ignore)
             : Effect.void,
-        ]).pipe(Effect.andThen(catalogChanged || limitsChanged ? ctx.provider.reload() : Effect.void))
+        ]).pipe(Effect.andThen(catalogChanged || probedChanged ? ctx.provider.reload() : Effect.void))
       }),
       Effect.catch((error) =>
         Effect.logWarning("Antigravity models unavailable; check agy and agy acp --login", { error }),
