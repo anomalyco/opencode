@@ -5,6 +5,7 @@ import { createSimpleContext } from "../context/helper"
 import { useTuiPaths } from "../context/runtime"
 import { appendText, readText, writeText } from "../util/persistence"
 import { parsePromptInfo, type PromptInfo } from "./history"
+import { Locale } from "../util/locale"
 
 export type StashEntry = {
   prompt: PromptInfo
@@ -12,6 +13,13 @@ export type StashEntry = {
 }
 
 export const MAX_STASH_ENTRIES = 50
+
+// The Stash list titles each entry by its first nonblank line, so a prompt that
+// starts with an empty or whitespace-only line still shows its text.
+export function stashPreview(input: string, maxLength = 50) {
+  const line = input.split("\n").find((item) => item.trim()) ?? ""
+  return Locale.truncate(line.trim(), maxLength)
+}
 
 export function parsePromptStash(text: string) {
   return text
