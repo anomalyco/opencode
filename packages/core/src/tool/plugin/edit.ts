@@ -293,20 +293,22 @@ export const Plugin = {
               }
 
               const target = yield* fileWrite.target(input.path, context)
+              const readSource = () =>
+                FileMutation.readEditableText(target.environment.files, target.absolute).pipe(
+                  Effect.catchTag("Environment.NotFound", () =>
+                    Effect.fail(new ToolFailure({ message: `File not found: ${input.path}` })),
+                  ),
+                  Effect.catchTag("FileMutation.InvalidUtf8Error", (error) =>
+                    Effect.fail(new ToolFailure({ message: `Unable to edit ${input.path}: ${error.message}` })),
+                  ),
+                  Effect.catchTag("Environment.WrongKind", (error) =>
+                    error.actual === "directory"
+                      ? Effect.fail(new ToolFailure({ message: `Path is a directory, not a file: ${input.path}` }))
+                      : Effect.fail(new ToolFailure({ message: `Unable to edit ${input.path}`, error })),
+                  ),
+                )
 
-              const original = yield* FileMutation.readEditableText(target.environment.files, target.absolute).pipe(
-                Effect.catchTag("Environment.NotFound", () =>
-                  Effect.fail(new ToolFailure({ message: `File not found: ${input.path}` })),
-                ),
-                Effect.catchTag("FileMutation.InvalidUtf8Error", (error) =>
-                  Effect.fail(new ToolFailure({ message: `Unable to edit ${input.path}: ${error.message}` })),
-                ),
-                Effect.catchTag("Environment.WrongKind", (error) =>
-                  error.actual === "directory"
-                    ? Effect.fail(new ToolFailure({ message: `Path is a directory, not a file: ${input.path}` }))
-                    : Effect.fail(new ToolFailure({ message: `Unable to edit ${input.path}`, error })),
-                ),
-              )
+              const original = yield* readSource()
               const source = original.text
               // Strings that differ only in \r ask to change line endings themselves, so they apply to the exact
               // bytes. Every other edit matches the LF view Read shows the model and keeps the file's endings.
@@ -328,6 +330,12 @@ export const Plugin = {
                   ? fileDiff(target.resource, source, replaced)
                   : undefined
               yield* fileWrite.authorize(target, context, preview)
+              const current = yield* readSource()
+              if (current.text !== source) {
+                return yield* new ToolFailure({
+                  message: `File changed since it was read: ${input.path}. Read it again before editing.`,
+                })
+              }
               if (replacements === 0) {
                 // The hint shows file contents, so only when reading this file is already allowed.
                 const readable = yield* permission.allows({
