@@ -423,8 +423,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       remove: comments.remove,
       restore: restoreHistoryComments,
     },
-    clientCommand: (text) => {
-      const selected = parseClientSlashCommand(slashCommands(), text)
+    clientCommand: (text, context) => {
+      const selected = parseClientSlashCommand(slashCommands(), text, context)
 
       if (!selected) return
 

@@ -1,3 +1,5 @@
+import type { ContextItem } from "./schema"
+
 type ClientSlashCommand = {
   id: string
   trigger: string
@@ -13,7 +15,11 @@ export function parseSlashCommand(text: string) {
   return { name, input: separator === -1 ? "" : text.slice(separator).trim() }
 }
 
-export function parseClientSlashCommand(options: readonly ClientSlashCommand[], text: string) {
+export function parseClientSlashCommand(
+  options: readonly ClientSlashCommand[],
+  text: string,
+  context: readonly ContextItem[] = [],
+) {
   const command = parseSlashCommand(text)
 
   if (!command) return
@@ -23,6 +29,25 @@ export function parseClientSlashCommand(options: readonly ClientSlashCommand[], 
 
   return {
     id: option.id,
-    input: command.input,
+    input: option.id === "btw.ask" ? sideQuestion(command.input, context) : command.input,
   }
+}
+
+function sideQuestion(question: string, context: readonly ContextItem[]) {
+  if (!question) return question
+
+  const quotes = context.flatMap((item) => {
+    if (item.type !== "quote") return []
+
+    const passage = item.text
+      .split(/\r?\n/)
+      .map((line) => `> ${line}`)
+      .join("\n")
+
+    const comment = item.comment?.trim()
+
+    return comment ? [passage, `Quote comment: ${comment}`] : [passage]
+  })
+
+  return [question, ...quotes].join("\n\n")
 }

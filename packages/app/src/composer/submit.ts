@@ -106,7 +106,7 @@ type ComposerSubmitInput = {
   closePopover: () => void
   delivery?: (alternate: boolean) => ComposerDelivery
   queueFirst?: (inboxID: string) => void
-  clientCommand?: (text: string) => (() => void | Promise<void>) | undefined
+  clientCommand?: (text: string, context: readonly ContextItem[]) => (() => void | Promise<void>) | undefined
   /**
    * What a prompt or a server command waits for before its request goes out: whatever the plugins prepare for the
    * session's next step. It never rejects and is bounded by the plugin host.
@@ -460,7 +460,7 @@ function snapshot(input: ComposerSubmitInput, alternate: boolean, first = false)
     retry: target.retry.current(),
     id: SessionMessage.ID.create(),
     commands: input.commands(),
-    clientCommand: mode === "normal" ? input.clientCommand?.(text) : undefined,
+    clientCommand: mode === "normal" ? input.clientCommand?.(text, context) : undefined,
     comments: input.comments.capture(),
     session: input.adapter.kind === "active-session" ? input.adapter.session() : undefined,
   }
