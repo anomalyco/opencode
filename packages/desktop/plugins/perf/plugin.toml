@@ -5,3 +5,11 @@ version = "1.0.0"
 contract = "1.16"
 description = "Live per-window frame timing, stage attribution, cache hit rates, and process memory monitor"
 entry = "init.js"
+
+[[stores]]
+name = "lastPane"
+scope = "global"
+
+[[stores]]
+name = "compact"
+scope = "global"

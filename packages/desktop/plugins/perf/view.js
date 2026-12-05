@@ -526,8 +526,8 @@ function ghostLink(key, label, active, onPress, help, activeColor) {
                 weight: active ? "medium" : "regular",
                 lineHeight: 14,
                 tracking: -0.02,
-                color: active ? activeColor || "text-chrome" : "text-faint",
-                opacity: active ? 0.94 : 0.56,
+                color: active ? activeColor || "text-chrome" : "text-muted",
+                opacity: active ? 0.98 : 0.82,
                 noWrap: true,
                 dir: "ltr",
             }),
@@ -535,24 +535,14 @@ function ghostLink(key, label, active, onPress, help, activeColor) {
     );
 }
 
-function controlStrip(env, snap, dark, canCompact, tight) {
+function controlStrip(env, snap, dark, showCompact, tight, compactMini) {
     const cap = snap.window.capture;
     const armed = cap === "armed";
     const frozen = cap === "frozen";
     const items = [];
 
-    if (canCompact) {
-        items.push(
-            ghostLink(
-                "ctl-tape",
-                "Tape",
-                false,
-                () => env.setCompact(true),
-                "Collapse to compact chromeless seismograph tape"
-            )
-        );
-        if (!tight) items.push(sepDot("ctl-sep-0"));
-    }
+    // Compact button is rendered separately via `compactButton` in the panel's top-right corner
+    // (or inline here for `Right · Full` when `canCompact` is passed as an icon name).
 
     items.push(
         ghostLink(
@@ -606,7 +596,49 @@ function controlStrip(env, snap, dark, canCompact, tight) {
         )
     );
 
+    if (showCompact) {
+        items.push(ui.row({ w: tight ? 1 : 4, h: 1 }));
+        items.push(compactButton("ctl-compact", env, !!compactMini));
+    }
+
     return ui.row({ key: "perf-controls", gap: tight ? 1 : 2, align: "center", shrink: false }, items);
+}
+
+// Distinct `Tape` chip (no `chevron-down` icon that would visually double up under the native
+// bottom-dock `⌄` hide button).
+function compactButton(key, env, mini) {
+    return ui.row(
+        {
+            key,
+            role: "button",
+            label: "Tape view",
+            help: "Shrink to compact chromeless seismograph tape",
+            h: 18,
+            px: mini ? 5 : 7,
+            radius: 4,
+            fill: "surface-2",
+            border: "border-base",
+            borderWidth: 0.5,
+            align: "center",
+            center: true,
+            hover: "surface-hover",
+            press: "surface-press",
+            hoverTransition: "instant",
+            shrink: false,
+            onPress: () => env.setCompact(true),
+        },
+        [
+            ui.text(mini ? "Tape" : "Tape mode", {
+                size: 10.5,
+                weight: "medium",
+                lineHeight: 12,
+                tracking: -0.02,
+                color: "text-chrome",
+                noWrap: true,
+                dir: "ltr",
+            }),
+        ]
+    );
 }
 
 function expandButton(key, iconName, env) {
@@ -686,8 +718,12 @@ function renderFrameSection(env, snap, dark, plotW, plotH, allocH, canCompact, s
         () => charts.buildAllocLaneSvg(w.frames, bw, ah, dark)
     );
 
-    const tightCtl = plotW < 280;
-    const showStatusInline = plotW >= 340 || !showControls;
+    const inlineCompact = !!canCompact;
+    const extraW = inlineCompact ? 76 : 0;
+    const tightCtl = plotW < 280 + extraW;
+    const compactMini = plotW < 420;
+    const showActivityInline = !showControls || plotW >= 250 + (inlineCompact ? 46 : 0);
+    const showStatusInline = !showControls || plotW >= 360 + extraW;
     const statusText =
         w.capture === "frozen"
             ? "Frozen"
@@ -700,10 +736,11 @@ function renderFrameSection(env, snap, dark, plotW, plotH, allocH, canCompact, s
                   : "Within budget";
     const headerLeft = [
         ledDot(`${keyPrefix}-led`, dark, l.verdict, w.activity?.kind),
-        ui.text("Frame time", SECTION_TITLE),
-        sepDot(`${keyPrefix}-s0`),
-        ui.text(fmtActivity(w.activity, false), META),
+        ui.text(tightCtl && inlineCompact && plotW < 290 ? "Frame" : "Frame time", SECTION_TITLE),
     ];
+    if (showActivityInline) {
+        headerLeft.push(sepDot(`${keyPrefix}-s0`), ui.text(fmtActivity(w.activity, false), META));
+    }
     if (showStatusInline) {
         headerLeft.push(
             sepDot(`${keyPrefix}-s1`),
@@ -717,7 +754,9 @@ function renderFrameSection(env, snap, dark, plotW, plotH, allocH, canCompact, s
         { key: `${keyPrefix}-hdr`, w: "full", h: 18, align: "center", justify: "between", gap: 6, shrink: false },
         [
             ui.row({ gap: 5, align: "center", shrink: true, minW: 0 }, headerLeft),
-            showControls ? controlStrip(env, snap, dark, canCompact, tightCtl) : ui.row({ w: 0, h: 0 }),
+            showControls
+                ? controlStrip(env, snap, dark, inlineCompact, tightCtl, compactMini)
+                : ui.row({ w: 0, h: 0 }),
         ]
     );
 
@@ -860,14 +899,15 @@ function renderStageSection(env, snap, dark, ringSize, showInlineCaches, keyPref
     const rowsEl = data.available
         ? ui.col(
               { key: `${keyPrefix}-rows`, grow: 1, minW: 0, gap: 3, justify: "center" },
-              data.slices.map((sl) => {
+              data.slices.map((sl, idx) => {
                   const isCulprit = !!(activeCulpritKey && sl.key === activeCulpritKey);
                   const swatch = isCulprit
                       ? vermilionHex(dark)
                       : ui.hex((ramp[sl.rampIndex] || "#8f8f8f") + "ff");
                   const pct = data.total > 0 ? Math.round((sl.ms / data.total) * 100) : 0;
+                  // Positional key prevents live 4 Hz rank swaps from mid-spring overlapping text.
                   return ui.row(
-                      { key: `${keyPrefix}-r-${sl.key}`, w: "full", h: 16, align: "center", gap: 6 },
+                      { key: `${keyPrefix}-r-${idx}`, w: "full", h: 16, align: "center", gap: 6 },
                       [
                           ui.box({ w: 5, h: 5, radius: 1.5, fill: swatch, shrink: false }),
                           ui.row({ grow: 1, minW: 0, align: "center" }, [
@@ -928,7 +968,7 @@ function renderStageSection(env, snap, dark, ringSize, showInlineCaches, keyPref
     return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 6 }, children);
 }
 
-function renderMemorySection(env, snap, dark, sparkW, sparkH, keyPrefix) {
+function renderMemorySection(env, snap, dark, sparkW, sparkH, keyPrefix, showCompactBtn) {
     const p = snap.process;
     const mem = summarizeMemory(p);
     const themeTag = dark ? "d" : "l";
@@ -944,7 +984,7 @@ function renderMemorySection(env, snap, dark, sparkW, sparkH, keyPrefix) {
         [
             ui.text("Memory", SECTION_TITLE),
             ui.row({ gap: 5, align: "center", shrink: false }, [
-                mem.restDropMb !== null
+                mem.restDropMb !== null && (!showCompactBtn || sparkW >= 300)
                     ? ui.row({ gap: 5, align: "center", shrink: false }, [
                           ui.text(
                               `Rest ${mem.restDropMb > 0 ? "-" : "+"}${Math.abs(mem.restDropMb)} MB`,
@@ -958,6 +998,11 @@ function renderMemorySection(env, snap, dark, sparkW, sparkH, keyPrefix) {
                     color: climbing ? mutedAmberHex(dark) : "text-faint",
                     weight: climbing ? "medium" : "regular",
                 }),
+                showCompactBtn
+                    ? ui.row({ pl: 4, shrink: false }, [
+                          compactButton(`${keyPrefix}-compact`, env, sparkW < 250),
+                      ])
+                    : ui.row({ w: 0, h: 0 }),
             ]),
         ]
     );
@@ -1041,19 +1086,62 @@ function renderMemorySection(env, snap, dark, sparkW, sparkH, keyPrefix) {
 // ---- Layout 1: Bottom · Full (3-column deck) ---------------------------------------------------
 
 function renderBottomFull(env, snap, width, height, dark, canCompact) {
-    env.cache.prune(["bf-hist", "bf-alloc", "bf-ring", "bf-spark"]);
-
     const innerH = Math.max(120, height - 20);
-    const frameFrac = width >= 980 ? 0.48 : 0.46;
-    const stageFrac = width >= 980 ? 0.28 : 0.29;
-    const frameW = Math.max(180, Math.floor((width - 48) * frameFrac));
-    const stageW = Math.max(190, Math.floor((width - 48) * stageFrac));
-    const memW = Math.max(150, Math.floor(width - 48 - frameW - stageW));
-
     const plotH = Math.max(48, innerH - 92);
     const allocH = 14;
-    const ringSize = Math.min(86, Math.max(60, Math.floor(Math.min(innerH - 56, stageW * 0.34))));
     const sparkH = Math.max(56, innerH - 94);
+
+    // Exact horizontal chrome: px(14)*2 = 28; each divider adds 2*gap(14) + rule(0.5) = 28.5.
+    const showMem = width >= 680;
+    const showStages = width >= 540;
+    const keepSlots = ["bf-hist", "bf-alloc"];
+    if (showStages) keepSlots.push("bf-ring");
+    if (showMem) keepSlots.push("bf-spark");
+    env.cache.prune(keepSlots);
+
+    const cols = [];
+    if (showMem && showStages) {
+        const avail = Math.max(240, width - 85);
+        // Single continuous monotonic clamp (no jump at 1180 pt); extra ultrawide room goes to Frame time.
+        const stageW = Math.min(340, Math.max(200, Math.floor(avail * 0.27)));
+        const memW = Math.min(340, Math.max(170, Math.floor(avail * 0.23)));
+        const frameW = Math.max(180, avail - stageW - memW);
+        const ringSize = Math.min(86, Math.max(60, Math.floor(Math.min(innerH - 56, stageW * 0.32))));
+        cols.push(
+            ui.col({ key: "bf-c1", grow: 1, minW: 0, h: "full" }, [
+                renderFrameSection(env, snap, dark, frameW - 30, plotH, allocH, false, true, "bf"),
+            ]),
+            vRule("bf-div-1"),
+            ui.col({ key: "bf-c2", w: stageW, shrink: false, h: "full" }, [
+                renderStageSection(env, snap, dark, ringSize, stageW >= 240, "bf"),
+            ]),
+            vRule("bf-div-2"),
+            ui.col({ key: "bf-c3", w: memW, shrink: false, h: "full" }, [
+                renderMemorySection(env, snap, dark, memW - 10, sparkH, "bf", canCompact),
+            ])
+        );
+    } else if (showStages) {
+        const avail = Math.max(200, width - 57);
+        const stageW = Math.min(260, Math.max(190, Math.floor(avail * 0.40)));
+        const frameW = Math.max(160, avail - stageW);
+        const ringSize = Math.min(72, Math.max(54, Math.floor(Math.min(innerH - 56, stageW * 0.30))));
+        cols.push(
+            ui.col({ key: "bf-c1", grow: 1, minW: 0, h: "full" }, [
+                renderFrameSection(env, snap, dark, frameW - 30, plotH, allocH, canCompact, true, "bf"),
+            ]),
+            vRule("bf-div-1"),
+            ui.col({ key: "bf-c2", w: stageW, shrink: false, h: "full" }, [
+                renderStageSection(env, snap, dark, ringSize, false, "bf"),
+            ])
+        );
+    } else {
+        const frameW = Math.max(160, width - 28);
+        cols.push(
+            ui.col({ key: "bf-c1", grow: 1, minW: 0, h: "full" }, [
+                renderFrameSection(env, snap, dark, frameW - 30, plotH, allocH, canCompact, true, "bf"),
+            ])
+        );
+    }
 
     return ui.row(
         {
@@ -1066,19 +1154,7 @@ function renderBottomFull(env, snap, width, height, dark, canCompact) {
             gap: 14,
             align: "stretch",
         },
-        [
-            ui.col({ key: "bf-c1", grow: frameFrac, minW: 0, h: "full" }, [
-                renderFrameSection(env, snap, dark, frameW - 34, plotH, allocH, canCompact, true, "bf"),
-            ]),
-            vRule("bf-div-1"),
-            ui.col({ key: "bf-c2", grow: stageFrac, minW: 180, h: "full" }, [
-                renderStageSection(env, snap, dark, ringSize, true, "bf"),
-            ]),
-            vRule("bf-div-2"),
-            ui.col({ key: "bf-c3", grow: 1 - frameFrac - stageFrac, minW: 150, h: "full" }, [
-                renderMemorySection(env, snap, dark, memW - 10, sparkH, "bf"),
-            ]),
-        ]
+        cols
     );
 }
 
@@ -1357,7 +1433,7 @@ function renderPane(env, _v, props) {
         );
     }
 
-    env.notePane(props.pane);
+    env.notePane(props.pane, props.compact === true);
 
     const dark = typeof env.Theme.IsDark === "function" ? !!env.Theme.IsDark() : true;
     const snap = typeof env.Diagnostics.Perf === "function" ? env.Diagnostics.Perf() : null;

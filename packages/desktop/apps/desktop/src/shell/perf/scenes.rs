@@ -297,4 +297,14 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("perf-pr2-right-tape-breach", |s| setup_scene(s, SessionPane::Side, true, Preset::Breach)),
     // Alias of right-full-breach captured with `--theme light` for light-mode verification.
     ("perf-pr2-right-full-light", |s| setup_scene(s, SessionPane::Side, false, Preset::Breach)),
+    ("perf-pr2-bottom-full-sidebar", |s| {
+        crate::scenes::side_tabs(s);
+        *s.sidebar_open = true;
+        setup_scene(s, SessionPane::Bottom, false, Preset::Breach);
+    }),
+    ("perf-pr2-bottom-tape-sidebar", |s| {
+        crate::scenes::side_tabs(s);
+        *s.sidebar_open = true;
+        setup_scene(s, SessionPane::Bottom, true, Preset::Breach);
+    }),
 ]);

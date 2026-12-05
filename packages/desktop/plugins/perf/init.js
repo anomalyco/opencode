@@ -24,18 +24,29 @@ module.exports = plugin.defineWindow((ctx) => {
     const Toast = ctx.GetService("Toast");
 
     const lastPaneStore = Store.Value("lastPane", "bottom");
+    const compactStore = Store.Value("compact", true);
     const stageMode = Store.Memory("stageMode", "avg");
     const cache = charts.createCache(Images);
 
     // Stay `null` until this window actually renders the panel so another window never clobbers
-    // a saved `"side"` dock preference when closing or toggling.
+    // a saved `"side"` dock or compact preference when closing or toggling.
     let lastSeenPane = null;
+    let lastSeenCompact = null;
+    let sawCompactActive = false;
 
-    function persistPaneIfChanged() {
-        if (lastSeenPane === null) return;
-        const stored = normalizePane(lastPaneStore.Get());
-        if (lastSeenPane !== stored) {
-            lastPaneStore.Set(lastSeenPane);
+    function persistPrefsIfChanged() {
+        if (lastSeenPane !== null) {
+            const storedPane = normalizePane(lastPaneStore.Get());
+            if (lastSeenPane !== storedPane) {
+                lastPaneStore.Set(lastSeenPane);
+            }
+        }
+        // Only persist observed `compact = false` when this window actually promoted out of compact
+        // (e.g. via divider drag), never from an ineligible Split / multi-tab Side render.
+        if (lastSeenCompact === true) {
+            if (compactStore.Get() !== true) compactStore.Set(true);
+        } else if (lastSeenCompact === false && sawCompactActive && lastSeenPane === "bottom") {
+            if (compactStore.Get() !== false) compactStore.Set(false);
         }
     }
 
@@ -48,14 +59,26 @@ module.exports = plugin.defineWindow((ctx) => {
         Toast,
         stageMode,
         cache,
-        notePane(pane) {
+        notePane(pane, compact) {
             if (pane === "bottom" || pane === "side" || pane === "split") {
                 lastSeenPane = normalizePane(pane);
             }
+            if (typeof compact === "boolean") {
+                if (compact) sawCompactActive = true;
+                lastSeenCompact = compact;
+            }
         },
         setCompact(compact) {
+            const next = !!compact;
+            if (!next) {
+                compactStore.Set(false);
+                sawCompactActive = false;
+                lastSeenCompact = false;
+            } else if (lastSeenPane === "bottom") {
+                compactStore.Set(true);
+            }
             if (typeof Layout.SetPanelCompact === "function") {
-                Layout.SetPanelCompact("main", !!compact);
+                Layout.SetPanelCompact("main", next);
             }
         },
     };
@@ -70,8 +93,10 @@ module.exports = plugin.defineWindow((ctx) => {
         closedTab: () => null,
         render: (v, props) => view.renderPane(env, v, props),
         onClose: () => {
-            persistPaneIfChanged();
+            persistPrefsIfChanged();
             lastSeenPane = null;
+            lastSeenCompact = null;
+            sawCompactActive = false;
             cache.releaseAll();
         },
     });
@@ -85,14 +110,18 @@ module.exports = plugin.defineWindow((ctx) => {
         bind: "mod+shift+f3",
         requiresSession: true,
         run: () => {
-            persistPaneIfChanged();
+            persistPrefsIfChanged();
+            const wasClosed = Layout.PanelState("main") === "closed";
             const target = normalizePane(lastPaneStore.Get());
             Layout.TogglePanel("main", { pane: target });
+            if (wasClosed && compactStore.Get() !== false && typeof Layout.SetPanelCompact === "function") {
+                Layout.SetPanelCompact("main", true);
+            }
         },
     });
 
     ctx.Disposing.Connect(() => {
-        persistPaneIfChanged();
+        persistPrefsIfChanged();
         cache.releaseAll();
     });
 });
