@@ -105,6 +105,7 @@ export interface Interface {
     targets: readonly Target[],
     context: Invocation,
     metadata?: Permission.AssertInput["metadata"],
+    options?: Permission.AssertOptions,
   ) => Effect.Effect<void, Environment.Failed | Permission.Error | SessionErrors.NotFoundError>
   /** Resolve a read target and obtain external-directory approval before read approval. */
   readonly authorizeRead: (
@@ -389,6 +390,7 @@ const layer = Layer.effect(
       targets: readonly Target[],
       context: Invocation,
       metadata?: Permission.AssertInput["metadata"],
+      options?: Permission.AssertOptions,
     ) {
       const request = externalDirectoryRequest(targets)
       if (!request) return
@@ -405,11 +407,11 @@ const layer = Layer.effect(
           target.environment.available,
       )
       if (narrowed.length === 0) {
-        yield* permission.assert(coldInput)
+        yield* permission.assert(coldInput, options)
         return
       }
       const preAllowed = yield* permission.allows(coldInput)
-      yield* permission.assert(coldInput)
+      yield* permission.assert(coldInput, options)
       const warmed = yield* Effect.forEach(narrowed, (target) =>
         Effect.map(
           externalBoundary({
@@ -424,7 +426,7 @@ const layer = Layer.effect(
       const warmRequest = externalDirectoryRequest(warmed)
       if (!warmRequest) return
       const warmInput = toInput(warmRequest)
-      yield* preAllowed ? permission.assert(warmInput) : permission.assertNotDenied(warmInput)
+      yield* preAllowed ? permission.assert(warmInput, options) : permission.assertNotDenied(warmInput)
     })
 
     const authorizeRead = Effect.fn("FileAccess.authorizeRead")(function* (

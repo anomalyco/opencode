@@ -45,7 +45,7 @@ export interface AssertInput extends Omit<Request, "id" | "message"> {
   readonly agent?: Agent.ID
 }
 
-interface AssertOptions {
+export interface AssertOptions {
   readonly notifyOnInterrupt?: boolean
 }
 

@@ -86,9 +86,8 @@ The plugin skips registration where opencode cannot start local processes
 - ACP tools are stored with `executed: true` (provider-executed), so opencode shows
   them and does not try to run them again. Common file/shell/search/web ACP tools are
   translated into opencode's native tool names and input fields (`read`, `shell`,
-  `edit`, `write`, `grep`, `glob`, `webfetch`, `websearch`) while preserving the
-  original ACP input keys so existing clients render paths, commands, and diffs
-  natively.
+  `edit`, `write`, `grep`, `glob`, `webfetch`, `websearch`). Mapped calls store
+  native input fields; unmapped calls retain their ACP input.
 
 ## Context Handoff
 

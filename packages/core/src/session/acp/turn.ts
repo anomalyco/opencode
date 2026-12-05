@@ -333,6 +333,10 @@ export const make = Effect.gen(function* () {
                   permissionSignal,
                   {
                     cwd: input.cwd,
+                    fail: (id, _name, result) =>
+                      enqueue(
+                        publisher.failTool(id, { type: "tool.execution", message: result.text }, result.metadata),
+                      ),
                     complete: (id, name, result) =>
                       enqueue(
                         publisher.toolExecution(id, name, {

@@ -329,6 +329,7 @@ const layer = Layer.effect(
                     }
                     return {
                       _tag: "Acp" as const,
+                      activeCwd: target.active,
                       input: {
                         sessionID,
                         agent: selected.agent.id,
@@ -360,7 +361,7 @@ const layer = Layer.effect(
       while (true) {
         const next = yield* advanceToStep()
         if (next._tag === "Acp") {
-          yield* acp.run(next.input)
+          yield* acp.run(next.input).pipe(Effect.provideService(Environment.CurrentWorkingDirectory, next.activeCwd))
           at = { _tag: "BetweenTurns" }
           entering = false
           continue
@@ -401,6 +402,7 @@ const layer = Layer.effect(
         enabled,
         modelID,
         catalogModelID,
+        active,
         cwd: active?.absolute ?? selected.session.location.directory,
         unavailable,
       }

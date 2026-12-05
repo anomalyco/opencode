@@ -466,4 +466,32 @@ describe("ACP output translation", () => {
     expect(asked).toEqual(["run", "rm"])
     expect(completed.at(-1)?.text).toContain("no matching OpenCode permission")
   })
+
+  test("inherits omitted permission fields but refuses targets inconsistent with the published call", async () => {
+    const turn = output(
+      () => {},
+      async (request) => (permissionRequest(request.toolCall, "/project") ? true : "unsupported"),
+      () => {},
+      new AbortController().signal,
+      { cwd: "/project" },
+    )
+    const options = [{ kind: "allow_once" as const, optionId: "yes", name: "Allow" }]
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "r",
+      kind: "read",
+      title: "Read",
+      locations: [{ path: "a" }],
+    })
+    expect((await turn.permission({ sessionId: "s", options, toolCall: { toolCallId: "r" } })).outcome).toEqual({
+      outcome: "selected",
+      optionId: "yes",
+    })
+    for (const toolCall of [
+      { toolCallId: "r", locations: [{ path: "b" }] },
+      { toolCallId: "conflict", kind: "read" as const, locations: [{ path: "a" }], rawInput: { Path: "b" } },
+      { toolCallId: "unknown" },
+    ])
+      expect((await turn.permission({ sessionId: "s", options, toolCall })).outcome).toEqual({ outcome: "cancelled" })
+  })
 })

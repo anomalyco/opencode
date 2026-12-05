@@ -2,6 +2,7 @@ import type { RequestPermissionRequest, SessionUpdate, ToolCallUpdate } from "@a
 import { StreamEvent, ToolResultValue } from "@opencode/ai/effect"
 import type { FileDiff } from "@opencode/schema/file-diff"
 import path from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { fileDiff } from "../../tool/plugin/file-diff.js"
 import { TodoTool } from "../../tool/plugin/todo.js"
 
@@ -242,24 +243,28 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
 /** What OpenCode's own tool would ask permission for to do the same work; undefined when nothing maps. */
 export function permissionRequest(tool: ToolCallUpdate, cwd?: string) {
   const raw = isRecord(tool.rawInput) ? tool.rawInput : undefined
+  const translated = translateTool(tool)
   if (tool.kind === "execute") {
     // A title is display text, never a command to check rules against.
     const command = firstString(raw, "CommandLine", "command", "cmd")
-    if (!command?.trim()) return
+    if (!command?.trim() || translated.name !== "shell") return
     return { action: "shell" as const, command, cwd: firstString(raw, "Cwd", "cwd", "workdir") }
   }
   if (tool.kind === "fetch") {
     const url = firstString(raw, "Url", "url")
-    return url ? { action: "webfetch" as const, url } : undefined
+    return url && translated.name === "webfetch" ? { action: "webfetch" as const, url } : undefined
   }
   if (tool.kind !== "read" && tool.kind !== "edit") return
-  const translated = translateTool(tool)
+  if (tool.kind === "read" ? translated.name !== "read" : !["write", "edit"].includes(translated.name)) return
   const paths = tool.locations?.length
     ? tool.locations.map((location) => location.path)
     : typeof translated.input.path === "string"
       ? [translated.input.path]
       : []
   if (!paths.length) return
+  const targets = new Set(paths.map((file) => path.resolve(cwd ?? ".", file)))
+  if (typeof translated.input.path !== "string" || !targets.has(path.resolve(cwd ?? ".", translated.input.path))) return
+  if (tool.content?.some((item) => item.type === "diff" && !targets.has(path.resolve(cwd ?? ".", item.path)))) return
   if (tool.kind === "read") return { action: "read" as const, paths }
   const files = extractDiffs(tool.content, cwd)
   const input = translated.input
@@ -380,7 +385,7 @@ export function output(
   ask: Ask,
   progress: (id: string, update: ToolCallUpdate) => void,
   signal: AbortSignal,
-  options?: { cwd?: string; complete?: Complete },
+  options?: { cwd?: string; complete?: Complete; fail?: Complete },
 ) {
   const tools = new Map<
     string,
@@ -415,7 +420,7 @@ export function output(
         }),
       )
     }
-    if (entry.settled) return entry.id
+    if (entry.settled) return entry
     entry.update = {
       ...entry.update,
       ...update,
@@ -426,7 +431,7 @@ export function output(
     }
     if (entry.update.status !== "completed" && entry.update.status !== "failed") {
       progress(entry.id, entry.update)
-      return entry.id
+      return entry
     }
     entry.settled = true
     const result = formatResult(entry.name, entry.update, entry.input, options?.cwd)
@@ -436,9 +441,10 @@ export function output(
           text: [result.text, UNSUPPORTED_PERMISSION].filter(Boolean).join("\n"),
         }
       : result
-    if (entry.update.status === "completed" && options?.complete) {
-      options.complete(entry.id, entry.name, formatted)
-      return entry.id
+    const finish = entry.update.status === "failed" ? options?.fail : options?.complete
+    if (finish) {
+      finish(entry.id, entry.name, formatted)
+      return entry
     }
     emit(
       StreamEvent.toolResult({
@@ -448,7 +454,7 @@ export function output(
         result: ToolResultValue.make(formatted.text, entry.update.status === "failed" ? "error" : "text"),
       }),
     )
-    return entry.id
+    return entry
   }
   return {
     update(update: SessionUpdate) {
@@ -499,10 +505,16 @@ export function output(
       const reject =
         options.find((option) => option.kind === "reject_once") ??
         options.find((option) => option.kind === "reject_always")
-      const id = tool(request.toolCall)
-      const answer = allow ? await ask(request, id, signal) : false
+      const entry = tool(request.toolCall)
+      const translated = translateTool(entry.update)
+      // A published tool call is immutable. Never approve a different operation under its ID.
+      const matches = translated.name === entry.name && isDeepStrictEqual(translated.input, entry.input)
+      const answer =
+        !matches || entry.settled
+          ? "unsupported"
+          : allow && (await ask({ ...request, toolCall: entry.update }, entry.id, signal))
       if (signal.aborted) return cancelled()
-      if (answer === "unsupported") unsupported.add(id)
+      if (answer === "unsupported") unsupported.add(entry.id)
       const option = answer === true ? allow : reject
       return option ? { outcome: { outcome: "selected" as const, optionId: option.optionId } } : cancelled()
     },

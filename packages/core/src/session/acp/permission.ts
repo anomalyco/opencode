@@ -76,7 +76,7 @@ export const make = Effect.gen(function* () {
     }
 
     const targets = yield* Effect.forEach(request.paths, (path) => access.resolve({ path, base, kind: "file" }))
-    yield* access.authorizeExternal(targets, context, metadata)
+    yield* access.authorizeExternal(targets, context, metadata, { notifyOnInterrupt: true })
     yield* assert({
       action: request.action,
       resources: targets.map((target) => target.resource),
