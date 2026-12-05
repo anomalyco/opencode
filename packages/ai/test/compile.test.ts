@@ -9,7 +9,7 @@ import { Gemini } from "../src/protocols/gemini.js"
 import { GoogleInteractions } from "../src/protocols/google-interactions.js"
 import { MistralChat } from "../src/protocols/mistral-chat.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
-import { OpenAICompatibleResponses } from "../src/protocols/openai-compatible-responses.js"
+import { OpenResponses } from "../src/protocols/open-responses.js"
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
@@ -195,7 +195,7 @@ describe("request option precedence", () => {
         GoogleInteractions,
         MistralChat,
         OpenAIChat,
-        OpenAICompatibleResponses,
+        OpenResponses,
       ],
       (protocol) =>
         Effect.gen(function* () {

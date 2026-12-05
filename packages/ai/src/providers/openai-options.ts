@@ -54,13 +54,3 @@ export const gpt5DefaultOptions = (modelID: string): NativeOptions | undefined =
 
 export const openAIDefaultOptions = (modelID: string): NativeOptions | undefined =>
   mergeNativeOptions(openAINativeOptions({ store: false }), gpt5DefaultOptions(modelID))
-
-export const withOpenAIOptions = <Options extends { readonly native?: NativeOptions }>(
-  modelID: string,
-  options: Options,
-): Omit<Options, "native"> & { readonly native?: NativeOptions } => {
-  return {
-    ...options,
-    native: mergeNativeOptions(openAIDefaultOptions(modelID), options.native),
-  }
-}
