@@ -51,8 +51,7 @@ export async function readLocalImage(
   }
 
   const read = (request: ReturnType<typeof readTargets>[number]) => api.file.read(request, { signal })
-  const [written, ...stitched] = readTargets(directory, path)
-  const fallbacks = options?.lookup ? stitched : []
+  const [written, ...fallbacks] = readTargets(directory, path, !!options?.lookup)
 
   // A fallback runs only once the one before it failed. When none has the file, the path as written decides the error.
   const first = read(written)
@@ -67,11 +66,21 @@ export async function readLocalImage(
  * rooted at the project (`/out/a.png`), and either kind may repeat the project folder (`project/out/a.png`) or name it
  * in another checkout (`/workspace/project/out/a.png`).
  */
-function readTargets(directory: string, path: string) {
+function readTargets(directory: string, path: string, lookup: boolean) {
+  const absolute = /^(?:[a-z]:)?[\\/]/i.test(path)
+
+  // Without the lookup a path is read as written: absolute files from their parent, the rest from the project.
+  if (!lookup)
+    return [
+      absolute
+        ? { path: getFilename(path), location: { directory: getDirectory(path) } }
+        : { path, location: { directory } },
+    ]
+
   // The server does not report a home folder; the project's own path names it.
   const home = directory.replace(/\\/g, "/").match(/^(?:[a-z]:)?\/(?:Users|home)\/[^/]+/i)?.[0]
   const written = home && /^~[\\/]/.test(path) ? home + path.slice(1) : path
-  const absolute = /^(?:[a-z]:)?[\\/]/i.test(written)
+  const rooted = /^(?:[a-z]:)?[\\/]/i.test(written)
 
   const parts = written
     .replace(/^[a-z]:/i, "")
@@ -82,10 +91,10 @@ function readTargets(directory: string, path: string) {
 
   return [
     // Scope absolute files to their parent, including files outside the project.
-    absolute
+    rooted
       ? { path: getFilename(written), location: { directory: getDirectory(written) } }
       : { path: written, location: { directory } },
-    ...(absolute ? [{ path: parts.join("/"), location: { directory } }] : []),
+    ...(rooted ? [{ path: parts.join("/"), location: { directory } }] : []),
     ...(project === -1 ? [] : [{ path: parts.slice(project + 1).join("/"), location: { directory } }]),
   ]
 }

@@ -162,7 +162,8 @@ describe("createMarkdownImages", () => {
       `<div data-markdown-block><p id="first">${code("out/demo.mp4")} ${code("out/missing.mp4")} ${code("out/shot.png")}</p><p id="plain">text</p></div>`,
       // The absolute spelling of a file already shown does not show it again.
       `<div data-markdown-block><ul><li id="item">${code("out/demo.mp4")} ${code("/work/app/out/demo.mp4")} ${code("out/voice.mp3")}<ul><li>nested</li></ul></li></ul></div>`,
-      '<div data-markdown-block><p><img data-local-image="out/shot.png" alt="shot"></p></div>',
+      // A video written as a Markdown image is not read as one, and does not keep its file out of a gallery.
+      '<div data-markdown-block><p><img data-local-image="out/shot.png" alt="shot"><img data-local-image="out/demo.mp4" alt="demo"></p></div>',
     ].join("")
     document.body.replaceChildren(root)
 
@@ -196,6 +197,7 @@ describe("createMarkdownImages", () => {
       ["AUDIO", "out/voice.mp3", false],
     ])
     expect(root.querySelector("video")?.getAttribute("src")).toStartWith("blob:")
+    expect(root.querySelector('img[alt="demo"]')?.hasAttribute("src")).toBe(false)
     // A video is a still that opens the lightbox; only audio plays where it stands.
     expect(root.querySelector("video")?.hasAttribute("controls")).toBe(false)
     expect(root.querySelector("audio")?.hasAttribute("controls")).toBe(true)

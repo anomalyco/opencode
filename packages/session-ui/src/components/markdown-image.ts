@@ -220,8 +220,12 @@ export function createMarkdownImages(
   // Width over height of each image and video, known once it has loaded. A file joins the bento when it has one.
   const aspects = new Map<string, number>()
 
+  // A Markdown image is only read as a picture: `![demo](out/demo.mp4)` keeps its alt text, as it did before video
+  // and audio could be read.
   const images = (container: HTMLElement) =>
-    Array.from(container.querySelectorAll<HTMLImageElement>("img[data-local-image]"))
+    Array.from(container.querySelectorAll<HTMLImageElement>("img[data-local-image]")).filter(
+      (image) => (inlineMediaTag(image.dataset.localImage ?? "") ?? "img") === "img",
+    )
 
   const mentions = (container: HTMLElement) =>
     Array.from(container.querySelectorAll<HTMLElement>("code[data-local-media]"))

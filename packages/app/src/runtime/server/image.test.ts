@@ -334,13 +334,19 @@ describe("readLocalImage", () => {
     ).toEqual(places)
   })
 
-  test("reads ~/ from the home folder the project path names", async () => {
+  test("with the lookup, reads ~/ from the home folder the project path names", async () => {
     const { api, requests } = setup()
-    await readLocalImage(api, "/Users/kit/work/app", "~/Desktop/shot.png", new AbortController().signal)
+    const signal = new AbortController().signal
+    await readLocalImage(api, "/Users/kit/work/app", "~/Desktop/shot.png", signal, { lookup: true })
 
     expect(requests).toHaveLength(1)
     expect(requests[0].url.searchParams.get("location[directory]")).toBe("/Users/kit/Desktop/")
     expect(requests[0].url.pathname).toBe("/api/fs/read/shot.png")
+
+    // Without the lookup it is read as written, from the project.
+    await readLocalImage(api, "/Users/kit/work/app", "~/Desktop/shot.png", signal)
+    expect(requests[1].url.searchParams.get("location[directory]")).toBe("/Users/kit/work/app")
+    expect(requests[1].url.pathname).toBe("/api/fs/read/~/Desktop/shot.png")
   })
 
   test("reports the error of the path as written when no place has the file", async () => {
