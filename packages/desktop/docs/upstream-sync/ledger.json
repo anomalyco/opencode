@@ -2,25 +2,25 @@
   "generated_at": "2026-12-05",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "612bedeb7509a2ce7e52a97457e4ef2af9babe5a",
+  "upstream_head": "5b2875caf8c39163786e06fdcbad434b052fed55",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "54fae3a4f1",
-  "post_1114_commit_count": 1364,
-  "post_1114_in_ledger": 467,
-  "post_1114_skipped": 897,
+  "rune_desktop_head": "6aa9fa553f",
+  "post_1114_commit_count": 1371,
+  "post_1114_in_ledger": 468,
+  "post_1114_skipped": 903,
   "post_1114_skipped_breakdown": {
     "test-only": 60,
     "ci-bench-deps": 47,
     "docs-site-data": 133,
     "tui-only": 48,
     "cli-acp-only": 53,
-    "server-core-ai-codemode-internal": 556
+    "server-core-ai-codemode-internal": 562
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 488,
+  "total_ledger_rows": 489,
   "status_counts": {
-    "have it": 362,
+    "have it": 363,
     "not applicable": 124,
     "differs on purpose": 1,
     "partly": 1,
@@ -12766,6 +12766,34 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-468",
+      "window": "post-1120",
+      "pr": 68452,
+      "sha": "5b2875caf8",
+      "title": "feat(ui): step through an agent reply's images with the arrow keys",
+      "merged": "2026-12-05",
+      "packages": [
+        "session-ui",
+        "ui"
+      ],
+      "main_files": [
+        "packages/ui/src/components/image-preview.tsx",
+        "packages/session-ui/src/components/image-preview.tsx",
+        "packages/session-ui/src/tools/tool-result-images.tsx"
+      ],
+      "summary": "Lets Left/Right arrow keys step through all previewable images of an agent reply across assistant messages and tool results while at fit, stopping at ends, keeping zoomed images stationary, and moving the hidden origin mark to the shown thumbnail.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "crates/session-view/src/images/viewer.rs",
+        "crates/session-view/src/images/mod.rs"
+      ],
+      "status_evidence": "PR #2481 (dev 6aa9fa553f) adds GalleryItem::{Attachment, Markdown}, GalleryStrip, and reply_strip() collecting Markdown and tool-result images across one assistant turn in timeline order, moves HELD with Viewing.id on step, and ignores Shift+Arrow or arrows while zoomed (zoom.owns_escape()).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
