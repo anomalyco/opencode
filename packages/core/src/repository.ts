@@ -92,11 +92,21 @@ export function parseRemote(input: string): RemoteReference {
 }
 
 export function validateBranch(branch: string): void {
-  if (/^[A-Za-z0-9/_.-]+$/.test(branch) && !branch.startsWith("-") && !branch.includes("..")) return
+  if (isValidBranch(branch)) return
   throw new InvalidBranchError({
     branch,
-    message: "Branch must contain only alphanumeric characters, /, _, ., and -, and cannot start with - or contain ..",
+    message:
+      "Branch must be a valid git branch name: no spaces, control characters, ~, ^, :, ?, *, [, \\ or .., no @{ sequence, no leading - or /, no trailing / or ., and no component starting with . or ending with .lock",
   })
+}
+
+// Mirrors git's check-ref-format rules for a branch name (`refs/heads/<branch>`).
+function isValidBranch(branch: string) {
+  if (!branch || branch.startsWith("-")) return false
+  if (/[\x00-\x20\x7f~^:?*\[\\]/.test(branch)) return false
+  if (branch.includes("..") || branch.includes("@{") || branch.includes("//")) return false
+  if (branch.startsWith("/") || branch.endsWith("/") || branch.endsWith(".")) return false
+  return branch.split("/").every((segment) => !segment.startsWith(".") && !segment.endsWith(".lock"))
 }
 
 export function isFile(reference: Reference): reference is FileReference {
