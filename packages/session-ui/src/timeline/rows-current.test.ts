@@ -1788,6 +1788,7 @@ describe("current session timeline rows", () => {
     const refused = (metadata: {
       workspace: string
       reason: string
+      product?: string
       resumesAt?: string
       action?: { kind: string; url: string }
     }) =>
@@ -1820,6 +1821,10 @@ describe("current session timeline rows", () => {
       new TimelineRow.Error({ userMessageID: "msg_user", text: message, kind: "go-ended" }),
     )
     expect(refused({ workspace: "wrk_go", reason: "lapsed", action })).toMatchObject({ kind: "go-lapsed" })
+    expect(refused({ workspace: "wrk_go", reason: "ended", product: "go-teams", action })).toMatchObject({
+      kind: "go-ended",
+      goTeams: true,
+    })
     expect(
       refused({ workspace: "wrk_go", reason: "paused", resumesAt: "2027-01-10T00:00:00.000Z", action }),
     ).toMatchObject({ kind: "go-paused", resetAt: Date.UTC(2027, 0, 10) })

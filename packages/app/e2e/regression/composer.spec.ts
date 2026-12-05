@@ -656,7 +656,7 @@ for (const width of [1440, 1024]) {
         },
       }),
     ])
-    await unclipped(/Go monthly limit reached\. It resets at .+?\. An owner or admin can turn on Extra Usage\./)
+    await unclipped(/Go Teams monthly limit reached\. It resets at .+?\. An owner or admin can turn on Extra Usage\./)
   })
 }
 
