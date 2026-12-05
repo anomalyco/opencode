@@ -11,7 +11,7 @@ import { LiteLLMPlugin } from "@opencode/core/plugin/provider/litellm"
 import { Provider } from "@opencode/core/provider"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { describe, expect } from "bun:test"
-import { Effect, Schema } from "effect"
+import { Clock, Effect, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import captured from "../fixture/litellm.json"
 import { withEnv } from "../fixture/env"
@@ -101,6 +101,138 @@ const connect = Effect.fn(function* (key: string, baseURL: string) {
   })
 })
 
+const methodID = Integration.MethodID.make("browser")
+
+// LiteLLM's browser sign-in as the proxy runs it once the user has signed in and approved the consent page.
+const signInProxy = Effect.acquireRelease(
+  Effect.sync(() => {
+    const state = {
+      discovery: true,
+      expiresIn: 86_400,
+      refusal: undefined as string | undefined,
+      challenge: "",
+      redirect: "",
+      generation: 0,
+      live: { access: "", refresh: "" },
+      registrations: [] as unknown[],
+      tokenRequests: [] as Record<string, string>[],
+      refused: [] as string[],
+      revoked: [] as Record<string, string>[],
+      discoveries: [] as (string | null)[],
+    }
+    const issue = () => {
+      state.generation++
+      state.live = { access: `sk-cli-${state.generation}`, refresh: `llm_srefresh_${state.generation}` }
+      return Response.json({
+        access_token: state.live.access,
+        token_type: "Bearer",
+        expires_in: state.expiresIn,
+        refresh_token: state.live.refresh,
+        user_id: "alice@company.example",
+        team_id: "team-payments",
+      })
+    }
+    const invalid = (description: string) =>
+      Response.json({ error: "invalid_grant", error_description: description }, { status: 400 })
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        const url = new URL(request.url)
+        const origin = url.origin
+        if (url.pathname === "/.well-known/litellm-cli-auth")
+          return state.discovery
+            ? Response.json({
+                contract_version: 1,
+                issuer: origin,
+                authorization_endpoint: `${origin}/authorize`,
+                token_endpoint: `${origin}/token`,
+                registration_endpoint: `${origin}/register`,
+                revocation_endpoint: `${origin}/revoke`,
+                resource: origin,
+                response_types_supported: ["code"],
+                grant_types_supported: ["authorization_code", "refresh_token"],
+                code_challenge_methods_supported: ["S256"],
+                token_endpoint_auth_methods_supported: ["none"],
+                revocation_endpoint_auth_methods_supported: ["none"],
+              })
+            : Response.json({ detail: "Not Found" }, { status: 404 })
+        if (url.pathname === "/register") {
+          const body = (await request.json()) as { readonly redirect_uris: readonly string[] }
+          state.registrations.push(body)
+          return Response.json(
+            { client_id: "llm_dcrc_test", token_endpoint_auth_method: "none", redirect_uris: body.redirect_uris },
+            { status: 201 },
+          )
+        }
+        if (url.pathname === "/authorize") {
+          state.challenge = url.searchParams.get("code_challenge") ?? ""
+          state.redirect = url.searchParams.get("redirect_uri") ?? ""
+          const back = new URL(state.redirect)
+          back.searchParams.set("code", "llm_gcode_test")
+          back.searchParams.set("state", url.searchParams.get("state") ?? "")
+          return Response.redirect(back.toString(), 303)
+        }
+        if (url.pathname === "/token") {
+          const form = Object.fromEntries(new URLSearchParams(await request.text()))
+          state.tokenRequests.push(form)
+          if (form.grant_type === "authorization_code") {
+            const challenge = new Bun.CryptoHasher("sha256").update(form.code_verifier ?? "").digest("base64url")
+            if (challenge !== state.challenge || form.redirect_uri !== state.redirect || form.resource !== origin)
+              return invalid("PKCE verification failed")
+            return issue()
+          }
+          if (state.refusal) return invalid(state.refusal)
+          if (form.refresh_token !== state.live.refresh) {
+            state.refused.push(form.refresh_token ?? "")
+            return invalid("the refresh token was already used")
+          }
+          return issue()
+        }
+        if (url.pathname === "/revoke") {
+          state.revoked.push(Object.fromEntries(new URLSearchParams(await request.text())))
+          return Response.json({})
+        }
+        if (url.pathname === "/v1/model/info") {
+          const authorization = request.headers.get("authorization")
+          state.discoveries.push(authorization)
+          if (authorization !== `Bearer ${state.live.access}`) return Response.json(unauthorized, { status: 401 })
+          return Response.json(captured.model_info)
+        }
+        return new Response(null, { status: 404 })
+      },
+    })
+    return { state, server, origin: server.url.origin }
+  }),
+  ({ server }) => Effect.promise(() => server.stop(true)),
+)
+
+// The browser: it follows the proxy's redirect back to OpenCode's loopback callback.
+const browserSignIn = Effect.fn(function* (answer?: Record<string, string>) {
+  const integrations = yield* Integration.Service
+  const attempt = yield* integrations.oauth.connect({ integrationID, methodID, ...(answer ? { answer } : {}) })
+  const page = yield* Effect.promise(() => fetch(attempt.url, { headers: { Connection: "close" } }))
+  return { attempt, page }
+})
+
+const attemptStatus = (attemptID: Integration.AttemptID) =>
+  Effect.gen(function* () {
+    const integrations = yield* Integration.Service
+    return yield* eventually(
+      integrations.oauth.status({ integrationID, attemptID }),
+      (value) => value.status !== "pending",
+    )
+  })
+
+// Moves the stored sign-in to within the five minutes before expiry in which OpenCode renews it.
+const expireSoon = Effect.fn(function* () {
+  const credentials = yield* Credential.Service
+  const [stored] = yield* credentials.list(integrationID)
+  if (stored?.value.type !== "oauth") throw new Error("Expected a sign-in")
+  yield* credentials.update(stored.id, {
+    value: Credential.OAuth.make({ ...stored.value, expires: (yield* Clock.currentTimeMillis) + 60_000 }),
+  })
+})
+
 const modelIDs = Effect.gen(function* () {
   const models = yield* Model.Service
   return (yield* models.all())
@@ -120,24 +252,46 @@ describe("LiteLLMPlugin", () => {
     Effect.sync(() => expect(ProviderPlugins.map((item) => item.id)).toContain("opencode.provider.litellm")),
   )
 
-  it.effect("offers a key method that asks for the proxy URL", () =>
+  it.effect("offers Sign in with LiteLLM first and asks for the proxy URL only when nothing sets it", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
+        const litellm = yield* proxy
         const integrations = yield* Integration.Service
+        const config = yield* Config.Test
+        const bus = yield* Bus.Service
+        const urlField = { type: "string", key: "baseURL", required: true }
         yield* configure()
         yield* install()
 
         expect(yield* integrations.get(integrationID)).toMatchObject({
           name: "LiteLLM",
           methods: [
-            {
-              type: "key",
-              label: "LiteLLM API key",
-              form: [{ type: "string", key: "baseURL", required: true }],
-            },
+            { id: "browser", type: "oauth", label: "Sign in with LiteLLM", form: [urlField] },
+            { type: "key", label: "LiteLLM API key", form: [urlField] },
             { type: "env", names: ["LITELLM_API_KEY", "LITELLM_PROXY_API_KEY"] },
           ],
         })
+
+        // Managed config that names the proxy leaves nothing to ask but the sign-in itself.
+        yield* config.setEntries([
+          new Document({
+            type: "document",
+            info: decode({
+              experimental: { litellm: true },
+              providers: { litellm: { settings: { baseURL: litellm.origin } } },
+            }),
+          }),
+        ])
+        yield* bus.publish(Event.Updated, {})
+        const methods = yield* eventually(
+          integrations.get(integrationID).pipe(Effect.map((integration) => integration?.methods ?? [])),
+          (list) => list.every((method) => !("form" in method) || method.form === undefined),
+        )
+        expect(methods).toEqual([
+          { id: methodID, type: "oauth", label: "Sign in with LiteLLM" },
+          { type: "key", label: "LiteLLM API key" },
+          { type: "env", names: ["LITELLM_API_KEY", "LITELLM_PROXY_API_KEY"] },
+        ])
       }),
     ),
   )
@@ -184,7 +338,8 @@ describe("LiteLLMPlugin", () => {
         expect(yield* discoveredModel("stub-chat")).toMatchObject({
           capabilities: { tools: true, input: ["text"] },
           limit: { context: 32_768, output: 4_096 },
-          cost: [{ input: 1, output: 2, cache: { read: 0, write: 0 } }],
+          // LiteLLM reports no cache prices here, so cached tokens are priced as input rather than as free.
+          cost: [{ input: 1, output: 2, cache: { read: 1, write: 1 } }],
           variants: [],
         })
         expect(yield* discoveredModel("bare-custom")).toMatchObject({
@@ -290,10 +445,10 @@ describe("LiteLLMPlugin", () => {
 
           expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
           expect(litellm.state.requests[0]).toEqual({ path: "/v1/model/info", authorization: "Bearer sk-env" })
-          expect((yield* integrations.get(integrationID))?.methods[0]).toEqual({
-            type: "key",
-            label: "LiteLLM API key",
-          })
+          expect((yield* integrations.get(integrationID))?.methods.slice(0, 2)).toEqual([
+            { id: methodID, type: "oauth", label: "Sign in with LiteLLM" },
+            { type: "key", label: "LiteLLM API key" },
+          ])
         }),
       )
     }),
@@ -330,6 +485,194 @@ describe("LiteLLMPlugin", () => {
 
         expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
         expect(litellm.state.requests.at(-1)).toEqual({ path: "/v1/model/info", authorization: "Bearer sk-corp" })
+      }),
+    ),
+  )
+
+  it.live("signs in through the browser and discovers with the sign-in's token", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* signInProxy
+        const credentials = yield* Credential.Service
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin } } })
+        yield* install()
+
+        const { attempt, page } = yield* browserSignIn()
+        expect(page.status).toBe(200)
+        expect(yield* attemptStatus(attempt.attemptID)).toMatchObject({ status: "complete" })
+        const authorize = new URL(attempt.url)
+        const redirect = authorize.searchParams.get("redirect_uri") ?? ""
+        expect(new URL(redirect)).toMatchObject({ hostname: "127.0.0.1", pathname: "/callback" })
+        expect(litellm.state.registrations).toEqual([
+          {
+            client_name: "opencode",
+            redirect_uris: [redirect],
+            grant_types: ["authorization_code", "refresh_token"],
+            response_types: ["code"],
+            token_endpoint_auth_method: "none",
+          },
+        ])
+        expect(Object.fromEntries(authorize.searchParams)).toMatchObject({
+          response_type: "code",
+          client_id: "llm_dcrc_test",
+          code_challenge_method: "S256",
+          resource: litellm.origin,
+        })
+        expect(litellm.state.tokenRequests[0]).toMatchObject({
+          grant_type: "authorization_code",
+          code: "llm_gcode_test",
+          redirect_uri: redirect,
+          client_id: "llm_dcrc_test",
+          resource: litellm.origin,
+        })
+        const [stored] = yield* credentials.list(integrationID)
+        expect(stored).toMatchObject({
+          label: "alice@company.example",
+          value: {
+            type: "oauth",
+            methodID: "browser",
+            access: "sk-cli-1",
+            refresh: "llm_srefresh_1",
+            metadata: {
+              baseURL: litellm.origin,
+              clientID: "llm_dcrc_test",
+              tokenEndpoint: `${litellm.origin}/token`,
+              revocationEndpoint: `${litellm.origin}/revoke`,
+              resource: litellm.origin,
+              userID: "alice@company.example",
+              teamID: "team-payments",
+            },
+          },
+        })
+        expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
+        expect(litellm.state.discoveries.at(-1)).toBe("Bearer sk-cli-1")
+      }),
+    ),
+  )
+
+  it.live("signs in to the proxy URL entered in /connect", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* signInProxy
+        const credentials = yield* Credential.Service
+        yield* configure()
+        yield* install()
+
+        const { attempt } = yield* browserSignIn({ baseURL: `${litellm.origin}/v1` })
+        expect(yield* attemptStatus(attempt.attemptID)).toMatchObject({ status: "complete" })
+        expect((yield* credentials.list(integrationID))[0]?.value.metadata).toMatchObject({ baseURL: litellm.origin })
+        expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
+      }),
+    ),
+  )
+
+  it.live("renews the sign-in once before it expires and keeps the rotated refresh token", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* signInProxy
+        const credentials = yield* Credential.Service
+        const integrations = yield* Integration.Service
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin } } })
+        yield* install()
+        const { attempt } = yield* browserSignIn()
+        yield* attemptStatus(attempt.attemptID)
+        yield* expireSoon()
+
+        // Two callers at once, as a chat request and discovery can be: LiteLLM refuses a reused refresh token, so only
+        // one renewal may reach it.
+        const connection = yield* integrations.connection.active(integrationID)
+        if (!connection) throw new Error("Expected a connection")
+        const renewed = yield* Effect.all(
+          [integrations.connection.resolve(connection), integrations.connection.resolve(connection)],
+          { concurrency: "unbounded" },
+        )
+        expect(renewed.map((value) => (value?.type === "oauth" ? value.access : undefined))).toEqual([
+          "sk-cli-2",
+          "sk-cli-2",
+        ])
+        expect(litellm.state.tokenRequests.filter((form) => form.grant_type === "refresh_token")).toEqual([
+          {
+            grant_type: "refresh_token",
+            refresh_token: "llm_srefresh_1",
+            client_id: "llm_dcrc_test",
+            resource: litellm.origin,
+          },
+        ])
+        expect(litellm.state.refused).toEqual([])
+        expect((yield* credentials.list(integrationID))[0]?.value).toMatchObject({
+          access: "sk-cli-2",
+          refresh: "llm_srefresh_2",
+          metadata: { clientID: "llm_dcrc_test", teamID: "team-payments" },
+        })
+      }),
+    ),
+  )
+
+  it.effect("asks to sign in again when LiteLLM refuses the renewal, keeping the models it had", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* signInProxy
+        const integrations = yield* Integration.Service
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin } } })
+        yield* install()
+        const { attempt } = yield* browserSignIn()
+        yield* attemptStatus(attempt.attemptID)
+        yield* discoveredModel("claude-sonnet")
+
+        litellm.state.refusal = "the user is no longer a member of the team this grant was issued for"
+        yield* expireSoon()
+        // The next background refresh of the model list is the first to need the renewed token.
+        yield* TestClock.adjust("10 minutes")
+        const connection = yield* eventually(
+          integrations.get(integrationID).pipe(Effect.map((integration) => integration?.connections[0])),
+          (value) => value?.status !== undefined,
+        )
+        expect(connection?.status).toEqual({
+          status: "needs_auth",
+          message:
+            "LiteLLM refused to renew your sign-in (the user is no longer a member of the team this grant was issued for). Sign in with LiteLLM again.",
+        })
+        expect(yield* modelIDs).toEqual(["bare-custom", "claude-sonnet", "stub-chat"])
+      }),
+    ),
+  )
+
+  it.live("tells the user to connect with a key when the proxy predates browser sign-in", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* signInProxy
+        const integrations = yield* Integration.Service
+        litellm.state.discovery = false
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin } } })
+        yield* install()
+
+        const error = yield* integrations.oauth.connect({ integrationID, methodID }).pipe(Effect.flip)
+        expect(error.message).toBe(
+          "This LiteLLM proxy doesn't offer browser sign-in, which needs LiteLLM v1.99.0 or later. Connect with a LiteLLM API key instead.",
+        )
+        expect(litellm.state.registrations).toEqual([])
+      }),
+    ),
+  )
+
+  it.live("revokes the refresh token when the sign-in is removed", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* signInProxy
+        const credentials = yield* Credential.Service
+        const integrations = yield* Integration.Service
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin } } })
+        yield* install()
+        const { attempt } = yield* browserSignIn()
+        yield* attemptStatus(attempt.attemptID)
+
+        const [stored] = yield* credentials.list(integrationID)
+        if (!stored) throw new Error("Expected a credential")
+        yield* integrations.connection.remove(stored.id)
+        expect(litellm.state.revoked).toEqual([
+          { token: "llm_srefresh_1", token_type_hint: "refresh_token", client_id: "llm_dcrc_test" },
+        ])
+        expect(yield* credentials.list(integrationID)).toEqual([])
       }),
     ),
   )

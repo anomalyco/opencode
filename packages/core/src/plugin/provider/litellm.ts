@@ -1,24 +1,30 @@
+import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Form } from "@opencode/schema/form"
 import { Money } from "@opencode/schema/money"
-import { Effect, Option, Schema, Stream } from "effect"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Clock, Deferred, Effect, Exit, Option, Result, Schema, Stream } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import type { ServerResponse } from "node:http"
 import { App } from "../../app.js"
 import { Config } from "../../config.js"
+import { Credential } from "../../credential.js"
 import { Flag } from "../../flag.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
+import { OauthLoopback } from "../../oauth/loopback.js"
+import { OauthCallbackPage } from "../../oauth/page.js"
+import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
 import { foldSettings } from "./configured.js"
-import { activeCredential } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const providerID = Provider.ID.make("litellm")
 const integrationID = Integration.ID.make("litellm")
+const methodID = Integration.MethodID.make("browser")
 const modelPackage = "@opencode/ai/providers/openai-compatible"
 // LiteLLM's dashboard documents LITELLM_API_KEY; its own CLI and SDK read the LITELLM_PROXY_* names.
 const keyEnv = ["LITELLM_API_KEY", "LITELLM_PROXY_API_KEY"]
@@ -64,6 +70,68 @@ const decodeListed = Schema.decodeUnknownOption(
 )
 const List = Schema.Struct({ data: Schema.Array(Schema.Unknown) })
 
+// LiteLLM's browser sign-in (`lite login --pkce`), published at `/.well-known/litellm-cli-auth` since v1.99.0.
+const Contract = Schema.Struct({
+  contract_version: Schema.Literal(1),
+  issuer: Schema.String,
+  authorization_endpoint: Schema.String,
+  token_endpoint: Schema.String,
+  registration_endpoint: Schema.String,
+  revocation_endpoint: Schema.String,
+  resource: Schema.String,
+  code_challenge_methods_supported: Schema.Array(Schema.String),
+})
+const Registered = Schema.Struct({ client_id: Schema.NonEmptyString })
+const Tokens = Schema.Struct({
+  access_token: Schema.NonEmptyString,
+  expires_in: Schema.Number.check(Schema.isGreaterThan(0)),
+  refresh_token: Schema.NonEmptyString,
+  user_id: Schema.optional(Schema.NullOr(Schema.String)),
+  team_id: Schema.optional(Schema.NullOr(Schema.String)),
+})
+const decodeOAuthError = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      error: Schema.optional(Schema.String),
+      error_description: Schema.optional(Schema.String),
+      detail: Schema.optional(Schema.String),
+    }),
+  ),
+)
+// What renewing and revoking a sign-in need, kept on its credential.
+const SignIn = Schema.Struct({
+  baseURL: Schema.String,
+  clientID: Schema.String,
+  tokenEndpoint: Schema.String,
+  revocationEndpoint: Schema.String,
+  resource: Schema.String,
+  userID: Schema.optional(Schema.String),
+  teamID: Schema.optional(Schema.String),
+})
+type SignIn = typeof SignIn.Type
+const decodeSignIn = Schema.decodeUnknownOption(SignIn)
+const tooOld =
+  "This LiteLLM proxy doesn't offer browser sign-in, which needs LiteLLM v1.99.0 or later. Connect with a LiteLLM API key instead."
+
+/** An OAuth error LiteLLM answered with. */
+class Refusal extends Schema.TaggedError<Refusal>()("LiteLLM.Refusal", {
+  code: Schema.optional(Schema.String),
+  reason: Schema.String,
+}) {
+  override get message() {
+    return `LiteLLM refused the sign-in: ${this.reason}`
+  }
+}
+
+/** LiteLLM refused a renewal, so the sign-in is over until the user signs in again. */
+class RenewalRefused extends Schema.TaggedError<RenewalRefused>()("LiteLLM.RenewalRefused", {
+  reason: Schema.String,
+}) {
+  override get message() {
+    return `LiteLLM refused to renew your sign-in (${this.reason}). Sign in with LiteLLM again.`
+  }
+}
+
 type Discovered = {
   readonly id: string
   readonly claude: boolean
@@ -92,7 +160,8 @@ export const LiteLLMPlugin = define({
     const config = yield* Effect.serviceOption(Config.Service)
     const providers = yield* Provider.Service
     const cache = yield* SharedCache.Service
-    const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
+    const client = yield* HttpClient.HttpClient
+    const http = HttpClient.filterStatusOk(client)
     const readSettings = Effect.fnUntraced(function* () {
       return foldSettings(Option.isSome(config) ? yield* config.value.entries() : [], providerID, undefined)
     })
@@ -112,9 +181,27 @@ export const LiteLLMPlugin = define({
       active: ctx.integration.connection.active(integrationID),
       reload: ctx.provider.reload(),
       load: Effect.fn("LiteLLMPlugin.load")(function* (current, options) {
-        // The connection is the one requests use: a saved key first, then the integration's env variables, which
-        // include a configured provider's `env` list.
-        const { connection, credential } = yield* activeCredential(ctx, integrationID)
+        // The connection is the one requests use: a saved key or sign-in first, then the integration's env variables,
+        // which include a configured provider's `env` list. Resolving it renews a sign-in that is about to expire.
+        const connection = yield* ctx.integration.connection.active(integrationID)
+        const resolved = connection
+          ? yield* ctx.integration.connection.resolve(connection).pipe(Effect.result)
+          : Result.succeed(undefined)
+        const refused =
+          Result.isFailure(resolved) &&
+          resolved.failure instanceof Integration.AuthorizationError &&
+          resolved.failure.cause instanceof RenewalRefused
+            ? resolved.failure.cause
+            : undefined
+        if (connection)
+          yield* ctx.integration.connection.status({
+            integrationID,
+            connection,
+            status: refused ? { status: "needs_auth", message: refused.message } : undefined,
+          })
+        // Its requests will fail too, so the list stays as it was rather than showing an empty provider.
+        if (Result.isFailure(resolved)) return { connection, value: current, poll: true }
+        const credential = resolved.success
         const request = yield* requestAuth()
         // Config overlays the provider's settings after this plugin, so it also wins for discovery.
         const root = resolveRoot(
@@ -123,8 +210,15 @@ export const LiteLLMPlugin = define({
             baseURLEnv.map((name) => process.env[name]).find(Boolean),
         )
         if (!root) return { connection, value: undefined, poll: false }
-        const apiKey = credential?.type === "key" ? credential.key : request.apiKey
-        const key = `litellm:${IntegrationConnection.key(connection) ?? "settings"}:${fingerprint(apiKey)}:${fingerprint(JSON.stringify(request.headers))}:${root}`
+        const apiKey =
+          credential?.type === "key"
+            ? credential.key
+            : credential?.type === "oauth"
+              ? credential.access
+              : request.apiKey
+        // A sign-in's token changes on every renewal, but its connection names the same user and team.
+        const secret = credential?.type === "oauth" ? "sign-in" : fingerprint(apiKey)
+        const key = `litellm:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${root}`
         const previous = current?.key === key ? current : undefined
         const models = yield* cache
           .get({ key, ...options, load: fetchModels(http, root, { apiKey, headers: request.headers }, ctx.app) })
@@ -168,6 +262,26 @@ export const LiteLLMPlugin = define({
       editor.update(integrationID, (integration) => {
         integration.name = "LiteLLM"
       })
+      editor.method.update({
+        integrationID,
+        method: {
+          id: methodID,
+          type: "oauth",
+          label: "Sign in with LiteLLM",
+          form: preset ? undefined : Form.Fields.make([baseURLField]),
+        },
+        authorize: (answer) =>
+          signIn(
+            client,
+            ctx.app,
+            resolveRoot(configured.settings?.baseURL) ??
+              resolveRoot(answer.baseURL) ??
+              resolveRoot(baseURLEnv.map((name) => process.env[name]).find(Boolean)),
+          ),
+        refresh: (value) => renew(client, ctx.app, value),
+        revoke: (value) => revoke(client, ctx.app, value),
+        label: (value) => Option.getOrUndefined(decodeSignIn(value.metadata))?.userID,
+      } satisfies IntegrationOAuthMethodRegistration)
       editor.method.update({
         integrationID,
         method: {
@@ -283,9 +397,10 @@ function group(deployments: readonly Deployment[]): readonly Discovered[] {
               cost: {
                 input: price(first.input_cost_per_token),
                 output: price(first.output_cost_per_token),
+                // Without a cache price, cached tokens are priced as input so a cost is never understated.
                 cache: {
-                  read: price(first.cache_read_input_token_cost ?? 0),
-                  write: price(first.cache_creation_input_token_cost ?? 0),
+                  read: price(first.cache_read_input_token_cost ?? first.input_cost_per_token),
+                  write: price(first.cache_creation_input_token_cost ?? first.input_cost_per_token),
                 },
               },
             }
@@ -293,6 +408,244 @@ function group(deployments: readonly Deployment[]): readonly Discovered[] {
       },
     ]
   })
+}
+
+function signIn(http: HttpClient.HttpClient, app: App.Info, root: string | undefined) {
+  return Effect.gen(function* () {
+    if (!root) return yield* Effect.fail(new Error("Enter your LiteLLM proxy URL"))
+    const contract = yield* discoverSignIn(http, app, root)
+    const state = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")
+    const { verifier, challenge } = yield* OauthLoopback.pkce()
+    // `response` is the browser's pending callback request; a pasted redirect has none.
+    const callback = yield* Deferred.make<{ code: string; response?: ServerResponse }, Error>()
+    const { port } = yield* OauthLoopback.listenLoopback({
+      port: 0,
+      closeConnections: true,
+      handler: (request, response) => {
+        const url = new URL(request.url ?? "/", "http://127.0.0.1")
+        if (request.method !== "GET" || url.pathname !== "/callback") {
+          response.writeHead(404).end()
+          return
+        }
+        if (url.searchParams.get("state") !== state) {
+          response.writeHead(400, { "Content-Type": "text/html" }).end(OauthCallbackPage.error("Invalid OAuth state"))
+          return
+        }
+        const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
+        if (error) {
+          response
+            .writeHead(400, { "Content-Type": "text/html" })
+            .end(OauthCallbackPage.error(error, { provider: "LiteLLM" }))
+          Deferred.doneUnsafe(callback, Exit.fail(new Error(error)))
+          return
+        }
+        const code = url.searchParams.get("code")
+        if (!code) {
+          response.writeHead(400).end("Missing authorization code")
+          return
+        }
+        if (!Deferred.doneUnsafe(callback, Exit.succeed({ code, response })))
+          response.writeHead(409).end("OAuth callback already received")
+      },
+    })
+    const redirect = `http://127.0.0.1:${port}/callback`
+    const clientID = yield* post(http, app, contract.registration_endpoint, {
+      json: {
+        client_name: "opencode",
+        redirect_uris: [redirect],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+      },
+    }).pipe(
+      Effect.flatMap(HttpClientResponse.schemaBodyJson(Registered)),
+      Effect.map((registered) => registered.client_id),
+    )
+    return {
+      mode: "auto" as const,
+      url: `${contract.authorization_endpoint}?${new URLSearchParams({
+        response_type: "code",
+        client_id: clientID,
+        redirect_uri: redirect,
+        state,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        resource: contract.resource,
+      }).toString()}`,
+      instructions: "Sign in to LiteLLM in your browser and approve OpenCode. This window will close automatically.",
+      callback: Effect.gen(function* () {
+        const received = yield* Deferred.await(callback)
+        const respond = (error?: string) => OauthLoopback.answer(received.response, "LiteLLM", error)
+        return yield* tokens(
+          http,
+          app,
+          {
+            baseURL: root,
+            clientID,
+            tokenEndpoint: contract.token_endpoint,
+            revocationEndpoint: contract.revocation_endpoint,
+            resource: contract.resource,
+          },
+          {
+            grant_type: "authorization_code",
+            code: received.code,
+            redirect_uri: redirect,
+            client_id: clientID,
+            code_verifier: verifier,
+            resource: contract.resource,
+          },
+        ).pipe(
+          Effect.tap(() => respond()),
+          Effect.tapError((error) => respond(error.message)),
+          // Bun's server.closeAllConnections() leaves an unanswered callback response pending.
+          Effect.onInterrupt(() => Effect.sync(() => received.response?.destroy())),
+        )
+      }),
+      submit: OauthRedirect.submit({ state, callback, received: (code) => ({ code }) }),
+    }
+  })
+}
+
+// LiteLLM's own client checks the same: the document must be issued for the proxy it was read from, and every
+// endpoint must be on that origin, so a sign-in never sends a code or refresh token anywhere else.
+function discoverSignIn(http: HttpClient.HttpClient, app: App.Info, root: string) {
+  return HttpClient.filterStatusOk(http)
+    .execute(
+      HttpClientRequest.get(`${root}/.well-known/litellm-cli-auth`).pipe(
+        HttpClientRequest.acceptJson,
+        HttpClientRequest.setHeader("User-Agent", App.useragent(app)),
+      ),
+    )
+    .pipe(
+      Effect.flatMap(HttpClientResponse.schemaBodyJson(Contract)),
+      Effect.timeout("15 seconds"),
+      Effect.mapError(() => new Error(tooOld)),
+      Effect.flatMap((contract) => {
+        if (!contract.code_challenge_methods_supported.includes("S256"))
+          return Effect.fail(new Error("This LiteLLM proxy doesn't support PKCE S256 sign-in"))
+        if (resolveRoot(contract.issuer) !== root)
+          return Effect.fail(
+            new Error(`This LiteLLM proxy signs in at ${contract.issuer}. Set that as its URL, then sign in again.`),
+          )
+        const origin = new URL(root).origin
+        const foreign = [
+          contract.authorization_endpoint,
+          contract.token_endpoint,
+          contract.registration_endpoint,
+          contract.revocation_endpoint,
+          contract.resource,
+        ].filter((endpoint) => URL.parse(endpoint)?.origin !== origin)
+        if (foreign.length > 0)
+          return Effect.fail(new Error(`LiteLLM's sign-in names endpoints outside ${origin}: ${foreign.join(", ")}`))
+        return Effect.succeed(contract)
+      }),
+    )
+}
+
+function renew(http: HttpClient.HttpClient, app: App.Info, value: Credential.OAuth) {
+  return Effect.gen(function* () {
+    const sign = Option.getOrUndefined(decodeSignIn(value.metadata))
+    if (!sign) return yield* new RenewalRefused({ reason: "the sign-in is missing its LiteLLM details" })
+    return yield* tokens(http, app, sign, {
+      grant_type: "refresh_token",
+      refresh_token: value.refresh,
+      client_id: sign.clientID,
+      resource: sign.resource,
+    }).pipe(
+      // `invalid_grant` is final: a revoked, already used or expired refresh token, or a user no longer in the team.
+      // Anything else, such as a proxy that is briefly down, may pass.
+      Effect.mapError((error) =>
+        error instanceof Refusal && error.code === "invalid_grant"
+          ? new RenewalRefused({ reason: error.reason })
+          : error,
+      ),
+    )
+  })
+}
+
+// The access token is a LiteLLM key that runs out within its expiry on its own; revoking the refresh token stops it
+// from being renewed.
+function revoke(http: HttpClient.HttpClient, app: App.Info, value: Credential.OAuth) {
+  return Effect.gen(function* () {
+    const sign = Option.getOrUndefined(decodeSignIn(value.metadata))
+    if (!sign) return
+    yield* post(http, app, sign.revocationEndpoint, {
+      form: { token: value.refresh, token_type_hint: "refresh_token", client_id: sign.clientID },
+    })
+  }).pipe(
+    // Removal waits on this, so give up quickly.
+    Effect.timeout("5 seconds"),
+  )
+}
+
+// Exchanges a code or refresh token. A refresh token works once: LiteLLM refuses it after it rotates, so the new pair
+// is what the credential keeps.
+function tokens(
+  http: HttpClient.HttpClient,
+  app: App.Info,
+  sign: Omit<SignIn, "userID" | "teamID">,
+  form: Record<string, string>,
+) {
+  return post(http, app, sign.tokenEndpoint, { form }).pipe(
+    Effect.flatMap(HttpClientResponse.schemaBodyJson(Tokens)),
+    Effect.flatMap((token) =>
+      Clock.currentTimeMillis.pipe(
+        Effect.map((now) =>
+          Credential.OAuth.make({
+            type: "oauth",
+            methodID,
+            access: token.access_token,
+            refresh: token.refresh_token,
+            expires: now + token.expires_in * 1000,
+            metadata: {
+              ...sign,
+              ...(token.user_id ? { userID: token.user_id } : {}),
+              ...(token.team_id ? { teamID: token.team_id } : {}),
+            } satisfies SignIn,
+          }),
+        ),
+      ),
+    ),
+  )
+}
+
+// Posts without following redirects, as LiteLLM's client does: a 307 or 308 would replay the code, verifier or refresh
+// token to wherever it points.
+function post(
+  http: HttpClient.HttpClient,
+  app: App.Info,
+  url: string,
+  body: { readonly json: unknown } | { readonly form: Record<string, string> },
+) {
+  const request = HttpClientRequest.post(url).pipe(
+    HttpClientRequest.acceptJson,
+    HttpClientRequest.setHeader("User-Agent", App.useragent(app)),
+  )
+  return (
+    "json" in body
+      ? HttpClientRequest.bodyJson(request, body.json)
+      : Effect.succeed(HttpClientRequest.bodyUrlParams(request, body.form))
+  ).pipe(
+    Effect.flatMap(http.execute),
+    Effect.flatMap((response) =>
+      response.status >= 200 && response.status < 300
+        ? Effect.succeed(response)
+        : response.text.pipe(
+            Effect.orElseSucceed(() => ""),
+            Effect.flatMap((text) => {
+              const detail = Option.getOrUndefined(decodeOAuthError(text))
+              return Effect.fail(
+                new Refusal({
+                  code: detail?.error,
+                  reason: detail?.error_description ?? detail?.detail ?? detail?.error ?? `HTTP ${response.status}`,
+                }),
+              )
+            }),
+          ),
+    ),
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+    Effect.timeout("15 seconds"),
+  )
 }
 
 function least(values: readonly (number | null | undefined)[]) {
