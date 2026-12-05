@@ -136,6 +136,35 @@ export const BucketMeta = Schema.Struct({
 }).annotate({ identifier: "SessionContextUsage.BucketMeta" })
 export type BucketMeta = typeof BucketMeta.Type
 
+export const ItemRef = Schema.Struct({
+  kind: Schema.Literals([
+    "system_base",
+    "tools",
+    "instruction",
+    "instruction_agent",
+    "instruction_mcp",
+    "instruction_skill",
+    "instruction_codemode",
+    "instruction_reference",
+    "message",
+    "user_skill",
+    "assistant_text",
+    "reasoning",
+    "tool",
+    "compaction_summary",
+    "compaction_kept",
+    "compaction_recent",
+    "compaction_native",
+  ]),
+  messageID: SessionMessage.ID.pipe(optional),
+  partID: Schema.String.pipe(optional),
+  toolName: Schema.String.pipe(optional),
+  source: Schema.String.pipe(optional),
+  index: NonNegativeInt.pipe(optional),
+  name: Schema.String.pipe(optional),
+}).annotate({ identifier: "SessionContextUsage.ItemRef" })
+export type ItemRef = typeof ItemRef.Type
+
 export const BucketItem = Schema.Struct({
   id: Schema.String,
   label: Schema.String,
@@ -144,6 +173,7 @@ export const BucketItem = Schema.Struct({
   inTok: NonNegativeInt.pipe(optional),
   outTok: NonNegativeInt.pipe(optional),
   step: NonNegativeInt.pipe(optional),
+  ref: ItemRef.pipe(optional),
 }).annotate({ identifier: "SessionContextUsage.BucketItem" })
 export type BucketItem = typeof BucketItem.Type
 
@@ -189,3 +219,42 @@ export const Info = Schema.Struct({
   steps: Schema.Array(Step),
 }).annotate({ identifier: "SessionContextUsage.Info" })
 export type Info = typeof Info.Type
+
+export const RawSlot = Schema.Literals(["system", "tools", "messages"]).annotate({
+  identifier: "SessionContextUsage.RawSlot",
+})
+export type RawSlot = typeof RawSlot.Type
+
+export const RawRole = Schema.Literals(["system", "tools", "user", "assistant", "tool"]).annotate({
+  identifier: "SessionContextUsage.RawRole",
+})
+export type RawRole = typeof RawRole.Type
+
+export const RawPart = Schema.Struct({
+  index: NonNegativeInt,
+  slot: RawSlot,
+  wire: Schema.String,
+  role: RawRole,
+  category: BucketID,
+  title: Schema.String,
+  chars: NonNegativeInt,
+  tokens: NonNegativeInt,
+  offsetTokens: NonNegativeInt,
+  meta: Schema.String.pipe(optional),
+  ref: ItemRef.pipe(optional),
+  text: Schema.String.pipe(optional),
+}).annotate({ identifier: "SessionContextUsage.RawPart" })
+export type RawPart = typeof RawPart.Type
+
+export const RawInfo = Schema.Struct({
+  sessionID: Session.ID,
+  throughSeq: NonNegativeInt,
+  source: PromptSource,
+  model: Model.Ref.pipe(optional),
+  measuredPrompt: NonNegativeInt,
+  messageCount: NonNegativeInt,
+  totalChars: NonNegativeInt,
+  totalEstimatedTokens: NonNegativeInt,
+  parts: Schema.Array(RawPart),
+}).annotate({ identifier: "SessionContextUsage.RawInfo" })
+export type RawInfo = typeof RawInfo.Type

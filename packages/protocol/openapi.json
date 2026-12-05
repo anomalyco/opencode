@@ -3241,6 +3241,84 @@
         "summary": "Get session context usage"
       }
     },
+    "/api/experimental/session/{sessionID}/context/raw": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.contextRaw",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "includePrompt",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false,
+            "description": "When true, embed verbatim text on system and tools parts only (message bodies stay lazy). Defaults to false."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SessionContextUsage.RawInfo"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Return a lightweight wire-ordered index of system prompt slices, tool definitions, and active epoch messages.",
+        "summary": "Get ordered raw session context index"
+      }
+    },
     "/api/session/{sessionID}/context": {
       "get": {
         "tags": ["session"],
@@ -28796,6 +28874,9 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
+          },
+          "ref": {
+            "$ref": "#/components/schemas/SessionContextUsage.ItemRef"
           }
         },
         "required": ["id", "label", "tokens"],
@@ -28968,6 +29049,55 @@
         ],
         "additionalProperties": false
       },
+      "SessionContextUsage.ItemRef": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "system_base",
+              "tools",
+              "instruction",
+              "instruction_agent",
+              "instruction_mcp",
+              "instruction_skill",
+              "instruction_codemode",
+              "instruction_reference",
+              "message",
+              "user_skill",
+              "assistant_text",
+              "reasoning",
+              "tool",
+              "compaction_summary",
+              "compaction_kept",
+              "compaction_recent",
+              "compaction_native"
+            ]
+          },
+          "messageID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "partID": {
+            "type": "string"
+          },
+          "toolName": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": ["kind"],
+        "additionalProperties": false
+      },
       "SessionContextUsage.Measurement": {
         "type": "string",
         "enum": ["provider", "delta", "estimated"]
@@ -29115,6 +29245,121 @@
       "SessionContextUsage.PromptSource": {
         "type": "string",
         "enum": ["live", "estimated"]
+      },
+      "SessionContextUsage.RawInfo": {
+        "type": "object",
+        "properties": {
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "throughSeq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "source": {
+            "$ref": "#/components/schemas/SessionContextUsage.PromptSource"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          },
+          "measuredPrompt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "messageCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "totalChars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "totalEstimatedTokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionContextUsage.RawPart"
+            }
+          }
+        },
+        "required": [
+          "sessionID",
+          "throughSeq",
+          "source",
+          "measuredPrompt",
+          "messageCount",
+          "totalChars",
+          "totalEstimatedTokens",
+          "parts"
+        ],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.RawPart": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "slot": {
+            "$ref": "#/components/schemas/SessionContextUsage.RawSlot"
+          },
+          "wire": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/SessionContextUsage.RawRole"
+          },
+          "category": {
+            "$ref": "#/components/schemas/SessionContextUsage.BucketID"
+          },
+          "title": {
+            "type": "string"
+          },
+          "chars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "offsetTokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "meta": {
+            "type": "string"
+          },
+          "ref": {
+            "$ref": "#/components/schemas/SessionContextUsage.ItemRef"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": ["index", "slot", "wire", "role", "category", "title", "chars", "tokens", "offsetTokens"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.RawRole": {
+        "type": "string",
+        "enum": ["system", "tools", "user", "assistant", "tool"]
+      },
+      "SessionContextUsage.RawSlot": {
+        "type": "string",
+        "enum": ["system", "tools", "messages"]
       },
       "SessionContextUsage.Reconcile": {
         "anyOf": [

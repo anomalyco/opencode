@@ -603,6 +603,26 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
+      HttpApiEndpoint.get("session.contextRaw", "/api/experimental/session/:sessionID/context/raw", {
+        params: { sessionID: Session.ID },
+        query: Schema.Struct({
+          includePrompt: BooleanFromString.pipe(Schema.optional).annotateKey({
+            description:
+              "When true, embed verbatim text on system and tools parts only (message bodies stay lazy). Defaults to false.",
+          }),
+        }),
+        success: Schema.Struct({ data: SessionContextUsage.RawInfo }),
+        error: SessionNotFoundError,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.contextRaw",
+          summary: "Get ordered raw session context index",
+          description:
+            "Experimental: may change without compatibility guarantees. Return a lightweight wire-ordered index of system prompt slices, tool definitions, and active epoch messages.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.get("session.context", "/api/session/:sessionID/context", {
         params: { sessionID: Session.ID },
         success: Schema.Struct({ data: Schema.Array(PublicSessionMessage) }),

@@ -600,6 +600,15 @@ export type ExperimentalSessionContextUsageOperation<E = never> = (
   input: ExperimentalSessionContextUsageInput,
 ) => Effect.Effect<ExperimentalSessionContextUsageOutput, E>
 
+export type ExperimentalSessionContextRawInput = {
+  readonly sessionID: Session.ID
+  readonly includePrompt?: boolean | undefined
+}
+export type ExperimentalSessionContextRawOutput = SessionContextUsage.RawInfo
+export type ExperimentalSessionContextRawOperation<E = never> = (
+  input: ExperimentalSessionContextRawInput,
+) => Effect.Effect<ExperimentalSessionContextRawOutput, E>
+
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: Session.ID }
 export type ExperimentalSessionInstructionsEntryListOutput = ReadonlyArray<InstructionEntry.Info>
 export type ExperimentalSessionInstructionsEntryListOperation<E = never> = (
@@ -1476,6 +1485,7 @@ export interface ExperimentalSessionApi<E = never> {
   readonly skill: ExperimentalSessionSkillOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly contextUsage: ExperimentalSessionContextUsageOperation<E>
+  readonly contextRaw: ExperimentalSessionContextRawOperation<E>
   readonly instructions: {
     readonly entry: {
       readonly list: ExperimentalSessionInstructionsEntryListOperation<E>

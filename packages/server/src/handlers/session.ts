@@ -540,6 +540,27 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
+        "session.contextRaw",
+        Effect.fnUntraced(function* (ctx) {
+          const info = yield* requireSession(ctx.params.sessionID)
+          const read = SessionContextUsage.raw({
+            sessionID: ctx.params.sessionID,
+            includePrompt: ctx.query.includePrompt,
+          }).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+          if (instances.live && !(yield* instances.live(info))) return { data: yield* read }
+          return {
+            data: yield* read.pipe(
+              instances.provide(info),
+              Effect.catchIf(
+                (error): error is FileSystem.DirectoryNotFoundError =>
+                  error instanceof FileSystem.DirectoryNotFoundError,
+                () => read,
+              ),
+            ),
+          }
+        }),
+      )
+      .handle(
         "session.context",
         Effect.fnUntraced(function* (ctx) {
           return {
