@@ -548,6 +548,35 @@ describe("AntigravitySession", () => {
     }),
   )
 
+  it.effect("stops the CLI after a released refresh unless a turn is using it", () =>
+    Effect.promise(async () => {
+      const idle = sessions()
+      await idle.session.refresh({ release: true })
+      expect(idle.clis[0].calls).toEqual(["new cli1-s1", "close cli1-s1", "exit"])
+      await idle.session.run(turn("ses_a"), () => {}, signal)
+      expect(idle.clis.length).toBe(2)
+
+      const busy = sessions()
+      await busy.session.run(turn("ses_a"), () => {}, signal)
+      await busy.session.refresh({ release: true })
+      expect(busy.clis[0].calls).toEqual(["new cli1-s1", "prompt cli1-s1", "new cli1-s2", "close cli1-s2"])
+
+      const exits: string[] = []
+      const signedOut = AntigravitySession.make({
+        directory: "/repo",
+        connect: async () => ({
+          ...fakeCLI(1, undefined).connection,
+          newSession: async () => {
+            throw new Error("Authentication required")
+          },
+          close: async () => void exits.push("exit"),
+        }),
+      })
+      await expect(signedOut.refresh({ release: true })).rejects.toThrow("Authentication required")
+      expect(exits).toEqual(["exit"])
+    }),
+  )
+
   it.effect("reports a changed model list once", () =>
     Effect.promise(async () => {
       const reported: number[] = []

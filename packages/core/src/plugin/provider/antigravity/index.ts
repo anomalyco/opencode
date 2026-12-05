@@ -61,10 +61,11 @@ export const make = define({
       Effect.forkScoped({ startImmediately: true }),
     )
 
-    // With a cached model list the CLI waits for the first turn. Without one it is asked now, and only
-    // when it is installed, so a machine without it logs nothing.
-    if (known.length > 0 || !which("agy")) return
-    yield* Effect.tryPromise(() => session.refresh()).pipe(
+    // The CLI is asked for the models at every start, since the cached list goes stale when its account
+    // changes, and a model missing from it could never start the turn that would update it. Only when
+    // it is installed, so a machine without it logs nothing.
+    if (!which("agy")) return
+    yield* Effect.tryPromise(() => session.refresh({ release: true })).pipe(
       Effect.catch((error) => Effect.logWarning("Antigravity: could not list the models", error)),
       Effect.forkScoped,
     )

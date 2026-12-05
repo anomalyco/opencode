@@ -12,7 +12,8 @@ import { AntigravityCatalog } from "./catalog.js"
  */
 export interface Interface {
   readonly groups: () => readonly AntigravityCatalog.Group[]
-  readonly refresh: () => Promise<readonly AntigravityCatalog.Group[]>
+  /** Asks the CLI for its models. With release, a CLI no turn is using is stopped afterwards. */
+  readonly refresh: (options?: { readonly release?: boolean }) => Promise<readonly AntigravityCatalog.Group[]>
   readonly run: (
     request: Request,
     onUpdate: (update: AntigravityACP.Update) => void,
@@ -111,10 +112,13 @@ export const make = (options: Options): Interface => {
   const conversations = new Map<string, Promise<Conversation>>()
   // Who a CLI conversation runs for, so its permission requests are checked against the right rules.
   const owners = new Map<string, Owner>()
+  // Whether a turn has run on the current CLI, so a refresh does not stop a CLI that is in use.
+  let used = false
 
   const forget = (stale: Promise<Connection>) => {
     if (client !== stale) return
     client = undefined
+    used = false
     conversations.clear()
     owners.clear()
   }
@@ -188,13 +192,23 @@ export const make = (options: Options): Interface => {
 
   return {
     groups: () => groups,
-    refresh: async () => {
-      const connection = await ensure()
-      const session = await open(connection)
-      await connection.closeSession(session.sessionId).catch(() => {})
-      return groups
+    refresh: async (refreshOptions) => {
+      const started = ensure()
+      const connection = await started
+      try {
+        const session = await open(connection)
+        await connection.closeSession(session.sessionId).catch(() => {})
+        return groups
+      } finally {
+        // Also after a failure, such as a signed-out CLI, so it is not left running.
+        if (refreshOptions?.release && !used && client === started) {
+          forget(started)
+          await connection.close()
+        }
+      }
     },
     run: async (request, onUpdate, signal) => {
+      used = true
       const connection = await ensure()
       const sessionID = request.sessionID
       if (sessionID === undefined || (request.kind !== undefined && request.kind !== "primary")) {

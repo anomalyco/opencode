@@ -58,8 +58,8 @@ is deleted. Requests outside a session's conversation, such as titles, run in a 
 turn. Before each turn the CLI session is switched to the model and effort level the user picked. If the CLI exits, the
 next turn starts a new one.
 
-The model list is kept between starts. With a kept list the CLI is not started until the first turn; without one it is
-asked for the list at startup, and only when `agy` is on `PATH`.
+The model list is kept between starts, and the CLI is asked for it again at every start when `agy` is on `PATH`, since a
+kept list goes stale when the CLI's account changes. A CLI started only for that is stopped once it has answered.
 
 ## Tools
 
