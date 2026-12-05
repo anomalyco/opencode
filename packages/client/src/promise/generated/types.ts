@@ -183,6 +183,7 @@ export type SessionContextUsageBucketID =
   | "agents"
   | "media"
   | "compaction"
+  | "notices"
   | "skills"
   | "agents_global"
   | "agents_local"

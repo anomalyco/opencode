@@ -1,7 +1,7 @@
 export * as SessionContextUsage from "./context-usage.js"
 
 import { ReasoningEfforts, type ContentPart, type Message } from "@opencode/ai/effect"
-import { and, asc, eq, gte, inArray, lt, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
 import type { Entry } from "@opencode/schema/config"
 import { Provider } from "@opencode/schema/provider"
@@ -43,7 +43,6 @@ import {
   BlobRefTable,
   BlobTable,
   InstructionBlobTable,
-  InstructionEntryTable,
   InstructionStateTable,
   SessionMessageTable,
   SessionPartTable,
@@ -139,6 +138,7 @@ const BUCKET_ORDER: ReadonlyArray<BucketID> = [
   "agents",
   "media",
   "compaction",
+  "notices",
   "skills",
   "agents_global",
   "agents_local",
@@ -194,7 +194,6 @@ export const get = Effect.fn("SessionContextUsage.get")(function* (
       instThroughSeq: sql<
         number | null
       >`(SELECT through_seq FROM ${InstructionStateTable} WHERE session_id = ${input.sessionID})`,
-      entryCount: sql<number>`(SELECT count(*) FROM ${InstructionEntryTable} WHERE session_id = ${input.sessionID} AND removed = 0)`,
     })
     .from(SessionTable)
     .where(eq(SessionTable.id, input.sessionID))
@@ -217,7 +216,6 @@ export const get = Effect.fn("SessionContextUsage.get")(function* (
     header.tokensCacheRead,
     header.tokensCacheWrite,
     header.instThroughSeq ?? -1,
-    header.entryCount,
   ].join(":")
 
   const lru = getCache(db)
@@ -464,26 +462,60 @@ const compute = Effect.fnUntraced(function* (
   throughSeq: number,
   rawSessionModel: { readonly id: string; readonly providerID: string; readonly variant?: string } | null,
 ): Effect.fn.Return<CachedUsage> {
-  const compactionRow = yield* db
-    .select({
-      count: sql<number>`count(*)`,
-      latestSeq: sql<number | null>`max(${SessionMessageTable.seq})`,
-    })
-    .from(SessionMessageTable)
-    .where(
-      and(
-        eq(SessionMessageTable.session_id, sessionID),
-        eq(SessionMessageTable.type, "compaction"),
-        sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
-      ),
-    )
-    .get()
-    .pipe(Effect.orDie)
+  const [completedCompactions, lastAssistantRow] = yield* Effect.all(
+    [
+      db
+        .select({
+          seq: SessionMessageTable.seq,
+          data: SessionMessageTable.data,
+        })
+        .from(SessionMessageTable)
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, sessionID),
+            eq(SessionMessageTable.type, "compaction"),
+            sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
+          ),
+        )
+        .orderBy(desc(SessionMessageTable.seq))
+        .all()
+        .pipe(Effect.orDie),
+      db
+        .select({ model: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.model')` })
+        .from(SessionMessageTable)
+        .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "assistant")))
+        .orderBy(desc(SessionMessageTable.seq))
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie),
+    ],
+    { concurrency: "unbounded" },
+  )
 
-  const compactionCount = nonNegInt(compactionRow?.count)
-  const startSeq = compactionCount > 0 ? nonNegInt(compactionRow?.latestSeq) : 0
+  const sessionModelRef = rawSessionModel ? toModelRef(rawSessionModel) : undefined
+  const targetModelRef = parseJsonModelRef(lastAssistantRow?.model) ?? sessionModelRef
+  const compactionCount = completedCompactions.length
 
-  const [messages, parts, blobRows, instructionState, instructionEntries] = yield* Effect.all(
+  // Match history.ts: a native provider checkpoint only bounds history when replayable on the target model.
+  // When skipped, record its seq so system messages before it (retired by its epoch advance) are excluded.
+  let startSeq = 0
+  let latestNativeSeq: number | undefined
+  for (const row of completedCompactions) {
+    if (!isRecord(row.data)) continue
+    const upgraded = SessionLegacy.message("compaction", row.data)
+    const native = isRecord(upgraded.native) ? upgraded.native : undefined
+    if (native?.messages === undefined) {
+      startSeq = row.seq
+      break
+    }
+    if (latestNativeSeq === undefined || row.seq > latestNativeSeq) latestNativeSeq = row.seq
+    if (isReplayableNativeCompaction(upgraded, targetModelRef)) {
+      startSeq = row.seq
+      break
+    }
+  }
+
+  const [messages, parts, blobRows, instructionState] = yield* Effect.all(
     [
       db
         .select({
@@ -546,15 +578,6 @@ const compute = Effect.fnUntraced(function* (
         .where(eq(InstructionStateTable.session_id, sessionID))
         .get()
         .pipe(Effect.orDie),
-      db
-        .select({
-          key: InstructionEntryTable.key,
-          len: sql<number | null>`length(${InstructionEntryTable.value})`,
-        })
-        .from(InstructionEntryTable)
-        .where(and(eq(InstructionEntryTable.session_id, sessionID), eq(InstructionEntryTable.removed, false)))
-        .all()
-        .pipe(Effect.orDie),
     ],
     { concurrency: "unbounded" },
   )
@@ -566,9 +589,9 @@ const compute = Effect.fnUntraced(function* (
     : new Map<string, Schema.Json | null>()
 
   const home = process.env.USERPROFILE || process.env.HOME || ""
-  const activeModelRef = findLastAssistantModel(messages) ?? (rawSessionModel ? toModelRef(rawSessionModel) : undefined)
+  const activeModelRef = findLastAssistantModel(messages) ?? targetModelRef
   const buckets = createBuckets()
-  const baseline = applyInstructionBaseline(buckets, initialValues, instructionBlobs, instructionEntries, home)
+  const baseline = applyInstructionBaseline(buckets, initialValues, instructionBlobs, home)
 
   const partsByMsg = new Map<SessionMessage.ID, unknown[]>()
   for (const part of parts) {
@@ -611,6 +634,7 @@ const compute = Effect.fnUntraced(function* (
   let pendIn: PendingEntry[] = []
   let pendRsnItems: Array<{ readonly chars: number; readonly est: number }> = []
   let pendImgs = 0
+  let pendPdfs = 0
   let pendImgLabel = ""
 
   let prevPrompt: number | undefined
@@ -619,7 +643,7 @@ const compute = Effect.fnUntraced(function* (
   let prevModelKey = ""
   let prevModelRef: Model.Ref | undefined
   let prevWasUser = false
-  let afterCompactFlag = compactionCount > 0
+  let afterCompactFlag = startSeq > 0
   let lastUsage: LastUsage | undefined
   let execSeq = 0
   let totIn = 0
@@ -633,10 +657,9 @@ const compute = Effect.fnUntraced(function* (
   let gidSeq = 0
   const nextGid = (cat: BucketID) => `${cat}-${++gidSeq}`
 
-  const subtractReasoning = (amount: number) => {
-    const bucket = buckets.reasoning
+  const subtractBucket = (bucket: MutableBucket, amount: number, order: "newest" | "oldest") => {
     const remove = Math.min(bucket.est, Math.max(0, Math.round(amount)))
-    if (remove <= 0) return
+    if (remove <= 0) return 0
     bucket.est -= remove
     const fromEst = Math.min(bucket.estOnlyTok, remove)
     bucket.estOnlyTok -= fromEst
@@ -644,9 +667,50 @@ const compute = Effect.fnUntraced(function* (
     const fromDelta = Math.min(bucket.deltaTok, rem)
     bucket.deltaTok -= fromDelta
     bucket.provTok = Math.max(0, bucket.provTok - (rem - fromDelta))
+    pruneBucketItems(bucket, remove, order)
+    return remove
+  }
+
+  const subtractReasoning = (amount: number) => {
+    subtractBucket(buckets.reasoning, amount, "newest")
+  }
+
+  const subtractMedia = (amount: number) => {
+    const removed = subtractBucket(buckets.media, amount, "oldest")
+    if (removed > 0) mediaMeasuredTok = Math.max(0, mediaMeasuredTok - removed)
+  }
+
+  const rescalePriorBuckets = (ratio: number) => {
+    for (const id of BUCKET_ORDER) {
+      const bucket = buckets[id]
+      if (bucket.est <= 0) continue
+      const nextEst = Math.max(0, Math.round(bucket.est * ratio))
+      const nextProv = Math.round(bucket.provTok * ratio)
+      const nextDelta = Math.round(bucket.deltaTok * ratio)
+      bucket.est = nextEst
+      bucket.provTok = Math.min(nextEst, nextProv)
+      bucket.deltaTok = Math.min(Math.max(0, nextEst - bucket.provTok), nextDelta)
+      bucket.estOnlyTok = Math.max(0, nextEst - bucket.provTok - bucket.deltaTok)
+      bucket.items = bucket.items
+        .map((item) => {
+          const tokens = Math.round(item.tokens * ratio)
+          return {
+            ...item,
+            tokens,
+            ...(item.inTok === undefined ? {} : { inTok: Math.round(item.inTok * ratio) }),
+            ...(item.outTok === undefined ? {} : { outTok: Math.round(item.outTok * ratio) }),
+          }
+        })
+        .filter((item) => item.tokens > 0)
+      if (bucket.est === 0) bucket.count = 0
+    }
+    codeInTok = Math.round(codeInTok * ratio)
+    codeOutTok = Math.round(codeOutTok * ratio)
+    mediaMeasuredTok = Math.round(mediaMeasuredTok * ratio)
   }
 
   const commitPending = (
+    prompt: number,
     delta: number,
     isFirst: boolean,
     afterUser: boolean,
@@ -669,14 +733,25 @@ const compute = Effect.fnUntraced(function* (
       if (delta < 0 && buckets.reasoning.est > 0) {
         subtractReasoning(-delta + prevOutTok + inEst)
       }
+      // Rebase prior bucket totals to the new model's tokenizer before attributing the new step.
+      const curSum = BUCKET_ORDER.reduce((sum, id) => sum + Math.max(0, buckets[id].est), 0)
+      const targetPrior = Math.max(0, prompt - outEst - inEst)
+      if (curSum > 0 && targetPrior > 0) {
+        const ratio = Math.max(0.45, Math.min(2.2, targetPrior / curSum))
+        if (Math.abs(ratio - 1) > 0.02) rescalePriorBuckets(ratio)
+      }
       turnRsnLive = 0
+      calChars = 0
+      calToks = 0
     } else if (delta < 0) {
-      // Provider shrank context (typically stripped prior turn reasoning signatures across a user turn).
+      // Provider shrank context (turn reasoning drop across user turn, or mid-turn boundImages eviction).
       const drop = -delta
       if (afterUser && turnRsnLive > 0) {
         reasoningDroppedOnTurn = true
         subtractReasoning(Math.min(turnRsnLive, drop + prevOutTok + inEst))
         turnRsnLive = 0
+      } else if (!afterUser && drop >= 800 && buckets.media.est > 0) {
+        subtractMedia(drop + prevOutTok + inEst)
       }
       if (prevOutTok > 0 && pendOut.length > 0) {
         outAlloc = distribute(pendOut, prevOutTok)
@@ -737,7 +812,8 @@ const compute = Effect.fnUntraced(function* (
         if (pendIn.length > 0) inAlloc = distribute(pendIn, textUse)
         const imgCand = remForInAndImg - textUse
         const perImg = imgCand / pendImgs
-        if (perImg >= 120 && perImg <= 6000 && textUse <= Math.max(3000, imgCand * 3.0)) {
+        const maxMediaTok = (pendImgs - pendPdfs) * 6_000 + pendPdfs * 60_000
+        if (perImg >= 120 && imgCand <= maxMediaTok && textUse <= Math.max(4200, imgCand * 3.5)) {
           imgAdd = imgCand
           mediaMeasuredTok += imgAdd
           mediaMeasuredCount += pendImgs
@@ -816,11 +892,16 @@ const compute = Effect.fnUntraced(function* (
       addBucketTokens(buckets.media, imgAdd, "delta")
       buckets.media.count += pendImgs
       const perImg = Math.round(imgAdd / pendImgs)
-      const label = pendImgLabel || `${pendImgs} ${pendImgs === 1 ? "image" : "images"}`
+      const allPdf = pendPdfs > 0 && pendPdfs === pendImgs
+      const label =
+        pendImgLabel ||
+        (allPdf
+          ? `${pendPdfs} ${pendPdfs === 1 ? "PDF" : "PDFs"}`
+          : `${pendImgs} ${pendImgs === 1 ? "image" : "images"}`)
       buckets.media.items.push({
         id: `img-s-${stepIndex}`,
         label,
-        detail: `~${perImg} tok/img`,
+        detail: allPdf ? `~${perImg} tok/pdf` : `~${perImg} tok/img`,
         tokens: imgAdd,
         outTok: imgAdd,
         step: stepIndex,
@@ -832,6 +913,7 @@ const compute = Effect.fnUntraced(function* (
     pendIn = []
     pendRsnItems = []
     pendImgs = 0
+    pendPdfs = 0
     pendImgLabel = ""
     return stepItems
   }
@@ -891,6 +973,7 @@ const compute = Effect.fnUntraced(function* (
         msgMediaCount += 1
         msgMediaBytes += decodedBytes
         pendImgs += 1
+        if (mime.toLowerCase() === "application/pdf") pendPdfs += 1
         if (!pendImgLabel && name) pendImgLabel = shortPath(name)
       }
       continue
@@ -902,8 +985,8 @@ const compute = Effect.fnUntraced(function* (
       if (directory.length > 0) {
         const notice = `The working directory has been changed to ${directory}.`
         pendIn.push({
-          gid: nextGid("baseline"),
-          cat: "baseline",
+          gid: nextGid("notices"),
+          cat: "notices",
           label: `cwd: ${shortPath(directory) || directory}`.slice(0, 44),
           detail: "location switched",
           chars: notice.length,
@@ -917,8 +1000,8 @@ const compute = Effect.fnUntraced(function* (
       const entry = classifyModelSwitched(data, activeModelRef)
       if (entry) {
         pendIn.push({
-          gid: nextGid("baseline"),
-          cat: "baseline",
+          gid: nextGid("notices"),
+          cat: "notices",
           ...entry,
         })
       }
@@ -942,7 +1025,8 @@ const compute = Effect.fnUntraced(function* (
     }
 
     if (message.type === "system") {
-      // Instruction updates before instruction_state.epoch_start are already folded into the baseline (history.ts).
+      // Retired system updates before a skipped native checkpoint or instruction epoch are folded into baseline (history.ts).
+      if (latestNativeSeq !== undefined && message.seq < latestNativeSeq) continue
       const metadata = isRecord(data.metadata) ? data.metadata : undefined
       if (
         metadata?.notice === "instructions" &&
@@ -953,7 +1037,7 @@ const compute = Effect.fnUntraced(function* (
       }
       const rawText = readString(data.text)
       if (rawText.length === 0) continue
-      const spans = classifySystemUpdate(rawText, readString(data.description), metadata, home, {
+      const spans = routeSystemUpdate(rawText, readString(data.description), metadata, home, {
         nextCm: () => ++cmUpdateCount,
         nextMcp: () => ++mcpUpdateCount,
       })
@@ -973,15 +1057,16 @@ const compute = Effect.fnUntraced(function* (
     if (message.type === "synthetic") {
       const text = readString(data.text)
       if (text.length > 0) {
-        const classified = classifySynthetic(data, text)
-        pendIn.push({
-          gid: nextGid(classified.cat),
-          cat: classified.cat,
-          label: classified.label,
-          detail: classified.detail,
-          chars: text.length,
-          est: classified.est,
-        })
+        for (const classified of classifySynthetic(data, text, home)) {
+          pendIn.push({
+            gid: nextGid(classified.cat),
+            cat: classified.cat,
+            label: classified.label,
+            detail: classified.detail,
+            chars: classified.chars,
+            est: classified.est,
+          })
+        }
       }
       continue
     }
@@ -1007,7 +1092,13 @@ const compute = Effect.fnUntraced(function* (
 
     if (message.type === "compaction") {
       if (data.status !== "completed") continue
-      const entries = yield* loadCompactionEntries(db, sessionID, message.id, message.seq, data)
+      const upgraded = SessionLegacy.message("compaction", data)
+      const native = isRecord(upgraded.native) ? upgraded.native : undefined
+      if (native?.messages !== undefined && !isReplayableNativeCompaction(upgraded, activeModelRef)) {
+        // Skipped native checkpoints are not replayed when switching models (history.ts).
+        continue
+      }
+      const entries = yield* loadCompactionEntries(db, sessionID, message.id, message.seq, upgraded)
       for (const entry of entries) {
         pendIn.push({
           gid: nextGid("compaction"),
@@ -1039,7 +1130,7 @@ const compute = Effect.fnUntraced(function* (
         const delta = isFirst ? prompt : prompt - prevPrompt
         const modelSwitched = prevModelKey !== "" && modelKey !== "" && modelKey !== prevModelKey
         const stepIdx = steps.length + 1
-        const stepItems = commitPending(delta, isFirst, prevWasUser, modelSwitched, stepIdx)
+        const stepItems = commitPending(prompt, delta, isFirst, prevWasUser, modelSwitched, stepIdx)
         const primaryCat = pickPrimaryCategory(stepItems, isFirst)
         const topItem = stepItems.toSorted((a, b) => b.tokens - a.tokens)[0]
         const rawLabel = isFirst ? "initial request" : (topItem?.label ?? (prevWasUser ? "user turn" : "continuation"))
@@ -1111,6 +1202,7 @@ const compute = Effect.fnUntraced(function* (
 
       let outChars = 0
       let partImgs = 0
+      let partPdfs = 0
       const contentItems = Array.isArray(state.content) ? state.content : []
       for (const content of contentItems) {
         if (!isRecord(content)) continue
@@ -1119,12 +1211,16 @@ const compute = Effect.fnUntraced(function* (
           continue
         }
         partImgs += 1
+        const contentMime =
+          readString(content.mime) || (isRecord(content.media) ? readString(content.media.mediaType) : "")
+        if (contentMime.toLowerCase() === "application/pdf") partPdfs += 1
         msgMediaCount += 1
         msgMediaBytes += toolMediaBytes(content, blobBytesByHash)
       }
       if (state.error !== undefined && state.error !== null) outChars += JSON.stringify(state.error).length
       if (partImgs > 0) {
         pendImgs += partImgs
+        pendPdfs += partPdfs
         const inputPath = readString(stateInput?.path)
         if (!pendImgLabel && inputPath) pendImgLabel = shortPath(inputPath)
       }
@@ -1266,7 +1362,6 @@ function applyInstructionBaseline(
   buckets: Record<BucketID, MutableBucket>,
   initialValues: Readonly<Record<string, string>> | undefined,
   blobs: ReadonlyMap<string, Schema.Json | null>,
-  entries: ReadonlyArray<{ readonly key: string; readonly len: number | null }>,
   home: string,
 ) {
   let rendered = false
@@ -1277,7 +1372,24 @@ function applyInstructionBaseline(
     for (const [key, hash] of Object.entries(initialValues)) {
       if (typeof hash !== "string") continue
       const value = blobs.get(hash)
-      if (value === undefined || value === null) continue
+      if (value === undefined) continue
+
+      if (key.startsWith("api/")) {
+        const entryKey = key.slice(4)
+        const renderedValue = typeof value === "string" ? value : JSON.stringify(value, null, 2)
+        const blockChars = `<context key="${entryKey}">\n${renderedValue}\n</context>`.length
+        const tokens = Math.max(1, Math.round(blockChars / 3.5))
+        addBucketTokens(buckets.baseline, tokens, "estimated")
+        buckets.baseline.count += 1
+        buckets.baseline.items.push({
+          id: `base-ent-${entryKey}`,
+          label: `entry: ${entryKey}`,
+          detail: "session entry",
+          tokens,
+        })
+        continue
+      }
+      if (value === null) continue
 
       if (key === "core/codemode") {
         applyCodeModeBaseline(buckets.cm_catalog, value)
@@ -1402,19 +1514,6 @@ function applyInstructionBaseline(
         }
       }
     }
-  }
-
-  for (const entry of entries) {
-    const chars = entry.key.length + nonNegInt(entry.len) + 20
-    const tokens = Math.round(chars / 3.5)
-    addBucketTokens(buckets.baseline, tokens, "estimated")
-    buckets.baseline.count += 1
-    buckets.baseline.items.push({
-      id: `base-ent-${entry.key}`,
-      label: `entry: ${entry.key}`,
-      detail: "session entry",
-      tokens,
-    })
   }
 
   return { rendered, skillIndexCount }
@@ -1643,6 +1742,7 @@ function createBuckets(): Record<BucketID, MutableBucket> {
     agents: emptyBucket(),
     media: emptyBucket(),
     compaction: emptyBucket(),
+    notices: emptyBucket(),
     skills: emptyBucket(),
     agents_global: emptyBucket(),
     agents_local: emptyBucket(),
@@ -1661,14 +1761,59 @@ type EntryDraft = {
   readonly est: number
 }
 
+function pruneBucketItems(bucket: MutableBucket, amount: number, order: "newest" | "oldest") {
+  if (bucket.est <= 0) {
+    bucket.items = []
+    bucket.count = 0
+    return
+  }
+  const itemSum = bucket.items.reduce((sum, item) => sum + item.tokens, 0)
+  let toDrop = Math.max(amount, itemSum - bucket.est)
+  while (toDrop > 0 && bucket.items.length > 0) {
+    const idx = order === "newest" ? bucket.items.length - 1 : 0
+    const item = bucket.items[idx]!
+    if (item.tokens <= toDrop) {
+      if (order === "newest") bucket.items.pop()
+      else bucket.items.shift()
+      toDrop -= item.tokens
+      bucket.count = Math.max(0, bucket.count - 1)
+    } else {
+      const nextTokens = item.tokens - toDrop
+      bucket.items[idx] = {
+        ...item,
+        tokens: nextTokens,
+        ...(item.outTok === undefined ? {} : { outTok: Math.max(0, item.outTok - toDrop) }),
+      }
+      toDrop = 0
+    }
+  }
+}
+
+function isReplayableNativeCompaction(upgraded: Record<string, unknown>, targetModel: Model.Ref | undefined): boolean {
+  const native = isRecord(upgraded.native) ? upgraded.native : undefined
+  if (native?.messages === undefined) return true
+  if (!targetModel) return false
+  const model = parseModelRef(upgraded.model)
+  if (!model || model.providerID !== targetModel.providerID || model.id !== targetModel.id) return false
+  return Option.isSome(decodeNativeWindow(native.messages))
+}
+
+function parseJsonModelRef(raw: string | null | undefined): Model.Ref | undefined {
+  if (typeof raw !== "string" || raw.length === 0) return undefined
+  try {
+    return parseModelRef(JSON.parse(raw))
+  } catch {
+    return undefined
+  }
+}
+
 const loadCompactionEntries = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   messageID: SessionMessage.ID,
   compactionSeq: number,
-  rawData: Record<string, unknown>,
+  upgraded: Record<string, unknown>,
 ): Effect.fn.Return<ReadonlyArray<EntryDraft>> {
-  const upgraded = SessionLegacy.message("compaction", rawData)
   const decoded = Option.getOrUndefined(decodeCompactionCompleted({ ...upgraded, id: messageID, type: "compaction" }))
   const metadata = isRecord(upgraded.metadata) ? upgraded.metadata : undefined
 
@@ -1897,52 +2042,97 @@ function classifyModelSwitched(
   }
 }
 
-function classifySynthetic(
-  data: Record<string, unknown>,
-  text: string,
-): { readonly cat: BucketID; readonly label: string; readonly detail: string; readonly est: number } {
+type SyntheticEntry = {
+  readonly cat: BucketID
+  readonly label: string
+  readonly detail: string
+  readonly chars: number
+  readonly est: number
+}
+
+function classifySynthetic(data: Record<string, unknown>, text: string, home: string): ReadonlyArray<SyntheticEntry> {
   const metadata = isRecord(data.metadata) ? data.metadata : undefined
+  // Lazy directory-scoped AGENTS.md injections carry metadata.instruction.paths (session/instructions.ts).
+  const instr = isRecord(metadata?.instruction) ? metadata.instruction : undefined
+  const instrPaths = Array.isArray(instr?.paths)
+    ? instr.paths.filter((item): item is string => typeof item === "string" && item.length > 0)
+    : []
+  if (instrPaths.length > 0) {
+    if (instrPaths.length === 1) {
+      const filePath = instrPaths[0]!
+      const isGlobal = isGlobalAgentsPath(filePath, home)
+      return [
+        {
+          cat: isGlobal ? "agents_global" : "agents_local",
+          label: (shortPath(filePath) || "AGENTS.md").slice(0, 44),
+          detail: isGlobal ? "global lazy" : "dir-scoped lazy",
+          chars: text.length,
+          est: Math.max(1, Math.round(text.length / 3.5)),
+        },
+      ]
+    }
+    return splitInstructionFileSpans(text, home, "lazy").map((span) => ({
+      cat: span.cat,
+      label: span.label.slice(0, 44),
+      detail: span.detail,
+      chars: span.chars,
+      est: Math.max(1, Math.round(span.chars / 3.5)),
+    }))
+  }
+
   const rawSource = readString(metadata?.source)
   const bgKind = BACKGROUND_RESULT_KIND_RE.exec(text)?.[1] ?? ""
   const kind =
     rawSource === "subagent" || rawSource === "codemode" || rawSource === "shell"
       ? rawSource
       : rawSource
-        ? "baseline"
+        ? "notices"
         : bgKind
   const description = readString(data.description)
 
   if (kind === "subagent") {
-    return {
-      cat: "agents",
-      label: (description || "subagent result").slice(0, 44),
-      detail: "subagent result",
-      est: Math.round(text.length / 3.5),
-    }
+    return [
+      {
+        cat: "agents",
+        label: (description || "subagent result").slice(0, 44),
+        detail: "subagent result",
+        chars: text.length,
+        est: Math.round(text.length / 3.5),
+      },
+    ]
   }
   if (kind === "codemode") {
-    return {
-      cat: "codemode",
-      label: (description || "background script").slice(0, 44),
-      detail: "background script",
-      est: Math.round(text.length / 3.1),
-    }
+    return [
+      {
+        cat: "codemode",
+        label: (description || "background script").slice(0, 44),
+        detail: "background script",
+        chars: text.length,
+        est: Math.round(text.length / 3.1),
+      },
+    ]
   }
   if (kind === "shell") {
     const cmd = BACKGROUND_RESULT_CMD_RE.exec(text)?.[1]?.replace(/\s+/g, " ").trim() ?? ""
-    return {
-      cat: "shell",
-      label: (description || cmd || "background shell").slice(0, 44),
-      detail: "background shell",
-      est: Math.round(text.length / 3.1),
-    }
+    return [
+      {
+        cat: "shell",
+        label: (description || cmd || "background shell").slice(0, 44),
+        detail: "background shell",
+        chars: text.length,
+        est: Math.round(text.length / 3.1),
+      },
+    ]
   }
-  return {
-    cat: "baseline",
-    label: (description || (rawSource ? `${rawSource} notice` : "harness notice")).slice(0, 44),
-    detail: "harness notice",
-    est: Math.round(text.length / 3.8),
-  }
+  return [
+    {
+      cat: "notices",
+      label: (description || (rawSource ? `${rawSource} notice` : "harness notice")).slice(0, 44),
+      detail: rawSource === "console.watch" ? "watch event" : "harness notice",
+      chars: text.length,
+      est: Math.round(text.length / 3.8),
+    },
+  ]
 }
 
 type SystemSpan = {
@@ -1981,53 +2171,53 @@ const SOURCE_HEADINGS: Readonly<Record<string, ReadonlyArray<string>>> = {
   ],
   "core/mcp-guidance": [
     "<mcp_instructions>",
-    "The available MCP server instructions have changed.",
-    "New MCP server instructions are available",
-    "The following MCP server instructions have changed.",
-    "Instructions for the following MCP servers are no longer available:",
+    "The available MCP server instructions have changed. This list supersedes the previous one.",
+    "New MCP server instructions are available in addition to those previously listed:",
+    "The following MCP server instructions have changed. Each entry replaces the previously listed server with the same name:",
+    "Instructions for the following MCP servers are no longer available: ",
     "MCP server instructions are no longer available.",
   ],
   "core/reference-guidance": [
-    "Project references provide additional directories",
-    "The available project references have changed.",
-    "New project references are available",
-    "The following project references have changed.",
-    "The following project references are no longer available",
-    "Project reference guidance is no longer available.",
+    "Project references provide additional directories that can be accessed when relevant.",
+    "The available project references have changed. This list supersedes the previous reference list.",
+    "New project references are available in addition to those previously listed:",
+    "The following project references have changed. Each entry replaces the previously listed reference with the same name:",
+    "The following project references are no longer available and must not be used: ",
+    "Project reference guidance is no longer available. Do not use previously listed references.",
   ],
   "core/skill-guidance": [
-    "Skills provide specialized instructions and workflows",
-    "The available skills have changed.",
+    "Skills provide specialized instructions and workflows for specific tasks.",
+    "The available skills have changed. This list supersedes the previous available skills list.",
     "New skills are available in addition to those previously listed:",
-    "The following skills have changed.",
-    "The following skill IDs are no longer available",
-    "Skill guidance is no longer available.",
+    "The following skills have changed. Each entry replaces the previously listed skill with the same ID:",
+    "The following skill IDs are no longer available and must not be used: ",
+    "Skill guidance is no longer available. Do not use any previously listed skill.",
   ],
   "core/machines/v2": [
-    "Other machines are available:",
-    "These machines can't be used",
-    "The available machines have changed.",
-    "New machines are available",
-    "The following machines have changed.",
-    "The following machines are no longer available",
-    "Other machines are no longer available.",
+    "Other machines are available: ",
+    "These machines can't be used until someone acts on that machine or this server: ",
+    "The available machines have changed. This list supersedes the previous available machines list.",
+    "New machines are available in addition to those previously listed:",
+    "The following machines have changed. Each entry replaces the previously listed machine with the same name:",
+    "The following machines are no longer available and must not be used: ",
+    "Other machines are no longer available. Do not use any previously listed machine.",
   ],
   "core/machines": [
-    "Other machines are available:",
-    "The available machines have changed.",
-    "New machines are available",
-    "The following machines have changed.",
-    "The following machines are no longer available",
-    "Other machines are no longer available.",
+    "Other machines are available: ",
+    "The available machines have changed. This list supersedes the previous available machines list.",
+    "New machines are available in addition to those previously listed:",
+    "The following machines have changed. Each entry replaces the previously listed machine with the same name:",
+    "The following machines are no longer available and must not be used: ",
+    "Other machines are no longer available. Do not use any previously listed machine.",
   ],
   "core/instructions": [
-    "New instructions apply from:",
-    "The instructions changed:",
+    "New instructions apply from:\n",
+    "The instructions changed:\n",
     "The instructions from ",
     "Instructions from: ",
     "Previously loaded instructions no longer apply.",
   ],
-  "core/date": ["Today's date is now:", "Today's date:"],
+  "core/date": ["Today's date is now: ", "Today's date: "],
   "core/environment": [
     "The environment you are running in is now:",
     "Here is some useful information about the environment you are running in:",
@@ -2075,7 +2265,7 @@ function findHeadingOffset(
   return best
 }
 
-function classifySystemUpdate(
+function routeSystemUpdate(
   rawText: string,
   description: string,
   metadata: Record<string, unknown> | undefined,
@@ -2198,38 +2388,89 @@ function spansForInstructionSource(
 }
 
 const INSTRUCTION_FILE_HEAD_RE =
-  /(?:^|\n\n)(?:New instructions apply from:\r?\nInstructions from: ([^\r\n]+)|The instructions changed:\r?\nInstructions from: ([^\r\n]+)|Instructions from: ([^\r\n]+)|The instructions from ([^\r\n]+?) (?:no longer apply\.|changed\. Here's the diff:))/g
+  /(?:^|\n\n)(?:New instructions apply from:\r?\nInstructions from: ([^\r\n]+)|The instructions changed:\r?\nInstructions from: ([^\r\n]+)|Instructions from: ([^\r\n]+)|The instructions from ([^\r\n]+?) changed\. Here's the diff:|The instructions from ([^\r\n]+?) no longer apply\.)/g
 
-function splitInstructionFileSpans(text: string, home: string): ReadonlyArray<SystemSpan> {
-  const matches: Array<{ readonly offset: number; readonly path: string }> = []
+function splitInstructionFileSpans(
+  text: string,
+  home: string,
+  mode: "delta" | "lazy" = "delta",
+): ReadonlyArray<SystemSpan> {
+  type FileMatch = { readonly offset: number; readonly path: string; readonly priority: number }
+  const matches: FileMatch[] = []
   INSTRUCTION_FILE_HEAD_RE.lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = INSTRUCTION_FILE_HEAD_RE.exec(text)) !== null) {
-    const filePath = match[1] ?? match[2] ?? match[3] ?? match[4] ?? ""
+    // Prefer added/replaced ("New instructions apply from:" / "The instructions changed:") over diff/removed labels.
+    const [filePath, priority] =
+      match[1] !== undefined
+        ? [match[1], 3]
+        : match[2] !== undefined
+          ? [match[2], 3]
+          : match[3] !== undefined
+            ? [match[3], 2]
+            : match[4] !== undefined
+              ? [match[4], 2]
+              : [match[5] ?? "", 1]
     const offset = match[0].startsWith("\n\n") ? match.index + 2 : match.index
-    matches.push({ offset, path: filePath.trim() })
+    matches.push({ offset, path: filePath.trim(), priority })
   }
   if (matches.length === 0) {
-    return [{ cat: "agents_local", label: "AGENTS.md update", detail: "mid-session delta", chars: text.length }]
+    return [
+      {
+        cat: "agents_local",
+        label: mode === "lazy" ? "AGENTS.md" : "AGENTS.md update",
+        detail: mode === "lazy" ? "dir-scoped lazy" : "mid-session delta",
+        chars: text.length,
+      },
+    ]
   }
-  const spans: SystemSpan[] = []
+
+  const grouped = new Map<
+    "agents_global" | "agents_local",
+    { chars: number; count: number; bestPath: string; bestPriority: number }
+  >()
+  const addGroup = (cat: "agents_global" | "agents_local", path: string, priority: number, chars: number) => {
+    if (chars <= 0) return
+    const existing = grouped.get(cat)
+    if (existing) {
+      existing.chars += chars
+      existing.count += 1
+      if (priority > existing.bestPriority) {
+        existing.bestPriority = priority
+        existing.bestPath = path
+      }
+      return
+    }
+    grouped.set(cat, { chars, count: 1, bestPath: path, bestPriority: priority })
+  }
+
   if (matches[0]!.offset > 0) {
-    spans.push({
-      cat: "agents_local",
-      label: "AGENTS.md update",
-      detail: "mid-session delta",
-      chars: matches[0]!.offset,
-    })
+    addGroup("agents_local", "AGENTS.md", 0, matches[0]!.offset)
   }
   for (let i = 0; i < matches.length; i++) {
     const current = matches[i]!
     const end = matches[i + 1]?.offset ?? text.length
-    const isGlobal = isGlobalAgentsPath(current.path, home)
+    const cat = isGlobalAgentsPath(current.path, home) ? "agents_global" : "agents_local"
+    addGroup(cat, current.path, current.priority, end - current.offset)
+  }
+
+  const spans: SystemSpan[] = []
+  for (const [cat, info] of grouped) {
+    const isGlobal = cat === "agents_global"
+    const base = shortPath(info.bestPath) || "AGENTS.md"
+    const suffix =
+      info.count > 1 ? ` +${info.count - 1}` : mode === "lazy" ? "" : info.bestPriority === 1 ? " removed" : " update"
     spans.push({
-      cat: isGlobal ? "agents_global" : "agents_local",
-      label: `${shortPath(current.path) || "AGENTS.md"} update`,
-      detail: isGlobal ? "global delta" : "dir-scoped delta",
-      chars: end - current.offset,
+      cat,
+      label: `${base}${suffix}`,
+      detail: isGlobal
+        ? mode === "lazy"
+          ? "global lazy"
+          : "global delta"
+        : mode === "lazy"
+          ? "dir-scoped lazy"
+          : "dir-scoped delta",
+      chars: info.chars,
     })
   }
   return spans
@@ -2275,11 +2516,13 @@ function pickPrimaryCategory(
 
 function isGlobalAgentsPath(rawPath: string, home: string) {
   const normalized = rawPath.replace(/\\/g, "/").toLowerCase()
+  if (normalized.includes("/temp/") || normalized.includes("/worktrees/")) return false
   if (
     normalized.includes("/.config/opencode/") ||
     normalized.includes("/.claude/") ||
     normalized.includes("/.opencode/agents") ||
-    normalized.includes("/appdata/")
+    normalized.includes("/appdata/roaming/opencode/") ||
+    normalized.includes("/appdata/roaming/rune-opencode/")
   )
     return true
   const normalizedHome = home.replace(/\\/g, "/").toLowerCase()

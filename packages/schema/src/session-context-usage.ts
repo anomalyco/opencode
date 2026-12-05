@@ -6,7 +6,7 @@ import { NonNegativeInt, optional } from "./schema.js"
 import { Session } from "./session.js"
 import { SessionMessage } from "./session-message.js"
 
-/** Category identifier for a context bucket (`"compaction"` represents the Checkpoint bucket). */
+/** Category identifier for a context bucket (`"compaction"` is Checkpoint; `"notices"` holds runtime session notices). */
 export const BucketID = Schema.Literals([
   "codemode",
   "files",
@@ -14,6 +14,7 @@ export const BucketID = Schema.Literals([
   "agents",
   "media",
   "compaction",
+  "notices",
   "skills",
   "agents_global",
   "agents_local",
@@ -24,7 +25,8 @@ export const BucketID = Schema.Literals([
   "chat",
 ]).annotate({
   identifier: "SessionContextUsage.BucketID",
-  description: 'Context occupancy bucket identifier ("compaction" represents the Checkpoint bucket).',
+  description:
+    'Context occupancy bucket identifier ("compaction" is Checkpoint; "notices" holds runtime session notices).',
 })
 export type BucketID = typeof BucketID.Type
 

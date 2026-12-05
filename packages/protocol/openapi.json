@@ -28753,6 +28753,7 @@
           "agents",
           "media",
           "compaction",
+          "notices",
           "skills",
           "agents_global",
           "agents_local",
@@ -28762,7 +28763,7 @@
           "reasoning",
           "chat"
         ],
-        "description": "Context occupancy bucket identifier (\"compaction\" represents the Checkpoint bucket)."
+        "description": "Context occupancy bucket identifier (\"compaction\" is Checkpoint; \"notices\" holds runtime session notices)."
       },
       "SessionContextUsage.BucketItem": {
         "type": "object",
