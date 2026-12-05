@@ -8,7 +8,7 @@ mock.module("@/runtime/i18n/language", () => ({
   useLanguage: () => ({ t, activitySummary: () => "work" }),
 }))
 
-const { formatElapsed, reuseActivityItems } = await import("@/session/composer/activity-chips")
+const { formatElapsed, groupScriptShells, reuseActivityItems } = await import("@/session/composer/activity-chips")
 
 describe("formatElapsed", () => {
   test.each([
@@ -59,4 +59,29 @@ describe("reuseActivityItems", () => {
     expect(merged[0]).toBe(first[0])
     expect(merged[1]).toBe(next[1])
   })
+
+  test("replaces a shell when its parent script becomes known", () => {
+    const shell = { type: "shell" as const, key: "sh_test", target: "sh_test", started: 1_000 }
+    const linked = { ...shell, scriptID: "cm_test" }
+
+    expect(reuseActivityItems([shell], [linked])[0]).toBe(linked)
+  })
+})
+
+test("puts shells below their own script and keeps standalone shells visible", () => {
+  const first = { type: "script" as const, key: "cm_first", target: "cm_first", started: 1 }
+  const second = { type: "script" as const, key: "cm_second", target: "cm_second", started: 2 }
+  const standalone = { type: "shell" as const, key: "sh_user", target: "sh_user", started: 3 }
+  const firstChild = { ...standalone, key: "sh_first", scriptID: first.key }
+  const secondChild = { ...standalone, key: "sh_second", scriptID: second.key }
+  const finishedParent = { ...standalone, key: "sh_finished_parent", scriptID: "cm_finished" }
+
+  expect(groupScriptShells([first, second], [standalone, secondChild, firstChild, finishedParent])).toEqual([
+    first,
+    firstChild,
+    second,
+    secondChild,
+    standalone,
+    finishedParent,
+  ])
 })
