@@ -85,6 +85,19 @@ pub fn save_download(name: &str, json: &str) -> Result<String, String> {
     Ok(path.display().to_string())
 }
 
+#[cfg(target_arch = "wasm32")]
+mod web_revoke {
+    use wasm_bindgen::prelude::wasm_bindgen;
+
+    // Defer revocation so Safari/WebKit finishes initiating the download before the blob URL dies
+    // (matches `crates/session-view/src/images/menu.rs`).
+    #[wasm_bindgen(inline_js = "export function revokeObjectUrlLater(url) {\n  setTimeout(() => URL.revokeObjectURL(url), 60000);\n}\n")]
+    extern "C" {
+        #[wasm_bindgen(js_name = revokeObjectUrlLater)]
+        pub fn revoke_object_url_later(url: &str);
+    }
+}
+
 /// [`save_download`] in a browser: the page downloads it, where the browser puts downloads.
 #[cfg(target_arch = "wasm32")]
 pub fn save_download(name: &str, json: &str) -> Result<String, String> {
@@ -96,11 +109,20 @@ pub fn save_download(name: &str, json: &str) -> Result<String, String> {
     options.set_type("application/json");
     let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &options).map_err(failed)?;
     let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(failed)?;
-    let document = web_sys::window().and_then(|w| w.document()).ok_or("No page")?;
-    let link: web_sys::HtmlAnchorElement = document.create_element("a").map_err(failed)?.unchecked_into();
+    let link_res = web_sys::window()
+        .and_then(|w| w.document())
+        .ok_or_else(|| "No page".to_owned())
+        .and_then(|doc| doc.create_element("a").map_err(failed));
+    let link: web_sys::HtmlAnchorElement = match link_res {
+        Ok(el) => el.unchecked_into(),
+        Err(e) => {
+            web_sys::Url::revoke_object_url(&url).ok();
+            return Err(e);
+        }
+    };
     link.set_href(&url);
     link.set_download(safe_name);
     link.click();
-    web_sys::Url::revoke_object_url(&url).ok();
+    web_revoke::revoke_object_url_later(&url);
     Ok(safe_name.to_owned())
 }

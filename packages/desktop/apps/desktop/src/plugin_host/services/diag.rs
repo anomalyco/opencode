@@ -138,6 +138,24 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         cx::ask(&perf_plugin, Request::PerfControl(control));
         Ok(ctx.new_str("queued"))
     });
+    let is_builtin_perf = is_window_half && vmx.half.is_builtin("perf");
+    async_method(ctx, obj, "PerfExportAsync", move |_, _, done| {
+        if !is_builtin_perf {
+            done.complete(map([("error", Data::String("PerfExportAsync is restricted to the bundled perf window half".into()))]));
+            return Ok(());
+        }
+        let ran = cx::with_app(|app| {
+            if !app.plugins.is_builtin_plugin("perf") {
+                done.complete(map([("error", Data::String("PerfExportAsync is restricted to the bundled perf window half".into()))]));
+                return;
+            }
+            crate::shell::perf::start_export(app, done);
+        });
+        if ran.is_none() {
+            return Err(JsError::runtime("Diagnostics.PerfExportAsync needs a window"));
+        }
+        Ok(())
+    })?;
     async_method(ctx, obj, "HeapSnapshotAsync", |_, _, done| heap_snapshot(done))
 }
 

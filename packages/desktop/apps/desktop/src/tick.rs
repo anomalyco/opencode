@@ -188,12 +188,28 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         s.composer.focused = false;
     }
     let scheduler = s.kernel.scheduler.clone();
+    let perf_spans = crate::shell::perf::active_span_handle(s);
     crate::panels::state::flight::begin_poll(s);
-    let app_changed = scheduler.run_all(s, now, tx);
-    crate::shell::memory_reclaim::poll(s, tx, app_changed);
-    let perf_changed = crate::shell::perf::poll(s, app_changed, tx);
-    s.finish_tail_change(tx);
-    crate::panels::state::flight::end_poll(s, tx);
+    let app_changed = if let Some(ref spans) = perf_spans {
+        spans.note_poll_pass();
+        scheduler.run_all_timed(s, now, tx, &mut |stage, name, s, now, tx, run| {
+            crate::shell::perf::spans::run_scheduled(spans, stage, name, || run(s, now, tx))
+        })
+    } else {
+        scheduler.run_all(s, now, tx)
+    };
+    let perf_changed = crate::shell::perf::spans::record_opt(
+        perf_spans.as_ref(),
+        crate::shell::perf::spans::POLL_PERSIST_TAIL,
+        None,
+        || {
+            crate::shell::memory_reclaim::poll(s, tx, app_changed);
+            let pc = crate::shell::perf::poll(s, app_changed, tx);
+            s.finish_tail_change(tx);
+            crate::panels::state::flight::end_poll(s, tx);
+            pc
+        },
+    );
     app_changed || perf_changed
 }
 

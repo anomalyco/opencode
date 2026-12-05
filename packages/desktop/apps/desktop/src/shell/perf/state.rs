@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rune::time::Instant;
-use rune_perf_monitor::Capture;
+use rune_perf_monitor::{Capture, ProcessHistory};
 
 use super::snapshot::{PerfActivity, PerfProcess, PerfSnapshot};
 
@@ -45,7 +45,10 @@ impl Default for Counters {
 /// Whether a visible monitor is actively sampling OS memory or frozen on a retained view.
 pub(super) enum CaptureLease {
     Live,
-    Frozen { retained_process: PerfProcess },
+    Frozen {
+        retained_process: PerfProcess,
+        retained_history: Option<ProcessHistory>,
+    },
 }
 
 /// Non-rearming idle settle schedule while [`PerfState::Visible`].
@@ -92,6 +95,7 @@ pub(super) enum PerfState {
     /// Not displayed (or window hidden/minimized/closed). Zero leases, zero scheduled wakes.
     Hidden {
         retained: Option<Rc<PerfSnapshot>>,
+        retained_history: Option<ProcessHistory>,
         counters: Counters,
     },
     /// Actively displayed in a visible global window slot (`window.bottom` or `window.right`).
@@ -136,7 +140,7 @@ impl PerfState {
                     != matches!(capture_lease, CaptureLease::Frozen { .. });
                 let effective_proc_rev = match capture_lease {
                     CaptureLease::Live => proc_rev,
-                    CaptureLease::Frozen { retained_process } => retained_process.revision,
+                    CaptureLease::Frozen { retained_process, .. } => retained_process.revision,
                 };
                 let has_new_win = raw_gen != counters.last_raw_gen;
                 let has_new_proc = effective_proc_rev != counters.last_proc_rev;
@@ -159,13 +163,16 @@ impl PerfState {
 
 impl Default for PerfState {
     fn default() -> Self {
-        Self::Hidden { retained: None, counters: Counters::default() }
+        Self::Hidden { retained: None, retained_history: None, counters: Counters::default() }
     }
 }
 
 /// Inputs to the pure [`step`] transition function.
 pub(super) enum Event {
-    Hide,
+    Hide {
+        fallback_history: Option<ProcessHistory>,
+    },
+    Close,
     Rest,
     ControlApplied {
         capture_after: Capture,
@@ -173,6 +180,7 @@ pub(super) enum Event {
         hits: u64,
         renders: u64,
         fallback_process: Option<PerfProcess>,
+        fallback_history: Option<ProcessHistory>,
     },
     Poll {
         displayed: bool,
@@ -186,6 +194,7 @@ pub(super) enum Event {
         hits: u64,
         renders: u64,
         fallback_process: Option<PerfProcess>,
+        fallback_history: Option<ProcessHistory>,
     },
     Published {
         snapshot: Rc<PerfSnapshot>,
@@ -241,13 +250,36 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
         (seeded @ PerfState::Seeded { .. }, _) => {
             *state = seeded;
         }
-        (PerfState::Hidden { retained, counters }, Event::Hide) => {
-            *state = PerfState::Hidden { retained, counters };
+        (PerfState::Hidden { retained, retained_history, counters }, Event::Hide { .. }) => {
+            *state = PerfState::Hidden { retained, retained_history, counters };
         }
-        (PerfState::Visible { published, counters, .. }, Event::Hide) => {
+        (
+            PerfState::Visible { capture_lease, published, counters, .. },
+            Event::Hide { fallback_history },
+        ) => {
             fx.push(Effect::SetGateVisible(false));
             fx.push(Effect::DropLease);
-            *state = PerfState::Hidden { retained: published.snapshot().cloned(), counters };
+            let retained_history = match capture_lease {
+                CaptureLease::Frozen { retained_history, .. } => retained_history,
+                CaptureLease::Live => fallback_history,
+            };
+            *state = PerfState::Hidden {
+                retained: published.snapshot().cloned(),
+                retained_history,
+                counters,
+            };
+        }
+        (PerfState::Hidden { retained, counters, .. }, Event::Close) => {
+            *state = PerfState::Hidden { retained, retained_history: None, counters };
+        }
+        (PerfState::Visible { published, counters, .. }, Event::Close) => {
+            fx.push(Effect::SetGateVisible(false));
+            fx.push(Effect::DropLease);
+            *state = PerfState::Hidden {
+                retained: published.snapshot().cloned(),
+                retained_history: None,
+                counters,
+            };
         }
         (hidden @ PerfState::Hidden { .. }, Event::Rest) => {
             *state = hidden;
@@ -281,7 +313,7 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
             }
         }
         (
-            PerfState::Hidden { retained, mut counters },
+            PerfState::Hidden { retained, retained_history, mut counters },
             Event::ControlApplied { capture_after, reset_cache_baseline, hits, renders, .. },
         ) => {
             counters.last_capture = capture_after;
@@ -289,7 +321,12 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
                 counters.last_plugin_hits = hits;
                 counters.last_plugin_renders = renders;
             }
-            *state = PerfState::Hidden { retained, counters };
+            let retained_history = if capture_after == Capture::Frozen {
+                retained_history
+            } else {
+                None
+            };
+            *state = PerfState::Hidden { retained, retained_history, counters };
         }
         (
             PerfState::Visible { mut capture_lease, settle, published, mut counters, .. },
@@ -299,6 +336,7 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
                 hits,
                 renders,
                 fallback_process,
+                fallback_history,
             },
         ) => {
             counters.last_capture = capture_after;
@@ -313,7 +351,10 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
                         .map(|s| s.process.clone())
                         .or(fallback_process)
                         .unwrap_or_else(PerfProcess::empty);
-                    capture_lease = CaptureLease::Frozen { retained_process };
+                    capture_lease = CaptureLease::Frozen {
+                        retained_process,
+                        retained_history: fallback_history,
+                    };
                     fx.push(Effect::DropLease);
                 }
             } else if matches!(capture_lease, CaptureLease::Frozen { .. }) {
@@ -328,22 +369,37 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
                 counters,
             };
         }
-        (PerfState::Hidden { retained, counters }, Event::Poll { displayed: false, .. }) => {
-            *state = PerfState::Hidden { retained, counters };
-        }
-        (PerfState::Visible { published, counters, .. }, Event::Poll { displayed: false, .. }) => {
-            fx.push(Effect::SetGateVisible(false));
-            fx.push(Effect::DropLease);
-            *state = PerfState::Hidden { retained: published.snapshot().cloned(), counters };
+        (
+            PerfState::Hidden { retained, retained_history, counters },
+            Event::Poll { displayed: false, .. },
+        ) => {
+            *state = PerfState::Hidden { retained, retained_history, counters };
         }
         (
-            PerfState::Hidden { retained, mut counters },
+            PerfState::Visible { capture_lease, published, counters, .. },
+            Event::Poll { displayed: false, fallback_history, .. },
+        ) => {
+            fx.push(Effect::SetGateVisible(false));
+            fx.push(Effect::DropLease);
+            let retained_history = match capture_lease {
+                CaptureLease::Frozen { retained_history, .. } => retained_history,
+                CaptureLease::Live => fallback_history,
+            };
+            *state = PerfState::Hidden {
+                retained: published.snapshot().cloned(),
+                retained_history,
+                counters,
+            };
+        }
+        (
+            PerfState::Hidden { retained, retained_history, mut counters },
             Event::Poll {
                 displayed: true,
                 capture,
                 hits,
                 renders,
                 fallback_process,
+                fallback_history,
                 ..
             },
         ) => {
@@ -357,7 +413,10 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
                     .map(|s| s.process.clone())
                     .or(fallback_process)
                     .unwrap_or_else(PerfProcess::empty);
-                CaptureLease::Frozen { retained_process }
+                CaptureLease::Frozen {
+                    retained_process,
+                    retained_history: retained_history.or(fallback_history),
+                }
             } else {
                 fx.push(Effect::AcquireLease);
                 CaptureLease::Live
@@ -398,6 +457,7 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
                 hits,
                 renders,
                 fallback_process,
+                fallback_history,
             },
         ) => {
             let trigger_fired =
@@ -411,7 +471,10 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
                         .map(|s| s.process.clone())
                         .or(fallback_process)
                         .unwrap_or_else(PerfProcess::empty);
-                    capture_lease = CaptureLease::Frozen { retained_process };
+                    capture_lease = CaptureLease::Frozen {
+                        retained_process,
+                        retained_history: fallback_history,
+                    };
                     fx.push(Effect::DropLease);
                 }
             } else {
@@ -430,7 +493,7 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
 
             let effective_proc_rev = match &capture_lease {
                 CaptureLease::Live => proc_rev,
-                CaptureLease::Frozen { retained_process } => retained_process.revision,
+                CaptureLease::Frozen { retained_process, .. } => retained_process.revision,
             };
             let has_new_win = raw_gen != counters.last_raw_gen;
             let has_new_proc = effective_proc_rev != counters.last_proc_rev;

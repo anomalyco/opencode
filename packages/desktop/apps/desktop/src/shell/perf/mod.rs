@@ -17,9 +17,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod export;
 pub mod process;
 pub mod scenes;
 pub mod snapshot;
+pub mod spans;
 mod state;
 
 use std::cell::{Cell, RefCell};
@@ -28,7 +30,11 @@ use std::rc::Rc;
 use opencode_kernel::Slot;
 use rune::time::Instant;
 use rune::{FrameGate, FrameObservation, Tx};
-use rune_perf_monitor::{CacheCounts, Capture, Control, MonitorConfig, WindowMonitor};
+use rune_perf_monitor::{
+    CacheCounts, Capture, Control, HostSpanHandle, MonitorConfig, WindowMonitor,
+};
+
+pub use self::export::start_export;
 use rune_psychoscript::Data;
 
 use crate::App;
@@ -105,6 +111,7 @@ enum SelfDraw {
 #[derive(Clone)]
 pub struct WindowHandle {
     core: Rc<RefCell<MonitorCore>>,
+    spans: HostSpanHandle,
 }
 
 struct MonitorCore {
@@ -117,7 +124,8 @@ struct MonitorCore {
 impl WindowHandle {
     pub fn new() -> Self {
         let config = MonitorConfig::default();
-        let monitor = build_default_monitor(config);
+        let monitor = build_default_monitor(config).with_host_span_table(spans::table());
+        let spans = monitor.host_spans();
         Self {
             core: Rc::new(RefCell::new(MonitorCore {
                 config,
@@ -125,6 +133,7 @@ impl WindowHandle {
                 raw_gen: 0,
                 self_draw: SelfDraw::Normal,
             })),
+            spans,
         }
     }
 
@@ -167,6 +176,10 @@ pub struct WindowPerf {
     /// Which global edge slot this window has open (retained across minimize/hide so Home rest
     /// preserves the user's open monitor state while sampling and `ProcessLease` remain paused).
     slot_open: Cell<SlotDisplay>,
+    /// Last measured logical window viewport in points (used strictly for `ExportMeta`).
+    viewport: Cell<[u32; 2]>,
+    /// Explicit per-window in-flight export job gate (`Idle | Saving`).
+    export_gate: export::ExportGate,
     /// Owned strictly by the effect executor in lockstep with `CaptureLease::Live`.
     lease: Option<ProcessLease>,
     /// Consumed by the next [`poll`] when `lifecycle::poll` settled exclusively `perf` SVG images.
@@ -183,7 +196,9 @@ impl WindowPerf {
         for eff in effects {
             match eff {
                 Effect::SetGateVisible(v) => {
-                    self.handle.core.borrow_mut().monitor.set_visible(v);
+                    let mut core = self.handle.core.borrow_mut();
+                    core.monitor.set_visible(v);
+                    core.monitor.set_export_recording(v);
                 }
                 Effect::AcquireLease => {
                     if self.lease.is_none() {
@@ -220,15 +235,33 @@ pub fn install(app: &mut App, handle: WindowHandle) {
 }
 
 fn pause_capture(slot: &mut WindowPerf) {
-    let fx = step(&mut slot.state, Event::Hide);
+    let now = rune::time::now();
+    // If an armed trigger auto-froze on `Encoded` before the next displayed poll, snapshot
+    // shared `ProcessHistory` before `Effect::DropLease` clears it on last-lease drop.
+    let auto_froze = matches!(
+        slot.state,
+        PerfState::Visible { capture_lease: CaptureLease::Live, .. }
+    ) && slot.handle.core.borrow().monitor.snapshot(now).capture() == Capture::Frozen;
+    let fallback_history = if auto_froze { process::clone_history() } else { None };
+    let fx = step(&mut slot.state, Event::Hide { fallback_history });
     slot.self_image_only.set(false);
     slot.handle.core.borrow_mut().self_draw = SelfDraw::Normal;
-    slot.execute_basic_effects(fx, rune::time::now());
+    slot.execute_basic_effects(fx, now);
 }
 
-/// Immediately drops `ProcessLease` and sets `FrameGate = false` when the window hides or
-/// minimizes (macOS `⌘W` hide, minimize), **without** clearing `slot_open` so an open monitor
-/// survives a 10 s Home `App::on_rest` while minimized and resumes automatically on restore.
+/// Returns a cloned [`HostSpanHandle`] strictly when this window's `FrameGate` is enabled.
+///
+/// Closed fast path: `try_untracked` + 1 relaxed atomic load, zero `RefCell` borrows, zero
+/// clock reads, zero allocations, and zero `Tracked` touches.
+#[inline]
+pub fn active_span_handle(app: &App) -> Option<HostSpanHandle> {
+    let slot = app.kernel.slots.try_untracked(&PERF)?;
+    slot.handle.spans.is_enabled().then(|| slot.handle.spans.clone())
+}
+
+/// Immediately drops `ProcessLease`, sets `FrameGate = false`, and pauses export recording
+/// (preserving the ring while `Capture::Frozen`) when the window hides or minimizes, **without**
+/// clearing `slot_open` so an open monitor survives a 10 s Home `App::on_rest` while minimized.
 pub fn on_visibility_hidden(app: &mut App) {
     let Some(slot) = app.kernel.slots.try_get_mut(&PERF) else {
         return;
@@ -239,8 +272,9 @@ pub fn on_visibility_hidden(app: &mut App) {
     pause_capture(slot);
 }
 
-/// Immediately clears `slot_open`, drops `ProcessLease`, and sets `FrameGate = false` when the
-/// window closes or when the bundled `perf` plugin stops, reloads, sleeps, disables, or errors.
+/// Immediately clears `slot_open`, drops `ProcessLease`, releases the export ring and span
+/// scratch, and sets `FrameGate = false` when the window closes or when the bundled `perf` plugin
+/// leaves `Running`.
 pub fn on_close(app: &mut App) {
     let Some(slot) = app.kernel.slots.try_get_mut(&PERF) else {
         return;
@@ -249,7 +283,11 @@ pub fn on_close(app: &mut App) {
         return;
     }
     slot.slot_open.set(SlotDisplay::Hidden);
-    pause_capture(slot);
+    let fx = step(&mut slot.state, Event::Close);
+    slot.self_image_only.set(false);
+    slot.handle.core.borrow_mut().self_draw = SelfDraw::Normal;
+    slot.execute_basic_effects(fx, rune::time::now());
+    slot.handle.core.borrow_mut().monitor.release_export_ring();
 }
 
 /// Commits this window's resolved [`SlotDisplay`] after rendering both `window.bottom` and
@@ -257,10 +295,18 @@ pub fn on_close(app: &mut App) {
 /// `Hidden <-> Bottom|Right` visibility transitions so [`poll`] flips `FrameGate` and acquires or
 /// drops `ProcessLease` immediately even on an idle Home or Settings screen. Edge flips
 /// (`Bottom <-> Right`) remain continuously displayed so `ProcessHistory` stays intact.
-pub fn note_slot_display(app: &App, next: SlotDisplay) {
+pub fn note_slot_display(app: &App, next: SlotDisplay, viewport: Option<[f32; 2]>) {
     let Some(slot) = app.kernel.slots.try_untracked(&PERF) else {
         return;
     };
+    if let Some([w, h]) = viewport
+        && w.is_finite()
+        && h.is_finite()
+        && w > 0.0
+        && h > 0.0
+    {
+        slot.viewport.set([w.round() as u32, h.round() as u32]);
+    }
     let prev = slot.slot_open.replace(next);
     if prev.is_visible() != next.is_visible()
         && let Some(wake) = &*app.waker
@@ -318,7 +364,13 @@ pub fn apply_control(app: &mut App, control: Control) {
         core.monitor.control(control, now);
         core.monitor.snapshot(now).capture()
     };
-    let fallback_process = (capture_after == Capture::Frozen).then(process::snapshot);
+    let entering_frozen = capture_after == Capture::Frozen
+        && matches!(
+            slot.state,
+            PerfState::Visible { capture_lease: CaptureLease::Live, .. }
+        );
+    let fallback_process = entering_frozen.then(process::snapshot);
+    let fallback_history = if entering_frozen { process::clone_history() } else { None };
     let fx = step(
         &mut slot.state,
         Event::ControlApplied {
@@ -327,6 +379,7 @@ pub fn apply_control(app: &mut App, control: Control) {
             hits,
             renders,
             fallback_process,
+            fallback_history,
         },
     );
     slot.execute_basic_effects(fx, now);
@@ -409,9 +462,17 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
     let already_frozen = matches!(
         slot.state,
         PerfState::Visible { capture_lease: state::CaptureLease::Frozen { .. }, .. }
+            | PerfState::Hidden { retained_history: Some(_), .. }
     );
-    let fallback_process =
-        (displayed && capture == Capture::Frozen && !already_frozen).then(process::snapshot);
+    let capture_freeze_proc = capture == Capture::Frozen
+        && !already_frozen
+        && (displayed
+            || matches!(
+                slot.state,
+                PerfState::Visible { capture_lease: CaptureLease::Live, .. }
+            ));
+    let fallback_process = capture_freeze_proc.then(process::snapshot);
+    let fallback_history = if capture_freeze_proc { process::clone_history() } else { None };
 
     let fx = step(
         &mut slot.state,
@@ -427,6 +488,7 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
             hits,
             renders,
             fallback_process,
+            fallback_history,
         },
     );
 
@@ -434,7 +496,9 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
     for eff in fx {
         match eff {
             Effect::SetGateVisible(v) => {
-                slot.handle.core.borrow_mut().monitor.set_visible(v);
+                let mut core = slot.handle.core.borrow_mut();
+                core.monitor.set_visible(v);
+                core.monitor.set_export_recording(v);
             }
             Effect::AcquireLease => {
                 if slot.lease.is_none() {
@@ -484,7 +548,7 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
 
     let process_view = match &slot.state {
         PerfState::Visible {
-            capture_lease: CaptureLease::Frozen { retained_process },
+            capture_lease: CaptureLease::Frozen { retained_process, .. },
             ..
         } => retained_process.clone(),
         _ => process::snapshot(),
@@ -557,12 +621,12 @@ pub fn snapshot_for_window(app: &App) -> Rc<PerfSnapshot> {
                     process::launch_origin(),
                 );
                 let proc_view = match capture_lease {
-                    CaptureLease::Frozen { retained_process } => retained_process.clone(),
+                    CaptureLease::Frozen { retained_process, .. } => retained_process.clone(),
                     CaptureLease::Live => PerfProcess::empty(),
                 };
                 return Rc::new(PerfSnapshot { window: win, process: proc_view });
             }
-            PerfState::Hidden { retained: None, counters } => {
+            PerfState::Hidden { retained: None, counters, .. } => {
                 let now = rune::time::now();
                 let core = slot.handle.core.borrow();
                 let snap = core.monitor.snapshot(now);

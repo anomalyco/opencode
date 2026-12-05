@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.17: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.18: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -10330,6 +10330,11 @@ interface DiagnosticsService {
      * @since 1.16
      */
     PerfControl(action: PerfAction, arg?: PerfCapture): PerfControlResult;
+    /**
+     * Exports this window's rolling performance capture (`rune.perf.v1` JSON) to the downloads folder (or triggers a browser download on web). Restricted to the bundled `perf` window half; rejects headless runs and concurrent exports in the same window. `path` is the saved filename; `error` explains why nothing was written. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @since 1.18
+     */
+    PerfExportAsync(): Promise<SaveResult>;
 }
 
 /** Display sleep. Both halves: `ctx.GetService("Power")`. */

@@ -143,7 +143,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     crate::files::link_tip::prepare(s);
     let mut inner = match *s.fixture_run.stage {
         Some(st) => {
-            crate::shell::perf::note_slot_display(s, crate::shell::perf::SlotDisplay::Hidden);
+            crate::shell::perf::note_slot_display(s, crate::shell::perf::SlotDisplay::Hidden, None);
             cx.reduced_motion(*s.appearance_state.reduced_motion);
             crate::stories::page(s, p, st)
         }
@@ -505,7 +505,7 @@ pub(super) fn resolve_window_slots(
         (false, true) => crate::shell::perf::SlotDisplay::Right,
         (false, false) => crate::shell::perf::SlotDisplay::Hidden,
     };
-    crate::shell::perf::note_slot_display(s, display);
+    crate::shell::perf::note_slot_display(s, display, zoom_sz);
     (bottom, right)
 }
 

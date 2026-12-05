@@ -703,7 +703,17 @@ fn background(s: &mut App, tx: &mut Tx) -> bool {
     let before_tab = snap::tab_stamp(s);
     let before_inbox = snap::cell(&s.sidebar_inbox);
     let scheduler = s.kernel.scheduler.clone();
-    let redraw = scheduler.run_per_server(s, *s.clock, tx);
+    let redraw = match crate::shell::perf::active_span_handle(s) {
+        Some(spans) => crate::shell::perf::spans::record_with_sample(&spans, crate::shell::perf::spans::POLL_BG_SERVERS, None, || {
+            scheduler.run_per_server_timed(s, *s.clock, tx, &mut |_, name, s, now, tx, run| {
+                let t0 = rune::time::now();
+                let r = run(s, now, tx);
+                spans.record_system_sample(name, t0.elapsed());
+                r
+            })
+        }),
+        None => scheduler.run_per_server(s, *s.clock, tx),
+    };
     snap::snap_background(s, &key, before_tab, before_inbox, redraw) || redraw
 }
 

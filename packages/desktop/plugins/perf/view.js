@@ -735,7 +735,47 @@ function captureControls(env, snap, dark, tight) {
             "Copy plain-text performance summary"
         )
     );
+    if (env.canExport()) {
+        items.push(exportButton("ctl-export", env, snapHasFrames(snap), false));
+    }
     return ui.row({ key: "perf-controls", gap: tight ? 1 : 2, align: "center", shrink: false }, items);
+}
+
+function snapHasFrames(snap) {
+    const w = snap && snap.window;
+    if (!w) return false;
+    return (w.latency && w.latency.count > 0) || (Array.isArray(w.frames) && w.frames.length > 0);
+}
+
+function exportButton(key, env, hasFrames, compact) {
+    const saving = env.getExportState() === "saving";
+    const disabled = saving || !hasFrames;
+    const size = compact ? 24 : 18;
+    const props = {
+        key,
+        role: "button",
+        label: "Export performance trace",
+        help: saving
+            ? "Exporting performance trace…"
+            : !hasFrames
+              ? "No frame samples captured yet"
+              : "Export JSON performance trace",
+        w: size,
+        h: size,
+        radius: compact ? 4 : 3,
+        center: true,
+        shrink: false,
+        disabled,
+        onPress: disabled ? null : () => { env.exportTrace(); },
+    };
+    if (disabled) {
+        props.opacity = 0.4;
+    } else {
+        props.hover = "surface-hover";
+        props.press = "surface-press";
+        props.hoverTransition = "instant";
+    }
+    return ui.row(props, [ui.icon("download", { size: compact ? 13 : 12, color: "icon-weak" })]);
 }
 
 function tapeChip(key, env) {
@@ -930,18 +970,23 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
     const stacked = !!opts.stacked;
     const hasActions = !!opts.trailingActions;
     const actionsKey = opts.actionsKey || (hasActions ? "1" : "0");
-    const tightCtl = plotW < 280;
+    const hasExport = env.canExport();
+    const exportPad = hasExport ? 22 : 0;
+    const exportKey = hasExport ? `${env.getExportState()}:${snapHasFrames(snap) ? 1 : 0}` : "0";
+    const tightCtl = plotW < 280 + exportPad;
     const narrowTitle = plotW < 210;
-    const showAct = stacked ? plotW >= 210 : plotW >= (hasActions ? 360 : 240);
-    const showStatus = !stacked && plotW >= (hasActions ? 470 : 350);
+    const showAct = stacked ? plotW >= 210 : plotW >= (hasActions ? 360 : 240) + exportPad;
+    const showStatus = !stacked && plotW >= (hasActions ? 470 : 350) + exportPad;
     const showP50P95 = !stacked || plotW >= 250;
     const showP99 = plotW >= 285;
     const showInput = !stacked && plotW >= 390;
-    const wideStackedCtl = plotW >= 230;
+    const showStackedStatus = plotW >= 230;
+    const tightStackedCtl = plotW < 230 + (hasExport ? 26 : 0);
 
     const layoutFlags =
         `${stacked ? 1 : 0}${tightCtl ? 1 : 0}${narrowTitle ? 1 : 0}${showAct ? 1 : 0}` +
-        `${showStatus ? 1 : 0}${showP50P95 ? 1 : 0}${showP99 ? 1 : 0}${showInput ? 1 : 0}${wideStackedCtl ? 1 : 0}:${actionsKey}`;
+        `${showStatus ? 1 : 0}${showP50P95 ? 1 : 0}${showP99 ? 1 : 0}${showInput ? 1 : 0}` +
+        `${showStackedStatus ? 1 : 0}${tightStackedCtl ? 1 : 0}:${actionsKey}:${exportKey}`;
     const memoKey =
         `${w.revision}:${activityKey(w.activity)}:${w.capture}:${l.verdict}:${l.count}:${l.breaches}:${budget}:${ceil}:` +
         `${themeId}:${themeTag}:${bw}:${bh}:${exactPlotH}:${ah}:${layoutFlags}:` +
@@ -1067,8 +1112,8 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
                 ui.row(
                     { key: `${keyPrefix}-ctl-row`, w: "full", h: 18, align: "center", justify: "between", gap: 4, shrink: false },
                     [
-                        captureControls(env, snap, dark, !wideStackedCtl),
-                        wideStackedCtl
+                        captureControls(env, snap, dark, tightStackedCtl),
+                        showStackedStatus
                             ? ui.text(statusText, {
                                   ...MICRO,
                                   color: l.breaches > 0 || w.capture !== "live" ? "text-muted" : "text-faint",
@@ -1441,9 +1486,21 @@ function renderBottomFull(env, v, snap, winW, availH, dark, themeId) {
         const ringSize = Math.min(86, Math.max(54, Math.floor(Math.min(innerH - 56, stageW * 0.31))));
         const tightAct = memW < 318;
         const actions = slotActions("bf", env, "right", tightAct);
+        const stacked3 = env.canExport() && frameW < 268;
         cols.push(
             ui.col({ key: "bf-c1", grow: 1, minW: 0, h: "full" }, [
-                renderFrameSection(env, v, snap, dark, themeId, frameW - 32, unstackedPlotH, allocH, {}, "bf"),
+                renderFrameSection(
+                    env,
+                    v,
+                    snap,
+                    dark,
+                    themeId,
+                    frameW - 32,
+                    stacked3 ? stackedPlotH : unstackedPlotH,
+                    allocH,
+                    { stacked: stacked3 },
+                    "bf"
+                ),
             ]),
             vRule("bf-div-1"),
             ui.col({ key: "bf-c2", w: stageW, shrink: false, h: "full" }, [
@@ -1460,7 +1517,7 @@ function renderBottomFull(env, v, snap, winW, availH, dark, themeId) {
         const frameW = Math.max(160, avail - stageW);
         const ringSize = Math.min(74, Math.max(54, Math.floor(Math.min(innerH - 56, stageW * 0.30))));
         const actions = slotActions("bf", env, "right", true);
-        const stacked = frameW < 340;
+        const stacked = frameW < (env.canExport() ? 364 : 340);
         cols.push(
             ui.col({ key: "bf-c1", grow: 1, minW: 0, h: "full" }, [
                 renderFrameSection(
@@ -1484,7 +1541,7 @@ function renderBottomFull(env, v, snap, winW, availH, dark, themeId) {
     } else {
         const frameW = Math.max(160, cardW - 28);
         const actions = slotActions("bf", env, "right", true);
-        const stacked = frameW < 420;
+        const stacked = frameW < (env.canExport() ? 444 : 420);
         cols.push(
             ui.col({ key: "bf-c1", grow: 1, minW: 0, h: "full" }, [
                 renderFrameSection(
@@ -1541,12 +1598,16 @@ function renderBottomTape(env, v, snap, winW, dark, themeId) {
     const showStage = cardW >= 500;
     const showMem = cardW >= 420;
     const showSlope = climbing && cardW >= 640;
+    const showExport = env.canExport();
+    const hasFrames = snapHasFrames(snap);
+    const exportKey = showExport ? `${env.getExportState()}:${hasFrames ? 1 : 0}` : "0";
 
     const reserved =
         164 +
         (showStage ? 92 : 0) +
         (showMem ? 70 : 0) +
         (showSlope ? 68 : 0) +
+        (showExport ? 26 : 0) +
         44;
     const tapeW = charts.bucketDim(Math.max(88, cardW - reserved), 8, 88);
     const tapeH = 26;
@@ -1560,7 +1621,7 @@ function renderBottomTape(env, v, snap, winW, dark, themeId) {
 
     const memoKey =
         `${w.revision}:${p ? p.revision : "n"}:${p ? p.status : "n"}:${activityKey(w.activity)}:${l.verdict}:${budget}:${ceil}:` +
-        `${themeId}:${themeTag}:${tapeW}:${tapeH}:${showStage ? 1 : 0}${showMem ? 1 : 0}${showSlope ? 1 : 0}:` +
+        `${themeId}:${themeTag}:${tapeW}:${tapeH}:${showStage ? 1 : 0}${showMem ? 1 : 0}${showSlope ? 1 : 0}:${exportKey}:` +
         `${imgToken(env, "bt-tape", tapeId)}`;
 
     return memo(v, "bt-body", memoKey, () => {
@@ -1600,8 +1661,11 @@ function renderBottomTape(env, v, snap, winW, dark, themeId) {
                 ])
             );
         }
-        // Single clean `^` expand chevron — zero tab header, zero `×` (dismiss via Ctrl/Cmd+Shift+F3).
-        rightItems.push(expandButton("bt-expand", "chevron-up", env));
+        // Canonical achromatic export + expand controls — zero tab header, zero `×`.
+        const tailBtns = showExport
+            ? [exportButton("bt-export", env, hasFrames, true), expandButton("bt-expand", "chevron-up", env)]
+            : [expandButton("bt-expand", "chevron-up", env)];
+        rightItems.push(ui.row({ key: "bt-act", gap: 2, align: "center", shrink: false }, tailBtns));
 
         return ui.col({ key: "perf-bottom-slot", w: "full", px: 8, pb: 8, shrink: false }, [
             ui.row(
@@ -1757,10 +1821,13 @@ function renderRightTape(env, v, snap, availH, dark, themeId, rtl) {
     const themeTag = dark ? "d" : "l";
 
     const showMiniSpark = mem.supported && !mem.waiting && cardH >= 360;
+    const showExport = env.canExport() && cardH >= 280;
+    const hasFrames = snapHasFrames(snap);
+    const exportKey = showExport ? `${env.getExportState()}:${hasFrames ? 1 : 0}` : "0";
     env.cache.prune(showMiniSpark ? ["rt-tape", "rt-mem"] : ["rt-tape"]);
 
     const trackW = Math.max(24, Math.min(36, RIGHT_TAPE_W - 14));
-    const reservedH = showMiniSpark ? 182 : 148;
+    const reservedH = (showMiniSpark ? 182 : 148) + (showExport ? 28 : 0);
     const trackH = charts.bucketDim(Math.max(80, cardH - reservedH), 8, 80);
 
     const tapeId = env.cache.get(
@@ -1779,7 +1846,7 @@ function renderRightTape(env, v, snap, availH, dark, themeId, rtl) {
 
     const memoKey =
         `${w.revision}:${p ? p.revision : "n"}:${p ? p.status : "n"}:${activityKey(w.activity)}:${l.verdict}:${budget}:${ceil}:` +
-        `${themeId}:${themeTag}:${rtl ? 1 : 0}:${trackW}:${trackH}:${showMiniSpark ? 1 : 0}:${pm.label}:` +
+        `${themeId}:${themeTag}:${rtl ? 1 : 0}:${trackW}:${trackH}:${showMiniSpark ? 1 : 0}:${pm.label}:${exportKey}:` +
         `${imgToken(env, "rt-tape", tapeId)}:${imgToken(env, "rt-mem", miniSparkId)}`;
 
     return memo(v, "rt-body", memoKey, () => {
@@ -1834,7 +1901,13 @@ function renderRightTape(env, v, snap, availH, dark, themeId, rtl) {
             }
         }
 
-        footItems.push(expandButton("rt-expand", rtl ? "chevron-right" : "chevron-left", env));
+        const footBtns = showExport
+            ? [
+                  exportButton("rt-export", env, hasFrames, true),
+                  expandButton("rt-expand", rtl ? "chevron-right" : "chevron-left", env),
+              ]
+            : [expandButton("rt-expand", rtl ? "chevron-right" : "chevron-left", env)];
+        footItems.push(ui.col({ key: "rt-act", gap: 4, align: "center", shrink: false }, footBtns));
 
         // Rune's `pr` is logical and auto-mirrors under `Flow::Rtl` — do not swap to `pl`.
         return ui.row({ key: "perf-right-slot", h: "full", pr: 8, pb: 8, shrink: false }, [

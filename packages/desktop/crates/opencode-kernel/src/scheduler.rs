@@ -482,11 +482,56 @@ impl<S> LifecycleScheduler<S> {
         changed
     }
 
+    /// Zero-allocation instrumented variant of [`Self::run_phase`]: invokes `around` for each
+    /// resolved system with its compile-time `(stage, name)` pair.
+    pub fn run_phase_timed<F>(
+        &self,
+        phase: Phase,
+        state: &mut S,
+        now: f64,
+        tx: &mut rune::Tx,
+        around: &mut F,
+    ) -> bool
+    where
+        F: FnMut(&'static str, &'static str, &mut S, f64, &mut rune::Tx, SystemFn<S>) -> bool,
+    {
+        let Some(inner) = self.inner.as_deref() else { return false };
+        assert!(
+            inner.resolved,
+            "LifecycleScheduler: schedule has unresolved registrations; call resolve() or KernelBuilder::build() before running"
+        );
+        let mut changed = false;
+        for system in &inner.phases[phase.index()] {
+            if around(system.stage, system.name, state, now, tx, system.run) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Runs all four phases in order (`Ingest` -> `Derive` -> `React` -> `Persist`).
     pub fn run_all(&self, state: &mut S, now: f64, tx: &mut rune::Tx) -> bool {
         let mut changed = false;
         for phase in Phase::ALL {
             changed |= self.run_phase(phase, state, now, tx);
+        }
+        changed
+    }
+
+    /// Zero-allocation instrumented variant of [`Self::run_all`].
+    pub fn run_all_timed<F>(
+        &self,
+        state: &mut S,
+        now: f64,
+        tx: &mut rune::Tx,
+        around: &mut F,
+    ) -> bool
+    where
+        F: FnMut(&'static str, &'static str, &mut S, f64, &mut rune::Tx, SystemFn<S>) -> bool,
+    {
+        let mut changed = false;
+        for phase in Phase::ALL {
+            changed |= self.run_phase_timed(phase, state, now, tx, around);
         }
         changed
     }
@@ -502,6 +547,31 @@ impl<S> LifecycleScheduler<S> {
         let mut changed = false;
         for system in &inner.per_server {
             if (system.run)(state, now, tx) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Zero-allocation instrumented variant of [`Self::run_per_server`].
+    pub fn run_per_server_timed<F>(
+        &self,
+        state: &mut S,
+        now: f64,
+        tx: &mut rune::Tx,
+        around: &mut F,
+    ) -> bool
+    where
+        F: FnMut(&'static str, &'static str, &mut S, f64, &mut rune::Tx, SystemFn<S>) -> bool,
+    {
+        let Some(inner) = self.inner.as_deref() else { return false };
+        assert!(
+            inner.resolved,
+            "LifecycleScheduler: schedule has unresolved registrations; call resolve() or KernelBuilder::build() before running"
+        );
+        let mut changed = false;
+        for system in &inner.per_server {
+            if around(system.stage, system.name, state, now, tx, system.run) {
                 changed = true;
             }
         }

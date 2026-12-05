@@ -87,6 +87,7 @@ mod native {
             st.active_leases = st.active_leases.saturating_sub(1);
             if st.active_leases == 0 {
                 st.history.clear();
+                st.history.release_export_history();
                 st.rest_reclaim = RestReclaimState::Idle;
                 st.last_requested_at = None;
                 st.last_ingested_at = None;
@@ -104,6 +105,7 @@ mod native {
         let inner = sp.sampler.subscribe();
         let mut st = sp.inner.lock().unwrap_or_else(|e| e.into_inner());
         st.active_leases = st.active_leases.saturating_add(1);
+        st.history.set_export_recording(true);
         ProcessLease { inner }
     }
 
@@ -192,6 +194,33 @@ mod native {
         }
     }
 
+    pub fn clone_history() -> Option<ProcessHistory> {
+        let sp = shared();
+        let latest = sp.sampler.latest();
+        let mut st = sp.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(sample) = latest {
+            ingest_locked(&mut st, sample);
+        }
+        Some(st.history.clone())
+    }
+
+    pub fn with_history<R>(f: impl FnOnce(Option<&ProcessHistory>, &'static str) -> R) -> R {
+        let sp = shared();
+        let latest = sp.sampler.latest();
+        let mut st = sp.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(sample) = latest {
+            ingest_locked(&mut st, sample);
+        }
+        let status = if st.history.export_sample_count() == 0
+            && st.history.samples().next().is_none()
+        {
+            ProcessStatus::Waiting.as_str()
+        } else {
+            ProcessStatus::Available.as_str()
+        };
+        f(Some(&st.history), status)
+    }
+
     fn project_sample(s: &MemorySample) -> PerfMemoryPoint {
         PerfMemoryPoint {
             at_ms: at_ms(s.at),
@@ -228,12 +257,22 @@ mod web {
     pub fn snapshot() -> PerfProcess {
         PerfProcess::unsupported()
     }
+
+    pub fn clone_history() -> Option<rune_perf_monitor::ProcessHistory> {
+        None
+    }
+
+    pub fn with_history<R>(
+        f: impl FnOnce(Option<&rune_perf_monitor::ProcessHistory>, &'static str) -> R,
+    ) -> R {
+        f(None, crate::shell::perf::snapshot::ProcessStatus::Unsupported.as_str())
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{ProcessLease, note_rest, poll_sample, snapshot, subscribe};
+pub use native::{ProcessLease, clone_history, note_rest, poll_sample, snapshot, subscribe, with_history};
 #[cfg(target_arch = "wasm32")]
-pub use web::{ProcessLease, note_rest, poll_sample, snapshot, subscribe};
+pub use web::{ProcessLease, clone_history, note_rest, poll_sample, snapshot, subscribe, with_history};
 
 /// Projects an arbitrary `ProcessHistory` with an explicit origin (used by headless scenes).
 pub fn project_history(history: &ProcessHistory, origin: Instant, revision: u64) -> PerfProcess {
