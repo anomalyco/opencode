@@ -82,14 +82,17 @@ export const toProvider = (driver: Interface): WorkspaceProvider.Interface => ({
 
 export const make = (driver: Interface) => driver
 
+/** @deprecated Use `WorkspaceDriver.registryNode` or `WorkspaceProvider.registryNode`. Removed in the next minor. */
 export interface Registry {
   readonly get: (provider: string) => Effect.Effect<Interface, ProviderNotFound>
 }
 
+/** @deprecated Use `WorkspaceDriver.registryNode` or `WorkspaceProvider.registryNode`. Removed in the next minor. */
 export class RegistryService extends Context.Service<RegistryService, Registry>()(
   "@opencode/WorkspaceDriverRegistry",
 ) {}
 
+/** @deprecated Use `WorkspaceDriver.registryNode` or `WorkspaceProvider.registryNode`. Removed in the next minor. */
 export const registry = (drivers: Readonly<Record<string, Interface>>): Registry => ({
   get: (provider) => {
     const driver = Object.hasOwn(drivers, provider) ? drivers[provider] : undefined

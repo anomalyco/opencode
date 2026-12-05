@@ -13,6 +13,7 @@ import {
   Exit,
   FiberSet,
   Layer,
+  Option,
   Schedule,
   Schema,
   Scope,
@@ -24,6 +25,7 @@ import { EnvironmentDriver } from "./environment/driver.js"
 import { WorkspaceConnector } from "./environment/workspace-connector.js"
 import { KV } from "./kv.js"
 import { Identity } from "./machine/identity.js"
+import { WorkspaceDriver } from "./workspace/driver.js"
 import { WorkspaceProvider } from "./workspace/provider.js"
 import { WorkspaceTable } from "./workspace/sql.js"
 
@@ -135,7 +137,20 @@ const layer = (options: Options) =>
         publicKey: hostIdentity.publicKey,
         sign: hostIdentity.sign,
       }
-      const registry = yield* WorkspaceProvider.RegistryService
+      const providers = yield* WorkspaceProvider.RegistryService
+      const legacy = Option.getOrUndefined(yield* Effect.serviceOption(WorkspaceDriver.RegistryService))
+      const registry: WorkspaceProvider.Registry = legacy
+        ? {
+            get: (provider) =>
+              providers
+                .get(provider)
+                .pipe(
+                  Effect.catchTag("WorkspaceDriver.ProviderNotFound", () =>
+                    Effect.map(legacy.get(provider), WorkspaceDriver.toProvider),
+                  ),
+                ),
+          }
+        : providers
       const lifetime = yield* Scope.Scope
       const connections = new Map<ID, Connection>()
       // Remember the last resolved home per workspace so `wrk_...:~/...` stays stable across idle drops and `keepWarm: 0`.

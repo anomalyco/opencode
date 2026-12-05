@@ -1243,3 +1243,30 @@ bareIt.effect("drops the newly opened connection when arming its idle deadline f
     ).pipe(Effect.provide(layer))
   }),
 )
+
+bareIt.effect("falls back to a directly provided legacy WorkspaceDriver.RegistryService", () =>
+  Effect.gen(function* () {
+    const sharedDb = Database.configuredClient(sqliteLayer({ storage: makeDurableObjectStorage() }))
+    const legacyDriver = WorkspaceDriver.make({
+      create: ({ workspaceID }) => Effect.succeed({ binding: { workspaceID } }),
+      connect: () => Effect.succeed(memory),
+      suspendForIdle: () => Effect.void,
+      destroy: () => Effect.void,
+    })
+
+    const layer = AppNodeBuilder.build(Workspace.configured({ keepWarm: 0, pollInterval: null }), [
+      Database.node.replace(sharedDb),
+      Identity.node.replace(Identity.kvNode),
+    ]).pipe(
+      Layer.provide(Layer.succeed(WorkspaceDriver.RegistryService, WorkspaceDriver.registry({ legacy: legacyDriver }))),
+    )
+
+    yield* Workspace.Service.use((workspace) =>
+      Effect.gen(function* () {
+        const id = yield* workspace.create({ provider: "legacy" })
+        yield* makeFiles(yield* workspace.connect(id)).mkdir("/legacy-registry")
+        expect(yield* workspace.exists(id)).toBe(true)
+      }),
+    ).pipe(Effect.provide(layer))
+  }),
+)
