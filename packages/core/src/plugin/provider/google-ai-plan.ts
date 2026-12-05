@@ -15,6 +15,7 @@ import { Provider } from "../../provider.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
 import { ProviderRefresh } from "./refresh.js"
+import { SubscriptionModels } from "./subscription-models.js"
 
 // Google AI plan sign-in ("Connect with Gemini" to Google; never shown to users). The IDs are plan-neutral so a new
 // eligible plan only changes the display strings below.
@@ -35,8 +36,9 @@ const baseURL = "https://generativelanguage.googleapis.com/v1beta"
 const modelPackage = "@opencode/ai/providers/google/interactions"
 // Google sends a refresh token only with fresh consent, so a sign-in that got none asks for consent next time.
 const reconsentKey = "google-ai-plan-reconsent"
-// The release models with Google's official names, Google's default first. Other IDs fail on the per-user quota
-// endpoint.
+// The release models with Google's official names, Google's default first. models.dev's `google-ai-plan` list decides
+// which models show, since other IDs fail on the per-user quota endpoint; this table is the fallback when the catalog has
+// none.
 const models: Record<string, string> = {
   "gemini-4-hydrogen": "Gemini 4 Hydrogen",
   "gemini-4-neon": "Gemini 4 Neon",
@@ -110,9 +112,15 @@ export const GoogleAIPlanPlugin = define({
         .find((method): method is Extract<typeof method, { type: "key" }> => method.type === "key")
       if (key) editor.method.update({ integrationID: google, method: { ...key, label: "Gemini API key" } })
     })
+    // Temporary: the plan's list from models.dev, see subscription-models.ts.
+    const listed = yield* SubscriptionModels.track("google-ai-plan", ctx.provider.reload())
     yield* ctx.provider.transform((editor) => {
       const google = editor.get(Provider.ID.make("google"))
       if (!google) return
+      // Listed models missing from `models` follow its entries, under the catalog's name.
+      const ids = [...new Set([...Object.keys(models), ...(listed.current ?? [])])].filter(
+        (id) => listed.current?.has(id) ?? true,
+      )
       editor.add({
         info: {
           ...Provider.Info.empty(providerID),
@@ -123,14 +131,14 @@ export const GoogleAIPlanPlugin = define({
           settings: { baseURL, headerTimeout: 3_600_000, chunkTimeout: 3_600_000 },
         },
         // In the order of `models`, so Hydrogen, Google's recommended default, is the first choice after sign-in.
-        models: Object.entries(models).flatMap(([id, display]) => {
+        models: ids.flatMap((id) => {
           const model = google.models.get(Model.ID.make(id))
           if (!model) return []
           return [
             {
               ...model,
               providerID,
-              name: display,
+              name: models[id] ?? model.name,
               package: modelPackage,
               // The catalog may have spelled the efforts for generateContent; respell them for Interactions.
               variants: Variant.resolve({ ...model, package: modelPackage }, [

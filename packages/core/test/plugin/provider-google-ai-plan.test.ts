@@ -1,4 +1,5 @@
 import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
 import { Credential } from "@opencode/core/credential"
 import { Flag } from "@opencode/core/flag"
 import { Integration } from "@opencode/core/integration"
@@ -6,6 +7,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { Model } from "@opencode/core/model"
+import { ModelsDev } from "@opencode/core/models-dev"
 import { OauthDPoP } from "@opencode/core/oauth/dpop"
 import { ProviderPlugins } from "@opencode/core/plugin/provider"
 import { Provider } from "@opencode/core/provider"
@@ -14,6 +16,7 @@ import { GoogleAIPlanPlugin } from "@opencode/core/plugin/provider/google-ai-pla
 import { expect } from "bun:test"
 import { Effect, Schedule } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
@@ -615,5 +618,85 @@ it.effect("keeps a configured default model", () =>
       editor.default.set(Provider.ID.make("google-ai-plan"), Model.ID.make("gemini-4-neon")),
     )
     expect(yield* models.default()).toMatchObject({ providerID: "google-ai-plan", id: "gemini-4-neon" })
+  }),
+)
+
+// A catalog whose Google entry carries the given plan list; `lists.current` can be swapped before a refresh.
+const planCatalog = (lists: { current: Record<string, readonly string[]> }) =>
+  ModelsDev.Service.of({
+    get: () =>
+      Effect.sync(() => [
+        {
+          info: {
+            id: Provider.ID.google,
+            name: "Google",
+            activation: "auto",
+            package: "@opencode/ai/providers/google",
+          },
+          models: [],
+          environment: [],
+          subscriptions: lists.current,
+        },
+      ]),
+    refresh: () => Effect.void,
+  })
+
+const listedModels = Effect.fn(function* (lists: { current: Record<string, readonly string[]> }) {
+  const providers = yield* Provider.Service
+  yield* providers.transform((editor) => {
+    for (const id of [
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+      "gemini-4-carbon",
+      "gemini-3.5-flash-lite",
+      "gemini-flash-lite-latest",
+      "gemini-5-xenon",
+    ])
+      editor.models.update(Provider.ID.google, Model.ID.make(id), (model) => {
+        model.name = `Catalog ${id}`
+      })
+  })
+  const plugin = yield* Plugin.Service
+  yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test")).pipe(
+    Effect.provideService(ModelsDev.Service, planCatalog(lists)),
+    Effect.provide(Flag.testLayer([], { overrides: "google_ai_plan" })),
+  )
+  return Effect.gen(function* () {
+    const plan = (yield* providers.snapshot()).records.get(Provider.ID.make("google-ai-plan"))
+    return Array.from(plan?.models.values() ?? [], (model) => [String(model.id), model.name])
+  })
+})
+
+it.effect("falls back to the built-in plan models when models.dev has no list", () =>
+  Effect.gen(function* () {
+    const list = yield* listedModels({ current: {} })
+    expect(yield* list).toEqual([
+      ["gemini-4-hydrogen", "Gemini 4 Hydrogen"],
+      ["gemini-4-neon", "Gemini 4 Neon"],
+      ["gemini-4-carbon", "Gemini 4 Carbon"],
+      ["gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"],
+      ["gemini-flash-lite-latest", "Gemini Flash-Lite Latest"],
+    ])
+  }),
+)
+
+it.effect("lists the models models.dev lists, Hydrogen first, and follows changes to the list", () =>
+  Effect.gen(function* () {
+    const bus = yield* Bus.Service
+    const lists = { current: { "google-ai-plan": ["gemini-5-xenon", "gemini-4-neon", "gemini-4-hydrogen"] } }
+    const list = yield* listedModels(lists)
+    expect(yield* list).toEqual([
+      ["gemini-4-hydrogen", "Gemini 4 Hydrogen"],
+      ["gemini-4-neon", "Gemini 4 Neon"],
+      ["gemini-5-xenon", "Catalog gemini-5-xenon"],
+    ])
+
+    lists.current = { "google-ai-plan": ["gemini-4-carbon", "gemini-4-hydrogen"] }
+    yield* bus.publish(ModelsDev.Event.Refreshed, {})
+    yield* drain
+    expect(yield* list).toEqual([
+      ["gemini-4-hydrogen", "Gemini 4 Hydrogen"],
+      ["gemini-4-carbon", "Gemini 4 Carbon"],
+    ])
   }),
 )

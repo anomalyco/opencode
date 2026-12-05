@@ -166,15 +166,19 @@ export type Snapshot = {
   readonly models: readonly Model.Info[]
   readonly voices?: readonly VoiceModel[]
   readonly environment: readonly string[]
-  /** On `openai` only: the model IDs (modes included) each ChatGPT subscription sign-in can use; see `OPENAI_SUBSCRIPTIONS`. */
+  /** The model IDs (modes included) each subscription sign-in built on this provider can use; see `SUBSCRIPTIONS`. */
   readonly subscriptions?: Readonly<Record<string, readonly string[]>>
 }
 
-// Temporary stopgap until the official v2 models.dev API, which returns these by default: the ChatGPT subscription
-// sign-ins (Codex, Sign in with ChatGPT) serve a subset of OpenAI's models. models.dev lists each as a provider it hides
-// unless asked for. They never become providers here: their model IDs are attached to `openai`, for that sign-in's
-// plugin to read (see plugin/provider/openai-subscription-models.ts).
-const OPENAI_SUBSCRIPTIONS = ["openai-codex", "openai-chatgpt"]
+// Temporary stopgap until the official v2 models.dev API, which returns these by default: subscription sign-ins (Codex,
+// Sign in with ChatGPT, the Google AI plan) serve a subset of their base provider's models. models.dev lists each as a
+// provider it hides unless asked for. They never become providers here: their model IDs are attached to the base
+// provider, for that sign-in's plugin to read (see plugin/provider/subscription-models.ts).
+const SUBSCRIPTIONS: Readonly<Record<string, Provider.ID>> = {
+  "openai-codex": Provider.ID.openai,
+  "openai-chatgpt": Provider.ID.openai,
+  "google-ai-plan": Provider.ID.google,
+}
 const Subscription = Schema.Struct({
   models: Schema.Record(
     Schema.String,
@@ -226,20 +230,21 @@ const normalize = Effect.fnUntraced(function* (
   const unknown = new Set<string>()
   const today = utcDay()
   const source = isV1(catalog) ? toV2(catalog) : catalog
-  const subscriptions = Object.fromEntries(
-    OPENAI_SUBSCRIPTIONS.flatMap((id) => {
+  const subscriptions = Object.groupBy(
+    Object.entries(SUBSCRIPTIONS).flatMap(([id, base]) => {
       const list = Option.getOrUndefined(decodeSubscription(source[id]))
       if (!list) return []
       const ids = Object.values(list.models).flatMap((model) => [
         model.id,
         ...Object.keys(model.experimental?.modes ?? {}).map((mode) => `${model.id}-${mode}`),
       ])
-      return [[id, ids]]
+      return [{ id, base, ids }]
     }),
+    (list) => list.base,
   )
   const snapshots = Object.values(source).flatMap((value) => {
     const item = Option.getOrUndefined(decodeProvider(value))
-    if (!item || OPENAI_SUBSCRIPTIONS.includes(item.id)) return []
+    if (!item || item.id in SUBSCRIPTIONS) return []
     const providerID = Provider.ID.make(item.id)
     // Vertex needs separate handling for location and Express Mode.
     const prefer = providerID !== Provider.ID.googleVertex
@@ -333,7 +338,9 @@ const normalize = Effect.fnUntraced(function* (
         models,
         ...(voices.length > 0 ? { voices } : {}),
         environment: [...item.env],
-        ...(providerID === Provider.ID.openai && Object.keys(subscriptions).length > 0 ? { subscriptions } : {}),
+        ...(subscriptions[providerID]
+          ? { subscriptions: Object.fromEntries(subscriptions[providerID].map((list) => [list.id, list.ids])) }
+          : {}),
       },
     ]
   })
@@ -761,8 +768,8 @@ const CacheMeta = Schema.Struct({
 const Cache = Schema.Struct({ ...CacheMeta.fields, body: CatalogJson })
 const defaultSource = "https://models.opencode.ai"
 
-// The experimental v2 API, limited to the model types opencode keeps, with the hidden OpenAI subscription lists included.
-export const catalogPath = `/experimental/v2.0/api.json?type=${TYPES.join(",")}&include=${OPENAI_SUBSCRIPTIONS.join(",")}`
+// The experimental v2 API, limited to the model types opencode keeps, with the hidden subscription lists included.
+export const catalogPath = `/experimental/v2.0/api.json?type=${TYPES.join(",")}&include=${Object.keys(SUBSCRIPTIONS).join(",")}`
 
 export const decodeSnapshot = (text: string, speeds = false) =>
   decodeCatalog(text).pipe(Effect.flatMap((catalog) => normalize(catalog, speeds)))

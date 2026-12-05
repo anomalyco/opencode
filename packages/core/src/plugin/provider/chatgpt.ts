@@ -15,6 +15,7 @@ import type { PluginInternal } from "../internal.js"
 import { configuredSettings } from "./configured.js"
 import { storedCredential } from "./credential-settings.js"
 import { OpenAISubscriptionModels } from "./openai-subscription-models.js"
+import { SubscriptionModels } from "./subscription-models.js"
 import { ProviderRefresh } from "./refresh.js"
 
 // First-time sign-in registers a user-owned client; OpenAI returns its issued client ID on the callback.
@@ -297,8 +298,8 @@ export const ChatGPTPlugin = define({
       { discard: true },
     )
     yield* load()
-    // Temporary: the Sign in with ChatGPT list from models.dev, see openai-subscription-models.ts.
-    const plan = yield* OpenAISubscriptionModels.track("openai-chatgpt", ctx.provider.reload())
+    // Temporary: the Sign in with ChatGPT list from models.dev, see subscription-models.ts.
+    const plan = yield* SubscriptionModels.track("openai-chatgpt", ctx.provider.reload())
     const account = yield* OpenAISubscriptionModels.live(ctx, {
       methods: new Set([methodID]),
       request: (credential) =>

@@ -469,7 +469,7 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("attaches the OpenAI subscription lists to openai instead of adding them as providers", () =>
+  it.effect("attaches the subscription lists to their base provider instead of adding them as providers", () =>
     Effect.gen(function* () {
       const list = (id: string, models: Record<string, unknown>) => ({
         id,
@@ -484,13 +484,21 @@ describe("ModelsDev Service", () => {
             "gpt-6": sourceModel("gpt-6", { experimental: { modes: { fast: {} } } }),
           }),
           "openai-chatgpt": list("openai-chatgpt", { "gpt-5.5": sourceModel("gpt-5.5") }),
+          google: {
+            id: "google",
+            name: "Google",
+            env: ["GEMINI_API_KEY"],
+            models: { "gemini-4": sourceModel("gemini-4") },
+          },
+          "google-ai-plan": list("google-ai-plan", { "gemini-4": sourceModel("gemini-4") }),
         }),
       )
-      expect(snapshots.map((item) => item.info.id)).toEqual([Provider.ID.openai])
+      expect(snapshots.map((item) => item.info.id)).toEqual([Provider.ID.openai, Provider.ID.google])
       expect(snapshots[0]?.subscriptions).toEqual({
         "openai-codex": ["gpt-6", "gpt-6-fast"],
         "openai-chatgpt": ["gpt-5.5"],
       })
+      expect(snapshots[1]?.subscriptions).toEqual({ "google-ai-plan": ["gemini-4"] })
     }),
   )
 
@@ -1041,7 +1049,7 @@ describe("ModelsDev Service", () => {
       )
       const [beta] = yield* ModelsDev.Service.use((service) => service.get()).pipe(Effect.provide(layer))
       expect(urls).toEqual([
-        "https://mirror.example/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription&include=openai-codex,openai-chatgpt",
+        "https://mirror.example/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription&include=openai-codex,openai-chatgpt,google-ai-plan",
         "https://mirror.example/api.json",
       ])
       expect(beta?.models.map((model) => model.id)).toEqual([Model.ID.make("beta-1")])
@@ -1117,7 +1125,7 @@ describe("ModelsDev Service", () => {
         Effect.provide(buildLayer(state, cache, { url: "", fetch: true, snapshot: false })),
       )
       expect((yield* Ref.get(state)).calls[0]?.url).toBe(
-        "https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription&include=openai-codex,openai-chatgpt",
+        "https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription&include=openai-codex,openai-chatgpt,google-ai-plan",
       )
     }),
   )
