@@ -110,7 +110,7 @@ pub fn rpc_path(method: &str, location: &LocationRef) -> String {
 /// Parses structured `_tag` / `type` before falling back to untagged `404 | 405 | 501`
 /// `Unsupported` so domain 404s (`SessionNotFoundError`, `LocationNotFoundError`) are preserved.
 pub fn classify_error(method: &str, path: &str, status: u16, body: &[u8]) -> RpcCallError {
-    let parsed: Option<Value> = serde_json::from_slice(body).ok();
+    let parsed: Option<Value> = crate::json::from_slice(body).ok();
     let tag = parsed.as_ref().and_then(|v| v.get("_tag")).and_then(Value::as_str);
     let err_type = parsed.as_ref().and_then(|v| v.get("type")).and_then(Value::as_str);
     let msg = parsed
@@ -160,7 +160,7 @@ pub fn classify_attach_error(status: u16, body: &[u8]) -> AttachOutcome {
         // Stop infinite 30 s retries on auth/permission failure; wake on reconnect/user action.
         return AttachOutcome::Unavailable;
     }
-    let parsed: Option<Value> = serde_json::from_slice(body).ok();
+    let parsed: Option<Value> = crate::json::from_slice(body).ok();
     let tag = parsed.as_ref().and_then(|v| v.get("_tag")).and_then(Value::as_str);
     let err_type = parsed.as_ref().and_then(|v| v.get("type")).and_then(Value::as_str);
     let msg = parsed.as_ref().and_then(|v| v.get("message")).and_then(Value::as_str);
@@ -204,7 +204,7 @@ impl Server {
         if ans.body.is_empty() {
             return Ok(Value::Null);
         }
-        let val: Value = serde_json::from_slice(&ans.body)
+        let val: Value = crate::json::from_slice(&ans.body)
             .map_err(|e| RpcCallError::Internal(format!("Invalid JSON from browser.{method}: {e}")))?;
         Ok(val.get("output").cloned().unwrap_or(Value::Null))
     }
@@ -282,7 +282,7 @@ impl Server {
         if status >= 300 {
             return Err(classify_error("command", &path, status, &body));
         }
-        let val: Value = serde_json::from_slice(&body)
+        let val: Value = crate::json::from_slice(&body)
             .map_err(|e| RpcCallError::Internal(format!("Invalid JSON from browser.command: {e}")))?;
         let out = val.get("output").cloned().unwrap_or(Value::Null);
         let cmd: Command = serde_json::from_value(out)
@@ -337,7 +337,7 @@ impl Server {
             let err = classify_error("tunnel.ticket", &path, status, &body);
             return Err(classify_ticket_error(&err.to_string(), Some(status)));
         }
-        let val: Value = serde_json::from_slice(&body).map_err(|e| {
+        let val: Value = crate::json::from_slice(&body).map_err(|e| {
             TunnelUpgradeError::new(
                 TunnelUpgradeFailureKind::Protocol,
                 format!("Invalid JSON from tunnel.ticket: {e}"),
@@ -434,7 +434,7 @@ impl Server {
         if status >= 300 {
             return Err(classify_error("tunnel.open", &path, status, &body));
         }
-        let val: Value = serde_json::from_slice(&body)
+        let val: Value = crate::json::from_slice(&body)
             .map_err(|e| RpcCallError::Internal(format!("Invalid JSON from tunnel.open: {e}")))?;
         val.get("output")
             .and_then(Value::as_str)
@@ -547,7 +547,7 @@ impl Server {
         if status >= 300 {
             return Err(classify_error("tunnel.read", &path, status, &body));
         }
-        let val: Value = serde_json::from_slice(&body)
+        let val: Value = crate::json::from_slice(&body)
             .map_err(|e| RpcCallError::Internal(format!("Invalid JSON from tunnel.read: {e}")))?;
         let out = val.get("output").unwrap_or(&Value::Null);
         let data_b64 = out.get("data").and_then(Value::as_str).unwrap_or("");
@@ -579,7 +579,7 @@ impl Server {
         };
         match self.abortable_post(&path, &payload, abort, None) {
             Ok((status, body)) if status < 300 => {
-                let output = serde_json::from_slice::<Value>(&body)
+                let output = crate::json::from_slice::<Value>(&body)
                     .ok()
                     .and_then(|v| v.get("output").and_then(Value::as_str).map(str::to_owned));
                 match output.as_deref() {

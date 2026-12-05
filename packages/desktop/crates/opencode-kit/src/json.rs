@@ -1,0 +1,144 @@
+//! Lenient JSON decoding for payloads emitted by OpenCode's JavaScript runtime.
+//!
+//! JavaScript's `JSON.stringify` writes unpaired UTF-16 surrogates as `\uD800`–`\uDFFF` escapes,
+//! and `JSON.parse` (used by the official app) accepts them. `serde_json` rejects them because
+//! Rust strings must hold valid Unicode scalar values (UTF-8).
+//!
+//! [`from_slice`] and [`from_str`] avoid any extra work or allocation on valid JSON: they run
+//! `serde_json` first and only scan for lone surrogate escapes when parsing fails. Each unpaired
+//! escape inside a quoted RFC 8259 string is replaced in place with `\ufffd` (U+FFFD, same 6-byte
+//! length so byte offsets and line/column numbers stay intact) and parsing is retried. When no
+//! unpaired surrogate escape is found, the original `serde_json::Error` is returned unchanged.
+
+use serde::de::DeserializeOwned;
+
+const REPLACEMENT_ESCAPE: &[u8; 6] = b"\\ufffd";
+
+/// Whether the scanner is outside or inside a quoted RFC 8259 JSON string.
+enum ScanState {
+    Outside,
+    InString,
+}
+
+/// Decodes JSON bytes, replacing unpaired UTF-16 surrogate escapes (`\uD800`–`\uDFFF`) inside JSON
+/// strings with `\ufffd` only if the initial `serde_json::from_slice` fails.
+pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
+    match serde_json::from_slice(bytes) {
+        Ok(value) => Ok(value),
+        Err(first_err) => match sanitize_lone_surrogates(bytes) {
+            Some(sanitized) => serde_json::from_slice(&sanitized),
+            None => Err(first_err),
+        },
+    }
+}
+
+/// Decodes a JSON string, replacing unpaired UTF-16 surrogate escapes (`\uD800`–`\uDFFF`) inside
+/// JSON strings with `\ufffd` only if the initial `serde_json::from_str` fails.
+pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
+    match serde_json::from_str(text) {
+        Ok(value) => Ok(value),
+        Err(first_err) => match sanitize_lone_surrogates(text.as_bytes()) {
+            Some(sanitized) => serde_json::from_slice(&sanitized),
+            None => Err(first_err),
+        },
+    }
+}
+
+/// Parses a 6-byte `\uXXXX` escape starting at `bytes[pos]` into its UTF-16 code unit.
+fn parse_u_escape(bytes: &[u8], pos: usize) -> Option<u16> {
+    let end = pos.checked_add(6)?;
+    let slice = bytes.get(pos..end)?;
+    if slice[0] != b'\\' || slice[1] != b'u' {
+        return None;
+    }
+    let mut code = 0u16;
+    for &b in &slice[2..6] {
+        let digit = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return None,
+        };
+        code = (code << 4) | u16::from(digit);
+    }
+    Some(code)
+}
+
+fn is_high_surrogate(code: u16) -> bool {
+    (0xD800..=0xDBFF).contains(&code)
+}
+
+fn is_low_surrogate(code: u16) -> bool {
+    (0xDC00..=0xDFFF).contains(&code)
+}
+
+/// Replaces unpaired `\uD800`–`\uDFFF` escapes inside JSON strings with `\ufffd`.
+///
+/// Operates directly on raw bytes: multi-byte UTF-8 sequences only contain bytes `>= 0x80`, so
+/// they never collide with `"`, `\`, `u`, or ASCII hex digits. Returns `None` without allocating
+/// when no unpaired surrogate escape is present.
+fn sanitize_lone_surrogates(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut out: Option<Vec<u8>> = None;
+    let mut state = ScanState::Outside;
+    let mut i = 0;
+
+    while i < bytes.len() {
+        match state {
+            ScanState::Outside => {
+                let Some(offset) = bytes[i..].iter().position(|&b| b == b'"') else {
+                    break;
+                };
+                state = ScanState::InString;
+                i += offset + 1;
+            }
+            ScanState::InString => {
+                let Some(offset) = bytes[i..].iter().position(|&b| matches!(b, b'"' | b'\\')) else {
+                    break;
+                };
+                i += offset;
+                if bytes[i] == b'"' {
+                    state = ScanState::Outside;
+                    i += 1;
+                    continue;
+                }
+                let Some(&next) = bytes.get(i + 1) else {
+                    // Trailing backslash at EOF; leave untouched for serde_json to report.
+                    break;
+                };
+                if next != b'u' {
+                    // Consume both bytes so `\\` never escapes a following `u` or `"`, and `\"`
+                    // never closes the string.
+                    i += 2;
+                    continue;
+                }
+                let Some(code) = parse_u_escape(bytes, i) else {
+                    // Truncated or non-hex `\u` escape; advance past `\u` so any following `"` or
+                    // `\` is still scanned accurately.
+                    i += 2;
+                    continue;
+                };
+                let unpaired = if is_high_surrogate(code) {
+                    if parse_u_escape(bytes, i + 6).is_some_and(is_low_surrogate) {
+                        // Valid UTF-16 surrogate pair; preserve all 12 bytes untouched.
+                        i += 12;
+                        continue;
+                    }
+                    // Lone high surrogate (including before another high surrogate that may start
+                    // a valid pair): replace only these 6 bytes.
+                    true
+                } else {
+                    is_low_surrogate(code)
+                };
+                if unpaired {
+                    let buf = out.get_or_insert_with(|| bytes.to_vec());
+                    if let Some(dst) = buf.get_mut(i..i + 6) {
+                        dst.copy_from_slice(REPLACEMENT_ESCAPE);
+                    }
+                }
+                i += 6;
+            }
+        }
+    }
+
+    out
+}

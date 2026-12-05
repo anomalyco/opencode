@@ -252,8 +252,8 @@ impl Answer {
         if !json {
             return Err(WireError::new(method, path, WireKind::NotOpenCode { status: self.status, what: kind_of(&self.content_type, self.body.is_empty()) }));
         }
-        let value = serde_json::from_slice(&self.body)
-            .map_err(|_| WireError::new(method, path, WireKind::NotOpenCode { status: self.status, what: "JSON that doesn't parse".into() }))?;
+        let value = crate::json::from_slice(&self.body)
+            .map_err(|e| WireError::new(method, path, WireKind::NotOpenCode { status: self.status, what: format!("JSON that doesn't parse ({e})") }))?;
         Ok((value, self.body.len(), parsing))
     }
 

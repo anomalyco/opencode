@@ -35,7 +35,7 @@ pub(super) fn handle_frame(
     in_flight: &mut usize,
     initialized: &mut bool,
 ) -> bool {
-    let Ok(msg) = serde_json::from_str::<Value>(raw) else { return true };
+    let Ok(msg) = crate::json::from_str::<Value>(raw) else { return true };
     let Some(method) = msg.as_object().and_then(|o| o.get("method")).and_then(Value::as_str) else { return true };
     if method == "notifications/initialized" {
         // Match `connectClientMcp`: reset backoff only after the server confirms initialization.

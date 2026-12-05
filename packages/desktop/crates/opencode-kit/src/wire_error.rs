@@ -250,7 +250,7 @@ pub(crate) fn transport(e: ureq::Error) -> WireKind {
 pub(crate) fn explanation(content_type: &str, body: &[u8]) -> (Option<String>, Option<String>) {
     let text = String::from_utf8_lossy(&body[..body.len().min(64 << 10)]);
     if is_json(content_type) {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return (None, None) };
+        let Ok(v) = crate::json::from_str::<serde_json::Value>(&text) else { return (None, None) };
         let tag = v["_tag"].as_str().or_else(|| v["name"].as_str()).or_else(|| v["error"]["code"].as_str()).map(str::to_owned);
         let mut message = [&v["message"], &v["error"]["message"], &v["data"]["message"], &v["error"]]
             .into_iter()

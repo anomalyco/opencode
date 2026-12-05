@@ -315,7 +315,7 @@ fn finish_server_request(
     if m == "GET" && !custom {
         let answer = srv
             .get_text_ready(path)
-            .map(|text| (serde_json::from_str::<serde_json::Value>(&text).ok(), text))
+            .map(|text| (opencode_kit::json::from_str::<serde_json::Value>(&text).ok(), text))
             .map_err(|e| e.to_string());
         done.complete(match answer {
             Ok((json, text)) => map([

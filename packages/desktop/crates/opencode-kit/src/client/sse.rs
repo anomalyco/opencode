@@ -92,7 +92,7 @@ fn too_large() -> WireError {
 /// Invalid JSON returns a stream error so the worker reconnects and resyncs; empty `type` and
 /// `server.heartbeat` return `Ok(None)`.
 fn parse_payload(payload: &str) -> Result<Option<Incoming>, WireError> {
-    let mut v = serde_json::from_str::<Value>(payload)
+    let mut v = crate::json::from_str::<Value>(payload)
         .map_err(|e| WireError::new("GET", "/api/event", WireKind::Dropped(format!("invalid JSON in event stream: {e}"))))?;
     let ty = v["type"].as_str().unwrap_or("").to_owned();
     if ty.is_empty() || ty == "server.heartbeat" {

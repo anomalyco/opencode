@@ -48,7 +48,7 @@ impl Server {
             return Err(failed(Some(status)));
         }
         let text = resp.body_mut().read_to_string().map_err(|_| failed(None))?;
-        let v: Value = serde_json::from_str(&text).map_err(|_| failed(None))?;
+        let v: Value = crate::json::from_str(&text).map_err(|_| failed(None))?;
         v["data"]["path"].as_str().map(str::to_owned).ok_or_else(|| failed(None))
     }
 }

@@ -9,6 +9,7 @@ pub mod client;
 pub use client::browser_rpc;
 pub use client::mcp as client_mcp;
 pub mod integration;
+pub mod json;
 pub mod local_service;
 pub mod machine_path;
 pub mod mention;

@@ -398,7 +398,7 @@ impl Server {
             .map_err(|e| e.to_string())?;
         let status = answer.status;
         let text = String::from_utf8_lossy(&answer.body).into_owned();
-        let json = serde_json::from_slice::<Value>(&answer.body).ok();
+        let json = crate::json::from_slice::<Value>(&answer.body).ok();
         Ok((status, json, text))
     }
 
