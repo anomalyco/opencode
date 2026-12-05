@@ -183,7 +183,6 @@ struct Global {
     full_codemode: bool,
     flatten_code_mode: bool,
     fold_user: bool,
-    viewport: u32,
     revert: Option<String>,
     /// The Sources experiment, whose chip leads finished turns' footers (`RowContent::TurnFooter`).
     sources: bool,
@@ -276,7 +275,6 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
         full_codemode: inp.full_codemode,
         flatten_code_mode: inp.flatten_code_mode,
         fold_user,
-        viewport: crate::fold::viewport(s, &t.session).to_bits(),
         revert: inp.revert.map(str::to_owned),
         sources: s.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5,
         scale: crate::scroller::device_scale().to_bits(),

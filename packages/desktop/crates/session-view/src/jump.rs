@@ -1,7 +1,7 @@
 //! "Jump to latest": the arrow over the timeline's bottom edge while you read more than a screen
 //! up (`session/timeline/virtualizer.tsx`, `interaction.ts`). Pressing it glides to the end, and
 //! the timeline follows new content again once it lands.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rune::{Anim, El, Icon, Live, Tx, col, el, icon, row, spacer};
 use rune_kit::ScrollBar;
@@ -58,7 +58,13 @@ static ARROW_DOWN: Icon = Icon {
 #[derive(Default)]
 pub struct Ends {
     /// Each session's follow state; one not listed follows its end ([`Follow::Following`]).
+    /// `far` is tracked separately in `far_sessions`/`far_track` so crossing the Jump to latest
+    /// threshold while detached never bumps the enclosing `Tracked<Ends>` read by `timeline-fade`.
     follow: HashMap<String, Follow>,
+    /// Sessions currently past the Jump to latest threshold (always a subset of non-`Following`).
+    far_sessions: std::cell::RefCell<HashSet<String>>,
+    /// Dedicated `Tracked` signal touched when `far_sessions` changes behind `&Ends`.
+    far_track: rune::Tracked<()>,
     /// Where each timeline was last drawn, for its place when it shows again.
     pub recall: crate::recall::Recall,
     /// The place coming back as its session opens again (`returning`).
@@ -147,9 +153,40 @@ impl Look {
 pub use opencode_ui::scroller::Place;
 
 impl Ends {
+    fn sync_far(&self, id: &str, far: bool) -> bool {
+        let mut set = self.far_sessions.borrow_mut();
+        let changed = if far { set.insert(id.to_owned()) } else { set.remove(id) };
+        if changed {
+            rune::Tracked::touch(&self.far_track);
+        }
+        changed
+    }
+
+    fn current_follow(&self, id: &str) -> Follow {
+        let far = self.far_sessions.borrow().contains(id);
+        match self.follow.get(id) {
+            None | Some(Follow::Following) => Follow::Following,
+            Some(Follow::Detached { .. }) => Follow::Detached { far },
+            Some(Follow::Anchored { key, .. }) => Follow::Anchored { key: key.clone(), far },
+        }
+    }
+
     /// Whether session `id`'s timeline stands more than a screen up, where Jump to latest shows.
     pub fn far(&self, id: &str) -> bool {
-        self.follow.get(id).is_some_and(Follow::far)
+        let _ = &*self.far_track;
+        self.far_sessions.borrow().contains(id)
+    }
+
+    /// Updates `far` while `id` is already detached without taking `&mut self`, avoiding a write
+    /// bump on the outer `Tracked<Ends>`. Returns `None` only when `at_end` must also flip.
+    pub fn try_set_far_detached(&self, id: &str, far: bool) -> Option<bool> {
+        if self.due(id) {
+            return Some(false);
+        }
+        if self.at_end(id) {
+            return (!far).then_some(false);
+        }
+        Some(self.sync_far(id, far))
     }
 
     /// Whether session `id`'s timeline follows its end, where what lands shows.
@@ -165,6 +202,7 @@ impl Ends {
 
     fn reset_follow(&mut self, id: &str) {
         self.follow.remove(id);
+        self.sync_far(id, false);
         self.saved.remove(id);
         self.held.borrow_mut().remove(id);
         self.looks.borrow_mut().remove(id);
@@ -186,6 +224,13 @@ impl Ends {
         let keep_closed: std::collections::HashSet<&str> = closed[closed.len() - max_closed..].iter().map(String::as_str).collect();
         let kept = |id: &str| keep(id) || keep_closed.contains(id);
         self.follow.retain(|id, _| kept(id));
+        let mut far = self.far_sessions.borrow_mut();
+        let before = far.len();
+        far.retain(|id| kept(id));
+        if far.len() != before {
+            rune::Tracked::touch(&self.far_track);
+        }
+        drop(far);
         self.saved.retain(|id, _| kept(id));
         self.held.borrow_mut().retain(|id, _| kept(id));
         self.looks.borrow_mut().retain(|id, _| kept(id));
@@ -203,6 +248,7 @@ impl Ends {
     /// it's drawn and read again.
     pub fn restore(&mut self, places: Vec<Place>) {
         for p in places {
+            self.sync_far(&p.session, p.far);
             self.follow.insert(p.session.clone(), Follow::Detached { far: p.far });
             self.saved.insert(p.session, (p.row, p.at));
         }
@@ -269,7 +315,10 @@ impl Ends {
     /// to no session as a detached one. Returns the hold to make.
     pub fn step(&mut self, id: Option<&str>, event: Event) -> Option<Effect> {
         let Some(id) = id else { return follow::step(Follow::Detached { far: false }, event).1 };
-        let (next, effect) = follow::step(self.follow.remove(id).unwrap_or_default(), event);
+        let cur = self.current_follow(id);
+        self.follow.remove(id);
+        let (next, effect) = follow::step(cur, event);
+        self.sync_far(id, next.far());
         if next != Follow::Following {
             self.follow.insert(id.to_owned(), next);
         }
@@ -285,7 +334,7 @@ impl Ends {
         if self.due(id) {
             return false;
         }
-        let now = self.follow.get(id).cloned().unwrap_or_default();
+        let now = self.current_follow(id);
         follow::step(now.clone(), event).0 != now
     }
 
@@ -354,8 +403,11 @@ fn show_look<S: TimelineHost>(s: &S, id: &str, shown: bool) {
 fn far<S: TimelineHost>(id: &str) -> impl Fn(&mut S, bool) -> bool + 'static {
     let id = id.to_owned();
     move |s: &mut S, far| {
-        if !s.ends().moves(&id, Event::Far(far)) {
-            return false;
+        if let Some(changed) = s.ends().try_set_far_detached(&id, far) {
+            if changed {
+                show_look(s, &id, far);
+            }
+            return changed;
         }
         let (was_at_end, was_far) = (s.ends().at_end(&id), s.ends().far(&id));
         s.ends_mut().set_far(&id, far);

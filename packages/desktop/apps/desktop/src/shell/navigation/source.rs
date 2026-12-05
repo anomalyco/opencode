@@ -156,6 +156,12 @@ pub fn collect_input(s: &App) -> ViewInput {
     // "Show archived" section stays populated with `archived=false` on `SESSION_INDEX_PATH`.
     let archived_extra = s.inbox_archived().iter().filter(|a| s.session(&a.id).is_none());
     let mut sessions: Vec<Rc<NavSession>> = Vec::with_capacity(s.sessions.len() + s.inbox_archived().len());
+    let mut tabs_by_id: HashMap<&str, _> = HashMap::with_capacity(s.tabs.len());
+    for tab in s.tabs.iter() {
+        if !tab.is_draft() && tab.server == here {
+            tabs_by_id.entry(tab.id.as_str()).or_insert(tab);
+        }
+    }
 
     for (info, in_sessions) in s.sessions.iter().map(|i| (i, true)).chain(archived_extra.map(|a| (a, false))) {
         if crate::view::is_automation(&info.title) {
@@ -166,7 +172,7 @@ pub fn collect_input(s: &App) -> ViewInput {
             Status::Approval
         } else if has_form {
             Status::Question
-        } else if let Some(tab) = s.tabs.iter().find(|t| !t.is_draft() && t.server == here && t.id == info.id) {
+        } else if let Some(&tab) = tabs_by_id.get(info.id.as_str()) {
             let muted = crate::session_menu::preferences::muted(&here, &info.id);
             match s.tab_status_of(tab) {
                 Some(TabStatus::Attention) => Status::Approval,

@@ -65,7 +65,8 @@ pub(crate) fn inbox(s: &App, p: &Pal, inset: (f32, f32)) -> El {
                 el().w_full().pt(space_above(&built, i)).child(item.build(s, &pal, &built_order, &built_drafts, &built_epoch))
             },
         )
-        .virtual_rows_version(version);
+        .virtual_rows_version(version)
+        .virtual_overscan(0.5, 0.25);
     col()
         .key("sidebar-inbox")
         .role("list")
@@ -378,7 +379,7 @@ fn working(s: &App, p: &Pal, order: &Order, inset: (f32, f32)) -> El {
         .gap(8.0)
         .pt(7.0)
         // From 1pt into the sidebar to 1pt short of the panel, past the 8pt gutter (`--sidebar-divider-bleed`).
-        .child(el().key("inbox-working-rule").absolute(1.0 - inset.0, 0.0).w(*s.sidebar_w - 2.0 + 8.0).h(1.0).fill(p.border_muted))
+        .child(el().key("inbox-working-rule").pin(Some(1.0 - inset.0), Some(0.0), Some(1.0 - inset.1 - 8.0), None).h(1.0).fill(p.border_muted))
         .child(working_header(s, p, open));
     if s.sidebar_inbox.height > 0.0 {
         shelf = shelf.max_h(s.sidebar_inbox.height * 0.4);
@@ -499,10 +500,19 @@ fn card(s: &App, p: &Pal, e: &Entry<'_>, in_shelf: bool, group: Group, card_epoc
             end = end.child(el().key("dot").size(7.0, 7.0).radius(3.5).fill(fill));
         }
     }
-    if let Some(label) = age(e.status, e.since, if e.status == InboxStatus::Working { s.now_second_ms() } else { s.now_minute_ms() }) {
+    let key = e.key();
+    if e.status == InboxStatus::Working {
+        if let Some(since) = e.since {
+            let (faint, locale) = (p.faint, opencode_i18n::locale().id());
+            end = end.child(rune::region_with(format!("age-{key}"), (since, faint, locale), || {
+                let min_ms = s.now_minute_ms();
+                let now = if min_ms.saturating_sub(since) >= 60_000 { min_ms } else { s.now_second_ms() };
+                text(age(InboxStatus::Working, Some(since), now).unwrap_or_default()).font(AGE).color(faint)
+            }));
+        }
+    } else if let Some(label) = age(e.status, e.since, s.now_minute_ms()) {
         end = end.child(text(label).key("age").font(AGE).color(p.faint));
     }
-    let key = e.key();
     let (id, menu_id) = (key.clone(), key.clone());
     let archived = info.archived.is_some();
     // `inbox.tsx` `InboxSessionCard`: a pinned session's pin after its title, muted.

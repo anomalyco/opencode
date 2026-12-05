@@ -132,7 +132,7 @@ impl PanelsHost for App {
     }
 
     fn plugin_tooltip_version(&self) -> u64 {
-        crate::plugin_host::ui::tooltip::slot_version_any(self, &["panel:", "slot:session.panel."])
+        crate::plugin_host::ui::tooltip::slot_version_any(self, &["panel:", "slot:session.panel.", "file:", "label:"])
     }
 
     fn panel_tabs_stamp(&self) -> u64 {

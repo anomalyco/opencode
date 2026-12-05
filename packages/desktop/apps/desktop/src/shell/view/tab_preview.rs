@@ -109,10 +109,12 @@ pub enum Card {
     Asked { tab: String, anchor: String },
 }
 
-/// The card, and the preview it feeds.
+/// The card, and the preview it feeds. `card` lives behind a `RefCell` so transient hover
+/// transitions (`Away`/`Waiting`/`Resting`) never bump `Tracked<Preview>`; only real `Open`/`Closed`
+/// state changes take `&mut self.gestures.tab_preview`.
 #[derive(Default)]
 pub struct Preview {
-    card: Card,
+    card: std::cell::RefCell<Card>,
     state: State,
 }
 
@@ -130,19 +132,22 @@ impl App {
         let shown = self.previewed().map(|(t, a)| (t.to_owned(), a.to_owned()));
         // A draft has no session, so it never takes the card (`!props.session`).
         let draft = self.tab(id).is_some_and(crate::tabs::Tab::is_draft);
-        let p = &mut *self.gestures.tab_preview;
-        if !inside {
-            // Leaving the tab cancels its opening, and the pointer off the tab and its card
-            // closes it (`onHoverOutside`, `closeDelay` 0).
-            if matches!(&p.card, Card::Waiting { tab, .. } | Card::Asked { tab, .. } | Card::Resting { tab, .. } if tab == id) {
-                p.card = Card::Away;
+        {
+            let p = rune::Tracked::untracked(&self.gestures.tab_preview);
+            let mut card = p.card.borrow_mut();
+            if !inside {
+                // Leaving the tab cancels its opening, and the pointer off the tab and its card
+                // closes it (`onHoverOutside`, `closeDelay` 0).
+                if matches!(&*card, Card::Waiting { tab, .. } | Card::Asked { tab, .. } | Card::Resting { tab, .. } if tab == id) {
+                    *card = Card::Away;
+                }
+            } else if !matches!(&*card, Card::Waiting { tab, anchor: a, .. } | Card::Asked { tab, anchor: a } | Card::Resting { tab, anchor: a } if tab == id && a == anchor) {
+                *card = if draft {
+                    Card::Resting { tab: id.to_owned(), anchor: anchor.to_owned() }
+                } else {
+                    Card::Waiting { tab: id.to_owned(), anchor: anchor.to_owned(), at: now + open_delay(&p.state) }
+                };
             }
-        } else if !matches!(&p.card, Card::Waiting { tab, anchor: a, .. } | Card::Asked { tab, anchor: a } | Card::Resting { tab, anchor: a } if tab == id && a == anchor) {
-            p.card = if draft {
-                Card::Resting { tab: id.to_owned(), anchor: anchor.to_owned() }
-            } else {
-                Card::Waiting { tab: id.to_owned(), anchor: anchor.to_owned(), at: now + open_delay(&p.state) }
-            };
         }
         self.settle_preview(now, tx);
         // The strip draws its hover by hover groups, so only the card opening or closing changes
@@ -157,12 +162,13 @@ impl App {
 
     /// Dismisses any pending or open tab hover card (e.g. on window blur).
     pub(crate) fn clear_preview(&mut self, tx: &mut Tx) {
-        if matches!(self.gestures.tab_preview.card, Card::Away) && !matches!(self.gestures.tab_preview.state, State::Open { .. }) {
+        let p = rune::Tracked::untracked(&self.gestures.tab_preview);
+        if matches!(&*p.card.borrow(), Card::Away) && !matches!(p.state, State::Open { .. }) {
             return;
         }
         let now = tx.clock();
         let shown = self.previewed().is_some();
-        self.gestures.tab_preview.card = Card::Away;
+        *rune::Tracked::untracked(&self.gestures.tab_preview).card.borrow_mut() = Card::Away;
         self.settle_preview(now, tx);
         if shown {
             tx.instant();
@@ -205,9 +211,11 @@ impl App {
     }
 
     fn expire_preview(&mut self, now: f64) {
-        if let State::Warm { attempt, until, .. } = self.gestures.tab_preview.state
-            && now + 1e-9 >= until
-        {
+        let expired = match &rune::Tracked::untracked(&self.gestures.tab_preview).state {
+            State::Warm { attempt, until, .. } if now + 1e-9 >= *until => Some(*attempt),
+            _ => None,
+        };
+        if let Some(attempt) = expired {
             step(&mut self.gestures.tab_preview.state, Event::WarmExpired { attempt }, now);
         }
     }
@@ -215,39 +223,56 @@ impl App {
     /// The card's opening comes due, a menu takes the tab, and the preview hears whether the
     /// card is open (`createComputed` over `open() && !previewBlocked()`).
     fn settle_preview(&mut self, now: f64, tx: &mut Tx) {
-        if let Card::Waiting { tab, anchor, at } = &self.gestures.tab_preview.card {
-            if now + 1e-3 < *at {
-                tx.wake_at(*at);
+        let waiting = match &*rune::Tracked::untracked(&self.gestures.tab_preview).card.borrow() {
+            Card::Waiting { tab, anchor, at } => Some((tab.clone(), anchor.clone(), *at)),
+            _ => None,
+        };
+        if let Some((tab, anchor, at)) = waiting {
+            if now + 1e-3 < at {
+                tx.wake_at(at);
             } else {
                 // The card asks to open; a blocked tab refuses, and the card doesn't ask again
                 // until the pointer comes back (`if (value && previewBlocked()) return`).
-                let (tab, anchor) = (tab.clone(), anchor.clone());
-                self.gestures.tab_preview.card = if self.preview_blocked(&tab) {
+                let next = if self.preview_blocked(&tab) {
                     Card::Resting { tab, anchor }
                 } else {
                     Card::Asked { tab, anchor }
                 };
+                *rune::Tracked::untracked(&self.gestures.tab_preview).card.borrow_mut() = next;
             }
         }
         // Its menu opening closes the tab's card (`if (open) setPopoverOpen(false)`).
-        if let Card::Asked { tab, anchor } = &self.gestures.tab_preview.card
-            && self.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref().is_some_and(|t| self.names(t, tab))
-        {
-            self.gestures.tab_preview.card = Card::Resting { tab: tab.clone(), anchor: anchor.clone() };
-        }
-        let open = match &self.gestures.tab_preview.card {
-            Card::Asked { tab, anchor } if self.preview_open(tab) => Some((tab.clone(), anchor.clone())),
+        let asked_menu = match &*rune::Tracked::untracked(&self.gestures.tab_preview).card.borrow() {
+            Card::Asked { tab, anchor }
+                if self.kernel.slots.untracked(&crate::session_menu::MENUS).on.as_ref().is_some_and(|t| self.names(t, tab)) =>
+            {
+                Some((tab.clone(), anchor.clone()))
+            }
             _ => None,
         };
-        // Every poll comes here: the preview is written only when the card opens or closes.
-        match (&self.gestures.tab_preview.state, open) {
-            (State::Open { tab, .. }, None) => {
-                let tab = tab.clone();
-                step(&mut self.gestures.tab_preview.state, Event::Closed(&tab), now);
+        if let Some((tab, anchor)) = asked_menu {
+            *rune::Tracked::untracked(&self.gestures.tab_preview).card.borrow_mut() = Card::Resting { tab, anchor };
+        }
+        let asked = match &*rune::Tracked::untracked(&self.gestures.tab_preview).card.borrow() {
+            Card::Asked { tab, anchor } => Some((tab.clone(), anchor.clone())),
+            _ => None,
+        };
+        let open = asked.filter(|(tab, _)| self.preview_open(tab));
+        // Every poll comes here: the tracked preview is written only when the card opens or closes.
+        let closed_tab = match (&rune::Tracked::untracked(&self.gestures.tab_preview).state, &open) {
+            (State::Open { tab, .. }, None) => Some(tab.clone()),
+            _ => None,
+        };
+        if let Some(tab) = closed_tab {
+            step(&mut self.gestures.tab_preview.state, Event::Closed(&tab), now);
+        } else if let Some((tab, anchor)) = open {
+            let same = matches!(
+                &rune::Tracked::untracked(&self.gestures.tab_preview).state,
+                State::Open { tab: shown, anchor: shown_a, .. } if *shown == tab && *shown_a == anchor
+            );
+            if !same {
+                step(&mut self.gestures.tab_preview.state, Event::Opened { tab: &tab, anchor: &anchor }, now);
             }
-            (State::Open { tab: shown, anchor: shown_a, .. }, Some((tab, anchor))) if *shown == tab && *shown_a == anchor => {}
-            (_, Some((tab, anchor))) => step(&mut self.gestures.tab_preview.state, Event::Opened { tab: &tab, anchor: &anchor }, now),
-            _ => {}
         }
     }
 }

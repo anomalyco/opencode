@@ -57,7 +57,6 @@ pub(super) fn end(
     end
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn rows(
     out: &mut Vec<RowSpec>,
     has_prior: bool,
@@ -65,7 +64,6 @@ pub(super) fn rows(
     span: std::ops::Range<usize>,
     older: bool,
     detail: &Detail,
-    fold: &impl Fn(&str) -> Fold,
     pending: Option<&InboxItem>,
 ) {
     for i in span.clone() {
@@ -83,7 +81,7 @@ pub(super) fn rows(
         let below = prompts.peek().map_or_else(|| at_end && pending.is_some_and(|n| prompts_join(text, n)), |n| joins(m, &messages[*n]));
         let top = prompt_images_in(out, id, older || has_prior, above);
         if !text.trim().is_empty() || !model::user_comments(id).is_empty() {
-            out.push(RowSpec { key: format!("u-{id}"), content: RowContent::User { message: i, above, below, top, fold: fold(id) }, streaming: false, under: 0.0, divider: None });
+            out.push(RowSpec { key: format!("u-{id}"), content: RowContent::User { message: i, above, below, top }, streaming: false, under: 0.0, divider: None });
         }
         prev = Some(m);
     }

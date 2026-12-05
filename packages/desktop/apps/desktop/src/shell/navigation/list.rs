@@ -368,6 +368,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                 },
             )
             .virtual_rows_version(version)
+            .virtual_overscan(0.5, 0.25)
     };
 
     let viewport = col().w_full().grow(1.0).shrink().min_h(0.0);

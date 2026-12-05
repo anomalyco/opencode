@@ -454,6 +454,7 @@ fn virtual_list(
             },
         )
         .virtual_rows_version(version)
+        .virtual_overscan(0.5, 0.25)
 }
 
 #[allow(clippy::too_many_arguments)]

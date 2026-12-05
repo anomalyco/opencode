@@ -1,25 +1,107 @@
 //! Resting-height seeds are opt-in per row. Prose dominates remount cost; folding tool,
 //! prompt, footer and Working rows deliberately use Rune's estimate until laid out.
 //! Never key a historical row on the transcript revision or another tab's disclosures.
+use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::num::NonZeroU64;
 use opencode_kit::model::{Message, Part, Transcript};
 use crate::{TimelineHost, palette::Pal};
+use super::lru::SessionLru;
 use super::{RowContent, RowSpec};
 
-pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> u64 {
+pub(super) const FLAG_UI: u16 = 1 << 0;
+pub(super) const FLAG_MERMAID: u16 = 1 << 1;
+pub(super) const FLAG_FENCE: u16 = 1 << 2;
+pub(super) const FLAG_MATH: u16 = 1 << 3;
+pub(super) const FLAG_IMG: u16 = 1 << 4;
+pub(super) const FLAG_LINK: u16 = 1 << 5;
+pub(super) const FLAG_SES: u16 = 1 << 6;
+pub(super) const FLAG_TICK: u16 = 1 << 7;
+pub(super) const FLAG_VIDEO: u16 = 1 << 8;
+
+/// Cached content-flag bitmask and full-body hash for a `Part::Text`.
+#[derive(Clone, Copy)]
+pub(super) struct TextScan {
+    pub(super) flags: u16,
+    pub(super) hash: u64,
+}
+
+impl TextScan {
+    #[inline]
+    pub(super) fn has(self, bit: u16) -> bool {
+        self.flags & bit != 0
+    }
+
+    fn compute(body: &str) -> Self {
+        let has_fence = body.contains("```") || body.contains("~~~");
+        let mut flags = 0u16;
+        if has_fence { flags |= FLAG_FENCE; }
+        if has_fence && crate::genui::may_have_ui(body, false) { flags |= FLAG_UI; }
+        if body.contains("mermaid") { flags |= FLAG_MERMAID; }
+        if rune_kit::math::may_have_math(body) { flags |= FLAG_MATH; }
+        if body.contains("![") { flags |= FLAG_IMG; }
+        if body.contains("://") { flags |= FLAG_LINK; }
+        if body.contains("ses_") { flags |= FLAG_SES; }
+        if body.contains('`') { flags |= FLAG_TICK; }
+        if opencode_kit::path::mentions_video(body) { flags |= FLAG_VIDEO; }
+        let mut h = DefaultHasher::new();
+        body.hash(&mut h);
+        Self { flags, hash: h.finish() }
+    }
+}
+
+const TEXT_SCAN_KEPT: usize = 512;
+
+thread_local! {
+    static TEXT_SCANS: RefCell<SessionLru<NonZeroU64, TextScan, TEXT_SCAN_KEPT>> = RefCell::new(SessionLru::new());
+    static LIVE_SCAN: Cell<Option<(NonZeroU64, TextScan)>> = const { Cell::new(None) };
+}
+
+/// Returns cached content flags and body hash keyed by authoritative `Assistant::part_gen`.
+/// Streaming (`live`) updates stay in a single-slot cell so per-token writes never evict settled
+/// rows from the 512-entry LRU, then promote once the part stops streaming.
+pub(super) fn text_scan(part_gen: Option<NonZeroU64>, body: &str, live: bool) -> TextScan {
+    let Some(g) = part_gen else { return TextScan::compute(body) };
+    if live {
+        if let Some((prev, scan)) = LIVE_SCAN.get() && prev == g {
+            return scan;
+        }
+        let scan = TextScan::compute(body);
+        LIVE_SCAN.set(Some((g, scan)));
+        return scan;
+    }
+    if let Some((prev, scan)) = LIVE_SCAN.get() && prev == g {
+        LIVE_SCAN.set(None);
+        TEXT_SCANS.with_borrow_mut(|m| { m.insert_or_evict(g, scan); });
+        return scan;
+    }
+    TEXT_SCANS.with_borrow_mut(|m| *m.get_or_insert_with(g, || TextScan::compute(body)).0)
+}
+
+/// Clamps and buckets a timeline viewport width inside `layout_with` so resizing side chrome
+/// while the chat pane stays at least `content_w + sides` wide produces zero region rebuilds.
+/// Narrower panes round to 4 pt buckets to keep resting-height seeds close while cutting drag churn.
+fn col_bucket(r: [f32; 4]) -> u32 {
+    let max_w = crate::style::content_w().max(0.0);
+    let w = (r[2] - crate::style::sides()).clamp(0.0, max_w);
+    if w >= max_w { u32::MAX } else { (w / 4.0).round() as u32 }
+}
+
+pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str) -> u64 {
     let max_w = crate::style::content_w();
+    let sides = crate::style::sides();
     // Track the host frame even while this tab's scroll is mounted. A lazy fallback drops
     // that layout dependency until remount and causes extra region/layout passes on switches.
-    // Keep the actual viewport width in the seed key so narrower panes still invalidate it.
-    let frame_w = s.timeline_frame().and_then(|k| rune::memo::layout_with(k, |r| r[2]));
-    let viewport_w = rune::memo::layout_with(&format!("scroll-{id}"), |r| r[2]).or(frame_w);
-    let col_w = viewport_w.map(|w| (w - crate::style::sides()).clamp(0.0, max_w));
+    // Clamp inside `layout_with` so only effective column-bucket changes invalidate `timeline-fade`.
+    let frame_w = s.timeline_frame().and_then(|k| rune::memo::layout_with(k, col_bucket));
+    let col_w = rune::memo::layout_with(scroll_key, col_bucket).or(frame_w);
     let mut h = DefaultHasher::new();
     (
         s.transcript_source_id(),
         s.content_width().to_bits(),
         max_w.to_bits(),
-        col_w.map(f32::to_bits),
+        sides.to_bits(),
+        col_w,
         crate::scroller::device_scale().to_bits(),
         p.generation,
         p.readable,
@@ -43,8 +125,9 @@ pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout:
     if let Some(prompt) = t.messages[..*message].iter().rev().find(|m| matches!(m, Message::User { .. }))
         && s.working_state().is_settling(&t.session, prompt.id()) { return None; }
     let Part::Text { text: body } = a.parts.get(*part)? else { return None };
+    let scan = text_scan(a.part_gen(*part), body, false);
     let mut h = DefaultHasher::new();
-    (layout, &t.session, &r.key, &a.id, part, body, pt.to_bits(), r.room_under(s).to_bits(),
+    (layout, &t.session, &r.key, &a.id, part, scan.hash, body.len(), pt.to_bits(), r.room_under(s).to_bits(),
         s.diagrams().hidden_in(body), s.expanded().stamp(&r.key)).hash(&mut h);
     // Same row-local keys as the Markdown element memo, without sorting/copying strings.
     let overrides = s.code_wrap_overrides().map_or(0u64, |overrides| {

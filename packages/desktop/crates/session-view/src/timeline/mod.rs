@@ -6,7 +6,6 @@ use rune::{El, GrowthSpec, ScrollSpec, col, el, row, text};
 
 use crate::TimelineHost;
 use crate::compaction::Run;
-use crate::fold::Fold;
 use crate::palette::Pal;
 use crate::style::UI;
 use crate::turns::{self, Block, Entry, Step};
@@ -60,11 +59,11 @@ pub struct RowSpec {
 #[derive(Clone, PartialEq)]
 pub enum RowContent {
     /// `top`: the room over its bubble (`prompt_images`), which the row above holds (`rhythm`).
-    User { message: usize, above: bool, below: bool, top: f32, fold: Fold },
+    User { message: usize, above: bool, below: bool, top: f32 },
     /// An undelivered steer: the bubble it becomes once delivered, muted and marked Pending,
     /// under the same row key so delivery keeps it in place.
     /// `pending_key`: what its Pending matches by (`span`), one per run of joined steers.
-    Pending { id: String, pending_key: String, above: bool, below: bool, top: f32, fold: Fold },
+    Pending { id: String, pending_key: String, above: bool, below: bool, top: f32 },
     /// The single right-aligned "Pending" footer sitting in its own row below all undelivered
     /// steers so new steers inserting above push it smoothly downward without ever clipping or
     /// remounting it.
@@ -233,12 +232,14 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
         });
     }
     let latest_copy = t.and_then(|t| parts::latest_copy_message(s, t));
+    let scroll_key = format!("scroll-{id}");
     // Eager construction is the benchmark and regression-test reference.
     if eager && let Some(t) = t {
         stack = stack.virtualize(80.0)
             .children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| marks.row(&r.key, r.build(s, p, t, &specs, e.word_fade, latest_copy).key(r.key.clone()))));
     } else if t.is_some() {
-        let layout = row_height::layout(s, p, id);
+        let layout = row_height::layout(s, p, &scroll_key);
+        let focus_key = scroll_key.clone();
         let height_id = id.to_owned();
         let (height_marks, height_keys) = (marks.clone(), specs.clone());
         let keys = specs.clone();
@@ -265,7 +266,7 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
                     r.build(s, &p, t, &specs, e.word_fade, latest_copy), row_height::shape(s, t, r, layout),
                 )).unwrap_or_else(|| (col(), None));
                 let row_el = if s.timeline_highlighted_row(&id) == Some(r.key.as_str()) { row_el.fill(p.accent.alpha(0.12)).radius(8.0) } else { row_el };
-                marks.row_shaped(&r.key, row_el, shape).focus_return(format!("scroll-{id}"))
+                marks.row_shaped(&r.key, row_el, shape).focus_return(focus_key.clone())
             },
         ).virtual_rows_version(version)
             // Desktop mounts the visible rows plus a small overscan (`packages/app/src/
@@ -326,7 +327,7 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
         None => bottom_fade.end_only(),
     };
     let mut scroll = marks.view(col())
-        .key(format!("scroll-{id}"))
+        .key(scroll_key)
         .grow(1.0)
         .shrink()
         .w_full()

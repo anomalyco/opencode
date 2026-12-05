@@ -395,8 +395,6 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
     // Rows stand above a span that doesn't start the transcript.
     let base = range.start > 0;
     let older = inp.older || base;
-    let viewport = crate::fold::viewport(s, &t.session);
-    let fold = |_: &str| crate::fold::Fold { viewport, past: false };
     let mut turn_build = TurnBuild::Idle;
     // The run under way (`execution`): its first prompt and the files its steps changed.
     let mut run = if base { run_at(messages, range.start) } else { None };
@@ -494,7 +492,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                 turn_build.flush_extended(s, t, &mut out, extra, end, false, detail, script_diffs, flatten_cm, turn_diffs);
                 seal(s, t, &mut out, &open);
                 let has_prior = out.has_prior();
-                delivery::rows(&mut out.pending, has_prior, messages, mi..end, older, detail, &fold, inp.pending.first().copied().filter(|_| !inp.runs_off));
+                delivery::rows(&mut out.pending, has_prior, messages, mi..end, older, detail, inp.pending.first().copied().filter(|_| !inp.runs_off));
                 // The turn is its last prompt's: a steer joining a run of prompts opens its own.
                 let turn = messages[mi..end].iter().rev().find_map(|m| match m {
                     Message::User { id, .. } => Some(id.clone()),
@@ -590,7 +588,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
         let pending_key = if k >= last_run { format!("pending-{}", t.session) } else { format!("pending-{head}") };
         let has_prior = out.has_prior();
         let top = prompt_images_in(&mut out.pending, &item.id, older || has_prior, above);
-        out.push(RowSpec { key: format!("u-{}", item.id), content: RowContent::Pending { id: item.id.clone(), pending_key, above, below, top, fold: fold(&item.id) }, streaming: false, under: 0.0, divider: None });
+        out.push(RowSpec { key: format!("u-{}", item.id), content: RowContent::Pending { id: item.id.clone(), pending_key, above, below, top }, streaming: false, under: 0.0, divider: None });
         prev = Some(&item.text);
     }
     if !pending.is_empty() {

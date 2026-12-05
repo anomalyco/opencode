@@ -8,6 +8,7 @@
 //! the clipboard in the press, so a press goes straight to `copied`, and a press again restarts
 //! its time (`copy.requested` from `copied`).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use rune::machine::Effects;
@@ -116,7 +117,8 @@ impl ZoneClicks {
 #[derive(Default)]
 pub struct Copied {
     ticks: HashMap<String, Feedback>,
-    clicks: ZoneClicks,
+    /// Interior-mutable so clicks 1-2 and non-primary resets never bump `Tracked<Copied>`.
+    clicks: RefCell<ZoneClicks>,
 }
 
 impl Copied {
@@ -149,12 +151,12 @@ pub fn observe_zone_press<S: TimelineHost>(
     tx: &mut Tx,
 ) {
     if btn != rune::PointerButton::Primary {
-        let _ = s.copied_state_mut().clicks.step(ClickEvent::Reset);
+        let _ = s.copied_state().clicks.borrow_mut().step(ClickEvent::Reset);
         tx.live_only();
         return;
     }
     let now = s.clock();
-    let effects = s.copied_state_mut().clicks.step(ClickEvent::PrimaryDown { key, now, point });
+    let effects = s.copied_state().clicks.borrow_mut().step(ClickEvent::PrimaryDown { key, now, point });
     let mut copied_now = false;
     for ClickEffect::CopySection in effects {
         copied_now = true;
