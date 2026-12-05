@@ -684,6 +684,8 @@ test("unresponsive managed port occupancy reports a bounded conflict", async () 
         lsof ? `PID ${process.pid} (` : "another process"
       }`,
     )
+    expect(output).toContain(`No matching service registration was found at ${registration}.`)
+    expect(output).toContain("run this command with the same XDG_STATE_HOME")
     if (lsof) expect(await Bun.file(path.join(root, "inherited-state")).text()).toBe(path.join(root, "state"))
     expect(await Bun.file(registration).json()).toEqual(stale)
   } finally {
