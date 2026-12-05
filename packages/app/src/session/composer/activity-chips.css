@@ -72,25 +72,14 @@
     border-radius: 4px;
   }
 
-  /* Two-line subagent rows keep an explicit 44px height (5px padding + 16px headline + 2px gap + 16px model + 5px). */
-  [data-component="menu-v2-item"][data-has-model] {
-    height: 44px;
-    align-items: start;
-    padding-block: 5px;
-
-    [data-slot="menu-v2-item-content"] {
-      align-items: start;
-    }
-
-    [data-slot="session-activity-end"] {
-      height: 16px;
-    }
-  }
-
+  /* A subagent's leading glyph is its model's provider logo; the tooltip names the exact model and effort. */
   [data-slot="session-activity-model-icon"] {
-    width: 12px;
-    height: 12px;
+    display: flex;
+    width: 16px;
+    height: 16px;
     flex: none;
+    align-items: center;
+    justify-content: center;
     color: var(--v2-icon-icon-muted);
   }
 
@@ -139,19 +128,6 @@
   @media (hover: none) {
     [data-component="menu-v2-item"] {
       min-height: 44px;
-    }
-
-    [data-component="menu-v2-item"][data-has-model] {
-      height: auto;
-      align-items: center;
-
-      [data-slot="menu-v2-item-content"] {
-        align-items: center;
-      }
-
-      [data-slot="session-activity-end"] {
-        height: auto;
-      }
     }
 
     [data-slot="session-activity-stop"] {

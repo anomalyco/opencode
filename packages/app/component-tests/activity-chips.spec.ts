@@ -46,17 +46,22 @@ test("opens a background shell's output in the menu and returns focus on the way
   await expect(panel).toHaveAttribute("data-view", "list")
 })
 
-test("shows each subagent's provider logo, model name, and non-default effort", async ({ mount, page }) => {
+test("leads each subagent with its provider logo and names the exact model and effort on hover", async ({
+  mount,
+  page,
+}) => {
   await mount("session-activity-chips--two-subagents", { args: { stage: "2", subagents: "3", shells: "0" } })
 
   await page.locator('[data-slot="session-activity-chip"]').click()
   const panel = page.locator('[data-slot="session-activity-panel"]')
+  const icons = panel.locator('[data-slot="session-activity-model-icon"]')
 
-  await expect(panel.locator('[data-slot="session-activity-model"]')).toHaveText([
-    "Claude Opus 4.6 high",
-    "GPT-5.4 xhigh",
-    "DeepSeek R1",
-  ])
-  await expect(panel.locator('[data-slot="session-activity-model-variant"]')).toHaveText(["high", "xhigh"])
-  await expect(panel.locator('[data-slot="session-activity-model-icon"]')).toHaveCount(3)
+  await expect(icons).toHaveCount(3)
+  await expect(icons.nth(0)).toHaveAccessibleName("Claude Opus 4.6 high")
+  await expect(icons.nth(1)).toHaveAccessibleName("GPT-5.4 xhigh")
+  // The default effort is left out.
+  await expect(icons.nth(2)).toHaveAccessibleName("DeepSeek R1")
+
+  await icons.nth(1).hover()
+  await expect(page.locator('[data-slot="session-activity-model-tooltip"]')).toHaveText("GPT-5.4 xhigh")
 })
