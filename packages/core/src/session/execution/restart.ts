@@ -223,15 +223,17 @@ export const layer = (options?: Options) =>
       const recoverToolJob = Effect.fnUntraced(function* (
         background: Job.Background,
         recovery: Exclude<Job.Recovery, { kind: "subagent" }>,
+        /** A Code Mode interruption notice wakes its idle owner, which has no execution left to report it. */
+        notice?: { readonly notices: Notices; readonly resume: boolean },
       ) {
-        const delivered = yield* sessions
+        const delivered = yield* (notice?.notices ?? sessions)
           .synthetic({
             id: background.notificationID,
             sessionID: recovery.sessionID,
             ...restartMessage(background, recovery),
             // Restart notices must not revive idle owners of long-lived background tools.
             // Interrupted executions resume separately after their notices are admitted.
-            resume: false,
+            resume: notice?.resume ?? false,
           })
           .pipe(
             Effect.as(true),
@@ -570,9 +572,18 @@ export const layer = (options?: Options) =>
         session: SessionSchema.Info | undefined,
         call: CodeModeCall | undefined,
         settled: Set<string>,
+        notices: Notices,
       ) {
         yield* discardCodeModeRun(session, recovery.sessionID, background.id, call)
-        const delivered = yield* recoverToolJob(background, recovery)
+        // A running job this boot cannot resume has no execution left to report it, so its interruption notice wakes
+        // an idle non-worker like the job's own delivery would. A worker is never revived, and with the flag off the
+        // notice stays admit-only for every background tool.
+        const resume =
+          background.status === "running" &&
+          session !== undefined &&
+          !CodeModeAgents.isWorkerSession(session) &&
+          (yield* fullCodemode(session.id))
+        const delivered = yield* recoverToolJob(background, recovery, { notices, resume })
         if (call === undefined) return
         settled.add(call.callID)
         if (delivered && call.running) yield* failCodeModeCall(recovery.sessionID, call)
@@ -582,13 +593,14 @@ export const layer = (options?: Options) =>
         background: Job.Background,
         recovery: Extract<Job.Recovery, { kind: "codemode" }>,
         settled: Set<string>,
+        notices: Notices,
       ): Effect.fn.Return<ResumableCodeModeScript | undefined> {
         // This process already resumed the job; its watcher owns the notice. A settled in-memory entry whose notice
         // failed on an earlier sweep is still replayed.
         if ((yield* jobs.get(background.id))?.status === "running") return
         const session = yield* store.get(recovery.sessionID)
         if (!session) {
-          yield* failJob(background, recovery, undefined, undefined, settled)
+          yield* failJob(background, recovery, undefined, undefined, settled, notices)
           return
         }
         // Only a caller cancellation persists a cancelled row; a handoff leaves the row running (or writes none) so
@@ -607,12 +619,12 @@ export const layer = (options?: Options) =>
           ))
         // Settle the part with the notice, so a second crash before the turn resumes cannot report it again.
         if (background.status !== "running" || found === undefined) {
-          yield* failJob(background, recovery, session, found, settled)
+          yield* failJob(background, recovery, session, found, settled, notices)
           return
         }
         const resumed = yield* resumeCodeModeCall(session, found)
         if (resumed._tag !== "Resumed") {
-          yield* failJob(background, recovery, session, found, settled)
+          yield* failJob(background, recovery, session, found, settled, notices)
           return
         }
         return makeResumable({ session, sessionID: recovery.sessionID, background, call: found, resumed })
@@ -1163,7 +1175,7 @@ export const layer = (options?: Options) =>
                   if (call !== undefined) protectCodeModeCall(protectedCodeModeCalls, recovery.sessionID, call.callID)
                   return
                 }
-                const script = yield* recoverCodeModeJob(background, recovery, settledCodeModeCalls)
+                const script = yield* recoverCodeModeJob(background, recovery, settledCodeModeCalls, notices)
                 if (script !== undefined) collectScript(script)
               }),
               { discard: true },
