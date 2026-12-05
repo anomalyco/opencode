@@ -22,10 +22,15 @@
 //! tabs reopen without shared textures (`Transport::Bgra`) so CEF paints BGRA directly.
 
 mod egl;
+mod sync;
+mod trace;
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use sync::{AcquireNote, acquire};
 
 use cef::sys::cef_color_type_t;
 use cef::{AcceleratedPaintInfo, BrowserHost, ImplBrowserHost, PaintElementType};
@@ -39,6 +44,7 @@ const SLOTS: usize = 3;
 const PROBE_SIZE: u32 = 16;
 const ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
 const ABGR8888: u32 = u32::from_le_bytes(*b"AB24");
+const MOD_LINEAR: u64 = 0;
 const MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
 /// Ids of the engine's sets of buffers, unique for its life, so a read meant for an old set
@@ -49,6 +55,8 @@ static POOLS: AtomicU64 = AtomicU64::new(1);
 pub struct Gpu {
     egl: egl::Egl,
     reads_bgra: bool,
+    argb_modifiers: Option<Vec<(u64, bool)>>,
+    abgr_modifiers: Option<Vec<(u64, bool)>>,
     pub node: String,
 }
 
@@ -61,17 +69,52 @@ impl Gpu {
             return Err(format!("couldn't use the EGL context on {node}"));
         }
         let reads_bgra = egl.reads_bgra();
+        let argb_modifiers = egl.query_modifiers(ARGB8888);
+        let abgr_modifiers = egl.query_modifiers(ABGR8888);
         let probe = Slot::new(&egl, PROBE_SIZE, PROBE_SIZE);
         match probe {
-            Ok((slot, _)) => {
+            Ok((slot, probe_layout)) => {
                 slot.destroy(&egl, true);
                 egl.release();
-                Ok(Arc::new(Self { egl, reads_bgra, node: node.to_owned() }))
+                trace::log_gpu(
+                    node,
+                    reads_bgra,
+                    PROBE_SIZE,
+                    probe_layout,
+                    argb_modifiers.as_deref(),
+                    abgr_modifiers.as_deref(),
+                );
+                Ok(Arc::new(Self {
+                    egl,
+                    reads_bgra,
+                    argb_modifiers,
+                    abgr_modifiers,
+                    node: node.to_owned(),
+                }))
             }
             Err(reason) => {
                 egl.release();
                 Err(reason)
             }
+        }
+    }
+
+    /// Verifies that an explicit DRM modifier is advertised for `fourcc` and usable with
+    /// `GL_TEXTURE_2D` (i.e. not `external_only`), when the display exposes a modifier list.
+    fn check_modifier(&self, fourcc: u32, modifier: u64) -> Result<(), String> {
+        let list = match fourcc {
+            ARGB8888 => self.argb_modifiers.as_deref(),
+            ABGR8888 => self.abgr_modifiers.as_deref(),
+            _ => None,
+        };
+        let Some(list) = list else {
+            return Ok(());
+        };
+        let fmt = trace::format_label(fourcc);
+        match list.iter().find(|&&(m, _)| m == modifier) {
+            Some(&(_, false)) => Ok(()),
+            Some(&(_, true)) => Err(format!("EGL reports modifier {modifier:#018x} for {fmt} as external-only")),
+            None => Err(format!("EGL doesn't advertise modifier {modifier:#018x} for {fmt}")),
         }
     }
 }
@@ -84,28 +127,61 @@ struct Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    fn import(gpu: &'a Gpu, info: &AcceleratedPaintInfo, crop: FrameRect) -> Result<Self, String> {
+    fn import(gpu: &'a Gpu, info: &AcceleratedPaintInfo, crop: FrameRect) -> Result<(Self, AcquireNote), String> {
         let size = (info.extra.coded_size.width.max(0) as u32, info.extra.coded_size.height.max(0) as u32);
         if info.plane_count != 1 || size.0 == 0 || size.1 == 0 {
-            return Err(format!("CEF gave {} planes at {}x{}", info.plane_count, size.0, size.1));
+            return Err(format!(
+                "CEF gave {} planes at {}x{} (mod={:#018x})",
+                info.plane_count, size.0, size.1, info.modifier
+            ));
         }
-        let fourcc = match cef_color_type_t::from(info.format) {
+        let raw_fmt = cef_color_type_t::from(info.format);
+        let fourcc = match raw_fmt {
             cef_color_type_t::CEF_COLOR_TYPE_BGRA_8888 => ARGB8888,
             cef_color_type_t::CEF_COLOR_TYPE_RGBA_8888 => ABGR8888,
-            _ => return Err("CEF gave an unknown pixel format".into()),
+            _ => return Err(format!("CEF gave an unknown pixel format ({}/{})", trace::color_label(raw_fmt), raw_fmt as u32)),
         };
+        let p = &info.planes[0];
+        if p.fd < 0 || p.stride == 0 {
+            return Err(format!("CEF gave invalid dmabuf plane (fd={} stride={} mod={:#018x})", p.fd, p.stride, info.modifier));
+        }
+        let Ok(offset) = u32::try_from(p.offset) else {
+            return Err(format!("CEF dmabuf plane offset {} exceeds u32", p.offset));
+        };
+        if i32::try_from(size.0).is_err()
+            || i32::try_from(size.1).is_err()
+            || i32::try_from(p.stride).is_err()
+            || i32::try_from(offset).is_err()
+        {
+            return Err(format!("CEF dmabuf layout exceeds EGLint bounds ({}x{} stride={} off={offset})", size.0, size.1, p.stride));
+        }
+        if info.modifier == MOD_LINEAR {
+            if u64::from(p.stride) < u64::from(size.0) * 4 {
+                return Err(format!("CEF linear dmabuf stride {} can't hold {} pixels", p.stride, size.0));
+            }
+            let min_bytes = u64::from(p.stride) * u64::from(size.1);
+            if p.size > 0 && p.size < min_bytes {
+                return Err(format!("CEF linear dmabuf plane size {} can't hold {min_bytes} bytes", p.size));
+            }
+        }
+        let modifier = (info.modifier != MOD_INVALID).then_some(info.modifier);
+        if let Some(m) = modifier {
+            gpu.check_modifier(fourcc, m)?;
+        }
         if !gpu.egl.make_current() {
             return Err("couldn't use the EGL context".into());
         }
-        let p = &info.planes[0];
-        acquire(p.fd);
-        let modifier = (info.modifier != MOD_INVALID).then_some(info.modifier);
-        let plane = egl::Plane { fd: p.fd, stride: p.stride, offset: p.offset as u32, modifier };
+        let sync = acquire(p.fd)?;
+        let plane = egl::Plane { fd: p.fd, stride: p.stride, offset, modifier };
         let image = gpu.egl.import(plane, size.0, size.1, fourcc);
         if image.is_null() {
-            return Err("EGL couldn't import Chromium's frame".into());
+            let egl_err = gpu.egl.last_error();
+            return Err(format!(
+                "EGL couldn't import Chromium's frame (egl={egl_err:#x} fmt={} mod={:#018x} coded={}x{} stride={} off={offset})",
+                trace::format_label(fourcc), info.modifier, size.0, size.1, p.stride
+            ));
         }
-        Ok(Self { gpu, image, crop })
+        Ok((Self { gpu, image, crop }, sync))
     }
 
     /// Runs `f` with the image bound as the read framebuffer. False when it can't be.
@@ -187,30 +263,6 @@ impl Drop for Source<'_> {
     }
 }
 
-/// Waits (up to a second) for the GPU work still writing dmabuf `fd`, as far as the kernel
-/// tracks it: its implicit write fences, exported as a sync file (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`,
-/// Linux 6.0).
-#[allow(unsafe_code)]
-fn acquire(fd: i32) {
-    #[repr(C)]
-    struct ExportSyncFile {
-        flags: u32,
-        fd: i32,
-    }
-    const DMA_BUF_IOCTL_EXPORT_SYNC_FILE: libc::c_ulong = 0xC008_6202;
-    const DMA_BUF_SYNC_READ: u32 = 1;
-    let mut arg = ExportSyncFile { flags: DMA_BUF_SYNC_READ, fd: -1 };
-    // SAFETY: the ioctl fills `arg` with a new sync file descriptor this then owns.
-    if unsafe { libc::ioctl(fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE as _, &mut arg) } != 0 || arg.fd < 0 {
-        return;
-    }
-    // SAFETY: as above.
-    let sync = unsafe { OwnedFd::from_raw_fd(arg.fd) };
-    let mut poll = libc::pollfd { fd: sync.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    // SAFETY: one pollfd over a live descriptor.
-    unsafe { libc::poll(&mut poll, 1, 1000) };
-}
-
 /// A set of buffers the app imports before the frames in them: one fd per buffer, in order.
 pub struct Pool {
     pub id: u64,
@@ -275,14 +327,34 @@ impl Slot {
         let Some(fd) = fd.filter(|_| planes == 1) else {
             // SAFETY: the buffer was made above and nothing else holds it.
             unsafe { (api.gbm_bo_destroy)(bo) };
-            return Err("GBM's linear buffer isn't one exportable plane".into());
+            return Err(format!("GBM's linear buffer isn't one exportable plane (planes={planes})"));
         };
+        if modifier != MOD_LINEAR {
+            // SAFETY: the buffer was made above and nothing else holds it.
+            unsafe { (api.gbm_bo_destroy)(bo) };
+            return Err(format!("GBM returned non-linear modifier {modifier:#018x} for linear buffer"));
+        }
+        if u64::from(stride) < u64::from(width) * 4 {
+            // SAFETY: the buffer was made above and nothing else holds it.
+            unsafe { (api.gbm_bo_destroy)(bo) };
+            return Err(format!("GBM linear buffer stride {stride} can't hold {width} pixels"));
+        }
+        if i32::try_from(width).is_err()
+            || i32::try_from(height).is_err()
+            || i32::try_from(stride).is_err()
+            || i32::try_from(offset).is_err()
+        {
+            // SAFETY: the buffer was made above and nothing else holds it.
+            unsafe { (api.gbm_bo_destroy)(bo) };
+            return Err(format!("GBM linear buffer layout exceeds EGLint bounds ({width}x{height} stride={stride} off={offset})"));
+        }
         let image = egl.import(
-            egl::Plane { fd: fd.as_raw_fd(), stride, offset, modifier: Some(modifier) },
+            egl::Plane { fd: fd.as_raw_fd(), stride, offset, modifier: Some(MOD_LINEAR) },
             width,
             height,
             ARGB8888,
         );
+        let egl_err = image.is_null().then(|| egl.last_error());
         let (mut texture, mut framebuffer) = (0, 0);
         // SAFETY: GL calls on the current context over the image made above.
         let complete = !image.is_null()
@@ -303,9 +375,12 @@ impl Slot {
         let slot = Slot { bo, fd, image, texture, framebuffer, holds: Holds::Free };
         if !complete {
             slot.destroy(egl, true);
-            return Err("EGL can't render to a linear buffer".into());
+            return Err(match egl_err {
+                Some(code) => format!("EGL can't import a linear buffer (egl={code:#x} stride={stride} off={offset})"),
+                None => "EGL can't render to a linear buffer".into(),
+            });
         }
-        Ok((slot, (stride, offset, modifier)))
+        Ok((slot, (stride, offset, MOD_LINEAR)))
     }
 
     fn destroy(self, egl: &egl::Egl, current: bool) {
@@ -345,9 +420,16 @@ impl Buffers {
             let (slot, layout) = Slot::new(egl, width, height)?;
             if i == 0 {
                 buffers.layout = layout;
+            } else if layout != buffers.layout {
+                slot.destroy(egl, true);
+                return Err(format!(
+                    "GBM linear pool slot {i} layout mismatch: stride={} off={} mod={:#018x} vs stride={} off={} mod={:#018x}",
+                    layout.0, layout.1, layout.2, buffers.layout.0, buffers.layout.1, buffers.layout.2,
+                ));
             }
             buffers.slots.push(slot);
         }
+        trace::log_pool(buffers.pool, buffers.slots.len(), buffers.size, buffers.layout);
         Ok(buffers)
     }
 
@@ -374,7 +456,11 @@ impl Buffers {
             }
         });
         if !bound || gl_err != egl::NO_ERROR {
-            return Err("GL couldn't read Chromium's frame".into());
+            return Err(if !bound {
+                "GL couldn't read Chromium's frame".into()
+            } else {
+                format!("GL blitFramebuffer failed ({gl_err:#x})")
+            });
         }
         if !self.gpu.egl.finish() {
             return Err("the GPU couldn't copy Chromium's frame".into());
@@ -514,6 +600,7 @@ pub struct TabFrames {
     gpu: Arc<Gpu>,
     state: State,
     repaint: RepaintNeed,
+    last_trace: Option<trace::FrameSignature>,
 }
 
 impl TabFrames {
@@ -522,6 +609,7 @@ impl TabFrames {
             gpu,
             state: if read_back { State::Readback } else { State::Empty },
             repaint: RepaintNeed::Idle,
+            last_trace: None,
         }
     }
 
@@ -557,6 +645,7 @@ impl TabFrames {
         let coded_w = info.extra.coded_size.width.max(0) as u32;
         let coded_h = info.extra.coded_size.height.max(0) as u32;
         let kind = classify(info, coded_w, coded_h);
+        let traced = trace::log_frame_if_changed(&mut self.last_trace, info, frame_id, kind);
         if trace_enabled() && kind != PaintFrame::Full {
             eprintln!(
                 "browser-frame id={} kind={kind:?} coded={}x{} content=({},{},{}x{}) has_src={} src={}x{}",
@@ -576,7 +665,7 @@ impl TabFrames {
             PaintFrame::Full => (FrameRect { x: 0, y: 0, width: coded_w, height: coded_h }, false),
             PaintFrame::Cropped(rect) => (rect, false),
             PaintFrame::ScaledDrop => {
-                if step_repaint(&mut self.repaint, RepaintEvent::SkippedTransient { now: std::time::Instant::now() })
+                if step_repaint(&mut self.repaint, RepaintEvent::SkippedTransient { now: Instant::now() })
                     != RepaintEffect::PresentFallback
                 {
                     return Vec::new();
@@ -585,10 +674,11 @@ impl TabFrames {
             }
         };
         let gpu = self.gpu.clone();
-        let source = match Source::import(&gpu, info, crop) {
-            Ok(source) => source,
+        let (source, sync) = match Source::import(&gpu, info, crop) {
+            Ok(imported) => imported,
             Err(e) => return self.step(Event::ProducerFailed(e)),
         };
+        trace::log_acquire(frame_id, sync, traced);
         let out_size = (source.crop.width, source.crop.height);
         let mut effects = Vec::new();
         match &self.state {

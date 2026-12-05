@@ -62,11 +62,15 @@ impl Lib {
     }
 }
 
+type QueryDmaBufModifiersFn =
+    unsafe extern "C" fn(Display, i32, i32, *mut u64, *mut u32, *mut i32) -> u32;
+
 macro_rules! api {
     ($($field:ident: $name:literal => fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
         /// Function pointers into the loaded libraries, which stay open while this lives.
         pub struct Api {
             _libs: [Lib; 3],
+            query_dmabuf_modifiers: Option<QueryDmaBufModifiersFn>,
             $(pub $field: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)*
         }
 
@@ -88,10 +92,15 @@ macro_rules! api {
                     let p = direct.unwrap_or_else(|| unsafe { get(c.as_ptr()) });
                     if p.is_null() { Err(format!("{name} is missing")) } else { Ok(p) }
                 };
+                let query_dmabuf_modifiers = find("eglQueryDmaBufModifiersEXT").ok().map(|p| {
+                    // SAFETY: `eglQueryDmaBufModifiersEXT` has the `EGL_EXT_image_dma_buf_import_modifiers` signature.
+                    unsafe { std::mem::transmute::<*mut c_void, QueryDmaBufModifiersFn>(p) }
+                });
                 Ok(Self {
                     // SAFETY: each symbol has the signature its field declares (EGL 1.4, GLES 3.0,
                     // EGL_KHR_image_base, EGL_KHR_fence_sync, GL_OES_EGL_image, GBM).
                     $($field: unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(find($name)?) },)*
+                    query_dmabuf_modifiers,
                     _libs: libs,
                 })
             }
@@ -100,6 +109,7 @@ macro_rules! api {
 }
 
 api! {
+    egl_get_error: "eglGetError" => fn() -> i32;
     get_platform_display: "eglGetPlatformDisplayEXT" => fn(u32, *mut c_void, *const i32) -> Display;
     initialize: "eglInitialize" => fn(Display, *mut i32, *mut i32) -> u32;
     terminate: "eglTerminate" => fn(Display) -> u32;
@@ -244,12 +254,53 @@ impl Egl {
         }
     }
 
+    /// Last EGL error code recorded on this thread.
+    pub fn last_error(&self) -> i32 {
+        // SAFETY: `eglGetError` takes no handles and reads thread-local EGL state.
+        unsafe { (self.api.egl_get_error)() }
+    }
+
+    /// Queries the display's advertised `(modifier, external_only)` list for `fourcc`.
+    /// Returns `None` when `eglQueryDmaBufModifiersEXT` is unavailable, fails, or returns 0 entries.
+    pub fn query_modifiers(&self, fourcc: u32) -> Option<Vec<(u64, bool)>> {
+        let query = self.api.query_dmabuf_modifiers?;
+        let mut count: i32 = 0;
+        // SAFETY: queries the number of supported DRM format modifiers for `fourcc`.
+        let ok = unsafe {
+            query(self.display, fourcc as i32, 0, std::ptr::null_mut(), std::ptr::null_mut(), &mut count)
+        };
+        if ok == 0 || count <= 0 {
+            return None;
+        }
+        let len = count as usize;
+        let mut mods = vec![0u64; len];
+        let mut ext = vec![0u32; len];
+        let mut written: i32 = 0;
+        // SAFETY: `mods` and `ext` each have `len` (`count`) elements matching `max_modifiers`.
+        let ok = unsafe {
+            query(self.display, fourcc as i32, count, mods.as_mut_ptr(), ext.as_mut_ptr(), &mut written)
+        };
+        if ok == 0 || written <= 0 {
+            return None;
+        }
+        let n = (written as usize).min(len);
+        Some(mods.into_iter().zip(ext).take(n).map(|(m, e)| (m, e != 0)).collect())
+    }
+
     /// An EGL image over a single-plane dmabuf.
     pub fn import(&self, plane: Plane, width: u32, height: u32, fourcc: u32) -> Image {
         let Plane { fd, stride, offset, modifier } = plane;
+        let (Ok(w), Ok(h), Ok(off), Ok(pitch)) = (
+            i32::try_from(width),
+            i32::try_from(height),
+            i32::try_from(offset),
+            i32::try_from(stride),
+        ) else {
+            return std::ptr::null_mut();
+        };
         let mut attribs = vec![
-            WIDTH, width as i32, HEIGHT, height as i32, LINUX_DRM_FOURCC, fourcc as i32,
-            DMA_BUF_PLANE0_FD, fd, DMA_BUF_PLANE0_OFFSET, offset as i32, DMA_BUF_PLANE0_PITCH, stride as i32,
+            WIDTH, w, HEIGHT, h, LINUX_DRM_FOURCC, fourcc as i32,
+            DMA_BUF_PLANE0_FD, fd, DMA_BUF_PLANE0_OFFSET, off, DMA_BUF_PLANE0_PITCH, pitch,
         ];
         if let Some(m) = modifier {
             attribs.extend([DMA_BUF_PLANE0_MODIFIER_LO, m as u32 as i32, DMA_BUF_PLANE0_MODIFIER_HI, (m >> 32) as u32 as i32]);
