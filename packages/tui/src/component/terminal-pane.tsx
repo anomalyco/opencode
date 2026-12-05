@@ -19,6 +19,8 @@ declare module "@opentui/solid" {
 extend({ embeddedTerminal: EmbeddedTerminalRenderable })
 
 type TerminalSize = { cols: number; rows: number }
+const inputBatchLimit = 64 * 1024
+
 type StreamItem =
   | { type: "output"; data: Uint8Array }
   | { type: "resize"; size: TerminalSize; checkpoint?: Uint8Array }
@@ -43,6 +45,8 @@ export function TerminalPane(props: {
   const attachmentID = crypto.randomUUID()
   const stream: StreamItem[] = []
   const pendingInput: Uint8Array[] = []
+  const inputBatch: Uint8Array[] = []
+  let inputBytes = 0
   let terminal: EmbeddedTerminalRenderable | undefined
   let socket: WebSocket | undefined
   let attached = false
@@ -73,12 +77,20 @@ export function TerminalPane(props: {
     if (attached && socket?.readyState === WebSocket.OPEN) socket.send(data)
   }
 
+  const flushInput = () => {
+    if (inputBatch.length === 0 || !size) return
+    const batch = inputBatch.splice(0)
+    inputBytes = 0
+    send(persistentPtyFrame(size, batch.length === 1 ? batch[0] : Buffer.concat(batch)))
+  }
+
   const interact = () => {
     if (!restored) {
       wantsControl = true
       return
     }
     if (!size) return
+    flushInput()
     send(persistentPtyFrame(size))
   }
 
@@ -91,7 +103,16 @@ export function TerminalPane(props: {
       pendingInput.push(data)
       return
     }
-    if (size) send(persistentPtyFrame(size, data))
+    if (!size) return
+    if (inputBytes + data.byteLength > inputBatchLimit) flushInput()
+    if (data.byteLength >= inputBatchLimit) {
+      send(persistentPtyFrame(size, data))
+      return
+    }
+    // Each frame requires a serial round trip to the PTY daemon.
+    if (inputBatch.length === 0) queueMicrotask(flushInput)
+    inputBatch.push(data)
+    inputBytes += data.byteLength
   }
 
   onCleanup(terminals.attachWriter(props.ptyID, sendInput))
@@ -171,6 +192,7 @@ export function TerminalPane(props: {
   })
 
   onCleanup(() => {
+    flushInput()
     disposed = true
     waitingSize?.resolve()
     socket?.close()
@@ -269,6 +291,7 @@ export function TerminalPane(props: {
       overflow="hidden"
       backgroundColor={themes.currentTokens().background.raised.base}
       onSizeChange={function () {
+        flushInput()
         size = { cols: Math.max(1, this.width - 2), rows: this.height }
         if (controller && restored) interact()
       }}
