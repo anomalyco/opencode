@@ -1,0 +1,6 @@
+OpenCode
+
+OpenCode's Sign in with Google uses a Google OAuth client that Google approved
+for OpenCode only (in packages/core/src/plugin/provider/google-ai-plan.ts).
+Forks and redistributions need their own OAuth client, which won't get access
+to Google AI plans unless Google approves it.
