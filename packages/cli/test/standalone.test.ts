@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
+import { Effect } from "effect"
 import path from "node:path"
+import { Standalone } from "../src/services/standalone"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { isolatedEnv } from "./fixture/environment"
 
@@ -35,6 +37,27 @@ test("standalone server exits when its owner is killed", async () => {
     await owner.exited
     if (running(pid)) process.kill(pid, "SIGKILL")
   }
+})
+
+test("standalone start fails when the server never reports readiness", async () => {
+  const pidFile = path.join(await Bun.$`mktemp -d`.text().then((dir) => dir.trim()), "pid")
+  const started = Date.now()
+  const error = await Effect.runPromise(
+    Effect.scoped(
+      Standalone.start({
+        command: [
+          process.execPath,
+          "-e",
+          `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)`,
+        ],
+        readyTimeout: "500 millis",
+      }),
+    ).pipe(Effect.flip),
+  )
+  expect(error.message).toContain("did not report readiness")
+  expect(Date.now() - started).toBeLessThan(10_000)
+  const pid = Number(await Bun.file(pidFile).text())
+  expect(await waitForExit(pid)).toBe(true)
 })
 
 async function readLine(stream: ReadableStream<Uint8Array>, prefix: string) {
