@@ -8,6 +8,7 @@ import { sessionLocationMissingStory } from "./session-location-missing"
 import { oneCellSpinnerStory } from "./one-cell-spinner"
 import { linkClicksStory } from "./link-clicks"
 import { highlightsStory } from "./highlights"
+import { permissionShellStory } from "./permission-shell"
 import { todoStory } from "./todo"
 
 /**
@@ -27,6 +28,7 @@ const stories: Story[] = [
   oneCellSpinnerStory,
   linkClicksStory,
   highlightsStory,
+  permissionShellStory,
   todoStory,
 ]
 
