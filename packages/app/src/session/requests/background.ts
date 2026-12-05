@@ -22,7 +22,7 @@ type Subagent = {
   jobs?: string[]
 }
 
-type Task = Subagent | { id: string; type: "shell"; label: string; started: number }
+type Task = Subagent | { id: string; type: "shell"; label: string; started: number; scriptID?: string }
 
 type Script = { id: string; type: "script"; label: string; started: number }
 
@@ -74,12 +74,16 @@ export function createSessionBackground(input: {
     const calls = new Map<string, SubagentCall>()
     // A script moved to the background ends its execute call with the job's id; its first line names it.
     const scripts = new Map<string, string | undefined>()
+    const scriptByCall = new Map<string, string>()
 
     const assistant = facts().reduce<SessionMessageAssistant | undefined>((latest, read) => {
       const fact = read()
 
       if (!fact) return latest
-      fact.scripts.forEach(([jobID, label]) => scripts.set(jobID, label))
+      fact.scripts.forEach(({ jobID, callID, label }) => {
+        scripts.set(jobID, label)
+        scriptByCall.set(callID, jobID)
+      })
       fact.calls.forEach(([sessionID, call]) => calls.set(sessionID, call))
 
       return fact.open ? fact.message : latest
@@ -88,6 +92,7 @@ export function createSessionBackground(input: {
     return {
       calls,
       scripts,
+      scriptByCall,
       blocking:
         assistant?.content.flatMap((part): BlockingTask[] => {
           if (part.type !== "tool" || part.state.status !== "running") return []
@@ -212,7 +217,10 @@ export function createSessionBackground(input: {
       )
         return []
 
-      return [{ id: shell.id, type: "shell" as const, label: shell.command, started: shell.time.started }]
+      const callID = text(shell.metadata.callID)
+      const scriptID = callID ? current.scriptByCall.get(callID) : undefined
+
+      return [{ id: shell.id, type: "shell" as const, label: shell.command, started: shell.time.started, scriptID }]
     })
 
     return [...subagents(), ...shells]
@@ -254,11 +262,11 @@ function messageFacts(message: SessionMessageInfo) {
   return {
     message,
     open: message.time.completed === undefined,
-    scripts: message.content.flatMap((part): [string, string | undefined][] => {
+    scripts: message.content.flatMap((part) => {
       if (part.type !== "tool" || part.name !== "execute" || part.state.status !== "completed") return []
       const jobID = text(part.state.metadata?.jobID)
 
-      return jobID ? [[jobID, firstLine(text(part.state.input.code))]] : []
+      return jobID ? [{ jobID, callID: part.id, label: firstLine(text(part.state.input.code)) }] : []
     }),
     calls: message.content.flatMap((part): [string, SubagentCall][] => {
       if (part.type !== "tool" || part.name !== "subagent" || part.state.status === "streaming") return []

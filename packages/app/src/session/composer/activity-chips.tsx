@@ -8,7 +8,7 @@ import type { ShellOutputInput, ShellOutputOutput } from "@opencode/client/promi
 import { stripAnsi } from "@opencode/session-ui/tools/ansi"
 import { Key } from "@solid-primitives/keyed"
 import { Match } from "effect"
-import { createEffect, createMemo, createSignal, on, onCleanup, Show, untrack } from "solid-js"
+import { createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, Show, untrack } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useSettings } from "@/settings/model"
 import { composerLanePlacement, useComposerLaneAlignment } from "./composer-lane"
@@ -30,7 +30,7 @@ export type SessionActivityItem = {
       // Running jobs in its tree, which its Stop cancels.
       jobs?: readonly string[]
     }
-  | { type: "shell" }
+  | { type: "shell"; scriptID?: string }
   | { type: "script" }
 )
 
@@ -69,6 +69,8 @@ function sameActivityItem(a: SessionActivityItem, b: SessionActivityItem) {
   )
     return false
 
+  if (a.type === "shell" && b.type === "shell") return a.scriptID === b.scriptID
+
   if (a.type !== "subagent" || b.type !== "subagent") return true
 
   if (a.sessionID !== b.sessionID) return false
@@ -81,6 +83,24 @@ function sameActivityItem(a: SessionActivityItem, b: SessionActivityItem) {
   if (!aJobs || !bJobs || aJobs.length !== bJobs.length) return false
 
   return aJobs.every((job, index) => job === bJobs[index])
+}
+
+export function groupScriptShells(scripts: readonly SessionActivityItem[], shells: readonly SessionActivityItem[]) {
+  const groups = new Map(scripts.map((script) => [script.key, [script]]))
+
+  const standalone = shells.filter((item) => {
+    if (item.type !== "shell" || !item.scriptID) return true
+
+    const group = groups.get(item.scriptID)
+
+    if (!group) return true
+
+    group.push(item)
+
+    return false
+  })
+
+  return [...Array.from(groups.values()).flat(), ...standalone]
 }
 
 type DurationKey =
@@ -170,6 +190,10 @@ export function SessionActivityChips(props: {
   const active = () => view().active
 
   const alignment = useComposerLaneAlignment()
+  const activityID = createUniqueId()
+  const scriptsByID = createMemo(() => new Set(props.scripts?.map((item) => item.key)))
+  const scriptLabelID = (key: string) => `${activityID}-script-${key}`
+  const scriptsAndShells = createMemo(() => groupScriptShells(props.scripts ?? [], props.shells))
 
   const row = (item: () => SessionActivityItem, closeOnSelect: boolean) => ({
     // A shell opens its own panel in place; a subagent opens where it runs; a script has nowhere to open.
@@ -321,36 +345,29 @@ export function SessionActivityChips(props: {
                         )
                       }}
                     </Key>
-                    <Key each={props.scripts} by="key">
+                    <Key each={scriptsAndShells()} by="key">
                       {(item) => {
                         const handlers = row(item, false)
                         const key = untrack(() => item().key)
 
-                        return (
-                          <Menu.Item {...handlers} ref={registerRow(key)}>
-                            <Icon name="code" class="shrink-0 text-v2-icon-icon-muted" />
-                            <span
-                              dir="ltr"
-                              class="min-w-0 flex-1 truncate font-mono text-[13px] tracking-[-0.04px] text-v2-text-text-base"
-                            >
-                              {item().label}
-                            </span>
-                            {end(item)}
-                          </Menu.Item>
-                        )
-                      }}
-                    </Key>
-                    <Key each={props.shells} by="key">
-                      {(item) => {
-                        const handlers = row(item, false)
-                        const key = untrack(() => item().key)
+                        const parentLabel = () => {
+                          const current = item()
+
+                          if (current.type === "shell" && current.scriptID && scriptsByID().has(current.scriptID))
+                            return scriptLabelID(current.scriptID)
+                        }
 
                         return (
-                          <Menu.Item {...handlers} ref={registerRow(key)}>
-                            <Icon name="terminal" class="shrink-0 text-v2-icon-icon-muted" />
+                          <Menu.Item {...handlers} ref={registerRow(key)} aria-describedby={parentLabel()}>
+                            <Icon
+                              name={item().type === "script" ? "code" : "terminal"}
+                              class="shrink-0 text-v2-icon-icon-muted"
+                            />
                             <span
                               dir="ltr"
+                              id={item().type === "script" ? scriptLabelID(key) : undefined}
                               class="min-w-0 flex-1 truncate font-mono text-[13px] tracking-[-0.04px] text-v2-text-text-base"
+                              classList={{ "ps-3": !!parentLabel() }}
                             >
                               {item().label}
                             </span>

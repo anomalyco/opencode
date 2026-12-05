@@ -385,6 +385,11 @@ describe("createSessionBackground", () => {
       expect(background.scripts()).toEqual([
         { id: "cm_script", type: "script", label: "await build()", started: 11 },
       ])
+      expect(background.tasks()).toEqual([
+        { id: "left", type: "shell", label: "left", started: 0, scriptID: "cm_script" },
+        { id: "test", type: "shell", label: "test", started: 0, scriptID: "cm_script" },
+        { id: "serve", type: "shell", label: "serve", started: 1 },
+      ])
       dispose()
     })
   })
