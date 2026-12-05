@@ -72,6 +72,43 @@ session only: the home screen and the prompt box are as with it off. Delete this
   and keeps it when it writes. `settings_table_matches_the_typescript_table` skips the row.
 - Reason: a running total is not something a person acts on at a glance; those who want it can keep it.
 
+## The context ring can be drawn finer, by setting
+
+- TypeScript: no ring.
+- Rust, quiet: `session.context_ring` in `cli.json`, "Context ring" in the settings dialog's Session category, picks
+  how the ring is drawn. `quarters`, the default, is the ring above. `slices` draws the nine Nerd Font
+  `md-circle_slice` glyphs, nearest eighth; it needs a Nerd Font. `pixels` draws a one-cell image at the exact
+  percent: a thick ring whose arc fills from 12 o'clock over a faint track, at the cell's pixel size, in the tokens'
+  colour, lit on hover, and in the warning and error colours from 80 and 95 percent (`ring_arc`). Where no image
+  shows, `pixels` draws the quarters. Plugins read the setting as `session.context_ring`, read-only;
+  `settings_table_matches_the_typescript_table` skips the row, as for `session.footer_cost`.
+- Where the image shows (`crates/tui/src/frame/ring.rs`, `decide`):
+  - As a kitty graphics Unicode placeholder, text in the cell, in a terminal that answered the graphics query, named
+    itself kitty (0.28 on) or Ghostty in XTVERSION, takes 24-bit colour, and gets no explicit-width text from
+    OpenTUI: Ghostty. Also inside tmux when tmux names its client kitty or Ghostty (`client_termtype`), gives it
+    `RGB`, and has `allow-passthrough` on; the host sends the images through tmux's passthrough. The host sends each
+    image once, with a virtual placement, and the cell's foreground colour carries its id.
+  - Through OpenTUI's direct placement in other terminals that answer the graphics query outside a multiplexer: kitty
+    from 0.40, WezTerm, Konsole.
+  - Nowhere else: tmux without passthrough, screen, Zellij, and terminals without kitty graphics draw the quarters.
+- Known limits:
+  - Under a dialog's dimmed backdrop the placeholder ring is blank: the backdrop blends the foreground, which is the
+    image id. With the direct placement the cell shows as a dark block there.
+  - With the direct placement the footer makes only the ring it shows and those a step of the percent by one or a
+    hover would show next, which sit decoded in a hidden row. On a bigger jump the cell keeps the ring it showed
+    until the new one has decoded: an image node of any plugin keeps its picture while a new one of the same size
+    decodes (`crates/plugin/src/reconcile.rs`, `ImageNode`).
+  - The quarters show for about 150 ms at start, until the terminal has answered; the host watches for the answers
+    and the cell size after start and after each resize, which OpenTUI reports as no event.
+  - kitty run directly gets the direct placement: OpenTUI writes every cell that is not ASCII inside an explicit
+    width (OSC 66) where the terminal takes it, kitty from 0.40, and kitty draws no placeholder inside one. A request
+    is with OpenTUI's maintainers.
+  - The footer learns an image's id by reading the setting `session.context_ring.image.<percent>.<#rrggbbaa>`, and
+    that read sends the image. The host answers it only to the built-in footer, which a call's scope names
+    (`Host::read_by`); any other plugin, an external one of the footer's ID included, reads nothing. It is a stopgap:
+    the plugin interface has no way for a one-cell image node to ask the host for a placeholder.
+- Reason: the quarters can be 12 points off; slices halve that, and the image shows the percent as it is.
+
 ## The vertical tabs can hide
 
 - TypeScript: the vertical rail shows whenever tabs are on and one is open (`packages/tui/src/app.tsx:1492`); only

@@ -2,6 +2,7 @@
 
 pub mod layout;
 pub mod resize;
+pub mod ring;
 pub mod slide;
 
 use std::sync::OnceLock;
@@ -43,6 +44,8 @@ pub struct Frame {
     markers: Cell<bool>,
     /// The layer of [`TOGGLE_TABS`], whose title says what it will do.
     rail_command: RefCell<Option<Disposer>>,
+    /// The context ring's images in the terminal.
+    pub(crate) ring: ring::Images,
 }
 
 impl Frame {
@@ -102,6 +105,7 @@ impl Frame {
             session: RefCell::default(),
             markers: Cell::new(false),
             rail_command: RefCell::default(),
+            ring: ring::Images::default(),
         }
     }
 

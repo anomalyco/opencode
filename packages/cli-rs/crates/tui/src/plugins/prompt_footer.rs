@@ -1,10 +1,8 @@
 //! Prompt footer for session activity, hints, and status.
 
 use opencode_plugin::abi::interact::{Event, Handled};
-use opencode_plugin::abi::v2::{Node, Place, Surface};
-use opencode_plugin::abi::{
-    self, Absolute, Changed, Click, Layout, Placement, PromptInput, SlotInput, Span, Width, Wrap,
-};
+use opencode_plugin::abi::v2::{ContentRef, MountId, Node, Place, Source, Surface, SurfaceInput};
+use opencode_plugin::abi::{self, Absolute, Click, Layout, Placement, PromptInput, SlotInput, Span, Width, Wrap};
 use opencode_plugin::slot;
 use unicode_width::UnicodeWidthStr;
 
@@ -14,8 +12,11 @@ use super::{hidden, kept};
 
 use crate::prelude::*;
 
+/// The footer's plugin ID; the host answers it reads it answers no other plugin.
+pub(crate) const ID: &str = "opencode.prompt.footer";
+
 pub fn plugin() -> abi::Plugin {
-    abi::Plugin { id: "opencode.prompt.footer", setup }
+    abi::Plugin { id: ID, setup }
 }
 
 const ROOT: &str = "footer";
@@ -28,6 +29,22 @@ const NEAR: i64 = 80;
 const FULL: i64 = 95;
 /// The ring filled by quarters, each one cell wide.
 const RING: [char; 5] = ['○', '◔', '◑', '◕', '●'];
+/// The Nerd Font circle slices (`md-circle_slice`): an empty ring, then eighths from 12 o'clock.
+const SLICES: [char; 9] = [
+    '\u{F0766}',
+    '\u{F0A9E}',
+    '\u{F0A9F}',
+    '\u{F0AA0}',
+    '\u{F0AA1}',
+    '\u{F0AA2}',
+    '\u{F0AA3}',
+    '\u{F0AA4}',
+    '\u{F0AA5}',
+];
+/// A kitty graphics Unicode placeholder for row 0 and column 0 of an image, one cell wide.
+const PLACEHOLDER: &str = "\u{10EEEE}\u{0305}\u{0305}";
+/// The setting that picks how the ring is drawn, as the host resolves it.
+const RING_STYLE: &str = "session.context_ring";
 /// The indicator keeps its cost from this terminal width.
 const NARROW: u16 = 60;
 /// The setting that shows the session's cost in the quiet footer.
@@ -46,10 +63,12 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
     let hovered = Rc::new(Cell::new(false));
     let tip = hovered.clone();
     let footer: RefCell<Footer> = RefCell::default();
+    let pies: RefCell<Option<Pies>> = RefCell::default();
     let surface = Surface::new("footer", Place::Slot(Placement::append(slot::PROMPT_FOOTER)), move |cx| {
-        const NONE: SlotInput = SlotInput { session_id: None, prompt: None, width: 0, height: 0 };
-        let input = cx.input.slot.as_ref().unwrap_or(&NONE);
-        footer.borrow_mut().render(cx.read, input, &cx.input.changed, &shown, &open, tip.get())
+        let (read, surface) = (cx.read, cx.input);
+        let glyphs = Glyphs::read(read);
+        let mut pie = |percent, hovered| Pies::sync(&mut pies.borrow_mut(), cx, glyphs, percent, hovered);
+        footer.borrow_mut().render(read, surface, &shown, &open, tip.get(), &mut pie)
     })
     .mounts()
     .on({
@@ -137,6 +156,53 @@ struct Model {
     cost: bool,
     /// The pointer is on the indicator, which then says its numbers in words.
     hovered: bool,
+    /// How the ring is drawn.
+    glyphs: Glyphs,
+    /// The pixel ring of the context's percent, in place of the ring's glyph, and the rings decoded ahead.
+    pie: Shown,
+}
+
+/// The glyph set the ring is drawn with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Glyphs {
+    #[default]
+    Quarters,
+    Slices,
+    /// A pixel ring of a cell this many pixels wide and tall, placed by OpenTUI; quarters wherever no image shows.
+    Pixels(u16, u16),
+    /// A pixel ring of a cell this many pixels wide and tall as a kitty graphics Unicode placeholder, whose image the
+    /// host sends.
+    Placeholders(u16, u16),
+    /// The placeholder of the host's image with this id.
+    Placeholder(u32),
+}
+
+impl Glyphs {
+    fn read(read: &dyn abi::Read) -> Self {
+        let setting = read.setting(RING_STYLE);
+        let cell = |value: &serde_json::Value| Some((value.get(0)?.as_u64()? as u16, value.get(1)?.as_u64()? as u16));
+        match setting.as_ref() {
+            Some(value) if value.as_str() == Some("slices") => Glyphs::Slices,
+            Some(value) => match (value.get("pixels").and_then(cell), value.get("placeholders").and_then(cell)) {
+                (Some((width, height)), _) => Glyphs::Pixels(width, height),
+                (_, Some((width, height))) => Glyphs::Placeholders(width, height),
+                _ => Glyphs::Quarters,
+            },
+            None => Glyphs::Quarters,
+        }
+    }
+
+    /// The ring for `percent`: a glyph rounded to the nearest step the set has, or the placeholder of its image.
+    fn ring(self, percent: i64) -> Span {
+        match self {
+            Glyphs::Quarters | Glyphs::Pixels(..) | Glyphs::Placeholders(..) => Span::new(ring(percent).to_string()),
+            Glyphs::Slices => Span::new(SLICES[((percent.clamp(0, 100) * 8 + 50) / 100) as usize].to_string()),
+            // The foreground's true colour is the image id.
+            Glyphs::Placeholder(id) => {
+                Span::new(PLACEHOLDER).fg(abi::Rgba::new((id >> 16) as u8, (id >> 8) as u8, id as u8, 255))
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -150,12 +216,14 @@ impl Footer {
     fn render(
         &mut self,
         read: &dyn abi::Read,
-        input: &SlotInput,
-        changed: &Changed,
+        surface: &SurfaceInput,
         goals: &Goals,
         sidebars: &Sidebars,
         hovered: bool,
+        pie: &mut dyn FnMut(Option<i64>, bool) -> Shown,
     ) -> Node {
+        const NONE: SlotInput = SlotInput { session_id: None, prompt: None, width: 0, height: 0 };
+        let (input, changed) = (surface.slot.as_ref().unwrap_or(&NONE), &surface.changed);
         let same = |last: &SlotInput| last.session_id == input.session_id && last.prompt == input.prompt;
         let fresh = changed.all || !self.input.as_ref().is_some_and(same);
         if fresh {
@@ -201,6 +269,22 @@ impl Footer {
                     .any(|plugin| plugin.id == CONTEXT && plugin.status == abi::PluginStatus::Active),
             cost: quiet && read.setting(COST) == Some(serde_json::Value::Bool(true)),
             hovered: quiet && hovered,
+            glyphs: match Glyphs::read(read) {
+                // The host sends the image of this percent in the ring's colour and names its id.
+                Glyphs::Placeholders(..) => self
+                    .printed
+                    .and_then(|(usage, _)| usage?.percent)
+                    .and_then(|percent| {
+                        let color = read.color(role(percent).unwrap_or(PIE_ROLES[usize::from(quiet && hovered)]))?;
+                        let abi::Rgba { r, g, b, a } = color;
+                        let name =
+                            format!("{RING_STYLE}.image.{}.#{r:02x}{g:02x}{b:02x}{a:02x}", percent.clamp(0, 100));
+                        Some(Glyphs::Placeholder(u32::try_from(read.setting(&name)?.as_u64()?).ok()?))
+                    })
+                    .unwrap_or(Glyphs::Quarters),
+                glyphs => glyphs,
+            },
+            pie: pie(self.printed.and_then(|(usage, _)| usage?.percent), quiet && hovered),
         };
         if !fresh && self.shown.as_ref() == Some(&model) {
             return kept(ROOT);
@@ -241,7 +325,9 @@ fn view(model: &Model, session: &str) -> Node {
     let usage_room = if hint_fits { budget.saturating_sub(hint_width + 2) } else { budget };
     let numbers: Vec<Span> = match (model.usage, model.quiet) {
         (None, _) => Vec::new(),
-        (Some((usage, cost)), true) => fitted_in(usage, cost, model.width, usage_room, model.sidebar, model.cost),
+        (Some((usage, cost)), true) => {
+            fitted_in(usage, cost, model.width, usage_room, model.sidebar, model.cost, model.glyphs)
+        }
         (Some((usage, cost)), false) => {
             let parts: Vec<String> =
                 [usage.map(format_usage), (cost > 0.0).then(|| money(cost))].into_iter().flatten().collect();
@@ -299,8 +385,30 @@ fn view(model: &Model, session: &str) -> Node {
             }
             // A click floats the sidebar over the transcript; the key docks it.
             let toggle = Click::command("session.sidebar.toggle").input("float");
-            let indicator = text(numbers).with_id(INDICATOR).hover_events();
-            status.push(indicator.fg("text.muted").hover_fg("text.base").on_click(toggle));
+            // A pixel pie takes the ring glyph's cell; the sidebar's ring-only state keeps the glyph.
+            match model.pie.0.filter(|_| !model.sidebar && numbers.len() > 1) {
+                Some(pie) => {
+                    let cell = Layout {
+                        width: Some(Width::Cells(1)),
+                        height: Some(Width::Cells(1)),
+                        shrink: Some(false),
+                        ..Layout::default()
+                    };
+                    // The pie and the tokens light together, so the hover is the row's.
+                    let image = Node::image(Source::Content(pie)).layout(cell);
+                    let rest = text(numbers[1..].to_vec()).fg(if model.hovered { "text.base" } else { "text.muted" });
+                    let hover = opencode_plugin::abi::interact::Interact { hover_events: true, ..Default::default() };
+                    // The rings a change would show next, hidden, so the host has decoded them when they show.
+                    let ahead = model.pie.1.iter().map(|ring| Node::image(Source::Content(*ring)).layout(cell));
+                    let ahead = Node::row(ahead.collect()).visible(false);
+                    let row = Node::row(vec![image, rest, ahead]).with_id(INDICATOR).interact(hover);
+                    status.push(row.on_click(toggle));
+                }
+                None => {
+                    let indicator = text(numbers).with_id(INDICATOR).hover_events();
+                    status.push(indicator.fg("text.muted").hover_fg("text.base").on_click(toggle));
+                }
+            }
             if let (true, Some((usage, cost))) = (model.hovered, model.usage) {
                 status.push(tip(words(usage, cost)));
             }
@@ -329,7 +437,15 @@ enum Detail {
 
 /// The indicator in `room` cells: the cost goes first (and below [`NARROW`] columns), then the tokens, then the ring
 /// and the percent, leaving nothing.
-fn fitted_in(usage: Option<Usage>, cost: f64, width: u16, room: usize, sidebar: bool, show_cost: bool) -> Vec<Span> {
+fn fitted_in(
+    usage: Option<Usage>,
+    cost: f64,
+    width: u16,
+    room: usize,
+    sidebar: bool,
+    show_cost: bool,
+    glyphs: Glyphs,
+) -> Vec<Span> {
     let fits = |spans: &Vec<Span>| spans.iter().map(|span| span.text.width()).sum::<usize>() <= room;
     let first = if sidebar {
         Detail::Ring
@@ -341,7 +457,7 @@ fn fitted_in(usage: Option<Usage>, cost: f64, width: u16, room: usize, sidebar: 
     [Detail::Cost, Detail::Tokens, Detail::Percent, Detail::Ring]
         .into_iter()
         .filter(|detail| *detail <= first && (!sidebar || *detail == Detail::Ring))
-        .map(|detail| indicator(usage, cost, detail))
+        .map(|detail| indicator(usage, cost, detail, glyphs))
         .find(fits)
         .unwrap_or_default()
 }
@@ -354,9 +470,9 @@ fn room(width: u16) -> usize {
 
 /// The quiet usage up to `detail`: the ring, then `429k $3.1k`, with the percent before them once the context
 /// nears full: `◕ 86% 172k $3.1k`. The spans without a role take the indicator's colour.
-fn indicator(usage: Option<Usage>, cost: f64, detail: Detail) -> Vec<Span> {
+fn indicator(usage: Option<Usage>, cost: f64, detail: Detail, glyphs: Glyphs) -> Vec<Span> {
     let percent = usage.and_then(|usage| usage.percent);
-    let ring = percent.map(|percent| Span::new(ring(percent).to_string()));
+    let ring = percent.map(|percent| glyphs.ring(percent));
     let lead = percent
         .filter(|_| detail >= Detail::Percent)
         .and_then(|percent| Some(Span::new(format!("{percent}%")).fg(role(percent)?)));
@@ -466,6 +582,181 @@ fn layout(width: i64, usage: &[String], shortcuts: &[String]) -> (bool, bool) {
     (false, false)
 }
 
+/// The colours a pixel pie is drawn in: the tokens' at rest and on hover, then the percent's near full and full.
+const PIE_ROLES: [&str; 4] = ["text.muted", "text.base", "text.feedback.warning.base", "text.feedback.error.base"];
+
+/// The pixel rings the footer has given the host for one cell size and set of colours: the one it shows, and the
+/// ones a change of the percent by one or of the hover would show next, so the host has decoded those before they show.
+/// The rest are released. A ring is (index into [`PIE_ROLES`], percent).
+struct Pies {
+    mount: MountId,
+    key: (u16, u16, Vec<abi::Rgba>, Option<abi::Rgba>),
+    made: Vec<((usize, i64), ContentRef)>,
+}
+
+/// The ring to show, and those to decode ahead.
+type Shown = (Option<ContentRef>, Vec<ContentRef>);
+
+impl Pies {
+    /// The pixel ring of `percent` for `glyphs` in the indicator's colour, lit when `hovered`, with the rings next to
+    /// it; nothing, and every ring released, while no pixel ring shows.
+    fn sync(
+        pies: &mut Option<Pies>,
+        cx: &mut opencode_plugin::abi::v2::View<'_>,
+        glyphs: Glyphs,
+        percent: Option<i64>,
+        hovered: bool,
+    ) -> Shown {
+        let Some((Glyphs::Pixels(width, height), percent)) = Some(glyphs).zip(percent) else {
+            if let Some(old) = pies.take().filter(|old| old.mount == *cx.mount && !cx.input.full) {
+                old.made.iter().for_each(|(_, handle)| cx.release(*handle));
+            }
+            return (None, Vec::new());
+        };
+        let Some(colors) = PIE_ROLES.iter().map(|role| cx.read.color(role)).collect::<Option<Vec<_>>>() else {
+            return (None, Vec::new());
+        };
+        // OpenTUI clears an image's cell to the terminal's own background; an opaque page colour is drawn into the
+        // ring so the cell matches the text beside it.
+        let page = cx.read.color("background.base").filter(|page| page.a == 255);
+        let key = (width, height, colors, page);
+        let current = pies.as_ref().is_some_and(|pies| pies.mount == *cx.mount && pies.key == key && !cx.input.full);
+        if !current {
+            // Content of an ended mount, or of a tree the host refused, is gone with it.
+            if let Some(old) = pies.take().filter(|old| old.mount == *cx.mount && !cx.input.full) {
+                old.made.iter().for_each(|(_, handle)| cx.release(*handle));
+            }
+            *pies = Some(Pies { mount: cx.mount.clone(), key, made: Vec::new() });
+        }
+        let Some(pies) = pies.as_mut() else { return (None, Vec::new()) };
+        // The role of a ring's colour: the percent's near full, else the tokens', lit on hover.
+        let ring = |percent: i64, hovered: bool| {
+            let role = role(percent).and_then(|role| PIE_ROLES.iter().position(|known| *known == role));
+            (role.unwrap_or(usize::from(hovered)), percent)
+        };
+        let percent = percent.clamp(0, 100);
+        let shown = ring(percent, hovered);
+        let wanted: Vec<(usize, i64)> = (percent - 1..=percent + 1)
+            .filter(|percent| (0..=100).contains(percent))
+            .flat_map(|percent| [ring(percent, false), ring(percent, true)])
+            .collect();
+        pies.made.retain(|(ring, handle)| {
+            let keep = wanted.contains(ring);
+            if !keep {
+                cx.release(*handle);
+            }
+            keep
+        });
+        let (width, height, colors, page) = &pies.key;
+        for ring in &wanted {
+            if !pies.made.iter().any(|(made, _)| made == ring) {
+                let handle = cx.content(pie_png(*width, *height, colors[ring.0], *page, ring.1));
+                pies.made.push((*ring, handle));
+            }
+        }
+        let find = |ring: (usize, i64)| pies.made.iter().find(|(made, _)| *made == ring).map(|(_, handle)| *handle);
+        let ahead = pies.made.iter().filter(|(made, _)| *made != shown).map(|(_, handle)| *handle).collect();
+        (find(shown), ahead)
+    }
+}
+
+/// A PNG of the context ring at `percent` in a `width` × `height` cell ([`ring_arc`]), on `page` or a transparent
+/// background.
+fn pie_png(width: u16, height: u16, color: abi::Rgba, page: Option<abi::Rgba>, percent: i64) -> Vec<u8> {
+    let mut rgba = ring_arc(width, height, color, percent);
+    if let Some(page) = page {
+        for pixel in rgba.chunks_mut(4) {
+            let alpha = u32::from(pixel[3]);
+            let mix = |fg: u8, bg: u8| ((u32::from(fg) * alpha + u32::from(bg) * (255 - alpha)) / 255) as u8;
+            pixel.copy_from_slice(&[mix(color.r, page.r), mix(color.g, page.g), mix(color.b, page.b), 255]);
+        }
+    }
+    png(u32::from(width), u32::from(height), &rgba)
+}
+
+/// The context ring at `percent` in a `width` × `height` cell, as straight-alpha RGBA: a thick ring centred in the
+/// cell whose arc from 12 o'clock, clockwise, is `color` and whose rest is a faint track of it, anti-aliased by 5×5
+/// samples.
+pub(crate) fn ring_arc(width: u16, height: u16, color: abi::Rgba, percent: i64) -> Vec<u8> {
+    const SAMPLES: u16 = 5;
+    /// The track's share of the arc's opacity.
+    const TRACK: f64 = 0.28;
+    let (w, h) = (f64::from(width), f64::from(height));
+    let outer = w.min(h) * 0.47;
+    let inner = outer - (outer * 0.36).max(1.6);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let sweep = percent.clamp(0, 100) as f64 / 100.0 * std::f64::consts::TAU;
+    let mut rgba = Vec::with_capacity(usize::from(width) * usize::from(height) * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let mut cover = 0.0;
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let dx = f64::from(x) + (f64::from(sx) + 0.5) / f64::from(SAMPLES) - cx;
+                    let dy = f64::from(y) + (f64::from(sy) + 0.5) / f64::from(SAMPLES) - cy;
+                    let distance = dx.hypot(dy);
+                    if distance > outer || distance <= inner {
+                        continue;
+                    }
+                    let angle = dx.atan2(-dy).rem_euclid(std::f64::consts::TAU);
+                    cover += if angle < sweep || percent >= 100 { 1.0 } else { TRACK };
+                }
+            }
+            let alpha = f64::from(color.a) * cover / f64::from(SAMPLES * SAMPLES);
+            rgba.extend([color.r, color.g, color.b, alpha.round() as u8]);
+        }
+    }
+    rgba
+}
+
+/// An RGBA image as an uncompressed PNG: zlib with stored deflate blocks, which every decoder reads.
+fn png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    fn crc(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 { 0xEDB8_8320 ^ (crc >> 1) } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend((data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend(kind);
+        out.extend(data);
+        let sum = crc(&out[start..]);
+        out.extend(sum.to_be_bytes());
+    }
+    let row = width as usize * 4;
+    let raw: Vec<u8> = rgba.chunks(row).flat_map(|line| std::iter::once(0).chain(line.iter().copied())).collect();
+    let mut zlib = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (index, block) in blocks.iter().enumerate() {
+        zlib.push(u8::from(index + 1 == blocks.len()));
+        let length = block.len() as u16;
+        zlib.extend(length.to_le_bytes());
+        zlib.extend((!length).to_le_bytes());
+        zlib.extend(*block);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in &raw {
+        a = (a + u32::from(*byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    zlib.extend(((b << 16) | a).to_be_bytes());
+    let mut header = Vec::new();
+    header.extend(width.to_be_bytes());
+    header.extend(height.to_be_bytes());
+    header.extend([8, 6, 0, 0, 0]);
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut out, b"IHDR", &header);
+    chunk(&mut out, b"IDAT", &zlib);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,13 +778,16 @@ mod tests {
     fn the_percent_shows_iff_the_context_nears_full() {
         for percent in 0..=150 {
             let usage = Some(Usage { tokens: 1000.0, percent: Some(percent), window: None });
-            let spans = indicator(usage, 1.0, Detail::Cost);
+            let spans = indicator(usage, 1.0, Detail::Cost, Glyphs::Quarters);
             let lead = spans.iter().find(|span| span.text == format!("{percent}%"));
             let error = lead.is_some_and(|span| span.fg == Some("text.feedback.error.base".into()));
             assert_eq!(lead.is_some(), percent >= NEAR, "{percent}");
             assert_eq!(error, percent >= FULL, "{percent}");
             // While the sidebar shows the numbers, the indicator repeats none of them.
-            let ring: String = fitted_in(usage, 1.0, 200, 80, true, true).into_iter().map(|span| span.text).collect();
+            let ring: String = fitted_in(usage, 1.0, 200, 80, true, true, Glyphs::Quarters)
+                .into_iter()
+                .map(|span| span.text)
+                .collect();
             assert_eq!(ring, super::ring(percent).to_string());
         }
     }
@@ -505,7 +799,7 @@ mod tests {
             for show in [false, true] {
                 let mut wider = (false, false);
                 for room in 0..=40 {
-                    let spans = fitted_in(Some(usage), cost, 200, room, false, show);
+                    let spans = fitted_in(Some(usage), cost, 200, room, false, show, Glyphs::Quarters);
                     let text: String = spans.into_iter().map(|span| span.text).collect();
                     let shown = (text.contains(&compact(usage.tokens)), text.contains('$'));
                     assert!(text.width() <= room, "{room}: {text}");
@@ -514,7 +808,7 @@ mod tests {
                     assert!(shown.0 >= wider.0 && shown.1 >= wider.1, "{room}: more room shows less: {text}");
                     wider = shown;
                 }
-                let narrow: String = fitted_in(Some(usage), cost, NARROW - 1, 40, false, show)
+                let narrow: String = fitted_in(Some(usage), cost, NARROW - 1, 40, false, show, Glyphs::Quarters)
                     .into_iter()
                     .map(|span| span.text)
                     .collect();
@@ -525,11 +819,56 @@ mod tests {
 
     #[test]
     fn the_ring_fills_with_the_context() {
-        let steps: Vec<usize> =
-            (-10..=110).map(|percent| RING.iter().position(|glyph| *glyph == ring(percent)).unwrap()).collect();
-        assert!(steps.windows(2).all(|pair| pair[0] <= pair[1]));
-        assert_eq!((ring(0), ring(100)), (RING[0], RING[4]));
-        assert!(RING.iter().all(|glyph| glyph.to_string().width() == 1));
+        // Each glyph set shows every percent as its nearest step, each glyph one cell; the image modes draw the
+        // quarters wherever no image shows.
+        let sets = [
+            (Glyphs::Quarters, RING.as_slice()),
+            (Glyphs::Pixels(19, 40), RING.as_slice()),
+            (Glyphs::Placeholders(19, 40), RING.as_slice()),
+            (Glyphs::Slices, SLICES.as_slice()),
+        ];
+        for (glyphs, set) in sets {
+            let half = 50.0 / (set.len() - 1) as f64;
+            for percent in -10..=110 {
+                let text = glyphs.ring(percent).text;
+                let step = set.iter().position(|glyph| glyph.to_string() == text).unwrap();
+                let shown = step as f64 * 2.0 * half;
+                assert!((shown - percent.clamp(0, 100) as f64).abs() <= half, "{glyphs:?} {percent}: {text}");
+                assert_eq!(text.width(), 1, "{glyphs:?} {percent}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_placeholder_carries_its_image_id() {
+        // Every id the host gives, and any 24-bit id, comes back from the cell's foreground; the cell is one wide.
+        let given = (0..64)
+            .flat_map(|process| [0, 1, 4095, 4096].map(|count| crate::frame::ring::image_id(process * 977, count)));
+        for id in given.chain((1..1 << 24).step_by(65_521)).chain([0xff_ffff]) {
+            assert!((1..1 << 24).contains(&id), "{id:#x}");
+            let span = Glyphs::Placeholder(id).ring(43);
+            let Some(abi::Color::Rgba(rgba)) = span.fg else { panic!("{id:#x}: {:?}", span.fg) };
+            assert_eq!((u32::from(rgba.r) << 16 | u32::from(rgba.g) << 8 | u32::from(rgba.b), rgba.a), (id, 255));
+            assert_eq!((span.text.as_str(), span.text.width()), (PLACEHOLDER, 1));
+        }
+    }
+
+    #[test]
+    fn the_drawn_ring_fills_by_the_percent() {
+        // The arc's share of the ring, between the empty ring (its track) and the full one, is the percent.
+        for (width, height) in [(10, 21), (19, 40), (26, 54), (38, 81)] {
+            let ink = |percent| {
+                ring_arc(width, height, abi::Rgba::new(255, 255, 255, 255), percent)
+                    .chunks(4)
+                    .map(|pixel| f64::from(pixel[3]))
+                    .sum::<f64>()
+            };
+            let (empty, full) = (ink(0), ink(100));
+            for percent in 0..=100 {
+                let share = (ink(percent) - empty) / (full - empty) * 100.0;
+                assert!((share - percent as f64).abs() <= 0.5, "{width}x{height} {percent}: {share:.2}");
+            }
+        }
     }
 
     #[test]
