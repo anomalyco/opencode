@@ -2,25 +2,25 @@
   "generated_at": "2026-12-06",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "3bf3459ead5c920ab039b94d9a2447c678c4ba54",
+  "upstream_head": "0535cca77f1484015a36bbec9f8b95e362c36bbc",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "68c1e75f53",
-  "post_1114_commit_count": 1385,
-  "post_1114_in_ledger": 470,
-  "post_1114_skipped": 915,
+  "rune_desktop_head": "d454b92496",
+  "post_1114_commit_count": 1393,
+  "post_1114_in_ledger": 471,
+  "post_1114_skipped": 922,
   "post_1114_skipped_breakdown": {
-    "test-only": 61,
+    "test-only": 64,
     "ci-bench-deps": 47,
     "docs-site-data": 135,
     "tui-only": 48,
-    "cli-acp-only": 59,
-    "server-core-ai-codemode-internal": 565
+    "cli-acp-only": 60,
+    "server-core-ai-codemode-internal": 568
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 491,
+  "total_ledger_rows": 492,
   "status_counts": {
-    "have it": 364,
+    "have it": 365,
     "not applicable": 125,
     "differs on purpose": 1,
     "partly": 1,
@@ -12863,6 +12863,42 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-471",
+      "window": "post-1120",
+      "pr": 68521,
+      "sha": "0cf4becdfa",
+      "title": "feat(app): show when an automation is running after Run now",
+      "merged": "2026-12-05",
+      "packages": [
+        "app",
+        "core",
+        "schema",
+        "client"
+      ],
+      "main_files": [
+        "packages/schema/src/automation.ts",
+        "packages/app/src/automations/model.ts",
+        "packages/app/src/automations/source.ts",
+        "packages/app/src/automations/route.tsx",
+        "packages/app/src/automations/view.tsx",
+        "packages/app/src/runtime/i18n/en.ts"
+      ],
+      "summary": "Shows a running spinner in the Automations list row and inspector header/Run now button immediately after clicking Run now and while the server reports running: true, and polls every 1s while Automations is open with a running row.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/model/automation.rs",
+        "crates/opencode-i18n/locales/official/en.json",
+        "apps/desktop/src/surfaces/automations/source.rs",
+        "apps/desktop/src/surfaces/automations/list.rs",
+        "apps/desktop/src/surfaces/automations/detail.rs"
+      ],
+      "status_evidence": "PR #2520 (dev d454b92496) parses running on AutomationInfo, adds source::is_running + 1s open fast-polling when any row is running, swaps list row icon/dot and inspector header/Run now button to Loader spinners + ButtonVariant::Loading, and adds automations.{action,status}.running to official/en.json.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
