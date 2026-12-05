@@ -230,6 +230,14 @@ pub const SETTINGS: &[Setting] = &[
         true,
         &["tokens per second", "throughput"],
     ),
+    toggle(
+        "Session cost",
+        "Session",
+        &["session", "footer_cost"],
+        "Whether the session's cost is shown in the footer (Quiet chrome)",
+        false,
+        &["spend", "cost", "price", "footer", "money"],
+    ),
     choice(
         "New session location",
         "Session",

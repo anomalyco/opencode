@@ -36,6 +36,15 @@ registry.splice(
   registry.findIndex((experiment) => experiment.id === "new-designs"),
   1,
 )
+// `quiet-chrome` is the Rust client's own (parity/deviations/Q01-quiet-chrome.md); the dialog lists it last.
+registry.push(
+  { id: "quiet-chrome", title: "Quiet chrome", description: "Show less around the prompt" },
+  {
+    id: "drawer-slide",
+    title: "Sliding drawers",
+    description: "Slide floating side panels in from their edge (with Quiet chrome)",
+  },
+)
 const experiments = {
   width: 80,
   height: 24,
