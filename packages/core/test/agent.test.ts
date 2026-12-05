@@ -168,6 +168,7 @@ describe("Agent", () => {
         "general",
         "summary",
         "title",
+        "unit-test",
       ])
       expect((yield* agent.get(Agent.defaultID))?.system).toBeUndefined()
       const permissions = (yield* agent.get(Agent.defaultID))?.permissions ?? []
@@ -197,6 +198,69 @@ describe("Agent", () => {
       expect(Permission.evaluate("external_directory", "/outside/*", explore?.permissions ?? []).effect).toBe("allow")
       for (const item of agents) {
         expect(item.permissions.some((rule) => rule.action === "bash" && rule.effect !== "deny")).toBe(false)
+      }
+    }),
+  )
+
+  it.effect("registers the unit test generator without replacing the default agent or base prompt", () =>
+    Effect.gen(function* () {
+      const agent = yield* Agent.Service
+      yield* AgentPlugin.Plugin.effect(host({ agent: agentHost(agent) }))
+
+      const info = yield* agent.get(Agent.ID.make("unit-test"))
+      expect(info).toMatchObject({
+        id: "unit-test",
+        name: "Unit Test Generator",
+        mode: "primary",
+        hidden: false,
+      })
+      expect(info?.system).toBeUndefined()
+      expect(info?.model).toBeUndefined()
+      expect(info?.instructions).toContain("A repository URL is the only required input.")
+      expect(info?.instructions).toContain("Do not ask the user for a destination directory.")
+      expect(info?.instructions).toContain("<session starting directory>/Unit-test-creator/<OWNER>/<REPO>")
+      expect(info?.instructions).toContain("REPO-2, REPO-3")
+      expect(info?.instructions).toContain("proceed without requiring another input")
+      expect(info?.instructions).toContain("create a minimal setup automatically without asking for confirmation")
+      expect(info?.instructions).toContain("do not need conversational approval")
+      expect(info?.instructions).toContain("Tool permission prompts still apply.")
+      expect(info?.instructions).not.toContain("get approval before adding dependencies or configuration")
+      expect(info?.instructions).toContain("Never claim tests passed without a completed successful run.")
+      expect((yield* agent.select()).id).toBe(Agent.defaultID)
+
+      yield* agent.transform((editor) => editor.default(Agent.ID.make("unit-test")))
+      expect((yield* agent.select()).id).toBe(Agent.ID.make("unit-test"))
+      expect((yield* agent.list())[0]?.id).toBe(Agent.ID.make("unit-test"))
+    }),
+  )
+
+  it.effect("limits the unit test generator to testing tools with approval-controlled shell access", () =>
+    Effect.gen(function* () {
+      const agent = yield* Agent.Service
+      yield* AgentPlugin.Plugin.effect(host({ agent: agentHost(agent) }))
+
+      const info = yield* agent.get(Agent.ID.make("unit-test"))
+      if (!info) throw new Error("expected built-in unit-test agent")
+      for (const [action, resource, effect] of [
+        ["read", "src/index.ts", "allow"],
+        ["glob", "**/*.test.ts", "allow"],
+        ["grep", "describe", "allow"],
+        ["edit", "test/index.test.ts", "allow"],
+        ["question", "*", "allow"],
+        ["skill", "unit-tests", "allow"],
+        ["shell", 'git clone -- https://github.com/example/project.git "C:/repos/Unit-test-creator/example/project"', "ask"],
+        ["shell", "npm ci", "ask"],
+        ["shell", "npm test -- --run", "ask"],
+        ["external_directory", "/outside/project/*", "ask"],
+        ["read", ".env", "ask"],
+        ["read", ".env.local", "ask"],
+        ["read", ".env.example", "allow"],
+        ["subagent", "general", "deny"],
+        ["execute", "*", "deny"],
+        ["webfetch", "https://example.com", "deny"],
+        ["custom_tool", "*", "deny"],
+      ] as const) {
+        expect(Permission.evaluate(action, resource, info.permissions).effect).toBe(effect)
       }
     }),
   )
