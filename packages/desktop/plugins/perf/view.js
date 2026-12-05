@@ -947,24 +947,32 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
     const budget = l.budgetMs || charts.BUDGET_MS;
     const ceil = charts.computeFrameCeil(w.frames, budget, l.p995);
 
-    const bw = charts.bucketDim(plotW, 8, 88);
-    const bh = charts.bucketDim(plotH, 8, 34);
+    const refPlotW = charts.bucketDim(plotW, 8, 88);
+    const bw = charts.barGridDim(plotW);
+    const refPlotH = charts.bucketDim(plotH, 8, 36);
+    const bh = Math.min(charts.MAX_HIST_H, refPlotH * charts.HI_DPI);
     const exactPlotH = Math.max(34, Math.round(plotH));
     const ah = Math.max(12, Math.round(allocH));
+    const ahPx = ah * charts.HI_DPI;
     const themeTag = dark ? "d" : "l";
+    const trayHex = env.trayHex || "";
 
-    // Resolve SVG handles outside `v.Memo` so `Images.State` keeps `Dep::Image` subscribed on hits.
+    // Update persistent @2x RGBA surfaces outside `v.Memo` so `Images.State` keeps `Dep::Image` subscribed on hits.
     const histSlot = `${keyPrefix}-hist`;
     const allocSlot = `${keyPrefix}-alloc`;
-    const histId = env.cache.get(
+    const histId = env.cache.getSurface(
         histSlot,
-        `${w.revision}:${bw}:${bh}:${themeTag}:${budget}:${ceil}`,
-        () => charts.buildFrameHistogramSvg(w.frames, budget, bw, bh, dark, ceil)
+        `${w.revision}:${bw}:${bh}:${refPlotW}:${refPlotH}:${themeTag}:${trayHex}:${budget}:${ceil}`,
+        bw,
+        bh,
+        (entry, sw, sh) => charts.renderFrameHistogram(entry, sw, sh, w.frames, budget, dark, ceil, trayHex, refPlotH, refPlotW)
     );
-    const allocId = env.cache.get(
+    const allocId = env.cache.getSurface(
         allocSlot,
-        `${w.revision}:${bw}:${ah}:${themeTag}`,
-        () => charts.buildAllocLaneSvg(w.frames, bw, ah, dark)
+        `${w.revision}:${bw}:${ahPx}:${themeTag}:${trayHex}`,
+        bw,
+        ahPx,
+        (entry, sw, sh) => charts.renderAllocLane(entry, sw, sh, w.frames, dark, trayHex, charts.HI_DPI)
     );
 
     const stacked = !!opts.stacked;
@@ -1160,10 +1168,13 @@ function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCac
     const sw = rs >= 78 ? 7.5 : 6.5;
     const ringSlot = `${keyPrefix}-ring`;
     const ringKey = stageRingKey(data, mode, rs, themeTag, activeCulpritKey);
-    const ringId = env.cache.get(
+    const ringPx = rs * charts.HI_DPI;
+    const ringId = env.cache.getSurface(
         ringSlot,
-        ringKey,
-        () => charts.buildStageRingSvg(data.slices, rs, sw, dark, activeCulpritKey, data.centerMs)
+        `${ringKey}@${charts.HI_DPI}`,
+        ringPx,
+        ringPx,
+        (entry, rw, rh) => charts.renderStageRing(entry, rw, rh, data.slices, sw, dark, activeCulpritKey, data.centerMs, charts.HI_DPI)
     );
 
     const memoCache = showInlineCaches ? fmtCachePct(w.caches?.memo, false) : null;
@@ -1178,7 +1189,7 @@ function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCac
 
     return memo(v, `${keyPrefix}-stages`, memoKey, () => {
         const ramp = dark ? charts.STAGE_RAMPS.dark : charts.STAGE_RAMPS.light;
-        // Match `buildStageRingSvg` denominator so percentages never exceed 100% or disagree with arcs.
+        // Match `renderStageRing` denominator so percentages never exceed 100% or disagree with arcs.
         const denom = Math.max(data.centerMs > 0 ? data.centerMs : 0, data.total > 0 ? data.total : 0);
 
         const headerRow = ui.row(
@@ -1320,18 +1331,22 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
         isFinite(mem.latest.footprintBytes)
     );
     const pm = mem.supported && !mem.waiting ? primaryMemory(mem.latest) : null;
-    const bw = charts.bucketDim(sparkW, 8, 72);
-    const bh = charts.bucketDim(sparkH, 8, 36);
+    const dispW = charts.bucketDim(sparkW, 8, 72);
+    const dispH = charts.bucketDim(sparkH, 8, 36);
+    const { w: bw, h: bh, scale: sparkScale } = charts.sparkSurfaceDims(dispW, dispH);
     const restKey = mem.restAtMs != null ? Math.round(mem.restAtMs) : "none";
+    const trayHex = env.trayHex || "";
     const sparkSlot = `${keyPrefix}-spark`;
 
-    // Resolve SVG handle outside `v.Memo` so `Images.State` keeps `Dep::Image` subscribed on hits.
+    // Update persistent isotropic @2x RGBA surface outside `v.Memo` so `Images.State` keeps `Dep::Image` subscribed on hits.
     const sparkId =
         mem.supported && !mem.waiting
-            ? env.cache.get(
+            ? env.cache.getSurface(
                   sparkSlot,
-                  `${p.revision}:${bw}:${bh}:${themeTag}:${restKey}:${pm.label}`,
-                  () => charts.buildMemorySparkSvg(p.samples, mem.restAtMs, bw, bh, dark, false)
+                  `${p.revision}:${bw}:${bh}:${themeTag}:${trayHex}:${restKey}:${pm.label}`,
+                  bw,
+                  bh,
+                  (entry, sw, sh) => charts.renderMemorySpark(entry, sw, sh, p.samples, mem.restAtMs, dark, false, trayHex, sparkScale)
               )
             : null;
 
@@ -1609,14 +1624,18 @@ function renderBottomTape(env, v, snap, winW, dark, themeId) {
         (showSlope ? 68 : 0) +
         (showExport ? 26 : 0) +
         44;
-    const tapeW = charts.bucketDim(Math.max(88, cardW - reserved), 8, 88);
+    const tapeW = charts.barGridDim(Math.max(88, cardW - reserved));
     const tapeH = 26;
+    const tapeHPx = tapeH * charts.HI_DPI;
     const themeTag = dark ? "d" : "l";
+    const trayHex = env.trayHex || "";
 
-    const tapeId = env.cache.get(
+    const tapeId = env.cache.getSurface(
         "bt-tape",
-        `${w.revision}:${tapeW}:${tapeH}:${themeTag}:${budget}:${ceil}`,
-        () => charts.buildHorizontalTapeSvg(w.frames, budget, tapeW, tapeH, dark, ceil)
+        `${w.revision}:${tapeW}:${tapeHPx}:${themeTag}:${trayHex}:${budget}:${ceil}`,
+        tapeW,
+        tapeHPx,
+        (entry, sw, sh) => charts.renderHorizontalTape(entry, sw, sh, w.frames, budget, dark, ceil, trayHex, charts.HI_DPI)
     );
 
     const memoKey =
@@ -1827,20 +1846,27 @@ function renderRightTape(env, v, snap, availH, dark, themeId, rtl) {
     env.cache.prune(showMiniSpark ? ["rt-tape", "rt-mem"] : ["rt-tape"]);
 
     const trackW = Math.max(24, Math.min(36, RIGHT_TAPE_W - 14));
+    const trackWPx = trackW * charts.HI_DPI;
     const reservedH = (showMiniSpark ? 182 : 148) + (showExport ? 28 : 0);
-    const trackH = charts.bucketDim(Math.max(80, cardH - reservedH), 8, 80);
+    const trackH = charts.barGridDim(Math.max(80, cardH - reservedH));
+    const miniDims = charts.sparkSurfaceDims(trackW, 20);
+    const trayHex = env.trayHex || "";
 
-    const tapeId = env.cache.get(
+    const tapeId = env.cache.getSurface(
         "rt-tape",
-        `${w.revision}:${trackW}:${trackH}:${themeTag}:${budget}:${ceil}`,
-        () => charts.buildVerticalTapeSvg(w.frames, budget, trackW, trackH, dark, ceil)
+        `${w.revision}:${trackWPx}:${trackH}:${themeTag}:${trayHex}:${budget}:${ceil}`,
+        trackWPx,
+        trackH,
+        (entry, sw, sh) => charts.renderVerticalTape(entry, sw, sh, w.frames, budget, dark, ceil, trayHex, charts.HI_DPI)
     );
 
     const miniSparkId = showMiniSpark
-        ? env.cache.get(
+        ? env.cache.getSurface(
               "rt-mem",
-              `${p.revision}:${trackW}:20:${themeTag}:${pm.label}`,
-              () => charts.buildMemorySparkSvg(p.samples, null, trackW, 20, dark, true)
+              `${p.revision}:${miniDims.w}:${miniDims.h}:${themeTag}:${trayHex}:${pm.label}`,
+              miniDims.w,
+              miniDims.h,
+              (entry, sw, sh) => charts.renderMemorySpark(entry, sw, sh, p.samples, null, dark, true, trayHex, miniDims.scale)
           )
         : null;
 
@@ -1971,6 +1997,7 @@ function renderSlot(env, v, props, edge, compact) {
         return null;
     }
     env.latestSnap = snap;
+    env.trayHex = typeof env.Theme.Resolve === "function" ? env.Theme.Resolve("surface-1") : "";
 
     const availW = props && typeof props.width === "number" && props.width > 0 ? props.width : 1280;
     const availH = props && typeof props.height === "number" && props.height > 0 ? props.height : 760;

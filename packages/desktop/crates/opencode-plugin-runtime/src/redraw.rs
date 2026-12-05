@@ -17,9 +17,9 @@ use crate::sources::Tier;
 /// driven on that platform. A platform where none has run keeps every built-in on the legacy
 /// redraw.
 #[cfg(windows)]
-const LIVE: &[&str] = &["context", "goal", "rune-ui", "sources", "ssh", "terminal", "updater", "wsl"];
+const LIVE: &[&str] = &["context", "goal", "perf", "rune-ui", "sources", "ssh", "terminal", "updater", "wsl"];
 #[cfg(target_os = "macos")]
-const LIVE: &[&str] = &["context", "goal", "rune-ui", "terminal"];
+const LIVE: &[&str] = &["context", "goal", "perf", "rune-ui", "terminal"];
 #[cfg(not(any(windows, target_os = "macos")))]
 const LIVE: &[&str] = &[];
 

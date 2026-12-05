@@ -6,7 +6,9 @@
 // - Plain per-window JS closure state (NOT `Store.Memory`, which is shared across windows!) keeps
 //   multi-window visibility, edge, compact, and Avg/Spike toggles completely isolated.
 // - Inactive edge slot returns `null` immediately BEFORE calling `Diagnostics.Perf()` or touching
-//   the SVG handle cache. Releases handles on hide/dispose (never during an edge flip).
+//   the RGBA surface cache. Releases handles on hide/dispose (never during an edge flip).
+// - Explicit redraws (`LIVE`): fires `changed` on every closure state mutation (`visible`,
+//   `stageMode`, `edge`, `compact`). Snapshot/control refreshes flow through `Dep::Perf`.
 
 const plugin = require("@opencode/plugin");
 const charts = require("./charts");
@@ -32,6 +34,8 @@ module.exports = plugin.defineWindow((ctx) => {
     // Legacy preference from `dev-538/539` session panels: migrated one-way (`side|split -> right`).
     const lastPaneStore = Store.Value("lastPane", "bottom");
     const cache = charts.createCache(Images);
+    // Fired on every per-window UI state mutation so explicit (`LIVE`) redraws stay exact.
+    const changed = ctx.CreateSignal();
 
     // Per-window isolated UI state (plain closure variables, never shared `Store.Memory`).
     let visible = false;
@@ -75,8 +79,12 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function hide() {
+        const wasVisible = visible;
         visible = false;
         cache.releaseAll();
+        if (wasVisible) {
+            changed.Fire();
+        }
     }
 
     const env = {
@@ -91,13 +99,18 @@ module.exports = plugin.defineWindow((ctx) => {
             return stageMode;
         },
         setStageMode(next) {
-            stageMode = next === "spike" ? "spike" : "avg";
+            const target = next === "spike" ? "spike" : "avg";
+            if (stageMode !== target) {
+                stageMode = target;
+                changed.Fire();
+            }
         },
         setEdge(next) {
             const target = next === "right" ? "right" : "bottom";
             if (edge !== target) {
                 edge = target;
                 edgeStore.Set(target);
+                changed.Fire();
             }
         },
         setCompact(next) {
@@ -105,6 +118,7 @@ module.exports = plugin.defineWindow((ctx) => {
             if (compact !== flag) {
                 compact = flag;
                 compactStore.Set(flag);
+                changed.Fire();
             }
         },
         hide,
@@ -191,6 +205,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 edge = resolveInitialEdge();
                 compact = compactStore.Get() !== false;
                 visible = true;
+                changed.Fire();
             }
         },
     });
