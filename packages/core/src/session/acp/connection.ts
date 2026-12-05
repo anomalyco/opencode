@@ -147,7 +147,11 @@ export async function connect(
     }
   } catch (cause) {
     await close()
-    if (signal.aborted) throw signal.reason
+    if (signal.aborted) {
+      if (signal.reason instanceof Error && signal.reason.name === "TimeoutError")
+        throw new Error("ACP setup timed out", { cause: signal.reason })
+      throw signal.reason
+    }
     const detail = cause instanceof Error ? cause.message : String(cause)
     throw new Error(`ACP setup failed: ${detail}`, { cause })
   } finally {

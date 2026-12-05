@@ -104,9 +104,9 @@ type TitleInput = {
 const TITLE_MS = 30_000
 const TITLE_MAX_LENGTH = 100
 const TITLE_MAX_INPUT = 2_000
-const SETUP_MS = 15_000
+const SETUP_MS = 60_000
 const IDLE_MS = 10 * 60_000
-const TURN_MS = 15 * 60_000
+const COMPACT_MS = 15 * 60_000
 const causeMessage = (cause: Cause.Cause<string>) =>
   Option.getOrElse(Cause.findErrorOption(cause), () => Cause.pretty(cause))
 
@@ -211,7 +211,9 @@ export const make = Effect.gen(function* () {
         const result = yield* restore(
           Effect.tryPromise({
             try: (interrupt) => {
-              const signal = AbortSignal.any([interrupt, AbortSignal.timeout(TURN_MS)])
+              // Interactive ACP turns run multi-step tool loops and wait on user permissions, so they have
+              // no wall-clock cap; user cancellation and child-process exit remain the terminal bounds.
+              const signal = interrupt
               task = (async () => {
                 if (!input.modelID) throw new Error(input.unavailable ?? "ACP model could not be resolved")
                 const modelID = input.modelID
@@ -526,7 +528,7 @@ export const make = Effect.gen(function* () {
         const result = yield* restore(
           Effect.tryPromise({
             try: (interrupt) => {
-              const signal = AbortSignal.any([interrupt, AbortSignal.timeout(TURN_MS)])
+              const signal = AbortSignal.any([interrupt, AbortSignal.timeout(COMPACT_MS)])
               task = (async () => {
                 if (!input.modelID) throw new Error(input.unavailable ?? "ACP model could not be resolved")
                 const modelID = input.modelID
@@ -625,6 +627,8 @@ export const make = Effect.gen(function* () {
                   const priorBlocks = content(input.history.slice(offset), [], input.model, false).blocks
                   // A failed request may already have run tools, even if the agent never streamed text.
                   const response = await peer.prompt([...priorBlocks, { type: "text", text: instruction }])
+                  if (signal.aborted && signal.reason instanceof Error && signal.reason.name === "TimeoutError")
+                    throw new Error("ACP compaction timed out", { cause: signal.reason })
                   signal.throwIfAborted()
                   if (response.stopReason !== "end_turn")
                     throw new Error(`ACP compaction did not complete (${response.stopReason})`)
