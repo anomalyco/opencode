@@ -29,7 +29,7 @@ import { springStyle } from "@opencode/ui/motion/solid"
 import { Dynamic } from "solid-js/web"
 import type { SessionUserActions, SessionUserAttachmentReference, SessionUserComment } from "../actions"
 import { useData } from "../context"
-import { goAccessLine } from "../timeline/go-access"
+import { goAccessLine, goWindowLabel } from "../timeline/go-access"
 import { useSources } from "../context/sources"
 import { turnSources } from "../sources/sources"
 import { SessionReadToolGroup, SessionUserMessage } from "../message/current-message"
@@ -1581,8 +1581,10 @@ export function createNextTimelineRowRenderer(input: {
           : ({ title: "ui.sessionTurn.freeLimit.title", lineReset: "ui.sessionTurn.freeLimit.lineReset" } as const)
 
       const at = current().resetAt
+      const window = kind === "go-limit" && data.flag("go_notices") ? goWindowLabel(current(), i18n) : undefined
 
-      if (at === undefined || !Number.isFinite(at) || Number.isNaN(new Date(at).getTime())) return i18n.t(keys.title)
+      if (at === undefined || !Number.isFinite(at) || Number.isNaN(new Date(at).getTime()))
+        return window ? i18n.t("ui.sessionTurn.goLimit.titleWindow", { window }) : i18n.t(keys.title)
 
       const now = Date.now()
       const sameDay = new Date(at).toDateString() === new Date(now).toDateString() && at - now < 86_400_000
@@ -1592,8 +1594,13 @@ export function createNextTimelineRowRenderer(input: {
         sameDay ? { timeStyle: "short" } : { dateStyle: "medium", timeStyle: "short" },
       ).format(at)
 
-      return i18n.t(keys.lineReset, { time })
+      return window
+        ? i18n.t("ui.sessionTurn.goLimit.lineWindowReset", { window, time })
+        : i18n.t(keys.lineReset, { time })
     })
+
+    // With `go_notices`, a Go plan's limit offers Go Plus beside its line, as the composer's tray does.
+    const goUpgrade = () => (data.flag("go_notices") ? current().goUpgrade : undefined)
 
     // With `go_notices`, OpenCode Go refusing for its subscription's standing reads as a status line; the composer's tray
     // offers the step OpenCode Console sent.
@@ -1668,6 +1675,21 @@ export function createNextTimelineRowRenderer(input: {
                   class="text-[13px] font-[440] leading-text-compact tracking-[-0.04px] text-v2-text-text-muted"
                 >
                   {text()}
+                  <Show when={goUpgrade()}>
+                    {(href) => (
+                      <>
+                        <span aria-hidden="true">{" · "}</span>
+                        <a
+                          href={href()}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="font-[530] text-v2-text-text-base hover:underline focus-visible:underline focus-visible:outline-none"
+                        >
+                          {i18n.t("ui.sessionTurn.goLimit.upgrade")}
+                        </a>
+                      </>
+                    )}
+                  </Show>
                 </div>
               )}
             </Match>
