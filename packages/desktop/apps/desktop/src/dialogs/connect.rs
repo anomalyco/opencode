@@ -266,6 +266,12 @@ impl App {
         provider_infos(self, dir)
     }
 
+    /// Cell identity and version of the provider/integration catalog slot (registers a tracked read).
+    pub(crate) fn catalogs_stamp(&self) -> (u32, u64) {
+        let _ = self.kernel.slots.get(&CATALOGS);
+        (self.kernel.slots.cell_id(&CATALOGS), self.kernel.slots.version(&CATALOGS))
+    }
+
     /// Puts a scene's integrations and providers in the server's default slot, as a sync would.
     pub(crate) fn seed_catalogs(&mut self, integrations: Vec<Integration>, providers: Vec<ProviderInfo>) {
         seed_catalogs(self, integrations, providers);

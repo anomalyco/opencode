@@ -72,6 +72,10 @@ pub fn drain(half: &Half, vm: u64) -> Vec<(JsVal, Data)> {
     half.procs.drain(vm)
 }
 
+pub fn drain_bounded(half: &Half, vm: u64, limit: Option<usize>) -> (Vec<(JsVal, Data)>, bool) {
+    half.procs.drain_bounded(vm, limit)
+}
+
 pub fn reap(half: &Half, keep_vm: Option<u64>) {
     half.procs.reap(keep_vm);
 }

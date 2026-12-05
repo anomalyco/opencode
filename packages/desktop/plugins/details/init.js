@@ -135,6 +135,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     state.actions[key] = { status: "idle", issued: action.attempt };
                 }
             }
+            redraw();
         }
         Popover.Toggle({
             id: "main",
@@ -360,6 +361,7 @@ module.exports = plugin.defineWindow((ctx) => {
                             hoverTransition: "instant",
                             onPress: () => {
                                 state.opens += 1;
+                                redraw();
                                 Layout.OpenDrawerView(I18n.T(service), { service });
                             },
                         },

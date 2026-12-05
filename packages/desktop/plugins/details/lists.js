@@ -128,6 +128,16 @@ function synced(env, directory, items) {
 // so open popovers, drawers, and dialogs refresh on live SSE updates
 // (`packages/gui-plugins/src/details/server-panel.tsx:787-795`, `packages/client/src/solid/data.ts:1539, 1602-1606`).
 // Their parsed items stay on show, marked refreshing, until the new answer lands.
+function isOpen(env) {
+    return (
+        env.Popover.IsOpen("main") ||
+        env.Popover.IsOpen("list") ||
+        env.mcp.Dialog.IsOpen("mcp-error") ||
+        env.Layout.PanelState("main") === "visible" ||
+        env.Layout.Narrow()
+    );
+}
+
 lists.invalidate = function (env, service, directory) {
     const prefix = PATHS[service];
     if (prefix == null) {
@@ -135,10 +145,15 @@ lists.invalidate = function (env, service, directory) {
     }
     const target = directory != null && directory !== "" ? prefix + lists.location(env, directory) : prefix;
     env.Server.Invalidate(target);
+    let touched = false;
     for (const [key, cached] of Object.entries(env.state.parsed)) {
         if (target === prefix ? key.startsWith(prefix) : key === target) {
             cached.refreshing = true;
+            touched = true;
         }
+    }
+    if (touched && isOpen(env)) {
+        env.redraw();
     }
 };
 
@@ -733,6 +748,7 @@ function body(env, view, service, load, directory, placement) {
                         hoverTransition: "instant",
                         onPress: () => {
                             env.Server.Invalidate("/api/");
+                            env.redraw();
                         },
                     },
                     [label(env.I18n.T("retry"))]

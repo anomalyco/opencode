@@ -81,6 +81,7 @@ fn remove_signal(app: &App, plugin: &str, id: u64) {
     let Some(half) = app.plugins.half(plugin) else { return };
     let name = format!("Diff.custom.{id}.Changed");
     half.signals.borrow_mut().retain(|(_, n), _| n != &name);
+    half.recompute_signal_mask(half.adopted_vm.get());
     half.seen.borrow_mut().remove(&name);
 }
 

@@ -3,7 +3,7 @@
 //! state (MCP tools, which the MCP hub lists; code block actions, which markdown draws without
 //! the app) are mirrored by [`sync`] whenever contributions change.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -24,6 +24,20 @@ struct CodeAction {
 thread_local! {
     /// The plugins' code block actions, mirrored by `sync`.
     static CODE_ACTIONS: RefCell<Vec<CodeAction>> = const { RefCell::new(Vec::new()) };
+    /// Bumped strictly when plugin contributions or listed states change (`Add*`, `Withdraw`,
+    /// `adopt`, `stop`, `doze`, hot-reload) so `sync` skips unrelated `plugin_host::bump()` calls.
+    /// Starts at 1 so a new window's `synced` (0) runs an initial sync once booted.
+    static CONTRIB_EPOCH: Cell<u64> = const { Cell::new(1) };
+}
+
+/// Marks plugin contributions dirty so the next poll mirrors code actions, themes, and MCP tools.
+pub fn bump() {
+    CONTRIB_EPOCH.set(CONTRIB_EPOCH.get().wrapping_add(1));
+}
+
+/// Current contribution epoch.
+pub fn epoch() -> u64 {
+    CONTRIB_EPOCH.get()
 }
 
 /// The plugins' MCP tools, mirrored by `sync`.

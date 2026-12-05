@@ -470,9 +470,27 @@ pub(super) fn build_theme(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsR
     lazy_signals(ctx, vmx, obj, "Theme", &["Changed"])
 }
 
+type ModelsVersionCache = (opencode_kit::servers::ServerKey, (u32, u64), (u32, u64), u64);
+
+thread_local! {
+    static MODELS_VERSION: std::cell::RefCell<Option<ModelsVersionCache>> = const { std::cell::RefCell::new(None) };
+}
+
 /// What the full model and provider catalog reads now, as a number (`Models.Changed`, `Dep::Models`).
 pub fn models_version(app: &App) -> u64 {
-    let p = &app.composer_ext.pickers.catalog;
+    let catalog = &app.composer_ext.pickers.catalog;
+    // Register `Tracked` subscriptions on both catalog cells even on cache hit (`Dep::Models`).
+    let p = &**catalog;
+    let cat_stamp = (rune::Tracked::id(catalog), rune::Tracked::version(catalog));
+    let prov_stamp = app.catalogs_stamp();
+    let server = crate::servers::runtime::active(app);
+    if let Some(ver) = MODELS_VERSION.with_borrow(|c| {
+        c.as_ref()
+            .filter(|(s, cs, ps, _)| s == server && *cs == cat_stamp && *ps == prov_stamp)
+            .map(|(_, _, _, v)| *v)
+    }) {
+        return ver;
+    }
     let mut h = std::hash::DefaultHasher::new();
     (p.models.len(), p.limits.len(), p.paid.len(), p.providers.len()).hash(&mut h);
     for m in &p.models {
@@ -484,7 +502,9 @@ pub fn models_version(app: &App) -> u64 {
             (&info.id, &info.integration).hash(&mut h);
         }
     }
-    h.finish()
+    let ver = h.finish();
+    MODELS_VERSION.with_borrow_mut(|c| *c = Some((server.clone(), cat_stamp, prov_stamp, ver)));
+    ver
 }
 
 /// What a model's record reads now, as a number.

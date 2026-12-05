@@ -29,6 +29,8 @@ pub struct Half {
     pub contribs: RefCell<Contribs>,
     /// Host signals by VM and name (`Sessions.Changed`), made as a field is first read.
     pub signals: RefCell<BTreeMap<(u64, String), JsVal>>,
+    /// Bitmask of hot watched signal categories present in `signals` (avoids per-frame lookups).
+    pub signal_mask: Cell<u8>,
     /// `Server.OnEvent(prefix, options?)` signals, by VM: `(vm_id, prefix, server_filter, signal)`.
     pub events: RefCell<Vec<(u64, String, Option<String>, JsVal)>>,
     /// Fires a script signal, by VM: `(signal, ...args) => signal.Fire(...args)`.
@@ -76,6 +78,50 @@ pub struct Half {
 }
 
 impl Half {
+    pub const SIG_COMPOSER_TEXT: u8 = 1 << 0;
+    pub const SIG_COMPOSER_FOCUS: u8 = 1 << 1;
+    pub const SIG_TIMELINE_ACTIVE: u8 = 1 << 2;
+    pub const SIG_COMMENTS: u8 = 1 << 3;
+    pub const SIG_CUSTOM_DIFF: u8 = 1 << 4;
+    pub const SIG_SESSIONS_CHANGED: u8 = 1 << 5;
+    pub const SIG_TIMELINE_CHANGED: u8 = 1 << 6;
+
+    pub fn signal_bit(name: &str) -> u8 {
+        match name {
+            "Composer.TextChanged" => Self::SIG_COMPOSER_TEXT,
+            "Composer.FocusChanged" => Self::SIG_COMPOSER_FOCUS,
+            "Timeline.ActiveMessageChanged" => Self::SIG_TIMELINE_ACTIVE,
+            "Comments.Changed" => Self::SIG_COMMENTS,
+            "Sessions.Changed" => Self::SIG_SESSIONS_CHANGED,
+            "Timeline.Changed" => Self::SIG_TIMELINE_CHANGED,
+            n if n.starts_with("Diff.custom.") => Self::SIG_CUSTOM_DIFF,
+            _ => 0,
+        }
+    }
+
+    pub fn note_signal(&self, name: &str) {
+        let bit = Self::signal_bit(name);
+        if bit != 0 {
+            self.signal_mask.set(self.signal_mask.get() | bit);
+        }
+    }
+
+    pub fn recompute_signal_mask(&self, vm: Option<u64>) {
+        let mut mask = 0u8;
+        for (v, n) in self.signals.borrow().keys() {
+            if vm.is_none_or(|want| *v == want) {
+                mask |= Self::signal_bit(n);
+            }
+        }
+        self.signal_mask.set(mask);
+    }
+
+    pub fn watches_transcript(&self) -> bool {
+        (self.signal_mask.get()
+            & (Self::SIG_SESSIONS_CHANGED | Self::SIG_TIMELINE_CHANGED | Self::SIG_TIMELINE_ACTIVE))
+            != 0
+    }
+
     pub fn new(id: &str, kind: Kind, tier: crate::plugin_host::Tier) -> Rc<Half> {
         Rc::new(Half {
             id: id.into(),
@@ -87,6 +133,7 @@ impl Half {
             adopted_vm: Cell::new(None),
             contribs: RefCell::default(),
             signals: RefCell::default(),
+            signal_mask: Cell::new(0),
             events: RefCell::default(),
             fire: RefCell::default(),
             hot_save: RefCell::default(),
@@ -127,6 +174,7 @@ impl Half {
                 self.adopted_vm.set(Some(vm));
                 *self.contribs.borrow_mut() = contribs;
                 self.signals.borrow_mut().retain(|(v, _), _| *v == vm);
+                self.recompute_signal_mask(Some(vm));
                 self.events.borrow_mut().retain(|(v, _, _, _)| *v == vm);
                 self.fire.borrow_mut().retain(|v, _| *v == vm);
                 self.hot_save.borrow_mut().take_if(|f| f.vm_id() != vm);
@@ -136,9 +184,11 @@ impl Half {
                     !r.ticket.body().is_some_and(|b| b.has_items && b.items.is_none())
                 });
                 self.reads.borrow_mut().clear();
+                crate::plugin_host::services::timeline::invalidate_reader_cache();
                 self.failed.borrow_mut().clear();
                 self.empty.borrow_mut().clear();
                 self.epoch.set(self.epoch.get() + 1);
+                crate::plugin_host::contrib::bump();
                 true
             }
             _ => false,

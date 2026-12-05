@@ -4,7 +4,7 @@
 //! health poll reads it); then the ones added by address (`crate::servers`), keyed by it. Every
 //! window shares it: servers are added to the app, not switched to.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use opencode_kit::servers::HttpBase;
@@ -55,7 +55,11 @@ pub fn changed(app: &mut App, tx: &mut Tx) {
     let servers = all(app);
     let pending = super::server_sources::pending_sources();
     let facts = &mut app.plugins.shared.facts;
+    let before_health = facts.health.len();
     facts.health.retain(|key, _| servers.iter().any(|s| &s.key == key && s.rec.state == ServerState::Ready) || pending.iter().any(|(plugin, _)| key.starts_with(&format!("{plugin}:"))));
+    if facts.health.len() != before_health {
+        facts.health_version = facts.health_version.wrapping_add(1);
+    }
     let fresh: Vec<Contributed> = servers.into_iter().filter(|s| !s.by_address() && s.rec.state == ServerState::Ready && !s.rec.url.is_empty() && !app.plugins.checking.contains(&s.key)).filter(|s| !app.plugins.shared.facts.health.contains_key(&s.key)).collect();
     for s in fresh {
         app.plugins.checking.insert(s.key.clone());
@@ -67,7 +71,13 @@ pub fn changed(app: &mut App, tx: &mut Tx) {
                 app.plugins.checking.remove(&s.key);
                 let still = all(app).into_iter().any(|c| c.key == s.key && c.rec.url == s.rec.url && c.rec.state == ServerState::Ready);
                 if let (Some(v), true) = (version, still) {
-                    app.plugins.shared.facts.health.insert(s.key.clone(), v);
+                    let health = &mut app.plugins.shared.facts.health;
+                    let moved = health.get(&s.key).map(String::as_str) != Some(v.as_str());
+                    health.insert(s.key.clone(), v);
+                    if moved {
+                        app.plugins.shared.facts.health_version =
+                            app.plugins.shared.facts.health_version.wrapping_add(1);
+                    }
                     crate::plugin_host::bump();
                     tx.instant();
                 }
@@ -159,6 +169,8 @@ thread_local! {
     static ACTIONS: RefCell<HashMap<String, Action>> = RefCell::default();
     /// `connect` tasks that returned, as `(key, attempt, ready)`, for the next poll.
     static SETTLED: RefCell<Vec<(String, Attempt, bool)>> = const { RefCell::new(Vec::new()) };
+    /// Last `(server_sources::version, servers::version, health::version)` processed by `poll_actions`.
+    static LAST_POLL_STAMP: Cell<Option<(u64, u64, u64)>> = const { Cell::new(None) };
 }
 
 /// Signs in to plugin server `key`, which waits for it (Home's Authenticate, a signed-out tab's
@@ -203,6 +215,7 @@ pub fn on_stream_up(app: &App, key: &opencode_kit::servers::ServerKey) {
     ACTIONS.with_borrow_mut(|a| {
         if let Some(slot) = a.get_mut(key.as_str()) {
             slot.link = Link::Up;
+            LAST_POLL_STAMP.set(None);
         }
     });
 }
@@ -237,55 +250,78 @@ pub fn on_stream_down(app: &mut App, key: &opencode_kit::servers::ServerKey, tx:
 /// `poll`: each plugin server's machine follows its entry, a sign-in that ran out of time ends,
 /// and a managed server whose health dropped runs its plugin's `reconnect`.
 pub fn poll_actions(app: &mut App, tx: &mut Tx) {
-    sync_actions(app);
     let settings_open = app.settings_open();
     if app.plugins.cover_visit.moved(&app.route, settings_open) {
         app.plugins.cover_visit.follow(&app.route, settings_open);
     }
-    for (key, attempt, ready) in SETTLED.take() {
-        let effects = ACTIONS.with_borrow_mut(|a| a.get_mut(&key).map(|slot| plugin_server::step(&mut slot.machine, plugin_server::Event::ConnectSettled { attempt, ready })));
-        run_actions(app, &key, effects.unwrap_or_default(), tx);
-    }
     let now = *app.clock;
-    let due: Vec<(String, Attempt)> = ACTIONS.with_borrow(|a| a.iter().filter_map(|(k, s)| match s.timeout {
-        Timeout::Due { attempt, at } if now >= at => Some((k.clone(), attempt)),
-        _ => None,
-    }).collect());
-    for (key, attempt) in due {
-        let effects = ACTIONS.with_borrow_mut(|a| {
-            let slot = a.get_mut(&key)?;
-            slot.timeout = Timeout::Off;
-            Some(plugin_server::step(&mut slot.machine, plugin_server::Event::ConnectTimedOut { attempt }))
-        });
-        run_actions(app, &key, effects.unwrap_or_default(), tx);
-    }
-    let managed: Vec<String> = all(app).into_iter().filter(|c| !c.by_address() && c.rec.managed && c.rec.state == ServerState::Ready).map(|c| c.key).collect();
     let hv = crate::servers::health::version();
-    let dropped: Vec<String> = ACTIONS.with_borrow_mut(|a| {
-        a.iter_mut()
-            .filter_map(|(key, slot)| {
-                let is_managed = managed.contains(key);
-                let health = crate::servers::health::get(&opencode_kit::servers::ServerKey::new(key));
-                match (slot.link, health) {
-                    (Link::Reconnecting { since_health_version }, Some(opencode_servers::health::Health::Probe(opencode_servers::health::ProbeResult::Healthy { .. }))) if hv != since_health_version => {
-                        slot.link = Link::Up;
-                        None
+    let stamp = (super::server_sources::version(), crate::servers::version(), hv);
+    let stamp_changed = LAST_POLL_STAMP.get() != Some(stamp);
+    let has_settled = SETTLED.with_borrow(|v| !v.is_empty());
+    let next_due = ACTIONS.with_borrow(|a| a.values().filter_map(|s| match s.timeout {
+        Timeout::Due { at, .. } => Some(at),
+        Timeout::Off => None,
+    }).reduce(f64::min));
+    let timeout_due = next_due.is_some_and(|at| now >= at);
+    if !stamp_changed && !has_settled && !timeout_due {
+        if let Some(at) = next_due {
+            tx.wake_at(at);
+        }
+        return;
+    }
+    LAST_POLL_STAMP.set(Some(stamp));
+    let listed = stamp_changed.then(|| all(app));
+    if let Some(ref list) = listed {
+        sync_actions_with(list);
+    }
+    if has_settled {
+        for (key, attempt, ready) in SETTLED.take() {
+            let effects = ACTIONS.with_borrow_mut(|a| a.get_mut(&key).map(|slot| plugin_server::step(&mut slot.machine, plugin_server::Event::ConnectSettled { attempt, ready })));
+            run_actions(app, &key, effects.unwrap_or_default(), tx);
+        }
+    }
+    if timeout_due {
+        let due: Vec<(String, Attempt)> = ACTIONS.with_borrow(|a| a.iter().filter_map(|(k, s)| match s.timeout {
+            Timeout::Due { attempt, at } if now >= at => Some((k.clone(), attempt)),
+            _ => None,
+        }).collect());
+        for (key, attempt) in due {
+            let effects = ACTIONS.with_borrow_mut(|a| {
+                let slot = a.get_mut(&key)?;
+                slot.timeout = Timeout::Off;
+                Some(plugin_server::step(&mut slot.machine, plugin_server::Event::ConnectTimedOut { attempt }))
+            });
+            run_actions(app, &key, effects.unwrap_or_default(), tx);
+        }
+    }
+    if let Some(ref list) = listed {
+        let dropped: Vec<String> = ACTIONS.with_borrow_mut(|a| {
+            a.iter_mut()
+                .filter_map(|(key, slot)| {
+                    let is_managed = list.iter().any(|c| !c.by_address() && c.rec.managed && c.rec.state == ServerState::Ready && c.key == *key);
+                    let health = crate::servers::health::get(&opencode_kit::servers::ServerKey::new(key));
+                    match (slot.link, health) {
+                        (Link::Reconnecting { since_health_version }, Some(opencode_servers::health::Health::Probe(opencode_servers::health::ProbeResult::Healthy { .. }))) if hv != since_health_version => {
+                            slot.link = Link::Up;
+                            None
+                        }
+                        (Link::Unknown, Some(opencode_servers::health::Health::Probe(opencode_servers::health::ProbeResult::Healthy { .. }))) => {
+                            slot.link = Link::Up;
+                            None
+                        }
+                        (Link::Up, Some(opencode_servers::health::Health::Probe(opencode_servers::health::ProbeResult::Unreachable))) if is_managed => {
+                            slot.link = Link::Reconnecting { since_health_version: hv };
+                            Some(key.clone())
+                        }
+                        _ => None,
                     }
-                    (Link::Unknown, Some(opencode_servers::health::Health::Probe(opencode_servers::health::ProbeResult::Healthy { .. }))) => {
-                        slot.link = Link::Up;
-                        None
-                    }
-                    (Link::Up, Some(opencode_servers::health::Health::Probe(opencode_servers::health::ProbeResult::Unreachable))) if is_managed => {
-                        slot.link = Link::Reconnecting { since_health_version: hv };
-                        Some(key.clone())
-                    }
-                    _ => None,
-                }
-            })
-            .collect()
-    });
-    for key in dropped {
-        super::server_sources::call(app, &key, "reconnect", None, tx);
+                })
+                .collect()
+        });
+        for key in dropped {
+            super::server_sources::call(app, &key, "reconnect", None, tx);
+        }
     }
     if let Some(at) = ACTIONS.with_borrow(|a| a.values().filter_map(|s| match s.timeout {
         Timeout::Due { at, .. } => Some(at),
@@ -297,7 +333,11 @@ pub fn poll_actions(app: &mut App, tx: &mut Tx) {
 
 /// Every plugin server has a machine following its entry; one no longer listed is disposed.
 fn sync_actions(app: &App) {
-    let servers: Vec<(String, PluginEntry)> = all(app).into_iter().filter(|c| !c.by_address()).map(|c| (c.key.clone(), entry(&c))).collect();
+    sync_actions_with(&all(app));
+}
+
+fn sync_actions_with(list: &[Contributed]) {
+    let servers: Vec<(String, PluginEntry)> = list.iter().filter(|c| !c.by_address()).map(|c| (c.key.clone(), entry(c))).collect();
     ACTIONS.with_borrow_mut(|a| {
         a.retain(|key, _| servers.iter().any(|(k, _)| k == key));
         for (key, e) in servers {

@@ -71,6 +71,12 @@ impl App {
     /// `session.usage.updated`: a session's server total moved.
     pub(crate) fn usage_updated(&mut self, sid: &str, cost: Option<f64>) -> bool {
         let Some(cost) = cost else { return false };
-        self.sessions.iter_mut().find(|s| s.id == sid).is_some_and(|s| std::mem::replace(&mut s.cost, cost) != cost)
+        let sessions = rune::Tracked::untracked(&self.sessions);
+        let Some(idx) = sessions.iter().position(|s| s.id == sid) else { return false };
+        if sessions[idx].cost == cost {
+            return false;
+        }
+        self.sessions[idx].cost = cost;
+        true
     }
 }

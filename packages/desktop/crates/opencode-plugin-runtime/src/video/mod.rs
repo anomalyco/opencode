@@ -9,6 +9,8 @@ mod state;
 
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex};
 
 use rune::{Player, PlayerState, Waker};
@@ -184,6 +186,8 @@ pub struct Videos {
     changed: Vec<(String, u32)>,
     #[cfg(not(target_arch = "wasm32"))]
     downloads: Arc<Mutex<Vec<DownloadDone>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    downloads_pending: Arc<AtomicBool>,
 }
 
 impl Videos {
@@ -283,10 +287,15 @@ impl Videos {
                 self.next_attempt += 1;
                 let attempt = self.next_attempt;
                 let downloads = self.downloads.clone();
+                let downloads_pending = self.downloads_pending.clone();
                 let waker = self.waker.clone();
                 let spawned = rune::task::spawn("plugin-video-download", move || {
                     let result = server.download_media_temp(&path, &ext);
-                    downloads.lock().unwrap_or_else(|e| e.into_inner()).push((id, attempt, result));
+                    {
+                        let mut q = downloads.lock().unwrap_or_else(|e| e.into_inner());
+                        q.push((id, attempt, result));
+                        downloads_pending.store(true, Ordering::Release);
+                    }
                     if let Some(w) = waker {
                         w();
                     }
@@ -592,8 +601,13 @@ impl Videos {
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let landed = std::mem::take(&mut *self.downloads.lock().unwrap_or_else(|e| e.into_inner()));
+        if self.downloads_pending.load(Ordering::Acquire) {
+            let landed = {
+                let mut q = self.downloads.lock().unwrap_or_else(|e| e.into_inner());
+                let items = std::mem::take(&mut *q);
+                self.downloads_pending.store(false, Ordering::Release);
+                items
+            };
             for (id, attempt, result) in landed {
                 let waker = self.waker.clone();
                 if let Some(entry) = self.map.get_mut(&id) {
@@ -609,6 +623,9 @@ impl Videos {
                     }
                 }
             }
+        }
+        if self.map.is_empty() {
+            return changed;
         }
         for (&id, entry) in &mut self.map {
             if matches!(entry.scrub, ScrubState::Dragging { preview: PreviewSeek::Pending(_), .. }) {

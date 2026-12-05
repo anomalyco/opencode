@@ -28,6 +28,7 @@ pub fn drive(app: &mut App, i: usize, event: LifeEvent) {
     if plugin.tier == crate::plugin_host::Tier::Bundled && plugin.manifest.id == "perf" && !matches!(plugin.life, Life::Running(_)) {
         crate::shell::perf::on_close(app);
     }
+    crate::plugin_host::contrib::bump();
     bump();
 }
 
@@ -276,6 +277,7 @@ fn stop(app: &mut App, i: usize, script: Script) {
     drop(script);
     half.adopted_vm.set(None);
     *half.contribs.borrow_mut() = plugin::Contribs::default();
+    crate::plugin_host::contrib::bump();
     services::reap(&half, None);
     services::store::withdraw_owner(&half.id, plugin::Kind::Window, None);
     services::browser_contract::revoke_half(&half.token, None);
@@ -435,8 +437,9 @@ pub(super) fn adopt_card_reload(app: &mut App, half: &std::rc::Rc<plugin::Half>,
 /// no VM.
 /// `fresh`: the app's state may have moved since the last poll (`App::poll_panels`); only then
 /// are the plugins' watched signals compared again.
-pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
+pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> bool {
     let entry_epoch = epoch();
+    let entry_store_gen = services::store::generation();
     servers::poll_actions(app, tx);
     let now = *app.clock;
     mark(&app.plugins, now);
@@ -523,71 +526,76 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
     let perf_img_candidate = img_changed && only_perf_img && !changed_before_images;
     let mut non_perf_changed = changed_before_images | media_changed | post_img_changed;
     changed |= img_changed | media_changed | post_img_changed;
-    let events = std::mem::take(&mut *app.plugins.events.borrow_mut());
+    const MAX_DRAIN_PER_POLL: usize = 64;
+    let bounded = !crate::headless() || crate::harness_writes();
+    let events = {
+        let mut q = app.plugins.events.borrow_mut();
+        if bounded && q.len() > MAX_DRAIN_PER_POLL {
+            tx.wake_after(std::time::Duration::ZERO);
+            q.drain(..MAX_DRAIN_PER_POLL).collect()
+        } else {
+            std::mem::take(&mut *q)
+        }
+    };
+    let active_srv = (!events.is_empty() || !app.plugins.dormant.catch_up.is_empty())
+        .then(|| services::session::server_id(crate::servers::runtime::active(app)));
+    let proc_limit = bounded.then_some(MAX_DRAIN_PER_POLL);
+    let pre_loop_dirty = changed_before_images || post_img_changed;
+    let loop_entry_epoch = epoch();
+    let loop_entry_store_gen = services::store::generation();
+    let cur_closed_seq = services::app_meta::host_window_closed_seq();
+    let cur_removed_seq = services::app_meta::workspace_removed_seq();
     let mut delivered = false;
     for i in 0..app.plugins.list.len() {
         let p = &app.plugins.list[i];
         let Some(vm) = p.script().and_then(Script::vm_id) else { continue };
         let half = p.half.clone();
         let before = half.epoch.get();
-        let label = perf_spans
-            .as_ref()
-            .map(|_| crate::shell::perf::spans::bundled_plugin_label(p.tier, &p.manifest.id));
-        let mut ran = crate::shell::perf::spans::record_opt(
-            perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_EVENTS, label,
-            || {
+        let label = perf_spans.as_ref().map(|_| crate::shell::perf::spans::bundled_plugin_label(p.tier, &p.manifest.id));
+        let broadcast_pending = half.host_window_closed_seq.get() != cur_closed_seq
+            || half.workspace_removed_seq.get() != cur_removed_seq;
+        let run_watches = !half.signals.borrow().is_empty()
+            && (fresh || (transcript_fresh && half.watches_transcript()) || pre_loop_dirty || epoch() != loop_entry_epoch || services::store::generation() != entry_store_gen || broadcast_pending);
+        let has_catch_up = app.plugins.dormant.catch_up.contains_key(&*half.id);
+        let has_work = run_watches
+            || half.procs.has_pending()
+            || half.watchers.has_pending()
+            || half.sockets.has_pending()
+            || has_catch_up
+            || (!events.is_empty() && !half.events.borrow().is_empty())
+            || video_changes.iter().any(|(id, _)| *id == *half.id)
+            || audio_levels.iter().any(|lv| lv.plugin == *half.id && lv.vm == Some(vm))
+            || embed_messages.iter().any(|(id, mvm, _, _)| *id == half.id && *mvm == Some(vm));
+        let mut ran = if has_work {
+            crate::shell::perf::spans::record_opt(perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_EVENTS, label, || {
                 let mut ran = false;
-                for (signal, args) in services::process::drain(&half, vm) {
-                    ran |= fire_value(app, i, signal, args);
-                }
+                let (proc_events, proc_more) = services::process::drain_bounded(&half, vm, proc_limit);
+                for (signal, args) in proc_events { ran |= fire_value(app, i, signal, args); }
                 let (watch_events, watch_more) = services::workspace::drain(&half, vm);
-                for (signal, args) in watch_events {
-                    ran |= fire_value(app, i, signal, args);
-                }
+                for (signal, args) in watch_events { ran |= fire_value(app, i, signal, args); }
                 let (ws_events, ws_more) = services::websocket::drain(&half, vm);
-                for (signal, payload) in ws_events {
-                    ran |= fire_ws(app, i, signal, payload);
-                }
-                if (watch_more || ws_more) && let Some(w) = &app.plugins.waker {
-                    w();
-                }
+                for (signal, payload) in ws_events { ran |= fire_ws(app, i, signal, payload); }
+                if proc_more { tx.wake_after(std::time::Duration::ZERO); }
+                if (watch_more || ws_more) && let Some(w) = &app.plugins.waker { w(); }
                 // Taken only when there is some: a write to the host rebuilds every region showing it.
-                let caught = if app.plugins.dormant.catch_up.contains_key(&*half.id) {
-                    app.plugins.dormant.catch_up.remove(&*half.id).unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                let active_srv = (!caught.is_empty() || !events.is_empty())
-                    .then(|| services::session::server_id(crate::servers::runtime::active(app)));
-                for (srv, ty, data) in caught.iter().chain(&events) {
-                    let listeners: Vec<JsVal> = half
-                        .events
-                        .borrow()
-                        .iter()
-                        .filter(|(v, prefix, server, _)| {
-                            *v == vm
-                                && ty.starts_with(prefix.as_str())
-                                && match server.as_deref() {
-                                    Some("*") => true,
-                                    Some(f) => f == srv,
-                                    None => active_srv.as_deref() == Some(srv.as_str()),
-                                }
-                        })
-                        .map(|(_, _, _, s)| s.clone())
-                        .collect();
-                    for signal in listeners {
-                        let event = services::map([
-                            ("type", Data::String(ty.clone())),
-                            ("data", services::json_to_data(data)),
-                            ("serverId", Data::String(srv.clone())),
-                        ]);
-                        ran |= fire_value(app, i, signal, Data::List(vec![event]));
+                let caught = if has_catch_up { app.plugins.dormant.catch_up.remove(&*half.id).unwrap_or_default() } else { Vec::new() };
+                if !half.events.borrow().is_empty() && (!caught.is_empty() || !events.is_empty()) {
+                    for (srv, ty, data) in caught.iter().chain(&events) {
+                        let listeners: Vec<JsVal> = half.events.borrow().iter().filter(|(v, prefix, server, _)| {
+                            *v == vm && ty.starts_with(prefix.as_str()) && match server.as_deref() {
+                                Some("*") => true,
+                                Some(f) => f == srv,
+                                None => active_srv.as_deref() == Some(srv.as_str()),
+                            }
+                        }).map(|(_, _, _, s)| s.clone()).collect();
+                        for signal in listeners {
+                            let event = services::map([("type", Data::String(ty.clone())), ("data", services::json_to_data(data)), ("serverId", Data::String(srv.clone()))]);
+                            ran |= fire_value(app, i, signal, Data::List(vec![event]));
+                        }
                     }
                 }
                 for (plugin_id, handle_id) in &video_changes {
-                    if *plugin_id == *half.id {
-                        ran |= fire_named(app, i, "Video.Changed", Data::Integer(i64::from(*handle_id)));
-                    }
+                    if *plugin_id == *half.id { ran |= fire_named(app, i, "Video.Changed", Data::Integer(i64::from(*handle_id))); }
                 }
                 for lv in &audio_levels {
                     if lv.plugin == *half.id && lv.vm == Some(vm) {
@@ -596,25 +604,22 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
                 }
                 for (plugin_id, msg_vm, embed_id, payload) in &embed_messages {
                     if *plugin_id == half.id && *msg_vm == Some(vm) {
-                        ran |= fire_named(
-                            app, i, "Embeds.Message",
-                            Data::List(vec![Data::String(embed_id.clone()), payload.clone()]),
-                        );
+                        ran |= fire_named(app, i, "Embeds.Message", Data::List(vec![Data::String(embed_id.clone()), payload.clone()]));
                     }
                 }
-                let cur_closed_seq = services::app_meta::host_window_closed_seq();
-                let cur_removed_seq = services::app_meta::workspace_removed_seq();
-                let broadcast_pending =
-                    half.host_window_closed_seq.get() != cur_closed_seq || half.workspace_removed_seq.get() != cur_removed_seq;
-                if fresh || changed || delivered || ran || broadcast_pending {
+                if run_watches || (ran && !half.signals.borrow().is_empty()) {
                     ran |= services::fire_watched(app, i, vm);
                 }
-                // Always advance watermarks even for unsubscribed plugins so broadcast_pending never spins.
-                half.host_window_closed_seq.set(cur_closed_seq);
-                half.workspace_removed_seq.set(cur_removed_seq);
                 ran
-            },
-        );
+            })
+        } else {
+            false
+        };
+        // Always advance watermarks even for unsubscribed plugins so broadcast_pending never spins.
+        if broadcast_pending {
+            half.host_window_closed_seq.set(cur_closed_seq);
+            half.workspace_removed_seq.set(cur_removed_seq);
+        }
         let p = &app.plugins.list[i];
         let Some(script) = p.script() else { continue };
         ran |= crate::shell::perf::spans::record_opt(
@@ -626,6 +631,9 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
         changed |= plugin_changed;
         non_perf_changed |= plugin_changed;
     }
+    if services::store::generation() != loop_entry_store_gen {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
     crate::shell::perf::spans::record_opt(
         perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.requests"),
         || requests::carry_out(app, tx),
@@ -634,7 +642,9 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
         perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_MEDIA_REQ, None,
         || crate::plugin_host::aux_windows::sync_renders(app, tx),
     );
-    let tail_changed = sync_changed || entry_epoch != epoch() || delivered;
+    let exit_store_gen = services::store::generation();
+    let store_changed = app.plugins.last_store_gen.replace(exit_store_gen) != exit_store_gen;
+    let tail_changed = sync_changed || entry_epoch != epoch() || store_changed || delivered;
     changed |= tail_changed;
     let only_perf_self_img = perf_img_candidate && !non_perf_changed && !tail_changed && !asked;
     if only_perf_self_img {
@@ -648,8 +658,9 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
         rune::Tracked::touch(&app.plugins);
     }
     app.plugins.clock.set(now);
-    if app.plugins.synced.get() != epoch() {
-        app.plugins.synced.set(epoch());
+    let contrib_ep = crate::plugin_host::contrib::epoch();
+    if app.plugins.boot.is_started() && app.plugins.synced.get() != contrib_ep {
+        app.plugins.synced.set(contrib_ep);
         crate::shell::perf::spans::record_opt(
             perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.contrib_sync"),
             || crate::plugin_host::contrib::sync(app),

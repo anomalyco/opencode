@@ -10,8 +10,9 @@ use std::path::{Component, Path};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use rune_psychoscript::bridge::{HostCtx, Val};
@@ -368,6 +369,7 @@ impl WatchEntry {
 pub struct Watchers {
     entries: RefCell<HashMap<u64, WatchEntry>>,
     inbox: Arc<Mutex<WatchInbox>>,
+    has_pending: Arc<AtomicBool>,
 }
 
 impl Drop for Watchers {
@@ -377,6 +379,11 @@ impl Drop for Watchers {
 }
 
 impl Watchers {
+    /// Whether any filesystem change event is queued for draining (lock-free fast path).
+    pub fn has_pending(&self) -> bool {
+        self.has_pending.load(Ordering::Acquire)
+    }
+
     /// Whether this half has any active file watchers.
     pub fn is_busy(&self) -> bool {
         !self.entries.borrow().is_empty()
@@ -385,10 +392,14 @@ impl Watchers {
     /// Drains up to [`MAX_DRAIN_PER_POLL`] queued path change notifications for `vm`, returning
     /// `(deliveries, has_more)`.
     pub fn drain(&self, vm: u64) -> (Vec<(JsVal, Data)>, bool) {
+        if !self.has_pending.load(Ordering::Acquire) {
+            return (Vec::new(), false);
+        }
         let mut popped = Vec::new();
         let has_more = match self.inbox.lock() {
             Ok(mut q) => {
                 if q.queue.is_empty() {
+                    self.has_pending.store(false, Ordering::Release);
                     return (Vec::new(), false);
                 }
                 let entries = self.entries.borrow();
@@ -413,6 +424,7 @@ impl Watchers {
                     }
                 }
                 q.queue = kept;
+                self.has_pending.store(!q.queue.is_empty(), Ordering::Release);
                 remaining_for_vm
             }
             Err(_) => return (Vec::new(), false),
@@ -449,6 +461,7 @@ impl Watchers {
                 }
             }
             q.queue = kept;
+            self.has_pending.store(!q.queue.is_empty(), Ordering::Release);
         }
     }
 
@@ -518,8 +531,9 @@ impl Watchers {
 
             // Set up the OS watcher off the UI thread so recursive directory watches never stall frames.
             let inbox = self.inbox.clone();
+            let has_pending = self.has_pending.clone();
             crate::tasks::run(move || {
-                install_watcher(id, canon_root, watch_dir, is_dir, skip_ignored, target_file, phase, watcher_slot, inbox, waker);
+                install_watcher(id, canon_root, watch_dir, is_dir, skip_ignored, target_file, phase, watcher_slot, inbox, has_pending, waker);
             });
             Ok(h)
         }
@@ -567,6 +581,7 @@ fn install_watcher(
     phase: Arc<Mutex<WatchPhase>>,
     watcher_slot: Arc<Mutex<Option<notify::RecommendedWatcher>>>,
     inbox: Arc<Mutex<WatchInbox>>,
+    has_pending: Arc<AtomicBool>,
     waker: Option<rune::Waker>,
 ) {
     if phase.lock().is_ok_and(|p| *p == WatchPhase::Closed) {
@@ -599,6 +614,7 @@ fn install_watcher(
                 && let Ok(mut q) = inbox.lock()
                 && q.push_dedup(id, rel)
             {
+                has_pending.store(true, Ordering::Release);
                 pushed = true;
             }
         }

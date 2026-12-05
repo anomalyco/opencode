@@ -554,14 +554,16 @@ impl App {
     }
 
     pub(crate) fn poll_plugins(&mut self, tx: &mut Tx) -> bool {
-        let stamp = plugin_watched_stamp(self);
-        let watched_changed = {
+        let stamp = (
+            plugin_watched_stamp(self),
+            (rune::Tracked::id(&self.transcripts), rune::Tracked::version(&self.transcripts)),
+        );
+        let (watched_changed, transcript_changed) = {
             let seen = &self.kernel.slots.untracked(&PLUGIN_WATCHED_STAMP).0;
-            let changed = seen.get() != Some(stamp);
-            seen.set(Some(stamp));
-            changed
+            let prev = seen.replace(Some(stamp));
+            prev.map_or((true, true), |(w, t)| (w != stamp.0, t != stamp.1))
         };
-        crate::plugin_host::poll(self, watched_changed, tx)
+        crate::plugin_host::poll(self, watched_changed, transcript_changed, tx)
     }
 
     pub fn panels_ime(&mut self, ime: &Ime) -> bool {
@@ -617,9 +619,9 @@ impl App {
     }
 }
 
-/// Last observed stamp of every host input read by `plugin_host::services::watch::fire_watched`.
+/// Last observed `(base_stamp, transcript_stamp)` read by `plugin_host::services::watch::fire_watched`.
 #[derive(Default)]
-struct PluginWatchedStamp(std::cell::Cell<Option<u64>>);
+struct PluginWatchedStamp(std::cell::Cell<Option<(u64, (u32, u64))>>);
 
 static PLUGIN_WATCHED_STAMP: Slot<PluginWatchedStamp> = Slot::new();
 
@@ -640,7 +642,6 @@ fn plugin_watched_stamp(app: &App) -> u64 {
         stamp(Tracked::id(&app.running), Tracked::version(&app.running)),
         stamp(Tracked::id(&app.inboxes), Tracked::version(&app.inboxes)),
         stamp(Tracked::id(&app.context_windows), Tracked::version(&app.context_windows)),
-        stamp(Tracked::id(&app.transcripts), Tracked::version(&app.transcripts)),
         stamp(Tracked::id(&app.route), Tracked::version(&app.route)),
         stamp(Tracked::id(&app.tabs), Tracked::version(&app.tabs)),
         stamp(Tracked::id(&app.workspace_panes.browser), Tracked::version(&app.workspace_panes.browser)),
@@ -670,6 +671,7 @@ fn plugin_watched_stamp(app: &App) -> u64 {
         app.plugins.window_blurred.get(),
         crate::updater::revision_untracked(app),
         crate::plugin_host::epoch(),
+        crate::plugin_host::services::store::generation(),
     )
         .hash(&mut h);
     // Editor focus can change through interior mutability (`editors::{focus,blur}`) before
@@ -684,32 +686,27 @@ fn plugin_watched_stamp(app: &App) -> u64 {
     // Lazily created signals (`Store`, `Contracts`, `editor`, `Browser.Changed`) register via
     // `RefCell` without bumping `epoch()`; hashing each plugin's signal count ensures
     // `fire_watched` baselines new signals before their first real mutation arrives.
-    let (mut watches_composer_text, mut watches_composer_focus, mut watches_timeline_active, mut watches_comments, mut watches_custom_diff) =
-        (false, false, false, false, false);
+    use crate::plugin_host::Half;
+    let mut mask = 0u8;
     for p in &app.plugins.list {
-        let signals = p.half.signals.borrow();
-        (p.half.id.as_ref(), signals.len()).hash(&mut h);
-        if let Some(vm) = p.script().and_then(rune_psychoscript::Script::vm_id) {
-            watches_composer_text |= signals.contains_key(&(vm, "Composer.TextChanged".to_owned()));
-            watches_composer_focus |= signals.contains_key(&(vm, "Composer.FocusChanged".to_owned()));
-            watches_timeline_active |= signals.contains_key(&(vm, "Timeline.ActiveMessageChanged".to_owned()));
-            watches_comments |= signals.contains_key(&(vm, "Comments.Changed".to_owned()));
-            watches_custom_diff |= signals.keys().any(|(v, n)| *v == vm && n.starts_with("Diff.custom."));
+        (p.half.id.as_ref(), p.half.signals.borrow().len()).hash(&mut h);
+        if p.script().and_then(rune_psychoscript::Script::vm_id).is_some() {
+            mask |= p.half.signal_mask.get();
         }
     }
-    if watches_composer_text || watches_composer_focus {
+    if mask & (Half::SIG_COMPOSER_TEXT | Half::SIG_COMPOSER_FOCUS) != 0 {
         stamp(Tracked::id(&app.composer), Tracked::version(&app.composer)).hash(&mut h);
     }
-    if watches_composer_focus {
+    if mask & Half::SIG_COMPOSER_FOCUS != 0 {
         (app.has_composer(), app.settings_open(), Tracked::untracked(&app.composer).focused).hash(&mut h);
     }
-    if watches_timeline_active {
+    if mask & Half::SIG_TIMELINE_ACTIVE != 0 {
         crate::plugin_host::services::timeline::active_anchor_stamp(app).hash(&mut h);
     }
-    if watches_comments {
+    if mask & Half::SIG_COMMENTS != 0 {
         stamp(slots.cell_id(&crate::line_comments::LINE_COMMENTS), slots.version(&crate::line_comments::LINE_COMMENTS)).hash(&mut h);
     }
-    if watches_custom_diff {
+    if mask & Half::SIG_CUSTOM_DIFF != 0 {
         crate::plugin_host::native::custom_diff::watched_stamp(app).hash(&mut h);
     }
     h.finish()

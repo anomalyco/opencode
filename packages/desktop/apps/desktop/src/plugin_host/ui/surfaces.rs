@@ -141,6 +141,7 @@ pub(super) fn render_opt_lazy(
         // (outside `memo_with_hash`'s `Tracked::Paused`).
         if !read.is_empty() { let _ = stamp_surface_deps(app, plugins, &read); }
         half.reads.borrow_mut().insert(surface.to_owned(), read);
+        services::timeline::invalidate_reader_cache();
         plugins.renders.set(plugins.renders.get() + 1);
     } else {
         plugins.hits.set(plugins.hits.get() + 1);
@@ -169,10 +170,7 @@ pub(crate) fn hash_dep_scoped(app: &App, plugins: &crate::plugin_host::PluginHos
         cx::Dep::Dialog(plugin, id) => plugins.dialog.as_ref().is_some_and(|o| *o.plugin == **plugin && o.id == *id).hash(h),
         cx::Dep::AnyDialog => (plugins.dialog_open() || super::prompt_dialog::is_open(app) || crate::popup::modal_open_below_popup(app)).hash(h),
         cx::Dep::Servers => {
-            (crate::plugin_host::server_sources::version(), crate::servers::version(), crate::servers::runtime::version(), crate::servers::health::version()).hash(h);
-            let mut health: Vec<_> = plugins.shared.facts.health.iter().collect();
-            health.sort();
-            health.hash(h);
+            (crate::plugin_host::server_sources::version(), crate::servers::version(), crate::servers::runtime::version(), crate::servers::health::version(), plugins.shared.facts.health_version).hash(h);
         }
         cx::Dep::Plugin(other) => plugins.list.iter().find(|q| q.half.id == *other).map(|q| q.half.surface_version(q.script())).hash(h),
         cx::Dep::Image(plugin, id) => plugins.shared.images.borrow().dep_stamp(plugin, *id).hash(h),

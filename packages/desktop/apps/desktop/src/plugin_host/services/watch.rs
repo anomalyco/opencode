@@ -302,11 +302,11 @@ fn editor_index(name: &str, suffix: &str) -> Option<usize> {
 /// isn't one.
 fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
     match name {
-        // The routed session, and whether its data has loaded: a window routed at launch
-        // (a restored tab) knows the id before the session, which `Routed` returns only then.
+        // The routed session, whether its data has loaded, and its directory (so `session.moved`
+        // notifies plugins without subscribing to bulk `Sessions.Changed` sweeps).
         "Sessions.RoutedChanged" => {
             let id = app.active_session_id();
-            Some(hash((id, id.is_some_and(|id| app.session(id).is_some()))))
+            Some(hash((id, id.and_then(|id| app.session(id).map(|s| s.directory.as_str())))))
         }
         "Models.Changed" => Some(super::session::models_version(app)),
         "Composer.PickerChanged" => Some(hash(app.composer_ext.pickers.open().map(crate::pickers::Kind::key))),
@@ -509,6 +509,7 @@ fn ensure_sweep<'s, 'a>(
         let id = s.id.as_str();
         let busy = running.contains(id);
         let t = transcripts.get(id);
+        let (failed, err_status) = super::session::last_assistant_failure(t);
         let (has_perm, has_form) = req_flags.get(id).copied().unwrap_or((false, false));
         let status = if has_perm {
             "waiting-permission"
@@ -516,13 +517,13 @@ fn ensure_sweep<'s, 'a>(
             "waiting-question"
         } else if busy {
             "busy"
-        } else if super::session::has_assistant_failure(t) || s.outcome.as_deref() == Some("failed") {
+        } else if failed || s.outcome.as_deref() == Some("failed") {
             "error"
         } else {
             "idle"
         };
         let proj_id = super::session::resolve_project_id_fast(app, s, &proj_by_id, dir_cache);
-        super::session::session_version_with(app, s, t, busy, status, proj_id)
+        super::session::session_version_with(app, s, t, busy, status, err_status, proj_id)
     };
     let mut h = std::hash::DefaultHasher::new();
     if slot.rows.len() == app.sessions.len()
@@ -559,6 +560,7 @@ pub fn baseline(app: &App, half: &crate::plugin_host::Half, name: &str) {
                 seen.entry(format!("Sessions.Changed:{id}")).or_insert(*v);
             }
         });
+        half.sessions_read.set(Some(inputs));
         return;
     }
     let mut seen = half.seen.borrow_mut();

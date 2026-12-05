@@ -137,9 +137,9 @@ module.exports = plugin.defineWindow((ctx) => {
         run(effects);
     }
 
-    // The goal attaches to the routed session and its folder, again when either changes. The
-    // session changes for much else (its title, cost, messages): those leave the goal as it is,
-    // and redraw nothing.
+    // The goal attaches to the routed session and its folder, again when either changes (including
+    // `session.moved` directory updates, which `Sessions.RoutedChanged` tracks). Other session
+    // fields (title, cost, messages) leave the goal as it is without triggering a session sweep.
     function attach(session) {
         if (session && session.id !== "") {
             // The machine keeps an attach to its own target as it is (`machine.step`).
@@ -151,12 +151,6 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
     Sessions.RoutedChanged.Connect(attach);
-    Sessions.Changed.Connect((session) => {
-        const routed = Sessions.Routed();
-        if (routed && routed.id === session.id) {
-            attach(session);
-        }
-    });
     attach(Sessions.Routed());
 
     Server.OnEvent("rpc.opencode.goal.changed").Connect((event) => {

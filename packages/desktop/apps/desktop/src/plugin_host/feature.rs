@@ -186,7 +186,10 @@ impl PluginHostFeature {
             if full_rest && reads.len() > 256 {
                 reads.retain(|key, _| !key.starts_with("slot:session.message."));
             }
-            pruned |= reads.len() != reads_before;
+            if reads.len() != reads_before {
+                pruned = true;
+                crate::plugin_host::services::timeline::invalidate_reader_cache();
+            }
             drop(reads);
             let mut failed = p.half.failed.borrow_mut();
             let failed_before = failed.len();

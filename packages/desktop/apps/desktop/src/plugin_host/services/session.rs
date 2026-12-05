@@ -167,19 +167,33 @@ fn last_usage_for<'a>(
 ) -> Option<(&'a opencode_kit::model::Assistant, &'a opencode_kit::model::Tokens)> {
     let t = t?;
     let id = info.id.as_str();
-    let key = UsageInputs {
-        server: crate::servers::runtime::active(app).clone(),
-        transcripts: Stamp::of(&app.transcripts),
-        window: Stamp::of(&app.context_windows),
-        revert: info.revert.clone(),
-    };
-    if let Some((_, at)) = app.plugins.last_usage.borrow().get(id).filter(|(k, _)| *k == key) {
+    let server = crate::servers::runtime::active(app);
+    let transcripts = Stamp(rune::Tracked::id(&app.transcripts), app.own_transcript_version(id));
+    let window = Stamp::of(&app.context_windows);
+    let revert = info.revert.as_deref();
+    if let Some((_, at)) = app.plugins.last_usage.borrow().get(id).filter(|(k, _)| {
+        &k.server == server
+            && k.transcripts == transcripts
+            && k.window == window
+            && k.revert.as_deref() == revert
+    }) {
         return session_view::usage::at(t, (*at)?);
     }
-    let at = session_view::usage::last_with_usage_at(t, info.revert.as_deref(), |m| {
+    let at = session_view::usage::last_with_usage_at(t, revert, |m| {
         app.holds(id, m)
     });
-    app.plugins.last_usage.borrow_mut().insert(id.to_owned(), (key, at));
+    let key = UsageInputs {
+        server: server.clone(),
+        transcripts,
+        window,
+        revert: info.revert.clone(),
+    };
+    let mut cache = app.plugins.last_usage.borrow_mut();
+    if let Some(slot) = cache.get_mut(id) {
+        *slot = (key, at);
+    } else {
+        cache.insert(id.to_owned(), (key, at));
+    }
     session_view::usage::at(t, at?)
 }
 
@@ -202,14 +216,25 @@ fn session_project_id<'a>(app: &'a App, info: &'a opencode_kit::model::SessionIn
         .or_else(|| (!info.project.is_empty() && info.project != "global").then_some(info.project.as_str()))
 }
 
+/// Single reverse-scan summary of `t`'s last assistant reply failure:
+/// `(failed_non_aborted, http_status)`.
+pub(super) fn last_assistant_failure(
+    t: Option<&opencode_kit::model::Transcript>,
+) -> (bool, Option<u16>) {
+    match last_assistant(t).and_then(|a| a.failure.as_ref()) {
+        Some(f) => (f.kind != "aborted", f.status),
+        None => (false, None),
+    }
+}
+
 /// HTTP status code of `t`'s last assistant reply failure, when it failed with one.
 pub(super) fn last_error_status(t: Option<&opencode_kit::model::Transcript>) -> Option<u16> {
-    last_assistant(t)?.failure.as_ref()?.status
+    last_assistant_failure(t).1
 }
 
 /// Whether `t`'s last assistant reply failed (HTTP or non-HTTP error, excluding user aborts).
 pub(super) fn has_assistant_failure(t: Option<&opencode_kit::model::Transcript>) -> bool {
-    last_assistant(t).is_some_and(|a| a.failure.as_ref().is_some_and(|f| f.kind != "aborted"))
+    last_assistant_failure(t).0
 }
 
 fn last_assistant(
@@ -237,9 +262,10 @@ pub(super) fn session_version_for(
     busy: bool,
 ) -> u64 {
     let t = rune::Tracked::untracked(&app.transcripts).get(&info.id);
-    let status = session_status_for(app, info, busy, has_assistant_failure(t));
+    let (failed, err_status) = last_assistant_failure(t);
+    let status = session_status_for(app, info, busy, failed);
     let proj_id = session_project_id(app, info);
-    session_version_with(app, info, t, busy, status, proj_id)
+    session_version_with(app, info, t, busy, status, err_status, proj_id)
 }
 
 pub(super) fn session_version_with(
@@ -248,13 +274,13 @@ pub(super) fn session_version_with(
     t: Option<&opencode_kit::model::Transcript>,
     busy: bool,
     status: &'static str,
+    err_status: Option<u16>,
     proj_id: Option<&str>,
 ) -> u64 {
     let id = info.id.as_str();
     let last = last_usage_for(app, info, t);
     let cost = app.session_cost(id);
     let messages = t.map(|t| t.messages.len());
-    let err_status = last_error_status(t);
     let usage = last.map(|(_, k)| (k.input, k.output, k.reasoning, k.cache_read, k.cache_write));
     let mut h = std::hash::DefaultHasher::new();
     (
@@ -549,7 +575,7 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             !key.split_once('\n').map_or(key.as_str(), |(_, path)| path).starts_with(&prefix)
         });
         if map.len() != before {
-            crate::plugin_host::bump();
+            half.epoch.set(half.epoch.get().wrapping_add(1));
         }
         Ok(Val::UNDEFINED)
     });

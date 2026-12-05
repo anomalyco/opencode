@@ -10,7 +10,7 @@ mod native;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use opencode_plugin_spec as spec;
@@ -206,6 +206,7 @@ impl InboxState {
 #[derive(Default)]
 pub(super) struct Inbox {
     pub(super) state: Mutex<InboxState>,
+    pub(super) has_pending: AtomicBool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) space_ready: std::sync::Condvar,
 }
@@ -292,6 +293,7 @@ impl Control {
             return;
         }
         if let Ok(mut q) = self.inbox.state.lock() {
+            let mut pushed = false;
             for effect in effects {
                 let item = match effect {
                     WsEffect::EmitOpened => Inbound::Opened,
@@ -301,6 +303,10 @@ impl Control {
                     WsEffect::SendClose { .. } => continue,
                 };
                 q.push(self.id, item);
+                pushed = true;
+            }
+            if pushed {
+                self.inbox.has_pending.store(true, Ordering::Release);
             }
         }
         if let Some(w) = &self.waker {
@@ -332,6 +338,11 @@ impl Drop for WebSockets {
 }
 
 impl WebSockets {
+    /// Whether any WebSocket event is queued for draining (lock-free fast path).
+    pub fn has_pending(&self) -> bool {
+        self.inbox.has_pending.load(Ordering::Acquire)
+    }
+
     /// Whether this half has any open or connecting WebSockets.
     pub fn is_busy(&self) -> bool {
         !self.conns.borrow().is_empty()
@@ -340,10 +351,14 @@ impl WebSockets {
     /// Drains up to [`MAX_DRAIN_PER_POLL`] queued WebSocket events for `vm`, returning
     /// `(deliveries, has_more)` so bursts spread smoothly across frames.
     pub fn drain(&self, vm: u64) -> (Vec<(JsVal, WsPayload)>, bool) {
+        if !self.inbox.has_pending.load(Ordering::Acquire) {
+            return (Vec::new(), false);
+        }
         let mut popped = Vec::new();
         let has_more = match self.inbox.state.lock() {
             Ok(mut q) => {
                 if q.queue.is_empty() {
+                    self.inbox.has_pending.store(false, Ordering::Release);
                     return (Vec::new(), false);
                 }
                 let mut kept = VecDeque::new();
@@ -370,6 +385,7 @@ impl WebSockets {
                     }
                 }
                 q.queue = kept;
+                self.inbox.has_pending.store(!q.queue.is_empty(), Ordering::Release);
                 remaining_for_vm
             }
             Err(_) => return (Vec::new(), false),
@@ -422,6 +438,7 @@ impl WebSockets {
                 }
             }
             q.queue = kept;
+            self.inbox.has_pending.store(!q.queue.is_empty(), Ordering::Release);
             #[cfg(not(target_arch = "wasm32"))]
             self.inbox.space_ready.notify_all();
         }

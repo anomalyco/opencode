@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,10 +34,16 @@ pub struct Proc {
 pub struct Procs {
     procs: RefCell<HashMap<u64, Proc>>,
     inbox: Inbox,
+    has_pending: Arc<AtomicBool>,
     runs: RefCell<Vec<(u64, bool, Control)>>,
 }
 
 impl Procs {
+    /// Whether any process output or exit event is queued for draining (lock-free fast path).
+    pub fn has_pending(&self) -> bool {
+        self.has_pending.load(Ordering::Acquire)
+    }
+
     /// Whether this half has any live non-detached spawned or `RunAsync` processes.
     pub fn is_busy(&self) -> bool {
         self.procs.borrow().values().any(|p| !p.detached)
@@ -51,9 +57,50 @@ impl Procs {
     /// What the host fires for this half's processes since the last poll: `(signal, args)`, and
     /// the waiters to resume. Exited processes are forgotten.
     pub fn drain(&self, vm: u64) -> Vec<(JsVal, Data)> {
-        let events = match self.inbox.lock() {
-            Ok(mut q) if !q.is_empty() => std::mem::take(&mut *q),
-            _ => return Vec::new(),
+        self.drain_bounded(vm, None).0
+    }
+
+    /// Like [`Self::drain`], capping deliveries for `vm` at `limit` while preserving strict FIFO
+    /// order and returning `(deliveries, has_more)`.
+    pub fn drain_bounded(&self, vm: u64, limit: Option<usize>) -> (Vec<(JsVal, Data)>, bool) {
+        if !self.has_pending.load(Ordering::Acquire) {
+            return (Vec::new(), false);
+        }
+        let (events, has_more) = match self.inbox.lock() {
+            Ok(mut q) => {
+                if q.is_empty() {
+                    self.has_pending.store(false, Ordering::Release);
+                    return (Vec::new(), false);
+                }
+                match limit {
+                    None => {
+                        let all = std::mem::take(&mut *q);
+                        self.has_pending.store(false, Ordering::Release);
+                        (all, false)
+                    }
+                    Some(cap) => {
+                        let procs = self.procs.borrow();
+                        let mut popped = Vec::with_capacity(cap.min(q.len()));
+                        let mut kept = Vec::new();
+                        let mut remaining_for_vm = false;
+                        for (id, event) in std::mem::take(&mut *q) {
+                            let Some(p) = procs.get(&id) else { continue };
+                            if p.vm != vm {
+                                kept.push((id, event));
+                            } else if popped.len() < cap {
+                                popped.push((id, event));
+                            } else {
+                                remaining_for_vm = true;
+                                kept.push((id, event));
+                            }
+                        }
+                        *q = kept;
+                        self.has_pending.store(!q.is_empty(), Ordering::Release);
+                        (popped, remaining_for_vm)
+                    }
+                }
+            }
+            Err(_) => return (Vec::new(), false),
         };
         let mut out = Vec::new();
         let mut procs = self.procs.borrow_mut();
@@ -93,7 +140,7 @@ impl Procs {
                 }
             }
         }
-        out
+        (out, has_more)
     }
 
     /// Kills every non-detached process of this half whose VM is not `keep_vm` (`RunAsync`'s too).
@@ -184,10 +231,12 @@ fn spawn(
     let detached = spec.detached;
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let inbox = procs.inbox.clone();
+    let has_pending = procs.has_pending.clone();
     let waker = get_waker();
     let control = launch(spec, move |event| {
         if let Ok(mut q) = inbox.lock() {
             q.push((id, event));
+            has_pending.store(true, Ordering::Release);
         }
         if let Some(w) = &waker {
             w();

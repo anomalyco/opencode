@@ -519,6 +519,7 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
                 pl.half.adopted_vm.get() == e.vm && pl.half.contribs.borrow().titlebar_items.iter().any(|t| t.key == *k)
             })
         });
+        crate::plugin_host::services::timeline::invalidate_reader_cache();
     }
     if !has_any {
         return Vec::new();
@@ -560,6 +561,7 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
                     } else {
                         cache.push((key, entry));
                     }
+                    crate::plugin_host::services::timeline::invalidate_reader_cache();
                     value
                 }
             };
@@ -628,6 +630,7 @@ pub(super) fn cached_composer_pill(
     let value: Option<opencode_plugin_spec::ComposerPillView> = raw.and_then(|d| d.decode().ok());
     let ver = view_stamp(app, &pl.half, script, dir_h, &deps);
     let entry = CachedView { vm, version: ver, deps, value: value.clone() };
+    crate::plugin_host::services::timeline::invalidate_reader_cache();
     let mut cache = plugins.pill_answers.borrow_mut();
     if let Some(slot) = cache.iter_mut().find(|((k, sid), _)| *k == key && sid == session) {
         slot.1 = entry;
@@ -670,6 +673,7 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
                 pl.half.adopted_vm.get() == e.vm && pl.half.contribs.borrow().composer_pills.iter().any(|cp| cp.key == *k)
             })
         });
+        crate::plugin_host::services::timeline::invalidate_reader_cache();
     }
     if !has_any {
         return Vec::new();

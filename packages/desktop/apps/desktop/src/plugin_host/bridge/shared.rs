@@ -21,4 +21,6 @@ pub struct Facts {
     pub server_version: Option<String>,
     /// Contributed servers' versions once they answered healthy, by `<plugin>:<id>`.
     pub health: std::collections::HashMap<String, String>,
+    /// Monotonic counter bumped whenever `health` inserts, updates, or drops an entry.
+    pub health_version: u64,
 }

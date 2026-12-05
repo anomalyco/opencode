@@ -173,6 +173,7 @@ pub fn make_signal(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
     let pin = JsVal::pin(ctx, s)
         .ok_or_else(|| JsError::runtime(format!("failed to pin host signal {name}")))?;
     vmx.half.signals.borrow_mut().insert(key, pin);
+    vmx.half.note_signal(name);
     Ok(s)
 }
 
@@ -515,9 +516,7 @@ pub fn servers_version(app: &App) -> u64 {
     crate::servers::version().hash(&mut h);
     crate::servers::runtime::version().hash(&mut h);
     crate::servers::health::version().hash(&mut h);
-    let mut health: Vec<_> = app.plugins.shared.facts.health.iter().collect();
-    health.sort();
-    health.hash(&mut h);
+    app.plugins.shared.facts.health_version.hash(&mut h);
     h.finish()
 }
 

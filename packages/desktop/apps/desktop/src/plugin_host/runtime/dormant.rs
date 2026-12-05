@@ -168,6 +168,7 @@ pub fn doze(app: &mut App, i: usize, record: Record, background: bool) {
     super::sources::intern_origin_icons(&id, &p.origin);
     *p.half.contribs.borrow_mut() = contribs_of(&record.window);
     p.half.epoch.set(p.half.epoch.get() + 1);
+    crate::plugin_host::contrib::bump();
     let wait = if background { Wait::Idle } else { Wait::FirstUse };
     app.plugins.dormant.asleep.insert(id, Asleep { record, wait, ..Asleep::default() });
     drive(app, i, LifeEvent::Doze);
@@ -310,6 +311,7 @@ pub fn forget(app: &mut App, id: &str) {
             *half.contribs.borrow_mut() = Contribs::default();
         }
         release_app_half(id);
+        crate::plugin_host::contrib::bump();
     }
 }
 
