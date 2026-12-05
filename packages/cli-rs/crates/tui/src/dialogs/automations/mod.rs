@@ -347,17 +347,19 @@ impl Automations {
 
     fn actions(&self, weak: &Weak<Self>) -> Vec<SelectAction<String>> {
         let on = |act: Act| bind!(weak, |dialog, option: &SelectOption<String>| dialog.act(&option.value, act));
-        // Hidden on the rows that do not offer it, so its key goes on to the list there.
-        let unless = |offers: fn(&Offered) -> bool| -> ActionDisabled<String> {
-            let weak = weak.clone();
+        // Hidden on the rows that do not offer it, and a key that types a character while the search has text, so the
+        // key goes on to the list or the search there.
+        let unless = |key: &str, offers: fn(&Offered) -> bool| -> ActionDisabled<String> {
+            let (weak, typing) = (weak.clone(), types(key));
             Rc::new(move |option: Option<&SelectOption<String>>| {
-                let row = weak.upgrade().zip(option).and_then(|(dialog, option)| dialog.row(&option.value));
-                !row.is_some_and(|row| offers(&format::offered(&row)))
+                let Some(dialog) = weak.upgrade() else { return true };
+                let row = option.and_then(|option| dialog.row(&option.value));
+                !row.is_some_and(|row| offers(&format::offered(&row))) || (typing && dialog.searching())
             })
         };
         let keyed = |command: &str, title: &str, key: &str, act: Act, offers: fn(&Offered) -> bool| SelectAction {
             bind: Some(key.to_owned()),
-            hidden_when: Some(unless(offers)),
+            hidden_when: Some(unless(key, offers)),
             ..SelectAction::new(command, title, on(act))
         };
         let new = {
@@ -387,6 +389,11 @@ impl Automations {
             keyed("automations.run", "run now", "ctrl+r", Act::Run, |offered| offered.run),
             keyed("automations.delete", "delete", "ctrl+d", Act::Delete, |offered| offered.delete),
         ]
+    }
+
+    /// Whether the search has text.
+    fn searching(&self) -> bool {
+        self.select.borrow().as_ref().is_some_and(|select| !select.filter().is_empty())
     }
 
     /// Whether "new" applies: the server has the command, and has not turned automations off.
@@ -875,6 +882,11 @@ fn cut(text: &str, width: usize) -> String {
         Some(kept) => format!("{}…", kept.trim_end()),
         None => cut,
     }
+}
+
+/// Whether pressing `key` types a character, which a search with text takes.
+fn types(key: &str) -> bool {
+    key == "space" || key.chars().count() == 1
 }
 
 /// The server turns automations off with a 403 whose message says so.

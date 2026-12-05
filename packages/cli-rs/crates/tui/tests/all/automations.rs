@@ -93,3 +93,31 @@ fn a_delete_waits_for_a_second_press_and_a_refusal_shows_in_the_list() {
     harness
         .wait("one delete and a read after it", || seen(&log, "DELETE", delete) == 1 && seen(&log, "GET", PATH) == 3);
 }
+
+#[test]
+fn a_typed_search_never_acts_on_the_highlighted_row() {
+    let row = json!({
+        "id": "aut_1", "name": "Nightly backup", "projectID": "project", "directory": support::DIRECTORY,
+        "trigger": { "type": "every", "every": "1 hour" }, "tz": "UTC",
+        "action": { "type": "shell", "command": "true" }, "status": "active", "runCount": 0,
+        "time": { "created": 1, "updated": 1 },
+    });
+    let config = r#"{ "animations": false, "experimental": { "automations": true } }"#;
+    let (harness, log) = open(config, move |seen| (seen.path == PATH).then(|| (200, json!({ "data": [row.clone()] }))));
+    settle(&harness);
+    harness.dispatch("automations.list");
+    harness.wait_for("Nightly backup");
+    let mut rng = opencode_util::rng::SplitMix64(41);
+    let words = ["nightly", "backup", "a", "run", "x", "every hour"];
+    for _ in 0..20 {
+        let query = (0..rng.below(3) + 1).map(|_| words[rng.below(6) as usize]).collect::<Vec<_>>().join(" ");
+        harness.app.type_text(&query);
+        settle(&harness);
+        assert!(harness.app.text().contains(&query), "{query:?} did not reach the search");
+        for _ in 0..query.chars().count() {
+            harness.app.press("backspace");
+        }
+    }
+    let acted = log.lock().unwrap().iter().filter(|seen| seen.method != "GET").count();
+    assert_eq!(acted, 0, "a typed key acted on the row");
+}
