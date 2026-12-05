@@ -1,5 +1,8 @@
 //! The bottom pane across the session screen (`SessionPane::Bottom`), and the inset it reserves.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use rune::{Cursor, Cx, Drag, El, Phase, Tx, col};
 use opencode_ui::palette::{Elevate as _, Pal};
 
@@ -55,6 +58,10 @@ fn bottom_pane_max<H: PanelsHost + 'static>(host: &H, cx: &Cx<H>) -> f32 {
 }
 
 /// The bottom pane across the session screen, while any tab is in it.
+///
+/// Wrapped in `rune::region_with("bottom-dock", ...)` so unrelated shell frames reuse the built
+/// subtree. Replays `resolve_side_region(host)` inside the region so every `Tracked` dependency of
+/// `reg` (including `launchers`, `tab.group`, `tab.fallback`, and `e.pane`) invalidates cleanly.
 pub fn bottom_dock<H: PanelsHost + 'static>(
     host: &H,
     reg: Option<&ResolvedRegion>,
@@ -66,61 +73,93 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
     }
 
     let reg = reg?;
-    let has_bottom = !reg.pane_entries(SessionPane::Bottom).is_empty()
-        || host
-            .side()
-            .adding
-            .iter()
-            .any(|n| n.session_id == reg.session_id && n.pane == SessionPane::Bottom);
-    if !has_bottom {
+    let entries = reg.pane_entries(SessionPane::Bottom);
+    let side = host.side();
+    let has_adding = side.adding.iter().any(|n| n.session_id == reg.session_id && n.pane == SessionPane::Bottom);
+    if entries.is_empty() && !has_adding {
         return None;
     }
     let open = bottom_open(host);
-
     let h = bottom_height(host);
     let max_h = bottom_pane_max(host, cx);
-    let handle = rune::el()
-        .key("bottom-resize")
-        .w_full()
-        .h(8.0)
-        .cursor(Cursor::ResizeRow)
-        .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| on_bottom_resize_drag(s, h, max_h, d, tx));
+    let scale = cx.env().scale;
+    let pane_w = side.laid_w.get() - host.sidebar_shown_w() - 16.0;
+    let mut eh = DefaultHasher::new();
+    (&reg.session_id, &reg.view_session, &reg.directory, side.resolved_gen.get(), entries.len()).hash(&mut eh);
+    let pane_active = side
+        .sessions
+        .get(&reg.session_id)
+        .and_then(|st| reg.pane_active(SessionPane::Bottom, &st.tab_state.tabs));
+    let held_active = crate::keys::closing_side_entry(host, reg, SessionPane::Bottom).map(|e| e.key.as_str());
+    let focused_key = held_active.or(pane_active.as_deref());
+    for e in &entries {
+        let active = focused_key == Some(e.key.as_str());
+        (
+            (&e.key, e.plugin, e.pane as u8, &e.tab.id, &e.tab.title, e.tab.icon.map(|ic| ic.name), &e.tab.file),
+            (&e.tab.badge, e.tab.group, e.tab.pinned, e.tab.first, e.tab.fallback, e.tab.closable as u8),
+            (e.tab.missing, e.tab.hidden, e.tab.transient, e.tab.draggable),
+            e.provider.lead_stamp(host, p, &e.tab, active),
+        )
+            .hash(&mut eh);
+    }
+    let inputs = (
+        (p.theme, p.generation, p.dark),
+        opencode_i18n::locale().id(),
+        opencode_ui::keymap::overrides::version(),
+        (open, h.to_bits(), max_h.to_bits(), pane_w.to_bits(), scale.to_bits()),
+        crate::width::active_compact_in_pane(host, SessionPane::Bottom),
+        host.plugin_surfaces_version(),
+        host.plugin_tooltip_version(),
+        (host.composer_focused_untracked(), host.stage_active(), host.narrow()),
+        eh.finish(),
+    );
+    Some(rune::region_with("bottom-dock", inputs, || {
+        // Replays cached `ResolvedRegion` tracked reads into this region (O(1) cache hit).
+        let Some(live_reg) = crate::state::resolve_side_region(host) else {
+            return rune::el().key("bottom-dock");
+        };
+        let handle = rune::el()
+            .key("bottom-resize")
+            .w_full()
+            .h(8.0)
+            .cursor(Cursor::ResizeRow)
+            .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| on_bottom_resize_drag(s, h, max_h, d, tx));
 
-    let pane_w = host.side().laid_w.get() - host.sidebar_shown_w() - 16.0;
-    let body = col()
-        .key("bottom-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .clip_rounded(10.0)
-        // The dock spans the window past the sidebar, 8 in from each side.
-        .child(pane_box(host, p, reg, SessionPane::Bottom, (pane_w, h), cx.env().scale, false).grow(1.0).min_h(0.0));
+        let body = col()
+            .key("bottom-body")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .clip_rounded(10.0)
+            // The dock spans the window past the sidebar, 8 in from each side.
+            .child(pane_box(host, p, &live_reg, SessionPane::Bottom, (pane_w, h), scale, false).grow(1.0).min_h(0.0));
 
-    let card = col()
-        .key("bottom-panel")
-        .w_full()
-        .h(h)
-        .paint_contained_self()
-        .radius(10.0)
-        .fill(p.bg_base)
-        .elevate(p.raised)
-        .on_press(|s: &mut H| focus_bottom_pane(s))
-        .child(body);
+        let card = col()
+            .key("bottom-panel")
+            .w_full()
+            .h(h)
+            .paint_contained_self()
+            .radius(10.0)
+            .fill(p.bg_base)
+            .elevate(p.raised)
+            .on_press(|s: &mut H| focus_bottom_pane(s))
+            .child(body);
 
-    // Hidden rather than unmounted, so its terminals keep their screens (`screen.tsx:544`); its
-    // height flies shut and open on the side region's spring.
-    // Do NOT set `.w_full()` here: `shell/view/mod.rs` pins both `left = sidebar_shown_w()` and
-    // `right = 0.0`, and in Taffy an explicit `width: 100%` overrides `right: 0` and shifts the
-    // dock past the window's trailing edge by the sidebar's width.
-    let outer = col()
-        .key("bottom-dock")
-        .h(if open { h + 16.0 } else { 0.0 })
-        .clip_soft(0.0)
-        .motion(SIDE_SPRING)
-        .pl(8.0)
-        .pr(8.0)
-        .child(col().w_full().pb(8.0).child(handle).child(card));
-    Some(if open { outer } else { outer.inert() })
+        // Hidden rather than unmounted, so its terminals keep their screens (`screen.tsx:544`); its
+        // height flies shut and open on the side region's spring.
+        // Do NOT set `.w_full()` here: `shell/view/mod.rs` pins both `left = sidebar_shown_w()` and
+        // `right = 0.0`, and in Taffy an explicit `width: 100%` overrides `right: 0` and shifts the
+        // dock past the window's trailing edge by the sidebar's width.
+        let outer = col()
+            .key("bottom-dock")
+            .h(if open { h + 16.0 } else { 0.0 })
+            .clip_soft(0.0)
+            .motion(SIDE_SPRING)
+            .pl(8.0)
+            .pr(8.0)
+            .child(col().w_full().pb(8.0).child(handle).child(card));
+        if open { outer } else { outer.inert() }
+    }))
 }
 
 fn on_bottom_resize_drag(host: &mut dyn PanelsHost, h: f32, max_h: f32, d: &Drag, tx: &mut Tx) {

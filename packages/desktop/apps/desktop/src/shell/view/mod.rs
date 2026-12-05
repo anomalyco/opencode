@@ -254,7 +254,7 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     let bottom_reserve = crate::panels::view::bottom_reserve_height(s, side_reg.as_deref());
     let dock = crate::panels::view::bottom_dock(s, side_reg.as_deref(), p, cx);
     // Resolve global plugin edge slots (`window.bottom` and `window.right`) with session-independent
-    // surface keys and commit this window's display demand once per frame.
+    // surface keys (each region-wrapped in `window_slot`) and commit display demand once per frame.
     let sid = match &*s.route {
         Route::Session { id, .. } => Some(id.as_str()),
         _ => None,
@@ -289,15 +289,18 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     // The titlebar rebuilds only when what it shows changed: the `Tracked` state it reads (the
     // tabs, the route, the sessions behind them, menus, the drag), and what isn't tracked, as
     // inputs: the palette, the chrome, the locale, the zoom and whether a tab can be torn out.
+    let insets = cx.chrome_insets();
+    let chrome_now = chrome();
     let bar_inputs = (
         (p.theme, p.generation, p.dark),
-        format!("{:?} {:?}", chrome(), cx.chrome_insets()),
+        chrome_now,
+        [insets.leading.to_bits(), insets.trailing.to_bits(), insets.height.to_bits(), insets.top.to_bits()],
         opencode_i18n::locale().id(),
         s.zoom.to_bits(),
         *s.sidebar_open,
         s.can_tear(),
         crate::tab_hints::shown(s),
-        crate::plugin_host::surfaces_version(s),
+        crate::plugin_host::titlebar_surfaces_version(s, chrome_now.layout == crate::layout_state::TabLayout::Horizontal),
         crate::plugin_host::ui::tooltip::slot_version_any(s, &["titlebar:"]),
     );
     let band = (chrome().row_h > 0.0)

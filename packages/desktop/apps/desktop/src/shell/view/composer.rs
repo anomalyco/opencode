@@ -32,7 +32,7 @@ pub(super) fn composer_dock(s: &App, p: &Pal) -> El {
         session_view::scroller::device_scale().to_bits(),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
-        crate::plugin_host::surfaces_version(s),
+        crate::plugin_host::composer_surfaces_version(s),
         (
             crate::plugin_host::ui::tooltip::slot_version_any(s, &["pill:"]),
             crate::plugin_host::services::composer_state::ghost_version(s),
