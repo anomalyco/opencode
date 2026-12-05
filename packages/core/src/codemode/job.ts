@@ -6,6 +6,7 @@ import { extension } from "mime-types"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { CodeModeAgents } from "./agents.js"
+import { CodeModeTool } from "./tool.js"
 import { BackgroundResult } from "../session/background-result.js"
 import type { Session } from "../session.js"
 import { SessionMessage } from "../session/message.js"
@@ -70,29 +71,39 @@ const finish = (
   output: ToolOutput.Interface,
   result: Deferred.Deferred<Tool.NormalizedResult, Tool.Error>,
 ) =>
-  Effect.gen(function* () {
-    const exit = yield* execute.pipe(
-      Effect.provideService(Job.BlockingParent, id),
-      Effect.provideService(RunID, id),
-      Effect.interruptible,
-      Effect.exit,
-    )
-    // With one text part, bounding the result gives the same text as bounding the body, so the full output
-    // is saved once and the step's own truncation keeps the bounded result.
-    const single =
-      Exit.isSuccess(exit) &&
-      exit.value.metadata?.truncated === undefined &&
-      exit.value.content.filter((part) => part.type === "text").length === 1
-    const bounded = single ? Exit.succeed(yield* output.truncate(exit.value)) : exit
-    yield* Deferred.done(result, bounded)
-    if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause)
-    const text = Exit.isFailure(bounded)
-      ? Cause.pretty(bounded.cause)
-      : bounded.value.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
-    const body = single ? text : yield* truncate(output, text)
-    if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(body))
-    return body
-  })
+  // Uninterruptible so closing the job's scope always settles `result`: a blocked call must never wait on a value its
+  // interrupted run can no longer report. Only the step itself is interruptible.
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const exit = yield* restore(execute).pipe(
+        Effect.provideService(Job.BlockingParent, id),
+        Effect.provideService(RunID, id),
+        Effect.interruptible,
+        Effect.exit,
+      )
+      // With one text part, bounding the result gives the same text as bounding the body, so the full output
+      // is saved once and the step's own truncation keeps the bounded result.
+      const single =
+        Exit.isSuccess(exit) &&
+        exit.value.metadata?.truncated === undefined &&
+        exit.value.content.filter((part) => part.type === "text").length === 1
+      const bounded = single ? Exit.succeed(yield* output.truncate(exit.value)) : exit
+      yield* Deferred.done(result, bounded)
+      if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+        // A handoff that saved this script leaves it to the next server, which resumes it and reports how it ended.
+        // Settling the job here would publish it as cancelled while this server is still up; a failed handoff releases
+        // the job to settle cancelled. Parking stays interruptible, so a stop of this server's own can end it.
+        yield* restore(CodeModeTool.parkSaved(id))
+        return yield* Effect.failCause(exit.cause)
+      }
+      const text = Exit.isFailure(bounded)
+        ? Cause.pretty(bounded.cause)
+        : bounded.value.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+      const body = single ? text : yield* truncate(output, text)
+      if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(body))
+      return body
+    }),
+  )
 
 // Waits for a background job to settle and tells the session how its script ended.
 const deliver = (input: {
@@ -247,8 +258,15 @@ export const make = Effect.fnUntraced(function* (
                     options?.timeout === undefined ? BLOCK_TIMEOUT : Duration.millis(options.timeout),
                   ),
                 ),
-            ).pipe(Effect.onInterrupt(() => jobs.cancel(id)))
-        if (Option.isSome(blocked) && blocked.value?.type === "finished") return yield* Deferred.await(result)
+            ).pipe(
+              // A saved script's job belongs to the next server; only an unsaved one is cancelled with this step.
+              Effect.onInterrupt(() => (CodeModeTool.savedRun(id) ? Effect.void : jobs.cancel(id))),
+            )
+        if (Option.isSome(blocked) && blocked.value?.type === "finished") {
+          // A cancelled job's run ends interrupted, so waiting on its result would return work this stop cancelled.
+          if (blocked.value.info.status === "cancelled") return yield* Effect.interrupt
+          return yield* restore(Deferred.await(result))
+        }
         const job = yield* jobs.background(id)
         if (!job?.notificationID) return yield* Effect.interrupt
         // Drain the last progress publication before the tool row becomes terminal.

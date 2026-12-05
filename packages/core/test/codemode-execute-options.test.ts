@@ -16,7 +16,7 @@ import { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Context, DateTime, Deferred, Effect, Fiber, Layer, Schema, Scope } from "effect"
+import { Context, DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
 import { executeTool, noToolCalls } from "./lib/tool"
@@ -64,7 +64,16 @@ const harness = Effect.gen(function* () {
   const blocking = yield* Deferred.make<void>()
   const run = yield* CodeModeJob.make(
     // Resolves once the call starts its blocking wait, whose timeout is forked in the same step.
-    { ...jobs, block: (input) => Deferred.succeed(blocking, undefined).pipe(Effect.andThen(jobs.block(input))) },
+    {
+      ...jobs,
+      block: (input) =>
+        Effect.gen(function* () {
+          // Starts the block before reporting it, so a test never cancels a job its call has not waited on yet.
+          const waiting = yield* Effect.forkChild(jobs.block(input), { startImmediately: true })
+          yield* Deferred.succeed(blocking, undefined)
+          return yield* Fiber.join(waiting)
+        }),
+    },
     (input) =>
       Effect.sync(() => notices.push(input)).pipe(
         Effect.andThen(Deferred.succeed(notified, undefined)),
@@ -133,6 +142,21 @@ describe("execute timeout and background", () => {
       const result = yield* h.run(context("ses_fast"), script(20), { timeout: 1000 })
       expect(result.metadata?.jobID).toBeUndefined()
       expect(result.content).toEqual([{ type: "text", text: "done" }])
+    }),
+  )
+
+  it.live("a quiet session cancel interrupts a running foreground script instead of hanging", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const sessionID = Session.ID.make("ses_cancel")
+      const fiber = yield* h.run(context(sessionID), script(60_000)).pipe(Effect.forkDetach)
+      yield* Deferred.await(h.blocking)
+      const cancelled = yield* h.jobs.cancelSession(sessionID, { quiet: true })
+      expect(cancelled.map((job) => job.status)).toEqual(["cancelled"])
+      // A stop closes the job's scope, which interrupts its run before it reports a result. The blocked call must
+      // treat the cancelled job as an interruption, not wait for a result that will never arrive.
+      const exit = Option.getOrThrow(yield* Fiber.await(fiber).pipe(Effect.timeoutOption("2 seconds")))
+      expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true)
     }),
   )
 

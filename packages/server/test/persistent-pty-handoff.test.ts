@@ -10,7 +10,11 @@ const handoff = { directory: "/tmp/pty", instanceID: "instance", ticket: "next",
 const make = (
   pty: () => Effect.Effect<typeof handoff | null, PersistentPty.UnavailableError>,
   signal: ServerHandoff.Interface,
-  options: { readonly timeout?: Duration.Input | null; readonly prepare?: () => Effect.Effect<unknown> } = {},
+  options: {
+    readonly timeout?: Duration.Input | null
+    readonly prepare?: () => Effect.Effect<unknown>
+    readonly discard?: () => Effect.Effect<void>
+  } = {},
 ) =>
   makePersistentPtyHandoff({
     pty: { handoff: pty },
@@ -55,6 +59,45 @@ describe("persistent PTY handoff endpoint", () => {
     }),
   )
 
+  it.effect("discards the scripts a failed handoff saved before clearing the signal", () =>
+    Effect.gen(function* () {
+      const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })
+      const order: string[] = []
+      const endpoint = yield* make(
+        () => Effect.fail(new PersistentPty.UnavailableError({ message: "daemon gone" })),
+        signal,
+        {
+          prepare: () => Effect.sync(() => void order.push("prepare")),
+          discard: () =>
+            Effect.sync(() => {
+              order.push("discard")
+              // Saved runs are cancelled while the signal still says the next server is coming; only then is it cleared.
+              expect(signal.active()).toBe(true)
+            }),
+        },
+      )
+
+      expect(Exit.isFailure(yield* Effect.exit(endpoint.handoff))).toBe(true)
+      expect(order).toEqual(["prepare", "discard"])
+      expect(signal.active()).toBe(false)
+    }),
+  )
+
+  it.effect("keeps the scripts a successful handoff saved", () =>
+    Effect.gen(function* () {
+      const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })
+      let discarded = false
+      const endpoint = yield* make(() => Effect.succeed(handoff), signal, {
+        prepare: () => Effect.void,
+        discard: () => Effect.sync(() => void (discarded = true)),
+      })
+
+      expect(yield* endpoint.handoff).toEqual({ handoff })
+      expect(discarded).toBe(false)
+      expect(signal.active()).toBe(true)
+    }),
+  )
+
   it.live("caps the daemon handoff and clears the signal when it takes too long", () =>
     Effect.gen(function* () {
       const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })
@@ -77,6 +120,31 @@ describe("persistent PTY handoff endpoint", () => {
       const uncapped = yield* make(slow, signal, { timeout: null })
       expect(yield* uncapped.handoff).toEqual({ handoff })
       expect(signal.active()).toBe(true)
+    }),
+  )
+
+  it.live("leaves a slow daemon handoff uncapped when Code Mode prepared no scripts", () =>
+    Effect.gen(function* () {
+      const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })
+      const slow = () => Effect.sleep(Duration.millis(20)).pipe(Effect.as(handoff))
+      const uncapped = yield* make(slow, signal, { prepare: () => Effect.succeed(false) })
+      expect(yield* uncapped.handoff).toEqual({ handoff })
+      expect(signal.active()).toBe(true)
+
+      // A hook that reports nothing is treated the same as no hook.
+      const silent = yield* make(slow, signal, { prepare: () => Effect.void })
+      expect(yield* silent.handoff).toEqual({ handoff })
+    }),
+  )
+
+  it.live("caps the daemon handoff by default when Code Mode prepared scripts", () =>
+    Effect.gen(function* () {
+      const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })
+      const endpoint = yield* make(() => Effect.never, signal, { prepare: () => Effect.succeed(true) })
+      const exit = yield* Effect.exit(endpoint.handoff)
+      expect(Exit.isFailure(exit)).toBe(true)
+      if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("handoff preparation timed out")
+      expect(signal.active()).toBe(false)
     }),
   )
 
@@ -104,6 +172,22 @@ describe("persistent PTY handoff endpoint", () => {
       expect(yield* Fiber.join(second)).toEqual({ handoff })
       expect(calls).toBe(1)
       expect(signal.active()).toBe(true)
+    }),
+  )
+
+  it.effect("shutdown cancels the scripts a handoff saved when the client falls back", () =>
+    Effect.gen(function* () {
+      const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })
+      let discarded = 0
+      const endpoint = yield* make(() => Effect.succeed(handoff), signal, {
+        prepare: () => Effect.void,
+        discard: () => Effect.sync(() => void (discarded += 1)),
+      })
+
+      expect(yield* endpoint.handoff).toEqual({ handoff })
+      yield* endpoint.shutdown
+      expect(discarded).toBe(1)
+      expect(signal.active()).toBe(false)
     }),
   )
 

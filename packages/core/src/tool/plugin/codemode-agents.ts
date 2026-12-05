@@ -31,6 +31,10 @@ export const OUTPUT_TOOL = CodeModeAgents.OUTPUT_TOOL
 
 const DEFAULT_AGENT = "general"
 const LLM_ATTEMPTS = 3
+/** Rounds a resumed agent() wait allows its child to consume its own script notices before giving up. */
+const BACKGROUND_ROUNDS = 100
+/** How long to wait for a settled script to admit its notice before checking the child again. */
+const BACKGROUND_POLL = 10
 
 export const SkillDescription =
   "Read before writing a Code Mode script that calls agent(), agent.start() or llm(): the full API, schemas, and patterns for fanning work out, verifying it and combining the results."
@@ -39,6 +43,8 @@ export const Plugin = {
   id: "opencode.tool.codemode-agents",
   effect: Effect.fn("CodeModeAgentsPlugin")(function* (ctx: Context) {
     if (!(yield* Flag.enabled("codemode_agents"))) return
+    // Only full Code Mode resumes a script as a background job that outlives its session's turn.
+    const fullCodemode = yield* Flag.enabled("full_codemode")
     const sessions = yield* Session.Service
     const agents = yield* Agent.Service
     const config = yield* Config.Service
@@ -114,10 +120,7 @@ export const Plugin = {
           yield* sessions
             .setMetadata({
               sessionID: childID,
-              metadata: {
-                ...(current.metadata ?? {}),
-                [CodeModeAgents.METADATA_KEY]: { childID, structured: false, closed: true },
-              },
+              metadata: CodeModeAgents.closedMetadata(childID, current.metadata),
             })
             .pipe(Effect.ignore)
         }
@@ -225,6 +228,49 @@ export const Plugin = {
       const retries = input.retries ?? 0
       const task = frame(input.prompt, output !== undefined)
 
+      // The child's own Code Mode scripts whose result arrives as a notice in its inbox. Shells, images and videos
+      // may deliberately outlive a subagent's turn; a script is the work the child was started to finish.
+      const childScripts = jobs.pendingBackground.pipe(
+        Effect.map((items) =>
+          items.filter((item) => item.recovery.kind === "codemode" && item.recovery.sessionID === childID),
+        ),
+      )
+
+      // A resumed child can end its turn while its own resumed script is still running. The script's notice is a later
+      // turn that wakes the child, so wait for it and resume the child again before reading its reply. Closing the
+      // child here would cancel the script it is still waiting on and report the interim text as the result.
+      const awaitScripts = Effect.fnUntraced(function* (): Effect.fn.Return<unknown> {
+        for (let round = 0; round < BACKGROUND_ROUNDS; round++) {
+          const scripts = yield* childScripts
+          const running = scripts.filter((item) => item.status === "running")
+          if (running.length > 0) {
+            yield* Effect.forEach(running, (item) => jobs.wait({ id: item.id }), { discard: true })
+            continue
+          }
+          // A settled script admits its notice before it acknowledges its outbox row. Wait for the row, so the resume
+          // below cannot run before the notice is in the child's inbox.
+          if (scripts.length > 0) {
+            yield* Effect.sleep(BACKGROUND_POLL)
+            continue
+          }
+          const pending = yield* sessions.inbox(childID).pipe(Effect.orElseSucceed(() => []))
+          if (pending.some((item) => item.type === "synthetic")) {
+            const resumed = yield* Effect.result(
+              sessions.resume(childID).pipe(Effect.catchTag("Session.ClosedError", () => Effect.void)),
+            )
+            if (Result.isFailure(resumed)) return resumed.failure
+            continue
+          }
+          // The notice's wake may already have started the child's next turn, which promotes the notice and leaves
+          // neither row while it still runs. Wait for that turn before reading the reply.
+          yield* sessions.wait(childID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+          const settled = yield* childScripts
+          const notices = yield* sessions.inbox(childID).pipe(Effect.orElseSucceed(() => []))
+          if (settled.length === 0 && !notices.some((item) => item.type === "synthetic")) return undefined
+        }
+        return undefined
+      })
+
       // Counts what the child's durable history already recorded, so a retry after a resume does not start over.
       // Every attempt sends exactly one task prompt, so this is also the total attempt budget for errors and
       // schema misses alike.
@@ -272,9 +318,11 @@ export const Plugin = {
           const resumed = yield* Effect.result(
             sessions.resume(childID).pipe(Effect.catchTag("Session.ClosedError", () => Effect.void)),
           )
+          const background = fullCodemode ? yield* awaitScripts() : undefined
           const [last] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "assistant" })
           if (last?.type === "assistant" && last.error !== undefined) return yield* failed(callError(last.error))
           if (Result.isFailure(resumed)) return yield* Effect.fail(resumed.failure)
+          if (background !== undefined) return yield* Effect.fail(background)
           if (output === undefined) return SubagentCompletion.text(last)
           const recorded = yield* recordedOutput(childID, output)
           if (recorded !== undefined) return recorded.value

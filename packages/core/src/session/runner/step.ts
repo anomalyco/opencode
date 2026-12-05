@@ -49,10 +49,8 @@ interface Input {
   readonly interruption?: () => "user" | "shutdown" | undefined
   /** Records that the step is about to stop the execution itself, so it settles as that stop rather than teardown. */
   readonly stopReason?: (reason: "user") => Effect.Effect<void>
-  /** Whether the process daemon has issued a handoff ticket (see `PersistentPty.handoffPrepared`). */
+  /** Whether a daemon ticket or, with `full_codemode`, a Code Mode handoff is in flight. */
   readonly handoffPrepared?: () => boolean
-  /** Whether `full_codemode` is on and a Code Mode handoff is in flight (see `ServerHandoff`). */
-  readonly codeModeHandoffPrepared?: () => boolean
   readonly sessionID: SessionSchema.ID
   readonly assistantMessageID: SessionMessage.ID
   readonly agent: Agent.ID
@@ -128,9 +126,9 @@ export const make = Effect.gen(function* () {
         Effect.flatMap((settled) => (Option.isSome(settled) ? Effect.void : interruptTools)),
       )
     })
-    // The daemon ticket, or with full_codemode a planned Code Mode handoff that issued no ticket: either leaves the
+    // A daemon ticket, or with full_codemode a planned Code Mode handoff that issued no ticket: either leaves the
     // interrupted step as a crash would for the next server to settle.
-    const handingOff = () => input.handoffPrepared?.() === true || input.codeModeHandoffPrepared?.() === true
+    const handingOff = () => input.handoffPrepared?.() === true
     const executeTool = (call: ToolCall, cancel: Cancel) => {
       if (input.prepared.request.toolChoice?.type === "none")
         return new Tool.Error({ message: "Tools are disabled after the maximum agent steps" })
@@ -141,7 +139,6 @@ export const make = Effect.gen(function* () {
         call,
         progress: (update) => publisher.progress(call.id, update),
         cancel: cancel.effect,
-        handoff: () => input.interruption?.() !== "user" && handingOff(),
       })
     }
 
@@ -202,14 +199,20 @@ export const make = Effect.gen(function* () {
         if (streamInterrupted) yield* stopTools
         const fibers = toolRuns.map((run) => run.fiber)
         // Waiting for every tool hides a failure behind a sibling that keeps running, so a decline would leave the
-        // step waiting for that sibling instead of stopping it. Watch for the first failure and stop the rest.
+        // step waiting for that sibling instead of stopping it. Watch for the first failure and stop the rest. During a
+        // handoff an interrupt-only exit is not a failure: a tool that already saved its work ends that way, and
+        // stopping its siblings would take them down mid-save. Outside one, it fails the step as it always has.
         const firstFailure =
           fibers.length === 0
             ? Effect.never
             : Effect.raceAll(
                 fibers.map((fiber) =>
                   Fiber.await(fiber).pipe(
-                    Effect.flatMap((exit) => (Exit.isFailure(exit) ? Effect.void : Effect.never)),
+                    Effect.flatMap((exit) =>
+                      Exit.isFailure(exit) && !(handingOff() && Cause.hasInterruptsOnly(exit.cause))
+                        ? Effect.void
+                        : Effect.never,
+                    ),
                   ),
                 ),
               )

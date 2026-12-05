@@ -58,6 +58,10 @@ export type CallResult =
   | { readonly status: "failure"; readonly error: unknown }
   | { readonly status: "interrupted" }
 
+/** An interrupt is a call being stopped; anything else is a failure. */
+const causeResult = (cause: Cause.Cause<unknown>): CallResult =>
+  Cause.hasInterruptsOnly(cause) ? { status: "interrupted" } : { status: "failure", error: Cause.squash(cause) }
+
 /** Hooks around every call the program makes into the host. A failing `before` denies the call. */
 export type Hooks<R = never> = {
   readonly "tool.before"?: ((call: ToolInvocation) => Effect.Effect<void, unknown, R>) | undefined
@@ -82,8 +86,7 @@ export const hooked = <Call, A, R>(
       : Effect.onExit(run, (exit) => {
           if (detaching?.()) return Effect.void
           if (Exit.isSuccess(exit)) return after(call, { status: "success", value: exit.value })
-          if (Cause.hasInterruptsOnly(exit.cause)) return after(call, { status: "interrupted" })
-          return after(call, { status: "failure", error: Cause.squash(exit.cause) })
+          return after(call, causeResult(exit.cause))
         })
   return before === undefined ? observed : Effect.andThen(before(call), observed)
 }
@@ -784,8 +787,7 @@ export const globals = <R>(
                 ? started
                 : Effect.onError(started, (cause) => {
                     invocations.delete(key)
-                    if (Cause.hasInterruptsOnly(cause)) return after(invocation, { status: "interrupted" })
-                    return after(invocation, { status: "failure", error: Cause.squash(cause) })
+                    return after(invocation, causeResult(cause))
                   })
             return yield* before === undefined ? observed : Effect.andThen(before(invocation), observed)
           }),
@@ -823,8 +825,7 @@ export const globals = <R>(
               if (call.suspending()) return Effect.void
               invocations.delete(key)
               if (Exit.isSuccess(exit)) return after(invocation, { status: "success", value: exit.value })
-              if (Cause.hasInterruptsOnly(exit.cause)) return after(invocation, { status: "interrupted" })
-              return after(invocation, { status: "failure", error: Cause.squash(exit.cause) })
+              return after(invocation, causeResult(exit.cause))
             }),
           ),
         )

@@ -82,7 +82,7 @@ const fetch = (input: string | URL, given: Init = {}) =>
       })
       const location = response.headers.get("location")
       if (!redirectStatuses.has(response.status) || location === null)
-        return new Extension.StreamingResponse(response, redirects > 0)
+        return watchedResponse(response, redirects > 0, execution.runID, execution.signal)
       yield* Effect.tryPromise({ try: async () => response.body?.cancel(), catch: (error) => error })
       if (redirects >= MAX_REDIRECTS)
         return yield* Effect.fail(new Error(`Too many redirects (more than ${MAX_REDIRECTS})`))
@@ -140,7 +140,7 @@ const fetchOpencode = (url: string, init: Init) =>
         signal: execution.signal,
       }),
     )
-    return new Extension.StreamingResponse(response, false)
+    return watchedResponse(response, false, execution.runID, execution.signal)
   })
 
 // The request a browser sends after a redirect: 303, and 301/302 after a POST, become a GET without a body, and
@@ -162,6 +162,93 @@ const redirected = (request: Init, status: number, from: string, to: URL): Init 
   }
 }
 
+/** A response whose `response` is watched only when psychoscript reads it, after the Effect that fetched it ended. */
+const watchedResponse = (response: Response, redirected: boolean, runID: string | undefined, signal: AbortSignal) => {
+  const result = new Extension.StreamingResponse(response, redirected)
+  Object.defineProperty(result, "response", {
+    configurable: true,
+    get: () => watch(runID, response, signal),
+  })
+  return result
+}
+
+/**
+ * A fetch response's body is live host state that a snapshot cannot keep: psychoscript saves the response's methods
+ * as lost. A response the program still holds is given as a proxy, so `suspend` can tell it apart from one the
+ * program dropped, whose body may still be alive in the host.
+ */
+const liveResponses = new Map<string, Set<WeakRef<Response>>>()
+// The body methods read the whole body, which may leave its stream locked in some Bun versions.
+const fullyRead = new WeakSet<Response>()
+const targets = new WeakMap<Response, Response>()
+
+const liveBody = (response: Response) => {
+  const target = targets.get(response) ?? response
+  const body = target.body
+  return body !== null && !fullyRead.has(target) && (!target.bodyUsed || body.locked)
+}
+
+const handler = (target: Response, runID: string, signal: AbortSignal): ProxyHandler<Response> => ({
+  get(_, key) {
+    if (key === "clone")
+      return () => {
+        const copy = target.clone()
+        // Bun's fetch and undici name Response differently; the object a clone gives is the same shape.
+        return watch(runID, copy as Response, signal)
+      }
+    if (key === "text" || key === "json" || key === "bytes" || key === "arrayBuffer") fullyRead.add(target)
+    const value = (target as unknown as Record<PropertyKey, unknown>)[key]
+    return typeof value === "function" ? value.bind(target) : value
+  },
+})
+
+/** A response that remembers each clone, so one the program keeps is tracked too. */
+const watch = (runID: string | undefined, response: Response, signal: AbortSignal) => {
+  if (runID === undefined || signal.aborted || !liveBody(response)) return response
+  const watched: Response = new Proxy(response, handler(response, runID, signal))
+  targets.set(watched, response)
+  const known = liveResponses.get(runID)
+  const tracked = known ?? new Set<WeakRef<Response>>()
+  if (known === undefined) {
+    liveResponses.set(runID, tracked)
+    // The run ended: a resume in this process tracks its own responses.
+    signal.addEventListener(
+      "abort",
+      () => {
+        if (liveResponses.get(runID) === tracked) liveResponses.delete(runID)
+      },
+      { once: true },
+    )
+  }
+  tracked.add(new WeakRef(watched))
+  return watched
+}
+
+/** Whether any run still watches a response whose body can deliver data, whether or not the script still holds it. */
+export const hasWatchedResponse = () => {
+  for (const tracked of liveResponses.values()) {
+    for (const ref of tracked) {
+      const response = ref.deref()
+      if (response !== undefined && liveBody(response)) return true
+    }
+  }
+  return false
+}
+
+/** Whether a run holds a fetch response whose body can still deliver data, which a snapshot cannot keep. */
+export const holdsLiveResponse = (runID: string) => {
+  const tracked = liveResponses.get(runID)
+  if (tracked === undefined) return false
+  const holding = new Set<WeakRef<Response>>()
+  for (const ref of tracked) {
+    const response = ref.deref()
+    if (response !== undefined && liveBody(response)) holding.add(ref)
+  }
+  if (holding.size === 0) liveResponses.delete(runID)
+  else liveResponses.set(runID, holding)
+  return holding.size > 0
+}
+
 export const extension = Extension.make({
   name: "fetch",
   globals: {
@@ -174,7 +261,7 @@ export const extension = Extension.make({
         // fetch only accepts a string method, and a request with anything else may be a write it would reject. Never
         // treat one as a read: the suspend would abort it and a resume would send it again.
         if (isRecord(init) && init.method !== undefined && typeof init.method !== "string") return false
-        const { method } = display(args)
+        const method = isRecord(init) && typeof init.method === "string" ? init.method.toUpperCase() : "GET"
         return method === "GET" || method === "HEAD"
       },
       takesFunctions: true,
