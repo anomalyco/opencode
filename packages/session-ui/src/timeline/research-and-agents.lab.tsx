@@ -357,7 +357,15 @@ const CompleteAgentWorkflow = {
           },
         ),
         labTool("tool_family_todo", "todowrite", "completed", { todos: [{ content: "Hidden", status: "pending" }] }),
-        labTool("tool_family_question", "question", "completed", questions, { metadata: { answers: [["Yes"]] } }),
+        labTool(
+          "tool_family_question",
+          "question",
+          "completed",
+          {
+            questions: [{ header: "Stability", question: "Keep it stable?\nThe release depends on it.", options: [] }],
+          },
+          { metadata: { answers: [["Yes"]] } },
+        ),
         labTool("tool_family_skill", "skill", "completed", { name: "stability" }),
         labTool("tool_family_custom", "custom_mcp_tool", "completed", { target: "timeline" }),
       ])}
