@@ -7,7 +7,8 @@ import { AntigravityCatalog } from "./catalog.js"
 /**
  * One CLI runs for the plugin, started on first use, and each OpenCode session gets its own CLI
  * conversation so sessions never continue each other's. A request outside a session, such as a
- * title, runs in a throwaway conversation. When the CLI dies, the next turn starts a new one.
+ * title, runs in a throwaway conversation. When the CLI dies, the next turn starts a new one, which
+ * resumes the session's conversation.
  */
 export interface Interface {
   readonly groups: () => readonly AntigravityCatalog.Group[]
@@ -17,8 +18,21 @@ export interface Interface {
     onUpdate: (update: AntigravityACP.Update) => void,
     signal: AbortSignal,
   ) => Promise<AntigravityACP.Turn>
+  /**
+   * Cancels the session's running turn so OpenCode can deliver a steer at the next step boundary.
+   * The CLI keeps the conversation, so the steer continues it. Text that is the running turn's own
+   * prompt is not a steer: its admission can be seen after the turn started.
+   */
+  readonly steer: (sessionID: string, text: string) => Promise<void>
   readonly remove: (sessionID: string) => Promise<void>
   readonly close: () => Promise<void>
+}
+
+/** Remembers each OpenCode session's CLI conversation, so a restarted CLI can resume it. */
+export interface Store {
+  readonly get: (sessionID: string) => Promise<string | undefined>
+  readonly set: (sessionID: string, conversationID: string) => Promise<void>
+  readonly remove: (sessionID: string) => Promise<void>
 }
 
 export interface Request {
@@ -48,6 +62,8 @@ export interface PermissionCheck {
 export interface Connection {
   readonly closed: Promise<void>
   readonly newSession: (cwd: string) => Promise<AntigravityACP.Session>
+  readonly resume: (sessionId: string, cwd: string) => Promise<AntigravityACP.Session>
+  readonly cancel: (sessionId: string) => Promise<void>
   readonly setModel: (sessionId: string, modelId: string) => Promise<void>
   readonly closeSession: (sessionId: string) => Promise<void>
   readonly prompt: (
@@ -69,6 +85,7 @@ export interface Options {
   readonly assert?: (check: PermissionCheck) => Promise<boolean>
   /** Called when the CLI reports a model list that differs from the one known so far. */
   readonly onModels?: (groups: readonly AntigravityCatalog.Group[]) => void
+  readonly store?: Store
   readonly connect?: (options: AntigravityACP.Options) => Promise<Connection>
 }
 
@@ -77,6 +94,8 @@ interface Conversation {
   slug: string | undefined
   /** The turns of one OpenCode session run one after another. */
   queue: Promise<unknown>
+  /** The prompt of the turn now running, if one is. */
+  running: string | undefined
 }
 
 interface Owner {
@@ -120,8 +139,10 @@ export const make = (options: Options): Interface => {
     return started
   }
 
-  const open = async (connection: Connection) => {
-    const session = await connection.newSession(options.directory)
+  const open = async (connection: Connection, saved?: string) => {
+    const session = saved
+      ? await connection.resume(saved, options.directory).catch(() => connection.newSession(options.directory))
+      : await connection.newSession(options.directory)
     const reported = AntigravityCatalog.group(session.models)
     if (reported.length > 0 && !same(reported, groups)) {
       groups = reported
@@ -136,13 +157,13 @@ export const make = (options: Options): Interface => {
   const conversation = (connection: Connection, sessionID: string) => {
     const existing = conversations.get(sessionID)
     if (existing) return existing
-    const opened = open(connection).then(
-      (session): Conversation => ({
-        sessionId: session.sessionId,
-        slug: session.currentModel,
-        queue: Promise.resolve(),
-      }),
-    )
+    // The CLI keeps its conversations on disk, so one from before a restart is resumed with its context.
+    const opened = (async (): Promise<Conversation> => {
+      const saved = await options.store?.get(sessionID).catch(() => undefined)
+      const session = await open(connection, saved)
+      if (session.sessionId !== saved) await options.store?.set(sessionID, session.sessionId).catch(() => {})
+      return { sessionId: session.sessionId, slug: session.currentModel, queue: Promise.resolve(), running: undefined }
+    })()
     conversations.set(sessionID, opened)
     opened.catch(() => {
       if (conversations.get(sessionID) === opened) conversations.delete(sessionID)
@@ -183,6 +204,7 @@ export const make = (options: Options): Interface => {
           sessionId: session.sessionId,
           slug: session.currentModel,
           queue: Promise.resolve(),
+          running: undefined,
         }
         try {
           return await turn(connection, chat, request, onUpdate, signal)
@@ -191,14 +213,26 @@ export const make = (options: Options): Interface => {
         }
       }
       const chat = await conversation(connection, sessionID)
-      const result = chat.queue.then(() => {
+      const result = chat.queue.then(async () => {
         owners.set(chat.sessionId, { sessionID, agent: request.agent })
-        return turn(connection, chat, request, onUpdate, signal)
+        chat.running = textOf(request.prompt)
+        try {
+          return await turn(connection, chat, request, onUpdate, signal)
+        } finally {
+          chat.running = undefined
+        }
       })
       chat.queue = result.catch(() => {})
       return result
     },
+    steer: async (sessionID, text) => {
+      const chat = await conversations.get(sessionID)?.catch(() => undefined)
+      if (chat?.running === undefined || chat.running === text.trim()) return
+      const connection = await client?.catch(() => undefined)
+      await connection?.cancel(chat.sessionId).catch(() => {})
+    },
     remove: async (sessionID) => {
+      await options.store?.remove(sessionID).catch(() => {})
       const existing = conversations.get(sessionID)
       if (!existing) return
       conversations.delete(sessionID)
@@ -263,6 +297,13 @@ function commandOf(input: unknown) {
   if (typeof command === "string" && command.length > 0) return command
   if (Array.isArray(command) && command.every((part) => typeof part === "string")) return command.join(" ")
   return undefined
+}
+
+function textOf(prompt: readonly AntigravityACP.PromptPart[]) {
+  return prompt
+    .flatMap((part) => (part.kind === "text" ? [part.text] : []))
+    .join("\n")
+    .trim()
 }
 
 function same(left: readonly AntigravityCatalog.Group[], right: readonly AntigravityCatalog.Group[]) {

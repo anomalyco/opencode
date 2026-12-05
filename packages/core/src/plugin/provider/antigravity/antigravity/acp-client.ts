@@ -12,15 +12,7 @@ import { spawn } from "node:child_process"
 import type { ChildProcess } from "node:child_process"
 import { Readable, Writable } from "node:stream"
 import { Schema } from "effect"
-import {
-  Failed,
-  type AgentInfo,
-  type Options,
-  type PromptPart,
-  type Session,
-  type Turn,
-  type Update,
-} from "./acp.js"
+import { Failed, type AgentInfo, type Options, type PromptPart, type Session, type Turn, type Update } from "./acp.js"
 
 // The CLI answers `session/new` and `session/resume` with the session and the models it may use.
 const SessionPayload = Schema.Struct({
@@ -121,6 +113,11 @@ export class Client {
     await this.connection.closeSession({ sessionId })
   }
 
+  /** Ends the running turn, which then answers with the "cancelled" stop reason. */
+  async cancel(sessionId: string): Promise<void> {
+    await this.connection.cancel({ sessionId })
+  }
+
   async prompt(
     sessionId: string,
     prompt: readonly PromptPart[],
@@ -185,6 +182,8 @@ function spawnCLI(options: Options): Promise<ChildProcess> {
   return new Promise<ChildProcess>((resolve, reject) => {
     const proc = spawn(options.command ?? "agy", options.args ?? ["acp"], {
       stdio: ["pipe", "pipe", "pipe"],
+      // On Windows the CLI would otherwise open a console window, and closing it ends every session.
+      windowsHide: true,
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     })
     let started = false

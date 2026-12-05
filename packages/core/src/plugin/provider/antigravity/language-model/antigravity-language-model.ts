@@ -102,19 +102,24 @@ export class Model implements LanguageModelV3 {
 /**
  * The host's system prompt is not forwarded: it describes OpenCode's tools, which the agent does
  * not have, and the agent reads the project's instruction files itself.
+ *
+ * Every user message since the agent last replied is sent, so steers delivered together all reach it.
  */
 export function readPrompt(options: LanguageModelV3CallOptions): AntigravityACP.PromptPart[] {
-  for (let index = options.prompt.length - 1; index >= 0; index -= 1) {
-    const message = options.prompt[index]
-    if (message.role !== "user") continue
-    const parts = message.content.flatMap((part): AntigravityACP.PromptPart[] => {
-      if (part.type === "text") return part.text.length > 0 ? [{ kind: "text", text: part.text }] : []
-      if (part.type === "file" && part.mediaType.startsWith("image/")) return [imagePart(part.data, part.mediaType)]
-      return []
-    })
-    if (parts.length > 0) return parts
-  }
-  return [{ kind: "text", text: "[continue]" }]
+  const replied = options.prompt.findLastIndex((message) => message.role === "assistant")
+  const fresh = options.prompt.slice(replied + 1).flatMap(userParts)
+  if (fresh.length > 0) return fresh
+  const last = options.prompt.findLast((message) => userParts(message).length > 0)
+  return last ? userParts(last) : [{ kind: "text", text: "[continue]" }]
+}
+
+function userParts(message: LanguageModelV3CallOptions["prompt"][number]): AntigravityACP.PromptPart[] {
+  if (message.role !== "user") return []
+  return message.content.flatMap((part): AntigravityACP.PromptPart[] => {
+    if (part.type === "text") return part.text.length > 0 ? [{ kind: "text", text: part.text }] : []
+    if (part.type === "file" && part.mediaType.startsWith("image/")) return [imagePart(part.data, part.mediaType)]
+    return []
+  })
 }
 
 /** The agent takes images as base64 data, so a link it cannot fetch is passed on as text. */
@@ -201,10 +206,14 @@ export function makeRenderer(): Renderer {
   }
 }
 
-/** A turn cut off by its budget, or refused, must not look like a normal finish. */
+/**
+ * A turn cut off by its budget, or refused, must not look like a normal finish. A cancelled turn
+ * that gets here was cancelled for a steer, which OpenCode delivers once the step ends normally; a
+ * turn the user stopped fails through its abort signal instead.
+ */
 export function finishReason(stopReason: string): LanguageModelV3FinishReason {
   const unified =
-    stopReason === "end_turn"
+    stopReason === "end_turn" || stopReason === "cancelled"
       ? "stop"
       : stopReason === "max_tokens" || stopReason === "max_turn_requests"
         ? "length"

@@ -36,7 +36,9 @@ The agent calls the model, and OpenCode does everything else.
 - When the agent asks for permission, OpenCode checks the request against your permission rules for the current agent
   and asks you when a rule says to. Edits map to `edit`, shell commands to `bash`, reads to `read`.
 - Each OpenCode session has its own Antigravity conversation, and the model and effort level you pick are used for
-  each turn.
+  each turn. The conversation is resumed with its context after the CLI or the server restarts.
+- A message you send while the agent is working stops its turn, including a command it is running, and the agent
+  continues the same conversation with your message.
 - Your Antigravity settings are not loaded into OpenCode.
 
 ## Cost

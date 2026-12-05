@@ -74,9 +74,16 @@ from a request outside a session.
 
 ## Prompts
 
-Each turn sends the agent the latest user message: its text and its images. Images go as ACP image content when the
+Each turn sends the agent the user messages since its last reply: their text and their images. Images go as ACP image content when the
 agent says it accepts them, and as a note that one was attached otherwise. A linked image the agent cannot fetch is sent
 as its link.
+
+The CLI's conversation id is stored per OpenCode session, so after the CLI or the server restarts the next turn
+resumes the conversation with `session/resume`, and starts a new one when the CLI no longer has it.
+
+A turn has no step boundary OpenCode can see, since the agent runs its own tools. When a steer is admitted while a turn
+runs, the provider sends `session/cancel`; the turn ends with the `cancelled` stop reason, reported as a normal stop,
+and OpenCode delivers the steer as the next turn of the same conversation. A command the agent was running is stopped.
 
 ## Cost
 
@@ -90,7 +97,7 @@ agent sends no count, the context reads as empty rather than inflated.
 
 - The agent's tool calls are provider executed. OpenCode's permission rules gate only what the agent asks permission
   for, and the CLI's own permission settings decide what it asks about.
-- The agent cannot be steered mid-turn.
+- A steer stops the agent's turn rather than joining it, so the agent cannot take a message without stopping.
 - The provider is skipped where OpenCode cannot start local programs, such as remote workspaces.
 
 ## Shipping

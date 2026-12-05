@@ -37,6 +37,14 @@ export const make = define({
             yield* ctx.provider.reload()
           }).pipe(Effect.catchCause((cause) => Effect.logWarning("Antigravity: could not update the models", cause))),
         ),
+      store: {
+        get: (sessionID) =>
+          run(ctx.storage.get(conversationKey(sessionID))).then((saved) =>
+            typeof saved === "string" ? saved : undefined,
+          ),
+        set: (sessionID, conversationID) => run(ctx.storage.set(conversationKey(sessionID), conversationID)),
+        remove: (sessionID) => run(ctx.storage.remove(conversationKey(sessionID))),
+      },
     })
     yield* Effect.addFinalizer(() => Effect.promise(() => session.close()))
 
@@ -45,6 +53,15 @@ export const make = define({
     yield* AntigravitySessionHooks.register(ctx)
     yield* ctx.event.subscribe({ types: ["session.deleted"] }).pipe(
       Stream.runForEach((event) => Effect.promise(() => session.remove(event.data.sessionID))),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    // The agent runs its own tools, so a turn has no step boundary where OpenCode could deliver a steer.
+    yield* ctx.event.subscribe({ types: ["session.inbox.enqueued"] }).pipe(
+      Stream.runForEach((event) => {
+        const item = event.data.item
+        if (item.type !== "user" || item.delivery !== "steer") return Effect.void
+        return Effect.promise(() => session.steer(event.data.sessionID, item.payload.text))
+      }),
       Effect.forkScoped({ startImmediately: true }),
     )
 
@@ -59,3 +76,5 @@ export const make = define({
 } satisfies PluginInternal.InternalPlugin)
 
 export const AntigravityPlugin = make
+
+const conversationKey = (sessionID: string) => `sessions/${sessionID}`

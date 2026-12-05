@@ -147,7 +147,7 @@ describe("AntigravityCatalog", () => {
       expect(unified("max_tokens")).toBe("length")
       expect(unified("max_turn_requests")).toBe("length")
       expect(unified("refusal")).toBe("content-filter")
-      expect(unified("cancelled")).toBe("other")
+      expect(unified("cancelled")).toBe("stop")
       expect(AntigravityLanguageModel.finishReason("max_tokens").raw).toBe("max_tokens")
     }),
   )
@@ -199,6 +199,23 @@ describe("AntigravityCatalog", () => {
         prompt: [{ role: "user", content: [{ type: "text", text: "" }] }],
       })
       expect(empty).toEqual([{ kind: "text", text: "[continue]" }])
+    }),
+  )
+
+  it.effect("sends every user message since the agent's last reply", () =>
+    Effect.sync(() => {
+      const parts = AntigravityLanguageModel.readPrompt({
+        prompt: [
+          { role: "user", content: [{ type: "text", text: "run the tests" }] },
+          { role: "assistant", content: [{ type: "text", text: "running" }] },
+          { role: "user", content: [{ type: "text", text: "only the unit tests" }] },
+          { role: "user", content: [{ type: "text", text: "and skip e2e" }] },
+        ],
+      })
+      expect(parts).toEqual([
+        { kind: "text", text: "only the unit tests" },
+        { kind: "text", text: "and skip e2e" },
+      ])
     }),
   )
 
@@ -293,6 +310,18 @@ const fakeCLI = (
           models: models.map((model) => ({ slug: model.slug, name: model.name })),
           currentModel: "gemini-3.8-flash-high",
         }
+      },
+      resume: async (sessionId) => {
+        calls.push(`resume ${sessionId}`)
+        if (sessionId.startsWith("gone")) throw new Error("no such session")
+        return {
+          sessionId,
+          models: models.map((model) => ({ slug: model.slug, name: model.name })),
+          currentModel: "gemini-3.8-flash-high",
+        }
+      },
+      cancel: async (sessionId) => {
+        calls.push(`cancel ${sessionId}`)
       },
       setModel: async (sessionId, modelId) => {
         calls.push(`model ${sessionId} ${modelId}`)
@@ -421,6 +450,60 @@ describe("AntigravitySession", () => {
         { outcome: { outcome: "selected", optionId: "reject" } },
         { outcome: { outcome: "selected", optionId: "reject" } },
       ])
+    }),
+  )
+
+  it.effect("resumes a remembered conversation and remembers a new one", () =>
+    Effect.promise(async () => {
+      const saved = new Map([
+        ["ses_a", "old-a"],
+        ["ses_b", "gone-b"],
+      ])
+      const store: AntigravitySession.Store = {
+        get: async (sessionID) => saved.get(sessionID),
+        set: async (sessionID, id) => void saved.set(sessionID, id),
+        remove: async (sessionID) => void saved.delete(sessionID),
+      }
+      const { session, clis } = sessions({ store })
+      await session.run(turn("ses_a"), () => {}, signal)
+      await session.run(turn("ses_b"), () => {}, signal)
+      await session.run(turn("ses_c"), () => {}, signal)
+      expect(clis[0].calls).toEqual([
+        "resume old-a",
+        "prompt old-a",
+        "resume gone-b",
+        "new cli1-s1",
+        "prompt cli1-s1",
+        "new cli1-s2",
+        "prompt cli1-s2",
+      ])
+      expect([...saved]).toEqual([
+        ["ses_a", "old-a"],
+        ["ses_b", "cli1-s1"],
+        ["ses_c", "cli1-s2"],
+      ])
+      await session.remove("ses_a")
+      expect(saved.has("ses_a")).toBe(false)
+    }),
+  )
+
+  it.effect("cancels the running turn for a steer, but not for the turn's own prompt", () =>
+    Effect.promise(async () => {
+      let release!: () => void
+      const started = Promise.withResolvers<void>()
+      const { session, clis } = sessions({}, async () => {
+        started.resolve()
+        await new Promise<void>((resolve) => (release = resolve))
+      })
+      const running = session.run(turn("ses_a"), () => {}, signal)
+      await started.promise
+      await session.steer("ses_a", "hi")
+      await session.steer("ses_b", "elsewhere")
+      await session.steer("ses_a", "stop and do this instead")
+      release()
+      await running
+      await session.steer("ses_a", "after the turn")
+      expect(clis[0].calls).toEqual(["new cli1-s1", "prompt cli1-s1", "cancel cli1-s1"])
     }),
   )
 
