@@ -147,12 +147,20 @@ export const registrationFile = Effect.fnUntraced(function* () {
   return file
 })
 
-export const options = Effect.fnUntraced(function* (input: { readonly checkVersion?: boolean } = {}) {
+export const options = Effect.fnUntraced(function* (
+  input: { readonly checkVersion?: boolean; readonly port?: number } = {},
+) {
   return {
     file: yield* registrationFile(),
     version: input.checkVersion ? OPENCODE_VERSION : undefined,
     env: processEnv((yield* read()).env),
-    command: [...selfCommand(), "serve", "--service"],
+    command: [
+      ...selfCommand(),
+      "serve",
+      "--service",
+      // Only the spawned process gets the override; the user's saved port stays untouched.
+      ...(input.port === undefined ? [] : ["--port", String(input.port)]),
+    ],
   }
 })
 
