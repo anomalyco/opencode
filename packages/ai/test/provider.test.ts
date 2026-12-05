@@ -18,6 +18,7 @@ import { SystemOne } from "../src/protocols/system-one.js"
 import { XAIResponses } from "../src/protocols/xai-responses.js"
 import { Provider } from "../src/provider.js"
 import { AmazonBedrock } from "../src/providers/amazon-bedrock.js"
+import { Google } from "../src/providers/google.js"
 import { GoogleVertex } from "../src/providers/google-vertex.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { XAI } from "../src/providers/xai.js"
@@ -187,6 +188,20 @@ describe("cloud providers", () => {
         _tag: "InvalidRequest",
         message: "Amazon Bedrock Mantle SigV4 auth does not accept apiKey",
       })
+    }),
+  )
+
+  it.effect("reads Google's API key from the first set of its environment variables", () =>
+    Effect.gen(function* () {
+      const request = ai.request({ model: Google.google().model("gemini-3.5-flash"), prompt: "hi" })
+      const key = (env: Record<string, string>) =>
+        sent(ai.generate(request)).pipe(
+          withEnv(env),
+          Effect.map((calls) => calls[0]?.headers.get("x-goog-api-key")),
+        )
+      expect(yield* key({ GEMINI_API_KEY: "gemini", GOOGLE_API_KEY: "google" })).toBe("gemini")
+      expect(yield* key({ GOOGLE_API_KEY: "google" })).toBe("google")
+      expect(yield* key({ GOOGLE_GENERATIVE_AI_API_KEY: "generative", GEMINI_API_KEY: "gemini" })).toBe("generative")
     }),
   )
 
