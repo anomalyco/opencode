@@ -176,6 +176,7 @@ export const withVariant = (
         variant: id,
       }),
     )
+  const body = Provider.mergeOverlay(model.body, variant?.body)
   return Effect.succeed(
     variant
       ? {
@@ -186,11 +187,27 @@ export const withVariant = (
             Provider.modelSettings(variant.settings && Struct.omit(variant.settings, ["cache"])),
           ),
           headers: Provider.mergeHeaders(model.headers, variant.headers),
-          body: Provider.mergeOverlay(model.body, variant.body),
+          // Bedrock rejects adaptive fields such as `display` on disabled thinking, so don't inherit them from the model.
+          body:
+            model.package === "@opencode/ai/providers/amazon-bedrock" && isBedrockThinkingDisabled(body)
+              ? {
+                  ...body,
+                  additionalModelRequestFields: {
+                    ...body.additionalModelRequestFields,
+                    thinking: { type: "disabled" },
+                  },
+                }
+              : body,
         }
       : model,
   )
 }
+
+const isBedrockThinkingDisabled = Schema.is(
+  Schema.Struct({
+    additionalModelRequestFields: Schema.Struct({ thinking: Schema.Struct({ type: Schema.Literal("disabled") }) }),
+  }),
+)
 
 export interface Dependencies {
   readonly loadPackage?: (specifier: string) => Effect.Effect<ProviderPackage.Definition, Provider.LoadError>

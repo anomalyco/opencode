@@ -711,6 +711,31 @@ describe("ModelResolver", () => {
     }),
   )
 
+  it.effect("sends only the disabled type when the Bedrock none variant turns off adaptive thinking", () =>
+    Effect.gen(function* () {
+      const base = model(Provider.aisdk("@ai-sdk/amazon-bedrock"), {
+        modelID: "us.anthropic.claude-haiku-5-5",
+        settings: { reasoningConfig: { type: "adaptive", maxReasoningEffort: "medium", display: "summarized" } },
+      })
+      const catalog = Info.make({ ...base, variants: Variant.resolve(base, [{ type: "toggle" }, { type: "effort" }]) })
+      const none = yield* ModelResolver.withVariant(catalog, VariantID.make("none"))
+      const low = yield* ModelResolver.withVariant(catalog, VariantID.make("low"))
+
+      expect(none.body?.additionalModelRequestFields).toEqual({
+        thinking: { type: "disabled" },
+        output_config: { effort: "medium" },
+      })
+      expect(low.body?.additionalModelRequestFields).toEqual({
+        thinking: { type: "adaptive", display: "summarized" },
+        output_config: { effort: "low" },
+      })
+      expect(catalog.body?.additionalModelRequestFields).toEqual({
+        thinking: { type: "adaptive", display: "summarized" },
+        output_config: { effort: "medium" },
+      })
+    }),
+  )
+
   it.effect("overlays selected Anthropic variant settings", () =>
     Effect.gen(function* () {
       const catalog = model(Provider.aisdk("@ai-sdk/anthropic"), {
