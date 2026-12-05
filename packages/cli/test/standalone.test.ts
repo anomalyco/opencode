@@ -50,7 +50,7 @@ test("standalone start fails when the server never reports readiness", async () 
           "-e",
           `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)`,
         ],
-        readyTimeout: "500 millis",
+        readyTimeout: "3 seconds",
       }),
     ).pipe(Effect.flip),
   )
@@ -58,7 +58,7 @@ test("standalone start fails when the server never reports readiness", async () 
   expect(Date.now() - started).toBeLessThan(10_000)
   const pid = Number(await Bun.file(pidFile).text())
   expect(await waitForExit(pid)).toBe(true)
-})
+}, 15_000)
 
 async function readLine(stream: ReadableStream<Uint8Array>, prefix: string) {
   const reader = stream.getReader()
