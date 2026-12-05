@@ -307,6 +307,16 @@ export const settings: Setting[] = [
     keywords: ["footer hints", "keybind hints", "tab agents", "ctrl+p commands", "prompt"],
   },
   {
+    title: "Prompt footer",
+    category: "Input",
+    path: ["prompt", "footer"],
+    description: "Whether the status row under the prompt is shown",
+    default: "show",
+    values: ["show", "hide"],
+    labels: ["show", "hide"],
+    keywords: ["footer", "status line", "context usage", "directory", "ctrl+p commands", "prompt"],
+  },
+  {
     title: "Leader timeout",
     category: "Input",
     path: ["leader", "timeout"],
