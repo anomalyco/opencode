@@ -79,39 +79,31 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
     if !host.review().waiting.is_empty() {
         ask_known(host);
     }
-    thread_local! {
-        static ARMED_REFRESH: std::cell::RefCell<std::collections::HashMap<usize, (Instant, f64)>> =
-            std::cell::RefCell::new(std::collections::HashMap::new());
-    }
-    let pane_key = host.review() as *const crate::ReviewPane as usize;
     let now = Instant::now();
     let effect = match host.review().refresh {
         Refresh::Idle => {
-            ARMED_REFRESH.with(|m| { let mut map = m.borrow_mut(); if !map.is_empty() { map.remove(&pane_key); } });
+            host.review().wake_due.set(None);
             RefreshEffect::None
         }
         Refresh::Waiting(due) if now < due => {
             let delay = due - now;
             let clock = host.clock();
-            let already = ARMED_REFRESH.with(|m| {
-                let mut map = m.borrow_mut();
-                if let Some(&(armed_due, due_clock)) = map.get(&pane_key)
-                    && armed_due == due
-                    && due_clock > clock + 1e-3
-                    && due_clock - clock <= delay.as_secs_f64() + 0.5
-                {
-                    return true;
-                }
-                if map.len() >= 16 {
-                    map.retain(|_, (d, _)| *d > now);
-                }
-                map.insert(pane_key, (due, clock + delay.as_secs_f64()));
-                false
-            });
-            if already { RefreshEffect::None } else { RefreshEffect::WakeAfter(delay) }
+            let already = matches!(
+                host.review().wake_due.get(),
+                Some((armed_due, due_clock))
+                    if armed_due == due
+                        && due_clock > clock + 1e-3
+                        && due_clock - clock <= delay.as_secs_f64() + 0.5
+            );
+            if already {
+                RefreshEffect::None
+            } else {
+                host.review().wake_due.set(Some((due, clock + delay.as_secs_f64())));
+                RefreshEffect::WakeAfter(delay)
+            }
         }
         Refresh::Due | Refresh::Waiting(_) => {
-            ARMED_REFRESH.with(|m| { let mut map = m.borrow_mut(); if !map.is_empty() { map.remove(&pane_key); } });
+            host.review().wake_due.set(None);
             host.review_mut().refresh.step(RefreshEvent::Poll(now))
         }
     };

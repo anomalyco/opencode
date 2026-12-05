@@ -656,7 +656,7 @@ fn find_message_index(messages: &[Message], index_map: &mut Option<HashMap<Strin
     if let Some(next) = after.map(|a| a + 1) && messages.get(next).is_some_and(|o| o.id() == id) { return Some(next); }
     if let Some(map) = index_map.as_ref() { return map.get(id).copied(); }
     let tail_start = messages.len().saturating_sub(64);
-    if let Some(off) = messages[tail_start..].iter().rposition(|o| o.id() == id) { return Some(tail_start + off); }
+    if let Some(off) = messages[tail_start..].iter().position(|o| o.id() == id) { return Some(tail_start + off); }
     if tail_start == 0 { return None; }
     let mut map = HashMap::with_capacity(messages.len());
     for (i, m) in messages.iter().enumerate() { map.entry(m.id().to_owned()).or_insert(i); }

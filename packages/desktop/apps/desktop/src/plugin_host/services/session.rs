@@ -537,7 +537,7 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                     });
                 }
             }
-            resource_value(ctx, r)
+            resource_value(ctx, r, half.adopted_vm.get() == Some(ctx.vm_id()))
         })
     });
     let half = vmx.half.clone();

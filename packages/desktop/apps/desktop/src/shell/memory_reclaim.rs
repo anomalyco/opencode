@@ -247,16 +247,23 @@ fn sweep_all(s: &mut App, full_rest: bool) {
         s.kernel.slots.get(&crate::app::MATH).rest();
     }
 
-    if full_rest && has_rest_hooks {
-        scheduler.run_rest(s, &|id| all_kept_ids.contains(id));
-    }
+    let plugin_pruned = if full_rest {
+        if has_rest_hooks {
+            scheduler.run_rest(s, &|id| all_kept_ids.contains(id));
+        }
+        false
+    } else {
+        crate::plugin_host::PluginHostFeature::prune_caches(s, &|id| all_kept_ids.contains(id), false)
+    };
 
     #[cfg(not(target_arch = "wasm32"))]
     if full_rest {
         crate::purge_free_pages();
-    } else if removed_any || !review_gone.is_empty() || !files_gone.is_empty() {
+    } else if removed_any || !review_gone.is_empty() || !files_gone.is_empty() || plugin_pruned {
         crate::purge_free_pages_soft();
     }
+    #[cfg(target_arch = "wasm32")]
+    let _ = plugin_pruned;
 }
 
 fn sweep_current_server(s: &mut App, other_unreported: bool, full_rest: bool, is_initial: bool) -> (HashSet<String>, HashSet<String>, bool) {

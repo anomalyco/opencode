@@ -4,7 +4,7 @@
 //! never writes (see [`App::can_write`]) and skips delayed jobs (polls of a sign-in). The
 //! harness's realtime probes (`--harness-writes`) ask as a window does.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -36,6 +36,9 @@ pub struct Jobs {
     window_rx: Receiver<Apply>,
     /// FIFO overflow for window jobs snapshotted before execution so `later()` still lands next poll.
     window_pending: RefCell<VecDeque<Apply>>,
+    /// Window-scoped fairness toggle: when a window slice yields with pending items and skips
+    /// server jobs on this frame, the next live poll drains server jobs first to prevent starvation.
+    server_next: Cell<bool>,
 }
 
 impl Default for Jobs {
@@ -49,6 +52,7 @@ impl Default for Jobs {
             window_tx,
             window_rx,
             window_pending: RefCell::new(VecDeque::new()),
+            server_next: Cell::new(false),
             picker_reads: Default::default(),
         }
     }
@@ -117,7 +121,7 @@ impl App {
         matches!(*self.source, Source::Live { allow_send: true, .. }) && self.fixture_run.stage.is_none()
     }
 
-    fn drain_server_jobs(&mut self, tx: &mut Tx, bounded: bool, started: Instant) -> bool {
+    fn drain_server_jobs(&mut self, tx: &mut Tx, bounded: bool, started: Instant) -> (bool, bool) {
         // Snapshot channel before executing so newly enqueued work preserves strict next-poll FIFO
         // without dirtying `Tracked<Jobs>` on poll.
         {
@@ -127,41 +131,39 @@ impl App {
                 q.push_back(first);
                 q.extend(jobs.rx.try_iter());
             } else if jobs.server_pending.borrow().is_empty() {
-                return false;
+                return (false, false);
             }
         }
         let mut ran = 0usize;
+        let mut switched_with_more = false;
         loop {
-            let next = rune::Tracked::untracked(&self.jobs).server_pending.borrow_mut().pop_front();
+            let (next, had_more) = {
+                let mut q = rune::Tracked::untracked(&self.jobs).server_pending.borrow_mut();
+                (q.pop_front(), !q.is_empty())
+            };
             let Some(apply) = next else { break };
+            let before_server = (!switched_with_more && had_more).then(crate::servers::runtime::current);
             apply(self, tx);
             ran += 1;
+            if let Some(before) = before_server
+                && crate::servers::runtime::current() != before
+            {
+                switched_with_more = true;
+            }
             if bounded && (ran >= MAX_JOBS_PER_FRAME || started.elapsed() >= JOB_SLICE_BUDGET) {
                 break;
             }
         }
-        if !rune::Tracked::untracked(&self.jobs).server_pending.borrow().is_empty() {
+        let more = switched_with_more || !rune::Tracked::untracked(&self.jobs).server_pending.borrow().is_empty();
+        if more {
             tx.wake_after(Duration::ZERO);
         }
-        ran > 0
+        (ran > 0, more)
     }
 
-    /// Lands finished server jobs on the checked-out server half (`servers::runtime::background`).
-    pub(crate) fn poll_server_jobs(&mut self, tx: &mut Tx) -> bool {
-        let bounded = !crate::headless() || crate::harness_writes();
-        let any = self.drain_server_jobs(tx, bounded, Instant::now());
-        let now = *self.clock;
-        crate::connect::picker_reads::poll(self, now, tx);
-        any
-    }
-
-    /// Lands finished window and active-server jobs, bounded by a per-frame slice in live mode.
-    pub(crate) fn poll_jobs(&mut self, tx: &mut Tx) -> bool {
-        let bounded = !crate::headless() || crate::harness_writes();
-        let started = Instant::now();
+    fn drain_window_jobs(&mut self, tx: &mut Tx, bounded: bool, started: Instant) -> (bool, bool) {
         // Snapshot before executing so callbacks invoking `self.later(...)` always land next poll,
         // without dirtying `Tracked<Jobs>` on poll.
-        let mut win_ran = 0usize;
         let has_win = {
             let jobs = rune::Tracked::untracked(&self.jobs);
             if let Ok(first) = jobs.window_rx.try_recv() {
@@ -173,22 +175,62 @@ impl App {
                 !jobs.window_pending.borrow().is_empty()
             }
         };
-        if has_win {
-            loop {
-                let next = rune::Tracked::untracked(&self.jobs).window_pending.borrow_mut().pop_front();
-                let Some(apply) = next else { break };
-                apply(self, tx);
-                win_ran += 1;
-                if bounded && (win_ran >= MAX_JOBS_PER_FRAME || started.elapsed() >= JOB_SLICE_BUDGET) {
-                    break;
-                }
-            }
-            if !rune::Tracked::untracked(&self.jobs).window_pending.borrow().is_empty() {
-                tx.wake_after(Duration::ZERO);
+        if !has_win {
+            return (false, false);
+        }
+        let mut ran = 0usize;
+        loop {
+            let next = rune::Tracked::untracked(&self.jobs).window_pending.borrow_mut().pop_front();
+            let Some(apply) = next else { break };
+            apply(self, tx);
+            ran += 1;
+            if bounded && (ran >= MAX_JOBS_PER_FRAME || started.elapsed() >= JOB_SLICE_BUDGET) {
+                break;
             }
         }
-        let mut any = win_ran > 0;
-        any |= self.drain_server_jobs(tx, bounded, started);
+        let more = !rune::Tracked::untracked(&self.jobs).window_pending.borrow().is_empty();
+        if more {
+            tx.wake_after(Duration::ZERO);
+        }
+        (ran > 0, more)
+    }
+
+    /// Lands finished server jobs on the checked-out server half (`servers::runtime::background`).
+    pub(crate) fn poll_server_jobs(&mut self, tx: &mut Tx) -> bool {
+        let bounded = !crate::headless() || crate::harness_writes();
+        let (any, _) = self.drain_server_jobs(tx, bounded, Instant::now());
+        let now = *self.clock;
+        crate::connect::picker_reads::poll(self, now, tx);
+        any
+    }
+
+    /// Lands finished window and active-server jobs, bounded by a per-frame slice in live mode.
+    pub(crate) fn poll_jobs(&mut self, tx: &mut Tx) -> bool {
+        let bounded = !crate::headless() || crate::harness_writes();
+        let started = Instant::now();
+        let prioritize_server = bounded && rune::Tracked::untracked(&self.jobs).server_next.replace(false);
+        let mut any = if prioritize_server {
+            let (srv_any, srv_more) = self.drain_server_jobs(tx, bounded, started);
+            if srv_more {
+                // `server_next` was cleared above, so window jobs run first on the next tick.
+                srv_any
+            } else {
+                let (win_any, win_more) = self.drain_window_jobs(tx, bounded, started);
+                if win_more {
+                    rune::Tracked::untracked(&self.jobs).server_next.set(true);
+                }
+                srv_any || win_any
+            }
+        } else {
+            let (win_any, win_more) = self.drain_window_jobs(tx, bounded, started);
+            if win_more {
+                rune::Tracked::untracked(&self.jobs).server_next.set(true);
+                win_any
+            } else {
+                let (srv_any, _) = self.drain_server_jobs(tx, bounded, started);
+                win_any || srv_any
+            }
+        };
         let now = *self.clock;
         crate::connect::picker_reads::poll(self, now, tx);
         any |= crate::connect::picker_reads::sync_active(self, tx);

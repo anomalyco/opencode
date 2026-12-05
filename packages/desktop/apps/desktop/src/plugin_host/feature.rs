@@ -71,8 +71,145 @@ pub fn workspace_removed(server: &str, directory: &str) {
     if !directory.is_empty() { services::app_meta::push_workspace_removed(server.to_owned(), directory.to_owned()); bump(); }
 }
 
+/// Maximum memoized `panels::answer` entries retained after session and live-plugin pruning.
+const MAX_PANEL_ANSWERS: usize = 512;
+/// Maximum memoized `cx::answer` command flag entries retained after live-command pruning.
+const MAX_COMMAND_ANSWERS: usize = 512;
+
+fn keep_panel_answer(key: &str, plugins: &[crate::plugin_host::Plugin], keep: &dyn Fn(&str) -> bool) -> bool {
+    plugins.iter().any(|p| {
+        if p.adopted_script().is_none() {
+            return false;
+        }
+        let Some(rest) = key.strip_prefix(&*p.half.id).and_then(|r| r.strip_prefix(':')) else {
+            return false;
+        };
+        let Some((kind, tail)) = rest.split_once(':') else {
+            return true;
+        };
+        if matches!(kind, "when" | "opened" | "detail" | "enabled" | "title")
+            && let Some((_, sid)) = tail.rsplit_once(':')
+        {
+            return sid.is_empty() || keep(sid);
+        }
+        true
+    })
+}
+
 /// Kernel feature registration for the PsychoScript (JS) plugin host's overlays and idle memory/dormancy rest hook.
 pub struct PluginHostFeature;
+
+impl PluginHostFeature {
+    /// Lightweight, non-STW plugin cache pruning shared by the 30-second active sweep
+    /// (`full_rest == false`) and full idle rest (`full_rest == true`). Only `full_rest` trims
+    /// source-keyed plugin images or wipes `> 256` `slot:session.message.*` surface entries;
+    /// JS GC, VM dormancy, and `session_sweep` clearing remain in `plugin_host.rest`. Returns
+    /// `true` when any memo, resource, or surface entry was evicted.
+    pub(crate) fn prune_caches(s: &mut App, keep: &dyn Fn(&str) -> bool, full_rest: bool) -> bool {
+        if !s.popup.is_open() {
+            crate::popup::context::clear_message_menu_snapshot(s);
+        }
+        let plugins = rune::Tracked::untracked(&s.plugins);
+        if full_rest {
+            plugins.shared.images.borrow_mut().rest();
+        }
+        let mut pruned = false;
+        {
+            let mut last_usage = plugins.last_usage.borrow_mut();
+            let before = last_usage.len();
+            last_usage.retain(|id, _| keep(id));
+            pruned |= last_usage.len() != before;
+        }
+        {
+            let mut panel_listed = plugins.panel_listed.borrow_mut();
+            let before = panel_listed.len();
+            panel_listed.retain(|(_, _, sid), _| sid.is_empty() || keep(sid));
+            pruned |= panel_listed.len() != before;
+        }
+        {
+            let mut panel_answers = plugins.panel_answers.borrow_mut();
+            let before = panel_answers.len();
+            if before > 0 {
+                panel_answers.retain(|key, _| keep_panel_answer(key, &plugins.list, keep));
+                if panel_answers.len() > MAX_PANEL_ANSWERS {
+                    panel_answers.clear();
+                }
+                pruned |= panel_answers.len() != before;
+            }
+        }
+        {
+            let mut command_answers = plugins.command_answers.borrow_mut();
+            let before = command_answers.len();
+            if before > 0 {
+                let mut live_cmds = std::collections::HashSet::new();
+                for p in &plugins.list {
+                    if p.adopted_script().is_some() {
+                        for c in &p.half.contribs.borrow().commands {
+                            live_cmds.insert(c.key);
+                        }
+                    }
+                }
+                command_answers.retain(|key, _| match key.strip_prefix("command:").and_then(|r| r.rsplit_once(':')) {
+                    Some((cmd_key, _)) => live_cmds.contains(cmd_key),
+                    None => true,
+                });
+                if command_answers.len() > MAX_COMMAND_ANSWERS {
+                    command_answers.clear();
+                }
+                pruned |= command_answers.len() != before;
+            }
+        }
+        for p in plugins.list.iter() {
+            let mut resources = p.half.resources.borrow_mut();
+            let res_before = resources.len();
+            resources.retain(|key, _| {
+                let path = key.split_once('\n').map_or(key.as_str(), |(_, p)| p);
+                match path.strip_prefix("/api/session/").and_then(|r| r.split(['/', '?']).next()) {
+                    Some(sid) if !sid.is_empty() && !matches!(sid, "active" | "status") => keep(sid),
+                    _ => true,
+                }
+            });
+            pruned |= resources.len() != res_before;
+            drop(resources);
+            let keep_surface = |key: &str| {
+                if key.starts_with("slot:session.")
+                    && let Some(sid) = key.split(':').nth(3)
+                    && !sid.is_empty()
+                {
+                    return keep(sid);
+                }
+                true
+            };
+            let mut reads = p.half.reads.borrow_mut();
+            let reads_before = reads.len();
+            reads.retain(|key, _| keep_surface(key));
+            if full_rest && reads.len() > 256 {
+                reads.retain(|key, _| !key.starts_with("slot:session.message."));
+            }
+            pruned |= reads.len() != reads_before;
+            drop(reads);
+            let mut failed = p.half.failed.borrow_mut();
+            let failed_before = failed.len();
+            failed.retain(|key| keep_surface(key));
+            if full_rest && failed.len() > 256 {
+                failed.retain(|key| !key.starts_with("slot:session.message."));
+            }
+            pruned |= failed.len() != failed_before;
+            drop(failed);
+            let mut empty = p.half.empty.borrow_mut();
+            let before = empty.len();
+            empty.retain(|key| keep_surface(key));
+            if full_rest && empty.len() > 256 {
+                empty.retain(|key| !key.starts_with("slot:session.message."));
+            }
+            if empty.len() != before {
+                pruned = true;
+                p.half.epoch.set(p.half.epoch.get().wrapping_add(1));
+            }
+        }
+        pruned
+    }
+}
 
 impl opencode_kernel::Feature<App> for PluginHostFeature {
     fn id(&self) -> &'static str {
@@ -190,52 +327,8 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
                 .above("plugin.tooltip"),
         );
         builder.add_rest("plugin_host.rest", |s, keep| {
-            if !s.popup.is_open() {
-                crate::popup::context::clear_message_menu_snapshot(s);
-            }
-            s.plugins.shared.images.borrow_mut().rest();
-            s.plugins.session_sweep.borrow_mut().clear();
-            s.plugins.last_usage.borrow_mut().retain(|id, _| keep(id));
-            s.plugins.panel_listed.borrow_mut().retain(|(_, _, sid), _| sid.is_empty() || keep(sid));
-            for p in s.plugins.list.iter() {
-                p.half.resources.borrow_mut().retain(|key, _| {
-                    let path = key.split_once('\n').map_or(key.as_str(), |(_, p)| p);
-                    match path.strip_prefix("/api/session/").and_then(|r| r.split(['/', '?']).next()) {
-                        Some(sid) if !sid.is_empty() && !matches!(sid, "active" | "status") => keep(sid),
-                        _ => true,
-                    }
-                });
-                let keep_surface = |key: &str| {
-                    if key.starts_with("slot:session.")
-                        && let Some(sid) = key.split(':').nth(3)
-                        && !sid.is_empty()
-                    {
-                        return keep(sid);
-                    }
-                    true
-                };
-                let mut reads = p.half.reads.borrow_mut();
-                reads.retain(|key, _| keep_surface(key));
-                if reads.len() > 256 {
-                    reads.retain(|key, _| !key.starts_with("slot:session.message."));
-                }
-                drop(reads);
-                let mut failed = p.half.failed.borrow_mut();
-                failed.retain(|key| keep_surface(key));
-                if failed.len() > 256 {
-                    failed.retain(|key| !key.starts_with("slot:session.message."));
-                }
-                drop(failed);
-                let mut empty = p.half.empty.borrow_mut();
-                let before = empty.len();
-                empty.retain(|key| keep_surface(key));
-                if empty.len() > 256 {
-                    empty.retain(|key| !key.starts_with("slot:session.message."));
-                }
-                if empty.len() != before {
-                    p.half.epoch.set(p.half.epoch.get() + 1);
-                }
-            }
+            let _ = Self::prune_caches(s, keep, true);
+            rune::Tracked::untracked(&s.plugins).session_sweep.borrow_mut().clear();
             if s.tabs.is_empty() && matches!(&*s.route, crate::Route::Home) {
                 dormant::sleep_unused(s);
             }

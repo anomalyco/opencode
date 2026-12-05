@@ -284,7 +284,13 @@ impl Hot {
 pub struct Body {
     pub text: Rc<str>,
     pub items: Option<Rc<Items>>,
+    /// Whether this body landed as split `items` (stays `true` after `items` is dropped once
+    /// pinned in the adopted plugin VM so cache hits still expose `{ items, json }`).
+    pub has_items: bool,
     pub generation: i64,
+    /// Generation when this body's `text`/`items` payload landed via `Ok`, preserved when a
+    /// subsequent `Err` reload keeps `last` under a newer `generation`.
+    pub payload_generation: i64,
 }
 
 /// An answer split into the items it lists and the rest of it (its other members).
@@ -357,20 +363,35 @@ impl Ticket {
             (T::Loading { version, attempt, last }, TicketEvent::Land { attempt: a, generation, answer }) if a == attempt => {
                 let generation = generation.max(last.as_ref().map_or(0, |b| b.generation) + 1);
                 match answer {
-                    Ok(f) => (
-                        T::Ready {
-                            version,
-                            body: Body { text: f.text.into(), items: f.items.map(Rc::new), generation },
-                        },
-                        vec![],
-                    ),
+                    Ok(f) => {
+                        let has_items = f.items.is_some();
+                        (
+                            T::Ready {
+                                version,
+                                body: Body {
+                                    text: f.text.into(),
+                                    items: f.items.map(Rc::new),
+                                    has_items,
+                                    generation,
+                                    payload_generation: generation,
+                                },
+                            },
+                            vec![],
+                        )
+                    }
                     Err(error) => (
                         T::Failed {
                             version,
                             error,
                             last: last
                                 .map(|b| Body { generation, ..b })
-                                .or(Some(Body { text: "".into(), items: None, generation })),
+                                .or(Some(Body {
+                                    text: "".into(),
+                                    items: None,
+                                    has_items: false,
+                                    generation,
+                                    payload_generation: generation,
+                                })),
                         },
                         vec![],
                     ),
@@ -386,6 +407,15 @@ impl Ticket {
         match self {
             Ticket::Empty => None,
             Ticket::Loading { last, .. } | Ticket::Failed { last, .. } => last.as_ref(),
+            Ticket::Ready { body, .. } => Some(body),
+        }
+    }
+
+    /// Mutable access to the last answer's body, if any.
+    pub fn body_mut(&mut self) -> Option<&mut Body> {
+        match self {
+            Ticket::Empty => None,
+            Ticket::Loading { last, .. } | Ticket::Failed { last, .. } => last.as_mut(),
             Ticket::Ready { body, .. } => Some(body),
         }
     }

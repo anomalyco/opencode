@@ -399,6 +399,9 @@ pub struct ReviewPane {
     pub(crate) vcs_cache: HashMap<(String, String), CachedVcs>,
     pub(crate) cache: HashMap<ReviewCacheKey, CachedReview>,
     pub(crate) cache_seq: u64,
+    /// Last armed debounce wake `(due_instant, due_clock)` so repeated polls do not re-push the
+    /// same `tx.wake_after` deadline (kept in a `Cell` to avoid dirtying the `Slot`).
+    pub(crate) wake_due: std::cell::Cell<Option<(Instant, f64)>>,
 }
 
 impl Default for ReviewPane {
@@ -422,6 +425,7 @@ impl Default for ReviewPane {
             vcs_cache: HashMap::new(),
             cache: HashMap::new(),
             cache_seq: 0,
+            wake_due: std::cell::Cell::new(None),
         }
     }
 }
