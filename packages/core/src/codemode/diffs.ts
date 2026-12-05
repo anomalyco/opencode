@@ -55,6 +55,8 @@ export const make = (changed: Effect.Effect<unknown> = Effect.void, restored?: S
       entries.push(change)
     },
     files: (): ReadonlyArray<File> => entries.slice(),
+    /** Recorded changes without patch text, for live progress updates where full diffs are re-sent repeatedly. */
+    summary: (): ReadonlyArray<File> => entries.map(({ patch: _, ...counts }) => counts),
     state: (): State => ({ files: entries.slice(), budget }),
     /** Reports the changes recorded so far, as the program runs. */
     changed,

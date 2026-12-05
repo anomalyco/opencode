@@ -1071,6 +1071,63 @@ test("event.subscribe rejects an SSE event above the size limit", async () => {
   })
 })
 
+test("event.subscribe requests progress=patch and materializes toolCallsPatch frames", async () => {
+  let requestedUrl = ""
+  const first = {
+    id: "evt_p1",
+    created: 1,
+    type: "session.tool.progress",
+    data: {
+      sessionID: "ses_1",
+      assistantMessageID: "msg_1",
+      id: "call_1",
+      metadata: {
+        toolCalls: [{ tool: "read", status: "running", input: { path: "a.ts" } }],
+        files: [{ file: "a.ts", status: "modified", additions: 1, deletions: 0 }],
+      },
+    },
+  }
+  const second = {
+    id: "evt_p2",
+    created: 2,
+    type: "session.tool.progress",
+    data: {
+      sessionID: "ses_1",
+      assistantMessageID: "msg_1",
+      id: "call_1",
+      metadata: {
+        filesUnchanged: true,
+        toolCallsPatch: {
+          base: 1,
+          status: { "0": "completed" },
+          append: [{ tool: "edit", status: "running", input: { path: "b.ts" } }],
+        },
+      },
+    },
+  }
+  const client = OpenCode.make({
+    baseUrl: "http://localhost:3000",
+    fetch: async (input) => {
+      requestedUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+      return new Response(`data: ${JSON.stringify(first)}\n\ndata: ${JSON.stringify(second)}\n\n`, {
+        headers: { "content-type": "text/event-stream" },
+      })
+    },
+  })
+
+  const received = []
+  for await (const item of client.event.subscribe()) received.push(item)
+  expect(new URL(requestedUrl).searchParams.get("progress")).toBe("patch")
+  expect(received).toHaveLength(2)
+  expect((received[1] as typeof first).data.metadata).toEqual({
+    toolCalls: [
+      { tool: "read", status: "completed", input: { path: "a.ts" } },
+      { tool: "edit", status: "running", input: { path: "b.ts" } },
+    ],
+    files: [{ file: "a.ts", status: "modified", additions: 1, deletions: 0 }],
+  })
+})
+
 test("session methods use the public HTTP contract", async () => {
   const requests: Array<{ url: string; init?: RequestInit }> = []
   const client = OpenCode.make({

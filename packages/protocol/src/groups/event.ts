@@ -58,6 +58,10 @@ const query = <const Definitions extends ReadonlyArray<Definition>>(definitions:
       description:
         "Only send events of these types, plus the initial server.connected event. When omitted, all events are sent.",
     }),
+    progress: Schema.optional(Schema.Literals(["full", "patch"])).annotate({
+      description:
+        'How session.tool.progress metadata is encoded: "full" (default) sends full snapshots; "patch" sends row-level toolCallsPatch deltas after the initial snapshot.',
+    }),
   }).annotate({ identifier: "EventSubscribeQuery" })
 
 const make = <const Definitions extends ReadonlyArray<Definition>>(definitions: Definitions) => {

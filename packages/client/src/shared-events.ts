@@ -1,5 +1,7 @@
 export * as SharedEvents from "./shared-events.js"
 
+import { ToolProgress } from "./tool-progress.js"
+
 /** The members of event union `A` whose type matches one of `Type`, including `rpc.*` events. */
 export type SelectedEvent<A extends { readonly type: string }, Type extends string> = A extends unknown
   ? [Extract<Type, A["type"]>] extends [never]
@@ -41,6 +43,7 @@ export function make<A extends { readonly type: string }>(
   async function run(connection: Connection) {
     let iterator: AsyncIterator<A> | undefined
     let completion: Completion = {}
+    const progress = ToolProgress.createMaterializer()
     try {
       if (connection.controller.signal.aborted) return
       iterator = connect(connection.controller.signal, () => {
@@ -49,8 +52,9 @@ export function make<A extends { readonly type: string }>(
       while (!connection.controller.signal.aborted) {
         const item = await iterator.next()
         if (item.done || connection.controller.signal.aborted) break
-        if (item.value.type === "server.connected") connection.connected = item.value
-        connection.subscribers.forEach((subscriber) => subscriber.push(item.value))
+        const value = progress.apply(item.value)
+        if (value.type === "server.connected") connection.connected = value
+        connection.subscribers.forEach((subscriber) => subscriber.push(value))
       }
     } catch (error) {
       completion = { error }

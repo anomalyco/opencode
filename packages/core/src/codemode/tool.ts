@@ -629,7 +629,7 @@ export const create = (
       const publish = Effect.gen(function* () {
         yield* Ref.set(trailing, false)
         yield* Ref.set(publishedAt, yield* Clock.currentTimeMillis)
-        const changed = diffs.files()
+        const changed = diffs.summary()
         yield* context.progress({
           toolCalls: calls.slice(),
           ...(changed.length > 0 ? { files: changed } : {}),
@@ -640,7 +640,7 @@ export const create = (
           Effect.gen(function* () {
             update(calls)
             if (yield* Ref.get(trailing)) return
-            const wait = (yield* Ref.get(publishedAt)) + 100 - (yield* Clock.currentTimeMillis)
+            const wait = (yield* Ref.get(publishedAt)) + progressInterval(calls.length) - (yield* Clock.currentTimeMillis)
             if (wait <= 0) return yield* publish
             yield* Ref.set(trailing, true)
             yield* Effect.sleep(wait).pipe(Effect.andThen(lock.withPermit(publish)), Effect.forkIn(scope))
@@ -1005,7 +1005,8 @@ function progressHooks(
         return
       }
       keys.set(call.key, items.length)
-      items.push(entry.input ? { ...entry, input: capInput(entry.input, shown) } : entry)
+      const capped = entry.input ? capInput(entry.input, shown) : undefined
+      items.push(capped ? { ...entry, input: capped } : { tool: entry.tool, status: entry.status })
     })
   const settle = (call: { readonly key: string }, result: CodeMode.CallResult) => {
     const index = keys.get(call.key)
@@ -1308,25 +1309,76 @@ function displayInput(input: unknown): Record<string, typeof Schema.Json.Type> |
   return input as Record<string, typeof Schema.Json.Type>
 }
 
-// Rows are display only, since the tools already got the full input: each string keeps a head, and once one script's
-// rows hold the budget, long strings keep a short preview.
-const ROW_STRING_CHARS = 16_000
-const ROW_BUDGET_CHARS = 1_000_000
-const ROW_PREVIEW_CHARS = 200
+// Adaptive throttle for live progress: keep 100 ms responsiveness for typical scripts while avoiding quadratic
+// broadcast churn on long scripts with hundreds of nested calls.
+function progressInterval(calls: number) {
+  if (calls <= 25) return 100
+  if (calls <= 100) return 250
+  if (calls <= 300) return 500
+  return 1_000
+}
 
-function capInput(input: Record<string, typeof Schema.Json.Type>, shown: { chars: number }) {
-  const cap = (value: typeof Schema.Json.Type): typeof Schema.Json.Type => {
+// Rows are display only, since the tools already got the full input: bound both individual values and the whole
+// script's metadata budget so live progress and persisted session_part rows cannot grow unboundedly.
+const ROW_STRING_CHARS = 512
+const ROW_BUDGET_CHARS = 32_000
+const ROW_HARD_BUDGET_CHARS = 64_000
+const ROW_PREVIEW_CHARS = 120
+const ROW_MAX_KEYS = 16
+const ROW_MAX_ITEMS = 8
+const ROW_MAX_DEPTH = 3
+const SUMMARY_KEYS = new Set(["method", "path", "file", "command", "url", "query", "pattern"])
+
+export function capInput(
+  input: Record<string, typeof Schema.Json.Type>,
+  shown: { chars: number },
+): Record<string, typeof Schema.Json.Type> | undefined {
+  const hard = shown.chars >= ROW_HARD_BUDGET_CHARS
+  const capString = (value: string, limit: number) => {
+    shown.chars += Math.min(value.length, limit)
+    return value.length > limit ? `${value.slice(0, limit)}… [${value.length - limit} more chars]` : value
+  }
+  if (hard) {
+    const picked = Object.entries(input).flatMap(([key, value]): Array<[string, typeof Schema.Json.Type]> => {
+      if (!SUMMARY_KEYS.has(key) || typeof value !== "string") return []
+      return [[key, capString(value, ROW_PREVIEW_CHARS)]]
+    })
+    return picked.length > 0 ? Object.fromEntries(picked) : undefined
+  }
+  const cap = (value: typeof Schema.Json.Type, depth: number): typeof Schema.Json.Type => {
     if (typeof value === "string") {
       const limit = shown.chars < ROW_BUDGET_CHARS ? ROW_STRING_CHARS : ROW_PREVIEW_CHARS
-      shown.chars += Math.min(value.length, limit)
-      return value.length > limit ? `${value.slice(0, limit)}… [${value.length - limit} more chars]` : value
+      return capString(value, limit)
     }
-    if (Array.isArray(value)) return value.map(cap)
-    if (value !== null && typeof value === "object")
-      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cap(item)]))
+    if (Array.isArray(value)) {
+      if (depth >= ROW_MAX_DEPTH) return `[${value.length} items]`
+      const items = value.slice(0, ROW_MAX_ITEMS).map((item) => cap(item, depth + 1))
+      if (value.length > ROW_MAX_ITEMS) items.push(`… [${value.length - ROW_MAX_ITEMS} more items]`)
+      return items
+    }
+    if (value !== null && typeof value === "object") {
+      if (depth >= ROW_MAX_DEPTH) return "{…}"
+      const entries = Object.entries(value)
+      const limited = entries.slice(0, ROW_MAX_KEYS).map(([key, item]) => [key, cap(item, depth + 1)] as const)
+      if (entries.length > ROW_MAX_KEYS) {
+        return {
+          ...Object.fromEntries(limited),
+          "…": `[${entries.length - ROW_MAX_KEYS} more keys]`,
+        }
+      }
+      return Object.fromEntries(limited)
+    }
     return value
   }
-  return Object.fromEntries(Object.entries(input).map(([key, value]) => [key, cap(value)]))
+  const entries = Object.entries(input)
+  const limited = entries.slice(0, ROW_MAX_KEYS).map(([key, value]) => [key, cap(value, 1)] as const)
+  if (entries.length > ROW_MAX_KEYS) {
+    return {
+      ...Object.fromEntries(limited),
+      "…": `[${entries.length - ROW_MAX_KEYS} more keys]`,
+    }
+  }
+  return Object.fromEntries(limited)
 }
 
 function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>) {
