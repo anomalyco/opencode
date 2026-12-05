@@ -69,8 +69,13 @@ export function createComposerAttachments(
     const mime = await attachmentMime(file)
     const destination = input.destination()
 
-    if (native(mime, destination.input) && file.size <= MAX_INLINE_BYTES) return addInline(file, mime, target, clipboard)
     const sourcePath = input.getPathForFile?.(file) || undefined
+
+    if (native(mime, destination.input) && file.size <= MAX_INLINE_BYTES) {
+      if (destination.local && sourcePath) return addPath(target, { filename: file.name, mime, path: sourcePath, media: "file" })
+
+      return addInline(file, mime, target, clipboard)
+    }
 
     if (destination.local && sourcePath) return addPath(target, { filename: file.name, mime, path: sourcePath })
     void stage(file, mime, target, destination)
@@ -78,7 +83,12 @@ export function createComposerAttachments(
     return true
   }
 
-  const addInline = async (file: File, mime: string, target: NonNullable<ReturnType<typeof capture>>, clipboard: boolean) => {
+  const addInline = async (
+    file: File,
+    mime: string,
+    target: NonNullable<ReturnType<typeof capture>>,
+    clipboard: boolean,
+  ) => {
     const blob = input.store ? await input.store(file) : await createBlobReference(file)
     const sourcePath = input.getPathForFile?.(file) || undefined
 
@@ -109,7 +119,7 @@ export function createComposerAttachments(
 
   const addPath = (
     target: NonNullable<ReturnType<typeof capture>>,
-    attachment: Pick<PathAttachmentPart, "filename" | "mime" | "path">,
+    attachment: Pick<PathAttachmentPart, "filename" | "mime" | "path" | "media">,
   ) => {
     if (target.prompt.current().some((part) => part.type === "path" && part.path === attachment.path)) {
       input.duplicate()

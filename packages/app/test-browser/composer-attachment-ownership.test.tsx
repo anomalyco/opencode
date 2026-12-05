@@ -129,4 +129,52 @@ describe("Composer attachment ownership", () => {
     expect(signal?.aborted).toBe(true)
     second.dispose()
   })
+
+  test("marks only local native images that the model reads and fit inline for file URIs", async () => {
+    await new Promise<void>((resolveTest, rejectTest) => {
+      createRoot((dispose) => {
+        const first = target()
+        let input = { image: true, pdf: true }
+
+        const attachments = createComposerAttachments({
+          capture: () => first.capture,
+          editor: () => document.createElement("div"),
+          focusEditor() {},
+          addPart: () => false,
+          setDraggingType() {},
+          directory: () => "C:/repo",
+          destination: () => ({
+            input,
+            local: true,
+            upload: () => Promise.reject(new Error("native attachments must not upload")),
+          }),
+          isDialogActive: () => false,
+          duplicate() {},
+          onError: rejectTest,
+          onUploadError: rejectTest,
+          getPathForFile: (file) => `C:/repo/${file.name}`,
+          store: () => Promise.reject(new Error("native attachments must not store")),
+        })
+
+        const small = new File(["image"], "small.png", { type: "image/png" })
+        const large = new File([new Uint8Array(20 * 1024 * 1024 + 1)], "large.png", { type: "image/png" })
+
+        void (async () => {
+          await attachments.addAttachments([small, large])
+          input = { image: false, pdf: false }
+          await attachments.addAttachments([new File(["image"], "unsupported.png", { type: "image/png" })])
+        })().then(() => {
+          const paths = first.prompt.prompt.filter((part) => part.type === "path")
+
+          expect(paths.map((part) => ({ filename: part.filename, media: part.media }))).toEqual([
+            { filename: "small.png", media: "file" },
+            { filename: "large.png", media: undefined },
+            { filename: "unsupported.png", media: undefined },
+          ])
+          dispose()
+          resolveTest()
+        }, rejectTest)
+      })
+    })
+  })
 })

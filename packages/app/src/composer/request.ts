@@ -49,6 +49,8 @@ type BuildPromptRequestInput = {
   sessionDirectory: string
   // Comment mentions that name an existing file; when given, the others stay text and are not attached.
   existingMentions?: ReadonlySet<string>
+  // When provided, a marked local native attachment is only sent as file:// if the model accepts that media type.
+  modelInput?: { image?: boolean; pdf?: boolean }
 }
 
 const absolute = (directory: string, path: string) => {
@@ -88,6 +90,8 @@ const isAgentAttachment = (part: Prompt[number]): part is AgentPart => part.type
 const isSkillAttachment = (part: Prompt[number]): part is SkillPart => part.type === "skill"
 
 const isPathAttachment = (part: Prompt[number]): part is PathAttachmentPart => part.type === "path"
+
+const nativeImageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"])
 
 /** The sent form of a note: optional display fields, link and live subject travel only when present. */
 export function noteComment(item: NoteContextItem, comment: string) {
@@ -212,10 +216,28 @@ export function buildPromptRequest(input: BuildPromptRequestInput): PromptReques
     name: attachment.sourcePath ?? attachment.filename,
   }))
 
+  const pathAttachments = input.prompt.filter(isPathAttachment)
+
+  const mediaPaths = pathAttachments.filter((part) => {
+    if (part.media !== "file") return false
+
+    if (!nativeImageMimes.has(part.mime)) return false
+
+    if (part.mime === "application/pdf") return input.modelInput?.pdf !== false
+
+    return input.modelInput?.image !== false
+  })
+
+  const filePaths = pathAttachments.filter((part) => !mediaPaths.includes(part))
+
+  const mediaFiles = mediaPaths.map((part) => ({
+    uri: `file://${encodeFilePath(absolute(input.sessionDirectory, part.path))}`,
+    mime: part.mime,
+    name: part.filename,
+  }))
+
   // Like comments, path references reach the model as text and the message UI through metadata.
-  const attachments = input.prompt
-    .filter(isPathAttachment)
-    .map((part) => ({ name: part.filename, mime: part.mime, path: part.path }))
+  const attachments = filePaths.map((part) => ({ name: part.filename, mime: part.mime, path: part.path }))
 
   return {
     // Quotes lead, like an email reply, and the rest follows the user's own text.
@@ -236,7 +258,7 @@ export function buildPromptRequest(input: BuildPromptRequestInput): PromptReques
       .filter(Boolean)
       .join("\n\n"),
     displayText: text,
-    files: [...files, ...context, ...inline],
+    files: [...files, ...context, ...mediaFiles, ...inline],
     agents,
     skills,
     comments,

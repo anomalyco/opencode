@@ -531,6 +531,7 @@ function clearSubmission(
       effect.kind.command,
       input.adapter.controls().model.selection.trackSessionCommit,
       gate,
+      input.adapter.controls().model.selection.current()?.capabilities?.input,
     ).catch((error) => failSubmission(input, effect.session, "command", error, restore, effect.value.id))
 }
 
@@ -679,7 +680,13 @@ function dispatchPrompt(
 
   updateStatus(session, { type: "dispatched", id: value.id, working })
 
-  const sending = sendPrompt(session, value, input.adapter.controls().model.selection.trackSessionCommit, gate).then(
+  const sending = sendPrompt(
+    session,
+    value,
+    input.adapter.controls().model.selection.trackSessionCommit,
+    gate,
+    input.adapter.controls().model.selection.current()?.capabilities?.input,
+  ).then(
     () => ({ ok: true as const }),
     (error) => ({ ok: false as const, error }),
   )
@@ -853,9 +860,10 @@ function sendCommand(
   command: { command: string; arguments: string },
   track: ModelSelection["trackSessionCommit"] | undefined,
   gate: Gate | undefined,
+  modelInput?: { image?: boolean; pdf?: boolean },
 ) {
   return inTurn(session.id, async (turn) => {
-    const request = await buildSubmissionRequest(session, value)
+    const request = await buildSubmissionRequest(session, value, modelInput)
 
     if (turn.before) await turn.before
 
@@ -937,8 +945,9 @@ function sendPrompt(
   value: ComposerSubmission,
   track: ModelSelection["trackSessionCommit"] | undefined,
   gate: Gate | undefined,
+  modelInput?: { image?: boolean; pdf?: boolean },
 ) {
-  return inTurn(session.id, (turn) => admitPrompt(session, value, track, gate, turn))
+  return inTurn(session.id, (turn) => admitPrompt(session, value, track, gate, turn, modelInput))
 }
 
 async function admitPrompt(
@@ -947,8 +956,9 @@ async function admitPrompt(
   track: ModelSelection["trackSessionCommit"] | undefined,
   gate: Gate | undefined,
   turn: Turn,
+  modelInput?: { image?: boolean; pdf?: boolean },
 ) {
-  const request = await buildSubmissionRequest(session, value)
+  const request = await buildSubmissionRequest(session, value, modelInput)
 
   // Switching agent or model reconfigures the session immediately, and with it
   // the remainder of a running turn. A steer targets that turn, so its
@@ -1012,7 +1022,11 @@ async function admitPrompt(
   session.data.session.acceptSend(session.id)
 }
 
-async function buildSubmissionRequest(session: ComposerSession, value: ComposerSubmission) {
+async function buildSubmissionRequest(
+  session: ComposerSession,
+  value: ComposerSubmission,
+  modelInput?: { image?: boolean; pdf?: boolean },
+) {
   const images = await Promise.all(
     value.images.map(async (attachment) => ({
       ...attachment,
@@ -1029,6 +1043,7 @@ async function buildSubmissionRequest(session: ComposerSession, value: ComposerS
     text: value.text,
     sessionDirectory: session.directory,
     existingMentions: mentions.length > 0 ? await existingMentions(session, mentions) : undefined,
+    modelInput,
   })
 }
 

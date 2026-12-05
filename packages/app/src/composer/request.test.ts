@@ -70,6 +70,92 @@ describe("buildPromptRequest", () => {
     ])
   })
 
+  test("sends eligible local native image path attachments as file URIs without inline data or attachment refs", () => {
+    const result = buildPromptRequest({
+      prompt: [
+        { type: "path", id: "img_1", filename: "shot.png", mime: "image/png", path: "/tmp/opencode/uploads/shot.png", media: "file" },
+      ],
+      context: [],
+      images: [],
+      text: "inspect this",
+      sessionDirectory: "/repo",
+    })
+
+    expect(result.files).toEqual([
+      { uri: "file:///tmp/opencode/uploads/shot.png", mime: "image/png", name: "shot.png" },
+    ])
+    expect(result.files.some((file) => file.uri.startsWith("data:"))).toBe(false)
+    expect(result.attachments).toEqual([])
+    expect(result.text).toBe("inspect this")
+  })
+
+  test("keeps existing image path attachments as plain path references", () => {
+    const result = buildPromptRequest({
+      prompt: [
+        { type: "path", id: "img_1", filename: "shot.png", mime: "image/png", path: "/tmp/shot.png" },
+      ],
+      context: [],
+      images: [],
+      text: "inspect this",
+      sessionDirectory: "/repo",
+    })
+
+    expect(result.files).toEqual([])
+    expect(result.attachments).toEqual([{ name: "shot.png", mime: "image/png", path: "/tmp/shot.png" }])
+    expect(result.text).toContain("Attached file: `/tmp/shot.png`")
+  })
+
+  test("keeps existing pdf path attachments as plain path references", () => {
+    const result = buildPromptRequest({
+      prompt: [
+        { type: "path", id: "pdf_1", filename: "doc.pdf", mime: "application/pdf", path: "/tmp/doc.pdf" },
+      ],
+      context: [],
+      images: [],
+      text: "read this",
+      sessionDirectory: "/repo",
+    })
+
+    expect(result.files).toEqual([])
+    expect(result.attachments).toEqual([{ name: "doc.pdf", mime: "application/pdf", path: "/tmp/doc.pdf" }])
+    expect(result.text).toContain("Attached file: `/tmp/doc.pdf`")
+  })
+
+  test("keeps large image path attachments as plain path references when not marked eligible", () => {
+    const result = buildPromptRequest({
+      prompt: [
+        { type: "path", id: "img_big", filename: "big.png", mime: "image/png", path: "/tmp/big.png" },
+      ],
+      context: [],
+      images: [],
+      text: "inspect this",
+      sessionDirectory: "/repo",
+    })
+
+    expect(result.files).toEqual([])
+    expect(result.attachments).toEqual([{ name: "big.png", mime: "image/png", path: "/tmp/big.png" }])
+  })
+
+  test("keeps eligible native media path attachments as plain references when model lacks media input", () => {
+    const result = buildPromptRequest({
+      prompt: [
+        { type: "path", id: "img_1", filename: "shot.png", mime: "image/png", path: "/tmp/shot.png", media: "file" },
+        { type: "path", id: "pdf_1", filename: "doc.pdf", mime: "application/pdf", path: "/tmp/doc.pdf", media: "file" },
+      ],
+      context: [],
+      images: [],
+      text: "inspect these",
+      sessionDirectory: "/repo",
+      modelInput: { image: false, pdf: false },
+    })
+
+    expect(result.files).toEqual([])
+    expect(result.attachments).toEqual([
+      { name: "shot.png", mime: "image/png", path: "/tmp/shot.png" },
+      { name: "doc.pdf", mime: "application/pdf", path: "/tmp/doc.pdf" },
+    ])
+  })
+
   test("preserves reference aliases as directory files", () => {
     const result = buildPromptRequest({
       prompt: [
