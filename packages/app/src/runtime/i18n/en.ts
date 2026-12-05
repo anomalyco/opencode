@@ -18,6 +18,8 @@ export const dict = {
   "automations.action.pause": "Pause",
   "automations.action.resume": "Resume",
   "automations.action.runNow": "Run now",
+  "automations.action.running": "Running…",
+  "automations.status.running": "Running",
   "automations.trigger.at": "Once, {{date}}",
   "automations.trigger.every": "Every {{interval}}",
   "automations.trigger.daily": "Every day at {{time}}",

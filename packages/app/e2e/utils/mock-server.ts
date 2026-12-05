@@ -1021,6 +1021,8 @@ function mockHandlers(
               runCount: item.runCount + 1,
               lastRunAt: Date.now(),
               lastOutcome: "fired",
+              // Like the server, a shell command is still running when the request returns.
+              ...(item.action.type === "shell" && { running: true }),
               time: { ...item.time, updated: Date.now() },
             }
 
