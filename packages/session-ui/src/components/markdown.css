@@ -437,6 +437,14 @@
     }
   }
 
+  /* Without hover the actions always show, so the code keeps clear of them: a wrapped line breaks before them, and
+     an unwrapped one scrolls out from under them. */
+  @media not (hover: hover) {
+    [data-component="markdown-code"] > pre {
+      padding-inline-end: 60px;
+    }
+  }
+
   /* Plugin content in place of the code has a background of its own. */
   [data-component="markdown-code"][data-code-content] > [data-slot="markdown-code-toolbar"]::before {
     display: none;
