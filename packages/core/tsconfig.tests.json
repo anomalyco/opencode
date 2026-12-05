@@ -8,6 +8,6 @@
     "noUncheckedIndexedAccess": false,
     "tsBuildInfoFile": "node_modules/.ts-dist/tests.tsbuildinfo"
   },
-  "include": ["drizzle.config.ts", "script", "test", "perf"],
+  "include": ["drizzle.config.ts", "script", "test", "perf", "models"],
   "references": [{ "path": "./tsconfig.json" }]
 }
