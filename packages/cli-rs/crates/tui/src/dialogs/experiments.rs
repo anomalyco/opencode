@@ -24,6 +24,16 @@ pub const EXPERIMENTS: &[Experiment] = &[
         title: "Find in session",
         description: "Search the open session's messages with /find or <leader>f",
     },
+    Experiment {
+        id: "model-picker",
+        title: "Model picker",
+        description: "Try the model picker changes in progress, such as search by model ID and provider/model",
+    },
+    Experiment {
+        id: "model-picker-collapse",
+        title: "Model picker: older versions",
+        description: "Collapse older model versions in the model picker; needs Model picker on too",
+    },
 ];
 
 fn options(tui: &Tui) -> Vec<SelectOption<&'static str>> {
