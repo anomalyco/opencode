@@ -13,6 +13,7 @@ import type { Model } from "@opencode/schema/model"
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
 import { fileURLToPath } from "url"
+import { Mime } from "../../mime.js"
 import { SessionMessage } from "../message.js"
 import { SessionCompactionBackground } from "../compaction-background.js"
 import { SessionCompactionSubagents } from "../compaction-subagents.js"
@@ -63,7 +64,8 @@ const directoryAttachment = (file: FileAttachment): TextPart => ({
     .join("\n")}`,
 })
 
-const isMediaAttachment = (file: FileAttachment) => imageMimes.has(file.mime) || file.mime === "application/pdf"
+const isMediaAttachment = (file: FileAttachment) =>
+  imageMimes.has(file.mime) || file.mime === "application/pdf" || Mime.audioVideo.has(file.mime)
 
 const mediaLabel = (file: FileAttachment, labelAllInline: boolean) => {
   const location = attachmentLocation(file)
