@@ -797,6 +797,21 @@ const layer = Layer.effect(
           Effect.map((row) => row !== undefined),
         )
 
+    // The lease belongs to a process that can actually run work. Config reads boot a location, so check each distinct
+    // directory once and stop at the first enabled one instead of scanning every row on every pass.
+    const hasRunnableRow = () =>
+      db
+        .selectDistinct({ directory: AutomationTable.directory })
+        .from(AutomationTable)
+        .where(eq(AutomationTable.status, "active"))
+        .all()
+        .pipe(
+          Effect.orDie,
+          Effect.flatMap((rows) =>
+            Effect.findFirst(rows, (row) => visible(row.directory)).pipe(Effect.map(Option.isSome)),
+          ),
+        )
+
     const ownerID = randomUUID()
     // Claim once on startup even with nothing active: a finished automation may have left a prompt pending.
     let leadership: "unchecked" | "leader" | "follower" = "unchecked"
@@ -997,6 +1012,15 @@ const layer = Layer.effect(
     const loop = Effect.gen(function* () {
       yield* doorbell.close
       const active = yield* hasActiveRows()
+      // Config reads are expensive and the result is stable for this pass, so reuse it for the checks below.
+      const runnable = active ? yield* hasRunnableRow() : false
+      // Every active row belongs to a location with automations off. Never claim, and give up a lease we already hold.
+      // An empty database still claims once on startup to recover a prompt left by a finished automation.
+      if (active && !runnable) {
+        if (leadership === "leader") yield* releaseLeader
+        leadership = "follower"
+        return yield* idle
+      }
       if (!active && leadership !== "unchecked") {
         if (leadership === "leader") yield* releaseLeader
         return yield* idle
