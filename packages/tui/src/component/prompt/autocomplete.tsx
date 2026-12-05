@@ -194,13 +194,18 @@ export function Autocomplete(props: {
     const styleId =
       part.type === "file" ? props.fileStyleId : part.type === "skill" ? props.skillStyleId : props.agentStyleId
 
+    // The repeated-file branch can leave this chip untracked until the earlier mention is deleted.
+    const data: ChipData =
+      part.type === "file"
+        ? { file: { ...part.value, mention: { start: extmarkStart, end: extmarkEnd, text: virtualText } } }
+        : { [part.type]: part.value }
     const extmarkId = input.extmarks.create({
       start: extmarkStart,
       end: extmarkEnd,
       virtual: true,
       styleId,
       typeId: props.promptPartTypeId(),
-      data: { [part.type]: part.value } satisfies ChipData,
+      data,
     })
 
     props.setPrompt((draft) => {
