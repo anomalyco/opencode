@@ -42,6 +42,21 @@ import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
 import { ThinkingSignature } from "./thinking-signature.js"
 
+/** Canonical render order matching `Instructions.combine` in `SessionContext.select`. */
+export const INSTRUCTION_SOURCE_ORDER: ReadonlyArray<string> = [
+  "core/codemode",
+  "core/codemode-agents",
+  "core/mcp-guidance",
+  "core/reference-guidance",
+  "core/skill-guidance",
+  "core/machines/v2",
+  "core/instructions",
+  "core/date",
+  "core/environment",
+  "core/cwd-instructions",
+  "core/agent",
+]
+
 export interface Selection {
   readonly session: SessionSchema.Info
   readonly agent: Agent.Selection & { readonly info: Agent.Info }
@@ -56,6 +71,12 @@ export interface Loaded {
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
   readonly tools: Tool.Snapshot
+  readonly throughSeq?: number
+  readonly compactionSeq?: number
+  readonly instructionState?: {
+    readonly epochStart: number
+    readonly throughSeq: number
+  }
 }
 
 /**
@@ -247,6 +268,9 @@ const layer = Layer.effect(
         selection.instructions,
         model.ref,
       )
+      const firstEntry = history.entries[0]
+      const compactionSeq =
+        firstEntry?.message.type === "compaction" && firstEntry.message.status === "completed" ? firstEntry.seq : -1
       return {
         session: selection.session,
         agent: selection.agent,
@@ -254,6 +278,9 @@ const layer = Layer.effect(
         initial: history.initial,
         messages: history.entries.map((entry) => entry.message),
         tools: selection.tools,
+        throughSeq: history.entries.at(-1)?.seq ?? 0,
+        compactionSeq,
+        instructionState: history.instructionState,
       }
     })
 

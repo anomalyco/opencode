@@ -33,7 +33,7 @@ export type Boundary = "latest" | "local" | Model.Ref
 
 /** A completed provider compaction, which replays `native.messages` instead of a summary. */
 export const isNativeCompaction = (
-  message: SessionMessage.Info,
+  message: SessionMessage.Info | SessionStored.User,
 ): message is SessionMessage.CompactionCompleted & { readonly native: { readonly messages: unknown } } =>
   message.type === "compaction" && message.status === "completed" && message.native?.messages !== undefined
 
@@ -44,7 +44,7 @@ const decodesWindow = (messages: unknown) => Option.isSome(decodeNativeWindow(me
 
 // Like other native data, a window only replays on the model that made it. One that no longer decodes, for example
 // a malformed one from a compaction hook, is skipped the same way instead of failing the session.
-const replayable = (message: SessionMessage.Info, boundary: Boundary) =>
+const replayable = (message: SessionMessage.Info | SessionStored.User, boundary: Boundary) =>
   !isNativeCompaction(message) ||
   boundary === "latest" ||
   (boundary !== "local" &&
@@ -190,13 +190,23 @@ export const decodeMessageRowsWithRefs = Effect.fnUntraced(function* (
   )
 })
 
-const messageEntries = Effect.fnUntraced(function* (
+type MessageRow = typeof SessionMessageTable.$inferSelect
+
+const readEntries = Effect.fnUntraced(function* <M extends SessionMessage.Info | SessionStored.User, Extra>(
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   boundary: Boundary,
+  prepareRows: (
+    rows: ReadonlyArray<MessageRow>,
+  ) => Effect.Effect<{ readonly rows: ReadonlyArray<MessageRow>; readonly extra: Extra }>,
+  decodeRow: (row: MessageRow) => Effect.Effect<M, MessageDecodeError>,
   before?: number,
 ): Effect.fn.Return<
-  ReadonlyArray<{ readonly seq: number; readonly message: SessionMessage.Info }>,
+  {
+    readonly entries: ReadonlyArray<{ readonly seq: number; readonly message: M }>
+    readonly kept: ReadonlyArray<SessionMessage.Info | SessionStored.User>
+    readonly extra: Extra
+  },
   MessageDecodeError
 > {
   const compaction = yield* latestCompaction(db, sessionID, boundary, before)
@@ -212,19 +222,42 @@ const messageEntries = Effect.fnUntraced(function* (
     .orderBy(asc(SessionMessageTable.seq))
     .all()
     .pipe(Effect.orDie)
+  const prepared = yield* prepareRows(yield* withParts(db, rows))
   const decoded = yield* Effect.forEach(
-    yield* SessionBlob.hydrate(db, yield* withParts(db, rows)),
-    (row) => decodeMessageRow(row).pipe(Effect.map((message) => ({ seq: row.seq, message }))),
+    prepared.rows,
+    (row) => decodeRow(row).pipe(Effect.map((message) => ({ seq: row.seq, message }))),
     { concurrency: 1 },
   )
   // A window that cannot replay leaves nothing to start from, so read from the compaction before it.
   const start = decoded[0]
   if (compaction && start && !replayable(start.message, boundary))
-    return yield* messageEntries(db, sessionID, boundary, compaction.seq)
-  const entries = compaction ? yield* withRecentText(db, sessionID, decoded) : decoded
+    return yield* readEntries(db, sessionID, boundary, prepareRows, decodeRow, compaction.seq)
+  const recent = compaction ? yield* withRecentText(db, sessionID, decoded) : { entries: decoded, kept: [] }
   // Re-expansion may cross a native checkpoint whose completion already advanced the instruction
   // epoch: the baseline supersedes the chronological updates before it. Forks seed their baseline
   // at sequence 0 but retain parent sequences, so the copied checkpoint still retires them.
+  return {
+    entries: yield* retireEntries(db, sessionID, recent.entries, boundary),
+    kept: recent.kept,
+    extra: prepared.extra,
+  }
+})
+
+const messageEntries = (db: DatabaseService, sessionID: SessionSchema.ID, boundary: Boundary) =>
+  readEntries(
+    db,
+    sessionID,
+    boundary,
+    (rows) => SessionBlob.hydrate(db, rows).pipe(Effect.map((hydrated) => ({ rows: hydrated, extra: undefined }))),
+    decodeMessageRow,
+  ).pipe(Effect.map((result) => result.entries))
+
+const retireEntries = Effect.fnUntraced(function* <M extends SessionMessage.Info | SessionStored.User>(
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  entries: ReadonlyArray<{ readonly seq: number; readonly message: M }>,
+  boundary: Boundary,
+) {
   const native = entries.findLast((entry) => isNativeCompaction(entry.message))
   // The instruction baseline covers every update before its epoch. A committed revert that removes an
   // update clears the state, so the next baseline is rendered fresh and covers every surviving update.
@@ -238,28 +271,20 @@ const messageEntries = Effect.fnUntraced(function* (
   )
 })
 
-/**
- * A summary compaction references its kept messages by `metadata.keepID` instead of storing them, so
- * history rebuilds their text from the messages between that one and the compaction, in memory only (see
- * `SessionRecentText.kept`). Compactions written before the reference have none and keep the text they stored.
- */
-const withRecentText = Effect.fnUntraced(function* (
+/** Loads the messages between `keepID` and `compactionSeq` without reading blob bytes. */
+export const loadKeptRows = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
-  entries: ReadonlyArray<{ readonly seq: number; readonly message: SessionMessage.Info }>,
-) {
-  const first = entries[0]
-  const compaction = first?.message
-  if (compaction?.type !== "compaction" || compaction.status !== "completed") return entries
-  const keepID = compaction.metadata?.keepID
-  if (!Schema.is(SessionMessage.ID)(keepID)) return entries
+  compactionSeq: number,
+  keepID: SessionMessage.ID,
+): Effect.fn.Return<ReadonlyArray<SessionMessage.Info | SessionStored.User> | undefined, MessageDecodeError> {
   const start = yield* db
     .select({ seq: SessionMessageTable.seq })
     .from(SessionMessageTable)
     .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, keepID)))
     .get()
     .pipe(Effect.orDie)
-  if (!start) return entries
+  if (!start) return undefined
   const rows = yield* db
     .select()
     .from(SessionMessageTable)
@@ -267,16 +292,71 @@ const withRecentText = Effect.fnUntraced(function* (
       and(
         eq(SessionMessageTable.session_id, sessionID),
         gte(SessionMessageTable.seq, start.seq),
-        lt(SessionMessageTable.seq, first.seq),
+        lt(SessionMessageTable.seq, compactionSeq),
       ),
     )
     .orderBy(asc(SessionMessageTable.seq))
     .all()
     .pipe(Effect.orDie)
   // The recent text names attachments by mime and name only, so their bytes are never read.
-  const kept = yield* Effect.forEach(yield* withParts(db, rows), decodeStoredRow, { concurrency: 1 })
+  return yield* Effect.forEach(yield* withParts(db, rows), decodeStoredRow, { concurrency: 1 })
+})
+
+/**
+ * A summary compaction references its kept messages by `metadata.keepID` instead of storing them, so
+ * history rebuilds their text from the messages between that one and the compaction, in memory only (see
+ * `SessionRecentText.kept`). Compactions written before the reference have none and keep the text they stored.
+ */
+const withRecentText = Effect.fnUntraced(function* <M extends SessionMessage.Info | SessionStored.User>(
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  entries: ReadonlyArray<{ readonly seq: number; readonly message: M }>,
+) {
+  const empty: ReadonlyArray<SessionMessage.Info | SessionStored.User> = []
+  const first = entries[0]
+  const compaction = first?.message
+  if (compaction?.type !== "compaction" || compaction.status !== "completed") return { entries, kept: empty }
+  const keepID = compaction.metadata?.keepID
+  if (!Schema.is(SessionMessage.ID)(keepID)) return { entries, kept: empty }
+  const kept = yield* loadKeptRows(db, sessionID, first.seq, keepID)
+  if (!kept) return { entries, kept: empty }
   const recent = kept.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
-  return [{ ...first, message: { ...compaction, metadata: { ...compaction.metadata, recent } } }, ...entries.slice(1)]
+  return {
+    entries: [
+      { ...first, message: { ...compaction, metadata: { ...compaction.metadata, recent } } as M },
+      ...entries.slice(1),
+    ],
+    kept,
+  }
+})
+
+/**
+ * Loads active epoch entries keeping `media:` refs intact (never reading `blob.data`),
+ * returning blob metadata and kept compaction messages alongside the retired/filtered entries.
+ */
+export const loadStored = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  boundary: Boundary,
+): Effect.fn.Return<
+  {
+    readonly entries: ReadonlyArray<{
+      readonly seq: number
+      readonly message: SessionMessage.Info | SessionStored.User
+    }>
+    readonly meta: ReadonlyMap<string, SessionBlob.Meta>
+    readonly kept: ReadonlyArray<SessionMessage.Info | SessionStored.User>
+  },
+  MessageDecodeError
+> {
+  const result = yield* readEntries(
+    db,
+    sessionID,
+    boundary,
+    (rows) => SessionBlob.keepRefs(db, rows).pipe(Effect.map((kept) => ({ rows: kept.rows, extra: kept.meta }))),
+    decodeStoredRow,
+  )
+  return { entries: result.entries, meta: result.extra, kept: result.kept }
 })
 
 export const load = Effect.fn("SessionHistory.load")(function* (
@@ -297,9 +377,11 @@ export const entriesForRunner = Effect.fn("SessionHistory.entriesForRunner")(fun
     .transaction(() =>
       Effect.gen(function* () {
         const messages = yield* messageEntries(db, sessionID, boundary)
+        const inst = yield* InstructionState.initialWithState(db, sessionID, instructions)
         return {
-          initial: yield* InstructionState.initial(db, sessionID, instructions),
+          initial: inst.initial,
           entries: messages,
+          instructionState: { epochStart: inst.epochStart, throughSeq: inst.throughSeq },
         }
       }),
     )

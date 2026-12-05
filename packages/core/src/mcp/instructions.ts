@@ -16,7 +16,9 @@ const Summary = Schema.Struct({
 })
 type Summary = typeof Summary.Type
 
-const entries = (servers: ReadonlyArray<Summary>) =>
+export const codec = Schema.toCodecJson(Schema.Array(Summary))
+
+export const entries = (servers: ReadonlyArray<Summary>) =>
   servers.flatMap((server) => {
     const result = [`  <server name="${server.server}">`]
     if (server.codemode !== false)
@@ -27,7 +29,7 @@ const entries = (servers: ReadonlyArray<Summary>) =>
     return result
   })
 
-const render = (servers: ReadonlyArray<Summary>) =>
+export const render = (servers: ReadonlyArray<Summary>) =>
   ["<mcp_instructions>", ...entries(servers), "</mcp_instructions>"].join("\n")
 
 const update = Instructions.listUpdate<Summary>({
