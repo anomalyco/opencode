@@ -119,6 +119,14 @@ function matchMention(element: HTMLElement, prompt: ComposerPrompt) {
   if (part.type === "skill" && (element.dataset.id !== part.id || element.dataset.name !== part.name)) return false
 
   if (
+    part.type === "attachment" &&
+    (element.dataset.attachmentId !== part.attachmentID ||
+      element.dataset.filename !== part.filename ||
+      element.dataset.mime !== part.mime)
+  )
+    return false
+
+  if (
     part.type === "file" &&
     (element.dataset.path !== part.path ||
       element.dataset.mime !== (part.mime || undefined) ||
