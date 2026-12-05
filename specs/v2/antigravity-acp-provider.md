@@ -9,6 +9,11 @@ model catalog.
 
 ## How it works
 
+With a regular model, OpenCode drives the loop: it asks the model for a response,
+runs the OpenCode tools the model requests, and sends back their results. An ACP
+agent already runs that loop and its own tools. OpenCode hands it the whole turn
+instead of calling it as if it were a model that answers one request at a time.
+
 1. You pick a model and send a message as usual. OpenCode looks at the model's provider:
    a regular provider uses the usual model API; an ACP provider gets the whole turn
    and runs its own tools.
