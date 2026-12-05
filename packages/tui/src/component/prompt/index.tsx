@@ -99,6 +99,7 @@ export type PromptRef = {
   mode: "normal" | "shell"
   setMode(mode: "normal" | "shell"): void
   set(prompt: PromptInfo): void
+  insert(text: string): boolean
   reset(): void
   blur(): void
   focus(): void
@@ -347,8 +348,7 @@ export function Prompt(props: PromptProps) {
 
   event.on("tui.prompt.append", (evt, { directory }) => {
     if (directory !== (currentLocation.current?.directory ?? data.location.default().directory)) return
-    if (!input || input.isDestroyed) return
-    input.insertText(evt.data.text)
+    if (!ref.insert(evt.data.text)) return
     input.gotoBufferEnd()
   })
 
@@ -741,6 +741,12 @@ export function Prompt(props: PromptProps) {
       setStore("prompt", prompt)
       restoreExtmarksFromPrompt(prompt)
       input.gotoBufferEnd()
+    },
+    insert(text) {
+      if (disabled() || !input || input.isDestroyed) return false
+      if (input.hasSelection()) input.clearSelection()
+      input.insertText(text)
+      return true
     },
     reset() {
       resetComposer()
