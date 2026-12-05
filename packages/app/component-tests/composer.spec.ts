@@ -629,23 +629,41 @@ for (const [theme, background] of [
   })
 }
 
-test("centers add menu shortcuts in a consistent column", async ({ mount, page }) => {
+test("fits the wide add menu shortcut and centers the narrow ones", async ({ mount, page }) => {
   const component = await mount("opencode-composer-flow--empty-draft")
   await component.locator('[data-action="composer-attach"]').click()
+  await page.evaluate(() => document.fonts.ready.then(() => undefined))
 
   const shortcuts = page.locator('[role="menu"] [data-slot="menu-v2-item-shortcut"]')
   await expect(shortcuts).toHaveCount(4)
 
-  const boxes = await shortcuts.evaluateAll((items) =>
+  // The mock formats keybinds like the app does: a chord renders as ⌘U on a Mac, Ctrl+U elsewhere.
+  const attach = await page.evaluate(() => (navigator.platform.startsWith("Mac") ? "⌘U" : "Ctrl+U"))
+  await expect(shortcuts).toHaveText([attach, "/", "@", "!"])
+
+  const cells = await shortcuts.evaluateAll((items) =>
     items.map((item) => {
+      // A range measures the text alone, apart from the cell that centers it.
+      const range = document.createRange()
+      range.selectNodeContents(item)
+      const text = range.getBoundingClientRect()
       const box = item.getBoundingClientRect()
 
-      return { width: box.width, center: box.left + box.width / 2 }
+      return {
+        room: Math.min(text.left - box.left, box.right - text.right),
+        width: box.width,
+        center: box.left + box.width / 2,
+      }
     }),
   )
 
-  expect(new Set(boxes.map((box) => box.width)).size).toBe(1)
-  expect(new Set(boxes.map((box) => box.center)).size).toBe(1)
+  // Attach is a chord such as Ctrl+U, wider than the single keys below it.
+  // Half a pixel allows for rounding.
+  expect(cells[0]!.room).toBeGreaterThanOrEqual(-0.5)
+
+  const narrow = cells.slice(1)
+  expect(new Set(narrow.map((cell) => cell.width)).size).toBe(1)
+  expect(new Set(narrow.map((cell) => cell.center)).size).toBe(1)
 })
 
 for (const draft of ["empty-draft", "multiline-draft", "mixed-attachments"]) {

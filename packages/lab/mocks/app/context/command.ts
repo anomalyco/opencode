@@ -1,5 +1,6 @@
 import type { ParentProps } from "solid-js"
 import {
+  formatKeybind,
   formatKeybindParts,
   matchKeybind,
   parseKeybind,
@@ -50,7 +51,9 @@ export function useCommand() {
       return matchKeybind(parseKeybind(keybinds[id] ?? "none"), event)
     },
     keybind(id: string) {
-      return keybinds[id]
+      const config = keybinds[id]
+
+      return config ? formatKeybind(config) : ""
     },
     keybindParts(id: string) {
       return formatKeybindParts(keybinds[id] ?? "none")
