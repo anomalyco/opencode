@@ -56,8 +56,10 @@ The plugin skips registration where opencode cannot start local processes
   `Model <id> is unavailable; check agy and its available models`.
   Other providers are unaffected.
 - With no cached catalog, discovery runs at startup and retries every 15 seconds up to 8 times, so installing
-  or signing in shortly after opencode starts does not require a restart. Model lists
-  are a snapshot; later changes need a provider reload or restart.
+  or signing in shortly after opencode starts does not require a restart. When a cached catalog exists and `agy`
+  is on `PATH`, a failed background refresh logs a warning and retains the cached catalog so transient startup
+  timeouts do not drop models; dispatching a turn still surfaces the concrete error if `agy` is signed out.
+  Model lists are a snapshot; later changes need a provider reload or restart.
 
 ## Model Catalog
 
@@ -78,8 +80,8 @@ The plugin skips registration where opencode cannot start local processes
   timeout so a slow or hung selection never blocks model discovery). Because ACP
   `usage_update` carries no `modelId`, probed limits are stored separately as
   best-effort defaults (`antigravity:probed-limits`) and refreshed on subsequent
-  discoveries, while limits observed during real turns (`antigravity:context-limits`)
-  remain authoritative and are never overwritten by discovery probing. Models start at
+  discoveries, while limits observed during real turns (`antigravity:context-limit:<modelID>`)
+  remain authoritative per model and are never overwritten by discovery probing or concurrent projects. Models start at
   0 if the agent does not emit `usage_update` during setup. The provider publishes no
   prices. Input is text, plus images only when the agent advertises image prompts.
   Tools are marked unsupported because OpenCode does not offer its tools to the agent.

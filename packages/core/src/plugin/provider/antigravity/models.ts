@@ -5,14 +5,14 @@ type Choice = { id: string; name: string }
 
 type LimitListener = {
   readonly limits: Map<string, number>
-  readonly reload: () => Effect.Effect<void>
+  readonly reload: (modelID: string, size: number) => Effect.Effect<void>
 }
 const registries = new Map<string, Set<LimitListener>>()
 
 export function registerContextLimitReloader(
   directory: string,
   limits: Map<string, number>,
-  reload: () => Effect.Effect<void>,
+  reload: (modelID: string, size: number) => Effect.Effect<void>,
 ) {
   const listener: LimitListener = { limits, reload }
   const group = registries.get(directory) ?? new Set<LimitListener>()
@@ -33,7 +33,7 @@ export function recordContextLimit(directory: string, modelID: string, size: num
   for (const listener of group) {
     if (listener.limits.get(modelID) === normalized) continue
     listener.limits.set(modelID, normalized)
-    reloads.push(listener.reload())
+    reloads.push(listener.reload(modelID, normalized))
   }
   return reloads.length ? Effect.forEach(reloads, (effect) => effect, { discard: true }) : Effect.void
 }

@@ -546,7 +546,7 @@ test("switches providers through the session API and preserves ACP context", () 
         output: 0,
       })
       const pluginStorage = storage(kv, "opencode.provider.antigravity")
-      expect(yield* pluginStorage.get("antigravity:context-limits")).toEqual({ "gemini-4-neon": 1048576 })
+      expect(yield* pluginStorage.get("antigravity:context-limit:gemini-4-neon")).toBe(1048576)
       expect(yield* pluginStorage.get("antigravity:probed-limits")).toMatchObject({
         "gemini-4-neon": 524288,
         "new-model": 1000000,
@@ -557,17 +557,16 @@ test("switches providers through the session API and preserves ACP context", () 
       yield* send("antigravity", "gemini-two", "late setup usage before output")
       yield* wait()
       expect(yield* last()).toContain("late setup usage before output")
-      expect(yield* pluginStorage.get("antigravity:context-limits")).toEqual({ "gemini-4-neon": 1048576 })
+      expect(yield* pluginStorage.get("antigravity:context-limit:gemini-4-neon")).toBe(1048576)
+      expect(yield* pluginStorage.get("antigravity:context-limit:gemini-two")).toBeUndefined()
       // Once the turn produced output, the same notification cannot be told apart from the turn's
       // own usage, so it is recorded. This is the documented ACP limitation, not a regression.
       yield* Effect.promise(() => Bun.write(path.join(tmp.path, ".acp-fixture-usage"), "after-output"))
       yield* send("antigravity", "gemini-two", "late setup usage after output")
       yield* wait()
       expect(yield* last()).toContain("late setup usage after output")
-      expect(yield* pluginStorage.get("antigravity:context-limits")).toEqual({
-        "gemini-4-neon": 1048576,
-        "gemini-two": 777777,
-      })
+      expect(yield* pluginStorage.get("antigravity:context-limit:gemini-4-neon")).toBe(1048576)
+      expect(yield* pluginStorage.get("antigravity:context-limit:gemini-two")).toBe(777777)
       yield* Effect.promise(() => Bun.write(path.join(tmp.path, ".acp-fixture-usage"), ""))
       expect(logs.some((entry) => entry[0] === "ACP prompt trace")).toBe(false)
       const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -811,8 +810,10 @@ test("switches providers through the session API and preserves ACP context", () 
         expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }))
       }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
 
-      const persistedLimits = yield* storage(kv, "opencode.provider.antigravity").get("antigravity:context-limits")
-      expect(persistedLimits).toMatchObject({ "gemini-4-neon": 1048576 })
+      const persistedLimit = yield* storage(kv, "opencode.provider.antigravity").get(
+        "antigravity:context-limit:gemini-4-neon",
+      )
+      expect(persistedLimit).toBe(1048576)
 
       // Reject one projection while the agent is still waiting. No prompt response will wake the writer.
       yield* db

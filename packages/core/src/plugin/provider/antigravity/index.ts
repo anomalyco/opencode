@@ -12,6 +12,7 @@ import { catalog, registerContextLimitReloader } from "./models.js"
 
 const ID = Provider.ID.antigravity
 const CONTEXT_LIMITS_KEY = "antigravity:context-limits"
+const contextLimitKey = (modelID: string) => `antigravity:context-limit:${modelID}`
 const PROBED_LIMITS_KEY = "antigravity:probed-limits"
 const CATALOG_KEY = "antigravity:catalog"
 const StoredLimits = Schema.Record(Schema.String, Schema.Number)
@@ -175,14 +176,35 @@ export const AntigravityPlugin = define({
       )
     }
     // Verified limits come from real turn usage_update events and always take precedence over
-    // best-effort discovery probing.
+    // best-effort discovery probing. Each model is persisted under its own key so concurrent
+    // Locations never overwrite each other's verified limits; legacy combined map stays readable.
     const verifiedLimits = decodeLimits(yield* ctx.storage.get(CONTEXT_LIMITS_KEY))
+    const hydrateVerifiedLimits = (modelIDs: readonly string[]) =>
+      Effect.forEach(
+        modelIDs,
+        (modelID) =>
+          ctx.storage.get(contextLimitKey(modelID)).pipe(
+            Effect.map((raw) => {
+              const size = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Number)(raw))
+              if (size !== undefined && Number.isFinite(size) && size > 0) {
+                const normalized = Math.floor(size)
+                const changed = verifiedLimits.get(modelID) !== normalized
+                verifiedLimits.set(modelID, normalized)
+                return changed
+              }
+              return false
+            }),
+            Effect.orElseSucceed(() => false),
+          ),
+        { concurrency: "unbounded" },
+      ).pipe(Effect.map((changes) => changes.some(Boolean)))
+    if (discovered?.models.length) yield* hydrateVerifiedLimits(discovered.models.map((model) => model.id))
     let probedLimits = decodeLimits(yield* ctx.storage.get(PROBED_LIMITS_KEY))
     yield* Effect.acquireRelease(
       Effect.sync(() =>
-        registerContextLimitReloader(ctx.location.directory, verifiedLimits, () =>
+        registerContextLimitReloader(ctx.location.directory, verifiedLimits, (modelID, size) =>
           ctx.storage
-            .set(CONTEXT_LIMITS_KEY, Object.fromEntries(verifiedLimits))
+            .set(contextLimitKey(modelID), size)
             .pipe(Effect.ignore, Effect.andThen(ctx.provider.reload())),
         ),
       ),
@@ -212,24 +234,28 @@ export const AntigravityPlugin = define({
       discovered
         ? Effect.tapError(() => Effect.void)
         : Effect.retry({ schedule: Schedule.spaced("15 seconds"), times: 7 }),
-      Effect.flatMap((result) => {
-        const nextCatalog = { models: result.models, image: result.image }
-        const catalogChanged = JSON.stringify(discovered) !== JSON.stringify(nextCatalog)
-        discovered = nextCatalog
-        const nextProbed = new Map<string, number>(
-          Object.entries(result.limits).filter(([, size]) => Number.isFinite(size) && size > 0),
-        )
-        const probedChanged =
-          nextProbed.size !== probedLimits.size ||
-          [...nextProbed.entries()].some(([modelID, size]) => probedLimits.get(modelID) !== size)
-        probedLimits = nextProbed
-        return Effect.all([
-          ctx.storage.set(CATALOG_KEY, nextCatalog).pipe(Effect.ignore),
-          probedChanged
-            ? ctx.storage.set(PROBED_LIMITS_KEY, Object.fromEntries(probedLimits)).pipe(Effect.ignore)
-            : Effect.void,
-        ]).pipe(Effect.andThen(catalogChanged || probedChanged ? ctx.provider.reload() : Effect.void))
-      }),
+      Effect.flatMap((result) =>
+        Effect.gen(function* () {
+          const nextCatalog = { models: result.models, image: result.image }
+          const catalogChanged = JSON.stringify(discovered) !== JSON.stringify(nextCatalog)
+          discovered = nextCatalog
+          const verifiedChanged = yield* hydrateVerifiedLimits(result.models.map((model) => model.id))
+          const nextProbed = new Map<string, number>(
+            Object.entries(result.limits).filter(([, size]) => Number.isFinite(size) && size > 0),
+          )
+          const probedChanged =
+            nextProbed.size !== probedLimits.size ||
+            [...nextProbed.entries()].some(([modelID, size]) => probedLimits.get(modelID) !== size)
+          probedLimits = nextProbed
+          yield* Effect.all([
+            ctx.storage.set(CATALOG_KEY, nextCatalog).pipe(Effect.ignore),
+            probedChanged
+              ? ctx.storage.set(PROBED_LIMITS_KEY, Object.fromEntries(probedLimits)).pipe(Effect.ignore)
+              : Effect.void,
+          ])
+          if (catalogChanged || probedChanged || verifiedChanged) yield* ctx.provider.reload()
+        }),
+      ),
       Effect.catch((error) =>
         Effect.logWarning("Antigravity models unavailable; check agy and agy acp --login", { error }),
       ),
