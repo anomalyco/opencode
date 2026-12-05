@@ -98,19 +98,63 @@ function makeMockWebSocketPair(initialState = 1) {
   return { a, b }
 }
 
-describe("@opencode/sdk/environment (Promise)", () => {
-  test("EnvironmentDriver.make adapts exec, stdin, kill, forceKillAfter, stream guards, files, options, and close", async () => {
+const makeSigner = (key: Identity.Key): Identity.Signer => ({
+  publicKey: () => Effect.succeed(key.publicKey),
+  sign: (payload) => Effect.succeed(key.sign(payload)),
+})
+
+const startMockWorker = (
+  side: MockSocketSide,
+  toWorkerQueue: Queue.Queue<Uint8Array, Cause.Done>,
+  homeKey: Identity.Key,
+  workerKey: Identity.Key,
+) => {
+  side.addEventListener("message", (event) => {
+    Queue.offerUnsafe(toWorkerQueue, event.data as Uint8Array)
+  })
+  side.addEventListener("close", () => Queue.endUnsafe(toWorkerQueue))
+  const workerCarrier: Link.Carrier = {
+    send: (frame) => Effect.sync(() => side.send(new Uint8Array(frame))),
+    receive: Queue.take(toWorkerQueue).pipe(Effect.mapError(() => new Link.Closed())),
+  }
+  const done = Deferred.makeUnsafe<void>()
+  Effect.runFork(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const linked = yield* Link.connect(workerCarrier, { home: homeKey.publicKey, identity: workerKey })
+        linked.send({
+          type: "hello",
+          protocol: 3,
+          os: "linux",
+          arch: "x64",
+          home: "/home/sandbox",
+          shell: "/bin/sh",
+          instance: Instance.make(crypto.randomUUID()),
+          processes: [],
+        })
+        yield* Stream.runForEach(linked.messages, (msg) =>
+          Effect.sync(() => {
+            if (msg.type === "fs" && msg.call === "stat") {
+              linked.send({
+                type: "fs",
+                req: msg.req,
+                ok: true,
+                result: { type: "file", size: 9, mtimeMs: 1 },
+              })
+            }
+          }),
+        )
+      }),
+    ).pipe(Effect.ensuring(Effect.sync(() => Deferred.doneUnsafe(done, Exit.void))), Effect.ignore),
+  )
+  return done
+}
+
+describe("@opencode/sdk/environment — EnvironmentDriver", () => {
+  test("adapts exec, stdin, file overrides, memoized options, and stream reuse guards", async () => {
     const seen: Array<{ command: string; args: ReadonlyArray<string>; cwd: string; stdinText: string }> = []
-    const signals: Array<string | undefined> = []
-    let signalAbortedOnKill = false
-    let stderrCancelled = false
     let homeCalls = 0
     let rgCalls = 0
-    let closeStarted = 0
-    let releaseClose!: () => void
-    const closeGate = new Promise<void>((resolve) => {
-      releaseClose = resolve
-    })
 
     const handle = EnvironmentDriver.make({
       options: {
@@ -142,42 +186,13 @@ describe("@opencode/sdk/environment (Promise)", () => {
             ? ""
             : utf8.decode(await new Response(input.stdin).arrayBuffer().then((buf) => new Uint8Array(buf)))
         seen.push({ command: input.command, args: input.args, cwd: input.cwd, stdinText })
-
-        if (input.command === "hang-kill") {
-          let finish!: (res: { code: number | null; signal?: string }) => void
-          const exitCode = new Promise<{ code: number | null; signal?: string }>((resolve) => {
-            finish = resolve
-          })
-          return {
-            pid: 99,
-            stdout: readableFrom([bytes("alive")]),
-            stderr: new ReadableStream<Uint8Array>({
-              cancel() {
-                stderrCancelled = true
-              },
-            }),
-            exitCode,
-            kill(sig) {
-              signals.push(sig)
-              if (sig === "SIGINT") signalAbortedOnKill = input.signal.aborted
-              if (sig === "SIGKILL") finish({ code: null, signal: "SIGKILL" })
-            },
-          }
-        }
-
         return {
           pid: 42,
           stdout: readableFrom([bytes("hello ")]),
           stderr: readableFrom([bytes("world")]),
           exitCode: Promise.resolve({ code: 0 }),
-          kill(sig) {
-            signals.push(sig)
-          },
+          kill() {},
         }
-      },
-      async close() {
-        closeStarted += 1
-        await closeGate
       },
     })
 
@@ -193,7 +208,6 @@ describe("@opencode/sdk/environment (Promise)", () => {
             new Environment.WrongKind({ path: "/not-a-dir", actual: "file" }),
           )
 
-          // Home/rg thunks are memoized across repeated reads.
           const options = core.options
           expect(options?.home).toBeDefined()
           expect(options?.rg).toBeDefined()
@@ -208,13 +222,11 @@ describe("@opencode/sdk/environment (Promise)", () => {
           expect(homeCalls).toBe(1)
           expect(rgCalls).toBe(1)
 
-          // Spawn rejection maps cleanly to PlatformError.
           const spawnErr = yield* core.spawner
             .spawn(ChildProcess.make("fail-spawn", [], { cwd: "/work" }))
             .pipe(Effect.flip)
           expect(spawnErr._tag).toBe("PlatformError")
 
-          // Stream view guards: reading stdout twice or mixing all + stdout fails cleanly (not a defect).
           const proc = yield* core.spawner.spawn(
             ChildProcess.make("echo", ["hi"], {
               cwd: "/work",
@@ -222,49 +234,99 @@ describe("@opencode/sdk/environment (Promise)", () => {
               stdin: Stream.make(bytes("from-stdin")),
             }),
           )
-          const out = yield* Stream.mkString(Stream.decodeText(proc.stdout))
-          expect(out).toBe("hello ")
+          expect(yield* Stream.mkString(Stream.decodeText(proc.stdout))).toBe("hello ")
           expect((yield* Stream.runDrain(proc.stdout).pipe(Effect.flip))._tag).toBe("PlatformError")
           expect((yield* Stream.runDrain(proc.all).pipe(Effect.flip))._tag).toBe("PlatformError")
           expect(yield* proc.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
+        }),
+      ),
+    )
 
-          // Explicit kill("SIGINT") does not abort ExecInput.signal; forceKillAfter escalates to SIGKILL;
-          // exitCode with code: null surfaces KilledBySignal; unread stderr is cancelled on scope close.
+    expect(seen).toEqual([{ command: "echo", args: ["hi"], cwd: "/work", stdinText: "from-stdin" }])
+  })
+
+  test("escalates kill with forceKillAfter to SIGKILL without aborting ExecInput.signal and cancels unread stderr", async () => {
+    const signals: Array<string | undefined> = []
+    let signalAbortedOnKill = false
+    let stderrCancelled = false
+
+    const handle = EnvironmentDriver.make({
+      async exec(input) {
+        let finish!: (res: { code: number | null; signal?: string }) => void
+        const exitCode = new Promise<{ code: number | null; signal?: string }>((resolve) => {
+          finish = resolve
+        })
+        return {
+          pid: 99,
+          stdout: readableFrom([bytes("alive")]),
+          stderr: new ReadableStream<Uint8Array>({
+            cancel() {
+              stderrCancelled = true
+            },
+          }),
+          exitCode,
+          kill(sig) {
+            signals.push(sig)
+            if (sig === "SIGINT") signalAbortedOnKill = input.signal.aborted
+            if (sig === "SIGKILL") finish({ code: null, signal: "SIGKILL" })
+          },
+        }
+      },
+    })
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const core = yield* acquireDriver(handle)
           const hung = yield* core.spawner.spawn(ChildProcess.make("hang-kill", [], { cwd: "/work" }))
           yield* hung.kill({ killSignal: "SIGINT", forceKillAfter: "20 millis" })
           const exitErr = yield* hung.exitCode.pipe(Effect.flip)
           expect(exitErr._tag).toBe("PlatformError")
           expect(exitErr.reason.cause).toBeInstanceOf(CrossSpawnSpawner.KilledBySignal)
-          expect(signalAbortedOnKill).toBe(false)
-          expect(signals).toEqual(["SIGINT", "SIGKILL"])
-
-          // Concurrent handle.close() waits for the same underlying close promise (second call does not resolve early).
-          const c1 = handle.close()
-          const c2 = handle.close()
-          let c2Done = false
-          void c2.then(() => {
-            c2Done = true
-          })
-          yield* Effect.promise(() => new Promise((r) => setTimeout(r, 10)))
-          expect(c2Done).toBe(false)
-          releaseClose()
-          yield* Effect.promise(() => Promise.all([c1, c2]))
-          expect(c2Done).toBe(true)
         }),
       ),
     )
 
-    expect(seen).toEqual([
-      { command: "echo", args: ["hi"], cwd: "/work", stdinText: "from-stdin" },
-      { command: "hang-kill", args: [], cwd: "/work", stdinText: "" },
-    ])
+    expect(signalAbortedOnKill).toBe(false)
+    expect(signals).toEqual(["SIGINT", "SIGKILL"])
     expect(stderrCancelled).toBe(true)
+  })
+
+  test("waits for an in-flight close() on concurrent calls instead of resolving early", async () => {
+    let closeStarted = 0
+    let releaseClose!: () => void
+    const closeGate = new Promise<void>((resolve) => {
+      releaseClose = resolve
+    })
+
+    const handle = EnvironmentDriver.make({
+      exec: async () => {
+        throw new Error("unused")
+      },
+      async close() {
+        closeStarted += 1
+        await closeGate
+      },
+    })
+
+    const c1 = handle.close()
+    const c2 = handle.close()
+    let c2Done = false
+    void c2.then(() => {
+      c2Done = true
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(c2Done).toBe(false)
+    releaseClose()
+    await Promise.all([c1, c2])
+    expect(c2Done).toBe(true)
     expect(closeStarted).toBe(1)
   })
 
-  test("EnvironmentDriver.make kills a late exec process if spawn is interrupted before resolve", async () => {
+  test("kills a late exec process if spawn is interrupted before resolve", async () => {
     let resolveExec!: (proc: ExecProcess) => void
-    let killedSignal: string | undefined
+    const killed = Deferred.makeUnsafe<string | undefined>()
     const handle = EnvironmentDriver.make({
       exec() {
         return new Promise<ExecProcess>((resolve) => {
@@ -287,53 +349,51 @@ describe("@opencode/sdk/environment (Promise)", () => {
             stderr: readableFrom([]),
             exitCode: Promise.resolve({ code: null, signal: "SIGKILL" }),
             kill(sig) {
-              killedSignal = sig
+              Deferred.doneUnsafe(killed, Exit.succeed(sig))
             },
           })
-          yield* Effect.promise(() => new Promise((r) => setTimeout(r, 10)))
+          expect(yield* Deferred.await(killed)).toBe("SIGKILL")
         }),
       ),
     )
-
-    expect(killedSignal).toBe("SIGKILL")
   })
+})
 
-  test("WorkspaceProvider.define adapts lifecycle, errors, single-use drivers, and interrupted connect cleanup", async () => {
+describe("@opencode/sdk/environment — WorkspaceProvider", () => {
+  test("adapts create, connect, saveBinding, suspendForIdle, destroy, and hostIdentity", async () => {
     const key = Identity.fromSeed(new Uint8Array(randomBytes(32)))
-    const signer: Identity.Signer = {
-      publicKey: () => Effect.succeed(key.publicKey),
-      sign: (payload) => Effect.succeed(key.sign(payload)),
-    }
+    const signer = makeSigner(key)
     const workspaceID = Workspace.ID.create()
     const events: string[] = []
     let verifiedSig = false
 
-    const promiseProvider = WorkspaceProvider.define({
-      options: { shell: "sh", home: "/workspace" },
-      async create({ workspaceID: id, hostIdentity }) {
-        events.push("create")
-        const pub = await hostIdentity.publicKey()
-        const payload = bytes("hello-provider")
-        const sig = await hostIdentity.sign(payload)
-        verifiedSig = Identity.verify(pub, payload, sig)
-        return { binding: { workspaceID: id, tag: "v1" } }
-      },
-      async connect({ binding, saveBinding }) {
-        events.push(`connect:${binding.tag}`)
-        await saveBinding({ ...binding, tag: "v2" })
-        const mem = EnvironmentDriver.memory()
-        await mem.symlink("/target", "/link")
-        return mem
-      },
-      async suspendForIdle({ binding }) {
-        events.push(`suspend:${binding.tag}`)
-      },
-      async destroy({ binding }) {
-        events.push(`destroy:${binding?.tag ?? "none"}`)
-      },
-    })
+    const effectProvider = toEffectWorkspaceProvider(
+      WorkspaceProvider.define({
+        options: { shell: "sh", home: "/workspace" },
+        async create({ workspaceID: id, hostIdentity }) {
+          events.push("create")
+          const pub = await hostIdentity.publicKey()
+          const payload = bytes("hello-provider")
+          const sig = await hostIdentity.sign(payload)
+          verifiedSig = Identity.verify(pub, payload, sig)
+          return { binding: { workspaceID: id, tag: "v1" } }
+        },
+        async connect({ binding, saveBinding }) {
+          events.push(`connect:${binding.tag}`)
+          await saveBinding({ ...binding, tag: "v2" })
+          const mem = EnvironmentDriver.memory()
+          await mem.symlink("/target", "/link")
+          return mem
+        },
+        async suspendForIdle({ binding }) {
+          events.push(`suspend:${binding.tag}`)
+        },
+        async destroy({ binding }) {
+          events.push(`destroy:${binding?.tag ?? "none"}`)
+        },
+      }),
+    )
 
-    const effectProvider = toEffectWorkspaceProvider(promiseProvider)
     const saved: Workspace.Binding[] = []
     await Effect.runPromise(
       Effect.scoped(
@@ -356,19 +416,25 @@ describe("@opencode/sdk/environment (Promise)", () => {
 
     expect(verifiedSig).toBe(true)
     expect(events).toEqual(["create", "connect:v1", "suspend:v2", "destroy:v2"])
+  })
 
-    // Single-use Driver guard: double acquire or acquire after close fails with Workspace.ProviderError.
+  test("enforces single-use Driver ownership and maps provider/saveBinding/unregistered errors to ProviderError", async () => {
+    const key = Identity.fromSeed(new Uint8Array(randomBytes(32)))
+    const signer = makeSigner(key)
+    const workspaceID = Workspace.ID.create()
+
     const reusable = EnvironmentDriver.memory()
     await Effect.runPromise(Effect.scoped(acquireDriver(reusable)))
-    const reuseErr = await Effect.runPromise(Effect.scoped(acquireDriver(reusable)).pipe(Effect.flip))
-    expect(reuseErr).toBeInstanceOf(Workspace.ProviderError)
+    expect(await Effect.runPromise(Effect.scoped(acquireDriver(reusable)).pipe(Effect.flip))).toBeInstanceOf(
+      Workspace.ProviderError,
+    )
 
     const closedMem = EnvironmentDriver.memory()
     await closedMem.close()
-    const closedErr = await Effect.runPromise(Effect.scoped(acquireDriver(closedMem)).pipe(Effect.flip))
-    expect(closedErr).toBeInstanceOf(Workspace.ProviderError)
+    expect(await Effect.runPromise(Effect.scoped(acquireDriver(closedMem)).pipe(Effect.flip))).toBeInstanceOf(
+      Workspace.ProviderError,
+    )
 
-    // Unregistered Driver object fails with ProviderError and calls its close().
     let bogusClosed = 0
     const bogusProvider = toEffectWorkspaceProvider(
       WorkspaceProvider.define({
@@ -386,19 +452,18 @@ describe("@opencode/sdk/environment (Promise)", () => {
         async destroy() {},
       }),
     )
-    const createErr = await Effect.runPromise(
-      bogusProvider.create({ workspaceID, hostIdentity: signer }).pipe(Effect.flip),
-    )
-    expect(createErr).toBeInstanceOf(Workspace.ProviderError)
-    const bogusErr = await Effect.runPromise(
-      Effect.scoped(
-        bogusProvider.connect({ workspaceID, binding: {}, saveBinding: () => Effect.void, hostIdentity: signer }),
-      ).pipe(Effect.flip),
-    )
-    expect(bogusErr).toBeInstanceOf(Workspace.ProviderError)
+    expect(
+      await Effect.runPromise(bogusProvider.create({ workspaceID, hostIdentity: signer }).pipe(Effect.flip)),
+    ).toBeInstanceOf(Workspace.ProviderError)
+    expect(
+      await Effect.runPromise(
+        Effect.scoped(
+          bogusProvider.connect({ workspaceID, binding: {}, saveBinding: () => Effect.void, hostIdentity: signer }),
+        ).pipe(Effect.flip),
+      ),
+    ).toBeInstanceOf(Workspace.ProviderError)
     expect(bogusClosed).toBe(1)
 
-    // Rejected saveBinding inside connect surfaces as ProviderError.
     const saveFailProvider = toEffectWorkspaceProvider(
       WorkspaceProvider.define({
         async create() {
@@ -412,21 +477,27 @@ describe("@opencode/sdk/environment (Promise)", () => {
         async destroy() {},
       }),
     )
-    const saveErr = await Effect.runPromise(
-      Effect.scoped(
-        saveFailProvider.connect({
-          workspaceID,
-          binding: {},
-          saveBinding: () => Effect.die(new Error("db write failed")),
-          hostIdentity: signer,
-        }),
-      ).pipe(Effect.flip),
-    )
-    expect(saveErr).toBeInstanceOf(Workspace.ProviderError)
+    expect(
+      await Effect.runPromise(
+        Effect.scoped(
+          saveFailProvider.connect({
+            workspaceID,
+            binding: {},
+            saveBinding: () => Effect.die(new Error("db write failed")),
+            hostIdentity: signer,
+          }),
+        ).pipe(Effect.flip),
+      ),
+    ).toBeInstanceOf(Workspace.ProviderError)
+  })
 
-    // Interrupting connect before resolve closes the late Driver when it eventually arrives.
+  test("closes a late Driver if connect is interrupted before resolve", async () => {
+    const key = Identity.fromSeed(new Uint8Array(randomBytes(32)))
+    const signer = makeSigner(key)
+    const workspaceID = Workspace.ID.create()
     let resolveConnect!: (driver: Driver) => void
-    let lateDriverClosed = 0
+    const lateClosed = Deferred.makeUnsafe<void>()
+
     const slowProvider = toEffectWorkspaceProvider(
       WorkspaceProvider.define({
         async create() {
@@ -441,6 +512,7 @@ describe("@opencode/sdk/environment (Promise)", () => {
         async destroy() {},
       }),
     )
+
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
@@ -455,71 +527,28 @@ describe("@opencode/sdk/environment (Promise)", () => {
                 throw new Error("unused")
               },
               close() {
-                lateDriverClosed += 1
+                Deferred.doneUnsafe(lateClosed, Exit.void)
               },
             }),
           )
-          yield* Effect.promise(() => new Promise((r) => setTimeout(r, 10)))
+          yield* Deferred.await(lateClosed)
         }),
       ),
     )
-    expect(lateDriverClosed).toBe(1)
   })
+})
 
-  test("WorkerTransport.fromWebSocket handles OPEN, CONNECTING, wrong peerKey, and dialWebSocket rejects bad URLs", async () => {
+describe("@opencode/sdk/environment — WorkerTransport", () => {
+  test("fromWebSocket attaches listeners synchronously on an already-OPEN socket and closes with scope", async () => {
     const homeKey = Identity.fromSeed(new Uint8Array(randomBytes(32)))
     const workerKey = Identity.fromSeed(new Uint8Array(randomBytes(32)))
-    const otherKey = Identity.fromSeed(new Uint8Array(randomBytes(32)))
 
-    const startMockWorker = (side: MockSocketSide, toWorkerQueue: Queue.Queue<Uint8Array, Cause.Done>) => {
-      side.addEventListener("message", (event) => {
-        Queue.offerUnsafe(toWorkerQueue, event.data as Uint8Array)
-      })
-      side.addEventListener("close", () => Queue.endUnsafe(toWorkerQueue))
-      const workerCarrier: Link.Carrier = {
-        send: (frame) => Effect.sync(() => side.send(new Uint8Array(frame))),
-        receive: Queue.take(toWorkerQueue).pipe(Effect.mapError(() => new Link.Closed())),
-      }
-      const done = Deferred.makeUnsafe<void>()
-      Effect.runFork(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const linked = yield* Link.connect(workerCarrier, { home: homeKey.publicKey, identity: workerKey })
-            linked.send({
-              type: "hello",
-              protocol: 3,
-              os: "linux",
-              arch: "x64",
-              home: "/home/sandbox",
-              shell: "/bin/sh",
-              instance: Instance.make(crypto.randomUUID()),
-              processes: [],
-            })
-            yield* Stream.runForEach(linked.messages, (msg) =>
-              Effect.sync(() => {
-                if (msg.type === "fs" && msg.call === "stat") {
-                  linked.send({
-                    type: "fs",
-                    req: msg.req,
-                    ok: true,
-                    result: { type: "file", size: 9, mtimeMs: 1 },
-                  })
-                }
-              }),
-            )
-          }),
-        ).pipe(Effect.ensuring(Effect.sync(() => Deferred.doneUnsafe(done, Exit.void))), Effect.ignore),
-      )
-      return done
-    }
-
-    // 1. Already-OPEN socket (workerd fetch upgrade right after accept()).
     // Queue the worker's Noise message 1 FIRST, then call fromWebSocket in the SAME synchronous turn:
     // message 1's delivery microtask is ahead of anything deferred, so any `await` before
     // `addEventListener("message")` would drop message 1 and stall the handshake.
     const openPair = makeMockWebSocketPair(1)
     const openQueue = await Effect.runPromise(Queue.unbounded<Uint8Array, Cause.Done>())
-    const openDone = startMockWorker(openPair.b, openQueue)
+    const openDone = startMockWorker(openPair.b, openQueue, homeKey, workerKey)
     const openPromise = WorkerTransport.fromWebSocket({
       id: Workspace.ID.create(),
       socket: openPair.a,
@@ -540,8 +569,13 @@ describe("@opencode/sdk/environment (Promise)", () => {
     )
     expect(openPair.a.lastCloseCode).toBe(1000)
     await Effect.runPromise(Deferred.await(openDone))
+  })
 
-    // 2. Socket starting in CONNECTING state opens asynchronously and connects cleanly.
+  test("fromWebSocket handles CONNECTING sockets, rejects wrong peerKey, and dialWebSocket rejects bad URLs", async () => {
+    const homeKey = Identity.fromSeed(new Uint8Array(randomBytes(32)))
+    const workerKey = Identity.fromSeed(new Uint8Array(randomBytes(32)))
+    const otherKey = Identity.fromSeed(new Uint8Array(randomBytes(32)))
+
     const connectingPair = makeMockWebSocketPair(0)
     const connectingPromise = WorkerTransport.fromWebSocket({
       id: Workspace.ID.create(),
@@ -555,14 +589,15 @@ describe("@opencode/sdk/environment (Promise)", () => {
     connectingPair.a.open()
     connectingPair.b.open()
     const connectingQueue = await Effect.runPromise(Queue.unbounded<Uint8Array, Cause.Done>())
-    const connectingDone = startMockWorker(connectingPair.b, connectingQueue)
+    const connectingDone = startMockWorker(connectingPair.b, connectingQueue, homeKey, workerKey)
     const connectingHandle = await connectingPromise
     await connectingHandle.close()
     expect(connectingPair.a.lastCloseCode).toBe(1000)
     await Effect.runPromise(Deferred.await(connectingDone))
 
-    // 3. Wrong peerKey rejects and closes the socket cleanly.
     const badKeyPair = makeMockWebSocketPair(1)
+    const badKeyQueue = await Effect.runPromise(Queue.unbounded<Uint8Array, Cause.Done>())
+    const badKeyDone = startMockWorker(badKeyPair.b, badKeyQueue, homeKey, workerKey)
     const badKeyPromise = WorkerTransport.fromWebSocket({
       id: Workspace.ID.create(),
       socket: badKeyPair.a,
@@ -572,26 +607,24 @@ describe("@opencode/sdk/environment (Promise)", () => {
         sign: async (payload) => homeKey.sign(payload),
       },
     })
-    const badKeyQueue = await Effect.runPromise(Queue.unbounded<Uint8Array, Cause.Done>())
-    const badKeyDone = startMockWorker(badKeyPair.b, badKeyQueue)
     await expect(badKeyPromise).rejects.toThrow()
     expect(badKeyPair.a.lastCloseCode).toBe(1000)
     await Effect.runPromise(Deferred.await(badKeyDone))
 
-    // 4. dialWebSocket rejects (never throws synchronously) on an invalid URL.
-    const badUrl = WorkerTransport.dialWebSocket({
-      id: Workspace.ID.create(),
-      url: "not-a-valid-websocket-url",
-      peerKey: workerKey.publicKey,
-      hostIdentity: {
-        publicKey: async () => homeKey.publicKey,
-        sign: async (payload) => homeKey.sign(payload),
-      },
-    })
-    await expect(badUrl).rejects.toThrow()
+    await expect(
+      WorkerTransport.dialWebSocket({
+        id: Workspace.ID.create(),
+        url: "not-a-valid-websocket-url",
+        peerKey: workerKey.publicKey,
+        hostIdentity: {
+          publicKey: async () => homeKey.publicKey,
+          sign: async (payload) => homeKey.sign(payload),
+        },
+      }),
+    ).rejects.toThrow()
   })
 
-  test("WorkerTransport.fromStdio speaks length-prefixed JSON, handles close standalone, and rejects refused hello", async () => {
+  test("fromStdio speaks length-prefixed JSON, handles standalone close, and rejects refused hello", async () => {
     const makePipe = async (hello: FromWorker | Uint8Array) => {
       let stdoutController!: ReadableStreamDefaultController<Uint8Array>
       const stdout = new ReadableStream<Uint8Array>({
@@ -652,7 +685,6 @@ describe("@opencode/sdk/environment (Promise)", () => {
       processes: [],
     }
 
-    // 1. Happy path acquired via scope.
     const p1 = await makePipe(validHello)
     const h1 = await WorkerTransport.fromStdio({
       id: Environment.ID.make("pipe-box"),
@@ -670,7 +702,6 @@ describe("@opencode/sdk/environment (Promise)", () => {
     )
     expect(p1.getClosed()).toBe(1)
 
-    // 2. Standalone close() without acquireDriver closes cleanly.
     const p2 = await makePipe(validHello)
     const h2 = await WorkerTransport.fromStdio({
       id: Environment.ID.make("pipe-box-2"),
@@ -681,7 +712,6 @@ describe("@opencode/sdk/environment (Promise)", () => {
     await h2.close()
     expect(p2.getClosed()).toBe(1)
 
-    // 3. Refused/invalid hello rejects and still invokes close().
     const p3 = await makePipe(bytes("not-a-valid-hello"))
     await expect(
       WorkerTransport.fromStdio({
