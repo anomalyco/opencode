@@ -1,10 +1,12 @@
 import { describe, expect } from "bun:test"
 import type { Plugin as PluginContext } from "@opencode/plugin/effect"
-import { DateTime, Effect, Layer } from "effect"
+import { ConsoleWatchList } from "@opencode/schema/session-metadata"
+import { DateTime, Effect, Fiber, Layer, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { Credential } from "@opencode/core/credential"
 import { Flag } from "@opencode/core/flag"
 import { Integration } from "@opencode/core/integration"
+import { Location } from "@opencode/core/location"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
@@ -15,18 +17,27 @@ import { SyntheticConflictError } from "@opencode/core/session/error"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Tool } from "@opencode/core/tool"
 import { Agent } from "@opencode/core/agent"
-import { advance } from "../lib/clock"
+import { advance, drain } from "../lib/clock"
 import { eventually, waitUntil } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
 import { noToolCalls } from "../lib/tool"
 import { PluginTestLayer } from "./fixture"
 
-const withFlags = (overrides: string) => testEffect(PluginTestLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, overrides))))
+const withFlags = (overrides: string) =>
+  testEffect(PluginTestLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, overrides))))
 const it = withFlags("console_watches")
 const released = withFlags("-console_watches")
 
 type Synthetic = Parameters<PluginContext.Context["session"]["synthetic"]>[0]
 type WatchEvent = ReturnType<typeof watchEvent>
+type FakeWatch = {
+  id: string
+  sessionID: string
+  routingKey?: string
+  serverSlug?: string
+  eventType?: string
+  arguments?: unknown
+}
 
 const watchEvent = (
   sessionID: string,
@@ -67,8 +78,19 @@ const PAGE = 200
  * shaped like Console's `<batch>.<seq>`.
  */
 function fakeConsole(options: { readonly upgrade?: boolean } = {}) {
+  const other: FakeWatch = {
+    id: "ew_other",
+    sessionID: "ses_00000000000000000000000000",
+    routingKey: "github:acme/app#2",
+  }
   const state = {
     watches: true,
+    accepted: [{ ...other, expiresAt: new Date(0).toISOString() }],
+    expiry: new Date(0).toISOString(),
+    listStarted: undefined as (() => void) | undefined,
+    listBarrier: undefined as Promise<void> | undefined,
+    resumeList: undefined as (() => void) | undefined,
+    failList: false,
     upgrade: options.upgrade ?? true,
     inbox: new Map<string, WatchEvent>(),
     sockets: new Set<Bun.ServerWebSocket<unknown>>(),
@@ -121,7 +143,7 @@ function fakeConsole(options: { readonly upgrade?: boolean } = {}) {
           return Response.json({ _tag: "WatchRefused", message: state.refuse.message }, { status: state.refuse.status })
         const created = body as { sessionID: string; server?: string; event?: string; arguments?: unknown }
         // Another server's event type is keyed by a hash of it, as Console keys it.
-        return Response.json({
+        const accepted = {
           id: "ew_new",
           sessionID: created.sessionID,
           ...(created.server === undefined
@@ -133,25 +155,34 @@ function fakeConsole(options: { readonly upgrade?: boolean } = {}) {
                 arguments: created.arguments,
               }),
           mode: "sliding",
-          expiresAt: new Date(0).toISOString(),
+          expiresAt: state.expiry,
           createdAt: new Date(0).toISOString(),
-        })
+        }
+        state.accepted.push(accepted)
+        return Response.json(accepted)
       }
-      if (url.pathname === "/api/event-watches" && request.method === "GET")
-        return Response.json({
-          watches: [
-            {
-              id: "ew_other",
-              sessionID: "ses_elsewhere",
-              routingKey: "github:acme/app#2",
-              mode: "sliding",
-              expiresAt: new Date(0).toISOString(),
-              createdAt: new Date(0).toISOString(),
-            },
-          ],
+      if (url.pathname === "/api/event-watches" && request.method === "GET") {
+        if (state.failList) {
+          state.failList = false
+          return Response.json({ message: "List unavailable" }, { status: 500 })
+        }
+        const watches = state.accepted.map((watch) => ({
+          ...watch,
+          mode: "sliding",
+          createdAt: new Date(0).toISOString(),
+        }))
+        state.listStarted?.()
+        if (state.listBarrier) await state.listBarrier
+        return Response.json({ watches })
+      }
+      if (url.pathname.startsWith("/api/event-watches") && request.method === "DELETE") {
+        const id = url.pathname.slice("/api/event-watches/".length)
+        state.accepted = state.accepted.filter((watch) => {
+          if (url.searchParams.has("sessionID")) return watch.sessionID !== url.searchParams.get("sessionID")
+          return watch.id !== id
         })
-      if (url.pathname.startsWith("/api/event-watches") && request.method === "DELETE")
         return Response.json({ cancelled: 1 })
+      }
       return new Response("Not found", { status: 404 })
     },
     websocket: {
@@ -317,15 +348,17 @@ describe("OpencodePlugin event watches", () => {
     ),
   )
 
-  released.effect("stays dormant without the console_watches flag, even when the Console advertises event watches", () =>
-    withConsole({}, (console) =>
-      Effect.gen(function* () {
-        yield* start(console)
-        yield* Effect.promise(() => Bun.sleep(100))
-        expect(yield* watchTools).toEqual([])
-        expect(console.state.opens).toBe(0)
-      }),
-    ),
+  released.effect(
+    "stays dormant without the console_watches flag, even when the Console advertises event watches",
+    () =>
+      withConsole({}, (console) =>
+        Effect.gen(function* () {
+          yield* start(console)
+          yield* Effect.promise(() => Bun.sleep(100))
+          expect(yield* watchTools).toEqual([])
+          expect(console.state.opens).toBe(0)
+        }),
+      ),
   )
 
   it.effect("registers the console_watch tools while watches are on", () =>
@@ -726,7 +759,11 @@ describe("OpencodePlugin event watches", () => {
           const session = yield* host.session.create({})
           yield* waitUntil(Effect.sync(() => console.state.opens === 1))
           for (const index of [1, 2, 3, 4, 5, 6])
-            yield* settle(console, host, watchEvent(session.id, `evt_${index}`, { kind: "workflow_run", status: "success" }))
+            yield* settle(
+              console,
+              host,
+              watchEvent(session.id, `evt_${index}`, { kind: "workflow_run", status: "success" }),
+            )
           yield* deliver(
             console,
             watchEvent(session.id, "evt_reply", { source: "slack", kind: "message", status: null }),
@@ -743,7 +780,11 @@ describe("OpencodePlugin event watches", () => {
         const session = yield* host.session.create({})
         yield* waitUntil(Effect.sync(() => console.state.opens === 1))
         for (const index of Array.from({ length: 21 }, (_, index) => index))
-          yield* settle(console, host, watchEvent(session.id, `evt_${index}`, { kind: "workflow_job", status: "failure" }))
+          yield* settle(
+            console,
+            host,
+            watchEvent(session.id, `evt_${index}`, { kind: "workflow_job", status: "failure" }),
+          )
         expect(wakes.map((wake) => wake.resume)).toEqual([...Array.from({ length: 20 }, () => true), false])
       }),
     ),
@@ -977,6 +1018,221 @@ describe("OpencodePlugin event watches", () => {
     ),
   )
 
+  it.effect(
+    "publishes its accepted watches without replacing other session metadata, through wake, expiry and unwatch",
+    () =>
+      withConsole({}, (console) =>
+        Effect.gen(function* () {
+          const { host } = yield* start(console)
+          console.state.expiry = new Date(Date.now() + 3_600_000).toISOString()
+          const session = yield* host.session.create({ metadata: { pendingUntil: 123_456 } })
+          const expiresAt = Date.parse(console.state.expiry)
+
+          yield* (yield* watchTool("watch")).execute({ target: "acme/app#1" }, context(session.id))
+          expect((yield* host.session.get({ sessionID: session.id })).metadata).toEqual({
+            pendingUntil: 123_456,
+            "console.watches": [
+              {
+                id: "ew_new",
+                sessionID: session.id,
+                label: "github:acme/app#1",
+                url: "https://github.com/acme/app/pull/1",
+                expiresAt,
+              },
+            ],
+          })
+
+          // A wake need not end the watch: Console's registry, not the fact of the event, decides what is accepted.
+          yield* deliver(console, watchEvent(session.id, "evt_metadata"))
+          expect((yield* host.session.get({ sessionID: session.id })).metadata?.["console.watches"]).toHaveLength(1)
+
+          yield* (yield* watchTool("unwatch")).execute({ id: "ew_new" }, context(session.id))
+          expect((yield* host.session.get({ sessionID: session.id })).metadata).toEqual({ pendingUntil: 123_456 })
+
+          // The periodic reconciliation sees a watch Console removed for itself too, without another agent action.
+          yield* (yield* watchTool("watch")).execute({ target: "acme/app#1" }, context(session.id))
+          console.state.expiry = new Date(Date.now() + 3_600_000).toISOString()
+          console.state.accepted = []
+          // An older list request from another Location shares the create's queue and cannot overwrite its newer list.
+          const started = Promise.withResolvers<void>()
+          const release = Promise.withResolvers<void>()
+          console.state.listStarted = () => {
+            console.state.listStarted = undefined
+            started.resolve()
+          }
+          console.state.listBarrier = release.promise
+          console.state.resumeList = release.resolve
+          yield* location()
+          yield* Effect.promise(() => started.promise)
+          const posts = console.state.requests.filter((request) => request.method === "POST").length
+          const created = yield* Effect.forkChild(
+            (yield* watchTool("watch")).execute({ target: "acme/app#1" }, context(session.id)),
+            { startImmediately: true },
+          )
+          yield* Effect.repeat(Effect.yieldNow, { times: 5 })
+          expect(console.state.requests.filter((request) => request.method === "POST")).toHaveLength(posts)
+          console.state.listBarrier = undefined
+          console.state.resumeList?.()
+          console.state.resumeList = undefined
+          yield* Fiber.join(created)
+          expect((yield* host.session.get({ sessionID: session.id })).metadata?.["console.watches"]).toHaveLength(1)
+          console.state.accepted = []
+          yield* TestClock.adjust("1 minute")
+          yield* waitUntil(
+            host.session
+              .get({ sessionID: session.id })
+              .pipe(Effect.map((session) => session.metadata?.["console.watches"] === undefined)),
+          )
+          expect((yield* host.session.get({ sessionID: session.id })).metadata).toEqual({ pendingUntil: 123_456 })
+        }),
+      ),
+  )
+
+  it.effect("clears a stored watch Console no longer accepts when the plugin starts", () =>
+    withConsole({}, (console) =>
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const location = yield* Location.Service
+        const session = yield* sessions.create({
+          location: { directory: location.directory },
+          metadata: {
+            pendingUntil: 123_456,
+            "console.watches": [
+              {
+                id: "ew_stale",
+                sessionID: "ses_stale",
+                label: "github:acme/app#1",
+                expiresAt: Date.now() + 60_000,
+              },
+            ],
+          },
+        })
+        console.state.accepted = []
+        console.state.failList = true
+        const { host } = yield* start(console)
+
+        // The retry still owns the stored IDs after the startup list failed.
+        yield* advance(
+          () =>
+            console.state.requests.filter(
+              (request) => request.method === "GET" && request.path === "/api/event-watches",
+            ).length >= 2,
+        )
+        yield* waitUntil(
+          host.session
+            .get({ sessionID: session.id })
+            .pipe(Effect.map((current) => current.metadata?.["console.watches"] === undefined)),
+        )
+        expect((yield* host.session.get({ sessionID: session.id })).metadata).toEqual({ pendingUntil: 123_456 })
+      }),
+    ),
+  )
+
+  it.effect("returns a watch Console accepted even when refreshing its projection fails", () =>
+    withConsole({}, (console) =>
+      Effect.gen(function* () {
+        const { host } = yield* start(console)
+        const session = yield* host.session.create({})
+        console.state.failList = true
+
+        const watched = yield* (yield* watchTool("watch")).execute({ target: "acme/app#1" }, context(session.id))
+
+        expect(watched.output).toMatchObject({ id: "ew_new", sessionID: session.id })
+        expect(console.state.accepted.some((watch) => watch.id === "ew_new")).toBe(true)
+        expect((yield* host.session.get({ sessionID: session.id })).metadata?.["console.watches"]).toHaveLength(1)
+      }),
+    ),
+  )
+
+  it.effect("changes only the accepted ID before the first complete Console list", () =>
+    withConsole({}, (console) =>
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const location = yield* Location.Service
+        const expiry = new Date(Date.now() + 3_600_000).toISOString()
+        const sessionID = Session.ID.create()
+        const session = yield* sessions.create({
+          id: sessionID,
+          location: { directory: location.directory },
+          metadata: {
+            "console.watches": [
+              {
+                id: "ew_existing",
+                sessionID,
+                label: "github:acme/app#1",
+                expiresAt: Date.parse(expiry),
+              },
+            ],
+          },
+        })
+        console.state.expiry = expiry
+        console.state.accepted = [
+          { id: "ew_existing", sessionID: session.id, routingKey: "github:acme/app#1", expiresAt: expiry },
+        ]
+        console.state.failList = true
+        const { host } = yield* start(console)
+        yield* waitUntil(
+          Effect.sync(() =>
+            console.state.requests.some((request) => request.method === "GET" && request.path === "/api/event-watches"),
+          ),
+        )
+        yield* drain
+        const release = Promise.withResolvers<void>()
+        console.state.listBarrier = release.promise
+
+        yield* (yield* watchTool("watch")).execute({ target: "acme/app#1" }, context(session.id))
+        const accepted = Schema.decodeUnknownSync(ConsoleWatchList)(
+          (yield* host.session.get({ sessionID: session.id })).metadata?.["console.watches"],
+        )
+        expect(accepted).toHaveLength(2)
+        expect(accepted.map((watch) => watch.id).toSorted()).toEqual(["ew_existing", "ew_new"])
+
+        console.state.listBarrier = undefined
+        release.resolve()
+        yield* (yield* watchTool("unwatch")).execute({ id: "ew_new" }, context(session.id))
+        const remaining = Schema.decodeUnknownSync(ConsoleWatchList)(
+          (yield* host.session.get({ sessionID: session.id })).metadata?.["console.watches"],
+        )
+        expect(remaining.map((watch) => watch.id)).toEqual(["ew_existing"])
+      }),
+    ),
+  )
+
+  it.effect("returns an accepted watch and acknowledges its events while reconciliation is stuck", () =>
+    withConsole({}, (console) =>
+      Effect.gen(function* () {
+        const { host } = yield* start(console)
+        const session = yield* host.session.create({})
+        const second = yield* host.session.create({})
+        yield* (yield* watchTool("watches")).execute({}, context(session.id))
+        const started = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        console.state.listStarted = () => {
+          console.state.listStarted = undefined
+          started.resolve()
+        }
+        console.state.listBarrier = release.promise
+
+        const watched = yield* (yield* watchTool("watch")).execute({ target: "acme/app#1" }, context(session.id))
+        expect(watched.output).toMatchObject({ id: "ew_new", sessionID: session.id })
+        expect((yield* host.session.get({ sessionID: session.id })).metadata?.["console.watches"]).toHaveLength(1)
+        yield* Effect.promise(() => started.promise)
+
+        const lists = console.state.requests.filter(
+          (request) => request.method === "GET" && request.path === "/api/event-watches",
+        ).length
+        yield* deliver(console, watchEvent(session.id, "evt_stuck_list"))
+        yield* deliver(console, watchEvent(second.id, "evt_stuck_list_second"))
+        expect(console.state.acks.flat()).toEqual(expect.arrayContaining(["evt_stuck_list", "evt_stuck_list_second"]))
+        expect(
+          console.state.requests.filter((request) => request.method === "GET" && request.path === "/api/event-watches"),
+        ).toHaveLength(lists)
+        console.state.listBarrier = undefined
+        release.resolve()
+      }),
+    ),
+  )
+
   it.effect("watches for the calling session and stops only its own watches", () =>
     withConsole({}, (console) =>
       Effect.gen(function* () {
@@ -1129,12 +1385,32 @@ describe("OpencodePlugin event watches", () => {
           console.state.requests.filter((request) => request.method === "POST" && request.path === "/api/event-watches")
 
         yield* shell("gh pr create --fill", "Creating pull request\nhttps://github.com/Acme/App/pull/42\n")
-        yield* waitUntil(Effect.sync(() => created().length === 1))
+        yield* waitUntil(
+          host.session
+            .get({ sessionID: session.id })
+            .pipe(
+              Effect.map(
+                (current) =>
+                  Array.isArray(current.metadata?.["console.watches"]) &&
+                  current.metadata["console.watches"].length === 1,
+              ),
+            ),
+        )
         yield* shell(
           "git push -u origin feature",
           "To github.com:Acme/App.git\n * [new branch]      feature -> feature\nbranch 'feature' set up to track 'origin/feature'.\n",
         )
-        yield* waitUntil(Effect.sync(() => created().length === 2))
+        yield* waitUntil(
+          host.session
+            .get({ sessionID: session.id })
+            .pipe(
+              Effect.map(
+                (current) =>
+                  Array.isArray(current.metadata?.["console.watches"]) &&
+                  current.metadata["console.watches"].length === 2,
+              ),
+            ),
+        )
 
         expect(created().map((request) => request.body)).toEqual([
           { sessionID: session.id, target: "https://github.com/Acme/App/pull/42" },
@@ -1217,18 +1493,22 @@ describe("OpencodePlugin event watches", () => {
     withConsole({}, (console) =>
       Effect.gen(function* () {
         console.state.watches = false
-        yield* start(console)
+        const { host } = yield* start(console)
         expect(yield* watchTools).toEqual([])
 
         console.state.watches = true
         yield* TestClock.adjust("5 minutes")
         yield* advance(() => console.state.opens === 1)
         expect(yield* eventually(watchTools, (tools) => tools.length === 4)).toHaveLength(4)
+        const session = yield* host.session.create({})
+        yield* (yield* watchTool("watch")).execute({ target: "acme/app#1" }, context(session.id))
+        expect((yield* host.session.get({ sessionID: session.id })).metadata?.["console.watches"]).toHaveLength(1)
 
         console.state.watches = false
         yield* TestClock.adjust("5 minutes")
         yield* advance(() => console.state.sockets.size === 0)
         expect(yield* eventually(watchTools, (tools) => tools.length === 0)).toEqual([])
+        expect((yield* host.session.get({ sessionID: session.id })).metadata?.["console.watches"]).toBeUndefined()
       }),
     ),
   )
@@ -1245,7 +1525,10 @@ describe("OpencodeWatches.shellTarget", () => {
       })
       expect(OpencodeWatches.shellTarget("git push", { exitCode: 1, output: push })).toBeUndefined()
       expect(
-        OpencodeWatches.shellTarget("git push --all", { exitCode: 0, output: `${push}   3333333..4444444  dev -> dev\n` }),
+        OpencodeWatches.shellTarget("git push --all", {
+          exitCode: 0,
+          output: `${push}   3333333..4444444  dev -> dev\n`,
+        }),
       ).toBeUndefined()
       expect(
         OpencodeWatches.shellTarget("git push", {
@@ -1253,7 +1536,9 @@ describe("OpencodeWatches.shellTarget", () => {
           output: "To gitlab.com:acme/app.git\n   1111111..2222222  main -> main\n",
         }),
       ).toBeUndefined()
-      expect(OpencodeWatches.shellTarget("git push", { exitCode: 0, output: "Everything up-to-date\n" })).toBeUndefined()
+      expect(
+        OpencodeWatches.shellTarget("git push", { exitCode: 0, output: "Everything up-to-date\n" }),
+      ).toBeUndefined()
       expect(OpencodeWatches.shellTarget("echo git status", { exitCode: 0, output: push })).toBeUndefined()
     }),
   )

@@ -196,6 +196,7 @@ export type SessionUpdateInput = {
   readonly sessionID: Session.ID
   readonly title?: string | undefined
   readonly metadata?: Session.Metadata | undefined
+  readonly experimental?: { readonly metadataPatch?: Session.MetadataPatch | undefined } | undefined
   readonly permissions?: Permission.Ruleset | undefined
   readonly archived?: boolean | undefined
 }

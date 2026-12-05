@@ -348,6 +348,14 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         payload: Schema.Struct({
           title: Schema.String.pipe(Schema.optional),
           metadata: Session.Metadata.pipe(Schema.optional),
+          experimental: optional(
+            Schema.Struct({
+              metadataPatch: optional(Session.MetadataPatch).annotate({
+                description:
+                  "Experimental: may change without compatibility guarantees. Applied after metadata; each value replaces its key and null removes it.",
+              }),
+            }),
+          ),
           permissions: Permission.Ruleset.pipe(Schema.optional),
           archived: Schema.Boolean.pipe(Schema.optional).annotate({
             description:

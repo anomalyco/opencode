@@ -261,7 +261,15 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               )
             }
           }
-          if (ctx.payload.metadata !== undefined)
+          if (ctx.payload.experimental?.metadataPatch !== undefined)
+            yield* session
+              .patchMetadata({
+                sessionID: ctx.params.sessionID,
+                metadata: ctx.payload.experimental.metadataPatch,
+                ...(ctx.payload.metadata === undefined ? {} : { replace: ctx.payload.metadata }),
+              })
+              .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+          else if (ctx.payload.metadata !== undefined)
             yield* session
               .setMetadata({ sessionID: ctx.params.sessionID, metadata: ctx.payload.metadata })
               .pipe(Effect.catchTag("Session.NotFoundError", missingSession))

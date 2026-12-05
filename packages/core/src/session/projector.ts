@@ -1053,7 +1053,8 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
         const existing = yield* SessionCwdStore.read(db, event.data.sessionID)
         yield* setSession(db, event.data.sessionID, {
           metadata: SessionCwdStore.writeStored(event.data.metadata, existing),
-          time_updated: event.created,
+          // An opaque annotation is not session activity and must not reorder the inbox after a reload.
+          time_updated: sql`${SessionTable.time_updated}`,
         })
       })
     case SessionEvent.Permissions.type:

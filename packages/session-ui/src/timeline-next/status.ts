@@ -5,7 +5,7 @@ import { liveThinkingShows, toolRule } from "./rules"
 
 type Content = SessionMessageAssistant["content"][number]
 
-export type TimelineStatus = "waitingApproval" | "waitingAnswer" | "waitingShell" | "working"
+export type TimelineStatus = "waitingApproval" | "waitingAnswer" | "waitingShell" | "waitingWatch" | "working"
 
 function isWaitingShell(tool: SessionMessageAssistantTool) {
   if (toolRule(tool).name === "shell") return true

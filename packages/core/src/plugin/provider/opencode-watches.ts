@@ -4,9 +4,24 @@ import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
+import { ConsoleWatches, ConsoleWatchList } from "@opencode/schema/session-metadata"
 import { Hash } from "@opencode/util/hash"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
-import { Clock, DateTime, Duration, Effect, Exit, Fiber, Option, Predicate, Schema, Scope, Stream } from "effect"
+import {
+  Clock,
+  DateTime,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  Predicate,
+  Schema,
+  Scope,
+  Semaphore,
+  Stream,
+} from "effect"
 import { type HttpClient, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
 import { ConsoleAccess } from "../../console-access.js"
@@ -112,11 +127,21 @@ interface Member {
 
 interface Hub {
   readonly members: Member[]
+  readonly syncLock: Semaphore.Semaphore
+  watches: Map<string, Watch[]>
+  reconciled: boolean
+  stored?: Set<string>
+  readonly published: Map<string, string>
+  refreshing?: Deferred.Deferred<Set<string> | false | undefined>
+  closing?: Deferred.Deferred<void>
   fiber?: Fiber.Fiber<void>
+  maintenance?: Fiber.Fiber<void>
 }
 
 // Every Location the OpenCode server loads runs this plugin; they share one connection per Console workspace.
 const hubs = new Map<string, Hub>()
+// Membership changes stay serialized through the final network cleanup, so no Location can join a closing hub.
+const hubLock = Semaphore.makeUnsafe(1)
 
 /**
  * Event watches for one Location: while `sync` is given a Console, the `console_watch` tools, the shared event
@@ -125,6 +150,144 @@ const hubs = new Map<string, Hub>()
 export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.HttpClient) {
   const scope = yield* Scope.Scope
   let current: { readonly member: Member; readonly lease: Scope.Closeable } | undefined
+
+  const publish = (hub: Hub, sessionID: string, serialized: string) => {
+    const published = Effect.sync(() => {
+      if (serialized === "[]") hub.published.delete(sessionID)
+      else hub.published.set(sessionID, serialized)
+    })
+    return ctx.session.get({ sessionID: Session.ID.make(sessionID) }).pipe(
+      Effect.flatMap((session) => {
+        // A whole-metadata write elsewhere may have changed this key without going through the hub.
+        if (JSON.stringify(session.metadata?.[ConsoleWatches] ?? []) === serialized) return published
+        return ctx.session
+          .update({
+            sessionID: Session.ID.make(sessionID),
+            experimental: {
+              metadataPatch: {
+                [ConsoleWatches]:
+                  serialized === "[]" ? null : Schema.encodeSync(ConsoleWatchList)(JSON.parse(serialized)),
+              },
+            },
+          })
+          .pipe(Effect.andThen(published))
+      }),
+      Effect.catchIf(Predicate.isTagged("Session.NotFoundError"), () =>
+        Effect.sync(() => hub.published.delete(sessionID)),
+      ),
+      Effect.catch((cause) =>
+        Effect.logWarning("failed to publish Console's watches on the session", { sessionID, cause }),
+      ),
+    )
+  }
+
+  const reconcile = (member: Member, watches: ReadonlyArray<Watch>, stored: Iterable<string> = []) =>
+    Effect.gen(function* () {
+      const hub = hubs.get(member.console.key)
+      if (!hub) return
+      const current = Map.groupBy(
+        watches.filter((watch) => Schema.is(Session.ID)(watch.sessionID)),
+        (watch) => watch.sessionID,
+      )
+      hub.watches = new Map(current)
+      const next = new Map<string, string>([...current].map(([sessionID, watches]) => [sessionID, serialize(watches)]))
+      yield* Effect.forEach(
+        new Set([...next.keys(), ...hub.published.keys(), ...stored]),
+        (sessionID) => publish(hub, sessionID, next.get(sessionID) ?? "[]"),
+        { discard: true },
+      )
+    })
+
+  const synchronize =
+    (member: Member) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.suspend(() => {
+        const hub = hubs.get(member.console.key)
+        if (!hub || hub.closing) return Effect.interrupt
+        return hub.syncLock.withPermit(Effect.suspend(() => (hub.closing ? Effect.interrupt : effect)))
+      })
+
+  const replace = (member: Member, watches: ReadonlyArray<Watch>) =>
+    Effect.gen(function* () {
+      const hub = hubs.get(member.console.key)
+      if (!hub) return
+      hub.reconciled = true
+      const stored = hub.stored
+      yield* reconcile(member, watches, stored)
+      return stored
+    })
+
+  const refresh = (member: Member) =>
+    Effect.gen(function* () {
+      const hub = hubs.get(member.console.key)
+      if (!hub) return
+      const watches = yield* list(yield* leader(hub))
+      return yield* replace(member, watches)
+    })
+
+  const reconcileRemote = (member: Member) =>
+    Effect.suspend(() => {
+      const hub = hubs.get(member.console.key)
+      if (!hub) return Effect.succeed(undefined)
+      if (hub.refreshing) return Deferred.await(hub.refreshing)
+      const done = Deferred.makeUnsafe<Set<string> | false | undefined>()
+      hub.refreshing = done
+      return refresh(member).pipe(
+        // The queue and projection belong to the shared Console connection, not to whichever Location started a request.
+        synchronize(member),
+        Effect.catch((cause) =>
+          Effect.logWarning("failed to reconcile Console's watches", { cause }).pipe(Effect.as(false as const)),
+        ),
+        Effect.onExit((exit) => {
+          const result: Set<string> | false | undefined = Exit.isSuccess(exit) ? exit.value : false
+          return Effect.sync(() => {
+            if (hub.refreshing === done) hub.refreshing = undefined
+          }).pipe(Effect.andThen(Deferred.succeed(done, result)))
+        }),
+      )
+    })
+
+  const accept = (member: Member, watch: Watch, unattended = false) =>
+    Effect.gen(function* () {
+      // Wake policy is the client's, so Console never hears of it; publish it before an event can race a refresh.
+      if (unattended) yield* ctx.storage.set(unattendedKey(watch.id), true)
+      const hub = hubs.get(member.console.key)
+      if (!hub) return
+      if (hub.reconciled) {
+        yield* reconcile(member, [...[...hub.watches.values()].flat().filter((item) => item.id !== watch.id), watch])
+      } else {
+        // Before the first full list, change only this accepted ID in the owner's existing projection.
+        hub.watches.set(watch.sessionID, [...(hub.watches.get(watch.sessionID) ?? []), watch])
+        const session = yield* ctx.session.get({ sessionID: Session.ID.make(watch.sessionID) }).pipe(Effect.option)
+        const change = projection(watch)
+        if (Option.isSome(session) && change) {
+          const previous = Option.getOrUndefined(
+            Schema.decodeUnknownOption(ConsoleWatchList)(session.value.metadata?.[ConsoleWatches]),
+          )
+          yield* publish(
+            hub,
+            watch.sessionID,
+            JSON.stringify([...(previous ?? []).filter((item) => item.id !== watch.id), change]),
+          )
+        }
+      }
+      // The accepted POST is already authoritative for this owner. Reconcile the rest without holding up its result.
+      yield* reconcileRemote(member).pipe(Effect.forkDetach)
+    })
+
+  const storedWatches = Effect.fnUntraced(function* () {
+    const sessions = new Array<string>()
+    let cursor: Session.ListCursor | undefined
+    do {
+      const page = yield* ctx.session.list({ limit: 100, ...(cursor ? { cursor } : {}) })
+      sessions.push(
+        ...page.data.flatMap((session) => (session.metadata?.[ConsoleWatches] === undefined ? [] : [session.id])),
+      )
+      cursor = page.cursor.next
+    } while (cursor)
+    return sessions
+  })
+
   const streakKey = (sessionID: string) => `watch-streak:${sessionID}`
   const deletedKey = (sessionID: string) => `watch-deleted:${sessionID}`
   const unattendedKey = (watchID: string) => `watch-unattended:${watchID}`
@@ -139,6 +302,7 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
       // A session that never lived here belongs to the member's other machine, which acknowledges its events.
       if ((yield* ctx.storage.get(deletedKey(sessionID))) === undefined) return []
       yield* cancelSession(member, sessionID).pipe(Effect.ignore)
+      yield* reconcileRemote(member).pipe(Effect.forkDetach)
       return ids
     }
     const now = yield* Clock.currentTimeMillis
@@ -190,12 +354,17 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
         at: resume && windowed && recent.length < WINDOW_LIMIT ? [...recent, now] : recent,
         last: now,
       })
+    // Acknowledging a delivered event must not wait behind a slow Console list.
+    yield* reconcileRemote(member).pipe(Effect.forkDetach)
     return ids
   })
 
   const deliver = (member: Member) => (events: ReadonlyArray<WatchEvent>) =>
     Effect.forEach(
-      Map.groupBy(events, (event) => event.sessionID),
+      Map.groupBy(
+        events.filter((event) => Schema.is(Session.ID)(event.sessionID)),
+        (event) => event.sessionID,
+      ),
       ([sessionID, batch]) =>
         wake(member, Session.ID.make(sessionID), batch).pipe(
           Effect.catch((cause) =>
@@ -218,11 +387,28 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
     yield* ctx.storage.set(deletedKey(sessionID), now)
     yield* ctx.storage.remove(streakKey(sessionID))
     yield* cancelSession(member, sessionID)
+    yield* reconcileRemote(member)
+  })
+
+  const maintain = Effect.fnUntraced(function* (member: Member) {
+    while (true) {
+      const hub = hubs.get(member.console.key)
+      if (!hub) return
+      if (hub.stored === undefined) {
+        const found = yield* storedWatches().pipe(Effect.option)
+        if (Option.isSome(found)) hub.stored = new Set(found.value)
+      }
+      // Only an attempt that actually included this exact set may retire its IDs. A scan can finish while an older
+      // refresh is already publishing, in which case the next pass keeps and cleans these IDs.
+      const stored = hub.stored
+      if (stored !== undefined && (yield* reconcileRemote(member)) === stored) stored.clear()
+      yield* Effect.sleep(Duration.minutes(1))
+    }
   })
 
   const start = Effect.fnUntraced(function* (member: Member) {
     const lease = yield* Scope.Scope
-    yield* join(member)
+    yield* join(member, maintain, storedWatches, (owner, stored) => reconcile(owner, [], stored))
     yield* ctx.session.hook("prompt", (event) => ctx.storage.remove(streakKey(event.sessionID)))
     yield* ctx.tool.hook("execute.after", (event) => {
       if (event.tool !== "shell" || event.status !== "completed") return Effect.void
@@ -242,7 +428,10 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
           ? rootSession(ctx, event.sessionID)
           : Effect.succeed(event.sessionID)
       ).pipe(
-        Effect.flatMap((sessionID) => create(member, sessionID, { target })),
+        Effect.flatMap((sessionID) =>
+          create(member, sessionID, { target }).pipe(Effect.andThen((watch) => accept(member, watch))),
+        ),
+        synchronize(member),
         Effect.scoped,
         // A refusal, such as a GitHub sign-in the member hasn't made, is told once per reason: the ID repeats with it.
         Effect.catchIf(
@@ -344,13 +533,13 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
               ...body,
               ...(input.minutes === undefined ? {} : { minutes: input.minutes }),
             })
-            // Wake policy is the client's, so Console never hears of it; the mark goes quiet with the watch.
-            if (input.unattended) yield* ctx.storage.set(unattendedKey(watch.id), true)
+            // The accepted POST publishes this watch at once; a later list failure cannot undo Console's success.
+            yield* accept(member, watch, input.unattended)
             return {
               output: watch,
               content: `Watching ${label(watch)} until ${watch.expiresAt} (${watch.id}). This session wakes when it changes.`,
             }
-          }).pipe(Effect.scoped, Effect.mapError(failure)),
+          }).pipe(synchronize(member), Effect.scoped, Effect.mapError(failure)),
       })
       editor.add({
         name: "unwatch",
@@ -361,13 +550,23 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
         options: { namespace, codemode: true },
         execute: (input, context) =>
           Effect.gen(function* () {
-            const owned = (yield* list(member)).some(
-              (watch) => watch.id === input.id && watch.sessionID === context.sessionID,
-            )
+            const watches = yield* list(member)
+            yield* replace(member, watches)
+            const owned = watches.some((watch) => watch.id === input.id && watch.sessionID === context.sessionID)
             if (!owned) return yield* new ToolFailure({ message: `This session has no watch ${input.id}` })
-            yield* expectOk(yield* call(member, "DELETE", `/api/event-watches/${encodeURIComponent(input.id)}`))
+            yield* call(member, "DELETE", `/api/event-watches/${encodeURIComponent(input.id)}`).pipe(
+              Effect.flatMap(expectOk),
+              Effect.timeout(Duration.seconds(15)),
+            )
+            // DELETE proves only this ID ended; other watches come from the hub, not the stale pre-DELETE list.
+            const current = hubs.get(member.console.key)?.watches
+            const remaining = current ? [...current.values()].flat() : watches
+            yield* reconcile(
+              member,
+              remaining.filter((watch) => watch.id !== input.id),
+            )
             return { output: { id: input.id, removed: true }, content: `Stopped watch ${input.id}.` }
-          }).pipe(Effect.scoped, Effect.mapError(failure)),
+          }).pipe(synchronize(member), Effect.scoped, Effect.mapError(failure)),
       })
       editor.add({
         name: "watches",
@@ -377,6 +576,7 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
         options: { namespace, codemode: true },
         execute: (_, context) =>
           list(member).pipe(
+            Effect.tap((watches) => replace(member, watches)),
             Effect.map((watches) => watches.filter((watch) => watch.sessionID === context.sessionID)),
             Effect.map((watches) => ({
               output: { watches },
@@ -385,6 +585,7 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
                   ? "This session watches nothing."
                   : watches.map((watch) => `${watch.id}: ${label(watch)} until ${watch.expiresAt}`).join("\n"),
             })),
+            synchronize(member),
             Effect.scoped,
             Effect.mapError(failure),
           ),
@@ -444,7 +645,7 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
     }
     if (next) {
       const lease = yield* Scope.fork(scope)
-      const member: Member = { console: next, http, deliver: (events) => deliver(member)(events) }
+      const member: Member = { console: next, http, deliver: (events) => deliver(member)(events).pipe(Effect.scoped) }
       yield* start(member).pipe(Scope.provide(lease))
       current = { member, lease }
     }
@@ -454,28 +655,74 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
   return { sync }
 })
 
-function join(member: Member) {
-  return Effect.acquireRelease(
+function join(
+  member: Member,
+  maintain: (member: Member) => Effect.Effect<void>,
+  storedWatches: () => Effect.Effect<string[], unknown>,
+  clear: (member: Member, stored: Iterable<string>) => Effect.Effect<void>,
+) {
+  const acquire = (): Effect.Effect<Hub> =>
+    hubLock
+      .withPermit(
+        Effect.gen(function* () {
+          const existing = hubs.get(member.console.key)
+          if (existing) {
+            if (existing.closing) return { hub: existing, closing: existing.closing }
+            existing.members.push(member)
+            return { hub: existing }
+          }
+          const hub: Hub = {
+            members: [member],
+            syncLock: Semaphore.makeUnsafe(1),
+            watches: new Map(),
+            reconciled: false,
+            published: new Map(),
+          }
+          hubs.set(member.console.key, hub)
+          // Detached so the connection and one reconciliation loop outlive the Location that opened them.
+          hub.fiber = yield* Effect.forkDetach(withoutParentSpan(run(hub)), { startImmediately: true })
+          hub.maintenance = yield* Effect.forkDetach(maintain(member), { startImmediately: true })
+          return { hub }
+        }),
+      )
+      .pipe(
+        Effect.flatMap((joined) =>
+          joined.closing ? Deferred.await(joined.closing).pipe(Effect.andThen(acquire())) : Effect.succeed(joined.hub),
+        ),
+      )
+
+  return Effect.acquireRelease(acquire(), (hub) =>
     Effect.gen(function* () {
-      const existing = hubs.get(member.console.key)
-      if (existing) {
-        existing.members.push(member)
-        return
-      }
-      const hub: Hub = { members: [member] }
-      hubs.set(member.console.key, hub)
-      // Detached so the connection outlives the Location that opened it while other Locations still use it.
-      hub.fiber = yield* Effect.forkDetach(withoutParentSpan(run(hub)), { startImmediately: true })
-    }),
-    () =>
-      Effect.gen(function* () {
-        const hub = hubs.get(member.console.key)
-        if (!hub) return
-        hub.members.splice(hub.members.indexOf(member), 1)
-        if (hub.members.length > 0) return
-        hubs.delete(member.console.key)
+      const last = yield* hubLock.withPermit(
+        Effect.sync(() => {
+          hub.members.splice(hub.members.indexOf(member), 1)
+          if (hub.members.length > 0) return false
+          hub.closing = Deferred.makeUnsafe<void>()
+          return true
+        }),
+      )
+      if (!last) return
+
+      // Network cleanup and interruption never hold the global membership lock. Only a replacement for this same
+      // Console waits, so its new hub cannot race this hub's final projection cleanup.
+      yield* Effect.gen(function* () {
+        const found = hub.stored ? Option.none<readonly string[]>() : yield* storedWatches().pipe(Effect.option)
+        const stored = hub.stored ?? new Set(Option.getOrElse(found, () => []))
+        yield* hub.syncLock.withPermit(clear(member, new Set([...hub.published.keys(), ...stored]))).pipe(Effect.ignore)
+        if (hub.maintenance) yield* Fiber.interrupt(hub.maintenance)
         if (hub.fiber) yield* Fiber.interrupt(hub.fiber)
-      }),
+      }).pipe(
+        Effect.ensuring(
+          hubLock
+            .withPermit(
+              Effect.sync(() => {
+                hubs.delete(member.console.key)
+              }),
+            )
+            .pipe(Effect.andThen(hub.closing ? Deferred.succeed(hub.closing, undefined) : Effect.void)),
+        ),
+      )
+    }),
   )
 }
 
@@ -582,6 +829,7 @@ function poll(hub: Hub) {
             Effect.flatMap((member) => call(member, "POST", "/api/event-watches/ack", { ids: chunk })),
             Effect.flatMap(HttpClientResponse.filterStatusOk),
             Effect.scoped,
+            Effect.timeout(Duration.seconds(15)),
           ),
         { discard: true },
       ),
@@ -697,6 +945,7 @@ function create(member: Member, sessionID: string, watched: Record<string, unkno
   return call(member, "POST", "/api/event-watches", { sessionID, ...watched }).pipe(
     Effect.flatMap(expectOk),
     Effect.flatMap(HttpClientResponse.schemaBodyJson(Watch)),
+    Effect.timeout(Duration.seconds(15)),
   )
 }
 
@@ -705,6 +954,8 @@ function list(member: Member) {
     Effect.flatMap(expectOk),
     Effect.flatMap(HttpClientResponse.schemaBodyJson(WatchList)),
     Effect.map((body) => body.watches),
+    Effect.scoped,
+    Effect.timeout(Duration.seconds(15)),
   )
 }
 
@@ -712,6 +963,7 @@ function cancelSession(member: Member, sessionID: string) {
   return call(member, "DELETE", `/api/event-watches?${new URLSearchParams({ sessionID })}`).pipe(
     Effect.flatMap(HttpClientResponse.filterStatusOk),
     Effect.scoped,
+    Effect.timeout(Duration.seconds(15)),
   )
 }
 
@@ -786,6 +1038,30 @@ export function shellTarget(command: string, shell: typeof ShellOutput.Type) {
 }
 
 /** What a watch follows, for the agent: a Slack or GitHub key as it reads, another server's event type by name. */
+function projection(watch: Watch) {
+  const expiresAt = Date.parse(watch.expiresAt)
+  if (!Number.isFinite(expiresAt)) return
+  const url = /^github:([\w.-]+\/[\w.-]+)#(\d+)$/.exec(watch.routingKey)
+  return {
+    id: watch.id,
+    sessionID: watch.sessionID,
+    label: label(watch),
+    ...(url ? { url: `https://github.com/${url[1]}/pull/${url[2]}` } : {}),
+    expiresAt,
+  }
+}
+
+function serialize(watches: ReadonlyArray<Watch>) {
+  return JSON.stringify(
+    watches
+      .toSorted((a, b) => a.id.localeCompare(b.id))
+      .flatMap((watch) => {
+        const value = projection(watch)
+        return value ? [value] : []
+      }),
+  )
+}
+
 function label(watch: Watch) {
   if (!watch.routingKey.startsWith("mcp:") || watch.serverSlug === undefined || watch.eventType === undefined)
     return watch.routingKey

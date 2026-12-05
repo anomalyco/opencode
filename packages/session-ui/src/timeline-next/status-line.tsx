@@ -12,6 +12,8 @@ export function StatusLane(props: {
   collapsed?: boolean
   /** The space above the next row of the turn, so the line sits where that row will. */
   spacing?: TimelineGap
+  /** Whether this is live work, rather than a state settled on an external event. */
+  active?: boolean
   /** The lane sits in a row of the timeline, which clips what reaches past it, rather than in its open tail. */
   inRow?: boolean
   class?: string
@@ -28,9 +30,18 @@ export function StatusLane(props: {
     >
       <Show when={props.label}>
         {(label) => (
-          <div data-component="session-working" role="status" aria-label={label()}>
+          <div class="min-w-0" data-component="session-working" role="status" aria-label={label()}>
             <span data-slot="timeline-status-label">
-              <TextShimmer text={label()} active />
+              <Show
+                when={props.active ?? true}
+                fallback={
+                  <span class="block min-w-0 truncate" title={label()}>
+                    {label()}
+                  </span>
+                }
+              >
+                <TextShimmer text={label()} />
+              </Show>
             </span>
           </div>
         )}

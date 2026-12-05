@@ -62,7 +62,7 @@ export function createNavigationWindow() {
 
     if (!item || !ctx || !session || !conn) return
 
-    return { key, conn, server: item.server, ctx, session, status: "ready", since: undefined }
+    return { key, conn, server: item.server, ctx, session, status: "ready", watching: undefined, since: undefined }
   }
 
   // The same text twice in a row is announced again.

@@ -3771,12 +3771,14 @@ export type SessionSwitchModelOutput = void
 
 export type SessionUpdateInput = {
   readonly sessionID: string
-  readonly title?: string | undefined
-  readonly metadata?: { readonly [x: string]: JsonValue } | undefined
+  readonly title?: string | null | undefined
+  readonly metadata?: { readonly [x: string]: JsonValue } | null | undefined
+  readonly experimental?: { readonly metadataPatch?: { readonly [x: string]: JsonValue | null } } | undefined
   readonly permissions?:
     | ReadonlyArray<{ readonly action: string; readonly resource: string; readonly effect: "allow" | "deny" | "ask" }>
+    | null
     | undefined
-  readonly archived?: boolean | undefined
+  readonly archived?: boolean | null | undefined
 }
 
 export type SessionUpdateOutput = void

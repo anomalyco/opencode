@@ -471,6 +471,7 @@ describe("Session.create", () => {
       // Absent stays absent: no empty-object normalization.
       expect((yield* session.create({ location })).metadata).toBeUndefined()
 
+      const updated = (yield* session.get(created.id)).time.updated
       const replacement = { thread: "updated", owner: "host" }
       yield* session.setMetadata({ sessionID: created.id, metadata: replacement })
       expect((yield* session.get(created.id)).metadata).toEqual(replacement)
@@ -490,6 +491,21 @@ describe("Session.create", () => {
       expect(
         yield* session.setMetadata({ sessionID: Session.ID.create(), metadata: replacement }).pipe(Effect.flip),
       ).toBeInstanceOf(Session.NotFoundError)
+
+      yield* session.patchMetadata({
+        sessionID: created.id,
+        metadata: { thread: null, pendingUntil: 123_456 },
+      })
+      expect((yield* session.get(created.id)).metadata).toEqual({ owner: "host", pendingUntil: 123_456 })
+      yield* session.patchMetadata({
+        sessionID: created.id,
+        replace: { owner: "replacement" },
+        metadata: { owner: "patched", thread: "combined" },
+      })
+      expect((yield* session.get(created.id)).metadata).toEqual({ owner: "patched", thread: "combined" })
+      yield* session.setMetadata({ sessionID: created.id, metadata: replacement })
+      expect((yield* session.get(created.id)).metadata).toEqual(replacement)
+      expect((yield* session.get(created.id)).time.updated).toEqual(updated)
     }),
   )
 

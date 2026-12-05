@@ -46,6 +46,7 @@ Update mutable session properties.
 Body:
 - `title?: string`
 - `metadata?: Record<string, unknown>`
+- `experimental?: { metadataPatch?: Record<string, unknown> }`
 - `permissions?: Permission.Ruleset`
 - `archived?: boolean` Archive the session with true or restore it with false. Repeating the current state is a no-op.
 

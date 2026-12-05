@@ -32,6 +32,7 @@ import { SessionSkill } from "./skill.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
 import { SessionSynthetic } from "./synthetic.js"
+import { KeyedMutex } from "../effect/keyed-mutex.js"
 
 type PromptRequest = SessionPrompt.Input & {
   id?: SessionMessage.ID
@@ -51,6 +52,7 @@ export const make = Effect.fn("Session.make")(function* () {
   const admission = yield* SessionInbox.Service
   const fs = yield* FSUtil.Service
   const scope = yield* Scope.Scope
+  const metadataLocks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
 
   const get = Effect.fn("Session.get")(function* (sessionID: SessionSchema.ID) {
     const session = yield* store.get(sessionID)
@@ -93,8 +95,31 @@ export const make = Effect.fn("Session.make")(function* () {
     sessionID: SessionSchema.ID,
     input: { metadata: SessionSchema.Metadata },
   ) {
-    yield* get(sessionID)
-    yield* bus.publish(SessionEvent.MetadataUpdated, { sessionID, metadata: input.metadata })
+    yield* metadataLocks.withLock(sessionID)(
+      Effect.gen(function* () {
+        yield* get(sessionID)
+        yield* bus.publish(SessionEvent.MetadataUpdated, { sessionID, metadata: input.metadata })
+      }),
+    )
+  })
+  const patchMetadata = Effect.fn("Session.patchMetadata")(function* (
+    sessionID: SessionSchema.ID,
+    input: { metadata: SessionSchema.MetadataPatch; replace?: SessionSchema.Metadata },
+  ) {
+    yield* metadataLocks.withLock(sessionID)(
+      Effect.gen(function* () {
+        const session = yield* get(sessionID)
+        const metadata = { ...(input.replace ?? session.metadata) }
+        Object.entries(input.metadata).forEach(([key, value]) => {
+          if (value === null) {
+            delete metadata[key]
+            return
+          }
+          metadata[key] = value
+        })
+        yield* bus.publish(SessionEvent.MetadataUpdated, { sessionID, metadata })
+      }),
+    )
   })
   const setPermissions = Effect.fn("Session.setPermissions")(function* (
     sessionID: SessionSchema.ID,
@@ -110,7 +135,8 @@ export const make = Effect.fn("Session.make")(function* () {
     const session = yield* get(sessionID)
     // Without a stored agent the Session runs as its Location's default, which its last step records.
     const current =
-      session.agent ?? (yield* store.lastAssistantAfter({ sessionID }).pipe(Effect.orElseSucceed(() => undefined)))?.agent
+      session.agent ??
+      (yield* store.lastAssistantAfter({ sessionID }).pipe(Effect.orElseSucceed(() => undefined)))?.agent
     if (current === input.agent) return
     yield* bus.publish(SessionEvent.AgentSelected, { sessionID, agent: input.agent, previous: session.agent })
   })
@@ -347,6 +373,7 @@ export const make = Effect.fn("Session.make")(function* () {
     archive,
     unarchive,
     setMetadata,
+    patchMetadata,
     setPermissions,
     switchAgent,
     switchModel,
@@ -373,6 +400,7 @@ export const make = Effect.fn("Session.make")(function* () {
     const archive = operations.archive.bind(undefined, sessionID)
     const unarchive = operations.unarchive.bind(undefined, sessionID)
     const setMetadata = operations.setMetadata.bind(undefined, sessionID)
+    const patchMetadata = operations.patchMetadata.bind(undefined, sessionID)
     const setPermissions = operations.setPermissions.bind(undefined, sessionID)
     const switchAgent = operations.switchAgent.bind(undefined, sessionID)
     const switchModel = operations.switchModel.bind(undefined, sessionID)
@@ -402,6 +430,7 @@ export const make = Effect.fn("Session.make")(function* () {
       archive,
       unarchive,
       setMetadata,
+      patchMetadata,
       setPermissions,
       switchAgent,
       switchModel,

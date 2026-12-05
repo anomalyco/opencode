@@ -1710,6 +1710,15 @@
                       }
                     ]
                   },
+                  "experimental": {
+                    "type": "object",
+                    "properties": {
+                      "metadataPatch": {
+                        "$ref": "#/components/schemas/Session.MetadataPatch"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
                   "permissions": {
                     "anyOf": [
                       {
@@ -28531,6 +28540,17 @@
       },
       "Session.Metadata": {
         "type": "object"
+      },
+      "Session.MetadataPatch": {
+        "type": "object",
+        "additionalProperties": {
+          "anyOf": [
+            {},
+            {
+              "type": "null"
+            }
+          ]
+        }
       },
       "Session.Revert": {
         "type": "object",

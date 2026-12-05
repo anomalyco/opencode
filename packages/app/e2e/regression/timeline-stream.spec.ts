@@ -739,6 +739,71 @@ test.describe("Working", () => {
     await expect(working).toHaveCount(0)
   })
 
+  test("shows a settled watch until it expires and yields to requests and Working", async ({ page }) => {
+    const now = Date.now()
+    await page.clock.install({ time: new Date(now) })
+
+    const timeline = await setupTimeline(page, {
+      sessions: [
+        session({
+          metadata: {
+            "console.watches": [
+              {
+                id: "ew_timeline",
+                sessionID,
+                label: "acme/app#42",
+                url: "https://github.com/acme/app/pull/42",
+                expiresAt: now + 30_000,
+              },
+            ],
+          },
+        }),
+      ],
+      settings: { newTimeline: true },
+    })
+
+    const waiting = page.getByRole("status", { name: "Waiting for watched updates · acme/app#42", exact: true })
+    await expect(waiting).toBeVisible()
+    await expect(waiting.locator('[data-component="text-shimmer"]')).toHaveCount(0)
+
+    await timeline.send({
+      id: "evt_watch_question",
+      type: "form.created",
+      created: now + 1_000,
+      location: { directory },
+      data: {
+        form: {
+          id: "frm_watch",
+          sessionID,
+          title: "Continue waiting?",
+          metadata: { kind: "question" },
+          fields: [{ key: "answer", type: "string", title: "Answer" }],
+        },
+      },
+    })
+    await expect(page.getByRole("status", { name: "Waiting for your answer", exact: true })).toBeVisible()
+    await expect(waiting).toHaveCount(0)
+
+    await timeline.send({
+      id: "evt_watch_answered",
+      type: "form.replied",
+      created: now + 2_000,
+      location: { directory },
+      data: { sessionID, id: "frm_watch", answer: { answer: "yes" } },
+    })
+    await expect(waiting).toBeVisible()
+    await expect(waiting.locator('[data-component="text-shimmer"]')).toHaveCount(0)
+
+    await timeline.send(status("busy"))
+    const working = page.getByRole("status", { name: "Working", exact: true })
+    await expect(working).toBeVisible()
+    await expect(waiting).toHaveCount(0)
+    await page.clock.fastForward(30_001)
+    await expect(working).toBeVisible()
+    await timeline.send(status("idle"))
+    await expect(waiting).toHaveCount(0)
+  })
+
   test("shows an expandable live Thinking in place of Working while reasoning is the only activity", async ({
     page,
   }) => {

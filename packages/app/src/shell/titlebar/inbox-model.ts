@@ -24,6 +24,7 @@ import { errorMessage } from "@/shell/layout/helpers"
 import { showToast } from "@/shell/notifications/toast"
 import { createSessionRenamer } from "@/session/commands/rename-session"
 import { workingSince } from "./inbox-working"
+import { activeConsoleWatch } from "@/session/watching"
 import { moveInboxSession } from "./inbox-archive"
 import {
   INITIAL_INBOX_BRANCH_STATE,
@@ -49,7 +50,9 @@ const INDEX_LIMIT = 50
 // The index excludes archived sessions, so a view that lists them loads the newest archived ones separately.
 const ARCHIVED_LIMIT = 50
 
-export type InboxStatus = "approval" | "input" | "working" | "failed" | "done" | "ready"
+const MAX_TIMEOUT = 2 ** 31 - 1
+
+export type InboxStatus = "approval" | "input" | "working" | "watching" | "failed" | "done" | "ready"
 
 export type InboxEntry = {
   key: string
@@ -58,6 +61,7 @@ export type InboxEntry = {
   ctx: ServerCtx
   session: SessionInfo
   status: InboxStatus
+  watching: ReturnType<typeof activeConsoleWatch>
   since: number | undefined
 }
 
@@ -77,7 +81,7 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
 
   const rename = createSessionRenamer()
 
-  const [clock, setClock] = createStore({ second: Date.now(), minute: Date.now() })
+  const [clock, setClock] = createStore({ second: Date.now(), minute: Date.now(), wake: Date.now() })
   const timer = setInterval(() => setClock("minute", Date.now()), 60_000)
   onCleanup(() => clearInterval(timer))
 
@@ -226,16 +230,22 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
           ),
         )
 
-        const status = (session: SessionInfo, requests: SessionRequests): InboxStatus => {
+        const status = (
+          session: SessionInfo,
+          requests: SessionRequests,
+          watching: ReturnType<typeof activeConsoleWatch>,
+        ): InboxStatus => {
           if (requests.permission) return "approval"
 
           if (requests.form) return "input"
 
           if (busyRoots.has(session.id)) return "working"
 
-          if (!notification.unread(session.id, session)) return "ready"
+          if (notification.unread(session.id, session)) return session.outcome === "failed" ? "failed" : "done"
 
-          return session.outcome === "failed" ? "failed" : "done"
+          if (watching) return "watching"
+
+          return "ready"
         }
 
         // A waiting session ages from the request it shows, not from one auto-approve still answers.
@@ -263,7 +273,8 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
           .map((session): InboxEntry => {
             const project = projectSettingsKey(item.ctx.sdk.scope, session.projectID)
             const requests = sessionRequests(item.ctx, session.id, true, settings.permissions.autoApproves(project))
-            const value = status(session, requests)
+            const watching = activeConsoleWatch(session, clock.wake)
+            const value = status(session, requests, watching)
 
             return {
               key: `${server}\0${session.id}`,
@@ -272,6 +283,7 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
               ctx: item.ctx,
               session,
               status: value,
+              watching,
               since: since(value, session, requests),
             }
           })
@@ -287,6 +299,22 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
     const interval = setInterval(() => setClock("second", Date.now()), 1_000)
 
     onCleanup(() => clearInterval(interval))
+  })
+
+  // A watch's expiry changes what its row shows at that exact time, without another server event.
+  createEffect(() => {
+    const now = clock.wake
+
+    const next = Math.min(
+      ...entries().flatMap((entry) =>
+        entry.watching && entry.watching.expiresAt > now ? [entry.watching.expiresAt] : [],
+      ),
+    )
+
+    if (!Number.isFinite(next)) return
+
+    const timer = setTimeout(() => setClock("wake", Date.now()), Math.min(next - Date.now(), MAX_TIMEOUT))
+    onCleanup(() => clearTimeout(timer))
   })
 
   // Rows are keyed by stable strings so live session updates do not remount them.

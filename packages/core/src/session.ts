@@ -212,6 +212,12 @@ export interface Interface {
     sessionID: SessionSchema.ID
     metadata: SessionSchema.Metadata
   }) => Effect.Effect<void, NotFoundError>
+  /** Experimental: atomically replace individual metadata keys, optionally over an explicit full replacement. */
+  readonly patchMetadata: (input: {
+    sessionID: SessionSchema.ID
+    metadata: SessionSchema.MetadataPatch
+    replace?: SessionSchema.Metadata
+  }) => Effect.Effect<void, NotFoundError>
   readonly setPermissions: (input: {
     sessionID: SessionSchema.ID
     permissions: Permission.Ruleset
@@ -539,6 +545,7 @@ const layer = Layer.effect(
       archive: (sessionID) => sessions.forSession(sessionID).archive(),
       unarchive: (sessionID) => sessions.forSession(sessionID).unarchive(),
       setMetadata: (input) => sessions.forSession(input.sessionID).setMetadata(input),
+      patchMetadata: (input) => sessions.forSession(input.sessionID).patchMetadata(input),
       setPermissions: (input) => sessions.forSession(input.sessionID).setPermissions(input),
       cwd: Effect.fn("Session.cwd")(function* (sessionID) {
         yield* result.get(sessionID)

@@ -1,5 +1,11 @@
 import type { Page } from "@playwright/test"
-import type { OpenCodeEvent, AutomationInfo, SessionMessageInfo } from "@opencode/client/promise"
+import type {
+  OpenCodeEvent,
+  AutomationInfo,
+  SessionMessageInfo,
+  SessionMetadata,
+  SessionMetadataUpdated,
+} from "@opencode/client/promise"
 import { Permission } from "@opencode/schema/permission"
 import { artifactKind, artifactMime } from "@opencode/util/artifact"
 import { Model } from "@opencode/schema/model"
@@ -1497,6 +1503,36 @@ function mockHandlers(
 
             if (update.title !== undefined) session.title = update.title
 
+            if (update.metadata !== undefined) session.metadata = update.metadata
+
+            const patch = update.experimental?.metadataPatch
+
+            if (patch !== undefined) {
+              const metadata = { ...currentSession(session, config.directory).metadata }
+
+              for (const [key, value] of Object.entries(patch)) {
+                if (value === null) delete metadata[key]
+                else metadata[key] = value
+              }
+
+              session.metadata = metadata
+            }
+
+            if (update.metadata !== undefined || patch !== undefined) {
+              const metadata = currentSession(session, config.directory).metadata ?? {}
+
+              const event: SessionMetadataUpdated = {
+                id: `evt_metadata_${session.id}_${Date.now()}`,
+                created: Date.now(),
+                type: "session.metadata.updated",
+                durable: { aggregateID: session.id, seq: 1, version: 1 },
+                location: { directory: requestDirectory(config, ctx.request) },
+                data: { sessionID: session.id, metadata },
+              }
+
+              state.emit([event])
+            }
+
             if (update.archived !== undefined) {
               const archived = update.archived ? Date.now() : undefined
 
@@ -1704,6 +1740,8 @@ export function currentSession(session: MockSession, fallbackDirectory?: string)
     ...decodeSessionOutcome(session),
     time: { created: seed.time?.created ?? 0, updated: seed.time?.updated ?? 0, ...seed.time },
     title: session.title ?? session.id,
+    // SAFETY: The decoder validated JSON recursively; generated events represent the same values in mutable containers.
+    metadata: seed.metadata as SessionMetadata | undefined,
     location: { directory: seed.location?.directory ?? seed.directory ?? fallbackDirectory },
     subpath: session.subpath ?? session.path,
     revert: session.revert,
@@ -1737,7 +1775,16 @@ const decodeSessionCreate = Schema.decodeUnknownOption(
 )
 
 const decodeSessionUpdate = Schema.decodeUnknownOption(
-  Schema.Struct({ title: Schema.optionalKey(Schema.String), archived: Schema.optionalKey(Schema.Boolean) }),
+  Schema.Struct({
+    title: Schema.optionalKey(Schema.String),
+    archived: Schema.optionalKey(Schema.Boolean),
+    metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+    experimental: Schema.optionalKey(
+      Schema.Struct({
+        metadataPatch: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.Json))),
+      }),
+    ),
+  }),
 )
 
 const decodeRevertStage = Schema.decodeUnknownOption(Schema.Struct({ messageID: Schema.String }))
@@ -1799,6 +1846,7 @@ const decodeSession = Schema.decodeUnknownSync(
     ),
     location: lenient(Schema.Struct({ directory: lenient(Schema.String) })),
     directory: lenient(Schema.String),
+    metadata: lenient(Schema.Record(Schema.String, Schema.Json)),
   }),
 )
 

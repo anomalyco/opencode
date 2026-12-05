@@ -43,6 +43,7 @@ import { SessionHeaderSpacer } from "@/session/header/session-header"
 import { SessionHeaderGap } from "@/session/header/drag-area"
 import { SessionWorkingIndicator } from "@/session/header/session-working-indicator"
 import type { BlockingTask } from "@/session/requests/background"
+import { activeConsoleWatch } from "@/session/watching"
 
 type SessionBackground = {
   blocking: Accessor<BlockingTask[]>
@@ -497,23 +498,52 @@ function MessageTimelineView(
     })
   })
 
+  const [watchNow, setWatchNow] = createSignal(Date.now())
+
+  const watch = createMemo(() => {
+    const id = sessionID()
+
+    watchNow()
+
+    if (!id || sessionStatus().type === "busy") return
+
+    return activeConsoleWatch(data.session.get(id), Date.now())
+  })
+
+  createEffect(() => {
+    const target = watch()
+
+    if (!target) return
+
+    const timer = setTimeout(() => setWatchNow(Date.now()), Math.min(target.expiresAt - Date.now(), 2 ** 31 - 1))
+    onCleanup(() => clearTimeout(timer))
+  })
+
   // In the New timeline, the status line is the one live indicator: it stays below the turn while it works and says
-  // the most useful thing happening, in place of each group showing its own.
+  // the most useful thing happening, in place of each group showing its own. A settled watch remains distinguishable
+  // from the live work above it.
   const nextStatus = createMemo(() => {
     if (!props.next) return
     const id = sessionID()
     const active = projection.activeMessageID()
 
-    if (!id || !active || sessionStatus().type !== "busy") return
-
-    return timelineStatus({
-      blocked: data.session.permission.list(id)?.length
+    const blocked = id
+      ? data.session.permission.list(id)?.length
         ? "approval"
         : data.session.form.list(id)?.length
           ? "answer"
-          : undefined,
-      content: projection.assistantMessagesByParent().get(active)?.at(-1)?.content ?? [],
-    })
+          : undefined
+      : undefined
+
+    if (blocked) return timelineStatus({ blocked, content: [] })
+
+    if (id && active && sessionStatus().type === "busy") {
+      return timelineStatus({
+        content: projection.assistantMessagesByParent().get(active)?.at(-1)?.content ?? [],
+      })
+    }
+
+    if (watch()) return "waitingWatch"
   })
 
   // A thought the model is writing stands in for Working, as its row says Thinking. A wait still shows, so the user
@@ -530,6 +560,16 @@ function MessageTimelineView(
     const status = nextStatus()
 
     return !!status && (status !== "working" || !liveThought())
+  }
+
+  const nextLabel = () => {
+    const status = nextStatus() ?? "working"
+    const target = watch()
+
+    if (status === "waitingWatch" && target)
+      return language.t("session.timeline.status.waitingWatchTarget", { target: target.label })
+
+    return language.t(`session.timeline.status.${status}`)
   }
 
   // Undelivered input waits below the work the model has seen, so live status moves into the row above it.
@@ -580,7 +620,8 @@ function MessageTimelineView(
           class={turnPadding()}
           spacing={laneSpacing()}
           inRow={inRow}
-          label={live() && working() ? language.t(`session.timeline.status.${nextStatus() ?? "working"}`) : undefined}
+          label={live() && working() ? nextLabel() : undefined}
+          active={nextStatus() !== "waitingWatch"}
           collapsed={live() && liveThought() && !working() && !backgroundHintPresence.present()}
         >
           {hint(live)}

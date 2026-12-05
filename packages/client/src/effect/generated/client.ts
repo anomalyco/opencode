@@ -575,6 +575,7 @@ const EndpointSessionUpdate = (raw: RawClient["server.session"]) => (input: Sess
       payload: {
         title: input["title"],
         metadata: input["metadata"],
+        experimental: input["experimental"],
         permissions: input["permissions"],
         archived: input["archived"],
       },

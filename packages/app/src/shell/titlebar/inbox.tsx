@@ -170,7 +170,10 @@ export function SidebarInbox() {
     const settled = active
       .filter(
         (entry) =>
-          (entry.status === "done" || entry.status === "failed" || entry.status === "ready") &&
+          (entry.status === "watching" ||
+            entry.status === "done" ||
+            entry.status === "failed" ||
+            entry.status === "ready") &&
           inboxPassesCutoff(entry.session, entry.since, cutoff(entry)),
       )
       .toSorted((a, b) => (b.since ?? 0) - (a.since ?? 0))
@@ -374,6 +377,7 @@ export function SidebarInbox() {
               directory={entry().session.location.directory}
               title={entry().session.title}
               status={entry().status}
+              watching={entry().watching}
               server={servers.tag(entry().conn)}
               since={entry().since}
               selected={inbox.selected(entry())}
@@ -960,6 +964,7 @@ export function InboxSessionCard(props: {
   directory: string
   title?: string
   status: InboxStatus
+  watching?: { label: string; url?: string }
   server?: string
   since: number | undefined
   selected: boolean
@@ -1065,26 +1070,44 @@ export function InboxSessionCard(props: {
           </span>
           <span class="ms-auto flex shrink-0 items-center gap-1.5 text-[12px] tabular-nums">
             <Show when={status() !== "ready"}>
-              <span class="sr-only">{statusLabel(status())}</span>
+              <Show when={status() !== "watching"}>
+                <span class="sr-only">{statusLabel(status())}</span>
+              </Show>
               <Show
                 when={status() === "working"}
                 fallback={
-                  <span
-                    aria-hidden="true"
-                    class="size-[7px] shrink-0 rounded-full"
-                    classList={{
-                      "bg-v2-state-fg-warning": status() === "approval" || status() === "input",
-                      "bg-v2-state-fg-danger": status() === "failed",
-                      "bg-v2-background-bg-accent": status() === "done",
-                    }}
-                  />
+                  <Show
+                    when={status() === "watching" && props.watching}
+                    fallback={
+                      <span
+                        aria-hidden="true"
+                        class="size-[7px] shrink-0 rounded-full"
+                        classList={{
+                          "bg-v2-state-fg-warning": status() === "approval" || status() === "input",
+                          "bg-v2-state-fg-danger": status() === "failed",
+                          "bg-v2-background-bg-accent": status() === "done",
+                        }}
+                      />
+                    }
+                  >
+                    {(watch) => (
+                      <Tooltip
+                        placement="right"
+                        value={language.t("sidebar.inbox.status.watchingTarget", { target: watch().label })}
+                        class="flex shrink-0 items-center gap-1"
+                      >
+                        <Icon name="eye" class="size-4 shrink-0" />
+                        <span>{language.t("sidebar.inbox.status.watching")}</span>
+                      </Tooltip>
+                    )}
+                  </Show>
                 }
               >
                 <ActivityRing class="shrink-0 text-v2-icon-icon-muted" />
               </Show>
             </Show>
             {/* Announce only the state, not each age update. */}
-            <Show when={age()}>
+            <Show when={status() !== "watching" ? age() : undefined}>
               {(label) => (
                 <span aria-hidden={status() === "ready" ? undefined : "true"} class="text-v2-text-text-faint">
                   {label()}

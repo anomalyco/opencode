@@ -2916,6 +2916,93 @@ test("the inbox list's own menu moves Working between the bottom shelf and above
   await expect(shelf.locator('[data-slot="sidebar-inbox-item"]')).toHaveText([/Working inbox session/])
 })
 
+test("an inbox watch has a target, expires locally, and yields to requests and Working", async ({ page }) => {
+  await page.clock.install({ time: new Date(T0) })
+
+  const watched = (sessionID: string) => ({
+    "console.watches": [
+      {
+        id: "ew_inbox",
+        sessionID,
+        label: `Waiting target for ${sessionID}`,
+        url: "https://github.com/acme/app/pull/42",
+        expiresAt: T0 + 30_000,
+      },
+    ],
+  })
+
+  const workspace = await mockWorkspace(page, {
+    name: "InboxWatch",
+    sessions: [
+      { id: "ses_inbox_watch", title: "Watched session", metadata: watched("ses_inbox_watch") },
+      { id: "ses_inbox_busy", title: "Busy watched session", metadata: watched("ses_inbox_busy") },
+      {
+        id: "ses_inbox_unread",
+        title: "Unread watched session",
+        metadata: watched("ses_inbox_unread"),
+        time: { created: T0, updated: T0, idle: T0 + 1, viewed: T0 },
+      },
+      { id: "ses_inbox_inherited", title: "Inherited watch", metadata: watched("ses_inbox_watch") },
+    ],
+    sessionStatus: { ses_inbox_busy: { type: "running" } },
+    seed: { settings: { appearance: { tabLayout: "inbox" } }, tabs: [] },
+  })
+
+  await page.goto("/")
+
+  const inbox = page.locator('[data-slot="sidebar-inbox"]')
+  const row = inbox.locator('[data-slot="sidebar-inbox-item"][data-status="watching"]')
+  await expect(row).toHaveCount(1)
+  await expect(row).toContainText("Watched session")
+  await expect(row).toContainText("Watching")
+  await expect(inbox.locator('[data-slot="sidebar-inbox-item"][data-status="working"]')).toContainText(
+    "Busy watched session",
+  )
+  await expect(inbox.locator('[data-slot="sidebar-inbox-item"][data-status="done"]')).toContainText(
+    "Unread watched session",
+  )
+  await expect(row.locator('[data-component="activity-ring"]')).toHaveCount(0)
+  await expect(row.locator('use[href="#opencode-v2-icon-eye"]')).toHaveCount(1)
+
+  await row.locator('use[href="#opencode-v2-icon-eye"]').hover()
+  await expect(page.getByRole("tooltip")).toHaveText("Waiting for watched updates from Waiting target for ses_inbox_watch")
+  await page.mouse.move(0, 0)
+
+  workspace.push([
+    {
+      id: "evt_inbox_watch_question",
+      type: "form.created",
+      created: T0 + 1_000,
+      location: { directory: workspace.directory },
+      data: {
+        form: {
+          id: "frm_inbox_watch",
+          sessionID: "ses_inbox_watch",
+          title: "Continue waiting?",
+          metadata: { kind: "question" },
+          fields: [{ key: "answer", type: "string", title: "Answer" }],
+        },
+      },
+    } satisfies Extract<OpenCodeEvent, { type: "form.created" }>,
+  ])
+  await expect(inbox.locator('[data-slot="sidebar-inbox-item"][data-status="input"]')).toContainText("Watched session")
+  await expect(row).toHaveCount(0)
+  workspace.push([
+    {
+      id: "evt_inbox_watch_answered",
+      type: "form.replied",
+      created: T0 + 2_000,
+      location: { directory: workspace.directory },
+      data: { sessionID: "ses_inbox_watch", id: "frm_inbox_watch", answer: { answer: "yes" } },
+    } satisfies Extract<OpenCodeEvent, { type: "form.replied" }>,
+  ])
+  await expect(row).toHaveCount(1)
+
+  await page.clock.fastForward(30_001)
+  await expect(inbox.locator('[data-slot="sidebar-inbox-item"][data-status="watching"]')).toHaveCount(0)
+  await expect(inbox.locator('[data-slot="sidebar-inbox-item"][data-status="working"]')).toHaveCount(1)
+})
+
 test("a working session finishing in the inbox shelf leaves the list where it was", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 480 })
 
