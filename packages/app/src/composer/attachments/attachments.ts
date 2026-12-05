@@ -66,11 +66,16 @@ export function createComposerAttachments(
   // tools open; those bytes never enter the store, and never get base64-encoded into the request.
   const add = async (file: File, target = capture(), clipboard = false) => {
     if (!target) return false
-    const mime = await attachmentMime(file)
     const destination = input.destination()
+    const sourcePath = input.getPathForFile?.(file) || undefined
+    const mime = await attachmentMime(file).catch((error) => {
+      // A folder dropped from the file manager arrives as an untyped File whose bytes cannot
+      // be read. The server lists a directory path itself, so it attaches by path like any other file.
+      if (destination.local && sourcePath && !file.type) return DIRECTORY_MIME
+      throw error
+    })
 
     if (native(mime, destination.input) && file.size <= MAX_INLINE_BYTES) return addInline(file, mime, target, clipboard)
-    const sourcePath = input.getPathForFile?.(file) || undefined
 
     if (destination.local && sourcePath) return addPath(target, { filename: file.name, mime, path: sourcePath })
     void stage(file, mime, target, destination)
@@ -282,6 +287,8 @@ function dragType(data: DataTransfer | null) {
 
   return null
 }
+
+const DIRECTORY_MIME = "application/x-directory"
 
 const imageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 
