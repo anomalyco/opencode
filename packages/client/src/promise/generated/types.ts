@@ -840,6 +840,7 @@ export type SessionContextUsageMedia = {
 export type SessionContextUsagePrompt = {
   available: boolean
   source: SessionContextUsagePromptSource
+  capturedThroughSeq?: number
   systemChars: number
   systemTokens: number
   toolChars: number
@@ -3086,6 +3087,7 @@ export type SessionContextUsageRawInfo = {
   sessionID: SessionID
   throughSeq: number
   source: SessionContextUsagePromptSource
+  capturedThroughSeq?: number
   model?: ModelRef
   measuredPrompt: number
   messageCount: number

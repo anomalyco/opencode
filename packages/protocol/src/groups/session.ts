@@ -592,7 +592,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           }),
         }),
         success: Schema.Struct({ data: SessionContextUsage.Info }),
-        error: SessionNotFoundError,
+        error: [SessionNotFoundError, UnknownError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "experimental.session.contextUsage",
@@ -612,7 +612,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           }),
         }),
         success: Schema.Struct({ data: SessionContextUsage.RawInfo }),
-        error: SessionNotFoundError,
+        error: [SessionNotFoundError, UnknownError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "experimental.session.contextRaw",

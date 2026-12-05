@@ -3235,6 +3235,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
           }
         },
         "description": "Experimental: may change without compatibility guarantees. Compute per-step provider-delta context occupancy and bucket breakdown for a session's active epoch.",
@@ -3310,6 +3320,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
                 }
               }
             }
@@ -29163,6 +29183,11 @@
           "source": {
             "$ref": "#/components/schemas/SessionContextUsage.PromptSource"
           },
+          "capturedThroughSeq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
           "systemChars": {
             "type": "integer",
             "minimum": 0,
@@ -29190,7 +29215,7 @@
           },
           "extraMessageCount": {
             "type": "integer",
-            "minimum": -9007199254740991,
+            "minimum": 0,
             "maximum": 9007199254740991
           },
           "extraMessageTokens": {
@@ -29267,7 +29292,19 @@
             "maximum": 9007199254740991
           },
           "source": {
-            "$ref": "#/components/schemas/SessionContextUsage.PromptSource"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SessionContextUsage.PromptSource"
+              },
+              {
+                "description": "Provenance of prompt (system[] and tools[]): captured, live, or estimated. messages[] always reflects active stored history through throughSeq."
+              }
+            ]
+          },
+          "capturedThroughSeq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "model": {
             "$ref": "#/components/schemas/Model.Ref"
@@ -29309,7 +29346,8 @@
           "totalEstimatedTokens",
           "parts"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Wire-ordered index of system prompt slices, tool definitions, and active stored history. `source` describes prompt provenance (`captured` | `live` | `estimated`) while `messages[]` reflects active stored history through `throughSeq`."
       },
       "SessionContextUsage.RawPart": {
         "type": "object",

@@ -102,12 +102,16 @@ export type PromptPart = typeof PromptPart.Type
 export const Prompt = Schema.Struct({
   available: Schema.Boolean,
   source: PromptSource,
+  capturedThroughSeq: NonNegativeInt.pipe(optional).annotateKey({
+    description:
+      "When source is captured, the highest session message sequence included when system[] and tools[] were dispatched.",
+  }),
   systemChars: NonNegativeInt,
   systemTokens: NonNegativeInt,
   toolChars: NonNegativeInt,
   toolTokens: NonNegativeInt,
   toolCount: NonNegativeInt,
-  extraMessageCount: Schema.Int.pipe(optional),
+  extraMessageCount: NonNegativeInt.pipe(optional),
   extraMessageTokens: NonNegativeInt.pipe(optional),
   system: Schema.Array(PromptPart),
   tools: Schema.Array(PromptPart),
@@ -239,12 +243,23 @@ export type RawPart = typeof RawPart.Type
 export const RawInfo = Schema.Struct({
   sessionID: Session.ID,
   throughSeq: NonNegativeInt,
-  source: PromptSource,
+  source: PromptSource.annotateKey({
+    description:
+      "Provenance of prompt (system[] and tools[]): captured, live, or estimated. messages[] always reflects active stored history through throughSeq.",
+  }),
+  capturedThroughSeq: NonNegativeInt.pipe(optional).annotateKey({
+    description:
+      "When source is captured, the highest session message sequence included when system[] and tools[] were dispatched.",
+  }),
   model: Model.Ref.pipe(optional),
   measuredPrompt: NonNegativeInt,
   messageCount: NonNegativeInt,
   totalChars: NonNegativeInt,
   totalEstimatedTokens: NonNegativeInt,
   parts: Schema.Array(RawPart),
-}).annotate(named("RawInfo"))
+}).annotate({
+  ...named("RawInfo"),
+  description:
+    "Wire-ordered index of system prompt slices, tool definitions, and active stored history. `source` describes prompt provenance (`captured` | `live` | `estimated`) while `messages[]` reflects active stored history through `throughSeq`.",
+})
 export type RawInfo = typeof RawInfo.Type

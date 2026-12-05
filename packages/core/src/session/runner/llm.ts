@@ -2,7 +2,7 @@ export * as SessionRunnerLLM from "./llm.js"
 
 import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
-import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
+import { Cause, DateTime, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -15,7 +15,7 @@ import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
 import { SessionContext } from "../context.js"
-import { recordDispatchedRequest } from "../context-usage-prompt.js"
+import { diffPostMessages, recordCapturedRequest, snapshotPreMessages } from "../context-request-capture.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionBackground } from "../background.js"
@@ -286,6 +286,15 @@ const layer = Layer.effect(
         const preMessages = stepLimitReached
           ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
           : transcript.messages
+        let preSystemTexts: readonly string[] = []
+        let preMessagesSnapshot: ReturnType<typeof snapshotPreMessages> | undefined
+        try {
+          // Snapshot BEFORE context.request.primary because hooks (e.g. OptimizePlugin, GoalPlugin) mutate arrays in place.
+          preSystemTexts = transcript.system.map((s) => s.text)
+          preMessagesSnapshot = snapshotPreMessages(preMessages)
+        } catch {
+          // Capture must never disrupt a live inference turn.
+        }
         const prepared = yield* context.request
           .primary({
             session: loaded.session,
@@ -310,19 +319,37 @@ const layer = Layer.effect(
               executeTool: prepared.executeTool,
             })),
           )
-        const firstMsg = loaded.messages[0]
-        recordDispatchedRequest({
-          sessionID,
-          model: loaded.model.ref,
-          agentID: loaded.agent.id,
-          agentHasSystem: Boolean(loaded.agent.info.system),
-          compactionID: firstMsg?.type === "compaction" && firstMsg.status === "completed" ? firstMsg.id : undefined,
-          preSystem: transcript.system,
-          initial: loaded.initial,
-          toolNames: loaded.tools.definitions.map((t) => t.name),
-          preMessages,
-          request: prepared.request,
-        })
+        try {
+          if (preMessagesSnapshot) {
+            const diff = diffPostMessages(preMessagesSnapshot, prepared.request.messages)
+            let injectedMessageTokens = 0
+            for (const msg of diff.injected) {
+              for (const part of msg.content) injectedMessageTokens += SessionCompaction.estimatePart(part)
+            }
+            recordCapturedRequest(db, sessionID, {
+              sessionCreatedAt: DateTime.toEpochMillis(loaded.session.time.created),
+              agentID: loaded.agent.id,
+              sessionAgent: loaded.session.agent ?? null,
+              agentHasSystem: Boolean(loaded.agent.info.system),
+              model: loaded.model.ref,
+              sessionModel: loaded.session.model ?? null,
+              compactionSeq: loaded.compactionSeq ?? -1,
+              instEpochStart: loaded.instructionState?.epochStart ?? null,
+              instThroughSeq: loaded.instructionState?.throughSeq ?? null,
+              throughSeq: loaded.throughSeq ?? 0,
+              preSystemTexts,
+              preInitialSlices: loaded.initial,
+              postSystemTexts: prepared.request.system.map((s) => s.text),
+              toolNames: loaded.tools.definitions.map((t) => t.name),
+              tools: [...prepared.request.tools],
+              injectedMessageCount: Math.max(0, diff.injected.length),
+              injectedMessageTokens: Math.max(0, injectedMessageTokens),
+              replacedOrRemoved: diff.replacedOrRemoved,
+            })
+          }
+        } catch {
+          // Capture must never disrupt a live inference turn.
+        }
         const activeCwd = yield* cwd.current(sessionID)
         const endsTurnTool =
           (yield* flags.enabled("codemode_agents")) &&

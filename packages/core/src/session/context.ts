@@ -71,6 +71,12 @@ export interface Loaded {
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
   readonly tools: Tool.Snapshot
+  readonly throughSeq?: number
+  readonly compactionSeq?: number
+  readonly instructionState?: {
+    readonly epochStart: number
+    readonly throughSeq: number
+  }
 }
 
 /**
@@ -262,6 +268,9 @@ const layer = Layer.effect(
         selection.instructions,
         model.ref,
       )
+      const firstEntry = history.entries[0]
+      const compactionSeq =
+        firstEntry?.message.type === "compaction" && firstEntry.message.status === "completed" ? firstEntry.seq : -1
       return {
         session: selection.session,
         agent: selection.agent,
@@ -269,6 +278,9 @@ const layer = Layer.effect(
         initial: history.initial,
         messages: history.entries.map((entry) => entry.message),
         tools: selection.tools,
+        throughSeq: history.entries.at(-1)?.seq ?? 0,
+        compactionSeq,
+        instructionState: history.instructionState,
       }
     })
 

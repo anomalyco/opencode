@@ -29,10 +29,15 @@ const joinPaths = (paths: ReadonlyArray<string>) => {
 }
 const instrPaths = (meta: Record<string, unknown> | undefined) => {
   const instr = isRecord(meta?.instruction) ? meta.instruction : undefined
-  return Array.isArray(instr?.paths) ? instr.paths.filter((p): p is string => typeof p === "string" && p.length > 0) : []
+  return Array.isArray(instr?.paths)
+    ? instr.paths.filter((p): p is string => typeof p === "string" && p.length > 0)
+    : []
 }
 
 export const estimateTokens = (chars: number, cpt = 3.5) => (chars > 0 ? Math.round(chars / cpt) : 0)
+/** Prose baseline sources tokenize near ~4.0 chars/tok; dense catalogs/schemas stay at 3.5. */
+export const promptCharsPerToken = (source: string) =>
+  source === "core/codemode" || source.startsWith("tool/") || source.startsWith("api/") ? 3.5 : 4.0
 export const snippet = (text: string, max: number) => text.replace(/\s+/g, " ").trim().slice(0, max)
 export const shortPath = (raw: string) => {
   const parts = raw.replace(/\\/g, "/").split("/").filter(Boolean)
@@ -51,7 +56,11 @@ export const isGlobalAgentsPath = (rawPath: string, paths: GlobalPaths) => {
 
 export const cleanReasoningLabel = (text: string) => {
   for (const line of text.split(/\r?\n/)) {
-    const clean = line.replace(/^[*#>\s`]+/, "").replace(/[*_`]+$/, "").replace(/\s+/g, " ").trim()
+    const clean = line
+      .replace(/^[*#>\s`]+/, "")
+      .replace(/[*_`]+$/, "")
+      .replace(/\s+/g, " ")
+      .trim()
     if (clean) return clean.slice(0, 52)
   }
   return "Encrypted thinking"
@@ -88,7 +97,11 @@ export const describeSource = (key: string): { label: string; cat: BucketID; ref
   const hit = SOURCE_META[key]
   if (hit) return { label: hit[0], cat: hit[1], ref: { kind: hit[2], source: key } }
   if (key.startsWith("api/")) {
-    return { label: `entry: ${key.slice(4)}`, cat: "baseline", ref: { kind: "instruction", source: key, name: key.slice(4) } }
+    return {
+      label: `entry: ${key.slice(4)}`,
+      cat: "baseline",
+      ref: { kind: "instruction", source: key, name: key.slice(4) },
+    }
   }
   return { label: key.replace(/^core\//, ""), cat: "baseline", ref: { kind: "instruction", source: key } }
 }
@@ -114,25 +127,74 @@ export function classifyToolCall(tool: SessionMessage.AssistantTool, nextExecSeq
       kinds.add(FILE_INNER.has(inner) ? "files" : SHELL_TOOLS.has(inner) ? "shell" : "other")
     }
     if (/Bun\.(file|write|Glob)/.test(code)) kinds.add("files")
-    const prov = [...counts.entries()].slice(0, 4).map(([n, c]) => (c > 1 ? `${n}x${c}` : n)).join(" · ")
+    const prov = [...counts.entries()]
+      .slice(0, 4)
+      .map(([n, c]) => (c > 1 ? `${n}x${c}` : n))
+      .join(" · ")
     const comment = leadingComment(code)
     const pathLabel = joinPaths(paths)
     if (kinds.size === 1 && kinds.has("files"))
-      return { cat: "files" as BucketID, label: comment || pathLabel || `Files script #${seq}`, detail: prov || "Bun.file", isCm: false, detailFixed: true, execKind: "pure" as const }
+      return {
+        cat: "files" as BucketID,
+        label: comment || pathLabel || `Files script #${seq}`,
+        detail: prov || "Bun.file",
+        isCm: false,
+        detailFixed: true,
+        execKind: "pure" as const,
+      }
     if (kinds.size === 1 && kinds.has("shell"))
-      return { cat: "shell" as BucketID, label: comment || (firstCmd ? snippet(firstCmd, 36) : `shell #${seq}`), detail: prov || "shell", isCm: false, detailFixed: true, execKind: "pure" as const }
-    return { cat: "codemode" as BucketID, label: comment || pathLabel || `Script #${seq}`, detail: prov || "script", isCm: true, detailFixed: false, execKind: "mixed" as const }
+      return {
+        cat: "shell" as BucketID,
+        label: comment || (firstCmd ? snippet(firstCmd, 36) : `shell #${seq}`),
+        detail: prov || "shell",
+        isCm: false,
+        detailFixed: true,
+        execKind: "pure" as const,
+      }
+    return {
+      cat: "codemode" as BucketID,
+      label: comment || pathLabel || `Script #${seq}`,
+      detail: prov || "script",
+      isCm: true,
+      detailFixed: false,
+      execKind: "mixed" as const,
+    }
   }
   if (tool.name === "skill")
-    return { cat: "skills" as BucketID, label: str(input?.id) || "skill", detail: "loaded skill", isCm: false, detailFixed: true, loadedSkill: true }
+    return {
+      cat: "skills" as BucketID,
+      label: str(input?.id) || "skill",
+      detail: "loaded skill",
+      isCm: false,
+      detailFixed: true,
+      loadedSkill: true,
+    }
   if (tool.name === "subagent" || tool.name === "task")
-    return { cat: "agents" as BucketID, label: (str(input?.description) || tool.name).slice(0, 38), detail: "subagent call", isCm: false, detailFixed: true }
+    return {
+      cat: "agents" as BucketID,
+      label: (str(input?.description) || tool.name).slice(0, 38),
+      detail: "subagent call",
+      isCm: false,
+      detailFixed: true,
+    }
   if (FILE_DIRECT.has(tool.name)) {
     const target = str(input?.path) || str(input?.filePath) || str(input?.pattern)
-    return { cat: "files" as BucketID, label: target ? shortPath(target) : tool.name, detail: tool.name, isCm: false, detailFixed: true }
+    return {
+      cat: "files" as BucketID,
+      label: target ? shortPath(target) : tool.name,
+      detail: tool.name,
+      isCm: false,
+      detailFixed: true,
+    }
   }
   if (SHELL_TOOLS.has(tool.name))
-    return { cat: "shell" as BucketID, label: str(input?.command) ? snippet(str(input?.command), 36) : "shell", detail: tool.name, isCm: false, detailFixed: true }
+    return {
+      cat: "shell" as BucketID,
+      label: str(input?.command) ? snippet(str(input?.command), 36) : "shell",
+      detail: tool.name,
+      isCm: false,
+      detailFixed: true,
+    }
   return { cat: "codemode" as BucketID, label: tool.name, detail: "tool", isCm: true, detailFixed: false }
 }
 
@@ -145,15 +207,61 @@ export function classifySynthetic(message: SessionMessage.Synthetic, paths: Glob
     return files.map((file, i) => {
       const global = isGlobalAgentsPath(file, paths)
       const chars = blocks.length === files.length ? blocks[i]!.length : share
-      return { cat: (global ? "agents_global" : "agents_local") as BucketID, label: (shortPath(file) || "AGENTS.md").slice(0, 44), detail: global ? "global lazy" : "dir-scoped lazy", chars, est: Math.max(1, estimateTokens(chars)) }
+      return {
+        cat: (global ? "agents_global" : "agents_local") as BucketID,
+        label: (shortPath(file) || "AGENTS.md").slice(0, 44),
+        detail: global ? "global lazy" : "dir-scoped lazy",
+        chars,
+        est: Math.max(1, estimateTokens(chars)),
+      }
     })
   }
   const src = str(metadata?.source)
-  const kind = src === "subagent" || src === "codemode" || src === "shell" ? src : src ? "notices" : (BG_KIND_RE.exec(text)?.[1] ?? "")
-  if (kind === "subagent") return [{ cat: "agents" as BucketID, label: (description || "subagent result").slice(0, 44), detail: "subagent result", chars: text.length, est: estimateTokens(text.length) }]
-  if (kind === "codemode") return [{ cat: "codemode" as BucketID, label: (description || "background script").slice(0, 44), detail: "background script", chars: text.length, est: estimateTokens(text.length, 3.1) }]
-  if (kind === "shell") return [{ cat: "shell" as BucketID, label: (description || snippet(BG_CMD_RE.exec(text)?.[1] ?? "", 44) || "background shell").slice(0, 44), detail: "background shell", chars: text.length, est: estimateTokens(text.length, 3.1) }]
-  return [{ cat: "notices" as BucketID, label: (description || (src ? `${src} notice` : "harness notice")).slice(0, 44), detail: src === "console.watch" ? "watch event" : "harness notice", chars: text.length, est: estimateTokens(text.length, 3.8) }]
+  const kind =
+    src === "subagent" || src === "codemode" || src === "shell"
+      ? src
+      : src
+        ? "notices"
+        : (BG_KIND_RE.exec(text)?.[1] ?? "")
+  if (kind === "subagent")
+    return [
+      {
+        cat: "agents" as BucketID,
+        label: (description || "subagent result").slice(0, 44),
+        detail: "subagent result",
+        chars: text.length,
+        est: estimateTokens(text.length),
+      },
+    ]
+  if (kind === "codemode")
+    return [
+      {
+        cat: "codemode" as BucketID,
+        label: (description || "background script").slice(0, 44),
+        detail: "background script",
+        chars: text.length,
+        est: estimateTokens(text.length, 3.1),
+      },
+    ]
+  if (kind === "shell")
+    return [
+      {
+        cat: "shell" as BucketID,
+        label: (description || snippet(BG_CMD_RE.exec(text)?.[1] ?? "", 44) || "background shell").slice(0, 44),
+        detail: "background shell",
+        chars: text.length,
+        est: estimateTokens(text.length, 3.1),
+      },
+    ]
+  return [
+    {
+      cat: "notices" as BucketID,
+      label: (description || (src ? `${src} notice` : "harness notice")).slice(0, 44),
+      detail: src === "console.watch" ? "watch event" : "harness notice",
+      chars: text.length,
+      est: estimateTokens(text.length, 3.8),
+    },
+  ]
 }
 
 export function describeKeptMessage(message: SessionMessage.Info | SessionStored.User, paths: GlobalPaths) {
@@ -164,7 +272,9 @@ export function describeKeptMessage(message: SessionMessage.Info | SessionStored
       const sk = message.skills?.find((s) => s.text !== undefined)
       if (sk) return { label: `Kept skill: ${sk.name}`, detail: "kept skill" }
       const f = message.files?.[0]
-      return f?.name ? { label: `Kept · ${shortPath(f.name)}`, detail: "kept attachment" } : { label: "Kept user message", detail: "kept user" }
+      return f?.name
+        ? { label: `Kept · ${shortPath(f.name)}`, detail: "kept attachment" }
+        : { label: "Kept user message", detail: "kept user" }
     }
     case "assistant": {
       const touched: string[] = []
@@ -177,9 +287,11 @@ export function describeKeptMessage(message: SessionMessage.Info | SessionStored
         const inp = isRecord(part.state.input) ? part.state.input : undefined
         const direct = str(inp?.path) || str(inp?.filePath)
         if (direct) touched.push(shortPath(direct))
-        const meta = part.state.status === "completed" || part.state.status === "error" ? part.state.metadata : undefined
+        const meta =
+          part.state.status === "completed" || part.state.status === "error" ? part.state.metadata : undefined
         if (isRecord(meta) && Array.isArray(meta.toolCalls)) {
-          for (const c of meta.toolCalls) if (isRecord(c) && isRecord(c.input) && str(c.input.path)) touched.push(shortPath(str(c.input.path)))
+          for (const c of meta.toolCalls)
+            if (isRecord(c) && isRecord(c.input) && str(c.input.path)) touched.push(shortPath(str(c.input.path)))
         }
       }
       const pl = joinPaths(touched)
@@ -195,7 +307,11 @@ export function describeKeptMessage(message: SessionMessage.Info | SessionStored
       return { label: "Kept directory change", detail: "kept notice" }
     case "synthetic": {
       const files = instrPaths(message.metadata)
-      if (files[0]) return { label: `Kept · ${shortPath(files[0]) || "AGENTS.md"}`, detail: isGlobalAgentsPath(files[0], paths) ? "kept global rules" : "kept rules" }
+      if (files[0])
+        return {
+          label: `Kept · ${shortPath(files[0]) || "AGENTS.md"}`,
+          detail: isGlobalAgentsPath(files[0], paths) ? "kept global rules" : "kept rules",
+        }
       const src = str(message.metadata?.source) || BG_KIND_RE.exec(message.text)?.[1] || ""
       return { label: src ? `Kept ${src}` : "Kept notice", detail: "kept synthetic" }
     }
@@ -208,16 +324,27 @@ const makeUpdateSpan = (source: string, chars: number) => {
   const info = source ? describeSource(source) : undefined
   const cat: BucketID = info ? info.cat : "notices"
   const label =
-    cat === "cm_catalog" ? "Catalog update" : cat === "mcp" ? "MCP update" : cat === "skills" ? "Skills update" : info ? `${info.label} update` : "System update"
-  return { source, cat, label, chars, est: Math.max(1, estimateTokens(chars)) }
+    cat === "cm_catalog"
+      ? "Catalog update"
+      : cat === "mcp"
+        ? "MCP update"
+        : cat === "skills"
+          ? "Skills update"
+          : info
+            ? `${info.label} update`
+            : "System update"
+  return { source, cat, label, chars, est: Math.max(1, estimateTokens(chars, promptCharsPerToken(source))) }
 }
 
-/** Attributes `<system-update>` using persisted `metadata.instructionSpans`, falling back to `instructionSources[0]`. */
+/** Attributes `<system-update>` using persisted `metadata.instructions.spans`, falling back to `instructionSources[0]`. */
 export function routeSystemUpdate(message: SessionMessage.System) {
   if (!message.text) return []
-  const rawSpans = isRecord(message.metadata?.instructionSpans) ? message.metadata.instructionSpans : undefined
+  const instructions = isRecord(message.metadata?.instructions) ? message.metadata.instructions : undefined
+  const rawSpans = isRecord(instructions?.spans) ? instructions.spans : undefined
   if (rawSpans) {
-    const out = Object.entries(rawSpans).flatMap(([src, len]) => (typeof len === "number" && len > 0 ? [makeUpdateSpan(src, len)] : []))
+    const out = Object.entries(rawSpans).flatMap(([src, len]) =>
+      typeof len === "number" && len > 0 ? [makeUpdateSpan(src, len)] : [],
+    )
     if (out.length > 0) return out
   }
   const sources = Array.isArray(message.metadata?.instructionSources)

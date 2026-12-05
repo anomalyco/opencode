@@ -47,7 +47,10 @@ export const commit = Effect.fn("InstructionState.commit")(function* (
   // later would require the original Location-scoped instruction sources.
   const parts = observation.initial ? [] : yield* renderUpdateParts(db, instructions, observation)
   const text = Instructions.join(parts)
-  const spans = parts.length > 1 ? Object.fromEntries(parts.map((part) => [part.key, part.text.length])) : undefined
+  const spans =
+    Object.keys(observation.delta).length > 1 && parts.length > 0
+      ? Object.fromEntries(parts.map((part) => [part.key, part.text.length]))
+      : undefined
   yield* bus.publish(
     SessionEvent.InstructionsUpdated,
     {
@@ -163,8 +166,8 @@ export const rewind = Effect.fn("InstructionState.rewind")(function* (
     .pipe(Effect.orDie)
 })
 
-/** Renders the epoch baseline shown at the start of every model request. */
-export const initial = Effect.fn("InstructionState.initial")(function* (
+/** Renders the epoch baseline alongside its durable epoch/sequence metadata. */
+export const initialWithState = Effect.fn("InstructionState.initialWithState")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   instructions: Instructions.List,
@@ -172,7 +175,20 @@ export const initial = Effect.fn("InstructionState.initial")(function* (
   const state = yield* find(db, sessionID)
   if (!state) return yield* Effect.die(new Error(`Instruction state not found during assembly: ${sessionID}`))
   const blobs = yield* loadBlobs(db, Object.values(state.initial_values))
-  return Instructions.renderInitial(instructions, dereference(state.initial_values, blobs))
+  return {
+    initial: Instructions.renderInitial(instructions, dereference(state.initial_values, blobs)),
+    epochStart: state.epoch_start,
+    throughSeq: state.through_seq,
+  }
+})
+
+/** Renders the epoch baseline shown at the start of every model request. */
+export const initial = Effect.fn("InstructionState.initial")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  instructions: Instructions.List,
+) {
+  return (yield* initialWithState(db, sessionID, instructions)).initial
 })
 
 /** The current instruction values, used to seed a fork's baseline. */
