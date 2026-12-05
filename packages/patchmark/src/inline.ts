@@ -419,7 +419,9 @@ class InlineParser {
       canOpen = leftFlanking
       canClose = rightFlanking
     }
-    if (cc === C_TILDE && numdelims > 2) {
+    // Only `~~` strikes through (cmark-gfm's double-tilde option): a lone `~` usually means
+    // "approximately" or a range (`~5 min`, `3~5`), and pairing those hid real text.
+    if (cc === C_TILDE && numdelims !== 2) {
       canOpen = false
       canClose = false
     }
