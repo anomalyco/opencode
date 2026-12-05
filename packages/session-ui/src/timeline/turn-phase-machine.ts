@@ -13,6 +13,9 @@ export type TurnErrorInfo = {
   readonly text: string
   readonly kind?: TurnLimitKind
   readonly resetAt?: number
+  /** With `go-limit`: which Go window refused, and the Go Plus upgrade OpenCode Console offered. */
+  readonly goWindow?: "5 hour" | "weekly" | "monthly"
+  readonly goUpgrade?: string
 }
 
 export type TurnThinkingPlacement = "separate" | "grouped" | "hidden"
@@ -102,7 +105,9 @@ export function sameTurnPhase(a: TurnPhase, b: TurnPhase) {
       b.status === "failed" &&
       a.error.text === b.error.text &&
       a.error.kind === b.error.kind &&
-      a.error.resetAt === b.error.resetAt
+      a.error.resetAt === b.error.resetAt &&
+      a.error.goWindow === b.error.goWindow &&
+      a.error.goUpgrade === b.error.goUpgrade
     )
 
   return a.status === b.status

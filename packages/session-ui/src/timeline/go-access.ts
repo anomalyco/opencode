@@ -8,6 +8,8 @@ import type { TurnErrorInfo } from "./turn-phase-machine"
  * renewal, or paused until `resetAt`. Anything else stays a plain error.
  */
 export function goAccess(message: Pick<SessionMessageAssistant, "error">) {
+  if (message.error?.type === "provider.go-limit") return goLimit(message.error.response?.body)
+
   if (message.error?.type !== "provider.go-access") return {}
   const refusal = GoRefusal.decode(message.error.response?.body)
 
@@ -20,6 +22,27 @@ export function goAccess(message: Pick<SessionMessageAssistant, "error">) {
   if (refusal.reason === "paused") return { kind: "go-paused" as const, resetAt: refusal.resumesAt }
 
   return {}
+}
+
+// A Go usage limit's window and, on the Go plan, the Go Plus upgrade OpenCode Console offered.
+function goLimit(body: string | undefined): Pick<TurnErrorInfo, "goWindow" | "goUpgrade"> {
+  const refusal = GoRefusal.decode(body)
+  const name = refusal?.limitName
+  const goWindow = name === "5 hour" || name === "weekly" || name === "monthly" ? name : undefined
+  const upgrade = [refusal?.action, refusal?.secondary].find((action) => action?.kind === "upgrade")?.url
+
+  return { goWindow, goUpgrade: upgrade }
+}
+
+/** The name of the Go window a usage limit row names, such as "5-hour", or undefined. */
+export function goWindowLabel(row: Pick<TurnErrorInfo, "goWindow">, i18n: UiI18n) {
+  if (row.goWindow === "5 hour") return i18n.t("ui.sessionTurn.goLimit.window.fiveHour")
+
+  if (row.goWindow === "weekly") return i18n.t("ui.sessionTurn.goLimit.window.weekly")
+
+  if (row.goWindow === "monthly") return i18n.t("ui.sessionTurn.goLimit.window.monthly")
+
+  return undefined
 }
 
 /** The status line an error row with a `goAccess` kind shows, or undefined for any other row. */

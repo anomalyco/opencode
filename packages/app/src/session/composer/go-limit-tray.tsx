@@ -194,13 +194,22 @@ export function SessionGoLimitTray(props: {
           data-component="session-go-limit-tray"
           role="status"
           class="relative z-0 -mb-3 flex items-center gap-2.5 rounded-xl bg-v2-background-bg-base ps-3 pe-1.5 pt-1.5 pb-[18px] shadow-[inset_0_0_0_0.5px_var(--v2-border-border-base)]"
+          classList={{ "flex-wrap gap-y-1": !!current.next }}
         >
-          <div class="min-w-0 flex-1 truncate text-[13px] font-[440] leading-[var(--line-height-compact)] text-v2-text-text-muted [font-variant-numeric:tabular-nums]">
-            <span class="font-[530] text-v2-text-text-base">{title()}</span>
+          {/* With `go_notices` the title and the sentence that says when Go comes back each get a line and never
+              truncate: the buttons wrap below them instead. */}
+          <div
+            data-slot="session-go-limit-message"
+            class="min-w-0 flex-1 text-[13px] font-[440] leading-[var(--line-height-compact)] text-v2-text-text-muted [font-variant-numeric:tabular-nums]"
+            classList={{ truncate: !current.next, "min-w-[min(100%,18rem)]": !!current.next }}
+          >
+            <span class="font-[530] text-v2-text-text-base" classList={{ block: !!current.next }}>
+              {title()}
+            </span>
             <Show when={current.reset}>{(time) => <> {language.t("session.goLimit.reset", { time: time() })}</>}</Show>
             <Show when={current.next?.body}>{(body) => <> {body()}</>}</Show>
           </div>
-          <div class="flex shrink-0 items-center gap-1">
+          <div class="ms-auto flex shrink-0 items-center gap-1">
             <Show when={current.next}>
               {(notice) => (
                 <For each={notice().actions}>
