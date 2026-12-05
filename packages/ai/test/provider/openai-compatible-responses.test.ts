@@ -522,6 +522,73 @@ describe("Open Responses-compatible route", () => {
     }),
   )
 
+  it.effect("streams reasoning_text.delta (reasoning.content shape, e.g. vLLM) as live deltas", () =>
+    Effect.gen(function* () {
+      const model = configure({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model(
+        "example-model",
+      )
+      const text = "w0 w1 w2 "
+      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Say hello." })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              {
+                type: "response.output_item.added",
+                output_index: 0,
+                item: { type: "reasoning", id: "rs_1", summary: [], content: null },
+              },
+              {
+                type: "response.reasoning_part.added",
+                output_index: 0,
+                item_id: "rs_1",
+                content_index: 0,
+                part: { type: "reasoning_text", text: "" },
+              },
+              {
+                type: "response.reasoning_text.delta",
+                output_index: 0,
+                item_id: "rs_1",
+                content_index: 0,
+                delta: "w0 ",
+              },
+              {
+                type: "response.reasoning_text.delta",
+                output_index: 0,
+                item_id: "rs_1",
+                content_index: 0,
+                delta: "w1 ",
+              },
+              {
+                type: "response.reasoning_text.delta",
+                output_index: 0,
+                item_id: "rs_1",
+                content_index: 0,
+                delta: "w2 ",
+              },
+              { type: "response.reasoning_text.done", output_index: 0, item_id: "rs_1", content_index: 0, text },
+              {
+                type: "response.reasoning_part.done",
+                output_index: 0,
+                item_id: "rs_1",
+                content_index: 0,
+                part: { type: "reasoning_text", text },
+              },
+              {
+                type: "response.output_item.done",
+                output_index: 0,
+                item: { type: "reasoning", id: "rs_1", summary: [], content: [{ type: "reasoning_text", text }] },
+              },
+              { type: "response.completed", response: { id: "resp_1" } },
+            ),
+          ),
+        ),
+      )
+      const deltas = response.events.filter(LLMEvent.is.reasoningDelta)
+      expect(deltas.map((event) => event.text)).toEqual(["w0 ", "w1 ", "w2 "])
+      expect(response.message.content).toEqual([expect.objectContaining({ type: "reasoning", text })])
+    }),
+  )
+
   describe("stream validation", () => {
     const request = ai.request({
       model: configure({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model("example-model"),
@@ -545,6 +612,7 @@ describe("Open Responses-compatible route", () => {
           { type: "response.reasoning.done", text: "Preserved" },
           { type: "response.reasoning_summary_text.delta", delta: "Preserved" },
           { type: "response.reasoning_summary_text.done", text: "Preserved" },
+          { type: "response.reasoning_text.delta", delta: "Preserved" },
           { type: "response.reasoning_text.done", text: "Preserved" },
         ],
       },
