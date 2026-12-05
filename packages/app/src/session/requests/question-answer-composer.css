@@ -279,8 +279,9 @@
   }
 }
 
-/* Folded, the New question UI keeps only its header. Clicking the header folds and unfolds it, so the header shows
-   that on hover with a tint and a chevron in place of the progress lines, keeping the default desktop cursor. */
+/* Folded, the New question UI keeps only its header. Clicking the header or its fold button folds and unfolds it. The
+   button shows on hover or keyboard focus, in place of the progress lines, so the header's right side gains nothing at
+   rest; the header shows it too with a tint, keeping the default desktop cursor. */
 [data-component="session-question-dock"][data-composer] > [data-component="dock-prompt"] {
   [data-slot="question-header"] {
     position: relative;
@@ -315,17 +316,43 @@
     }
   }
 
-  [data-slot="question-fold-cue"] {
+  [data-slot="question-fold-toggle"] {
+    appearance: none;
     display: flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 24px;
+    block-size: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: none;
     color: var(--v2-icon-icon-muted);
+    outline: none;
     opacity: 0;
-    transition:
-      opacity 120ms ease-out,
-      rotate 180ms ease-out;
+    transition: opacity 120ms ease-out;
 
-    &[data-folded] {
+    svg {
+      transition: rotate 180ms ease-out;
+    }
+
+    &[data-folded] svg {
       rotate: 180deg;
     }
+
+    &:focus-visible {
+      position: relative;
+      z-index: 1;
+      opacity: 1;
+      outline: 2px solid var(--v2-border-border-focus);
+      outline-offset: -2px;
+    }
+  }
+
+  [data-slot="question-fold-swap"]:has([data-slot="question-fold-toggle"]:focus-visible)
+    [data-slot="question-progress"] {
+    opacity: 0;
+    pointer-events: none;
   }
 }
 
@@ -345,21 +372,24 @@
   }
 }
 
-/* The dashes and × keep their own clicks, so the header only reads as one target away from them. */
+/* The dashes and × keep their own clicks, so the header reads as one target away from them, and on the fold button. */
 @media (hover: hover) {
   [data-component="session-question-dock"][data-composer]
     > [data-component="dock-prompt"]
-    [data-slot="question-header"]:hover:not(:has([data-slot="question-header-actions"]:hover)) {
-    &::before {
-      background-color: var(--v2-background-bg-layer-01);
-    }
+    [data-slot="question-header"] {
+    &:hover:not(:has([data-slot="question-header-actions"]:hover)),
+    &:has([data-slot="question-fold-toggle"]:hover) {
+      &::before {
+        background-color: var(--v2-background-bg-layer-01);
+      }
 
-    [data-slot="question-fold-cue"] {
-      opacity: 1;
-    }
+      [data-slot="question-fold-toggle"] {
+        opacity: 1;
+      }
 
-    [data-slot="question-progress"] {
-      opacity: 0;
+      [data-slot="question-progress"] {
+        opacity: 0;
+      }
     }
   }
 
@@ -367,8 +397,9 @@
      hovered. The keyboard position is unchanged. */
   [data-component="session-question-dock"][data-composer]
     > [data-component="dock-prompt"]
-    [data-slot="question-body"]:has([data-slot="question-header"]:hover):not(
-      :has([data-slot="question-header-actions"]:hover)
+    [data-slot="question-body"]:is(
+      :has([data-slot="question-header"]:hover):not(:has([data-slot="question-header-actions"]:hover)),
+      :has([data-slot="question-fold-toggle"]:hover)
     )
     [data-slot="question-option"][data-active]:not([data-picked="true"])::before {
     opacity: 0;

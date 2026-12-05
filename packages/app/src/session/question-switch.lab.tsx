@@ -224,8 +224,9 @@ Which layout should I implement?`,
 // pending and still blocks a new prompt.
 export const ComposerFold = {
   name: "New question UI, fold",
-  args: { question: "short" },
+  args: { question: "short", series: true },
   argTypes: {
+    series: { name: "Several questions", control: "boolean", table: { category: "Question" } },
     question: {
       name: "Question",
       control: { type: "select", labels: { short: "Short", long: "Long sentence", markdown: "Several paragraphs" } },
@@ -233,9 +234,9 @@ export const ComposerFold = {
       table: { category: "Question" },
     },
   },
-  render: (args: { question: keyof typeof foldQuestions }) => (
-    <Show when={args.question} keyed>
-      {(question) => (
+  render: (args: { question: keyof typeof foldQuestions; series: boolean }) => (
+    <Show when={`${args.question}:${args.series}`} keyed>
+      {(_key) => (
         <SessionPreview
           title="Add the Session review panel"
           description="opencode · question composer"
@@ -247,8 +248,8 @@ export const ComposerFold = {
                 ...composerAnswerRequest,
                 id: "form_fold",
                 fields: [
-                  { ...composerAnswerRequest.fields[0], description: foldQuestions[question] },
-                  ...composerAnswerRequest.fields.slice(1),
+                  { ...composerAnswerRequest.fields[0], description: foldQuestions[args.question] },
+                  ...(args.series ? composerAnswerRequest.fields.slice(1) : []),
                 ],
               }}
               composer

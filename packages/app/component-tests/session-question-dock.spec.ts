@@ -555,14 +555,19 @@ test.describe("New question UI", () => {
     const question = dock.locator('[data-slot="question-text"]')
 
     await expect(list).toBeFocused()
+    const fold = dock.getByRole("button", { name: "Minimize question", exact: true })
+
     await question.click()
     await expect(dock).toHaveAttribute("data-minimized", "true")
+    await expect(dock.getByRole("button", { name: "Restore question", exact: true })).toBeFocused()
+    await expect(fold).toHaveCount(0)
     await expect(list).toBeHidden()
     await expect(dock.getByRole("textbox", { name: "Type your answer…", exact: true })).toBeHidden()
     await expect(component.locator('[data-component="composer-editor"]')).toBeHidden()
 
-    await question.click()
+    await page.keyboard.press("Enter")
     await expect(dock).not.toHaveAttribute("data-minimized")
+    await expect(fold).toHaveAttribute("aria-expanded", "true")
     await expect(list).toBeFocused()
 
     const text = await question.innerText()
@@ -582,6 +587,26 @@ test.describe("New question UI", () => {
 
     await dock.getByRole("button", { name: "Dismiss", exact: true }).click()
     await expect(component.locator("output")).toHaveText("Dismissed the question locally")
+  })
+
+  test("folds a single question from its chevron, which stays while the pointer is on it", async ({ mount }) => {
+    const component = await mount("session-question-switch--composer-fold", { args: { series: false } })
+
+    const dock = component.locator('[data-component="session-question-dock"][data-composer]')
+
+    const fold = dock.locator('[data-slot="question-fold-toggle"]')
+
+    await expect(dock.getByRole("listbox")).toBeFocused()
+    await fold.hover()
+    await expect(fold).toHaveCSS("opacity", "1")
+    await fold.click()
+    await expect(dock).toHaveAttribute("data-minimized", "true")
+    await expect(fold).toHaveAttribute("aria-expanded", "false")
+    await expect(fold).toBeFocused()
+
+    await fold.click()
+    await expect(dock).not.toHaveAttribute("data-minimized")
+    await expect(dock.getByRole("listbox")).toBeFocused()
   })
 
   test("leaves the field with Escape, then dismisses and gives focus back to the chat draft", async ({

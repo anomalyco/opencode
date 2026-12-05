@@ -187,6 +187,7 @@ export const SessionQuestionDockClassic: Component<{
   let customRef: HTMLButtonElement | undefined
   let customInput: HTMLTextAreaElement | undefined
   let dismissRef: HTMLButtonElement | undefined
+  let foldRef: HTMLButtonElement | undefined
   let optsRef: HTMLDivElement[] = []
   let focusFrame: number | undefined
 
@@ -749,6 +750,11 @@ export const SessionQuestionDockClassic: Component<{
     if (sending() || store.minimized) return
 
     if (optionsRef) setStore("optionsHeight", optionsRef.offsetHeight)
+
+    // The answers turn inert, so focus in them, or already dropped to the page by a press on the header, moves to the fold
+    // button.
+    if (props.composer && (root?.contains(document.activeElement) || document.activeElement === document.body))
+      foldRef?.focus({ preventScroll: true, focusVisible: store.keyboard })
     setStore("editing", false)
     setStore("minimized", true)
   }
@@ -761,8 +767,10 @@ export const SessionQuestionDockClassic: Component<{
     focus(pickFocus())
   }
 
-  // In the New question UI the header itself folds and unfolds the question, so it needs no button of its own. Its
-  // links and buttons keep their own clicks, and selecting its text doesn't fold it.
+  const toggleFold = () => (store.minimized ? restore() : minimize())
+
+  // In the New question UI the whole header folds and unfolds the question, as its fold button does. Its links and
+  // buttons keep their own clicks, and selecting its text doesn't fold it.
   const foldFromHeader = (event: MouseEvent) => {
     if (!props.composer || !(event.target instanceof Element)) return
 
@@ -774,8 +782,7 @@ export const SessionQuestionDockClassic: Component<{
 
     if (window.getSelection()?.isCollapsed === false) return
 
-    if (store.minimized) return restore()
-    minimize()
+    toggleFold()
   }
 
   const customField = () => (
@@ -895,9 +902,20 @@ export const SessionQuestionDockClassic: Component<{
               <div data-slot="question-header-actions">
                 <div data-slot="question-fold-swap">
                   <Show when={props.composer}>
-                    <span data-slot="question-fold-cue" data-folded={store.minimized || undefined} aria-hidden="true">
+                    <button
+                      ref={(el) => (foldRef = el)}
+                      type="button"
+                      data-slot="question-fold-toggle"
+                      data-folded={store.minimized || undefined}
+                      disabled={sending()}
+                      onClick={toggleFold}
+                      aria-expanded={!store.minimized}
+                      aria-label={language.t(
+                        store.minimized ? "session.question.restore" : "session.question.minimize",
+                      )}
+                    >
                       <Icon name="chevron-down" size="normal" />
-                    </span>
+                    </button>
                   </Show>
                   <Show when={total() > 1}>
                     <div data-slot="question-progress">
