@@ -48,3 +48,46 @@ test("applies only the newest of queued config saves", async () => {
     app.renderer.destroy()
   }
 })
+
+test("applies the last successful queued save when the newest save fails", async () => {
+  let stored: Info = { theme: { name: "opencode" } }
+  const service: Interface = {
+    get: async () => stored,
+    update: async (update) => {
+      await Bun.sleep(20)
+      const next = structuredClone(stored)
+      update(next)
+      if (next.theme?.name === "broken") throw new Error("Invalid CLI config update")
+      stored = next
+      return next
+    },
+  }
+  let context: ReturnType<typeof useConfig> | undefined
+
+  function Consumer() {
+    context = useConfig()
+    return <text>config</text>
+  }
+
+  const app = await testRender(
+    () => (
+      <ConfigProvider config={resolve(stored, { terminalSuspend: true })} service={service}>
+        <Consumer />
+      </ConfigProvider>
+    ),
+    { width: 40, height: 5 },
+  )
+  try {
+    const saves = ["aura", "broken"].map((name) =>
+      context!.update((draft) => {
+        draft.theme = { ...draft.theme, name }
+      }),
+    )
+    const results = await Promise.allSettled(saves)
+    expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"])
+    expect(stored.theme?.name).toBe("aura")
+    expect(context!.data.theme?.name).toBe("aura")
+  } finally {
+    app.renderer.destroy()
+  }
+})
