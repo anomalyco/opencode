@@ -70,6 +70,7 @@ import {
 } from "../context/markdown"
 import { createMarkdownImages, mediaMentionPath } from "./markdown-image"
 import { mediaExperiment } from "../media/experiment"
+import { useTurnNamedMedia } from "../media/turn-named"
 import { createImagePreview } from "./image-preview"
 import { createDiagramPreview } from "./diagram-preview"
 import { setupFragmentLinks } from "./markdown-fragment-links"
@@ -1168,6 +1169,7 @@ export function Markdown(
   let fragmentLinkCleanup: (() => void) | undefined
   let readImage: ReadMarkdownImage | undefined
   let images: ReturnType<typeof createMarkdownImages> | undefined
+  const shownMedia = useTurnNamedMedia()
 
   createEffect(() => {
     const container = root()
@@ -1191,6 +1193,7 @@ export function Markdown(
       limit: mediaExperiment.limit,
       gap: mediaExperiment.gap,
       loneHeight: mediaExperiment.loneHeight,
+      skip: shownMedia?.tools(),
     })
 
     const codeBlocks = markdown?.codeBlocks

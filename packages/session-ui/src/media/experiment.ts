@@ -3,6 +3,10 @@ import { createStore } from "solid-js/store"
 
 export type MediaPlacement = "line" | "reply"
 
+export type MediaDedupe = "tools" | "reply" | "off"
+
+export type MediaStrip = "small" | "large"
+
 export type MediaLimit = "2" | "3" | "4" | "6" | "all"
 
 const enabled = motionTuning.toggle("media.enabled", {
@@ -43,14 +47,24 @@ const limit = motionTuning.choice<MediaLimit>("media.limit", {
   labels: { "2": "2", "3": "3", "4": "4", "6": "6", all: "All" },
 })
 
-// A file a turn would show more than once shows once: a tool's thumbnail gives way to the reply that names its file,
-// and the turn's gallery leaves out what its last reply already shows.
-const once = motionTuning.toggle("media.once", {
-  label: "Show each file once",
+// A tool's thumbnail and the reply that names its file would show one file twice. Either keeps it: the tool call, where
+// it shows first and never moves, or the reply. The turn's gallery then only gathers what is not already in view.
+const dedupe = motionTuning.choice<MediaDedupe>("media.dedupe", {
+  label: "A file shown twice",
   group: "Experiments",
   subsection: "Media",
   when: enabled,
-  value: true,
+  value: "tools",
+  labels: { tools: "Stays with the tool call", reply: "Stays with the reply", off: "Shows twice" },
+})
+
+const strip = motionTuning.choice<MediaStrip>("media.strip", {
+  label: "Tool call images",
+  group: "Experiments",
+  subsection: "Media",
+  when: enabled,
+  value: "small",
+  labels: { small: "Small", large: "Large" },
 })
 
 // A path with no file is also tried under the project, since agents re-root and repeat folders.
@@ -91,7 +105,8 @@ const read = () => ({
   placement: placement(),
   turn: turn(),
   limit: limit() === "all" ? Infinity : Number(limit()),
-  once: once(),
+  dedupe: dedupe(),
+  strip: strip(),
   lookup: lookup(),
   gap: gap(),
   loneHeight: loneHeight(),

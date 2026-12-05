@@ -46,6 +46,17 @@ export function mediaMentions(markdown: string) {
   return [...new Set(Array.from(spans).flatMap((span) => mediaMentionPath(span[1]) ?? []))]
 }
 
+/**
+ * Whether two paths name one file. Agents give a file absolute in one place and relative in another, so a path that
+ * ends another at a folder boundary is the same file. A bare name only matches itself or a path ending in it.
+ */
+export function sameMediaFile(a: string, b: string) {
+  const left = a.replace(/\\/g, "/").replace(/^\.\//, "")
+  const right = b.replace(/\\/g, "/").replace(/^\.\//, "")
+
+  return left === right || left.endsWith(`/${right}`) || right.endsWith(`/${left}`)
+}
+
 /** How the media a container names shows. `none` shows nothing for mentions. */
 export type MarkdownMediaOptions = {
   /** Under the line that names each file, or all at the end of the container. */
@@ -56,6 +67,8 @@ export type MarkdownMediaOptions = {
   readonly gap: number
   /** The tallest a lone file stands, in pixels. */
   readonly loneHeight: number
+  /** Files shown elsewhere, which mentions leave out. */
+  readonly skip?: readonly string[]
 }
 
 const NO_MEDIA: MarkdownMediaOptions = Object.freeze({
@@ -219,9 +232,12 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
 
     const last = Array.from(container.children).findLast((child) => child.hasAttribute("data-markdown-block"))
 
-    return mentions(container).map(
-      (code) => [options.placement === "line" ? lineOf(code) : (last ?? null), code.dataset.localMedia ?? ""] as const,
-    )
+    return mentions(container)
+      .filter((code) => !options.skip?.some((file) => sameMediaFile(file, code.dataset.localMedia ?? "")))
+      .map(
+        (code) =>
+          [options.placement === "line" ? lineOf(code) : (last ?? null), code.dataset.localMedia ?? ""] as const,
+      )
   }
 
   const layout = (gallery: Gallery) => {
@@ -465,7 +481,8 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
         next.placement !== options.placement ||
         next.limit !== options.limit ||
         next.gap !== options.gap ||
-        next.loneHeight !== options.loneHeight
+        next.loneHeight !== options.loneHeight ||
+        (next.skip ?? []).join("\n") !== (options.skip ?? []).join("\n")
 
       if (!changed) return
 

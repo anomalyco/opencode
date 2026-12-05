@@ -1,6 +1,7 @@
 import type { SessionMessageAssistant } from "@opencode/client/promise"
 import { expect, test } from "bun:test"
-import { sameMediaFile, turnMedia } from "./turn-media"
+import { sameMediaFile } from "../components/markdown-image"
+import { turnMedia } from "./turn-media"
 
 const reply = (id: string, content: SessionMessageAssistant["content"]): SessionMessageAssistant => ({
   id,
@@ -26,6 +27,7 @@ test("gathers the media every reply of a turn names, each once, and nothing from
   // What the last reply already shows is left out, however it spells the path.
   expect(turnMedia(messages, "Captured `/work/app/out/shot.png`.")).toEqual(["out/demo.mp4"])
   expect(turnMedia(messages, "`out/demo.mp4` and `out/shot.png`")).toEqual([])
+  expect(turnMedia(messages, "", ["/work/app/out/demo.mp4"])).toEqual(["out/shot.png"])
 })
 
 test.each([

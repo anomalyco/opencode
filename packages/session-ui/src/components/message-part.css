@@ -783,6 +783,10 @@
   padding-top: 8px;
 }
 
+[data-component="tool-result-images"][data-size="large"] [data-slot="tool-result-image"] {
+  height: 200px;
+}
+
 [data-slot="tool-result-image"] {
   position: relative;
   display: flex;

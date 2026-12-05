@@ -31,7 +31,7 @@ import { useData } from "../context"
 import { useSources } from "../context/sources"
 import { turnSources } from "../sources/sources"
 import { mediaExperiment } from "../media/experiment"
-import { turnMedia } from "../media/turn-media"
+import { turnMedia, turnToolMedia } from "../media/turn-media"
 import { TurnNamedMediaProvider } from "../media/turn-named"
 import { TimelineSeparator } from "../components/timeline-separator"
 import {
@@ -672,11 +672,13 @@ export function createSessionTimelineRowRenderer(input: {
       if (!current || copyContentID(row().userMessageID) !== current.partID) return undefined
 
       const item = content()
+      const replies = input.projection.assistantMessagesByParent().get(row().userMessageID) ?? emptyAssistantMessages
 
-      // The last reply shows its own media, so the turn's gallery only gathers what the earlier ones named.
+      // The last reply shows its own media and tool calls theirs, so the turn's gallery only gathers the rest.
       const files = turnMedia(
-        input.projection.assistantMessagesByParent().get(row().userMessageID) ?? emptyAssistantMessages,
-        mediaExperiment.once && item?.type === "text" ? item.text : "",
+        replies,
+        mediaExperiment.dedupe !== "off" && item?.type === "text" ? item.text : "",
+        mediaExperiment.dedupe === "tools" ? turnToolMedia(replies) : emptyNamedMedia,
       )
 
       return files.length > 0 ? files : undefined
@@ -1591,17 +1593,21 @@ export function createSessionTimelineRowRenderer(input: {
   }
 
   function Row(props: { row: Accessor<TimelineRow.TimelineRow>; onSizeChange?: () => void }) {
-    // What the turn's replies name, so a tool's thumbnail of one of those files gives way to the reply's own picture.
-    const named = createMemo(() =>
-      mediaExperiment.enabled && mediaExperiment.once
-        ? turnMedia(
-            input.projection.assistantMessagesByParent().get(props.row().userMessageID) ?? emptyAssistantMessages,
-          )
-        : emptyNamedMedia,
-    )
+    const replies = () =>
+      input.projection.assistantMessagesByParent().get(props.row().userMessageID) ?? emptyAssistantMessages
+
+    // A file a tool call shows and a reply names stays with one of the two.
+    const shown = {
+      named: createMemo(() =>
+        mediaExperiment.enabled && mediaExperiment.dedupe === "reply" ? turnMedia(replies()) : emptyNamedMedia,
+      ),
+      tools: createMemo(() =>
+        mediaExperiment.enabled && mediaExperiment.dedupe === "tools" ? turnToolMedia(replies()) : emptyNamedMedia,
+      ),
+    }
 
     return (
-      <TurnNamedMediaProvider named={named}>
+      <TurnNamedMediaProvider value={shown}>
         <ScriptOutputProvider value={scriptPlacement}>
           <Show when={TimelineRow.key(props.row())} keyed>
             {(_key) => render(props.row, props.onSizeChange)}

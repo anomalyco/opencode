@@ -8,7 +8,8 @@ import { useData } from "../context"
 import { createAttachmentMedia } from "../message/attachment-media"
 import { resolveToolImageTarget } from "../message/attachment-media-machine"
 import type { currentToolImages } from "../message/current-tool-state"
-import { sameMediaFile } from "../media/turn-media"
+import { sameMediaFile } from "../components/markdown-image"
+import { mediaExperiment } from "../media/experiment"
 import { useTurnNamedMedia } from "../media/turn-named"
 
 export type ToolImage = ReturnType<typeof currentToolImages>[number]
@@ -22,7 +23,7 @@ export function ToolResultImages(props: { images: readonly ToolImage[]; onConten
 
   // An image a reply of the turn names shows there, larger, so its thumbnail here would be a second copy.
   const images = createMemo(() => {
-    const files = named?.() ?? []
+    const files = named?.named() ?? []
 
     if (files.length === 0) return props.images
 
@@ -41,7 +42,11 @@ function Strip(props: { images: readonly ToolImage[]; onContentRendered?: () => 
   onMount(() => props.onContentRendered?.())
 
   return (
-    <div data-component="tool-result-images" data-focus-scope>
+    <div
+      data-component="tool-result-images"
+      data-size={mediaExperiment.enabled && mediaExperiment.strip === "large" ? "large" : undefined}
+      data-focus-scope
+    >
       <Index each={props.images}>{(image) => <Tile image={image()} />}</Index>
     </div>
   )
