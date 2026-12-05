@@ -156,11 +156,29 @@ interface Call {
  * The agent updates a tool call until it finishes, but OpenCode rejects a repeated call or result id.
  * So a call keeps the name it first had and is emitted with its result once, when it completes or
  * fails. The calls are provider executed: OpenCode has no tools with these names to run.
+ *
+ * The agent opens no ACP session for a subagent. The subagent's tool calls come in the parent's
+ * stream with its conversation id before the call id, so they are titled with the subagent that
+ * made them: the role of the `invoke_subagent` call it answers, matched in the order they started.
  */
 export function makeRenderer(): Renderer {
   const calls = new Map<string, Call>()
+  const roles: string[] = []
+  const subagents = new Map<string, string>()
+  const subagentOf = (id: string) => {
+    const separator = id.indexOf(":")
+    if (separator <= 0) return undefined
+    const conversation = id.slice(0, separator)
+    const known = subagents.get(conversation)
+    if (known) return known
+    const label = roles[subagents.size] ?? `subagent ${conversation.slice(0, 8)}`
+    subagents.set(conversation, label)
+    return label
+  }
   const settle = (id: string, call: Call, status: string, isError: boolean): LanguageModelV3StreamPart[] => {
     call.settled = true
+    const subagent = subagentOf(id)
+    const title = call.title ?? call.toolName
     return [
       {
         type: "tool-call",
@@ -173,7 +191,7 @@ export function makeRenderer(): Renderer {
         type: "tool-result",
         toolCallId: id,
         toolName: call.toolName,
-        result: { status, title: call.title ?? call.toolName },
+        result: subagent ? { status, title: `${subagent} › ${title}`, subagent } : { status, title },
         isError,
       },
     ]
@@ -193,6 +211,7 @@ export function makeRenderer(): Renderer {
           settled: false,
         }
         calls.set(reported.toolCallId, call)
+        if (call.toolName === "invoke_subagent") roles.push(roleOf(reported.args) ?? `subagent ${roles.length + 1}`)
       } else if (!call.settled) {
         if (reported.args !== undefined) call.args = reported.args
         if (reported.title !== undefined) call.title = reported.title
@@ -204,6 +223,12 @@ export function makeRenderer(): Renderer {
     },
     end: () => [...calls].flatMap(([id, call]) => (call.settled ? [] : settle(id, call, "incomplete", true))),
   }
+}
+
+function roleOf(args: unknown) {
+  if (typeof args !== "object" || args === null) return undefined
+  const role = (args as { Role?: unknown }).Role
+  return typeof role === "string" && role.length > 0 ? role : undefined
 }
 
 /**

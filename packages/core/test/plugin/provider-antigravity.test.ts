@@ -230,6 +230,29 @@ describe("AntigravityCatalog", () => {
     }),
   )
 
+  it.effect("titles a subagent's tool calls with the subagent's role", () =>
+    Effect.sync(() => {
+      const renderer = AntigravityLanguageModel.makeRenderer()
+      renderer.push({
+        kind: "tool-call",
+        call: { toolCallId: "spawn", toolName: "invoke_subagent", args: { Role: "File Lister" }, status: "completed" },
+      })
+      const parts = renderer.push({
+        kind: "tool-call",
+        call: { toolCallId: "conv-1:call_1", toolName: "run_command", title: "ls", status: "completed" },
+      })
+      expect(parts[1]).toMatchObject({
+        type: "tool-result",
+        result: { status: "completed", title: "File Lister › ls", subagent: "File Lister" },
+      })
+      const own = renderer.push({
+        kind: "tool-call",
+        call: { toolCallId: "call_2", toolName: "run_command", title: "pwd", status: "completed" },
+      })
+      expect(own[1]).toMatchObject({ result: { status: "completed", title: "pwd" } })
+    }),
+  )
+
   it.effect("ignores context updates when rendering", () =>
     Effect.sync(() => {
       expect(AntigravityLanguageModel.makeRenderer().push({ kind: "context", used: 10, size: 100 })).toEqual([])
