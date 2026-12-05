@@ -5233,6 +5233,20 @@
             "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
           },
           {
+            "name": "mime",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["true", "false"]
+                }
+              ]
+            },
+            "required": false,
+            "description": "Return the exact MIME types a model accepts and produces (image/png, application/pdf) after their kinds in capabilities.input and capabilities.output. Without it, those lists hold only kinds (text, image, audio, video, pdf)."
+          },
+          {
             "name": "types",
             "in": "query",
             "schema": {
@@ -5351,6 +5365,20 @@
             "style": "deepObject",
             "explode": true,
             "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
+          },
+          {
+            "name": "mime",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["true", "false"]
+                }
+              ]
+            },
+            "required": false,
+            "description": "Return the exact MIME types a model accepts and produces (image/png, application/pdf) after their kinds in capabilities.input and capabilities.output. Without it, those lists hold only kinds (text, image, audio, video, pdf)."
           }
         ],
         "security": [],

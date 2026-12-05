@@ -384,7 +384,17 @@ function index(providerID: ID, models: readonly Model.Info[]) {
   if (cached) return cached
   // Model shares these definitions without copying, so a foreign definition takes this provider's identity here.
   const result = freeze(
-    new Map(models.map((model) => [model.id, model.providerID === providerID ? model : { ...model, providerID }])),
+    new Map(
+      models.map((model) => {
+        const own = model.providerID === providerID ? model : { ...model, providerID }
+        const input = Model.withKinds(model.capabilities.input)
+        const output = Model.withKinds(model.capabilities.output)
+        const same = (next: string[], list: readonly string[]) =>
+          next.length === list.length && next.every((item, index) => item === list[index])
+        if (same(input, model.capabilities.input) && same(output, model.capabilities.output)) return [model.id, own]
+        return [model.id, { ...own, capabilities: { ...model.capabilities, input, output } }]
+      }),
+    ),
     true,
   )
   indexes.set(providerID, result)
@@ -470,7 +480,10 @@ const layer = Layer.effect(
                       ? structuredClone(current)
                       : Model.Info.default(providerID, modelID)
                 ) as DeepMutable<Model.Info>
+              const before = { input: [...model.capabilities.input], output: [...model.capabilities.output] }
               update(model)
+              model.capabilities.input = Model.withKinds(model.capabilities.input, before.input)
+              model.capabilities.output = Model.withKinds(model.capabilities.output, before.output)
               model.id = modelID
               model.providerID = providerID
               AISDKNative.rewrite(model, {

@@ -1,12 +1,27 @@
 import { Model } from "@opencode/schema/model"
 import { Location } from "@opencode/schema/location"
-import { Schema } from "effect"
+import { Schema, SchemaGetter } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
 import { ServiceUnavailableError } from "../errors.js"
 import { LocationQuery, locationQueryOpenApi } from "./location.js"
 
-const ListQuery = Schema.Struct({
+const BooleanFromString = Schema.Literals(["true", "false"]).pipe(
+  Schema.decodeTo(Schema.Boolean, {
+    decode: SchemaGetter.transform((value) => value === "true"),
+    encode: SchemaGetter.transform((value): "true" | "false" => (value ? "true" : "false")),
+  }),
+)
+
+const DefaultQuery = Schema.Struct({
   ...LocationQuery.fields,
+  mime: Schema.optional(BooleanFromString).annotate({
+    description:
+      "Return the exact MIME types a model accepts and produces (image/png, application/pdf) after their kinds in capabilities.input and capabilities.output. Without it, those lists hold only kinds (text, image, audio, video, pdf).",
+  }),
+})
+
+const ListQuery = Schema.Struct({
+  ...DefaultQuery.fields,
   types: Schema.optional(Schema.ArrayEnsure(Model.Type)).annotate({
     description: "Only list models of these types. Defaults to chat, the only type offered for sessions.",
   }),
@@ -31,7 +46,7 @@ export const ModelGroup = HttpApiGroup.make("server.model")
   )
   .add(
     HttpApiEndpoint.get("model.default", "/api/model/default", {
-      query: LocationQuery,
+      query: DefaultQuery,
       success: Location.response(Schema.UndefinedOr(Model.Info)),
       error: ServiceUnavailableError,
     })

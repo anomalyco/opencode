@@ -724,17 +724,6 @@ function factorAt(factor: Factor, path: readonly string[]): number {
   return typeof first === "number" ? first : 1
 }
 
-// v2 lists exact MIME types; opencode's capabilities use the broad kind.
-function modality(value: string) {
-  if (value === "application/pdf") return "pdf"
-  const kind = value.split("/")[0]
-  return kind === "text" || kind === "image" || kind === "audio" || kind === "video" ? kind : value
-}
-
-function modalities(values: readonly string[]) {
-  return [...new Set(values.map(modality))]
-}
-
 function modelInfo(
   providerID: Provider.ID,
   provider: { readonly packageName: string; readonly baseURL?: string },
@@ -776,8 +765,8 @@ function modelInfo(
     capabilities: {
       tools: model.capabilities.tools.supported,
       ...(source.route.freeform && { freeform: source.route.freeform }),
-      input: modalities(model.modalities.input),
-      output: modalities(model.modalities.output),
+      input: Model.withKinds(model.modalities.input),
+      output: Model.withKinds(model.modalities.output),
       temperature: model.capabilities.temperature,
     },
     variants: [...(input.variants ?? [])],

@@ -102,13 +102,13 @@ describe("SessionModelRequest.unsupportedParts", () => {
     })
   })
 
-  test("replaces images xAI cannot decode and keeps png, jpeg and webp", () => {
+  test("replaces media whose MIME type the model doesn't list", () => {
     const image = (mime: string, name: string) => ({
       type: "media" as const,
       media: Media.base64("aGVsbG8=", mime),
       filename: name,
     })
-    const user = [image("image/png", "a.png"), image("image/jpeg", "b.jpg"), image("image/webp", "c.webp")]
+    const user = [image("image/png", "a.png"), image("image/jpeg", "b.jpg"), image("video/quicktime", "c.mov")]
     const messages = [
       Message.user([...user, image("image/gif", "d.gif")]),
       Message.tool(
@@ -125,7 +125,11 @@ describe("SessionModelRequest.unsupportedParts", () => {
         }),
       ),
     ]
-    const result = unsupportedParts(messages, capabilities(["text", "image"]), "xai")
+    const result = unsupportedParts(
+      messages,
+      capabilities(["text", "image", "image/png", "image/jpg", "video", "video/mov"]),
+      "generate-content",
+    )
 
     expect(result[0]?.content).toEqual([
       ...user,
@@ -144,7 +148,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
         ],
       },
     })
-    expect(unsupportedParts(messages, capabilities(["text", "image"]), "openai")).toEqual(messages)
+    expect(unsupportedParts(messages, capabilities(["text", "image", "video"]), "generate-content")).toEqual(messages)
   })
 
   test("replaces PDFs that need a password and keeps permissions-only ones", async () => {
@@ -339,8 +343,8 @@ describe("SessionModelRequest.unsupportedParts audio and video", () => {
     ]
     const accepts = capabilities(["text", "audio", "video"])
 
-    expect(unsupportedParts(messages, accepts, "google", "generate-content")).toEqual(messages)
-    expect(unsupportedParts(messages, accepts, "openrouter", "chat-completions")[0]?.content).toEqual([
+    expect(unsupportedParts(messages, accepts, "generate-content")).toEqual(messages)
+    expect(unsupportedParts(messages, accepts, "chat-completions")[0]?.content).toEqual([
       TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
       TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
     ])

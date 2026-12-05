@@ -57,6 +57,44 @@ it.live("lists configured models filtered by type", () =>
   }),
 )
 
+it.live("returns kinds unless exact MIME types are asked for", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-model-mime-")))
+    yield* Effect.promise(() =>
+      fs.writeFile(
+        path.join(tmp.path, "opencode.json"),
+        JSON.stringify({
+          providers: {
+            custom: {
+              package: "aisdk:@ai-sdk/openai-compatible",
+              settings: { apiKey: "secret" },
+              models: { chat: { capabilities: { input: ["text", "image/png", "application/pdf"] } } },
+            },
+          },
+        }),
+      ),
+    )
+    const server = yield* serveRoutes({
+      database: { path: ":memory:" },
+      config: { directory: tmp.path },
+      fs: { filewatcher: false },
+      models: { fetch: false },
+    })
+    yield* server.pluginsLoaded(tmp.path)
+    const input = (mime: boolean) =>
+      Effect.promise(async () => {
+        const url = new URL("/api/model", "http://opencode.local")
+        url.searchParams.set("location[directory]", tmp.path)
+        if (mime) url.searchParams.set("mime", "true")
+        const body = await (await server.fetch(url)).json()
+        return body.data.find((model: { id: string }) => model.id === "chat").capabilities.input
+      })
+
+    expect(yield* input(false)).toEqual(["text", "image", "pdf"])
+    expect(yield* input(true)).toEqual(["text", "image", "image/png", "pdf", "application/pdf"])
+  }),
+)
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }

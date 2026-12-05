@@ -1010,14 +1010,16 @@ const adaptGroupMessage = (raw: RawClient["server.message"]) => ({ list: Endpoin
 
 const EndpointModelList = (raw: RawClient["server.model"]) => (input?: ModelListInput) =>
   preserveEffect<ModelListOutput>()(
-    raw["model.list"]({ query: { location: input?.["location"], types: input?.["types"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
+    raw["model.list"]({
+      query: { location: input?.["location"], mime: input?.["mime"], types: input?.["types"] },
+    }).pipe(Effect.mapError(mapClientError)),
   )
 
 const EndpointModelDefault = (raw: RawClient["server.model"]) => (input?: ModelDefaultInput) =>
   preserveEffect<ModelDefaultOutput>()(
-    raw["model.default"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    raw["model.default"]({ query: { location: input?.["location"], mime: input?.["mime"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
   )
 
 const adaptGroupModel = (raw: RawClient["server.model"]) => ({
