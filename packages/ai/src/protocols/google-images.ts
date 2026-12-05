@@ -1,9 +1,9 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
+import { Api } from "../api.js"
 import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
-import { mergeJsonRecords, tokenUsage, type OpenString } from "../schema/index.js"
+import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
 import { ProviderShared } from "./shared.js"
 import { GeminiGenerateContent } from "./utils/gemini-generate-content.js"
 import { MediaInput } from "./utils/media-input.js"
@@ -35,8 +35,8 @@ const GoogleUsage = Schema.StructWithRest(
     promptTokenCount: Schema.optional(Schema.Number),
     candidatesTokenCount: Schema.optional(Schema.Number),
     totalTokenCount: Schema.optional(Schema.Number),
-    promptTokensDetails: Schema.optional(Schema.Unknown),
-    candidatesTokensDetails: Schema.optional(Schema.Unknown),
+    promptTokensDetails: GeminiGenerateContent.ModalityTokenCounts,
+    candidatesTokensDetails: GeminiGenerateContent.ModalityTokenCounts,
   }),
   [Schema.Record(Schema.String, Schema.Unknown)],
 )
@@ -82,7 +82,7 @@ const GoogleImageResponse = Schema.Struct({
 // ---------------------------------------------------------------------------
 
 const generationConfig = (request: Request) => {
-  const { thinkingLevel, includeThoughts, ...native } = request.providerOptions ?? {}
+  const { thinkingLevel, includeThoughts, ...native } = request.native ?? {}
   // Google names the half tier `512` and rejects `0.5K`.
   const imageSize = request.resolution?.toUpperCase() === "0.5K" ? "512" : request.resolution?.toUpperCase()
   const imageConfig = { aspectRatio: request.aspect, imageSize }
@@ -209,15 +209,15 @@ const decodeResponse = Effect.fn("GoogleImages.decodeResponse")(function* (
     usage:
       usage === undefined
         ? undefined
-        : tokenUsage({
-            input: usage.promptTokenCount,
-            output: outputTokens,
-            total: ProviderShared.totalTokens(usage.promptTokenCount, outputTokens, usage.totalTokenCount),
-            details: {
-              reasoningTokens: usage.thoughtsTokenCount,
-              cacheReadInputTokens: usage.cachedContentTokenCount,
-              google: usage,
-            },
+        : new Usage({
+            inputTokens: usage.promptTokenCount,
+            nonCachedInputTokens: ProviderShared.subtractTokens(usage.promptTokenCount, usage.cachedContentTokenCount),
+            cacheReadInputTokens: usage.cachedContentTokenCount,
+            outputTokens,
+            reasoningTokens: usage.thoughtsTokenCount,
+            totalTokens: ProviderShared.totalTokens(usage.promptTokenCount, outputTokens, usage.totalTokenCount),
+            ...GeminiGenerateContent.modalityUsage(usage.promptTokensDetails, usage.candidatesTokensDetails),
+            providerMetadata: { google: usage },
           }),
     providerMetadata: {
       google: {
@@ -239,17 +239,15 @@ export const protocol = MediaProtocol.inline<Request, ImageResponse>(route, {
   response: { decode: decodeResponse },
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  ImageModel.fromRoute<GoogleImageOptions>(
-    {
-      protocol,
-      baseURL: DEFAULT_BASE_URL,
-      path: ({ request }) => `/models/${request.model.id}:generateContent`,
-    },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "google-images",
+  kind: "image",
+  protocol,
+  path: ({ request }) => `/models/${request.model.id}:generateContent`,
+})
 
 export const GoogleImages = {
   protocol,
-  model,
+  api,
 } as const

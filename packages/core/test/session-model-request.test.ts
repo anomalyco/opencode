@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Message, ToolMessage, ToolResultPart, Media, UserMessage } from "@opencode/ai/effect"
+import { Message, ToolMessage, ToolResultPart, Media, UserMessage, TextPart } from "@opencode/ai/effect"
 import { boundImages, unsupportedParts } from "@opencode/core/session/model-request"
 
 const capabilities = (input: string[]) => ({ tools: true, input, output: ["text"] })
@@ -9,7 +9,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
     const messages = unsupportedParts(
       [
         Message.user([
-          Message.text("Describe these files"),
+          TextPart.make("Describe these files"),
           { type: "media", media: Media.base64("aGVsbG8=", "image/png"), filename: "logo.png" },
           { type: "media", media: Media.base64("JVBERg==", "application/pdf"), filename: "document.pdf" },
         ]),
@@ -18,9 +18,9 @@ describe("SessionModelRequest.unsupportedParts", () => {
     )
 
     expect(messages[0]?.content).toEqual([
-      Message.text("Describe these files"),
-      Message.text('ERROR: Cannot read "logo.png" (this model does not support image input). Inform the user.'),
-      Message.text('ERROR: Cannot read "document.pdf" (this model does not support pdf input). Inform the user.'),
+      TextPart.make("Describe these files"),
+      TextPart.make('ERROR: Cannot read "logo.png" (this model does not support image input). Inform the user.'),
+      TextPart.make('ERROR: Cannot read "document.pdf" (this model does not support pdf input). Inform the user.'),
     ])
   })
 
@@ -59,6 +59,48 @@ describe("SessionModelRequest.unsupportedParts", () => {
     })
   })
 
+  test("classifies stored media by its bare type, ignoring case and parameters", () => {
+    const messages = unsupportedParts(
+      [
+        Message.tool(
+          ToolResultPart.make({
+            id: "call_1",
+            name: "docs_read",
+            result: {
+              type: "content",
+              value: [
+                { type: "file", uri: "data:IMAGE/PNG;base64,aGVsbG8=", mime: "IMAGE/PNG", name: "chart.png" },
+                {
+                  type: "file",
+                  uri: "data:application/pdf;name=Report.PDF;base64,JVBERg==",
+                  mime: "application/pdf;name=Report.PDF",
+                  name: "Report.PDF",
+                },
+              ],
+            },
+          }),
+        ),
+      ],
+      capabilities(["text"]),
+    )
+
+    expect(messages[0]?.content[0]).toMatchObject({
+      result: {
+        type: "content",
+        value: [
+          {
+            type: "text",
+            text: 'ERROR: Cannot read "chart.png" (this model does not support image input). Inform the user.',
+          },
+          {
+            type: "text",
+            text: 'ERROR: Cannot read "Report.PDF" (this model does not support pdf input). Inform the user.',
+          },
+        ],
+      },
+    })
+  })
+
   test("replaces images xAI cannot decode and keeps png, jpeg and webp", () => {
     const image = (mime: string, name: string) => ({
       type: "media" as const,
@@ -86,7 +128,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
 
     expect(result[0]?.content).toEqual([
       ...user,
-      Message.text('ERROR: Cannot read "d.gif" (this model does not support image/gif input). Inform the user.'),
+      TextPart.make('ERROR: Cannot read "d.gif" (this model does not support image/gif input). Inform the user.'),
     ])
     expect(result[1]?.content[0]).toMatchObject({
       type: "tool-result",
@@ -106,7 +148,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
 
   test("returns the same messages when nothing is unsupported", () => {
     const messages = [
-      Message.user([Message.text("hi"), { type: "media", media: Media.base64("aGVsbG8=", "image/png") }]),
+      Message.user([TextPart.make("hi"), { type: "media", media: Media.base64("aGVsbG8=", "image/png") }]),
       Message.assistant("hello"),
       Message.tool(
         ToolResultPart.make({
@@ -192,7 +234,7 @@ describe("SessionModelRequest.boundImages", () => {
     const result = boundImages(messages)
 
     expect(result[0]).toBeInstanceOf(UserMessage)
-    expect(result[0]?.content).toEqual([Message.text(expect.stringContaining("image was removed"))])
+    expect(result[0]?.content).toEqual([{ type: "text", text: expect.stringContaining("image was removed") }])
     expect(result[1]).toBe(text)
     expect(result[2]).not.toBe(messages[2])
     expect(result[2]?.content[0]).toMatchObject({ type: "text" })

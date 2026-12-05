@@ -21,6 +21,7 @@ function index(input: Partial<Parameters<typeof settingsSearchIndex>[0]> = {}) {
     linux: false,
     browser: false,
     mobile: false,
+    classicQuestions: false,
     translate: (key) => strings.get(key) ?? key,
     ...input,
   })
@@ -64,6 +65,8 @@ describe("settings search index", () => {
     expect(targets({})).not.toContain("settings-show-project-icon")
     expect(targets({})).not.toContain("settings-mobile-titlebar-bottom")
     expect(targets({ mobile: true })).toContain("settings-mobile-titlebar-bottom")
+    expect(targets({})).not.toContain("settings-question-submit-key")
+    expect(targets({ classicQuestions: true })).toContain("settings-question-submit-key")
   })
 
   test("uses section labels and stable identities independent of translated text", () => {
@@ -82,9 +85,9 @@ describe("settings search index", () => {
       page: "Preferences / Timeline",
       view: { tab: "general", target: "settings-fold-user-messages" },
     })
-    expect(rankSettings("new question UI", items)[0].view).toMatchObject({
+    expect(rankSettings("new timeline", items)[0].view).toMatchObject({
       tab: "experimental",
-      target: "settings-new-question-ui",
+      target: "settings-new-timeline",
     })
     expect(rankSettings("capsule", items)[0].view).toMatchObject({
       tab: "general",

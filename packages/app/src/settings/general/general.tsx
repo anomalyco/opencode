@@ -21,6 +21,7 @@ import { SettingsList } from "@/settings/list"
 import { SettingsRow } from "@/settings/row"
 import { createShellOptions } from "./behavior"
 import { createOptimisticSetting, type ShellSettingsController } from "./controllers"
+import { NavigationSettingsSection } from "@/shell/navigation/settings-page"
 import { InterfaceModeSetting } from "./interface-mode"
 import "@/settings/settings.css"
 
@@ -283,28 +284,27 @@ export const SettingsGeneral: Component = () => {
 
   const smoothScrolling = createOptimisticSetting({
     source: () => (linux() && "getSmoothScrollingEnabled" in platform) || undefined,
-    initial: false,
+    initial: true,
     initialMeta: undefined,
-    load: async () => ({ value: (await platform.getSmoothScrollingEnabled?.()) ?? false, meta: undefined }),
+    load: async () => ({ value: (await platform.getSmoothScrollingEnabled?.()) ?? true, meta: undefined }),
     write: (checked) => platform.setSmoothScrollingEnabled?.(checked),
+  })
+
+  const keepServiceRunning = createOptimisticSetting({
+    source: () => (desktop() && "getKeepServiceRunning" in platform) || undefined,
+    initial: true,
+    initialMeta: undefined,
+    load: async () => ({ value: (await platform.getKeepServiceRunning?.()) ?? true, meta: undefined }),
+    write: (checked) => platform.setKeepServiceRunning?.(checked),
   })
 
   const GeneralSection = () => (
     <div class="settings-section">
       <h3 class="settings-section-title">{language.t("settings.general.section.general")}</h3>
       <SettingsList>
-        <InterfaceModeSetting />
-        <SettingsRow
-          title={language.t("settings.general.row.sharedSidePanel.title")}
-          description={language.t("settings.general.row.sharedSidePanel.description")}
-        >
-          <div data-action="settings-shared-side-panel">
-            <Switch
-              checked={settings.general.sharedSidePanel()}
-              onChange={(checked) => settings.general.setSharedSidePanel(checked)}
-            />
-          </div>
-        </SettingsRow>
+        <Show when={!settings.general.newNavigation()}>
+          <InterfaceModeSetting />
+        </Show>
         <LanguageSetting />
 
         <WorkspaceDestinationSetting />
@@ -324,7 +324,21 @@ export const SettingsGeneral: Component = () => {
 
         <FollowUpBehaviorSetting />
 
-        <QuestionSubmitKeySetting />
+        <SettingsRow
+          title={language.t("settings.general.row.sharedSidePanel.title")}
+          description={language.t("settings.general.row.sharedSidePanel.description")}
+        >
+          <div data-action="settings-shared-side-panel">
+            <Switch
+              checked={settings.general.sharedSidePanel()}
+              onChange={(checked) => settings.general.setSharedSidePanel(checked)}
+            />
+          </div>
+        </SettingsRow>
+
+        <Show when={!settings.general.questionComposer()}>
+          <QuestionSubmitKeySetting />
+        </Show>
 
         <Show when={desktop()}>
           <SettingsRow
@@ -341,6 +355,14 @@ export const SettingsGeneral: Component = () => {
           >
             <div data-action="settings-spellcheck">
               <Switch checked={spellcheck.value()} onChange={spellcheck.select} />
+            </div>
+          </SettingsRow>
+          <SettingsRow
+            title={language.t("settings.general.row.keepServiceRunning.title")}
+            description={language.t("settings.general.row.keepServiceRunning.description")}
+          >
+            <div data-action="settings-keep-service-running">
+              <Switch checked={keepServiceRunning.value()} onChange={keepServiceRunning.select} />
             </div>
           </SettingsRow>
         </Show>
@@ -399,6 +421,10 @@ export const SettingsGeneral: Component = () => {
       </div>
       <div class="settings-tab-body settings-tab-body--sectioned">
         <GeneralSection />
+
+        <Show when={settings.general.newNavigation()}>
+          <NavigationSettingsSection />
+        </Show>
 
         <section class="settings-section" aria-label={language.t("settings.timeline.title")}>
           <h3 class="settings-section-title">{language.t("settings.timeline.title")}</h3>

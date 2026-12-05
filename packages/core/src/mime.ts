@@ -44,6 +44,9 @@ export function detectMedia(bytes: Uint8Array) {
   return undefined
 }
 
+/** The bare type, lowercased and without parameters: `Application/PDF; name=a.pdf` is `application/pdf`. */
+export const essence = (mime: string) => mime.split(";", 1)[0].trim().toLowerCase()
+
 export const isTextual = (mime: string) =>
   !mime ||
   mime.startsWith("text/") ||

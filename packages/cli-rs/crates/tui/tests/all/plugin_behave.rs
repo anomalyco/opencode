@@ -1195,7 +1195,7 @@ fn plain() -> Plain {
 
 fn adopt(host: &Plain, tree: &mut reconcile::Tree, nodes: &[v2::Node]) -> Result<(), reconcile::Refused> {
     let act: opencode_plugin::node::Act = std::rc::Rc::new(|_| {});
-    let slot = |_: &opentui::prelude::View, _: &str| None;
+    let slot = |_: &str| None;
     let source = |source: &v2::Source| match source {
         v2::Source::Text(text) => Some(std::rc::Rc::from(text.as_str())),
         _ => None,

@@ -917,6 +917,7 @@ impl Tracker {
                         status: tag::Running,
                         input: data.input.clone(),
                         metadata: IndexMap::new(),
+                        data: None,
                     });
                     let mut part = tool_part(&data.id, name, state, time(created, Some(called.created), None));
                     part.executed = Some(data.executed);
@@ -936,6 +937,7 @@ impl Tracker {
                         status: tag::Running,
                         input: input_of(current.as_ref()),
                         metadata: data.metadata.clone(),
+                        data: None,
                     });
                     let name = current.as_ref().map_or_else(|| "tool".to_owned(), |part| part.name.clone());
                     let created = current.as_ref().map_or(progress.created, |part| part.time.created);

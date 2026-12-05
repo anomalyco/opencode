@@ -3,10 +3,8 @@ import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { PluginInstalled, PluginMenubarItem, PluginPayload, PluginGuis } from "./plugins"
 
-export class DeepLinksOpened extends Schema.TaggedClass<DeepLinksOpened>()("DeepLinksOpened", {
-  attempt: Schema.Number,
-  urls: Schema.Array(Schema.String),
-}) {}
+// Deep links are waiting; the window takes them with AppTakeDeepLinks.
+export class DeepLinkReceived extends Schema.TaggedClass<DeepLinkReceived>()("DeepLinkReceived", {}) {}
 
 // A Windows toast this window posted was clicked.
 export class ToastActivated extends Schema.TaggedClass<ToastActivated>()("ToastActivated", { tag: Schema.String }) {}
@@ -19,6 +17,10 @@ export class MenuCommandTriggered extends Schema.TaggedClass<MenuCommandTriggere
 
 export class WindowFullscreenChanged extends Schema.TaggedClass<WindowFullscreenChanged>()("WindowFullscreenChanged", {
   fullscreen: Schema.Boolean,
+}) {}
+
+export class WindowNavigate extends Schema.TaggedClass<WindowNavigate>()("WindowNavigate", {
+  url: Schema.String,
 }) {}
 
 // The BrowserWindow's own focus: focus moving into one of its embeds keeps it.
@@ -85,12 +87,13 @@ export class SidecarChanged extends Schema.TaggedClass<SidecarChanged>()("Sideca
 export class SystemResumed extends Schema.TaggedClass<SystemResumed>()("SystemResumed", {}) {}
 
 export const DesktopEvent = Schema.Union([
-  DeepLinksOpened,
+  DeepLinkReceived,
   ToastActivated,
   SidecarChanged,
   SystemResumed,
   MenuCommandTriggered,
   WindowFullscreenChanged,
+  WindowNavigate,
   WindowFocusChanged,
   WindowPinchZoomChanged,
   WindowZoomChanged,

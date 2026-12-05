@@ -437,6 +437,18 @@ fn redo_clears_a_staged_revert_and_is_off_without_one() {
 }
 
 #[test]
+fn redo_removes_only_the_prompt_appended_by_undo() {
+    let kit = Kit::new(session("ses_a", json!({ "revert": { "messageID": "msg_03" } })), turns(), vec![]);
+    kit.wait_for("1 message reverted");
+    kit.app.type_text("notes");
+    kit.leader("u");
+    kit.wait("restored prompt", || kit.prompt_text() == "notes\n\nRead the parser");
+    kit.app.type_text("tail");
+    kit.leader("r");
+    kit.wait("redo keeps the draft and later typing", || kit.prompt_text() == "notes\n\ntail");
+}
+
+#[test]
 fn keymap_conditions_read_the_store_under_a_store_read() {
     let kit = Kit::new(session("ses_a", json!({ "revert": { "messageID": "msg_03" } })), turns(), vec![]);
     kit.wait_for("1 message reverted");

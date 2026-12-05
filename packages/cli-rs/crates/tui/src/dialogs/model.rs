@@ -257,7 +257,14 @@ impl Catalog {
     fn options(&self, query: &str) -> Vec<SelectOption<Model>> {
         let needle = query.trim();
         if !needle.is_empty() {
-            let matches = fuzzy::go_prepared(needle, &self.targets, |_, score, _| score, 0.0, usize::MAX);
+            let scores = vec![std::cell::Cell::new(0.0); self.rows.len()];
+            let record = |_: &[f64; 2], score: f64, index: usize| {
+                scores[index].set(score);
+                score
+            };
+            let mut matches = fuzzy::go_prepared(needle, &self.targets, record, 0.0, usize::MAX);
+            // fuzzysort returns equal scores in heap order; keep list order, which is newest first per provider.
+            matches.sort_by(|&a, &b| scores[b].get().total_cmp(&scores[a].get()).then(a.cmp(&b)));
             let mut results: Vec<&Row> = matches.into_iter().map(|index| &self.rows[index]).collect();
             sort_rows(&mut results, false);
             results.sort_by_key(|row| !row.priority);
@@ -373,6 +380,22 @@ fn tokens(value: i64) -> String {
         return format!("{}K", (value as f64 / 1_000.0).round());
     }
     value.to_string()
+}
+
+/// Models to select right after a sign-in instead of opening the picker; the same table as the TypeScript clients.
+const SIGN_IN_DEFAULTS: &[(&str, &str, &str)] = &[("google-ai-plan", "gemini-4-hydrogen", "high")];
+
+/// `openAfterSignIn`: selects the provider's recommended model, or lists the models the integration just connected.
+pub fn show_after_sign_in(local: &Rc<Local>, integration: Option<String>) {
+    let preset = integration.as_deref().and_then(|id| SIGN_IN_DEFAULTS.iter().find(|(provider, ..)| *provider == id));
+    let Some(&(provider, model_id, variant)) = preset else { return show(local, integration) };
+    let model = Model::new(provider, model_id);
+    let Some(info) = local.model_info(&model) else { return show(local, integration) };
+    local.set(&model, true);
+    if info.variants.iter().any(|item| item.id == variant) {
+        local.set_variant(Some(variant));
+    }
+    local.dialogs.clear();
 }
 
 /// `DialogModel`'s `select`: selects the model, then offers its variants unless the current one still applies.

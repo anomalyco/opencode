@@ -1,10 +1,10 @@
 import { Duration, Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
+import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
-import { mergeJsonRecords } from "../schema/index.js"
-import { VideoModel, VideoResponse, seconds, type VideoRequest } from "../video.js"
+import { mergeJsonRecords, ProviderID, Usage } from "../schema/index.js"
+import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
 // One Ark API (`/contents/generations/tasks`) served by Volcengine Ark in China and BytePlus ModelArk elsewhere.
@@ -139,163 +139,154 @@ const durationSeconds = (task: Schema.Schema.Type<typeof Task>) => {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Protocol and model, one per provider so assets and metadata carry the right provider ID
+// 6. Protocol and model
 // ---------------------------------------------------------------------------
 
 export type Provider = "volcengine" | "byteplus"
 
-const make = (provider: Provider) => {
-  const route = MediaProtocol.identity({ id: "seedance-video", name: "Seedance Video", provider })
+// Volcengine and BytePlus serve the same API; asset refs and metadata use the provider of the model, which binding
+// sets, so the provider here is only a default.
+const route = MediaProtocol.identity({ id: "seedance-video", name: "Seedance Video", provider: "volcengine" })
 
-  // `asset://<ID>` addresses a ModelArk digital character or authorized asset.
-  const item = (asset: Media.Asset, type: "image_url" | "video_url" | "audio_url", role: string) =>
-    ProviderShared.mediaReference(asset, route.provider, route.name).pipe(
-      Effect.map(
-        (reference): Record<string, unknown> => ({
-          type,
-          [type]: { url: reference.type === "ref" ? `asset://${reference.value}` : reference.value },
-          role,
-        }),
-      ),
-    )
+// `asset://<ID>` addresses a ModelArk digital character or authorized asset.
+const item = (asset: Media.Asset, provider: ProviderID, type: "image_url" | "video_url" | "audio_url", role: string) =>
+  ProviderShared.mediaReference(asset, provider, route.name).pipe(
+    Effect.map(
+      (reference): Record<string, unknown> => ({
+        type,
+        [type]: { url: reference.type === "ref" ? `asset://${reference.value}` : reference.value },
+        role,
+      }),
+    ),
+  )
 
-  const reference = (asset: Media.Asset) => {
-    if (asset.kind === "video") return item(asset, "video_url", "reference_video")
-    if (asset.kind === "audio") return item(asset, "audio_url", "reference_audio")
-    return item(asset, "image_url", "reference_image")
-  }
-
-  // Frames and references are separate Seedance modes; mixing them is sent as-is and rejected by the provider.
-  const fromRequest = Effect.fn("SeedanceVideo.fromRequest")(function* (request: Request) {
-    const content = [
-      // Every media mode accepts an optional prompt, so an empty one adds no text item.
-      ...(request.prompt === "" ? [] : [{ type: "text", text: request.prompt }]),
-      ...(request.start === undefined ? [] : [yield* item(request.start, "image_url", "first_frame")]),
-      ...(request.end === undefined ? [] : [yield* item(request.end, "image_url", "last_frame")]),
-      ...(yield* Effect.forEach(request.references ?? [], reference)),
-      ...(request.providerOptions?.draft_task === undefined
-        ? []
-        : [{ type: "draft_task", draft_task: request.providerOptions.draft_task }]),
-    ]
-    return MediaProtocol.json(
-      mergeJsonRecords(
-        {
-          model: request.model.id,
-          content,
-          duration: request.duration === undefined ? undefined : seconds(request.duration),
-          ratio: request.aspect === "auto" ? "adaptive" : request.aspect,
-          resolution: request.resolution,
-          generate_audio: request.sound,
-        },
-        nativeOptions(request.providerOptions),
-        request.http?.body,
-      ) ?? {},
-    )
-  })
-
-  const decodeStart = route.decodeStarted(StartResponse, (value) => ({
-    token: value.id,
-    snapshot: { id: value.id, status: "running" },
-  }))
-
-  const decodeTask = route.decodeJson(Task)
-
-  const decodeStatus = Effect.fn("SeedanceVideo.decodeStatus")(function* (
-    response: HttpClientResponse.HttpClientResponse,
-    context: MediaProtocol.PollContext<Token>,
-  ) {
-    const output = yield* decodeTask(response)
-    return { id: context.token, ...MediaProtocol.status(STATUS, output.value.status) }
-  })
-
-  const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (
-    response: HttpClientResponse.HttpClientResponse,
-    context: MediaProtocol.PollContext<Token>,
-  ) {
-    const output = yield* decodeTask(response)
-    const task = output.value
-    const status = MediaProtocol.state(STATUS, task.status)
-    if (status === "running") return yield* output.pending(context.token)
-    if (status === "failed") {
-      const code = task.error?.code ?? undefined
-      const detail = task.error?.message ?? undefined
-      const message = `${route.name} generation failed${code === undefined ? "" : ` (${code})`}${detail === undefined ? "" : `: ${detail}`}`
-      if (moderated(code)) return yield* output.contentPolicy(message)
-      return yield* output.ended("failed", message, MediaProtocol.failure(FAILURE, code?.split(".")[0]))
-    }
-    if (status === "cancelled")
-      return yield* output.ended("cancelled", `${route.name} task ${context.token} was cancelled`)
-    if (status === "expired") return yield* output.ended("expired", `${route.name} task ${context.token} expired`)
-    const videoURL = task.content?.video_url ?? undefined
-    if (videoURL === undefined) return yield* output.invalid(`${route.name} completed without a video URL`)
-    const duration = durationSeconds(task)
-    const options = {
-      mediaType: task.output_format === "mov" ? "video/quicktime" : "video/mp4",
-      info: duration === undefined ? undefined : { durationSeconds: duration },
-    }
-    // `updated_at` is when the task reached `succeeded`, which starts the URL's retention window.
-    const video =
-      task.updated_at === undefined || task.updated_at === null
-        ? yield* MediaProtocol.expiringUrl(videoURL, OUTPUT_RETENTION, options)
-        : Media.url(videoURL, {
-            ...options,
-            expiresAt: task.updated_at * 1000 + Duration.toMillis(OUTPUT_RETENTION),
-          })
-    return new VideoResponse({
-      videos: [video],
-      usage:
-        task.usage?.completion_tokens === undefined || task.usage.completion_tokens === null
-          ? undefined
-          : {
-              type: "tokens",
-              output: task.usage.completion_tokens,
-              total: task.usage.total_tokens ?? undefined,
-            },
-      providerMetadata: {
-        [provider]: {
-          taskId: context.token,
-          model: task.model ?? undefined,
-          seed: task.seed ?? undefined,
-          ratio: task.ratio ?? undefined,
-          resolution: task.resolution ?? undefined,
-          duration: task.duration ?? undefined,
-          frames: task.frames ?? undefined,
-          framesPerSecond: task.framespersecond ?? undefined,
-          generateAudio: task.generate_audio ?? undefined,
-          outputFormat: task.output_format ?? undefined,
-          draft: task.draft ?? undefined,
-          serviceTier: task.service_tier ?? undefined,
-          lastFrameUrl: task.content?.last_frame_url ?? undefined,
-        },
-      },
-    })
-  })
-
-  const taskPath = (token: Token) => `${PATH}/${encodeURIComponent(token)}`
-
-  // DELETE cancels a queued task. Ark refuses it for a running task, and deletes the record of a finished one.
-  const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(route, {
-    token: Token,
-    start: { body: { from: fromRequest }, decode: decodeStart },
-    status: { path: taskPath, decode: decodeStatus },
-    result: { path: taskPath, decode: decodeResult },
-    cancel: { method: "DELETE", path: taskPath },
-  })
-
-  const model = (input: MediaRoute.ModelInput) =>
-    VideoModel.fromRoute<SeedanceVideoOptions>(
-      {
-        protocol,
-        baseURL: provider === "volcengine" ? VOLCENGINE_BASE_URL : BYTEPLUS_BASE_URL,
-        path: PATH,
-      },
-      input,
-    )
-
-  return { protocol, model }
+const reference = (asset: Media.Asset, provider: ProviderID) => {
+  if (asset.kind === "video") return item(asset, provider, "video_url", "reference_video")
+  if (asset.kind === "audio") return item(asset, provider, "audio_url", "reference_audio")
+  return item(asset, provider, "image_url", "reference_image")
 }
 
+// Frames and references are separate Seedance modes; mixing them is sent as-is and rejected by the provider.
+const fromRequest = Effect.fn("SeedanceVideo.fromRequest")(function* (request: Request) {
+  const provider = request.model.provider
+  const content = [
+    // Every media mode accepts an optional prompt, so an empty one adds no text item.
+    ...(request.prompt === "" ? [] : [{ type: "text", text: request.prompt }]),
+    ...(request.start === undefined ? [] : [yield* item(request.start, provider, "image_url", "first_frame")]),
+    ...(request.end === undefined ? [] : [yield* item(request.end, provider, "image_url", "last_frame")]),
+    ...(yield* Effect.forEach(request.references ?? [], (asset) => reference(asset, provider))),
+    ...(request.native?.draft_task === undefined
+      ? []
+      : [{ type: "draft_task", draft_task: request.native.draft_task }]),
+  ]
+  return MediaProtocol.json(
+    mergeJsonRecords(
+      {
+        model: request.model.id,
+        content,
+        duration: request.duration,
+        ratio: request.aspect === "auto" ? "adaptive" : request.aspect,
+        resolution: request.resolution,
+        generate_audio: request.sound,
+      },
+      nativeOptions(request.native),
+      request.http?.body,
+    ) ?? {},
+  )
+})
+
+const decodeStart = route.decodeStarted(StartResponse, (value) => ({
+  token: value.id,
+  status: { status: "running" },
+}))
+
+const decodeTask = route.decodeJson(Task)
+
+const decodeStatus = Effect.fn("SeedanceVideo.decodeStatus")(function* (
+  response: HttpClientResponse.HttpClientResponse,
+) {
+  const output = yield* decodeTask(response)
+  return MediaProtocol.status(STATUS, output.value.status)
+})
+
+const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (
+  response: HttpClientResponse.HttpClientResponse,
+  context: MediaProtocol.PollContext<Token>,
+) {
+  const output = yield* decodeTask(response)
+  const task = output.value
+  const status = MediaProtocol.state(STATUS, task.status)
+  if (status === "running") return yield* output.pending(context.token)
+  if (status === "failed") {
+    const code = task.error?.code ?? undefined
+    const detail = task.error?.message ?? undefined
+    const message = `${route.name} generation failed${code === undefined ? "" : ` (${code})`}${detail === undefined ? "" : `: ${detail}`}`
+    if (moderated(code)) return yield* output.contentPolicy(message)
+    return yield* output.ended("failed", message, MediaProtocol.failure(FAILURE, code?.split(".")[0]))
+  }
+  if (status === "cancelled")
+    return yield* output.ended("cancelled", `${route.name} task ${context.token} was cancelled`)
+  if (status === "expired") return yield* output.ended("expired", `${route.name} task ${context.token} expired`)
+  const videoURL = task.content?.video_url ?? undefined
+  if (videoURL === undefined) return yield* output.invalid(`${route.name} completed without a video URL`)
+  const duration = durationSeconds(task)
+  const options = {
+    mediaType: task.output_format === "mov" ? "video/quicktime" : "video/mp4",
+    info: duration === undefined ? undefined : { durationSeconds: duration },
+  }
+  // `updated_at` is when the task reached `succeeded`, which starts the URL's retention window.
+  const video =
+    task.updated_at === undefined || task.updated_at === null
+      ? yield* MediaProtocol.expiringUrl(videoURL, OUTPUT_RETENTION, options)
+      : Media.url(videoURL, {
+          ...options,
+          expiresAt: task.updated_at * 1000 + Duration.toMillis(OUTPUT_RETENTION),
+        })
+  return new VideoResponse({
+    videos: [video],
+    usage:
+      task.usage?.completion_tokens === undefined || task.usage.completion_tokens === null
+        ? undefined
+        : new Usage({
+            outputTokens: task.usage.completion_tokens,
+            totalTokens: task.usage.total_tokens ?? undefined,
+            video: ProviderShared.tokenFlow(undefined, task.usage.completion_tokens),
+          }),
+    providerMetadata: {
+      [context.model.provider]: {
+        taskId: context.token,
+        model: task.model ?? undefined,
+        seed: task.seed ?? undefined,
+        ratio: task.ratio ?? undefined,
+        resolution: task.resolution ?? undefined,
+        duration: task.duration ?? undefined,
+        frames: task.frames ?? undefined,
+        framesPerSecond: task.framespersecond ?? undefined,
+        generateAudio: task.generate_audio ?? undefined,
+        outputFormat: task.output_format ?? undefined,
+        draft: task.draft ?? undefined,
+        serviceTier: task.service_tier ?? undefined,
+        lastFrameUrl: task.content?.last_frame_url ?? undefined,
+      },
+    },
+  })
+})
+
+const taskPath = (token: Token) => `${PATH}/${encodeURIComponent(token)}`
+
+// DELETE cancels a queued task. Ark refuses it for a running task, and deletes the record of a finished one.
+export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(route, {
+  token: Token,
+  start: { body: { from: fromRequest }, decode: decodeStart },
+  status: { path: taskPath, decode: decodeStatus },
+  result: { path: taskPath, decode: decodeResult },
+  cancel: { method: "DELETE", path: taskPath },
+})
+
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({ name: "seedance-video", kind: "video", protocol, path: PATH })
+
 export const SeedanceVideo = {
-  volcengine: make("volcengine"),
-  byteplus: make("byteplus"),
+  protocol,
+  api,
 } as const
