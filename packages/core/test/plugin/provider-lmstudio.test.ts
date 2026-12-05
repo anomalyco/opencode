@@ -451,7 +451,7 @@ describe("LMStudioPlugin", () => {
             (model) => model !== undefined,
           )
 
-          expect(yield* integrations.get(Integration.ID.make("lmstudio"))).toBeUndefined()
+          expect(yield* integrations.get(Integration.ID.make("lmstudio"))).toBeDefined()
           expect((yield* providers.get(providerID))?.integrationID).toBeUndefined()
           expect(yield* modelState.get(providerID, Model.ID.make("static-model"))).toBeUndefined()
           expect((yield* providers.available()).map((provider) => provider.id)).toContain(providerID)

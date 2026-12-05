@@ -283,7 +283,7 @@ describe("VLLMPlugin", () => {
             modelState.get(providerID, Model.ID.make("discovered-model")),
             (model) => model !== undefined,
           )
-          expect(yield* integrations.get(Integration.ID.make("vllm"))).toBeUndefined()
+          expect(yield* integrations.get(Integration.ID.make("vllm"))).toBeDefined()
           expect((yield* providers.get(providerID))?.integrationID).toBeUndefined()
           expect((yield* providers.get(providerID))?.activation).toBe("enabled")
           expect(yield* modelState.get(providerID, Model.ID.make("static-model"))).toBeUndefined()
