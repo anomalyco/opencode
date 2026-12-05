@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util"
 import { parseTodos, type NormalizedTool, type ToolAdapter, type ToolPermission, type ToolResult } from "./tool.js"
 import { TodoTool } from "../../tool/plugin/todo.js"
 
-/** "unsupported" when the request maps to no OpenCode permission, so it is rejected without asking. */
+/** Called only for an operation that maps to a concrete OpenCode permission. */
 type Ask = (permission: ToolPermission, tool: ToolCallUpdate, toolID: string, signal: AbortSignal) => Promise<boolean>
 type Complete = (id: string, name: string, result: ToolResult) => void
 
