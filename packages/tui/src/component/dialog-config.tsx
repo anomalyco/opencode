@@ -66,6 +66,16 @@ export const settings: Setting[] = [
     keywords: ["side panel"],
   },
   {
+    title: "Sidebar contents",
+    category: "Session",
+    path: ["session", "sidebar_content"],
+    description: "Whether the sidebar shows its title and widgets, or stays empty for plugins",
+    default: "show",
+    values: ["show", "empty"],
+    labels: ["show", "empty"],
+    keywords: ["side panel", "plugins", "empty sidebar", "widgets"],
+  },
+  {
     title: "Scrollbar",
     category: "Session",
     path: ["session", "scrollbar"],
