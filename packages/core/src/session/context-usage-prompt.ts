@@ -2,6 +2,7 @@ import type { BucketID, ItemRef, Prompt, PromptPart, PromptSource } from "@openc
 import { isRecord } from "@opencode/util/record"
 import { Effect, Option, Schema } from "effect"
 import { CodeModeInstructions } from "../codemode/instructions.js"
+import type { Database } from "../database/database.js"
 import { InstructionDiscovery } from "../instruction-discovery.js"
 import { AgentInstructions } from "../instructions/agent.js"
 import { InstructionBuiltIns } from "../instructions/builtins.js"
@@ -37,7 +38,18 @@ const decodeDiscovery = Schema.decodeUnknownOption(InstructionDiscovery.codec)
 const decodeCwd = Schema.decodeUnknownOption(SessionCwdInstructions.codec)
 const decodeAgent = Schema.decodeUnknownOption(AgentInstructions.codec)
 
-const COLD_RENDERERS: Readonly<Record<string, (v: Schema.Json) => string | undefined>> = {
+type DatabaseService = Database.Interface["db"]
+
+const MAX_PROMPT_CACHE_SESSIONS = 32
+const PROMPT_CACHE_TTL_MS = 30_000
+const promptCache = new WeakMap<
+  DatabaseService,
+  Map<string, { readonly key: string; readonly expiresAt: number; readonly prompt: DetailedPrompt }>
+>()
+
+export const COLD_RENDERERS: Readonly<
+  Record<SessionContext.InstructionSourceKey, (v: Schema.Json) => string | undefined>
+> = {
   "core/codemode": decodeWith(CodeModeInstructions.codec, CodeModeInstructions.render),
   "core/codemode-agents": (v) => (typeof v === "string" ? v : undefined),
   "core/mcp-guidance": decodeWith(McpInstructions.codec, McpInstructions.render),
@@ -45,9 +57,9 @@ const COLD_RENDERERS: Readonly<Record<string, (v: Schema.Json) => string | undef
   "core/skill-guidance": decodeWith(SkillInstructions.codec, SkillInstructions.render),
   "core/machines/v2": decodeWith(MachineInstructions.codec, MachineInstructions.render),
   "core/instructions": decodeWith(InstructionDiscovery.codec, InstructionDiscovery.render),
-  "core/cwd-instructions": decodeWith(SessionCwdInstructions.codec, SessionCwdInstructions.render),
   "core/date": (v) => (typeof v === "string" ? InstructionBuiltIns.renderDate(v) : undefined),
   "core/environment": (v) => (typeof v === "string" ? InstructionBuiltIns.renderEnvironment(v) : undefined),
+  "core/cwd-instructions": decodeWith(SessionCwdInstructions.codec, SessionCwdInstructions.render),
   "core/agent": (v) =>
     Option.getOrUndefined(Option.map(decodeAgent(v), AgentInstructions.render)) ??
     (typeof v === "string" ? v : undefined),
@@ -163,10 +175,16 @@ export const toPromptSummary = (d: DetailedPrompt): Prompt => ({
   tools: d.tools,
 })
 
-const sourceRank = (key: string) => {
-  if (key === "core/agent") return SessionContext.INSTRUCTION_SOURCE_ORDER.length + 1
-  const idx = SessionContext.INSTRUCTION_SOURCE_ORDER.indexOf(key)
-  return idx >= 0 ? idx : SessionContext.INSTRUCTION_SOURCE_ORDER.length
+const stripPromptText = (prompt: DetailedPrompt): DetailedPrompt => ({
+  ...prompt,
+  system: prompt.system.map(({ text: _text, ...rest }) => rest),
+  tools: prompt.tools.map(({ text: _text, ...rest }) => rest),
+})
+
+const renderColdValue = (key: string, val: Schema.Json): string | undefined => {
+  if (key.startsWith("api/")) return InstructionEntry.renderBlock(key.slice(4), val)
+  if (Object.hasOwn(COLD_RENDERERS, key)) return COLD_RENDERERS[key as SessionContext.InstructionSourceKey](val)
+  return typeof val === "string" ? val : JSON.stringify(val, null, 2)
 }
 
 /**
@@ -180,25 +198,78 @@ const sourceRank = (key: string) => {
  * (e.g. `GoalPlugin` and third-party plugins), as well as `tools.definitions[]` when the session's
  * location is cold/unmounted, are not reconstructed verbatim — their token footprint reconciles
  * honestly into `unattributed` and can be added later as an isolated capture follow-up if needed.
+ *
+ * Live `SessionContext.select()` results are cached per `db` (bounded LRU, 30s TTL) with full text
+ * so switching between `usage` (`includeText=false`) and `raw?includePrompt=true` reuses the entry.
  */
 export const resolvePrompt = Effect.fnUntraced(function* (input: {
+  readonly db?: DatabaseService | undefined
   readonly sessionID: SessionSchema.ID
+  readonly agent?: string | undefined
   readonly model: Model.Ref | undefined
+  readonly sessionModel?: Model.Ref | undefined
+  readonly instEpoch?: number | null | undefined
+  readonly instThrough?: number | null | undefined
   readonly targetLocation: { readonly directory: string; readonly workspaceID: string | undefined }
   readonly rawValues: Readonly<Record<string, Schema.Json>>
   readonly includeText: boolean
   readonly paths: GlobalPaths
 }): Effect.fn.Return<DetailedPrompt> {
-  const { sessionID, model, targetLocation, rawValues, includeText, paths } = input
+  const {
+    db,
+    sessionID,
+    agent,
+    model,
+    sessionModel,
+    instEpoch,
+    instThrough,
+    targetLocation,
+    rawValues,
+    includeText,
+    paths,
+  } = input
+
+  const sc = Option.getOrUndefined(yield* Effect.serviceOption(SessionContext.Service))
+  const loc = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
+  const mounted = Boolean(
+    sc && loc && loc.directory === targetLocation.directory && loc.workspaceID === targetLocation.workspaceID,
+  )
+  const cacheKey =
+    db && mounted
+      ? [
+          targetLocation.directory,
+          targetLocation.workspaceID ?? "",
+          agent ?? "",
+          model?.providerID ?? "",
+          model?.id ?? "",
+          model?.variant ?? "",
+          sessionModel?.providerID ?? "",
+          sessionModel?.id ?? "",
+          sessionModel?.variant ?? "",
+          instEpoch ?? -1,
+          instThrough ?? -1,
+          paths.home,
+          paths.config,
+        ].join("\0")
+      : undefined
+  if (db && cacheKey !== undefined) {
+    const lru = promptCache.get(db)
+    const hit = lru?.get(sessionID)
+    if (hit) {
+      const now = Date.now()
+      if (hit.key === cacheKey && hit.expiresAt > now) {
+        lru!.delete(sessionID)
+        lru!.set(sessionID, hit)
+        return includeText ? hit.prompt : stripPromptText(hit.prompt)
+      }
+      if (hit.expiresAt <= now) lru!.delete(sessionID)
+    }
+  }
 
   const catalog = Option.getOrUndefined(yield* Effect.serviceOption(Model.Service))
   const modelName = (model && catalog ? (yield* catalog.get(model.providerID, model.id))?.name : undefined) ?? model?.id
-  const sc = Option.getOrUndefined(yield* Effect.serviceOption(SessionContext.Service))
-  const loc = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
-  const selection =
-    sc && loc && loc.directory === targetLocation.directory && loc.workspaceID === targetLocation.workspaceID
-      ? yield* sc.select(sessionID).pipe(Effect.orElseSucceed(() => undefined))
-      : undefined
+  const selection = mounted ? yield* sc!.select(sessionID).pipe(Effect.orElseSucceed(() => undefined)) : undefined
+  const captureText = includeText || Boolean(db && cacheKey !== undefined && selection)
 
   let values = rawValues
   let initial: ReadonlyArray<Instructions.Rendered> = []
@@ -219,16 +290,12 @@ export const resolvePrompt = Effect.fnUntraced(function* (input: {
     initial = Instructions.renderInitial(selection.instructions, values)
   } else {
     initial = Object.keys(values)
-      .toSorted((a, b) => sourceRank(a) - sourceRank(b) || a.localeCompare(b))
+      .toSorted(
+        (a, b) =>
+          SessionContext.instructionSourceRank(a) - SessionContext.instructionSourceRank(b) || a.localeCompare(b),
+      )
       .flatMap((key) => {
-        const val = values[key]!
-        const text = key.startsWith("api/")
-          ? InstructionEntry.renderBlock(key.slice(4), val)
-          : COLD_RENDERERS[key]
-            ? COLD_RENDERERS[key]!(val)
-            : typeof val === "string"
-              ? val
-              : JSON.stringify(val, null, 2)
+        const text = renderColdValue(key, values[key]!)
         return text ? [{ key: Instructions.Key.make(key), text }] : []
       })
   }
@@ -265,7 +332,7 @@ export const resolvePrompt = Effect.fnUntraced(function* (input: {
       chars: baseText.length,
       tokens: estimateTokens(baseText.length, promptCharsPerToken(baseSource)),
       ref: { kind: "system_base", source: baseSource },
-      ...(includeText ? { text: baseText } : {}),
+      ...(captureText ? { text: baseText } : {}),
     })
   }
   if (model && modelName) {
@@ -279,14 +346,14 @@ export const resolvePrompt = Effect.fnUntraced(function* (input: {
       chars: idText.length,
       tokens: estimateTokens(idText.length, promptCharsPerToken("plugin/identity")),
       ref: { kind: "system_base", source: "plugin/identity" },
-      ...(includeText ? { text: idText } : {}),
+      ...(captureText ? { text: idText } : {}),
     })
   }
   const slot = model && modelName ? 2 : 1
   const nonEmpty = initial.filter((p) => p.text.length > 0)
   for (const part of nonEmpty) {
     const wire = `system[${slot}] · ${part.key}`
-    const split = expandInstructionFile(wire, part.key, values[part.key], includeText, paths)
+    const split = expandInstructionFile(wire, part.key, values[part.key], captureText, paths)
     if (split.length) {
       system.push(...split)
     } else {
@@ -299,15 +366,15 @@ export const resolvePrompt = Effect.fnUntraced(function* (input: {
         chars: part.text.length,
         tokens: estimateTokens(part.text.length, promptCharsPerToken(part.key)),
         ref: meta.ref,
-        ...(includeText ? { text: part.text } : {}),
+        ...(captureText ? { text: part.text } : {}),
       })
     }
   }
   const joinedLen = nonEmpty.length ? nonEmpty.reduce((s, p) => s + p.text.length, 0) + (nonEmpty.length - 1) * 2 : 0
   const systemTokens = system.reduce((s, part) => s + part.tokens, 0)
-  const tools = serializeTools(selection?.tools.definitions ?? [], includeText)
+  const tools = serializeTools(selection?.tools.definitions ?? [], captureText)
   const toolChars = tools.reduce((s, t) => s + t.chars, 0)
-  return {
+  const prompt: DetailedPrompt = {
     available: Boolean(selection || nonEmpty.length || baseText),
     source: selection ? "live" : "estimated",
     systemChars: systemChars + joinedLen,
@@ -319,4 +386,16 @@ export const resolvePrompt = Effect.fnUntraced(function* (input: {
     tools,
     rawValues: values,
   }
+  if (db && cacheKey !== undefined && selection) {
+    let lru = promptCache.get(db)
+    if (!lru) promptCache.set(db, (lru = new Map()))
+    if (lru.has(sessionID)) {
+      lru.delete(sessionID)
+    } else if (lru.size >= MAX_PROMPT_CACHE_SESSIONS) {
+      const oldest = lru.keys().next().value
+      if (oldest !== undefined) lru.delete(oldest)
+    }
+    lru.set(sessionID, { key: cacheKey, expiresAt: Date.now() + PROMPT_CACHE_TTL_MS, prompt })
+  }
+  return includeText || !captureText ? prompt : stripPromptText(prompt)
 })

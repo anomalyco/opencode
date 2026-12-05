@@ -336,17 +336,12 @@ const makeUpdateSpan = (source: string, chars: number) => {
   return { source, cat, label, chars, est: Math.max(1, estimateTokens(chars, promptCharsPerToken(source))) }
 }
 
-/** Attributes `<system-update>` using persisted `metadata.instructions.spans`, falling back to `instructionSources[0]`. */
+/**
+ * Attributes `<system-update>` to `instructionSources[0]` (or `notices` when absent).
+ * Multi-source deltas stay unsplit to avoid durable event metadata or prose scraping; total token accounting stays exact.
+ */
 export function routeSystemUpdate(message: SessionMessage.System) {
   if (!message.text) return []
-  const instructions = isRecord(message.metadata?.instructions) ? message.metadata.instructions : undefined
-  const rawSpans = isRecord(instructions?.spans) ? instructions.spans : undefined
-  if (rawSpans) {
-    const out = Object.entries(rawSpans).flatMap(([src, len]) =>
-      typeof len === "number" && len > 0 ? [makeUpdateSpan(src, len)] : [],
-    )
-    if (out.length > 0) return out
-  }
   const sources = Array.isArray(message.metadata?.instructionSources)
     ? message.metadata.instructionSources.filter((s): s is string => typeof s === "string" && s.length > 0)
     : []

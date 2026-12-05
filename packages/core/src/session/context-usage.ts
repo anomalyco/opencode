@@ -1575,8 +1575,13 @@ export const get = Effect.fn("SessionContextUsage.get")(function* (
     [
       resolveWindowLimits(model),
       resolvePrompt({
+        db,
         sessionID: input.sessionID,
+        agent: header.agent ?? undefined,
         model,
+        sessionModel: epoch.sessionModel,
+        instEpoch: header.instEpoch,
+        instThrough: header.instThrough,
         targetLocation: { directory: header.directory, workspaceID: header.workspaceID ?? undefined },
         rawValues: epoch.rawValues,
         includeText: input.includeText === true,
@@ -1619,8 +1624,13 @@ export const raw = Effect.fn("SessionContextUsage.raw")(function* (
   const { header, epoch } = yield* getEpoch(db, input.sessionID, paths)
   const model = epoch.lastModel ?? epoch.sessionModel
   const detailed = yield* resolvePrompt({
+    db,
     sessionID: input.sessionID,
+    agent: header.agent ?? undefined,
     model,
+    sessionModel: epoch.sessionModel,
+    instEpoch: header.instEpoch,
+    instThrough: header.instThrough,
     targetLocation: { directory: header.directory, workspaceID: header.workspaceID ?? undefined },
     rawValues: epoch.rawValues,
     includeText: includePrompt,

@@ -194,7 +194,7 @@ describe("InstructionState", () => {
 
       expect(published).toHaveLength(2)
       expect(published[0]?.metadata).toEqual({ instructions: { initial: true } })
-      expect(published[1]?.metadata).toEqual({ instructions: { spans: { "test/current": 7, "test/retired": 15 } } })
+      expect(published[1]?.metadata).toBeUndefined()
       expect((yield* instructionEvents(db, sessionID)).map((event) => event.data.delta)).toEqual([
         {
           "test/current": Instructions.hash("initial"),
