@@ -355,8 +355,12 @@ export function ComposerEditor(props: ComposerEditorProps) {
               autocorrect={mode() === "normal" ? "on" : "off"}
               enterkeyhint={touch() ? "enter" : undefined}
               spellcheck={mode() === "normal"}
+              // Android Chromium ignores `autocorrect`, and `autocomplete="off"` is what it maps to the IME's
+              // "no suggestions" flag, which disables the keyboard's autocorrect. Drop it in the normal composer
+              // on touch so the keyboard can autocorrect, and keep it on desktop and in shell mode, where it
+              // suppresses autofill and keeps commands from being corrected.
               // @ts-expect-error
-              autocomplete="off"
+              autocomplete={touch() && mode() === "normal" ? undefined : "off"}
               class="relative z-10 block w-full whitespace-pre-wrap bg-transparent ps-4 pe-[var(--composer-scroll-end)] pt-4 pb-2 text-[13px] font-[440] leading-5 text-v2-text-text-base focus:outline-none [&_[data-mention=file]]:text-syntax-property [&_[data-mention=agent]]:text-syntax-type [&_[data-mention=reference]]:text-v2-text-text-muted"
               classList={{ "font-mono! tracking-[-0.04px]": mode() === "shell", "opacity-50": props.disabled }}
               style={{
