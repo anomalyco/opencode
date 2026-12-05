@@ -1885,41 +1885,48 @@ describe("SessionProjector", () => {
     }).pipe(Effect.provide(mediaBlob)),
   )
 
-  it.effect("never takes over or removes a blob no ref links to, such as a video with the same bytes", () =>
-    Effect.gen(function* () {
-      const db = yield* seedSession()
-      const inbox = yield* SessionInbox.Service
-      const blobs = yield* BlobStore.Service
-      const video = BlobStore.ID.create()
-      yield* db
-        .insert(BlobV2Table)
-        .values({
-          id: video,
-          session_id: sessionID,
-          hash: BlobStore.Bytes.of(png).hash,
-          mime: "image/png",
-          bytes: png.byteLength,
-          time_created: 0,
-          time_updated: 0,
+  it.effect(
+    "never takes over or removes a blob no ref links to, such as a video with the same bytes, nor deletes one a message shows",
+    () =>
+      Effect.gen(function* () {
+        const db = yield* seedSession()
+        const inbox = yield* SessionInbox.Service
+        const blobs = yield* BlobStore.Service
+        const video = BlobStore.ID.create()
+        yield* db
+          .insert(BlobV2Table)
+          .values({
+            id: video,
+            session_id: sessionID,
+            hash: BlobStore.Bytes.of(png).hash,
+            mime: "image/png",
+            bytes: png.byteLength,
+            time_created: 0,
+            time_updated: 0,
+          })
+          .run()
+          .pipe(Effect.orDie)
+        const id = SessionMessage.ID.make("msg_media_beside_video")
+        yield* inbox.admit({
+          id,
+          sessionID,
+          item: { type: "user", payload: { text: "same bytes", files: [attachment("shot.png")] }, delivery: "queue" },
         })
-        .run()
-        .pipe(Effect.orDie)
-      const id = SessionMessage.ID.make("msg_media_beside_video")
-      yield* inbox.admit({
-        id,
-        sessionID,
-        item: { type: "user", payload: { text: "same bytes", files: [attachment("shot.png")] }, delivery: "queue" },
-      })
-      const linked = yield* db.select({ id: BlobRefTable.blob_id }).from(BlobRefTable).all().pipe(Effect.orDie)
-      expect(linked).toHaveLength(1)
-      expect(linked[0]!.id).not.toBe(video)
+        const linked = yield* db.select({ id: BlobRefTable.blob_id }).from(BlobRefTable).all().pipe(Effect.orDie)
+        expect(linked).toHaveLength(1)
+        expect(linked[0]!.id).not.toBe(video)
+        // Deleting it through the blob API would leave the message naming bytes nothing keeps.
+        expect((yield* blobs.remove(linked[0]!.id).pipe(Effect.flip))._tag).toBe("BlobStore.InUseError")
+        expect(yield* db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toHaveLength(1)
 
-      yield* inbox.cancel({ id, sessionID })
-      expect(yield* db.select({ id: BlobV2Table.id }).from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([
-        { id: video },
-      ])
-      expect(yield* Effect.promise(() => fs.stat(blobs.path(BlobStore.Bytes.of(png).hash)).then(() => true))).toBe(true)
-    }).pipe(Effect.provide(mediaBlob)),
+        yield* inbox.cancel({ id, sessionID })
+        expect(yield* db.select({ id: BlobV2Table.id }).from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([
+          { id: video },
+        ])
+        expect(yield* Effect.promise(() => fs.stat(blobs.path(BlobStore.Bytes.of(png).hash)).then(() => true))).toBe(
+          true,
+        )
+      }).pipe(Effect.provide(mediaBlob)),
   )
 
   it.effect("names the stored, read-only file of each pasted attachment read back from the blob store", () =>

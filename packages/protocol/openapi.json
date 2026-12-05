@@ -13014,9 +13014,19 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
           }
         },
-        "description": "Delete a blob and its bytes. Experimental: may change without compatibility guarantees.",
+        "description": "Delete a blob and its bytes. A blob a message or pending prompt still shows answers 409; it goes when the session no longer shows it. Experimental: may change without compatibility guarantees.",
         "summary": "Delete blob"
       }
     },
