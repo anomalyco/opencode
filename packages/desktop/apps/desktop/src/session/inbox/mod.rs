@@ -8,6 +8,7 @@ pub mod order;
 pub mod queue;
 pub mod send;
 pub mod send_failed;
+mod snap;
 pub mod stop;
 pub mod submit;
 pub mod trail;

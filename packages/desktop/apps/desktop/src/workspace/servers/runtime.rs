@@ -640,6 +640,7 @@ fn snap(s: &mut App) {
     for id in ids {
         let status = s.tab_status(&id);
         if let Some((title, dir)) = s.session(&id).map(|i| (i.title.clone(), i.directory.clone()))
+            && s.tabs.iter().any(|t| t.id == id && t.server == key && (t.title != title || t.directory != dir))
             && let Some(t) = s.tabs.iter_mut().find(|t| t.id == id && t.server == key)
         {
             t.title = title;

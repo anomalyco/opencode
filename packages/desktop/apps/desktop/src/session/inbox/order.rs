@@ -215,7 +215,13 @@ impl App {
         if archived && self.sidebar_inbox.shown.as_ref().is_some_and(|(k, _)| k == &current) {
             return;
         }
-        self.sidebar_inbox.shown = Some((current, keys));
+        if Tracked::untracked(&self.sidebar_inbox)
+            .shown
+            .as_ref()
+            .is_none_or(|(k, ks)| *k != current || *ks != keys)
+        {
+            self.sidebar_inbox.shown = Some((current, keys));
+        }
         let card_order = super::focus::visible_card_keys(self);
         self.inbox_focus.note_order(card_order);
     }

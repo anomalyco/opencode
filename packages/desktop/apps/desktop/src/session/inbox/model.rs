@@ -71,12 +71,12 @@ impl Entry<'_> {
 #[derive(Clone, Debug)]
 pub(super) struct Row {
     pub(super) session: SessionInfo,
-    status: InboxStatus,
-    since: Option<i64>,
-    project: Option<Project>,
-    worktree: bool,
+    pub(super) status: InboxStatus,
+    pub(super) since: Option<i64>,
+    pub(super) project: Option<Project>,
+    pub(super) worktree: bool,
     /// Its folder's branch, once its server's `Branches` read it.
-    branch: Option<String>,
+    pub(super) branch: Option<String>,
 }
 
 /// The sidebar's groups, in their order (`inbox.tsx` `sections`).
@@ -136,8 +136,19 @@ impl App {
         let mut list: Vec<Entry<'_>> = if crate::servers::registry::is_hidden(self, here) {
             Vec::new()
         } else {
-            let mut l: Vec<_> = self.sessions.iter().filter(|s| s.parent.is_none()).map(|s| self.inbox_entry(here, s)).collect();
-            l.extend(self.inbox_archived().iter().filter(|a| self.session(&a.id).is_none()).map(|a| self.inbox_entry(here, a)));
+            let mut resolver = super::snap::ProjectResolver::new(self);
+            let mut l: Vec<_> = self
+                .sessions
+                .iter()
+                .filter(|s| s.parent.is_none())
+                .map(|s| self.inbox_entry_with(here, s, resolver.resolve(self, s)))
+                .collect();
+            l.extend(
+                self.inbox_archived()
+                    .iter()
+                    .filter(|a| self.session(&a.id).is_none())
+                    .map(|a| self.inbox_entry_with(here, a, resolver.resolve(self, a))),
+            );
             l
         };
         let listed = crate::servers::runtime::listed();
@@ -163,14 +174,27 @@ impl App {
     }
 
     fn inbox_entry<'a>(&'a self, server: &'a ServerKey, session: &'a SessionInfo) -> Entry<'a> {
+        let project = self.project_for_session(session);
+        self.inbox_entry_with(server, session, project)
+    }
+
+    fn inbox_entry_with<'a>(&'a self, server: &'a ServerKey, session: &'a SessionInfo, project: Option<&'a Project>) -> Entry<'a> {
         let (status, since) = self.inbox_status(session);
-        let project = self.project_for_session(session).or_else(|| self.project_at(&session.directory));
-        Entry { server, session, active_ms: self.recent_page.active_ms(session), status, since, project, worktree: in_worktree(self, session), branch: self.sidebar_inbox.branches.get(server, &session.directory) }
+        Entry {
+            server,
+            session,
+            active_ms: self.recent_page.active_ms(session),
+            status,
+            since,
+            project,
+            worktree: is_worktree(project, &session.directory),
+            branch: self.sidebar_inbox.branches.get(server, &session.directory),
+        }
     }
 
     /// A root session's state and when its age counts from, on the server the window works
     /// against.
-    fn inbox_status(&self, session: &SessionInfo) -> (InboxStatus, Option<i64>) {
+    pub(super) fn inbox_status(&self, session: &SessionInfo) -> (InboxStatus, Option<i64>) {
         let root = session.id.as_str();
         let (permission, form) = self.family_requests(root);
         let busy = self.family_busy(root);
@@ -325,6 +349,10 @@ pub struct SidebarInbox {
     /// The root sessions of each server the window isn't checked out on, in listing order, as of
     /// its last checkout (`snap`).
     pub(super) servers: Vec<(ServerKey, Vec<Row>)>,
+    /// Version stamp of each server's last `snap`, skipping unchanged rebuilds during `runtime::poll`.
+    pub(super) snap_stamps: HashMap<ServerKey, super::snap::SnapStamp>,
+    /// `runtime::version()` at the last `servers` retain/sort pass.
+    pub(super) servers_order_ver: Option<u64>,
     /// Another server's rows changed since the inbox last drew.
     pub(crate) redraw: bool,
     /// The first load, which shows Desktop's loader in the inbox's place.
@@ -632,44 +660,7 @@ pub(crate) fn retry_failed_archived(s: &mut App) {
     }
 }
 
-/// Snapshots this server's Inbox rows before leaving checkout, for multi-server Inbox rendering.
-pub fn snap(s: &mut App) {
-    if s.tab_layout() != TabLayout::Inbox { return; }
-    let key = crate::servers::runtime::active(s).clone();
-    let mut rows: Vec<Row> = s
-        .sessions
-        .iter()
-        .filter(|i| i.parent.is_none())
-        .chain(s.inbox_archived().iter().filter(|a| s.session(&a.id).is_none()))
-        .map(|i| {
-            let (status, since) = s.inbox_status(i);
-            let project = s.project_for_session(i).or_else(|| s.project_at(&i.directory)).cloned();
-            let session = SessionInfo { updated: s.recent_page.active_ms(i), ..i.clone() };
-            Row { session, status, since, project, worktree: in_worktree(s, i), branch: None }
-        })
-        .collect();
-    s.sidebar_inbox.branches.observe(&key, rows.iter().map(|r| r.session.directory.clone()));
-    for r in &mut rows {
-        r.branch = s.sidebar_inbox.branches.get(&key, &r.session.directory).map(str::to_owned);
-    }
-    let face = |r: &Row| (r.session.id.clone(), r.session.title.clone(), r.session.updated, r.session.archived, r.status, r.since, r.branch.clone(), r.project.as_ref().map(|p| p.id.clone()), r.worktree);
-    let inbox = &mut *s.sidebar_inbox;
-    match inbox.servers.iter_mut().find(|(k, _)| *k == key) {
-        Some((_, list)) => {
-            if list.iter().map(face).ne(rows.iter().map(face)) {
-                inbox.redraw = true;
-            }
-            *list = rows;
-        }
-        None => {
-            inbox.redraw = true;
-            inbox.servers.push((key, rows));
-        }
-    }
-    let order: Vec<ServerKey> = crate::servers::runtime::listed().into_iter().map(|l| l.key).collect();
-    s.sidebar_inbox.servers.retain(|(k, _)| order.contains(k));
-    s.sidebar_inbox.servers.sort_by_key(|(k, _)| order.iter().position(|o| o == k));
-}
+pub use super::snap::snap;
 
 /// `runtime::poll`, for a server the window isn't checked out on: branches and archived roots load.
 pub fn poll_branches(s: &mut App, now: f64, tx: &mut Tx) -> bool {
@@ -693,15 +684,27 @@ pub fn age(status: InboxStatus, since: Option<i64>, now_ms: i64) -> Option<Strin
     })
 }
 
+pub(super) fn is_worktree(project: Option<&Project>, dir: &str) -> bool {
+    project.is_some_and(|p| !same_path(&p.directory, dir))
+}
+
 /// Whether `dir` is a worktree of its project: a folder other than the project's own.
 pub fn in_worktree(s: &App, info: &SessionInfo) -> bool {
-    let root = s.project_for_session(info).map(|p| p.directory.as_str());
-    root.is_some_and(|root| !same_path(root, &info.directory))
+    is_worktree(s.project_for_session(info), &info.directory)
 }
 
 fn same_path(a: &str, b: &str) -> bool {
-    let norm = |p: &str| p.trim_end_matches(['/', '\\']).replace('\\', "/").to_lowercase();
-    norm(a) == norm(b)
+    let a = a.trim_end_matches(['/', '\\']);
+    let b = b.trim_end_matches(['/', '\\']);
+    if a.is_ascii() && b.is_ascii() {
+        return a.len() == b.len()
+            && a.bytes().zip(b.bytes()).all(|(x, y)| {
+                let nx = if x == b'\\' { b'/' } else { x.to_ascii_lowercase() };
+                let ny = if y == b'\\' { b'/' } else { y.to_ascii_lowercase() };
+                nx == ny
+            });
+    }
+    a.replace('\\', "/").to_lowercase() == b.replace('\\', "/").to_lowercase()
 }
 
 /// The layout's test scene: Home with the fixture's sessions in the Inbox, one in each state. The

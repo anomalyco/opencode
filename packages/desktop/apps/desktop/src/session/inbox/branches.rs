@@ -1,4 +1,5 @@
 //! Per-directory Git branch lookups for Inbox, Home, and draft pickers (`InboxBranchEntry`).
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -100,8 +101,21 @@ enum BranchWake {
     Armed(f64),
 }
 
-#[derive(Default)]
+thread_local! {
+    static NEXT_BRANCHES_ID: Cell<u64> = const { Cell::new(1) };
+}
+
+fn next_branches_id() -> u64 {
+    NEXT_BRANCHES_ID.with(|next| {
+        let id = next.get();
+        next.set(id.wrapping_add(1));
+        id
+    })
+}
+
 pub struct Branches {
+    id: u64,
+    version: u64,
     by_dir: HashMap<BranchKey, Branch>,
     queue: Vec<(BranchKey, String)>,
     local_observed: Vec<(BranchKey, String)>,
@@ -109,7 +123,26 @@ pub struct Branches {
     wake: BranchWake,
 }
 
+impl Default for Branches {
+    fn default() -> Self {
+        Self {
+            id: next_branches_id(),
+            version: 0,
+            by_dir: HashMap::new(),
+            queue: Vec::new(),
+            local_observed: Vec::new(),
+            landed: Arc::default(),
+            wake: BranchWake::default(),
+        }
+    }
+}
+
 impl Branches {
+    /// Monotonic `(instance_id, version)` bumped whenever a resolved `Branch::Ok(_)` entry changes.
+    pub(super) fn version(&self) -> (u64, u64) {
+        (self.id, self.version)
+    }
+
     pub fn get(&self, server: &ServerKey, dir: &str) -> Option<&str> {
         match self.by_dir.get(&branch_key(server, dir)) {
             Some(Branch::Ok(b)) => b.as_deref(),
@@ -176,7 +209,12 @@ impl Branches {
     /// store unconditionally scoped by `server` so events received before a draft opens are never dropped.
     pub fn updated(&mut self, server: &ServerKey, dir: &str, branch: Option<String>) {
         if !dir.is_empty() {
-            self.by_dir.insert(branch_key(server, dir), Branch::Ok(branch));
+            let k = branch_key(server, dir);
+            let next = Branch::Ok(branch);
+            if self.by_dir.get(&k) != Some(&next) {
+                self.by_dir.insert(k, next);
+                self.version = self.version.wrapping_add(1);
+            }
         }
     }
 
@@ -203,11 +241,15 @@ impl Branches {
                 Some(Branch::LocalReading) => {
                     if let Ok(branch) = result {
                         self.by_dir.insert(k, Branch::Ok(branch));
+                        self.version = self.version.wrapping_add(1);
                     }
                 }
                 Some(Branch::Loading { failures, since, skeleton }) => {
                     let next = match result {
-                        Ok(branch) => Branch::Ok(branch),
+                        Ok(branch) => {
+                            self.version = self.version.wrapping_add(1);
+                            Branch::Ok(branch)
+                        }
                         Err(()) if failures >= BRANCH_RETRY_LIMIT => Branch::Failed,
                         Err(()) => {
                             let delay = (BRANCH_RETRY_DELAY * f64::from(1u32 << failures)).min(BRANCH_RETRY_MAX_DELAY);
@@ -274,6 +316,7 @@ impl Branches {
             // A fixture has no git: its rows show none.
             for (k, _) in self.queue.drain(..) {
                 self.by_dir.insert(k, Branch::Ok(None));
+                self.version = self.version.wrapping_add(1);
                 changed = true;
             }
             self.local_observed.clear();
