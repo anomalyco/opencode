@@ -2738,6 +2738,167 @@ test("Go usage limit restores the prompt and explains the limit with its reset t
   expect(frame).not.toContain("Free limit reached")
 })
 
+async function goNoticeFrame(
+  error: { type: string; message: string; status: number; body: unknown; retryAfterMs?: number },
+  options: { goNotices: boolean; until: string },
+) {
+  await using state = await tmpdir()
+  const session = {
+    id: "ses_go_notice",
+    projectID: "proj_test",
+    location: { directory },
+    title: "Go notice",
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 1, updated: 1 },
+  }
+  await using setup = await createAppFixture({
+    width: 100,
+    state: state.path,
+    args: { sessionID: session.id },
+    config: { animations: false, tabs: { mode: "off" } },
+    fetch: (url) => {
+      if (url.pathname === "/api/experimental/flag")
+        return json({
+          location: { directory, project: { id: "proj_test", directory, canonical: directory } },
+          data: options.goNotices ? { go_notices: true } : {},
+        })
+      if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
+      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+      if (url.pathname === `/api/session/${session.id}/message`)
+        return json({
+          data: [
+            {
+              id: "msg_go_assistant",
+              type: "assistant",
+              agent: "build",
+              model: { id: "glm-5-go", providerID: "opencode-go" },
+              content: [],
+              time: { created: 2 },
+            },
+            { id: "msg_go_user", type: "user", text: "Refactor the parser", time: { created: 1 } },
+          ],
+          cursor: {},
+        })
+      if ([`/api/session/${session.id}/inbox`, `/api/session/${session.id}/permission`].includes(url.pathname))
+        return json({ data: [] })
+      return undefined
+    },
+  })
+  await setup.ready
+  await setup.waitForFrame((frame) => frame.includes("Refactor the parser"))
+  setup.events.emit({
+    id: "evt_go_notice_1",
+    created: 3,
+    type: "session.step.failed",
+    durable: { aggregateID: session.id, seq: 1, version: 1 },
+    data: {
+      sessionID: session.id,
+      assistantMessageID: "msg_go_assistant",
+      error: {
+        type: error.type,
+        message: error.message,
+        status: error.status,
+        response: { body: JSON.stringify(error.body) },
+        ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
+      },
+    },
+  })
+  await setup.waitForFrame((frame) => frame.includes(options.until))
+  return setup.captureCharFrame()
+}
+
+const goPage = "https://opencode.ai/console/wrk_go/go"
+const goEnded = {
+  type: "provider.go-access",
+  message: "An active OpenCode Go subscription is required to use OpenCode Go models.",
+  status: 403,
+  body: {
+    error: { type: "permission_error", message: "An active OpenCode Go subscription is required." },
+    metadata: { workspace: "wrk_go", reason: "ended", action: { kind: "renew", url: `${goPage}?comeback=1` } },
+  },
+}
+
+test("a Go usage limit on Go links Extra Usage and Go Plus from the gateway's metadata", async () => {
+  const frame = await goNoticeFrame(
+    {
+      type: "provider.go-limit",
+      message: "OpenCode Go 5 hour usage limit reached.",
+      status: 429,
+      retryAfterMs: 3_600_000,
+      body: {
+        type: "error",
+        error: { type: "GoUsageLimitError", message: "OpenCode Go usage limit reached" },
+        metadata: {
+          workspace: "wrk_go",
+          limitName: "5 hour",
+          product: "go",
+          action: { kind: "extra_usage", url: goPage },
+          secondary: { kind: "upgrade", url: `${goPage}?upgrade=1` },
+        },
+      },
+    },
+    { goNotices: true, until: "Upgrade to Go Plus:" },
+  )
+  expect(frame).toContain("OpenCode Go 5-hour limit reached")
+  expect(frame).toContain("Resets ")
+  expect(frame).toContain("Switch to a free model with")
+  expect(frame).toContain("Turn on Extra Usage:")
+  expect(frame).toContain(`${goPage}?upgrade=1`)
+  expect(frame).not.toContain("Error:")
+})
+
+test("a Go Teams member at a usage limit hears an owner or admin can turn on Extra Usage", async () => {
+  const frame = await goNoticeFrame(
+    {
+      type: "provider.go-limit",
+      message: "OpenCode Go monthly usage limit reached.",
+      status: 429,
+      body: {
+        type: "error",
+        error: { type: "GoUsageLimitError", message: "OpenCode Go usage limit reached" },
+        metadata: { workspace: "wrk_go", limitName: "monthly", product: "go-teams" },
+      },
+    },
+    { goNotices: true, until: "An owner or admin can turn on Extra Usage." },
+  )
+  expect(frame).toContain("OpenCode Go monthly limit reached")
+  expect(frame).not.toContain("https://")
+})
+
+test("an ended Go subscription offers to renew instead of an error", async () => {
+  const frame = await goNoticeFrame(goEnded, { goNotices: true, until: "Renew Go:" })
+  expect(frame).toContain("OpenCode Go has ended")
+  expect(frame).toContain("Your sessions and settings are unchanged.")
+  expect(frame).toContain(`${goPage}?comeback=1`)
+  expect(frame).not.toContain("Error:")
+})
+
+test("a paused Go subscription says the day it resumes", async () => {
+  const frame = await goNoticeFrame(
+    {
+      ...goEnded,
+      body: {
+        error: { type: "permission_error", message: "Your OpenCode Go subscription is paused." },
+        metadata: {
+          workspace: "wrk_go",
+          reason: "paused",
+          resumesAt: "2027-01-10T12:00:00.000Z",
+          action: { kind: "resume", url: goPage },
+        },
+      },
+    },
+    { goNotices: true, until: "Resume Go:" },
+  )
+  expect(frame).toContain("OpenCode Go is paused until Jan 10")
+  expect(frame).toContain("It resumes on its own then.")
+})
+
+test("without go_notices a Go refusal keeps its error line", async () => {
+  const frame = await goNoticeFrame(goEnded, { goNotices: false, until: "Error: An active OpenCode Go subscription" })
+  expect(frame).not.toContain("Renew Go")
+})
+
 test("free usage limit modal manages animation FPS and adapts to 44x24 and 60x12 terminals", async () => {
   // Each app gets its own session: a disposed composer stashes its restored prompt by session ID in a process-wide
   // draft stash, and a later app on the same session would open with it, a non-empty prompt that skips the modal.

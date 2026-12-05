@@ -1,4 +1,5 @@
 import type { ModelInfo, SessionMessageAssistant } from "@opencode/client"
+import { GoRefusal } from "@opencode/schema/go-refusal"
 import { TextAttributes } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js"
 import { useData } from "../context/data"
@@ -13,7 +14,10 @@ import { DialogSelect } from "../ui/dialog-select"
 import { useToast } from "../ui/toast"
 import {
   formatDollars,
+  formatDay,
   formatReset,
+  goActionLabel,
+  goWindowName,
   limitScope,
   modelUsage,
   goLimitLink,
@@ -47,6 +51,8 @@ export function useUsageLimits() {
       void data.location.usage.sync(ref()).catch(() => undefined)
     },
     models: () => data.location.model.list(ref()) ?? [],
+    /** Whether Go refusals show the next step OpenCode Console offers (`go_notices`). */
+    goNotices: () => data.location.flag("go_notices", ref()),
     usage,
     /** The workspace's Go allowance, shown at the top of `/usage`. */
     go: () => info()?.go,
@@ -292,6 +298,8 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
     const name =
       limits.models().find((item) => item.providerID === value.model.providerID && item.id === value.model.id)?.name ??
       value.model.id
+    const go = goNotice(error, resets, limits.goNotices())
+    if (go) return { ...go, key: shortcut() ?? "/models" }
     if (error.type === "provider.go-limit")
       return {
         title: `OpenCode Go ${[goLimitName(error), "usage limit reached"].filter(Boolean).join(" ")}`,
@@ -316,8 +324,56 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
   })
 }
 
+/**
+ * With `go_notices`, a Go refusal or usage limit says what happened, when Go comes back, and links the steps OpenCode
+ * Console offers in its metadata. Without an offered step it is left to the notice or error line shown before.
+ */
+function goNotice(error: NonNullable<SessionMessageAssistant["error"]>, resets: string, enabled: boolean) {
+  if (!enabled) return
+  if (error.type !== "provider.go-limit" && error.type !== "provider.go-access") return
+  const refusal = GoRefusal.decode(error.response?.body)
+  if (!refusal) return
+  const links = [refusal.action, refusal.secondary].flatMap((action) =>
+    action ? [{ label: `${goActionLabel(action.kind)}:`, href: action.url }] : [],
+  )
+  if (error.type === "provider.go-limit") {
+    const title = `OpenCode Go ${[goWindowName(refusal.limitName), "limit reached"].filter(Boolean).join(" ")}`
+    if (links.length > 0) return { title, body: `${resets}Switch to a free model with`, links }
+    if (refusal.product !== "go-teams") return
+    return {
+      title,
+      body: `${resets}An owner or admin can turn on Extra Usage. Switch to a free model with`,
+      links,
+    }
+  }
+  if (links.length === 0) return
+  const body = (text: string) => ({ body: `${text} Switch to a free model with`, links })
+  if (refusal.reason === "ended")
+    return { title: "OpenCode Go has ended", ...body("Your sessions and settings are unchanged.") }
+  if (refusal.reason === "paused")
+    return refusal.resumesAt === undefined
+      ? { title: "OpenCode Go is paused", ...body("It resumes on its own at the end of the pause.") }
+      : { title: `OpenCode Go is paused until ${formatDay(refusal.resumesAt)}`, ...body("It resumes on its own then.") }
+  if (refusal.reason === "lapsed")
+    return {
+      title: "OpenCode Go is waiting for its renewal",
+      ...body(
+        refusal.action?.kind === "pay"
+          ? "Go comes back as soon as next month is paid."
+          : "Go comes back once the payment method is updated.",
+      ),
+    }
+  return undefined
+}
+
 export function UsageLimitNotice(props: {
-  notice: { title: string; body: string; key?: string; link?: { label: string; href: string } }
+  notice: {
+    title: string
+    body: string
+    key?: string
+    link?: { label: string; href: string }
+    links?: ReadonlyArray<{ label: string; href: string }>
+  }
 }) {
   const theme = useTheme()
   return (
@@ -351,6 +407,20 @@ export function UsageLimitNotice(props: {
             <Link href={link().href} fg={theme.text.base} />
           </box>
         )}
+      </Show>
+      <Show when={props.notice.links?.length}>
+        <box paddingTop={1}>
+          <For each={props.notice.links}>
+            {(link) => (
+              <>
+                <text fg={theme.text.muted} wrapMode="word">
+                  {link.label}
+                </text>
+                <Link href={link.href} fg={theme.text.base} />
+              </>
+            )}
+          </For>
+        </box>
       </Show>
     </box>
   )
