@@ -346,3 +346,15 @@ it.live(
     }),
   20_000,
 )
+
+it.live(
+  "rejects semicolon matrix-parameter ticket smuggling on client-mcp without credentials",
+  () =>
+    Effect.gen(function* () {
+      const server = yield* serve()
+      const smuggled = `${server.base}/api/experimental/client-mcp;location%5Bdirectory%5D=${encodeURIComponent(server.directory)}&name=tui&a=?ticket=1`
+      const response = yield* Effect.promise(() => fetch(smuggled))
+      expect(response.status).toBe(401)
+    }),
+  20_000,
+)

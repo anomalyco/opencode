@@ -1,3 +1,4 @@
+import { FileAccess } from "@opencode/core/file-access"
 import { Shell } from "@opencode/core/shell"
 import { Location } from "@opencode/core/location"
 import { Effect } from "effect"
@@ -21,12 +22,15 @@ export const ShellHandler = HttpApiBuilder.group(Api, "server.shell", (handlers)
         Effect.fnUntraced(function* (ctx) {
           const shell = yield* Shell.Service
           const location = yield* Location.Service
+          const access = yield* FileAccess.Service
+          const cwd = ctx.payload.cwd || location.directory
           return yield* response(
-            shell
-              .create({ ...ctx.payload, cwd: ctx.payload.cwd || location.directory })
-              .pipe(
-                Effect.mapError((error) => new ServiceUnavailableError({ message: error.message, service: "shell" })),
+            access.resolve({ path: cwd, kind: "directory" }).pipe(
+              Effect.flatMap((target) =>
+                shell.create({ ...ctx.payload, cwd: target.absolute, environment: target.environment }),
               ),
+              Effect.mapError((error) => new ServiceUnavailableError({ message: error.message, service: "shell" })),
+            ),
           )
         }),
       )
