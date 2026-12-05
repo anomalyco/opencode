@@ -1,26 +1,26 @@
 {
-  "generated_at": "2026-12-05",
+  "generated_at": "2026-12-06",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "5b2875caf8c39163786e06fdcbad434b052fed55",
+  "upstream_head": "4ce9196f15320242a415fab27867698c687e9ec8",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "6aa9fa553f",
-  "post_1114_commit_count": 1371,
-  "post_1114_in_ledger": 468,
-  "post_1114_skipped": 903,
+  "rune_desktop_head": "7c2c22d71e",
+  "post_1114_commit_count": 1384,
+  "post_1114_in_ledger": 469,
+  "post_1114_skipped": 915,
   "post_1114_skipped_breakdown": {
-    "test-only": 60,
+    "test-only": 61,
     "ci-bench-deps": 47,
-    "docs-site-data": 133,
+    "docs-site-data": 135,
     "tui-only": 48,
-    "cli-acp-only": 53,
-    "server-core-ai-codemode-internal": 562
+    "cli-acp-only": 59,
+    "server-core-ai-codemode-internal": 565
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 489,
+  "total_ledger_rows": 490,
   "status_counts": {
-    "have it": 363,
+    "have it": 364,
     "not applicable": 124,
     "differs on purpose": 1,
     "partly": 1,
@@ -12791,6 +12791,47 @@
         "crates/session-view/src/images/mod.rs"
       ],
       "status_evidence": "PR #2481 (dev 6aa9fa553f) adds GalleryItem::{Attachment, Markdown}, GalleryStrip, and reply_strip() collecting Markdown and tool-result images across one assistant turn in timeline order, moves HELD with Viewing.id on step, and ignores Shift+Arrow or arrows while zoomed (zoom.owns_escape()).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-469",
+      "window": "post-1120",
+      "pr": 68157,
+      "sha": "d257125e95",
+      "title": "feat(app): support @mentioning attached prompt media",
+      "merged": "2026-12-05",
+      "packages": [
+        "app",
+        "session-ui",
+        "ui",
+        "core"
+      ],
+      "main_files": [
+        "packages/app/src/composer/attachments/attachments.ts",
+        "packages/app/src/composer/prompt-parts.ts",
+        "packages/app/src/composer/editor/editor.tsx",
+        "packages/app/src/composer/editor/interaction.ts",
+        "packages/app/src/composer/request.ts",
+        "packages/session-ui/src/components/message-file.ts"
+      ],
+      "summary": "Supports @-mentioning attached prompt images, PDFs, and path-referenced files inline in the composer, with auto-mention on pasted images, Alt+Click on attachment chips, popover highlight/dim sync, pill demotion on removal, wire serialization/deduplication, and queued edit round-tripping.",
+      "size": "L",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/prompt.rs",
+        "crates/opencode-kit/src/mention.rs",
+        "crates/opencode-kit/src/model/attachment.rs",
+        "crates/opencode-kit/src/client/rewrite.rs",
+        "features/mentions/src/attachment.rs",
+        "features/mentions/src/index.rs",
+        "features/mentions/src/list.rs",
+        "features/mentions/src/wire.rs",
+        "crates/session-view/src/composer/attachments.rs",
+        "apps/desktop/src/shell/view/composer.rs"
+      ],
+      "status_evidence": "PR #2514 (dev 7c2c22d71e) adds Attachment mention wire/parsing/deduplication in opencode-kit, Attached section + thumbnail leads + unique label/insertion/demotion helpers in features/mentions, focus ring/dim + Alt+Click + pasted-image auto-mention in session-view/desktop composer, and queued edit pill round-tripping.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
