@@ -285,7 +285,7 @@ effect: (ctx) =>
   }),
 ```
 
-Схема: [`Agent.Info`](/api#schema-Agent.Info).
+Схема: [`Agent.Info`](/build/api#schema-Agent.Info).
 
 ```ts
 interface AgentEditor {
@@ -363,7 +363,7 @@ yield* ctx.provider.transform((editor) => {
 })
 ```
 
-Схеми: [`Provider.Info`](/api#schema-Provider.Info), [`Model.Info`](/api#schema-Model.Info).
+Схеми: [`Provider.Info`](/build/api#schema-Provider.Info), [`Model.Info`](/build/api#schema-Model.Info).
 
 ```ts
 interface ProviderRecord {
@@ -442,7 +442,7 @@ effect: (ctx) =>
   }),
 ```
 
-Схема: [`Model.Info`](/api#schema-Model.Info).
+Схема: [`Model.Info`](/build/api#schema-Model.Info).
 
 ```ts
 interface ModelEditor {
@@ -503,8 +503,8 @@ effect: (ctx) =>
   }),
 ```
 
-Схеми: [`Command.Info`](/api#schema-Command.Info),
-[`Session.Inbox.Delivery`](/api#schema-Session.Inbox.Delivery).
+Схеми: [`Command.Info`](/build/api#schema-Command.Info),
+[`Session.Inbox.Delivery`](/build/api#schema-Session.Inbox.Delivery).
 
 ```ts
 interface CommandInvocation {
@@ -601,8 +601,8 @@ effect: (ctx) =>
   }),
 ```
 
-Схеми: [`Integration.Info`](/api#schema-Integration.Info), [`Integration.Method`](/api#schema-Integration.Method),
-[`Connection.Info`](/api#schema-Connection.Info), [`Form.Answer`](/api#schema-Form.Answer).
+Схеми: [`Integration.Info`](/build/api#schema-Integration.Info), [`Integration.Method`](/build/api#schema-Integration.Method),
+[`Connection.Info`](/build/api#schema-Connection.Info), [`Form.Answer`](/build/api#schema-Form.Answer).
 
 ```ts
 type IntegrationOAuthAuthorization = {
@@ -689,8 +689,8 @@ effect: (ctx) =>
   }),
 ```
 
-Схеми: [`Mcp.Server`](/api#schema-Mcp.Server), [`Mcp.LocalConfigEncoded`](/api#schema-Mcp.LocalConfigEncoded),
-[`Mcp.RemoteConfigEncoded`](/api#schema-Mcp.RemoteConfigEncoded).
+Схеми: [`Mcp.Server`](/build/api#schema-Mcp.Server), [`Mcp.LocalConfigEncoded`](/build/api#schema-Mcp.LocalConfigEncoded),
+[`Mcp.RemoteConfigEncoded`](/build/api#schema-Mcp.RemoteConfigEncoded).
 
 ```ts
 interface MCPEditor {
@@ -734,7 +734,7 @@ effect: (ctx) =>
   }),
 ```
 
-Схеми: [`Plugin.Info`](/api#schema-Plugin.Info), [`Plugin.Source`](/api#schema-Plugin.Source).
+Схеми: [`Plugin.Info`](/build/api#schema-Plugin.Info), [`Plugin.Source`](/build/api#schema-Plugin.Source).
 
 ```ts
 interface PluginApi<E = never> {
@@ -776,8 +776,8 @@ effect: (ctx) =>
   }),
 ```
 
-Схеми: [`Reference.Info`](/api#schema-Reference.Info), [`Reference.LocalSource`](/api#schema-Reference.LocalSource),
-[`Reference.GitSource`](/api#schema-Reference.GitSource).
+Схеми: [`Reference.Info`](/build/api#schema-Reference.Info), [`Reference.LocalSource`](/build/api#schema-Reference.LocalSource),
+[`Reference.GitSource`](/build/api#schema-Reference.GitSource).
 
 ```ts
 interface ReferenceEditor {
@@ -881,10 +881,10 @@ effect: (ctx) =>
   }),
 ```
 
-Схеми: [`Session.Info`](/api#schema-Session.Info), [`Model.Ref`](/api#schema-Model.Ref),
-[`Session.Inbox.User`](/api#schema-Session.Inbox.User),
-[`Session.Inbox.Synthetic`](/api#schema-Session.Inbox.Synthetic),
-[`InstructionEntry.Info`](/api#schema-InstructionEntry.Info).
+Схеми: [`Session.Info`](/build/api#schema-Session.Info), [`Model.Ref`](/build/api#schema-Model.Ref),
+[`Session.Inbox.User`](/build/api#schema-Session.Inbox.User),
+[`Session.Inbox.Synthetic`](/build/api#schema-Session.Inbox.Synthetic),
+[`InstructionEntry.Info`](/build/api#schema-InstructionEntry.Info).
 
 ```ts
 type SessionDomain = Pick<
@@ -945,7 +945,7 @@ effect: (ctx) =>
   }),
 ```
 
-Схема: [`Skill.Info`](/api#schema-Skill.Info).
+Схема: [`Skill.Info`](/build/api#schema-Skill.Info).
 
 ```ts
 interface SkillEditor {
@@ -1071,8 +1071,8 @@ yield* ctx.tool.transform((editor) => {
 визначення чи виконавці, які вже захопив наявний запит. Виконавці, що замикаються на змінні дані плагіна, все одно
 бачать ці дані; захопіть значення всередині перетворення, якщо воно має лишатися прив'язаним до того визначення.
 
-Схеми: [`Tool.Content`](/api#schema-Tool.Content), [`Tool.TextContent`](/api#schema-Tool.TextContent),
-[`Tool.FileContent`](/api#schema-Tool.FileContent).
+Схеми: [`Tool.Content`](/build/api#schema-Tool.Content), [`Tool.TextContent`](/build/api#schema-Tool.TextContent),
+[`Tool.FileContent`](/build/api#schema-Tool.FileContent).
 
 ```ts
 interface ToolEditor {
@@ -1141,8 +1141,8 @@ effect: (ctx) =>
 викликом, а потім повторно виявляє проєкт. Нові формати репозиторіїв усе ще потребують підтримки виявлення поза цим
 зворотним викликом.
 
-Схеми: [`Vcs.Info`](/api#schema-Vcs.Info), [`Vcs.FileStatus`](/api#schema-Vcs.FileStatus),
-[`FileDiff.Info`](/api#schema-FileDiff.Info).
+Схеми: [`Vcs.Info`](/build/api#schema-Vcs.Info), [`Vcs.FileStatus`](/build/api#schema-Vcs.FileStatus),
+[`FileDiff.Info`](/build/api#schema-FileDiff.Info).
 
 ```ts
 interface VcsEditor {
@@ -1198,8 +1198,8 @@ effect: (ctx) =>
   }),
 ```
 
-Схеми: [`WebSearch.Provider`](/api#schema-WebSearch.Provider),
-[`WebSearch.Result`](/api#schema-WebSearch.Result).
+Схеми: [`WebSearch.Provider`](/build/api#schema-WebSearch.Provider),
+[`WebSearch.Result`](/build/api#schema-WebSearch.Result).
 
 ```ts
 interface WebSearchDefinition {
@@ -1253,7 +1253,7 @@ effect: (ctx) =>
   }),
 ```
 
-Схема: [`V2EventEncoded`](/api#schema-V2EventEncoded).
+Схема: [`V2EventEncoded`](/build/api#schema-V2EventEncoded).
 
 ```ts
 type EventType = Exclude<OpenCodeEvent["type"], "server.connected">
