@@ -6,8 +6,6 @@ import { AntigravitySession } from "./antigravity/session.js"
 import { AntigravityProvider } from "./provider.js"
 import { AntigravitySessionHooks } from "./session-hooks.js"
 import { Environment } from "../../../environment/index.js"
-import { EnvironmentUnavailable } from "../../../environment/unavailable.js"
-import { Location } from "../../../location.js"
 import { which } from "../../../util/which.js"
 import type { PluginInternal } from "../../internal.js"
 
@@ -18,9 +16,7 @@ export const make = define({
   effect: Effect.fn("Antigravity.Plugin")(function* (ctx) {
     // The Antigravity CLI runs locally, so skip it where opencode cannot start local programs.
     const environment = yield* Effect.serviceOption(Environment.Service)
-    const location = yield* Effect.serviceOption(Location.Service)
-    if (Option.isSome(location) && location.value.workspaceID !== undefined) return
-    if (Option.isSome(environment) && environment.value.spawner === EnvironmentUnavailable.spawner) return
+    if (Option.isSome(environment) && !environment.value.local) return
 
     const context = yield* Effect.context<never>()
     const run = Effect.runPromiseWith(context)
