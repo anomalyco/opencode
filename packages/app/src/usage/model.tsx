@@ -20,8 +20,10 @@ export function createUsageLimits(input: {
   const location = useWorkspaceLocation()
   const limits = () => data.location.usage.limits(location().ref)
   const load = () => void data.location.usage.sync(location().ref).catch(() => undefined)
+
   const goUsage = (model: LimitedModel) =>
     model.provider.id === "opencode-go" && data.location.flag("go_usage", location().ref)
+
   createEffect(() => {
     const model = input.model()
 
@@ -40,6 +42,7 @@ export function createUsageLimits(input: {
     /** The Go allowance beside an OpenCode Go model, while the `go_usage` flag is on. */
     go: () => {
       const model = input.model()
+
       return model && goUsage(model) ? limits()?.go : undefined
     },
   }

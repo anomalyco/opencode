@@ -36,7 +36,7 @@ it.live("reports full_codemode on by default in dev builds", () =>
     expect(result.status).toBe(200)
     expect(result.body).toEqual({
       location: expect.objectContaining({ directory: result.project }),
-      data: { full_codemode: true },
+      data: { full_codemode: true, go_usage: true },
     })
   }),
 )
@@ -44,7 +44,7 @@ it.live("reports full_codemode on by default in dev builds", () =>
 it.live("reports full_codemode off by default in releases", () =>
   Effect.gen(function* () {
     const result = yield* request({ channel: "latest" })
-    expect(result.body.data).toEqual({ full_codemode: false })
+    expect(result.body.data).toEqual({ full_codemode: false, go_usage: false })
   }),
 )
 
@@ -52,8 +52,8 @@ it.live("follows the project's opencode.json", () =>
   Effect.gen(function* () {
     const on = yield* request({ channel: "latest", project: { experimental: { full_codemode: true } } })
     const off = yield* request({ channel: "dev", project: { experimental: { full_codemode: false } } })
-    expect(on.body.data).toEqual({ full_codemode: true })
-    expect(off.body.data).toEqual({ full_codemode: false })
+    expect(on.body.data).toEqual({ full_codemode: true, go_usage: false })
+    expect(off.body.data).toEqual({ full_codemode: false, go_usage: true })
   }),
 )
 
@@ -65,14 +65,25 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       project: { experimental: { full_codemode: false } },
     })
     const off = yield* request({ channel: "dev", overrides: "-full_codemode" })
-    expect(on.body.data).toEqual({ full_codemode: true })
-    expect(off.body.data).toEqual({ full_codemode: false })
+    expect(on.body.data).toEqual({ full_codemode: true, go_usage: false })
+    expect(off.body.data).toEqual({ full_codemode: false, go_usage: true })
   }),
 )
 
 it.live("only reports allowlisted flags", () =>
   Effect.gen(function* () {
     const result = yield* request({ channel: "dev", overrides: "all" })
-    expect(Object.keys(result.body.data)).toEqual(["full_codemode"])
+    expect(Object.keys(result.body.data)).toEqual(["full_codemode", "go_usage"])
+  }),
+)
+
+it.live("keeps go_usage off in releases whatever OPENCODE_FLAGS or config say", () =>
+  Effect.gen(function* () {
+    const result = yield* request({
+      channel: "latest",
+      overrides: "go_usage",
+      project: { experimental: { go_usage: true } },
+    })
+    expect(result.body.data).toEqual({ full_codemode: false, go_usage: false })
   }),
 )
