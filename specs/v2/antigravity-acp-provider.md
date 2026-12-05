@@ -183,7 +183,8 @@ live in opencode's database, so an opencode restart can restore the same ACP ses
 - One ACP child process per opencode session. Different sessions run independently.
 - The process is closed after 10 idle minutes and after a turn failure or interrupt; the
   next turn restores or rebuilds as above.
-- Setup has a 60 second cap and compaction has a 15 minute cap; interactive turns have
+- Each connection or model-selection attempt has a 60 second cap, including on retry.
+  Compaction has a 15 minute total cap; interactive turns have
   no wall-clock cap (bounded by user cancellation and child-process exit).
 - Deleting a session removes its KV mapping and closes its live peer.
 

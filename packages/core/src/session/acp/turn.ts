@@ -21,6 +21,7 @@ import type { SessionSchema } from "../schema.js"
 import { KV } from "../../kv.js"
 import { SessionStore } from "../store.js"
 import { connect } from "#acp-connection"
+import { orderedWrites } from "./writes.js"
 import { checkpoint, content, fingerprint } from "./history.js"
 import { Mapping, mappingKey } from "./mapping.js"
 import { cancelled, output } from "./output.js"
@@ -154,9 +155,10 @@ export const make = Effect.gen(function* () {
   >()
   const remove = async (id: string, owner = sessions.get(id)) => {
     if (!owner) return
-    if (sessions.get(id) === owner) sessions.delete(id)
+    owner.closed = true
     clearTimeout(owner.idle)
     await owner.peer.close()
+    if (sessions.get(id) === owner) sessions.delete(id)
   }
   yield* Effect.addFinalizer(() => Effect.promise(() => Promise.all([...sessions.keys()].map((id) => remove(id)))))
   yield* bus.subscribe(SessionEvent.Deleted).pipe(
@@ -192,11 +194,8 @@ export const make = Effect.gen(function* () {
               }),
             )
         : undefined
-    let writes = Promise.resolve()
-    const enqueue = (effect: Effect.Effect<unknown>) => {
-      writes = writes.then(() => runEffect(effect)).then(() => {})
-      void writes.catch(() => {})
-    }
+    const writes = orderedWrites()
+    const enqueue = (effect: Effect.Effect<unknown>) => writes.enqueue(() => runEffect(effect))
     let task:
       | Promise<{ peer: Peer; response: Awaited<ReturnType<Peer["prompt"]>>; usageUpdate?: UsageSnapshot }>
       | undefined
@@ -213,7 +212,7 @@ export const make = Effect.gen(function* () {
             try: (interrupt) => {
               // Interactive ACP turns run multi-step tool loops and wait on user permissions, so they have
               // no wall-clock cap; user cancellation and child-process exit remain the terminal bounds.
-              const signal = interrupt
+              const signal = AbortSignal.any([interrupt, writes.signal])
               task = (async () => {
                 if (!input.modelID) throw new Error(input.unavailable ?? "ACP model could not be resolved")
                 const modelID = input.modelID
@@ -313,7 +312,7 @@ export const make = Effect.gen(function* () {
                 const turn = output(
                   (event) => enqueue(publisher.publish(event)),
                   async (request, id, signal) => {
-                    await writes
+                    await writes.drain()
                     return runEffect(
                       authorize(
                         request.toolCall,
@@ -397,7 +396,7 @@ export const make = Effect.gen(function* () {
                   signal.throwIfAborted()
                   if (response.stopReason === "cancelled") throw new Error("ACP agent cancelled the turn")
                   turn.end()
-                  await writes
+                  await writes.drain()
                   return { peer, response, usageUpdate }
                 } finally {
                   stopListening()
@@ -411,7 +410,10 @@ export const make = Effect.gen(function* () {
                   ).unref()
                 }
               })()
-              return task
+              return task.catch((cause) => {
+                writes.signal.throwIfAborted()
+                throw cause
+              })
             },
             catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
           }),
@@ -421,7 +423,7 @@ export const make = Effect.gen(function* () {
           yield* Effect.promise(async () => {
             await task?.catch(() => {})
             await remove(input.sessionID)
-            await writes.catch(() => {})
+            await writes.drain().catch(() => {})
           })
         }
         yield* publisher.flush()
@@ -517,11 +519,8 @@ export const make = Effect.gen(function* () {
     const saved = checkpoint(input.history, input.model, input.cwd, input.sessionID, Option.getOrUndefined(mapping))
     const context = yield* Effect.context<never>()
     const runEffect = Effect.runPromiseWith(context)
-    let writes = Promise.resolve()
-    const enqueue = (effect: Effect.Effect<unknown>) => {
-      writes = writes.then(() => runEffect(effect)).then(() => {})
-      void writes.catch(() => {})
-    }
+    const writes = orderedWrites()
+    const enqueue = (effect: Effect.Effect<unknown>) => writes.enqueue(() => runEffect(effect))
     const hasPrevious = input.history.some((message) => message.type === "compaction" && message.status === "completed")
     const instruction = `${buildPrompt(hasPrevious, false, false)}\n\nDo not invoke any tools or modify any files. Output only the summary.`
     let task: Promise<{ text: string; response: Awaited<ReturnType<Peer["prompt"]>> }> | undefined
@@ -532,7 +531,7 @@ export const make = Effect.gen(function* () {
         const result = yield* restore(
           Effect.tryPromise({
             try: (interrupt) => {
-              const signal = AbortSignal.any([interrupt, AbortSignal.timeout(COMPACT_MS)])
+              const signal = AbortSignal.any([interrupt, writes.signal])
               task = (async () => {
                 if (!input.modelID) throw new Error(input.unavailable ?? "ACP model could not be resolved")
                 const modelID = input.modelID
@@ -631,12 +630,11 @@ export const make = Effect.gen(function* () {
                   const priorBlocks = content(input.history.slice(offset), [], input.model, false).blocks
                   // A failed request may already have run tools, even if the agent never streamed text.
                   const response = await peer.prompt([...priorBlocks, { type: "text", text: instruction }])
-                  if (signal.aborted && signal.reason instanceof Error && signal.reason.name === "TimeoutError")
-                    throw new Error("ACP compaction timed out", { cause: signal.reason })
                   signal.throwIfAborted()
                   if (response.stopReason !== "end_turn")
                     throw new Error(`ACP compaction did not complete (${response.stopReason})`)
-                  await writes
+                  await writes.drain()
+                  signal.throwIfAborted()
                   if (!summary.trim()) throw new Error("ACP compaction returned an empty summary")
                   return { text: summary.trim(), response }
                 } finally {
@@ -644,15 +642,20 @@ export const make = Effect.gen(function* () {
                   owner.client.sessionUpdate = () => {}
                 }
               })()
-              return task
+              return task.catch((cause) => {
+                writes.signal.throwIfAborted()
+                throw cause
+              })
             },
             catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
-          }),
+          }).pipe(
+            Effect.timeoutOrElse({ duration: COMPACT_MS, orElse: () => Effect.fail("ACP compaction timed out") }),
+          ),
         ).pipe(Effect.exit)
         yield* Effect.promise(async () => {
           await task?.catch(() => {})
           await remove(input.sessionID)
-          await writes.catch(() => {})
+          await writes.drain().catch(() => {})
         })
         if (Exit.isFailure(result)) {
           if (Exit.hasInterrupts(result)) {
