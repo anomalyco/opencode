@@ -294,7 +294,8 @@ function DesktopEffects(props: { api: ElectronAPI; os: "macos" | "windows" | "li
   createEffect(() => {
     theme.themeId()
     theme.mode()
-    const background = getComputedStyle(document.documentElement).getPropertyValue("--background-base").trim()
+    // The colour the page paints behind everything, so the next start's native window and page match.
+    const background = getComputedStyle(document.documentElement).backgroundColor
 
     if (background) void props.api.setBackgroundColor(background)
   })
