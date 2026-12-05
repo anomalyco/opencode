@@ -1,7 +1,7 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
-import { Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import { Deferred, Effect, Exit, Option, Schema } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
@@ -12,9 +12,8 @@ import { Provider } from "../../provider.js"
 import { SessionAffinity } from "../../session/affinity.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredSettings } from "./configured.js"
-import { storedCredential } from "./credential-settings.js"
+import { OpenAISelection } from "./openai-selection.js"
 import { OpenAISubscriptionModels } from "./openai-subscription-models.js"
-import { ProviderRefresh } from "./refresh.js"
 
 const clientID = "app_EMoamEEZ73f0CkXaXp7hrann"
 const issuer = "https://auth.openai.com"
@@ -243,36 +242,23 @@ const headless = (app: App.Info) =>
 export const OpenAIPlugin = define({
   id: "opencode.provider.openai",
   effect: Effect.fn(function* (ctx) {
-    const loading = Semaphore.makeUnsafe(1)
-    let chatgpt: Credential.OAuth | undefined
-
-    const load = Effect.fn("OpenAIPlugin.load")(function* () {
-      const { credential } = yield* storedCredential(ctx, "openai")
-      const previous = chatgpt
-      chatgpt =
-        credential?.type === "oauth" &&
-        (credential.methodID === browserMethodID || credential.methodID === headlessMethodID)
-          ? credential
-          : undefined
-      return (
-        (previous === undefined) !== (chatgpt === undefined) ||
-        previous?.metadata?.accountID !== chatgpt?.metadata?.accountID
-      )
-    })
+    const selection = yield* OpenAISelection.Service
+    yield* selection.refresh
+    const current = () => selection.current()?.codex
 
     yield* ctx.integration.transform((editor) => {
       editor.method.update(browser(ctx.app))
       editor.method.update(headless(ctx.app))
     })
-    yield* load()
     // Temporary: the Codex list from models.dev, see openai-subscription-models.ts.
     const plan = yield* OpenAISubscriptionModels.track("openai-codex", ctx.provider.reload())
     // Config applies after provider plugins, so read it here: a custom baseURL may not decode zstd.
     const configured = yield* configuredSettings(Provider.ID.openai)
     yield* ctx.provider.transform((providers) => {
+      const chatgpt = current()
       const item = providers.get(Provider.ID.openai)
       if (!item) return
-      const account = chatgpt?.metadata?.accountID
+      const account = chatgpt?.accountID
       providers.update(item.provider.id, (provider) => {
         provider.settings = Provider.mergeOverlay(provider.settings, {
           transport: provider.settings?.transport ?? "websocket",
@@ -289,6 +275,7 @@ export const OpenAIPlugin = define({
       })
     })
     yield* ctx.model.transform((models) => {
+      const chatgpt = current()
       for (const model of models.list(Provider.ID.openai)) {
         // ChatGPT-plan tokens only authorize codex-eligible models, and the
         // subscription covers usage, so hide the rest and zero the cost.
@@ -324,7 +311,7 @@ export const OpenAIPlugin = define({
       "model.request",
       (evt) =>
         Effect.gen(function* () {
-          if (!chatgpt) return
+          if (!current()) return
           if (evt.baseURL && URL.canParse(evt.baseURL) && new URL(evt.baseURL).origin === "https://api.openai.com")
             evt.baseURL = codexBaseURL
           const session = yield* ctx.session
@@ -343,10 +330,6 @@ export const OpenAIPlugin = define({
       })
     for (const name of ["context", "compaction"] as const)
       yield* ctx.session.hook(name, omitOutputLimit, { providerID: Provider.ID.openai })
-    yield* ProviderRefresh.onSwitch(
-      "openai",
-      loading.withPermit(ProviderRefresh.reloadIfChanged(load(), ctx.provider.reload())),
-    )
   }),
 } satisfies PluginInternal.InternalPlugin)
 

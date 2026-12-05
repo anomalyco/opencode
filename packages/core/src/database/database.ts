@@ -16,6 +16,7 @@ type DatabaseShape = Effect.Success<typeof makeDatabase>
 
 export interface Interface {
   db: DatabaseShape
+  readonly fileBacked?: true
 }
 
 export const Options = Schema.Struct({
@@ -32,13 +33,14 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/st
 // cross-object I/O.
 // Only a database file the user opens imports their legacy auth.json; in-memory and injected databases belong to
 // embedders and tests, which must not pick up the user's credentials.
-const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, legacyCredentials = false) =>
+const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, fileBacked = false) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
       const db = yield* makeDatabase
+      const durableObject = EffectDrizzleSqlite.managesTransactionsNatively(db.$client)
       // Durable Object SQLite rejects tuning pragmas and `PRAGMA foreign_keys` (which it enforces by default).
-      if (!EffectDrizzleSqlite.managesTransactionsNatively(db.$client)) {
+      if (!durableObject) {
         yield* db.run("PRAGMA journal_mode = WAL")
         yield* db.run("PRAGMA synchronous = NORMAL")
         yield* db.run("PRAGMA busy_timeout = 5000")
@@ -46,9 +48,9 @@ const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, legacyCredentia
         yield* db.run("PRAGMA foreign_keys = ON")
       }
       const semaphore = yield* lock
-      yield* semaphore.withPermit(DatabaseMigration.apply(db, { legacyCredentials }))
+      yield* semaphore.withPermit(DatabaseMigration.apply(db, { legacyCredentials: fileBacked }))
 
-      return { db }
+      return { db, ...(fileBacked && !durableObject ? { fileBacked: true as const } : {}) }
     }).pipe(Effect.orDie),
   )
 

@@ -345,6 +345,8 @@ export interface Snapshot {
 }
 
 export interface Interface extends State.Transformable<Editor> {
+  /** Apply changed inputs and invalidate their catalog in the same synchronous step, before notifying readers. */
+  readonly reload: (apply?: () => void) => Effect.Effect<void>
   readonly get: (providerID: ID) => Effect.Effect<Info | undefined>
   readonly all: () => Effect.Effect<readonly Info[]>
   readonly available: () => Effect.Effect<readonly Info[]>
@@ -528,7 +530,13 @@ const layer = Layer.effect(
     )
     return Service.of({
       transform: state.transform,
-      reload: state.reload,
+      reload: (apply) =>
+        apply
+          ? Effect.sync(() => {
+              apply()
+              state.invalidate()
+            }).pipe(Effect.andThen(state.reload()))
+          : state.reload(),
       get: Effect.fn("Provider.get")((id) => Effect.sync(() => freeze(state.get().get(id)?.provider, true))),
       all: Effect.fn("Provider.all")(() =>
         Effect.sync(() => Array.from(state.get().values(), (record) => freeze(record.provider, true))),

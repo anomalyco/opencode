@@ -33,6 +33,7 @@ import { Npm } from "@opencode/util/npm"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Provider } from "@opencode/core/provider"
+import { OpenAISelection } from "@opencode/core/plugin/provider/openai-selection"
 import { PushList } from "@opencode/core/push/list"
 import { PushSender } from "@opencode/core/push/sender"
 import { Session } from "@opencode/core/session"
@@ -136,6 +137,7 @@ export const makePluginTestLayer = (
       Automation.node,
       BlobStore.node,
       Provider.node,
+      OpenAISelection.node,
       Model.node,
       ModelsDev.node,
       Command.node,

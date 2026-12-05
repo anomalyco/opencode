@@ -11,7 +11,9 @@ import { WebSearch } from "../../websearch.js"
 import { ConfigIntegration } from "../integration.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
 
-export const Plugin = define({
+export const make = (
+  providerAccount: (integrationID: string, stored: string | undefined) => string | undefined = (_, stored) => stored,
+) => define({
   id: "opencode.config.policy",
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
@@ -45,11 +47,11 @@ export const Plugin = define({
       ),
       Effect.forkScoped({ startImmediately: true }),
     )
-    const integrationDenied = (statements: ReturnType<typeof policies>, integrationID: string) =>
+    const integrationDenied = (statements: ReturnType<typeof policies>, integrationID: string, account?: string) =>
       ManagedPolicy.decision(
         statements,
         "integration.use",
-        ManagedPolicy.integrationResource(integrationID, current.accounts.get(integrationID)),
+        ManagedPolicy.integrationResource(integrationID, account),
       ) === "deny"
     const runSync = Effect.runSyncWith(yield* Effect.context())
     yield* ctx.provider.transform((providers) => {
@@ -58,12 +60,10 @@ export const Plugin = define({
       const suppliers = ConfigIntegration.suppliers(loaded.entries)
       const denied: string[] = []
       for (const record of providers.list()) {
+        const integrationID = suppliers.get(record.provider.id) ?? record.provider.integrationID ?? record.provider.id
         const provider =
           ManagedPolicy.decision(statements, "provider.use", record.provider.id) === "deny" ||
-          integrationDenied(
-            statements,
-            suppliers.get(record.provider.id) ?? record.provider.integrationID ?? record.provider.id,
-          )
+          integrationDenied(statements, integrationID, providerAccount(integrationID, current.accounts.get(integrationID)))
         if (!provider) continue
         providers.remove(record.provider.id)
         // Skip unconfigured catalog entries; deny-all policies would otherwise log the whole catalog.
@@ -77,7 +77,7 @@ export const Plugin = define({
       for (const provider of editor.list()) {
         if (
           ManagedPolicy.decision(statements, "websearch.use", provider.id) === "deny" ||
-          integrationDenied(statements, provider.id)
+          integrationDenied(statements, provider.id, current.accounts.get(provider.id))
         )
           editor.remove(provider.id)
       }
@@ -96,3 +96,5 @@ export const Plugin = define({
     })
   }),
 })
+
+export const Plugin = make()

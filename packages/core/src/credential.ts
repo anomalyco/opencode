@@ -1,7 +1,7 @@
 export * as Credential from "./credential.js"
 
 import { asc, desc, eq, type SQL } from "drizzle-orm"
-import { Cause, Clock, Context, Duration, Effect, Fiber, Layer, Schema } from "effect"
+import { Cause, Clock, Context, Duration, Effect, Fiber, Layer, PubSub, Schema, Stream } from "effect"
 import { Credential } from "@opencode/schema/credential"
 import { CredentialLegacy } from "@opencode/schema/credential-legacy"
 import { Integration } from "@opencode/schema/integration"
@@ -41,10 +41,12 @@ export class Info extends Schema.Class<Info>("Credential.Info")({
 }) {}
 
 export interface Interface {
+  /** Internal hint that a stored value changed; carries no credential data. */
+  readonly valueChanges?: Stream.Stream<Integration.ID>
   /** Returns every stored credential. */
   readonly all: () => Effect.Effect<Info[]>
-  /** Returns stored credentials belonging to one integration. */
-  readonly list: (integrationID: Integration.ID) => Effect.Effect<Info[]>
+  /** Lists an integration's credentials in selection order, or just its selected row (including the legacy fallback). */
+  readonly list: (integrationID: Integration.ID, options?: { readonly selectedOnly?: boolean }) => Effect.Effect<Info[]>
   /** Returns one stored credential by ID. */
   readonly get: (id: ID) => Effect.Effect<Info | undefined>
   /**
@@ -80,6 +82,8 @@ export interface Interface {
   readonly remove: (id: ID) => Effect.Effect<void>
 }
 
+const activeOrder = [desc(CredentialTable.active), desc(CredentialTable.time_created), desc(CredentialTable.id)] as const
+
 export class Service extends Context.Service<Service, Interface>()("@opencode/Credential") {}
 
 const layer = Layer.effect(
@@ -89,6 +93,8 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const flock = yield* EffectFlock.Service
     const scope = yield* Effect.scope
+    const valueChanges = yield* PubSub.unbounded<Integration.ID>()
+    yield* Effect.addFinalizer(() => PubSub.shutdown(valueChanges))
     const pending = new Map<ID, Fiber.Fiber<OAuth | undefined, unknown>>()
     // Rows written before v2.1 may carry the old key credential shape.
     const decode = Schema.decodeUnknownSync(CredentialLegacy.Value)
@@ -106,21 +112,20 @@ const layer = Layer.effect(
         const credential = stored(row)
         return credential ? [credential] : []
       })
-    const rows = (where?: SQL) =>
-      db
-        .select()
-        .from(CredentialTable)
-        .where(where)
-        .orderBy(asc(CredentialTable.active), asc(CredentialTable.time_created), asc(CredentialTable.id))
-        .all()
-        .pipe(Effect.orDie, Effect.map(storedRows))
+    const rows = (where?: SQL, selectedOnly = false) => {
+      const query = db.select().from(CredentialTable).where(where)
+      return (selectedOnly
+        ? query.orderBy(...activeOrder).limit(1)
+        : query.orderBy(asc(CredentialTable.active), asc(CredentialTable.time_created), asc(CredentialTable.id))
+      ).all().pipe(Effect.orDie, Effect.map(storedRows))
+    }
     type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
     const currentActive = (tx: Transaction, integrationID: Integration.ID) =>
       tx
         .select({ id: CredentialTable.id, active: CredentialTable.active })
         .from(CredentialTable)
         .where(eq(CredentialTable.integration_id, integrationID))
-        .orderBy(desc(CredentialTable.active), desc(CredentialTable.time_created), desc(CredentialTable.id))
+        .orderBy(...activeOrder)
         .get()
     const deactivateAll = (tx: Transaction, integrationID: Integration.ID) =>
       tx.update(CredentialTable).set({ active: false }).where(eq(CredentialTable.integration_id, integrationID)).run()
@@ -157,6 +162,7 @@ const layer = Layer.effect(
       )
 
     const service: Interface = Service.of({
+      valueChanges: Stream.fromPubSub(valueChanges),
       refresh: Effect.fn("Credential.refresh")((id, input) =>
         lock(
           id,
@@ -183,7 +189,9 @@ const layer = Layer.effect(
         ),
       ),
       all: () => rows(),
-      list: Effect.fn("Credential.list")((integrationID) => rows(eq(CredentialTable.integration_id, integrationID))),
+      list: Effect.fn("Credential.list")((integrationID, options) =>
+        rows(eq(CredentialTable.integration_id, integrationID), options?.selectedOnly),
+      ),
       get: Effect.fn("Credential.get")(function* (id) {
         const row = yield* db.select().from(CredentialTable).where(eq(CredentialTable.id, id)).get().pipe(Effect.orDie)
         return row ? stored(row) : undefined
@@ -284,6 +292,7 @@ const layer = Layer.effect(
           yield* Effect.logWarning("credential update skipped", { credentialID: id, reason: "credential_removed" })
           return
         }
+        if (updates.value !== undefined) yield* PubSub.publish(valueChanges, credential.integrationID)
         yield* Effect.logInfo("credential updated", {
           credentialID: id,
           integrationID: credential.integrationID,
