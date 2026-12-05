@@ -76,6 +76,16 @@ export const settings: Setting[] = [
     keywords: ["scroll bar"],
   },
   {
+    title: "Timestamps",
+    category: "Session",
+    path: ["session", "timestamps"],
+    description: "Whether message creation times are shown in the transcript",
+    default: false,
+    values: [false, true],
+    labels: ["off", "on"],
+    keywords: ["time", "clock", "created"],
+  },
+  {
     title: "Scroll on send",
     category: "Session",
     path: ["session", "submit_scroll"],
