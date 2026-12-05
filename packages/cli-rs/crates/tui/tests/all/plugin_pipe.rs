@@ -600,12 +600,11 @@ fn a_plugin_that_throws_fails_alone_with_no_effects() {
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert!(shown[0].starts_with("Plugin failed: example.probe"), "{shown:?}");
     assert!(failed(&pipe, PROBE).is_some_and(|error| error.contains("run-command threw: the probe threw")));
-    // The error shows the message; the log has the stack, down to the plugin's line (dx-fresh).
-    let stderr = pipe.scripts().stderr();
-    assert!(
-        stderr.iter().any(|line| line.trim_start().starts_with("at ") && line.contains("probe/tui.ts:")),
-        "{stderr:?}"
-    );
+    // The error shows the message; the log has the stack, down to the plugin's line (dx-fresh). The JS host writes it
+    // to its standard error, which a thread of its own reads, not to the pipe a settle waits on: it may come after the
+    // settle (flakes-z).
+    let stack = |line: &String| line.trim_start().starts_with("at ") && line.contains("probe/tui.ts:");
+    pipe.until("the log has the plugin's stack", || pipe.scripts().stderr().iter().any(stack));
     pipe.harness.tui.keymap.dispatch("twin.bump", Some("1"));
     pipe.settle();
     assert!(pipe.harness.app.text().contains("twin 2"), "{}", pipe.harness.app.text());
@@ -3163,7 +3162,12 @@ fn new_build_registers_and_fetches(early: bool, notices: usize, manifest_first: 
     if early {
         scripts.hold_answers(true);
     }
-    std::fs::write(plugin.join("tui.ts"), module("two")).unwrap();
+    // A walk of the plugin's directory may still run as the build is saved. One that read the module truncated and
+    // half written would load a build nobody saved, then the saved one, where the row lets one load through (flakes-z).
+    // Written whole beside the directory, the module replaces the old one at once.
+    let saved = log.with_file_name("tui.ts.next");
+    std::fs::write(&saved, module("two")).unwrap();
+    std::fs::rename(&saved, plugin.join("tui.ts")).unwrap();
     opencode_tui::plugins::host::reconcile(&h.tui);
     if early {
         // The loader sets the build up once it read what the load described: that goes on, what follows is held.
