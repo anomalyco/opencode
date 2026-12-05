@@ -35,6 +35,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
 import { SessionRunnerRetry } from "./retry.js"
+import { SessionRunnerModel } from "./model.js"
 import { SessionStep } from "./step.js"
 import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
@@ -264,8 +265,18 @@ const layer = Layer.effect(
       let retryAttempt: number | undefined
       while (true) {
         // Reuse boundary preparation once; retries refresh context without delivering more input.
-        const loaded = initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load)))
-        initial = undefined
+        let loaded: SessionContext.Loaded
+        if (initial) {
+          loaded = initial
+          initial = undefined
+        } else {
+          const selection = yield* prepareContext(sessionID)
+          // Each retry advances through the agent's fallback models; an unavailable fallback keeps the primary.
+          const fallback = SessionRunnerModel.fallback(selection.agent.info, retryAttempt)
+          loaded = yield* (fallback
+            ? context.load(selection, fallback).pipe(Effect.catch(() => context.load(selection)))
+            : context.load(selection))
+        }
         const estimate = SessionCompaction.estimatePrompt(loaded)
         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
