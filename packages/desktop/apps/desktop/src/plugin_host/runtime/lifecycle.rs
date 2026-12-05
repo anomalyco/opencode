@@ -481,21 +481,20 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
         | app.plugins.shared.audio.borrow_mut().poll();
     non_perf_changed |= media_changed;
     changed |= media_changed;
-    let changed_after_images = changed;
     let audio_levels = app.plugins.shared.audio.borrow_mut().take_level_updates();
     let video_changes = app.plugins.shared.videos.borrow_mut().take_changed();
-    changed |= crate::plugin_host::ui::tooltip::poll(app, tx);
-    changed |= crate::plugin_host::native::embeds::poll(app, tx);
+    let mut post_img_changed = crate::plugin_host::ui::tooltip::poll(app, tx);
+    post_img_changed |= crate::plugin_host::native::embeds::poll(app, tx);
     let embed_messages = crate::plugin_host::native::embeds::take_messages(app);
-    changed |= crate::plugin_host::services::timeline::poll(app, tx);
-    changed |= crate::plugin_host::services::composer_state::poll_route(app);
+    post_img_changed |= crate::plugin_host::services::timeline::poll(app, tx);
+    post_img_changed |= crate::plugin_host::services::composer_state::poll_route(app);
     // A flyout row's aim came due: the row under the resting pointer takes over.
     if let Overlay::Popover { flyout, .. } = &app.plugins.overlay
         && let Some((attempt, due)) = flyout.due()
         && now + 1e-9 >= due
     {
         requests::step_flyout(app, None, FlyoutEvent::AimDue { attempt }, tx);
-        changed = true;
+        post_img_changed = true;
     }
     let saves = app.plugins.watcher.as_ref().map(hot::Watcher::take).unwrap_or_default();
     for (i, event) in saves {
@@ -512,9 +511,11 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
                 HotEffect::Swap(prepared) => reload(app, i, Some(*prepared)),
                 HotEffect::Report(e) => console::push(&app.plugins.list[i].manifest.id, LogLevel::Error, &e),
             }
-            changed = true;
+            post_img_changed = true;
         }
     }
+    changed |= post_img_changed;
+    non_perf_changed |= post_img_changed;
     let events = std::mem::take(&mut *app.plugins.events.borrow_mut());
     let mut delivered = false;
     for i in 0..app.plugins.list.len() {
@@ -604,20 +605,24 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
         let Some(script) = p.script() else { continue };
         ran |= cx::enter(app, || script.poll(now, tx));
         delivered |= ran;
-        changed |= half.epoch.get() != before || (!half.owns_redraw && ran);
+        let plugin_changed = half.epoch.get() != before || (!half.owns_redraw && ran);
+        changed |= plugin_changed;
+        non_perf_changed |= plugin_changed;
     }
     requests::carry_out(app, tx);
     let tail_changed = crate::plugin_host::aux_windows::sync_renders(app, tx)
         || entry_epoch != epoch()
-        || delivered
-        || (changed && !changed_after_images);
+        || delivered;
     changed |= tail_changed;
-    if perf_img_candidate && !non_perf_changed && !tail_changed && !asked {
+    let only_perf_self_img = perf_img_candidate && !non_perf_changed && !tail_changed && !asked;
+    if only_perf_self_img {
         crate::shell::perf::note_self_image_decode(app);
     }
     // What a plugin shows lives in its VM, which `Tracked` can't see: a poll that changed what
     // plugins draw marks the host written, so the regions that show plugin surfaces build again.
-    if changed {
+    // Skip the global touch when only `perf` SVG images settled: `note_self_image_decode` bumps
+    // `perf`'s scoped revision (`Dep::Perf`) so unrelated shell regions stay cached.
+    if changed && !only_perf_self_img {
         rune::Tracked::touch(&app.plugins);
     }
     app.plugins.clock.set(now);

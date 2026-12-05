@@ -170,7 +170,10 @@ pub struct WindowPerf {
     /// Owned strictly by the effect executor in lockstep with `CaptureLease::Live`.
     lease: Option<ProcessLease>,
     /// Consumed by the next [`poll`] when `lifecycle::poll` settled exclusively `perf` SVG images.
-    self_image_only: bool,
+    self_image_only: Cell<bool>,
+    /// Monotonic per-window counter bumped when exclusively `perf` SVG images finish decoding so
+    /// `Dep::Perf` refreshes `perf`'s active window slot without touching `app.plugins`.
+    img_rev: Cell<u64>,
     /// Non-`None` strictly inside deterministic headless `--snap` scenes.
     seed_view: Option<SeedView>,
 }
@@ -218,7 +221,7 @@ pub fn install(app: &mut App, handle: WindowHandle) {
 
 fn pause_capture(slot: &mut WindowPerf) {
     let fx = step(&mut slot.state, Event::Hide);
-    slot.self_image_only = false;
+    slot.self_image_only.set(false);
     slot.handle.core.borrow_mut().self_draw = SelfDraw::Normal;
     slot.execute_basic_effects(fx, rune::time::now());
 }
@@ -267,12 +270,14 @@ pub fn note_slot_display(app: &App, next: SlotDisplay) {
 }
 
 /// Notes that `plugin_host::runtime::lifecycle::poll` changed solely because `perf`'s own SVG
-/// image finished decoding.
+/// image finished decoding. Uses `try_untracked` so neither `app.plugins` nor `PERF` invalidates
+/// unrelated shell regions; `img_rev` routes the refresh strictly to `Dep::Perf`.
 pub fn note_self_image_decode(app: &mut App) {
-    let Some(slot) = app.kernel.slots.try_get_mut(&PERF) else {
+    let Some(slot) = app.kernel.slots.try_untracked(&PERF) else {
         return;
     };
-    slot.self_image_only = true;
+    slot.self_image_only.set(true);
+    slot.img_rev.set(slot.img_rev.get().wrapping_add(1));
 }
 
 /// Returns whether the bundled `perf` monitor is currently toggled open in `app`'s window,
@@ -344,30 +349,8 @@ pub fn on_rest(app: &mut App) {
     slot.execute_basic_effects(fx, now);
 }
 
-/// Piggybacked per-window poll (`tick::poll`): reconciles true displayed visibility, feeds plugin
-/// surface cache hit/miss deltas into slot 0, polls shared process memory at `<= 1 Hz`, and
-/// publishes immutable snapshots at `<= 4 Hz` with at most one non-rearming idle settle wake.
-pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
-    let clock = *app.clock;
-    let hits = app.plugins.hits.get();
-    let renders = app.plugins.renders.get();
-    let displayed = is_slot_displayed(app);
-
-    // Fast zero-touch exit when never initialized and panel is not shown.
-    if !displayed {
-        let Some(slot) = app.kernel.slots.try_untracked(&PERF) else {
-            return false;
-        };
-        if matches!(slot.state, PerfState::Hidden { .. } | PerfState::Seeded { .. }) {
-            return false;
-        }
-    }
-
-    let slot = app.kernel.slots.get_or_default(&PERF);
-    if matches!(slot.state, PerfState::Seeded { .. }) {
-        return false;
-    }
-    let self_image_only = std::mem::take(&mut slot.self_image_only);
+fn sample_poll_inputs(slot: &WindowPerf, app_changed: bool) -> (bool, Instant, Capture, u64, u64) {
+    let self_image_only = slot.self_image_only.take();
     let now = rune::time::now();
     let (capture, raw_gen) = {
         let mut core = slot.handle.core.borrow_mut();
@@ -380,6 +363,49 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
         .lease
         .as_ref()
         .map_or(u64::MAX, |lease| process::poll_sample(lease, now));
+    (self_image_only, now, capture, raw_gen, proc_rev)
+}
+
+/// Piggybacked per-window poll (`tick::poll`): reconciles true displayed visibility, feeds plugin
+/// surface cache hit/miss deltas into slot 0, polls shared process memory at `<= 1 Hz`, and
+/// publishes immutable snapshots at `<= 4 Hz` with at most one non-rearming idle settle wake.
+pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
+    let clock = *app.clock;
+    let hits = app.plugins.hits.get();
+    let renders = app.plugins.renders.get();
+    let displayed = is_slot_displayed(app);
+
+    // Fast zero-touch exit: avoid `get_or_default(&PERF)` (`DerefMut`) whenever hidden, seeded,
+    // frozen, or within the 250 ms cooldown window with no pending state transition.
+    let pre = if let Some(slot) = app.kernel.slots.try_untracked(&PERF) {
+        if matches!(slot.state, PerfState::Seeded { .. })
+            || (!displayed && matches!(slot.state, PerfState::Hidden { .. }))
+        {
+            slot.self_image_only.set(false);
+            return false;
+        }
+        let sampled = sample_poll_inputs(slot, app_changed);
+        let (self_image_only, now, capture, raw_gen, proc_rev) = sampled;
+        if !slot.state.needs_poll_step(displayed, clock, now, capture, raw_gen, proc_rev) {
+            if self_image_only {
+                slot.handle.core.borrow_mut().self_draw = SelfDraw::IgnoreNextEncoded;
+            }
+            return false;
+        }
+        Some(sampled)
+    } else if !displayed {
+        return false;
+    } else {
+        None
+    };
+
+    let slot = app.kernel.slots.get_or_default(&PERF);
+    if matches!(slot.state, PerfState::Seeded { .. }) {
+        slot.self_image_only.set(false);
+        return false;
+    }
+    let (self_image_only, now, capture, raw_gen, proc_rev) =
+        pre.unwrap_or_else(|| sample_poll_inputs(slot, app_changed));
     let already_frozen = matches!(
         slot.state,
         PerfState::Visible { capture_lease: state::CaptureLease::Frozen { .. }, .. }
@@ -555,14 +581,38 @@ pub fn snapshot_for_window(app: &App) -> Rc<PerfSnapshot> {
     Rc::new(PerfSnapshot::empty(cfg.work_budget, cfg.minimum_samples))
 }
 
-/// Per-window dependency revision read by `Dep::Perf`.
-pub fn dep_version(app: &App) -> u64 {
+#[inline]
+fn combine_rev(pub_rev: u64, img_rev: u64) -> u64 {
+    if img_rev == 0 {
+        pub_rev
+    } else {
+        pub_rev ^ img_rev.rotate_left(32)
+    }
+}
+
+/// Snapshot publication revision only (excludes self-image decode completions), used by
+/// `Diagnostics.Perf` JS snapshot caching so SVG decode settles reuse the cached frozen value.
+pub fn pub_version(app: &App) -> u64 {
     let Some(slot) = app.kernel.slots.try_untracked(&PERF) else {
         return 0;
     };
     match &slot.state {
         PerfState::Seeded { pub_rev, .. } => (*pub_rev).max(1),
         PerfState::Hidden { counters, .. } | PerfState::Visible { counters, .. } => counters.pub_rev,
+    }
+}
+
+/// Per-window dependency revision read by `Dep::Perf`.
+pub fn dep_version(app: &App) -> u64 {
+    let Some(slot) = app.kernel.slots.try_untracked(&PERF) else {
+        return 0;
+    };
+    let img_rev = slot.img_rev.get();
+    match &slot.state {
+        PerfState::Seeded { pub_rev, .. } => combine_rev((*pub_rev).max(1), img_rev).max(1),
+        PerfState::Hidden { counters, .. } | PerfState::Visible { counters, .. } => {
+            combine_rev(counters.pub_rev, img_rev)
+        }
     }
 }
 

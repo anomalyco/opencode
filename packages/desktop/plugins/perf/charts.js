@@ -18,11 +18,31 @@ const BUDGET_MS = 5.0;
 const CEIL_MS = 8.0;
 const CEIL_RUNGS = Object.freeze([8, 16, 24, 32, 48, 64]);
 
-// 6-step pure neutral `oc-2` achromatic stage ramps (zero cool blue-slate bias):
-// index 0 (Encode/Other) -> index 5 (Runtime).
+// Pure neutral `oc-2` achromatic stage ramps (zero cool blue-slate bias):
+// 0-5 = Encode..Runtime; 6 = Pacing, 7 = Other, 8 = Unattributed (distinct swatches).
 const STAGE_RAMPS = Object.freeze({
-    dark: Object.freeze(["#2f2f2f", "#434343", "#5a5a5a", "#787878", "#a4a4a4", "#dcdcdc"]),
-    light: Object.freeze(["#dcdcdc", "#c2c2c2", "#a0a0a0", "#767676", "#4c4c4c", "#242424"]),
+    dark: Object.freeze([
+        "#2f2f2f",
+        "#434343",
+        "#5a5a5a",
+        "#787878",
+        "#a4a4a4",
+        "#dcdcdc",
+        "#4e4e4e",
+        "#393939",
+        "#262626",
+    ]),
+    light: Object.freeze([
+        "#dcdcdc",
+        "#c2c2c2",
+        "#a0a0a0",
+        "#767676",
+        "#4c4c4c",
+        "#242424",
+        "#b2b2b2",
+        "#cfcfcf",
+        "#e6e6e6",
+    ]),
 });
 
 function palette(dark) {
@@ -204,7 +224,12 @@ function createCache(Images) {
         }
     }
 
-    return { get, prune, releaseAll };
+    function isReady(slot) {
+        const e = slots[slot];
+        return !!(e && e.displayed);
+    }
+
+    return { get, isReady, prune, releaseAll };
 }
 
 function quantValue(bin) {
@@ -533,7 +558,7 @@ function buildVerticalTapeSvg(frames, budgetMs, width, height, dark, ceilMs) {
 
 // Hollow precision F3 stage donut ring (`1.5 deg` kerf cuts, vermilion ONLY on the single #1
 // verified breach culprit group when `verdict === "breach"`).
-function buildStageRingSvg(slices, size, strokeWidth, dark, culpritKey) {
+function buildStageRingSvg(slices, size, strokeWidth, dark, culpritKey, totalMs) {
     const s = Math.max(36, Math.round(size));
     const sw = strokeWidth || 6.5;
     const cx = s / 2;
@@ -547,7 +572,11 @@ function buildStageRingSvg(slices, size, strokeWidth, dark, culpritKey) {
     ];
 
     const list = Array.isArray(slices) ? slices.filter((sl) => sl && sl.ms > 0) : [];
-    const total = list.reduce((acc, sl) => acc + sl.ms, 0);
+    const sliceSum = list.reduce((acc, sl) => acc + sl.ms, 0);
+    // Match legend denominator: max(totalMs, sliceSum) so sub-threshold residual leaves an honest
+    // track gap while clock-rounding slightly over `workMs` never wraps arcs past 360 deg.
+    const total =
+        typeof totalMs === "number" && isFinite(totalMs) && totalMs > sliceSum ? totalMs : sliceSum;
     if (total > 0) {
         const kerfDeg = list.length > 1 ? 1.5 : 0;
         let angleDeg = -90;

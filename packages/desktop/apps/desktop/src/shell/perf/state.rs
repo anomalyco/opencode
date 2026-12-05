@@ -109,6 +109,54 @@ pub(super) enum PerfState {
     },
 }
 
+impl PerfState {
+    /// Returns whether [`step`] with `Event::Poll` would mutate state or emit a publish, lease, or
+    /// gate effect. Allows `mod.rs::poll` to return early without `DerefMut` on `PERF` during
+    /// cooldown, frozen, seeded, or unchanged self-image frames. Cumulative `FeedCache` deltas
+    /// (`last_plugin_hits`/`last_plugin_renders`) wait and flush together on the next `step`
+    /// (`WindowMonitor::record_cache` is a monotonic `saturating_add`).
+    pub(super) fn needs_poll_step(
+        &self,
+        displayed: bool,
+        clock: f64,
+        now: Instant,
+        capture: Capture,
+        raw_gen: u64,
+        proc_rev: u64,
+    ) -> bool {
+        match self {
+            Self::Seeded { .. } => false,
+            Self::Hidden { .. } => displayed,
+            Self::Visible { capture_lease, settle, published, control_sync, counters } => {
+                if !displayed {
+                    return true;
+                }
+                let capture_changed = capture != counters.last_capture;
+                let lease_mismatch = (capture == Capture::Frozen)
+                    != matches!(capture_lease, CaptureLease::Frozen { .. });
+                let effective_proc_rev = match capture_lease {
+                    CaptureLease::Live => proc_rev,
+                    CaptureLease::Frozen { retained_process } => retained_process.revision,
+                };
+                let has_new_win = raw_gen != counters.last_raw_gen;
+                let has_new_proc = effective_proc_rev != counters.last_proc_rev;
+                let interval_ok = published.interval_elapsed(now);
+                let settle_due = matches!(
+                    settle,
+                    SettlePhase::Armed { due_clock } if clock + 1e-6 >= *due_clock
+                );
+                let immediate = matches!(published, PublishedView::None)
+                    || *control_sync != ControlSync::Clean
+                    || capture_changed;
+                immediate
+                    || lease_mismatch
+                    || ((has_new_win || has_new_proc) && interval_ok)
+                    || settle_due
+            }
+        }
+    }
+}
+
 impl Default for PerfState {
     fn default() -> Self {
         Self::Hidden { retained: None, counters: Counters::default() }

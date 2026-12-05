@@ -4,6 +4,7 @@
 //! so they never wake the window.
 
 use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -14,7 +15,7 @@ use serde_json::{Value as Json, json};
 
 use super::{
     Completer, Data, HostCtx, JsError, JsResult, Val, arg_data, arg_opt_str, arg_str, arg_val,
-    async_method, data_to_val, json_to_val, map, method, record, with_app,
+    async_method, data_to_val, json_to_val, map, method, record, snapshot, with_app,
 };
 use crate::App;
 use crate::plugin_host::cx::{self, Dep, Request};
@@ -90,10 +91,13 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             return Ok(Val::NULL);
         }
         cx::read(Dep::Perf);
-        let Some(snap) = cx::with_app(crate::shell::perf::snapshot_for_window) else {
+        let Some((pub_rev, snap)) = cx::with_app(|app| {
+            (crate::shell::perf::pub_version(app), crate::shell::perf::snapshot_for_window(app))
+        }) else {
             return Ok(Val::NULL);
         };
-        Ok(crate::shell::perf::snapshot::to_js_val(ctx, &snap))
+        let stamp = perf_snapshot_stamp(pub_rev, &snap);
+        snapshot(ctx, "perf", stamp, |ctx| Ok(crate::shell::perf::snapshot::to_js_val(ctx, &snap)))
     });
     let perf_plugin = vmx.half.id.clone();
     method(ctx, obj, "PerfControl", move |ctx, args| {
@@ -135,6 +139,26 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         Ok(ctx.new_str("queued"))
     });
     async_method(ctx, obj, "HeapSnapshotAsync", |_, _, done| heap_snapshot(done))
+}
+
+fn perf_snapshot_stamp(pub_rev: u64, snap: &crate::shell::perf::snapshot::PerfSnapshot) -> u64 {
+    use crate::shell::perf::snapshot::{PerfActivity, capture_str};
+    let mut h = std::hash::DefaultHasher::new();
+    pub_rev.hash(&mut h);
+    snap.window.revision.hash(&mut h);
+    snap.window.observed.hash(&mut h);
+    capture_str(snap.window.capture).hash(&mut h);
+    match snap.window.activity {
+        PerfActivity::Unknown => 0u8.hash(&mut h),
+        PerfActivity::Rest => 1u8.hash(&mut h),
+        PerfActivity::Idle => 2u8.hash(&mut h),
+        PerfActivity::Active { drawn_hz } => (3u8, drawn_hz.to_bits()).hash(&mut h),
+        PerfActivity::PhantomWake { unchanged_hz } => (4u8, unchanged_hz.to_bits()).hash(&mut h),
+    }
+    snap.window.latency.count.hash(&mut h);
+    snap.process.revision.hash(&mut h);
+    snap.process.status.as_str().hash(&mut h);
+    h.finish()
 }
 
 /// What `Diagnostics.Get(name)` answers now.

@@ -166,6 +166,9 @@ const STAGE_TO_GROUP = Object.freeze({
     upload: "encodeSubmit",
     encode: "encodeSubmit",
     submit: "encodeSubmit",
+    displayLink: "pacing",
+    acquire: "pacing",
+    present: "pacing",
     other: "other",
 });
 
@@ -176,7 +179,9 @@ const GROUP_LABEL = Object.freeze({
     paint: "Paint",
     view: "View",
     encodeSubmit: "Encode",
+    pacing: "Pacing",
     other: "Other",
+    unattributed: "Unattributed",
 });
 
 // ---- Minimal semantic helpers ------------------------------------------------------------------
@@ -330,9 +335,10 @@ function breachAttribution(win) {
     return { isBreach: true, stage, groupKey, pretty };
 }
 
-// Extracts all 6 known stage groups sorted descending, plus a bottom `Other` residual row whenever
-// `groupMs.other` or an unattributed `workMs - knownSum` gap exceeds `0.05 ms`. Every displayed
-// row's `ms` sums 100% to `total` (`centerMs`), and every `%` divides by that real total.
+// Extracts all 6 known stage groups plus optional `pacing` (only when non-zero and contained inside
+// `refWorkMs` so post-encode `present` waits never exceed 100%), sorted descending, followed by
+// distinct `Other` (`groupMs.other`) and `Unattributed` (`refWorkMs - measuredSum >= 0.05 ms`) rows.
+// When all measured stage timings are zero, no synthetic `100% Unattributed` slice is emitted.
 function extractSlices(stagesObj, refWorkMs) {
     const grp = stagesObj && stagesObj.groupMs ? stagesObj.groupMs : null;
     const slices = [];
@@ -345,21 +351,38 @@ function extractSlices(stagesObj, refWorkMs) {
         knownSum += ms;
         slices.push({ key: def.key, label: def.label, rampIndex: def.rampIndex, ms });
     }
-    slices.sort((a, b) => b.ms - a.ms);
 
     const explicitOther =
         grp && typeof grp.other === "number" && isFinite(grp.other) ? Math.max(0, grp.other) : 0;
-    const unattributed =
-        typeof refWorkMs === "number" && isFinite(refWorkMs) && refWorkMs > 0
-            ? Math.max(0, refWorkMs - knownSum)
-            : 0;
-    const otherMs = Math.max(explicitOther, unattributed);
-    let total = knownSum;
-    if (otherMs > RESIDUAL_EPS_MS) {
-        slices.push({ key: "other", label: "Other", rampIndex: 0, ms: otherMs });
-        total += otherMs;
+    const rawPacing =
+        grp && typeof grp.pacing === "number" && isFinite(grp.pacing) ? Math.max(0, grp.pacing) : 0;
+    let pacingMs = 0;
+    if (
+        rawPacing >= 0.005 &&
+        typeof refWorkMs === "number" &&
+        isFinite(refWorkMs) &&
+        knownSum + explicitOther + rawPacing <= refWorkMs + RESIDUAL_EPS_MS
+    ) {
+        pacingMs = rawPacing;
+        slices.push({ key: "pacing", label: "Pacing", rampIndex: 6, ms: pacingMs });
     }
-    return { slices, total };
+    slices.sort((a, b) => b.ms - a.ms);
+
+    const measuredSum = knownSum + pacingMs + explicitOther;
+    let total = knownSum + pacingMs;
+    if (explicitOther >= 0.005) {
+        slices.push({ key: "other", label: "Other", rampIndex: 7, ms: explicitOther });
+        total += explicitOther;
+    }
+    const unattributed =
+        measuredSum > 0 && typeof refWorkMs === "number" && isFinite(refWorkMs) && refWorkMs > 0
+            ? Math.max(0, refWorkMs - total)
+            : 0;
+    if (unattributed >= RESIDUAL_EPS_MS) {
+        slices.push({ key: "unattributed", label: "Unattributed", rampIndex: 8, ms: unattributed });
+        total += unattributed;
+    }
+    return { slices, total, measuredSum };
 }
 
 // Pick the true worst captured frame strictly by highest `workMs` across `heldPeak` and `worst`.
@@ -386,6 +409,7 @@ function resolveStageData(win, mode) {
                 slices: [],
                 total: 0,
                 centerMs: null,
+                spikeSeq: null,
                 culpritGroup: null,
                 culpritPretty: null,
                 emptyReason: spikeFrame ? "Spike attribution unavailable" : "No spike captured",
@@ -395,22 +419,30 @@ function resolveStageData(win, mode) {
             typeof spikeFrame.workMs === "number" && isFinite(spikeFrame.workMs)
                 ? spikeFrame.workMs
                 : null;
-        const { slices, total } = extractSlices(spikeFrame.stages, refWork);
+        const { slices, total, measuredSum } = extractSlices(spikeFrame.stages, refWork);
+        const centerMs = refWork !== null ? refWork : total;
         // Drive BOTH heading and vermilion arc/swatch from verified `largestWorkStage` only;
-        // never accuse an inferred `Other` residual.
+        // never accuse an inferred `Other` or `Unattributed` residual.
         const rawStage =
             typeof spikeFrame.stages.largestWorkStage === "string"
                 ? spikeFrame.stages.largestWorkStage
                 : null;
         const mapped = rawStage ? STAGE_TO_GROUP[rawStage] || null : null;
-        const hasVerifiedGroup =
-            !!(mapped && mapped !== "other" && slices.some((s) => s.key === mapped && s.ms > 0));
+        const hasVerifiedGroup = !!(
+            mapped &&
+            mapped !== "other" &&
+            mapped !== "unattributed" &&
+            slices.some((s) => s.key === mapped && s.ms > 0)
+        );
+        const spikeSeq =
+            typeof spikeFrame.seq === "string" && spikeFrame.seq.length > 0 ? spikeFrame.seq : null;
         return {
             mode: "spike",
-            available: total > 0,
+            available: measuredSum > 0 && total > 0,
             slices,
             total,
-            centerMs: total,
+            centerMs,
+            spikeSeq,
             culpritGroup: hasVerifiedGroup ? mapped : null,
             culpritPretty: hasVerifiedGroup ? STAGE_PRETTY[rawStage] || rawStage : null,
             emptyReason: "No stage timing",
@@ -423,32 +455,34 @@ function resolveStageData(win, mode) {
             slices: [],
             total: 0,
             centerMs: null,
+            spikeSeq: null,
             culpritGroup: null,
             culpritPretty: null,
             emptyReason: "Waiting for stage samples",
         };
     }
-    const { slices, total } = extractSlices(win.meanStages, null);
-    const centerMs =
-        total > 0
-            ? total
-            : typeof win.latency?.meanMs === "number" && isFinite(win.latency.meanMs)
-              ? win.latency.meanMs
-              : 0;
+    const meanMs =
+        typeof win.latency?.meanMs === "number" && isFinite(win.latency.meanMs)
+            ? win.latency.meanMs
+            : null;
+    const { slices, total, measuredSum } = extractSlices(win.meanStages, meanMs);
+    const centerMs = total > 0 ? total : meanMs !== null ? meanMs : 0;
     const attr = breachAttribution(win);
     const avgGroup =
         attr.isBreach &&
         attr.groupKey &&
         attr.groupKey !== "other" &&
+        attr.groupKey !== "unattributed" &&
         slices.some((s) => s.key === attr.groupKey && s.ms > 0)
             ? attr.groupKey
             : null;
     return {
         mode: "avg",
-        available: total > 0,
+        available: measuredSum > 0 && total > 0,
         slices,
         total,
         centerMs,
+        spikeSeq: null,
         culpritGroup: avgGroup,
         culpritPretty: attr.isBreach ? attr.pretty : null,
         emptyReason: "Waiting for stage samples",
@@ -457,7 +491,11 @@ function resolveStageData(win, mode) {
 
 function tapeStageSummary(win) {
     const attr = breachAttribution(win);
-    const avg = win.meanStages ? extractSlices(win.meanStages, null) : { slices: [], total: 0 };
+    const meanMs =
+        typeof win.latency?.meanMs === "number" && isFinite(win.latency.meanMs)
+            ? win.latency.meanMs
+            : null;
+    const avg = win.meanStages ? extractSlices(win.meanStages, meanMs) : { slices: [], total: 0 };
     if (attr.isBreach && attr.stage) {
         if (attr.groupKey && avg.total > 0) {
             const found = avg.slices.find((s) => s.key === attr.groupKey);
@@ -684,7 +722,9 @@ function captureControls(env, snap, dark, tight) {
             "Copy",
             false,
             () => {
-                const txt = buildCopyReport(snap);
+                // Read the latest published snapshot so Copy stays fresh across 1 Hz memory
+                // updates even when the frame section subtree is served from `v.Memo`.
+                const txt = buildCopyReport(env.latestSnap || snap);
                 if (env.System && typeof env.System.CopyText === "function") {
                     env.System.CopyText(txt);
                 }
@@ -815,465 +855,561 @@ function chartTray(key, opts, child) {
     ]);
 }
 
+// ---- Memo helpers ------------------------------------------------------------------------------
+
+function memo(v, key, version, build) {
+    return v && typeof v.Memo === "function" ? v.Memo(key, version, build) : build();
+}
+
+function imgToken(env, slot, id) {
+    return id != null ? `${id}:${env.cache.isReady(slot) ? 1 : 0}` : "n:0";
+}
+
+function activityKey(act) {
+    if (!act) return "none";
+    if (act.kind === "active") {
+        const hz = typeof act.drawnHz === "number" && isFinite(act.drawnHz) ? Math.round(act.drawnHz) : 0;
+        return `a:${hz}`;
+    }
+    if (act.kind === "phantomWake") {
+        const hz =
+            typeof act.unchangedHz === "number" && isFinite(act.unchangedHz)
+                ? Math.round(act.unchangedHz)
+                : 0;
+        return `p:${hz}`;
+    }
+    return act.kind || "u";
+}
+
+function stageRingKey(data, mode, rs, themeTag, activeCulpritKey) {
+    const center = data.centerMs != null ? data.centerMs.toFixed(2) : "n";
+    if (!data.available) {
+        return `${mode}:empty:${center}:${rs}:${themeTag}`;
+    }
+    const parts = [];
+    for (let i = 0; i < data.slices.length; i++) {
+        const sl = data.slices[i];
+        if (sl.ms > 0) {
+            parts.push(`${sl.key}=${sl.ms.toFixed(2)}`);
+        }
+    }
+    if (mode === "spike" && data.spikeSeq) {
+        return `spike:${data.spikeSeq}:${center}:${rs}:${themeTag}:${activeCulpritKey || "none"}:${parts.join(",")}`;
+    }
+    return `${mode}:${center}:${rs}:${themeTag}:${activeCulpritKey || "none"}:${parts.join(",")}`;
+}
+
 // ---- Reusable sections -------------------------------------------------------------------------
 
-function renderFrameSection(env, snap, dark, plotW, plotH, allocH, opts, keyPrefix) {
+function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, opts, keyPrefix) {
     const w = snap.window;
     const l = w.latency;
     const budget = l.budgetMs || charts.BUDGET_MS;
     const ceil = charts.computeFrameCeil(w.frames, budget, l.p995);
-    const p50 = fmtBinShort(l.p50, budget);
-    const p95 = fmtBinShort(l.p95, budget);
-    const p99 = fmtBinShort(l.p99, budget);
-    const p995 = fmtBinShort(l.p995, budget);
-    const inputMs = latestInputMs(w.frames);
-    const allocStr = fmtAllocMean(w.frames);
 
     const bw = charts.bucketDim(plotW, 8, 88);
-    const bh = Math.max(34, Math.round(plotH));
+    const bh = charts.bucketDim(plotH, 8, 34);
+    const exactPlotH = Math.max(34, Math.round(plotH));
     const ah = Math.max(12, Math.round(allocH));
     const themeTag = dark ? "d" : "l";
 
+    // Resolve SVG handles outside `v.Memo` so `Images.State` keeps `Dep::Image` subscribed on hits.
+    const histSlot = `${keyPrefix}-hist`;
+    const allocSlot = `${keyPrefix}-alloc`;
     const histId = env.cache.get(
-        `${keyPrefix}-hist`,
+        histSlot,
         `${w.revision}:${bw}:${bh}:${themeTag}:${budget}:${ceil}`,
         () => charts.buildFrameHistogramSvg(w.frames, budget, bw, bh, dark, ceil)
     );
     const allocId = env.cache.get(
-        `${keyPrefix}-alloc`,
+        allocSlot,
         `${w.revision}:${bw}:${ah}:${themeTag}`,
         () => charts.buildAllocLaneSvg(w.frames, bw, ah, dark)
     );
 
     const stacked = !!opts.stacked;
-    const trailingActions = opts.trailingActions || null;
+    const hasActions = !!opts.trailingActions;
+    const actionsKey = opts.actionsKey || (hasActions ? "1" : "0");
     const tightCtl = plotW < 280;
-    const statusText =
-        w.capture === "frozen"
-            ? "Frozen"
-            : w.capture === "armed"
-              ? "Armed"
-              : l.verdict === "warming"
-                ? `${l.count}/${l.minimumSamples}`
-                : l.breaches > 0
-                  ? `${l.breaches} over`
-                  : "Within budget";
+    const narrowTitle = plotW < 210;
+    const showAct = stacked ? plotW >= 210 : plotW >= (hasActions ? 360 : 240);
+    const showStatus = !stacked && plotW >= (hasActions ? 470 : 350);
+    const showP50P95 = !stacked || plotW >= 250;
+    const showP99 = plotW >= 285;
+    const showInput = !stacked && plotW >= 390;
+    const wideStackedCtl = plotW >= 230;
 
-    const headerLeft = [
-        ledDot(`${keyPrefix}-led`, dark, l.verdict, w.activity?.kind),
-        ui.text(plotW < 210 ? "Frame" : "Frame time", SECTION_TITLE),
-    ];
-    if (stacked ? plotW >= 210 : plotW >= (trailingActions ? 360 : 240)) {
-        headerLeft.push(sepDot(`${keyPrefix}-s0`), ui.text(fmtActivity(w.activity, false), META));
-    }
-    if (!stacked && plotW >= (trailingActions ? 470 : 350)) {
-        headerLeft.push(
-            sepDot(`${keyPrefix}-s1`),
-            ui.text(statusText, {
-                ...MICRO,
-                color: l.breaches > 0 || w.capture !== "live" ? "text-muted" : "text-faint",
-            })
+    const layoutFlags =
+        `${stacked ? 1 : 0}${tightCtl ? 1 : 0}${narrowTitle ? 1 : 0}${showAct ? 1 : 0}` +
+        `${showStatus ? 1 : 0}${showP50P95 ? 1 : 0}${showP99 ? 1 : 0}${showInput ? 1 : 0}${wideStackedCtl ? 1 : 0}:${actionsKey}`;
+    const memoKey =
+        `${w.revision}:${activityKey(w.activity)}:${w.capture}:${l.verdict}:${l.count}:${l.breaches}:${budget}:${ceil}:` +
+        `${themeId}:${themeTag}:${bw}:${bh}:${exactPlotH}:${ah}:${layoutFlags}:` +
+        `${imgToken(env, histSlot, histId)}:${imgToken(env, allocSlot, allocId)}`;
+
+    return memo(v, `${keyPrefix}-frame`, memoKey, () => {
+        const p50 = fmtBinShort(l.p50, budget);
+        const p95 = fmtBinShort(l.p95, budget);
+        const p99 = fmtBinShort(l.p99, budget);
+        const p995 = fmtBinShort(l.p995, budget);
+        const inputMs = showInput ? latestInputMs(w.frames) : null;
+        const allocStr = fmtAllocMean(w.frames);
+
+        const trailingActions = opts.trailingActions || null;
+        const statusText =
+            w.capture === "frozen"
+                ? "Frozen"
+                : w.capture === "armed"
+                  ? "Armed"
+                  : l.verdict === "warming"
+                    ? `${l.count}/${l.minimumSamples}`
+                    : l.breaches > 0
+                      ? `${l.breaches} over`
+                      : "Within budget";
+
+        const headerLeft = [
+            ledDot(`${keyPrefix}-led`, dark, l.verdict, w.activity?.kind),
+            ui.text(narrowTitle ? "Frame" : "Frame time", SECTION_TITLE),
+        ];
+        if (showAct) {
+            headerLeft.push(sepDot(`${keyPrefix}-s0`), ui.text(fmtActivity(w.activity, false), META));
+        }
+        if (showStatus) {
+            headerLeft.push(
+                sepDot(`${keyPrefix}-s1`),
+                ui.text(statusText, {
+                    ...MICRO,
+                    color: l.breaches > 0 || w.capture !== "live" ? "text-muted" : "text-faint",
+                })
+            );
+        }
+
+        const headerRight = stacked
+            ? trailingActions || ui.row({ w: 0, h: 0 })
+            : ui.row({ gap: 6, align: "center", shrink: false }, [
+                  captureControls(env, snap, dark, tightCtl || hasActions),
+                  trailingActions || ui.row({ w: 0, h: 0 }),
+              ]);
+
+        const headerRow = ui.row(
+            { key: `${keyPrefix}-hdr`, w: "full", h: 18, align: "center", justify: "between", gap: 6, shrink: false },
+            [ui.row({ gap: 5, align: "center", shrink: true, minW: 0 }, headerLeft), headerRight]
         );
-    }
 
-    const headerRight = stacked
-        ? trailingActions || ui.row({ w: 0, h: 0 })
-        : ui.row({ gap: 6, align: "center", shrink: false }, [
-              captureControls(env, snap, dark, tightCtl || !!trailingActions),
-              trailingActions || ui.row({ w: 0, h: 0 }),
-          ]);
+        const kpiItems = [
+            ui.text(`${p995} ms`, KPI_HERO),
+            ui.text("p99.5", MICRO),
+        ];
+        if (showP50P95) {
+            kpiItems.push(
+                sepDot(`${keyPrefix}-ks1`),
+                ui.text("p50", MICRO),
+                ui.text(p50, META_MED),
+                sepDot(`${keyPrefix}-ks2`),
+                ui.text("p95", MICRO),
+                ui.text(p95, META_MED)
+            );
+        }
+        if (showP99) {
+            kpiItems.push(sepDot(`${keyPrefix}-ks3`), ui.text("p99", MICRO), ui.text(p99, META_MED));
+        }
+        if (showInput && inputMs !== null) {
+            kpiItems.push(sepDot(`${keyPrefix}-ks4`), ui.text("Input", MICRO), ui.text(`${fmt1(inputMs)} ms`, META));
+        }
 
-    const headerRow = ui.row(
-        { key: `${keyPrefix}-hdr`, w: "full", h: 18, align: "center", justify: "between", gap: 6, shrink: false },
-        [ui.row({ gap: 5, align: "center", shrink: true, minW: 0 }, headerLeft), headerRight]
-    );
-
-    const kpiItems = [
-        ui.text(`${p995} ms`, KPI_HERO),
-        ui.text("p99.5", MICRO),
-    ];
-    if (!stacked || plotW >= 250) {
-        kpiItems.push(
-            sepDot(`${keyPrefix}-ks1`),
-            ui.text("p50", MICRO),
-            ui.text(p50, META_MED),
-            sepDot(`${keyPrefix}-ks2`),
-            ui.text("p95", MICRO),
-            ui.text(p95, META_MED)
-        );
-    }
-    if (plotW >= 285) {
-        kpiItems.push(sepDot(`${keyPrefix}-ks3`), ui.text("p99", MICRO), ui.text(p99, META_MED));
-    }
-    if (!stacked && plotW >= 390 && inputMs !== null) {
-        kpiItems.push(sepDot(`${keyPrefix}-ks4`), ui.text("Input", MICRO), ui.text(`${fmt1(inputMs)} ms`, META));
-    }
-
-    // Exact pinned Y-axis ticks matching `charts.js` `yOf` coordinates:
-    // trayPad(3) + padTop(3) + max(10, bh - 4) * (1 - budget / ceil) - labelH(11) / 2.
-    const topLabel = String(Math.round(ceil));
-    const budgetLabel = Number.isInteger(budget) ? String(budget) : budget.toFixed(1);
-    const axisW = budgetLabel.length >= 3 ? 21 : ceil >= 10 ? 17 : 14;
-    const trayH = bh + 6;
-    const innerPlotH = Math.max(10, bh - 4);
-    const budgetTop = 3 + 3 + innerPlotH * (1 - budget / ceil) - 5.5;
-    const showBudgetTick = budgetTop >= 14 && budgetTop <= trayH - 23;
-    const axisChildren = [
-        ui.box({ key: `${keyPrefix}-ax-top`, pin: { top: 3, right: 0 } }, [
-            rightCell(axisW, ui.text(topLabel, AXIS_TEXT)),
-        ]),
-    ];
-    if (showBudgetTick) {
+        // Exact pinned Y-axis ticks matching `charts.js` `yOf` coordinates against displayed tray height:
+        // trayPad(3) + padTop(3) + max(10, exactPlotH - 4) * (1 - budget / ceil) - labelH(11) / 2.
+        const topLabel = String(Math.round(ceil));
+        const budgetLabel = Number.isInteger(budget) ? String(budget) : budget.toFixed(1);
+        const axisW = budgetLabel.length >= 3 ? 21 : ceil >= 10 ? 17 : 14;
+        const trayH = exactPlotH + 6;
+        const innerPlotH = Math.max(10, exactPlotH - 4);
+        const budgetTop = 3 + 3 + innerPlotH * (1 - budget / ceil) - 5.5;
+        const showBudgetTick = budgetTop >= 14 && budgetTop <= trayH - 23;
+        const axisChildren = [
+            ui.box({ key: `${keyPrefix}-ax-top`, pin: { top: 3, right: 0 } }, [
+                rightCell(axisW, ui.text(topLabel, AXIS_TEXT)),
+            ]),
+        ];
+        if (showBudgetTick) {
+            axisChildren.push(
+                ui.box({ key: `${keyPrefix}-ax-bgt`, pin: { top: budgetTop, right: 0 } }, [
+                    rightCell(axisW, ui.text(budgetLabel, { ...AXIS_TEXT, color: "text-muted" })),
+                ])
+            );
+        }
         axisChildren.push(
-            ui.box({ key: `${keyPrefix}-ax-bgt`, pin: { top: budgetTop, right: 0 } }, [
-                rightCell(axisW, ui.text(budgetLabel, { ...AXIS_TEXT, color: "text-muted" })),
+            ui.box({ key: `${keyPrefix}-ax-bot`, pin: { top: Math.max(14, trayH - 11), right: 0 } }, [
+                rightCell(axisW, ui.text("0", AXIS_TEXT)),
             ])
         );
-    }
-    axisChildren.push(
-        ui.box({ key: `${keyPrefix}-ax-bot`, pin: { top: Math.max(14, trayH - 11), right: 0 } }, [
-            rightCell(axisW, ui.text("0", AXIS_TEXT)),
-        ])
-    );
-    const axisCol = ui.box(
-        { key: `${keyPrefix}-axis`, w: axisW, h: "full", shrink: false },
-        axisChildren
-    );
-
-    const histImg =
-        histId != null
-            ? ui.image({ key: `${keyPrefix}-hist-img`, image: histId, w: "full", h: "full", fit: "fill" })
-            : ui.box({ w: "full", h: "full", fill: "surface-1" });
-
-    const allocImg =
-        allocId != null
-            ? ui.image({ key: `${keyPrefix}-alloc-img`, image: allocId, w: "full", h: "full", fit: "fill" })
-            : ui.box({ w: "full", h: "full", fill: "surface-1" });
-
-    const rows = [
-        headerRow,
-        ui.row({ key: `${keyPrefix}-kpi`, w: "full", gap: 5, align: "center", shrink: false }, kpiItems),
-    ];
-    if (stacked) {
-        rows.push(
-            ui.row(
-                { key: `${keyPrefix}-ctl-row`, w: "full", h: 18, align: "center", justify: "between", gap: 4, shrink: false },
-                [
-                    captureControls(env, snap, dark, plotW < 230),
-                    plotW >= 230
-                        ? ui.text(statusText, {
-                              ...MICRO,
-                              color: l.breaches > 0 || w.capture !== "live" ? "text-muted" : "text-faint",
-                          })
-                        : ui.row({ w: 0, h: 0 }),
-                ]
-            )
+        const axisCol = ui.box(
+            { key: `${keyPrefix}-axis`, w: axisW, h: "full", shrink: false },
+            axisChildren
         );
-    }
-    rows.push(
-        ui.row({ key: `${keyPrefix}-plot-row`, w: "full", grow: 1, minH: 40, gap: 6, align: "stretch" }, [
-            axisCol,
-            chartTray(
-                `${keyPrefix}-tray`,
-                { grow: 1, minW: 48, h: "full", radius: 6, pad: 3 },
-                histImg
-            ),
-        ]),
-        ui.row({ key: `${keyPrefix}-alloc-row`, w: "full", h: ah + 4, gap: 6, align: "center", shrink: false }, [
-            ui.box({ w: axisW, shrink: false }),
-            chartTray(`${keyPrefix}-alloc-tray`, { grow: 1, minW: 48, h: ah + 4, radius: 4, pad: 2 }, allocImg),
-        ]),
-        ui.row({ key: `${keyPrefix}-alloc-meta`, w: "full", h: 13, pl: axisW + 6, align: "center", justify: "between", shrink: false }, [
-            ui.text("UI allocations", MICRO),
-            ui.text(`avg ${allocStr}`, { ...MICRO, color: "text-muted" }),
-        ])
-    );
 
-    return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, rows);
+        const histImg =
+            histId != null
+                ? ui.image({ key: `${keyPrefix}-hist-img`, image: histId, w: "full", h: "full", fit: "fill" })
+                : ui.box({ w: "full", h: "full", fill: "surface-1" });
+
+        const allocImg =
+            allocId != null
+                ? ui.image({ key: `${keyPrefix}-alloc-img`, image: allocId, w: "full", h: "full", fit: "fill" })
+                : ui.box({ w: "full", h: "full", fill: "surface-1" });
+
+        const rows = [
+            headerRow,
+            ui.row({ key: `${keyPrefix}-kpi`, w: "full", gap: 5, align: "center", shrink: false }, kpiItems),
+        ];
+        if (stacked) {
+            rows.push(
+                ui.row(
+                    { key: `${keyPrefix}-ctl-row`, w: "full", h: 18, align: "center", justify: "between", gap: 4, shrink: false },
+                    [
+                        captureControls(env, snap, dark, !wideStackedCtl),
+                        wideStackedCtl
+                            ? ui.text(statusText, {
+                                  ...MICRO,
+                                  color: l.breaches > 0 || w.capture !== "live" ? "text-muted" : "text-faint",
+                              })
+                            : ui.row({ w: 0, h: 0 }),
+                    ]
+                )
+            );
+        }
+        rows.push(
+            ui.row({ key: `${keyPrefix}-plot-row`, w: "full", grow: 1, minH: 40, gap: 6, align: "stretch" }, [
+                axisCol,
+                chartTray(
+                    `${keyPrefix}-tray`,
+                    { grow: 1, minW: 48, h: "full", radius: 6, pad: 3 },
+                    histImg
+                ),
+            ]),
+            ui.row({ key: `${keyPrefix}-alloc-row`, w: "full", h: ah + 4, gap: 6, align: "center", shrink: false }, [
+                ui.box({ w: axisW, shrink: false }),
+                chartTray(`${keyPrefix}-alloc-tray`, { grow: 1, minW: 48, h: ah + 4, radius: 4, pad: 2 }, allocImg),
+            ]),
+            ui.row({ key: `${keyPrefix}-alloc-meta`, w: "full", h: 13, pl: axisW + 6, align: "center", justify: "between", shrink: false }, [
+                ui.text("UI allocations", MICRO),
+                ui.text(`avg ${allocStr}`, { ...MICRO, color: "text-muted" }),
+            ])
+        );
+
+        return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, rows);
+    });
 }
 
-function renderStageSection(env, snap, dark, ringSize, showInlineCaches, keyPrefix) {
+function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCaches, keyPrefix, preMode, preData) {
     const w = snap.window;
-    const mode = env.getStageMode() === "spike" ? "spike" : "avg";
-    const data = resolveStageData(w, mode);
+    // Read stage mode outside `v.Memo` so any host state subscriptions stay active on memo hits.
+    const mode = preMode || (env.getStageMode() === "spike" ? "spike" : "avg");
+    const data = preData || resolveStageData(w, mode);
     const isBreach = !!(w.latency && w.latency.verdict === "breach");
     const activeCulpritKey = isBreach && data.available ? data.culpritGroup : null;
     const headingCulprit = isBreach ? data.culpritPretty : null;
-    const ramp = dark ? charts.STAGE_RAMPS.dark : charts.STAGE_RAMPS.light;
     const themeTag = dark ? "d" : "l";
 
     const rs = Math.max(54, Math.round(ringSize));
     const sw = rs >= 78 ? 7.5 : 6.5;
+    const ringSlot = `${keyPrefix}-ring`;
+    const ringKey = stageRingKey(data, mode, rs, themeTag, activeCulpritKey);
     const ringId = env.cache.get(
-        `${keyPrefix}-ring`,
-        `${w.revision}:${mode}:${rs}:${themeTag}:${activeCulpritKey || "none"}:${data.available ? 1 : 0}`,
-        () => charts.buildStageRingSvg(data.slices, rs, sw, dark, activeCulpritKey)
+        ringSlot,
+        ringKey,
+        () => charts.buildStageRingSvg(data.slices, rs, sw, dark, activeCulpritKey, data.centerMs)
     );
 
-    const headerRow = ui.row(
-        { key: `${keyPrefix}-hdr`, w: "full", h: 18, align: "center", justify: "between", gap: 6, shrink: false },
-        [
-            ui.row({ gap: 6, align: "center", shrink: true, minW: 0 }, [
-                ui.text("Stages", SECTION_TITLE),
-                headingCulprit
-                    ? ui.row({ gap: 4, align: "center", shrink: true, minW: 0 }, [
-                          sepDot(`${keyPrefix}-cs`),
-                          ui.text(headingCulprit, {
-                              ...MICRO,
-                              color: "text-muted",
-                              weight: "medium",
-                          }),
-                      ])
-                    : ui.row({ w: 0, h: 0 }),
-            ]),
-            ui.row({ gap: 2, align: "center", shrink: false }, [
-                ghostLink(
-                    `${keyPrefix}-avg`,
-                    "Avg",
-                    mode === "avg",
-                    () => env.setStageMode("avg"),
-                    "Rolling mean stage durations"
-                ),
-                sepDot(`${keyPrefix}-ms`),
-                ghostLink(
-                    `${keyPrefix}-spike`,
-                    "Spike",
-                    mode === "spike",
-                    () => env.setStageMode("spike"),
-                    "Worst captured frame stage breakdown"
-                ),
-            ]),
-        ]
-    );
+    const memoCache = showInlineCaches ? fmtCachePct(w.caches?.memo, false) : null;
+    const paintCache = showInlineCaches ? fmtCachePct(w.caches?.paint, false) : null;
+    const appCache = showInlineCaches ? fmtCachePct(w.caches?.app, false) : null;
+    const cacheKey = showInlineCaches
+        ? `${memoCache.text}:${memoCache.cold ? 1 : 0}|${paintCache.text}:${paintCache.cold ? 1 : 0}|${appCache.text}:${appCache.cold ? 1 : 0}`
+        : "";
+    const memoKey =
+        `${themeId}:${ringKey}:${data.slices.length}:${data.emptyReason}:${headingCulprit || ""}:` +
+        `${showInlineCaches ? 1 : 0}:${cacheKey}:${imgToken(env, ringSlot, ringId)}`;
 
-    const ringEl = ui.box({ key: `${keyPrefix}-ring-box`, w: rs, h: rs, shrink: false }, [
-        ringId != null
-            ? ui.image({ key: `${keyPrefix}-ring-img`, image: ringId, w: rs, h: rs, fit: "fill" })
-            : ui.box({ w: rs, h: rs }),
-        ui.col({ pin: { top: 0, left: 0, right: 0, bottom: 0 }, center: true, gap: 0 }, [
-            ui.text(data.centerMs != null ? fmt1(data.centerMs) : "—", {
-                size: rs >= 78 ? 14 : 12.5,
-                weight: "medium",
-                lineHeight: rs >= 78 ? 16 : 14,
-                tracking: -0.04,
-                tabular: true,
-                color: "text-chrome",
-                noWrap: true,
-                dir: "ltr",
-            }),
-            ui.text("ms", { ...AXIS_TEXT, size: 9 }),
-        ]),
-    ]);
+    return memo(v, `${keyPrefix}-stages`, memoKey, () => {
+        const ramp = dark ? charts.STAGE_RAMPS.dark : charts.STAGE_RAMPS.light;
+        // Match `buildStageRingSvg` denominator so percentages never exceed 100% or disagree with arcs.
+        const denom = Math.max(data.centerMs > 0 ? data.centerMs : 0, data.total > 0 ? data.total : 0);
 
-    const rowH = data.slices.length >= 7 ? 14 : 15;
-    const rowGap = data.slices.length >= 7 ? 1.5 : 2.5;
-    const rowsEl = data.available
-        ? ui.col(
-              { key: `${keyPrefix}-rows`, grow: 1, minW: 0, gap: rowGap, justify: "center" },
-              data.slices.map((sl, idx) => {
-                  const isCulprit = !!(activeCulpritKey && sl.key === activeCulpritKey);
-                  const swatch = isCulprit
-                      ? vermilionHex(dark)
-                      : ui.hex((ramp[sl.rampIndex] || "#8f8f8f") + "ff");
-                  const pct = data.total > 0 ? Math.round((sl.ms / data.total) * 100) : 0;
-                  // Positional key prevents live 4 Hz rank swaps from mid-spring overlapping text.
-                  return ui.row(
-                      { key: `${keyPrefix}-r-${idx}`, w: "full", h: rowH, align: "center", gap: 6 },
-                      [
-                          ui.box({ w: 5, h: 5, radius: 1.5, fill: swatch, shrink: false }),
-                          ui.row({ grow: 1, minW: 0, align: "center" }, [
-                              ui.text(sl.label, {
-                                  ...ROW_LABEL,
-                                  size: 11,
-                                  lineHeight: rowH,
-                                  color: isCulprit ? "text-chrome" : "text-muted",
-                                  weight: isCulprit ? "medium" : "regular",
+        const headerRow = ui.row(
+            { key: `${keyPrefix}-hdr`, w: "full", h: 18, align: "center", justify: "between", gap: 6, shrink: false },
+            [
+                ui.row({ gap: 6, align: "center", shrink: true, minW: 0 }, [
+                    ui.text("Stages", SECTION_TITLE),
+                    headingCulprit
+                        ? ui.row({ gap: 4, align: "center", shrink: true, minW: 0 }, [
+                              sepDot(`${keyPrefix}-cs`),
+                              ui.text(headingCulprit, {
+                                  ...MICRO,
+                                  color: "text-muted",
+                                  weight: "medium",
                               }),
-                          ]),
-                          rightCell(48, ui.text(`${fmt2(sl.ms)} ms`, { ...ROW_VALUE, size: 11, lineHeight: rowH })),
-                          rightCell(27, ui.text(`${pct}%`, MICRO)),
-                      ]
-                  );
-              })
-          )
-        : ui.col({ key: `${keyPrefix}-empty`, grow: 1, minW: 0, center: true, py: 8 }, [
-              ui.text(data.emptyReason, MICRO),
-          ]);
-
-    const children = [
-        headerRow,
-        ui.row({ key: `${keyPrefix}-body`, w: "full", grow: 1, minH: 0, gap: 12, align: "center" }, [
-            ringEl,
-            rowsEl,
-        ]),
-    ];
-
-    if (showInlineCaches) {
-        const memo = fmtCachePct(w.caches?.memo, false);
-        const paint = fmtCachePct(w.caches?.paint, false);
-        const app = fmtCachePct(w.caches?.app, false);
-        const cItem = (label, res, k) =>
-            ui.row({ key: k, gap: 4, align: "center", shrink: false }, [
-                ui.text(label, MICRO),
-                ui.text(res.text, {
-                    ...META_MED,
-                    color: res.cold ? mutedAmberHex(dark) : "text-chrome",
-                }),
-            ]);
-        children.push(hRule(`${keyPrefix}-cr`));
-        children.push(
-            ui.row(
-                { key: `${keyPrefix}-caches`, w: "full", h: 17, align: "center", justify: "between", gap: 6, shrink: false },
-                [
-                    ui.text("Cache", { ...MICRO, color: "text-muted" }),
-                    ui.row({ gap: 6, align: "center", shrink: false }, [
-                        cItem("Memo", memo, `${keyPrefix}-cm`),
-                        sepDot(`${keyPrefix}-cs1`),
-                        cItem("Paint", paint, `${keyPrefix}-cp`),
-                        sepDot(`${keyPrefix}-cs2`),
-                        cItem("App", app, `${keyPrefix}-ca`),
-                    ]),
-                ]
-            )
+                          ])
+                        : ui.row({ w: 0, h: 0 }),
+                ]),
+                ui.row({ gap: 2, align: "center", shrink: false }, [
+                    ghostLink(
+                        `${keyPrefix}-avg`,
+                        "Avg",
+                        mode === "avg",
+                        () => env.setStageMode("avg"),
+                        "Rolling mean stage durations"
+                    ),
+                    sepDot(`${keyPrefix}-ms`),
+                    ghostLink(
+                        `${keyPrefix}-spike`,
+                        "Spike",
+                        mode === "spike",
+                        () => env.setStageMode("spike"),
+                        "Worst captured frame stage breakdown"
+                    ),
+                ]),
+            ]
         );
-    }
 
-    return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, children);
+        const ringEl = ui.box({ key: `${keyPrefix}-ring-box`, w: rs, h: rs, shrink: false }, [
+            ringId != null
+                ? ui.image({ key: `${keyPrefix}-ring-img`, image: ringId, w: rs, h: rs, fit: "fill" })
+                : ui.box({ w: rs, h: rs }),
+            ui.col({ pin: { top: 0, left: 0, right: 0, bottom: 0 }, center: true, gap: 0 }, [
+                ui.text(data.centerMs != null ? fmt1(data.centerMs) : "—", {
+                    size: rs >= 78 ? 14 : 12.5,
+                    weight: "medium",
+                    lineHeight: rs >= 78 ? 16 : 14,
+                    tracking: -0.04,
+                    tabular: true,
+                    color: "text-chrome",
+                    noWrap: true,
+                    dir: "ltr",
+                }),
+                ui.text("ms", { ...AXIS_TEXT, size: 9 }),
+            ]),
+        ]);
+
+        const rowH = data.slices.length >= 8 ? 13 : data.slices.length >= 7 ? 14 : 15;
+        const rowGap = data.slices.length >= 7 ? 1.5 : 2.5;
+        const rowsEl = data.available
+            ? ui.col(
+                  { key: `${keyPrefix}-rows`, grow: 1, minW: 0, gap: rowGap, justify: "center" },
+                  data.slices.map((sl, idx) => {
+                      const isCulprit = !!(activeCulpritKey && sl.key === activeCulpritKey);
+                      const swatch = isCulprit
+                          ? vermilionHex(dark)
+                          : ui.hex((ramp[sl.rampIndex] || "#8f8f8f") + "ff");
+                      const pct = denom > 0 ? Math.round((sl.ms / denom) * 100) : 0;
+                      // Positional key prevents live 4 Hz rank swaps from mid-spring overlapping text.
+                      return ui.row(
+                          { key: `${keyPrefix}-r-${idx}`, w: "full", h: rowH, align: "center", gap: 6 },
+                          [
+                              ui.box({ w: 5, h: 5, radius: 1.5, fill: swatch, shrink: false }),
+                              ui.row({ grow: 1, minW: 0, align: "center" }, [
+                                  ui.text(sl.label, {
+                                      ...ROW_LABEL,
+                                      size: 11,
+                                      lineHeight: rowH,
+                                      color: isCulprit ? "text-chrome" : "text-muted",
+                                      weight: isCulprit ? "medium" : "regular",
+                                  }),
+                              ]),
+                              rightCell(48, ui.text(`${fmt2(sl.ms)} ms`, { ...ROW_VALUE, size: 11, lineHeight: rowH })),
+                              rightCell(27, ui.text(`${pct}%`, MICRO)),
+                          ]
+                      );
+                  })
+              )
+            : ui.col({ key: `${keyPrefix}-empty`, grow: 1, minW: 0, center: true, py: 8 }, [
+                  ui.text(data.emptyReason, MICRO),
+              ]);
+
+        const children = [
+            headerRow,
+            ui.row({ key: `${keyPrefix}-body`, w: "full", grow: 1, minH: 0, gap: 12, align: "center" }, [
+                ringEl,
+                rowsEl,
+            ]),
+        ];
+
+        if (showInlineCaches) {
+            const cItem = (label, res, k) =>
+                ui.row({ key: k, gap: 4, align: "center", shrink: false }, [
+                    ui.text(label, MICRO),
+                    ui.text(res.text, {
+                        ...META_MED,
+                        color: res.cold ? mutedAmberHex(dark) : "text-chrome",
+                    }),
+                ]);
+            children.push(hRule(`${keyPrefix}-cr`));
+            children.push(
+                ui.row(
+                    { key: `${keyPrefix}-caches`, w: "full", h: 17, align: "center", justify: "between", gap: 6, shrink: false },
+                    [
+                        ui.text("Cache", { ...MICRO, color: "text-muted" }),
+                        ui.row({ gap: 6, align: "center", shrink: false }, [
+                            cItem("Memo", memoCache, `${keyPrefix}-cm`),
+                            sepDot(`${keyPrefix}-cs1`),
+                            cItem("Paint", paintCache, `${keyPrefix}-cp`),
+                            sepDot(`${keyPrefix}-cs2`),
+                            cItem("App", appCache, `${keyPrefix}-ca`),
+                        ]),
+                    ]
+                )
+            );
+        }
+
+        return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, children);
+    });
 }
 
-function renderMemorySection(env, snap, dark, sparkW, sparkH, keyPrefix, trailingActions) {
+function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPrefix, trailingActions, actionsKey) {
     const p = snap.process;
     const mem = summarizeMemory(p);
     const themeTag = dark ? "d" : "l";
-
     const isFootprint = !!(
         mem.latest &&
         typeof mem.latest.footprintBytes === "number" &&
         isFinite(mem.latest.footprintBytes)
     );
-    const climbing = mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
-    const slopePrefix = isFootprint ? "RSS " : "";
-    const slopeText =
-        mem.slopeMbS === null
-            ? "—"
-            : `${slopePrefix}${mem.slopeMbS >= 0 ? "+" : ""}${mem.slopeMbS.toFixed(1)} MB/s`;
+    const pm = mem.supported && !mem.waiting ? primaryMemory(mem.latest) : null;
+    const bw = charts.bucketDim(sparkW, 8, 72);
+    const bh = charts.bucketDim(sparkH, 8, 36);
+    const restKey = mem.restAtMs != null ? Math.round(mem.restAtMs) : "none";
+    const sparkSlot = `${keyPrefix}-spark`;
+
+    // Resolve SVG handle outside `v.Memo` so `Images.State` keeps `Dep::Image` subscribed on hits.
+    const sparkId =
+        mem.supported && !mem.waiting
+            ? env.cache.get(
+                  sparkSlot,
+                  `${p.revision}:${bw}:${bh}:${themeTag}:${restKey}:${pm.label}`,
+                  () => charts.buildMemorySparkSvg(p.samples, mem.restAtMs, bw, bh, dark, false)
+              )
+            : null;
+
     const hasActions = !!trailingActions;
     const showRestInline = mem.restDropMb !== null && (!hasActions || sparkW >= 340);
+    const showSlopeInline = !hasActions || sparkW >= (isFootprint ? 275 : 255);
+    const memoKey =
+        `${p ? p.revision : "n"}:${p ? p.status : "n"}:${themeId}:${themeTag}:${bw}:${bh}:${restKey}:` +
+        `${pm ? pm.label : ""}:${actionsKey || (hasActions ? "1" : "0")}:${showRestInline ? 1 : 0}${showSlopeInline ? 1 : 0}:` +
+        `${imgToken(env, sparkSlot, sparkId)}`;
 
-    const headerRight = [];
-    if (showRestInline) {
-        const restPrefix = isFootprint ? "RSS rest " : "Rest ";
-        headerRight.push(
-            ui.text(`${restPrefix}${mem.restDropMb > 0 ? "-" : "+"}${Math.abs(mem.restDropMb)} MB`, {
-                ...MICRO,
-                color: "text-muted",
-            }),
-            sepDot(`${keyPrefix}-rs`)
+    return memo(v, `${keyPrefix}-memory`, memoKey, () => {
+        const climbing = mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
+        const slopePrefix = isFootprint ? "RSS " : "";
+        const slopeText =
+            mem.slopeMbS === null
+                ? "—"
+                : `${slopePrefix}${mem.slopeMbS >= 0 ? "+" : ""}${mem.slopeMbS.toFixed(1)} MB/s`;
+
+        const headerRight = [];
+        if (showRestInline) {
+            const restPrefix = isFootprint ? "RSS rest " : "Rest ";
+            headerRight.push(
+                ui.text(`${restPrefix}${mem.restDropMb > 0 ? "-" : "+"}${Math.abs(mem.restDropMb)} MB`, {
+                    ...MICRO,
+                    color: "text-muted",
+                }),
+                sepDot(`${keyPrefix}-rs`)
+            );
+        }
+        if (showSlopeInline) {
+            headerRight.push(
+                ui.text(slopeText, {
+                    ...META,
+                    color: climbing ? mutedAmberHex(dark) : "text-faint",
+                    weight: climbing ? "medium" : "regular",
+                })
+            );
+        }
+        if (trailingActions) {
+            if (headerRight.length > 0) headerRight.push(ui.box({ w: 2, h: 1, shrink: false }));
+            headerRight.push(trailingActions);
+        }
+
+        const headerRow = ui.row(
+            { key: `${keyPrefix}-hdr`, w: "full", h: 18, align: "center", justify: "between", gap: 6, shrink: false },
+            [
+                ui.text("Memory", SECTION_TITLE),
+                ui.row({ gap: 5, align: "center", shrink: false }, headerRight),
+            ]
         );
-    }
-    if (!hasActions || sparkW >= (isFootprint ? 275 : 255)) {
-        headerRight.push(
-            ui.text(slopeText, {
-                ...META,
-                color: climbing ? mutedAmberHex(dark) : "text-faint",
-                weight: climbing ? "medium" : "regular",
-            })
-        );
-    }
-    if (trailingActions) {
-        if (headerRight.length > 0) headerRight.push(ui.box({ w: 2, h: 1, shrink: false }));
-        headerRight.push(trailingActions);
-    }
 
-    const headerRow = ui.row(
-        { key: `${keyPrefix}-hdr`, w: "full", h: 18, align: "center", justify: "between", gap: 6, shrink: false },
-        [
-            ui.text("Memory", SECTION_TITLE),
-            ui.row({ gap: 5, align: "center", shrink: false }, headerRight),
-        ]
-    );
+        if (!mem.supported) {
+            return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, [
+                headerRow,
+                chartTray(
+                    `${keyPrefix}-unavail`,
+                    { w: "full", grow: 1, minH: 48, radius: 6, pad: 8 },
+                    ui.col({ w: "full", h: "full", center: true }, [
+                        ui.text("Process memory unavailable on web", MICRO),
+                    ])
+                ),
+            ]);
+        }
 
-    if (!mem.supported) {
+        if (mem.waiting) {
+            return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, [
+                headerRow,
+                chartTray(
+                    `${keyPrefix}-wait`,
+                    { w: "full", grow: 1, minH: 48, radius: 6, pad: 8 },
+                    ui.col({ w: "full", h: "full", center: true }, [
+                        ui.text("Waiting for memory sample", MICRO),
+                    ])
+                ),
+            ]);
+        }
+
+        const s = mem.latest;
+        const sparkImg =
+            sparkId != null
+                ? ui.image({ key: `${keyPrefix}-spark-img`, image: sparkId, w: "full", h: "full", fit: "fill" })
+                : ui.box({ w: "full", h: "full", fill: "surface-1" });
+
+        const metricRow = (k, label, value) =>
+            ui.row({ key: k, w: "full", h: 15, align: "center", justify: "between", gap: 6 }, [
+                ui.text(label, ROW_LABEL),
+                rightCell(62, ui.text(value, ROW_VALUE)),
+            ]);
+
+        const heroItems = [
+            ui.text(fmtMb(pm.bytes, false), KPI_HERO),
+            ui.text(pm.label, MICRO),
+        ];
+        if (pm.peakBytes != null) {
+            heroItems.push(
+                sepDot(`${keyPrefix}-pk`),
+                ui.text("Peak", MICRO),
+                ui.text(fmtMb(pm.peakBytes, false), META)
+            );
+        }
+
         return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, [
             headerRow,
+            ui.row({ key: `${keyPrefix}-hero`, w: "full", gap: 5, align: "center", shrink: false }, heroItems),
             chartTray(
-                `${keyPrefix}-unavail`,
-                { w: "full", grow: 1, minH: 48, radius: 6, pad: 8 },
-                ui.col({ w: "full", h: "full", center: true }, [
-                    ui.text("Process memory unavailable on web", MICRO),
-                ])
+                `${keyPrefix}-tray`,
+                { w: "full", grow: 1, minH: 48, radius: 6, pad: 3 },
+                sparkImg
             ),
+            ui.col({ key: `${keyPrefix}-rows`, w: "full", gap: 2, shrink: false }, [
+                metricRow(`${keyPrefix}-sec`, pm.secondary.label, fmtMb(pm.secondary.bytes, false)),
+                metricRow(`${keyPrefix}-heap`, "Heap live", fmtMb(s.heapLiveBytes, false)),
+            ]),
         ]);
-    }
-
-    if (mem.waiting) {
-        return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, [
-            headerRow,
-            chartTray(
-                `${keyPrefix}-wait`,
-                { w: "full", grow: 1, minH: 48, radius: 6, pad: 8 },
-                ui.col({ w: "full", h: "full", center: true }, [
-                    ui.text("Waiting for memory sample", MICRO),
-                ])
-            ),
-        ]);
-    }
-
-    const s = mem.latest;
-    const pm = primaryMemory(s);
-
-    const bw = charts.bucketDim(sparkW, 8, 72);
-    const bh = Math.max(36, Math.round(sparkH));
-    const restKey = mem.restAtMs != null ? Math.round(mem.restAtMs) : "none";
-    const sparkId = env.cache.get(
-        `${keyPrefix}-spark`,
-        `${p.revision}:${bw}:${bh}:${themeTag}:${restKey}:${pm.label}`,
-        () => charts.buildMemorySparkSvg(p.samples, mem.restAtMs, bw, bh, dark, false)
-    );
-
-    const sparkImg =
-        sparkId != null
-            ? ui.image({ key: `${keyPrefix}-spark-img`, image: sparkId, w: "full", h: "full", fit: "fill" })
-            : ui.box({ w: "full", h: "full", fill: "surface-1" });
-
-    const metricRow = (k, label, value) =>
-        ui.row({ key: k, w: "full", h: 15, align: "center", justify: "between", gap: 6 }, [
-            ui.text(label, ROW_LABEL),
-            rightCell(62, ui.text(value, ROW_VALUE)),
-        ]);
-
-    const heroItems = [
-        ui.text(fmtMb(pm.bytes, false), KPI_HERO),
-        ui.text(pm.label, MICRO),
-    ];
-    if (pm.peakBytes != null) {
-        heroItems.push(
-            sepDot(`${keyPrefix}-pk`),
-            ui.text("Peak", MICRO),
-            ui.text(fmtMb(pm.peakBytes, false), META)
-        );
-    }
-
-    return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, [
-        headerRow,
-        ui.row({ key: `${keyPrefix}-hero`, w: "full", gap: 5, align: "center", shrink: false }, heroItems),
-        chartTray(
-            `${keyPrefix}-tray`,
-            { w: "full", grow: 1, minH: 48, radius: 6, pad: 3 },
-            sparkImg
-        ),
-        ui.col({ key: `${keyPrefix}-rows`, w: "full", gap: 2, shrink: false }, [
-            metricRow(`${keyPrefix}-sec`, pm.secondary.label, fmtMb(pm.secondary.bytes, false)),
-            metricRow(`${keyPrefix}-heap`, "Heap live", fmtMb(s.heapLiveBytes, false)),
-        ]),
-    ]);
+    });
 }
 
 // ---- Layout 1: Bottom · Full (`h: 224` card in `window.bottom`) --------------------------------
 
-function renderBottomFull(env, snap, winW, availH, dark) {
+function renderBottomFull(env, v, snap, winW, availH, dark, themeId) {
     if (typeof availH === "number" && availH > 0 && availH < 340) {
-        return renderBottomTape(env, snap, winW, dark);
+        return renderBottomTape(env, v, snap, winW, dark, themeId);
     }
     const cardW = Math.max(240, winW - 16);
     const cardH =
@@ -1303,18 +1439,19 @@ function renderBottomFull(env, snap, winW, availH, dark) {
         const memW = Math.min(340, Math.max(200, Math.floor(avail * 0.24)));
         const frameW = Math.max(180, avail - stageW - memW);
         const ringSize = Math.min(86, Math.max(54, Math.floor(Math.min(innerH - 56, stageW * 0.31))));
-        const actions = slotActions("bf", env, "right", memW < 318);
+        const tightAct = memW < 318;
+        const actions = slotActions("bf", env, "right", tightAct);
         cols.push(
             ui.col({ key: "bf-c1", grow: 1, minW: 0, h: "full" }, [
-                renderFrameSection(env, snap, dark, frameW - 32, unstackedPlotH, allocH, {}, "bf"),
+                renderFrameSection(env, v, snap, dark, themeId, frameW - 32, unstackedPlotH, allocH, {}, "bf"),
             ]),
             vRule("bf-div-1"),
             ui.col({ key: "bf-c2", w: stageW, shrink: false, h: "full" }, [
-                renderStageSection(env, snap, dark, ringSize, stageW >= 245 && innerH >= 170, "bf"),
+                renderStageSection(env, v, snap, dark, themeId, ringSize, stageW >= 245 && innerH >= 170, "bf"),
             ]),
             vRule("bf-div-2"),
             ui.col({ key: "bf-c3", w: memW, shrink: false, h: "full" }, [
-                renderMemorySection(env, snap, dark, memW - 10, sparkH, "bf", actions),
+                renderMemorySection(env, v, snap, dark, themeId, memW - 10, sparkH, "bf", actions, `r:${tightAct ? 1 : 0}`),
             ])
         );
     } else if (showStages) {
@@ -1328,18 +1465,20 @@ function renderBottomFull(env, snap, winW, availH, dark) {
             ui.col({ key: "bf-c1", grow: 1, minW: 0, h: "full" }, [
                 renderFrameSection(
                     env,
+                    v,
                     snap,
                     dark,
+                    themeId,
                     frameW - 32,
                     stacked ? stackedPlotH : unstackedPlotH,
                     allocH,
-                    { stacked, trailingActions: actions },
+                    { stacked, trailingActions: actions, actionsKey: "r:1" },
                     "bf"
                 ),
             ]),
             vRule("bf-div-1"),
             ui.col({ key: "bf-c2", w: stageW, shrink: false, h: "full" }, [
-                renderStageSection(env, snap, dark, ringSize, false, "bf"),
+                renderStageSection(env, v, snap, dark, themeId, ringSize, false, "bf"),
             ])
         );
     } else {
@@ -1350,12 +1489,14 @@ function renderBottomFull(env, snap, winW, availH, dark) {
             ui.col({ key: "bf-c1", grow: 1, minW: 0, h: "full" }, [
                 renderFrameSection(
                     env,
+                    v,
                     snap,
                     dark,
+                    themeId,
                     frameW - 32,
                     stacked ? stackedPlotH : unstackedPlotH,
                     allocH,
-                    { stacked, trailingActions: actions },
+                    { stacked, trailingActions: actions, actionsKey: "r:1" },
                     "bf"
                 ),
             ])
@@ -1385,20 +1526,16 @@ function renderBottomFull(env, snap, winW, availH, dark) {
 
 // ---- Layout 2: Bottom · Tape (default chromeless `46 pt` seismograph card) ---------------------
 
-function renderBottomTape(env, snap, winW, dark) {
+function renderBottomTape(env, v, snap, winW, dark, themeId) {
     env.cache.prune(["bt-tape"]);
 
     const cardW = Math.max(240, winW - 16);
     const w = snap.window;
     const l = w.latency;
+    const p = snap.process;
     const budget = l.budgetMs || charts.BUDGET_MS;
     const ceil = charts.computeFrameCeil(w.frames, budget, l.p995);
-    const p995 = fmtBinShort(l.p995, budget);
-    const act = fmtActivity(w.activity, false);
-    const stage = tapeStageSummary(w);
-    const mem = summarizeMemory(snap.process);
-    const pm = primaryMemory(mem.latest);
-    const memStr = mem.latest ? fmtMb(pm.bytes, false) : "—";
+    const mem = summarizeMemory(p);
     const climbing = mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
 
     const showStage = cardW >= 500;
@@ -1421,73 +1558,86 @@ function renderBottomTape(env, snap, winW, dark) {
         () => charts.buildHorizontalTapeSvg(w.frames, budget, tapeW, tapeH, dark, ceil)
     );
 
-    const rightItems = [];
-    if (showStage) {
-        rightItems.push(
-            ui.row({ key: "bt-stg", gap: 4, align: "center", shrink: false }, [
-                stage.highlight
-                    ? ui.box({ w: 4.5, h: 4.5, radius: 1.5, fill: vermilionHex(dark), shrink: false })
-                    : ui.row({ w: 0, h: 0 }),
-                ui.text(stage.label, {
-                    ...META,
-                    color: stage.highlight ? "text-chrome" : "text-muted",
-                    weight: stage.highlight ? "medium" : "regular",
-                }),
-            ])
-        );
-    }
-    if (showMem && mem.supported) {
-        if (rightItems.length > 0) rightItems.push(sepDot("bt-s2"));
-        rightItems.push(
-            ui.row({ key: "bt-mem", gap: 4, align: "center", shrink: false }, [
-                ui.text(memStr, META_MED),
-                showSlope
-                    ? ui.text(`+${mem.slopeMbS.toFixed(1)} MB/s`, {
-                          ...MICRO,
-                          color: mutedAmberHex(dark),
-                          weight: "medium",
-                      })
-                    : ui.row({ w: 0, h: 0 }),
-            ])
-        );
-    }
-    // Single clean `^` expand chevron — zero tab header, zero `×` (dismiss via Ctrl/Cmd+Shift+F3).
-    rightItems.push(expandButton("bt-expand", "chevron-up", env));
+    const memoKey =
+        `${w.revision}:${p ? p.revision : "n"}:${p ? p.status : "n"}:${activityKey(w.activity)}:${l.verdict}:${budget}:${ceil}:` +
+        `${themeId}:${themeTag}:${tapeW}:${tapeH}:${showStage ? 1 : 0}${showMem ? 1 : 0}${showSlope ? 1 : 0}:` +
+        `${imgToken(env, "bt-tape", tapeId)}`;
 
-    return ui.col({ key: "perf-bottom-slot", w: "full", px: 8, pb: 8, shrink: false }, [
-        ui.row(
-            {
-                key: "perf-bottom-tape",
-                w: "full",
-                h: BOTTOM_TAPE_H,
-                radius: 10,
-                fill: "bg-base",
-                border: "border-base",
-                borderWidth: 0.5,
-                px: 12,
-                gap: 10,
-                align: "center",
-                clip: true,
-            },
-            [
-                ui.row({ key: "bt-left", gap: 6, align: "center", shrink: false }, [
-                    ledDot("bt-led", dark, l.verdict, w.activity?.kind),
-                    ui.text(`${p995} ms`, { ...KPI_VALUE, size: 13 }),
-                    ui.text("p99.5", MICRO),
-                    sepDot("bt-s0"),
-                    ui.text(act, META),
-                ]),
-                chartTray(
-                    "bt-tray",
-                    { grow: 1, minW: 64, h: tapeH + 4, radius: 5, pad: 2 },
-                    tapeId != null
-                        ? ui.image({ key: "bt-tape-img", image: tapeId, w: "full", h: tapeH, fit: "fill" })
-                        : ui.box({ w: "full", h: tapeH, fill: "surface-1" })
-                ),
-                ui.row({ key: "bt-right", gap: 7, align: "center", shrink: false }, rightItems),
-            ]
-        ),
-    ]);
+    return memo(v, "bt-body", memoKey, () => {
+        const p995 = fmtBinShort(l.p995, budget);
+        const act = fmtActivity(w.activity, false);
+        const stage = tapeStageSummary(w);
+        const pm = primaryMemory(mem.latest);
+        const memStr = mem.latest ? fmtMb(pm.bytes, false) : "—";
+
+        const rightItems = [];
+        if (showStage) {
+            rightItems.push(
+                ui.row({ key: "bt-stg", gap: 4, align: "center", shrink: false }, [
+                    stage.highlight
+                        ? ui.box({ w: 4.5, h: 4.5, radius: 1.5, fill: vermilionHex(dark), shrink: false })
+                        : ui.row({ w: 0, h: 0 }),
+                    ui.text(stage.label, {
+                        ...META,
+                        color: stage.highlight ? "text-chrome" : "text-muted",
+                        weight: stage.highlight ? "medium" : "regular",
+                    }),
+                ])
+            );
+        }
+        if (showMem && mem.supported) {
+            if (rightItems.length > 0) rightItems.push(sepDot("bt-s2"));
+            rightItems.push(
+                ui.row({ key: "bt-mem", gap: 4, align: "center", shrink: false }, [
+                    ui.text(memStr, META_MED),
+                    showSlope
+                        ? ui.text(`+${mem.slopeMbS.toFixed(1)} MB/s`, {
+                              ...MICRO,
+                              color: mutedAmberHex(dark),
+                              weight: "medium",
+                          })
+                        : ui.row({ w: 0, h: 0 }),
+                ])
+            );
+        }
+        // Single clean `^` expand chevron — zero tab header, zero `×` (dismiss via Ctrl/Cmd+Shift+F3).
+        rightItems.push(expandButton("bt-expand", "chevron-up", env));
+
+        return ui.col({ key: "perf-bottom-slot", w: "full", px: 8, pb: 8, shrink: false }, [
+            ui.row(
+                {
+                    key: "perf-bottom-tape",
+                    w: "full",
+                    h: BOTTOM_TAPE_H,
+                    radius: 10,
+                    fill: "bg-base",
+                    border: "border-base",
+                    borderWidth: 0.5,
+                    px: 12,
+                    gap: 10,
+                    align: "center",
+                    clip: true,
+                },
+                [
+                    ui.row({ key: "bt-left", gap: 6, align: "center", shrink: false }, [
+                        ledDot("bt-led", dark, l.verdict, w.activity?.kind),
+                        ui.text(`${p995} ms`, { ...KPI_VALUE, size: 13 }),
+                        ui.text("p99.5", MICRO),
+                        sepDot("bt-s0"),
+                        ui.text(act, META),
+                    ]),
+                    chartTray(
+                        "bt-tray",
+                        { grow: 1, minW: 64, h: tapeH + 4, radius: 5, pad: 2 },
+                        tapeId != null
+                            ? ui.image({ key: "bt-tape-img", image: tapeId, w: "full", h: tapeH, fit: "fill" })
+                            : ui.box({ w: "full", h: tapeH, fill: "surface-1" })
+                    ),
+                    ui.row({ key: "bt-right", gap: 7, align: "center", shrink: false }, rightItems),
+                ]
+            ),
+        ]);
+    });
 }
 
 // ---- Layout 3: Right · Full (`w: clamp(300..340)` in `window.right`) ---------------------------
@@ -1499,10 +1649,10 @@ function rightFullCardWidth(availWinW) {
     return Math.min(preferred, maxForMain);
 }
 
-function renderRightFull(env, snap, availWinW, availH, dark, rtl) {
+function renderRightFull(env, v, snap, availWinW, availH, dark, themeId, rtl) {
     const cardW = rightFullCardWidth(availWinW);
     if (cardW < 220) {
-        return renderRightTape(env, snap, availH, dark, rtl);
+        return renderRightTape(env, v, snap, availH, dark, themeId, rtl);
     }
     const cardH = Math.max(200, availH - 8);
     const innerW = Math.max(160, cardW - 28);
@@ -1525,8 +1675,10 @@ function renderRightFull(env, snap, availWinW, availH, dark, rtl) {
     // Exact fixed siblings + gaps + tray pads (stacked, allocH = 15): 79 + 15 + 18 + 5 = 117.
     const plotH = Math.max(34, frameH - 117);
     const ringSize = innerW >= 300 ? 84 : 68;
-    const stageRows = 6;
-    const stagesH = Math.max(ringSize + 68, stageRows * 17 + 72);
+    const stageMode = showStages ? (env.getStageMode() === "spike" ? "spike" : "avg") : null;
+    const stageData = showStages ? resolveStageData(snap.window, stageMode) : null;
+    const stageRows = stageData ? Math.max(6, stageData.slices.length) : 6;
+    const stagesH = Math.max(ringSize + 68, stageRows * 16 + 72);
     const memAvailH = Math.max(120, innerH - frameH - stagesH - 49);
     const sparkH = Math.max(40, memAvailH - 89);
 
@@ -1538,12 +1690,14 @@ function renderRightFull(env, snap, availWinW, availH, dark, rtl) {
         ui.col(s1Props, [
             renderFrameSection(
                 env,
+                v,
                 snap,
                 dark,
+                themeId,
                 innerW - 26,
                 plotH,
                 allocH,
-                { stacked: true, trailingActions: actions },
+                { stacked: true, trailingActions: actions, actionsKey: "b:1" },
                 "rf"
             ),
         ]),
@@ -1555,7 +1709,7 @@ function renderRightFull(env, snap, availWinW, availH, dark, rtl) {
         sections.push(
             hRule("rf-div-1"),
             ui.col(s2Props, [
-                renderStageSection(env, snap, dark, ringSize, innerW >= 230, "rf"),
+                renderStageSection(env, v, snap, dark, themeId, ringSize, innerW >= 230, "rf", stageMode, stageData),
             ])
         );
     }
@@ -1563,7 +1717,7 @@ function renderRightFull(env, snap, availWinW, availH, dark, rtl) {
         sections.push(
             hRule("rf-div-2"),
             ui.col({ key: "rf-s3", w: "full", grow: 1, minH: 130 }, [
-                renderMemorySection(env, snap, dark, innerW - 8, sparkH, "rf", null),
+                renderMemorySection(env, v, snap, dark, themeId, innerW - 8, sparkH, "rf", null, "0"),
             ])
         );
     }
@@ -1591,18 +1745,15 @@ function renderRightFull(env, snap, availWinW, availH, dark, rtl) {
 
 // ---- Layout 4: Right · Tape (chromeless `52 pt` full-height vertical strip) --------------------
 
-function renderRightTape(env, snap, availH, dark, rtl) {
+function renderRightTape(env, v, snap, availH, dark, themeId, rtl) {
     const cardH = Math.max(200, availH - 8);
     const w = snap.window;
     const l = w.latency;
+    const p = snap.process;
     const budget = l.budgetMs || charts.BUDGET_MS;
     const ceil = charts.computeFrameCeil(w.frames, budget, l.p995);
-    const p995 = fmtBinShort(l.p995, budget);
-    const act = fmtActivity(w.activity, true);
-    const stage = tapeStageSummary(w);
-    const mem = summarizeMemory(snap.process);
+    const mem = summarizeMemory(p);
     const pm = primaryMemory(mem.latest);
-    const memShort = mem.latest ? fmtMb(pm.bytes, true) : "—";
     const themeTag = dark ? "d" : "l";
 
     const showMiniSpark = mem.supported && !mem.waiting && cardH >= 360;
@@ -1621,118 +1772,132 @@ function renderRightTape(env, snap, availH, dark, rtl) {
     const miniSparkId = showMiniSpark
         ? env.cache.get(
               "rt-mem",
-              `${snap.process.revision}:${trackW}:20:${themeTag}:${pm.label}`,
-              () => charts.buildMemorySparkSvg(snap.process.samples, null, trackW, 20, dark, true)
+              `${p.revision}:${trackW}:20:${themeTag}:${pm.label}`,
+              () => charts.buildMemorySparkSvg(p.samples, null, trackW, 20, dark, true)
           )
         : null;
 
-    const footItems = [
-        ui.col({ key: "rt-stg", align: "center", gap: 1, shrink: false }, [
-            ui.row({ gap: 3, align: "center", shrink: false }, [
-                stage.highlight
-                    ? ui.box({ w: 4, h: 4, radius: 1, fill: vermilionHex(dark), shrink: false })
-                    : ui.row({ w: 0, h: 0 }),
-                ui.text(stage.shortLabel, {
-                    size: 9,
-                    weight: stage.highlight ? "medium" : "regular",
-                    lineHeight: 11,
-                    color: stage.highlight ? "text-chrome" : "text-muted",
-                    noWrap: true,
-                    dir: "ltr",
-                }),
-            ]),
-            stage.shortPct
-                ? ui.text(stage.shortPct, { ...AXIS_TEXT, size: 9.5 })
-                : ui.row({ w: 0, h: 0 }),
-        ]),
-        hRule("rt-fr-1"),
-    ];
+    const memoKey =
+        `${w.revision}:${p ? p.revision : "n"}:${p ? p.status : "n"}:${activityKey(w.activity)}:${l.verdict}:${budget}:${ceil}:` +
+        `${themeId}:${themeTag}:${rtl ? 1 : 0}:${trackW}:${trackH}:${showMiniSpark ? 1 : 0}:${pm.label}:` +
+        `${imgToken(env, "rt-tape", tapeId)}:${imgToken(env, "rt-mem", miniSparkId)}`;
 
-    if (mem.supported) {
-        const climbing = mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
-        footItems.push(
-            ui.text(memShort, {
-                size: 10,
-                weight: "medium",
-                lineHeight: 12,
-                tabular: true,
-                color: climbing ? mutedAmberHex(dark) : "text-chrome",
-                noWrap: true,
-                dir: "ltr",
-            })
-        );
-        if (showMiniSpark && miniSparkId != null) {
-            footItems.push(
-                chartTray(
-                    "rt-mem-tray",
-                    { w: trackW + 4, h: 24, radius: 4, pad: 2, shrink: false },
-                    ui.image({ key: "rt-mem-img", image: miniSparkId, w: trackW, h: 20, fit: "fill" })
-                )
-            );
-        }
-    }
+    return memo(v, "rt-body", memoKey, () => {
+        const p995 = fmtBinShort(l.p995, budget);
+        const act = fmtActivity(w.activity, true);
+        const stage = tapeStageSummary(w);
+        const memShort = mem.latest ? fmtMb(pm.bytes, true) : "—";
 
-    footItems.push(expandButton("rt-expand", rtl ? "chevron-right" : "chevron-left", env));
-
-    // Rune's `pr` is logical and auto-mirrors under `Flow::Rtl` — do not swap to `pl`.
-    return ui.row({ key: "perf-right-slot", h: "full", pr: 8, pb: 8, shrink: false }, [
-        ui.col(
-            {
-                key: "perf-right-tape",
-                w: RIGHT_TAPE_W,
-                h: "full",
-                radius: 10,
-                fill: "bg-base",
-                border: "border-base",
-                borderWidth: 0.5,
-                px: 5,
-                py: 9,
-                gap: 6,
-                align: "center",
-                clip: true,
-            },
-            [
-                ui.col({ key: "rt-head", align: "center", gap: 1.5, shrink: false }, [
-                    ui.box({ pb: 2, center: true }, [
-                        ledDot("rt-led", dark, l.verdict, w.activity?.kind),
-                    ]),
-                    ui.text(p995, {
-                        size: 13,
-                        weight: "medium",
-                        lineHeight: 14,
-                        tracking: -0.04,
-                        tabular: true,
-                        color: "text-chrome",
+        const footItems = [
+            ui.col({ key: "rt-stg", align: "center", gap: 1, shrink: false }, [
+                ui.row({ gap: 3, align: "center", shrink: false }, [
+                    stage.highlight
+                        ? ui.box({ w: 4, h: 4, radius: 1, fill: vermilionHex(dark), shrink: false })
+                        : ui.row({ w: 0, h: 0 }),
+                    ui.text(stage.shortLabel, {
+                        size: 9,
+                        weight: stage.highlight ? "medium" : "regular",
+                        lineHeight: 11,
+                        color: stage.highlight ? "text-chrome" : "text-muted",
                         noWrap: true,
                         dir: "ltr",
                     }),
-                    ui.text("ms", { ...AXIS_TEXT, size: 9, lineHeight: 10 }),
-                    ui.box({ pt: 1, center: true }, [
-                        ui.text(act, { ...AXIS_TEXT, size: 9.5, color: "text-muted" }),
-                    ]),
                 ]),
-                chartTray(
-                    "rt-tray",
-                    { w: trackW + 4, grow: 1, minH: 64, radius: 5, pad: 2 },
-                    tapeId != null
-                        ? ui.image({ key: "rt-tape-img", image: tapeId, w: "full", h: "full", fit: "fill" })
-                        : ui.box({ w: "full", h: "full", fill: "surface-1" })
-                ),
-                ui.col({ key: "rt-foot", w: "full", align: "center", gap: 5, shrink: false }, footItems),
-            ]
-        ),
-    ]);
+                stage.shortPct
+                    ? ui.text(stage.shortPct, { ...AXIS_TEXT, size: 9.5 })
+                    : ui.row({ w: 0, h: 0 }),
+            ]),
+            hRule("rt-fr-1"),
+        ];
+
+        if (mem.supported) {
+            const climbing = mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
+            footItems.push(
+                ui.text(memShort, {
+                    size: 10,
+                    weight: "medium",
+                    lineHeight: 12,
+                    tabular: true,
+                    color: climbing ? mutedAmberHex(dark) : "text-chrome",
+                    noWrap: true,
+                    dir: "ltr",
+                })
+            );
+            if (showMiniSpark && miniSparkId != null) {
+                footItems.push(
+                    chartTray(
+                        "rt-mem-tray",
+                        { w: trackW + 4, h: 24, radius: 4, pad: 2, shrink: false },
+                        ui.image({ key: "rt-mem-img", image: miniSparkId, w: trackW, h: 20, fit: "fill" })
+                    )
+                );
+            }
+        }
+
+        footItems.push(expandButton("rt-expand", rtl ? "chevron-right" : "chevron-left", env));
+
+        // Rune's `pr` is logical and auto-mirrors under `Flow::Rtl` — do not swap to `pl`.
+        return ui.row({ key: "perf-right-slot", h: "full", pr: 8, pb: 8, shrink: false }, [
+            ui.col(
+                {
+                    key: "perf-right-tape",
+                    w: RIGHT_TAPE_W,
+                    h: "full",
+                    radius: 10,
+                    fill: "bg-base",
+                    border: "border-base",
+                    borderWidth: 0.5,
+                    px: 5,
+                    py: 9,
+                    gap: 6,
+                    align: "center",
+                    clip: true,
+                },
+                [
+                    ui.col({ key: "rt-head", align: "center", gap: 1.5, shrink: false }, [
+                        ui.box({ pb: 2, center: true }, [
+                            ledDot("rt-led", dark, l.verdict, w.activity?.kind),
+                        ]),
+                        ui.text(p995, {
+                            size: 13,
+                            weight: "medium",
+                            lineHeight: 14,
+                            tracking: -0.04,
+                            tabular: true,
+                            color: "text-chrome",
+                            noWrap: true,
+                            dir: "ltr",
+                        }),
+                        ui.text("ms", { ...AXIS_TEXT, size: 9, lineHeight: 10 }),
+                        ui.box({ pt: 1, center: true }, [
+                            ui.text(act, { ...AXIS_TEXT, size: 9.5, color: "text-muted" }),
+                        ]),
+                    ]),
+                    chartTray(
+                        "rt-tray",
+                        { w: trackW + 4, grow: 1, minH: 64, radius: 5, pad: 2 },
+                        tapeId != null
+                            ? ui.image({ key: "rt-tape-img", image: tapeId, w: "full", h: "full", fit: "fill" })
+                            : ui.box({ w: "full", h: "full", fill: "surface-1" })
+                    ),
+                    ui.col({ key: "rt-foot", w: "full", align: "center", gap: 5, shrink: false }, footItems),
+                ]
+            ),
+        ]);
+    });
 }
 
 // ---- Entrypoint --------------------------------------------------------------------------------
 
-function renderSlot(env, _v, props, edge, compact) {
+function renderSlot(env, v, props, edge, compact) {
     const dark = typeof env.Theme.IsDark === "function" ? !!env.Theme.IsDark() : true;
+    const themeId = typeof env.Theme.Current === "function" ? env.Theme.Current()?.id || "" : "";
     const snap = typeof env.Diagnostics.Perf === "function" ? env.Diagnostics.Perf() : null;
     if (!snap || !snap.window) {
         env.cache.releaseAll();
         return null;
     }
+    env.latestSnap = snap;
 
     const availW = props && typeof props.width === "number" && props.width > 0 ? props.width : 1280;
     const availH = props && typeof props.height === "number" && props.height > 0 ? props.height : 760;
@@ -1743,12 +1908,12 @@ function renderSlot(env, _v, props, edge, compact) {
 
     if (edge === "bottom") {
         return compact
-            ? renderBottomTape(env, snap, availW, dark)
-            : renderBottomFull(env, snap, availW, availH, dark);
+            ? renderBottomTape(env, v, snap, availW, dark, themeId)
+            : renderBottomFull(env, v, snap, availW, availH, dark, themeId);
     }
     return compact
-        ? renderRightTape(env, snap, availH, dark, rtl)
-        : renderRightFull(env, snap, availW, availH, dark, rtl);
+        ? renderRightTape(env, v, snap, availH, dark, themeId, rtl)
+        : renderRightFull(env, v, snap, availW, availH, dark, themeId, rtl);
 }
 
 module.exports = { renderSlot };

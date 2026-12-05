@@ -169,14 +169,12 @@ fn build_seeded(preset: Preset) -> PerfSnapshot {
                 ("encodeSubmit", enc_ms),
             ];
             let pt = PerfPoint {
-                seq: (1000 + i).to_string(),
+                seq: (1000 + i) as u64,
                 at_ms: i as f64 * 16.667,
                 work_ms: Some(work_ms),
                 input_to_frame_ms: input_ms,
                 ui_alloc_bytes: Some((alloc_kb * 1024.0) as u64),
-                ui_alloc_requests: Some((alloc_kb * 3.2) as u64),
                 rolling_p995,
-                group_ms: Some(groups.clone()),
             };
             let is_spike = dur >= budget;
             let fallback_ms = if is_spike && matches!(preset, Preset::Breach) {

@@ -108,14 +108,12 @@ pub struct PerfCaches {
 
 #[derive(Clone, Debug)]
 pub struct PerfPoint {
-    pub seq: String,
+    pub seq: u64,
     pub at_ms: f64,
     pub work_ms: Option<f64>,
     pub input_to_frame_ms: Option<f64>,
     pub ui_alloc_bytes: Option<u64>,
-    pub ui_alloc_requests: Option<u64>,
     pub rolling_p995: Option<PerfBin>,
-    pub group_ms: Option<Vec<(&'static str, f64)>>,
 }
 
 #[derive(Clone, Debug)]
@@ -330,14 +328,12 @@ pub fn project_stages(times: &StageTimes) -> PerfStages {
 
 fn project_point(s: &FrameSample, origin: Instant) -> PerfPoint {
     PerfPoint {
-        seq: s.seq.to_string(),
+        seq: s.seq,
         at_ms: s.at.saturating_duration_since(origin).as_secs_f64() * 1000.0,
         work_ms: s.work.map(dur_ms),
         input_to_frame_ms: s.input_to_frame.map(dur_ms),
         ui_alloc_bytes: s.ui_alloc.map(|a| a.bytes),
-        ui_alloc_requests: s.ui_alloc.map(|a| a.requests),
         rolling_p995: s.rolling_p995.map(PerfBin::from),
-        group_ms: s.stages.as_ref().map(project_groups),
     }
 }
 
@@ -474,23 +470,33 @@ fn cache_val(ctx: &mut HostCtx<'_>, c: PerfCacheCounts) -> Val {
     o
 }
 
+#[inline]
+fn fmt_u64_stack(mut n: u64, buf: &mut [u8; 20]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[i..]).unwrap_or("0")
+}
+
 fn point_fields(ctx: &mut HostCtx<'_>, o: Val, pt: &PerfPoint) {
-    let seq = ctx.new_str(&pt.seq);
+    let mut seq_buf = [0u8; 20];
+    let seq = ctx.new_str(fmt_u64_stack(pt.seq, &mut seq_buf));
     ctx.obj_set_str(o, "seq", seq);
     ctx.obj_set_str(o, "atMs", Val::num(pt.at_ms));
     set_opt_num(ctx, o, "workMs", pt.work_ms);
     set_opt_num(ctx, o, "inputToFrameMs", pt.input_to_frame_ms);
     set_opt_u64(ctx, o, "uiAllocBytes", pt.ui_alloc_bytes);
-    set_opt_u64(ctx, o, "uiAllocRequests", pt.ui_alloc_requests);
     set_opt_bin(ctx, o, "rollingP995", pt.rolling_p995.as_ref());
-    if let Some(g) = pt.group_ms.as_deref() {
-        let grp = map_val(ctx, g);
-        ctx.obj_set_str(o, "groupMs", grp);
-    }
 }
 
 fn detail_obj(ctx: &mut HostCtx<'_>, d: &PerfFrameDetail) -> Val {
-    let o = ctx.new_object(9);
+    let o = ctx.new_object(7);
     point_fields(ctx, o, &d.point);
     if let Some(st) = d.stages.as_ref() {
         let v = stages_obj(ctx, st);
@@ -533,7 +539,7 @@ pub fn to_js_val(ctx: &mut HostCtx<'_>, snap: &PerfSnapshot) -> Val {
         .frames
         .iter()
         .map(|pt| {
-            let o = ctx.new_object(8);
+            let o = ctx.new_object(6);
             point_fields(ctx, o, pt);
             o
         })
