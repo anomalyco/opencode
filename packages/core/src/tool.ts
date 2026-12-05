@@ -768,8 +768,6 @@ const layer = Layer.effect(
               : {
                   resume: (input: Parameters<NonNullable<Snapshot["resume"]>>[0]) =>
                     Effect.gen(function* () {
-                      const phases = Tool.durablePhases(codemode.tool.execute)
-                      if (phases === undefined) return Option.none()
                       const app = yield* Effect.serviceOption(App.Service)
                       const call: Call = {
                         sessionID: input.sessionID,
@@ -779,34 +777,22 @@ const layer = Layer.effect(
                         progress: () => Effect.void,
                       }
                       const context: Tool.Context = { ...call, tool: calls(reachable, call) }
-                      // Read and validate once; the wait resumes from this snapshot instead of reading it again.
-                      const saved = yield* codemode.tool.read({ store: snapshots, runID: input.runID, context })
-                      if (Option.isNone(saved)) return Option.none()
-                      const waiting = Effect.suspend(() => {
-                        // One data object for the wait and its cancel, so a second planned handoff that suspended
-                        // this run keeps the new snapshot instead of cancelling it.
-                        const data = { runID: input.runID }
-                        return Effect.gen(function* () {
-                          const result = yield* Effect.suspend(() => codemode.tool.resume(saved.value, data, context))
-                          // The outer execute's after hook runs once, when the resumed script settles.
-                          return Result.succeed(yield* settle(codemode.tool, result))
-                        }).pipe(
-                          // A wait that fails or is interrupted stops the run, except a planned handoff's suspend.
-                          Effect.onExit((exit) =>
-                            Exit.isSuccess(exit)
-                              ? Effect.void
-                              : Effect.ignoreCause(Effect.suspend(() => phases.cancel(data, context))),
-                          ),
-                          // Report a failed wait through the after hook too, as a direct call does.
-                          Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
-                          Effect.flatMap((result) => complete(codemode.tool, "execute", input.input, context, result)),
-                        )
-                      }).pipe(Effect.provideService(CodeModeSnapshots.Service, snapshots))
+                      // Read and validate once, before this call's job starts; a missing snapshot is reported now.
+                      const waiting = yield* codemode.tool.resume({ store: snapshots, runID: input.runID, context })
+                      if (Option.isNone(waiting)) return Option.none()
+                      const job = waiting.value.pipe(
+                        // The outer execute's after hook runs once, when the resumed script settles.
+                        Effect.flatMap((result) => settle(codemode.tool, result)),
+                        Effect.mapError(settleError),
+                        Effect.map((result) => Result.succeed(result)),
+                        // Report a failed wait through the after hook too, as a direct call does.
+                        Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
+                        Effect.flatMap((result) => complete(codemode.tool, "execute", input.input, context, result)),
+                        Effect.provideService(CodeModeSnapshots.Service, snapshots),
+                      )
                       // The job that runs this wait is outside the session's services, so hand it the version this
                       // snapshot was checked against instead of letting it resolve one from its own context.
-                      return Option.some(
-                        Option.isSome(app) ? Effect.provideService(waiting, App.Service, app.value) : waiting,
-                      )
+                      return Option.some(Option.isSome(app) ? Effect.provideService(job, App.Service, app.value) : job)
                     }),
                 }),
           }
@@ -873,13 +859,8 @@ const layer = Layer.effect(
           store: snapshots,
           // Every registered tool, not this request's filtered inventory: an inner shell or durable tool still runs
           // when full_codemode is off or a policy hides it.
-          cancel: (state, context) =>
-            CodeModeTool.cancelWork({
-              state,
-              context,
-              tools: data.tools,
-              durable: durableRunner(data.tools, data.tools),
-            }),
+          tools: data.tools,
+          durable: durableRunner(data.tools, data.tools),
         })
       }),
     })

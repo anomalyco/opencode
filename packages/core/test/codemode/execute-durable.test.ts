@@ -104,7 +104,8 @@ const runExit = <A, E>(
   version?: string,
 ) => run(Effect.exit(effect), store, version)
 
-const startData = (data: unknown) => Schema.decodeUnknownSync(Schema.Struct({ runID: Schema.String }))(data)
+const startData = (data: unknown) =>
+  Schema.decodeUnknownSync(Schema.Struct({ runID: Schema.String, failed: Schema.optionalKey(Schema.String) }))(data)
 
 // A slow idempotent tool: its first call waits for good, and a call run again on resume answers.
 const slow = () => {
@@ -1263,7 +1264,7 @@ describe("suspending every run for a planned handoff", () => {
     await first.called
     expect(await run(CodeModeTool.suspendAll, store)).toBe(true)
     expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
-    await run(ServerHandoff.discard, store)
+    await run(CodeModeTool.discardSaved, store)
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
 
@@ -1289,11 +1290,11 @@ describe("suspending every run for a planned handoff", () => {
       )
       await called.promise
       // The endpoint's hook: begin has run, and nothing but this server prepares the scripts. No daemon exists.
-      expect(await run(ServerHandoff.prepare, store)).toBe(true)
+      expect(await run(CodeModeTool.suspendAll, store)).toBe(true)
       expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
     } finally {
       held.resolve(new Response("ok"))
-      await run(ServerHandoff.discard, store)
+      await run(CodeModeTool.discardSaved, store)
     }
   })
 
