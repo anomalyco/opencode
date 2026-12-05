@@ -233,37 +233,52 @@ export const GithubCopilotPlugin = define({
           .pipe(Effect.orElseSucceed(() => undefined))
         const url = endpoint || copilotBaseURL(credential.metadata)
         const headers = (yield* providers.get(Provider.ID.githubCopilot))?.headers ?? {}
-        const models = yield* cache
-          .get({
-            key: modelsKey(connection, url, headers),
-            ...options,
-            load: ctx.integration.connection.resolve(connection).pipe(
-              Effect.flatMap((current) =>
-                current?.type === "oauth"
-                  ? CopilotModels.load(http, url, {
-                      ...headers,
-                      Authorization: `Bearer ${current.refresh}`,
-                      "User-Agent": App.useragent(ctx.app),
-                      "X-GitHub-Api-Version": apiVersion,
-                    })
-                  : Effect.fail(new Error("GitHub Copilot connection has no OAuth credential")),
-              ),
-            ),
-          })
-          .pipe(Effect.orElseSucceed(() => undefined))
-        const tiers = yield* cache
-          .get({
-            key: `${modelsKey(connection, url, headers)}:tiers`,
-            ...options,
-            load: CopilotModels.loadTiers(http, url, {
-              ...headers,
-              Authorization: `Bearer ${credential.refresh}`,
-              "User-Agent": App.useragent(ctx.app),
-              "X-GitHub-Api-Version": apiVersion,
-            }).pipe(Effect.timeout("5 seconds")),
-          })
-          .pipe(Effect.orElseSucceed(() => undefined))
-        return { connection, value: { baseURL: url, token: credential.refresh, models, tiers, connection } }
+        const key = modelsKey(connection, url, headers)
+        const discovery = yield* Effect.all(
+          {
+            models: cache
+              .get({
+                key,
+                ...options,
+                load: ctx.integration.connection.resolve(connection).pipe(
+                  Effect.flatMap((current) =>
+                    current?.type === "oauth"
+                      ? CopilotModels.load(http, url, {
+                          ...headers,
+                          Authorization: `Bearer ${current.refresh}`,
+                          "User-Agent": App.useragent(ctx.app),
+                          "X-GitHub-Api-Version": apiVersion,
+                        })
+                      : Effect.fail(new Error("GitHub Copilot connection has no OAuth credential")),
+                  ),
+                ),
+              })
+              .pipe(Effect.orElseSucceed(() => undefined)),
+            tiers: cache
+              .get({
+                key: `${key}:tiers`,
+                ...options,
+                load: CopilotModels.loadTiers(http, url, {
+                  ...headers,
+                  Authorization: `Bearer ${credential.refresh}`,
+                  "User-Agent": App.useragent(ctx.app),
+                  "X-GitHub-Api-Version": apiVersion,
+                }).pipe(Effect.timeout("5 seconds")),
+              })
+              .pipe(Effect.orElseSucceed(() => undefined)),
+          },
+          { concurrency: 2 },
+        )
+        return {
+          connection,
+          value: {
+            baseURL: url,
+            token: credential.refresh,
+            models: discovery.models,
+            tiers: discovery.tiers,
+            connection,
+          },
+        }
       }),
     })
 

@@ -81,7 +81,8 @@ export const loadTiers = Effect.fn("CopilotModels.loadTiers")(function* (
   const response = yield* http.execute(
     HttpClientRequest.get(`${baseURL}/meta`).pipe(HttpClientRequest.setHeaders(headers)),
   )
-  // Older deployments have no discovery endpoint; /auto enforces tier availability there.
+  // Older deployments have no discovery endpoint, so offer the standard tiers. /auto accepts unknown tiers and routes
+  // them untiered, so this list is what limits the choices.
   if (response.status === 404 || response.status === 405) return ["efficiency", "balance", "intelligence"]
   const metadata = yield* HttpClientResponse.filterStatusOk(response).pipe(
     Effect.flatMap(HttpClientResponse.schemaBodyJson(Metadata)),
