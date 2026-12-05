@@ -261,7 +261,11 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         let mut rows: Vec<&Entry> = list
             .iter()
             .filter(|e| e.section == section)
-            .filter(|e| query.is_empty() || opencode_search::model_search::score(&query, &[&e.title, &label(&e.first)]).is_some())
+            .filter(|e| {
+                query.is_empty()
+                    || opencode_search::model_search::score(&query, &[&e.title]).is_some()
+                    || e.chords.iter().any(|c| opencode_search::model_search::score(&query, &[&label(c)]).is_some())
+            })
             .collect();
         if rows.is_empty() {
             continue;
@@ -440,13 +444,26 @@ fn chord_of(ev: &KeyEvent, tx: &Tx) -> Option<Chord> {
     Some(chord)
 }
 
+/// Captures keys while recording a shortcut before Rune's built-in focus traversal (`Tab`,
+/// `Shift+Tab`, `Option+Tab`, `F6`) and button `Space` activation consume them.
+pub(crate) fn preview_key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.settings_pages().page != super::Page::Shortcuts
+        || s.settings_pages().shortcuts.capture.recording().is_none()
+    {
+        return false;
+    }
+    key(s, ev, tx)
+}
+
 /// The recording's keys (`transitionKeybindCapture`), and typing on the page into its search.
 pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.settings_pages().page != super::Page::Shortcuts {
         return false;
     }
     // A text field, such as the search box, gets its keys; typing there ends the recording (`keybinds.tsx:377-378`).
-    let editing = s.settings_pages().shortcuts.filter.focused || s.settings_pages().find.query.focused;
+    let editing = s.settings_pages().shortcuts.filter.focused
+        || s.settings_pages().find.query.focused
+        || tx.text_focused();
     if editing {
         if s.settings_pages().shortcuts.capture.recording().is_some() {
             tx.instant();
@@ -455,6 +472,9 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let Some(id) = s.settings_pages().shortcuts.capture.recording().map(str::to_owned) else { return type_to_search(s, ev, tx) };
+    if tx.key_repeat() {
+        return true;
+    }
     tx.instant();
     let bare = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.shift || ev.mods.logo);
     let event = match &ev.key {

@@ -210,8 +210,24 @@ fn table() -> Vec<Binding> {
         // `titlebar.tsx:480-486`: the session tab, even while a pane's tab would take Ctrl+W.
         row(TabCloseSession, "tab.closeSession", key!("command.tab.closeSession"), General, on("mod+alt+w")),
         row(TabReopen, "tab.reopenClosed", key!("command.tab.reopenClosed"), General, on("mod+shift+t")),
-        hidden(TabPrev, "tab.prev", key!("rune.command.tab.previous"), Navigation, on("mod+alt+left, ctrl+shift+tab")),
-        hidden(TabNext, "tab.next", key!("rune.command.tab.next"), Navigation, on("mod+alt+right, ctrl+tab")),
+        scoped(
+            TabPrev,
+            "tab.prev",
+            key!("rune.command.tab.previous"),
+            Navigation,
+            on("mod+alt+left, ctrl+shift+tab")
+                .on(Windows, "ctrl+shift+tab, mod+alt+left")
+                .on(Linux, "ctrl+shift+tab, mod+alt+left"),
+        ),
+        scoped(
+            TabNext,
+            "tab.next",
+            key!("rune.command.tab.next"),
+            Navigation,
+            on("mod+alt+right, ctrl+tab")
+                .on(Windows, "ctrl+tab, mod+alt+right")
+                .on(Linux, "ctrl+tab, mod+alt+right"),
+        ),
         row(SessionPrev, "session.previous", key!("command.session.previous"), Session, on("alt+up")),
         row(SessionNext, "session.next", key!("command.session.next"), Session, on("alt+down")),
         row(UnseenPrev, "session.previous.unseen", key!("command.session.previous.unseen"), Session, on("shift+alt+up")),

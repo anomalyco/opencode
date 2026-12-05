@@ -94,6 +94,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, (width, heigh
             .grow(1.0)
             .shrink()
             .min_h(0.0)
+            .on_key_preview(|s: &mut H, ev, tx| pages::shortcuts::preview_key(s, ev, tx))
             .child(narrow_bar(s, p, inset))
             .child(col().key("settings-sidebar").w_full().px(inset).py(8.0).child(field))
             // The page sits at the wide layout's path (`#0/#0/settings-content`), so a control keeps
@@ -123,6 +124,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, (width, heigh
         .grow(1.0)
         .shrink()
         .min_h(0.0)
+        .on_key_preview(|s: &mut H, ev, tx| pages::shortcuts::preview_key(s, ev, tx))
         // `padding-inline: max(24px, calc((100% - 1056px) / 2 + 24px))`.
         .child(screen(row().w_full().px(24.0).justify_center().child(row().w_full().max_w(1056.0 - 48.0).items_start().child(rail).child(page))))
 }
