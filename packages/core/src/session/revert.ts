@@ -1,6 +1,6 @@
 export * as SessionRevert from "./revert.js"
 
-import { and, asc, eq, gt } from "drizzle-orm"
+import { and, asc, eq, gt, gte } from "drizzle-orm"
 import { Effect } from "effect"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
@@ -12,7 +12,8 @@ import { MessageNotFoundError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
-import { SessionMessageTable } from "./sql.js"
+import { SessionInbox } from "./inbox.js"
+import { SessionInboxTable, SessionMessageTable } from "./sql.js"
 
 interface BoundaryInput {
   readonly sessionID: SessionSchema.ID
@@ -72,12 +73,45 @@ export const clear = Effect.fn("SessionRevert.clear")(function* (session: Sessio
   }).pipe(instances.provide(session))
 })
 
-export const commit = Effect.fn("SessionRevert.commit")(function* (bus: Bus.Interface, session: SessionSchema.Info) {
-  if (!session.revert) return
-  yield* bus.publish(SessionEvent.RevertEvent.Committed, {
-    sessionID: session.id,
-    to: session.revert.messageID,
-  })
+// The commit drops pending input admitted at or after the boundary, so each is cancelled first and subscribers that
+// track pending input see it go. The inbox lock keeps a cancel, promotion or delivery from racing the read; admission
+// does not take that lock, so input admitted between the read and the commit is still dropped without a cancel.
+export const commit = Effect.fn("SessionRevert.commit")(function* (input: {
+  readonly bus: Bus.Interface
+  readonly db: Database.Interface["db"]
+  readonly inbox: SessionInbox.Interface
+  readonly session: SessionSchema.Info
+}) {
+  const { bus, db, session } = input
+  const revert = session.revert
+  if (!revert) return
+  const committed = [SessionEvent.RevertEvent.Committed, { sessionID: session.id, to: revert.messageID }] as const
+  yield* input.inbox.serialized(
+    session.id,
+    Effect.gen(function* () {
+      const boundary = yield* db
+        .select({ seq: SessionMessageTable.seq })
+        .from(SessionMessageTable)
+        .where(and(eq(SessionMessageTable.session_id, session.id), eq(SessionMessageTable.id, revert.messageID)))
+        .get()
+        .pipe(Effect.orDie)
+      const dropped = boundary
+        ? yield* db
+            .select({ id: SessionInboxTable.id })
+            .from(SessionInboxTable)
+            .where(and(eq(SessionInboxTable.session_id, session.id), gte(SessionInboxTable.enqueued_seq, boundary.seq)))
+            .orderBy(asc(SessionInboxTable.enqueued_seq))
+            .all()
+            .pipe(Effect.orDie)
+        : []
+      const cancellations = dropped.map(
+        (item) => [SessionEvent.InboxCancelled, { sessionID: session.id, inboxID: item.id }] as const,
+      )
+      const first = cancellations[0]
+      if (!first) return yield* bus.publish(...committed).pipe(Effect.asVoid)
+      return yield* bus.publishAll([first, ...cancellations.slice(1), committed])
+    }),
+  )
 })
 
 const plan = Effect.fn("SessionRevert.plan")(function* (db: Database.Interface["db"], input: BoundaryInput) {
