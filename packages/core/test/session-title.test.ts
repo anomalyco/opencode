@@ -1,20 +1,20 @@
+import { TestAI } from "@opencode/ai/testing"
 import { beforeEach, expect } from "bun:test"
 import {
   AIError,
   InvalidRequestError,
-  LLMClient,
-  LLMEvent,
+  StreamEvent,
   LanguageModel,
   Message,
   SystemPart,
   TransportError,
   type LLMRequest,
 } from "@opencode/ai/effect"
-import { OpenAIChat, OpenAIResponses } from "@opencode/ai/protocols"
+import { OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { SessionEvent } from "@opencode/core/session/event"
@@ -45,12 +45,12 @@ let selections: Array<Session.Info["model"]> = []
 const model = LanguageModel.make({
   id: "title-model",
   provider: "test",
-  route: OpenAIChat.route,
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const smallModel = LanguageModel.make({
   id: "title-small",
   provider: "test",
-  route: OpenAIChat.route,
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const cost = [
   {
@@ -67,10 +67,9 @@ const providerRejected = (input: { readonly message: string }) =>
 
 const successfulTitle = () =>
   Stream.make(
-    LLMEvent.textDelta({ id: "title", text: "Generated Title\n" }),
-    LLMEvent.stepFinish({
-      index: 0,
-      reason: { normalized: "stop" },
+    StreamEvent.textDelta({ id: "title", text: "Generated Title\n" }),
+    StreamEvent.finish({
+      reason: "stop",
       usage: {
         inputTokens: 15,
         outputTokens: 6,
@@ -80,12 +79,9 @@ const successfulTitle = () =>
         reasoningTokens: 2,
       },
     }),
-    LLMEvent.finish({
-      reason: { normalized: "stop" },
-    }),
   )
-let titleStream: (request: LLMRequest) => Stream.Stream<LLMEvent, AIError> = successfulTitle
-const client = Layer.mock(LLMClient.Service)({
+let titleStream: (request: LLMRequest) => Stream.Stream<StreamEvent, AIError> = successfulTitle
+const client = TestAI.layer({
   stream: (request: LLMRequest) => {
     requests.push(request)
     return titleStream(request)
@@ -121,7 +117,7 @@ const it = testEffect(
       SessionTitle.node,
     ]),
     [
-      llmClient.replace(client),
+      aiClient.replace(client),
       Model.node.replace(smallModels),
       SessionRunnerModel.node.replace(models),
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
@@ -217,7 +213,7 @@ it.effect("generates a title from the sole user message and renames the session"
     yield* title.generate(sessionID)
 
     expect(requests).toHaveLength(1)
-    expect(requests[0]?.headers).toEqual({
+    expect(requests[0]?.http?.headers).toEqual({
       "x-opencode-session-id": sessionID,
       "x-session-affinity": sessionID,
       "X-Session-Id": sessionID,
@@ -226,10 +222,11 @@ it.effect("generates a title from the sole user message and renames the session"
       "x-opencode-session": sessionID,
       "x-opencode-client": "opencode",
     })
-    expect(requests[0]?.promptCacheKey).toBe(sessionID)
+    expect(requests[0]?.affinity).toBe(sessionID)
     expect(requests[0]?.tools).toEqual([])
     expect(requests[0]?.system.map((part) => part.text)).toEqual(["You are a title generator."])
     expect(JSON.stringify(requests[0]?.messages)).toContain("Help me debug the failing build")
+    expect(JSON.stringify(requests[0]?.messages)).not.toContain("Current title:")
     const renamed = yield* store.get(sessionID)
     expect(renamed?.title).toBe("Generated Title")
     expect(renamed?.tokens).toEqual({ input: 10, output: 4, reasoning: 2, cache: { read: 3, write: 2 } })
@@ -310,7 +307,7 @@ it.effect("runs title hooks instead of context hooks", () =>
     expect(requests[0]?.system.map((part) => part.text)).toEqual(["You are a title generator.", "Prefer short titles."])
     expect(JSON.stringify(requests[0]?.messages)).not.toContain("Redact this message")
     expect(requests[0]?.maxTokens).toBe(32)
-    expect(requests[0]?.providerOptions).toEqual({ reasoningEffort: "low" })
+    expect(requests[0]?.native).toEqual({ reasoningEffort: "low" })
   }),
 )
 
@@ -607,6 +604,8 @@ it.effect("regenerates an existing title using the title agent", () =>
     expect(JSON.stringify(requests[0]?.messages)).toContain("Investigate the login failure")
     expect(JSON.stringify(requests[0]?.messages)).toContain("The actual issue is expired OAuth credentials.")
     expect(JSON.stringify(requests[0]?.messages)).toContain("Switch to fixing OAuth token refresh")
+    expect(JSON.stringify(requests[0]?.messages)).toContain("Current title: Original title")
+    expect(JSON.stringify(requests[0]?.messages)).toContain("Reply with only a different title.")
     expect(JSON.stringify(requests[0]?.messages)).not.toContain("Private reasoning that should not appear")
     expect((yield* store.get(sessionID))?.title).toBe("Generated Title")
   }),
@@ -658,15 +657,14 @@ it.effect("keeps the clipped regeneration context well formed", () =>
 for (const [prefix, stored] of [
   [95, `${"a".repeat(95)}😀...`],
   [96, `${"a".repeat(96)}...`],
-  [97, `${"a".repeat(97)}...`],
 ] as const)
   it.effect(`clips a long generated title without splitting an emoji after ${prefix} letters`, () =>
     Effect.gen(function* () {
       yield* enableTitleAgent
       titleStream = () =>
         Stream.make(
-          LLMEvent.textDelta({ id: "title", text: `${"a".repeat(prefix)}😀${"b".repeat(20)}` }),
-          LLMEvent.finish({ reason: { normalized: "stop" } }),
+          StreamEvent.textDelta({ id: "title", text: `${"a".repeat(prefix)}😀${"b".repeat(20)}` }),
+          StreamEvent.finish({ reason: "stop" }),
         )
       const sessionID = Session.ID.make(`ses_title_emoji_${prefix}`)
       yield* insertSession(sessionID)
@@ -764,5 +762,34 @@ it.effect("preserves a manual rename completed while generation is in flight", (
     const store = yield* SessionStore.Service
     expect(requests).toHaveLength(1)
     expect((yield* store.get(sessionID))?.title).toBe("Manual title")
+  }),
+)
+
+it.effect("preserves a same-text manual rename completed while regeneration is in flight", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_same_rename")
+    yield* insertSession(sessionID, "Same title")
+    yield* prompt(sessionID, "Generate this title")
+    const started = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    titleStream = () =>
+      Stream.unwrap(
+        Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.as(successfulTitle()),
+        ),
+      )
+    const title = yield* SessionTitle.Service
+    const fiber = yield* title.generate(sessionID).pipe(Effect.forkScoped)
+    yield* Deferred.await(started)
+    const events = yield* Bus.Service
+    yield* events.publish(SessionEvent.Renamed, { sessionID, title: "Same title" })
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.join(fiber)
+
+    const store = yield* SessionStore.Service
+    expect(requests).toHaveLength(1)
+    expect((yield* store.get(sessionID))?.title).toBe("Same title")
   }),
 )

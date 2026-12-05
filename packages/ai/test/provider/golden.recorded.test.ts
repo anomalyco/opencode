@@ -1,13 +1,11 @@
 import * as Anthropic from "../../src/providers/anthropic.js"
 import * as AnthropicCompatible from "../../src/providers/anthropic-compatible.js"
-import {
-  Cerebras,
-  CloudflareAIGateway,
-  CloudflareWorkersAI,
-  DeepInfra,
-  DeepSeek,
-  TogetherAI,
-} from "../../src/providers/index.js"
+import { Cerebras } from "../../src/providers/cerebras.js"
+import { CloudflareAIGateway } from "../../src/providers/cloudflare-ai-gateway.js"
+import { CloudflareWorkersAI } from "../../src/providers/cloudflare-workers-ai.js"
+import { DeepInfra } from "../../src/providers/deepinfra.js"
+import { DeepSeek } from "../../src/providers/deepseek.js"
+import { TogetherAI } from "../../src/providers/togetherai.js"
 import * as Google from "../../src/providers/google.js"
 import * as OpenAI from "../../src/providers/openai.js"
 import * as OpenAICompatible from "../../src/providers/openai-compatible.js"
@@ -15,63 +13,69 @@ import * as OpenRouter from "../../src/providers/openrouter.js"
 import * as XAI from "../../src/providers/xai.js"
 import { describeRecordedGoldenScenarios } from "../recorded-golden.js"
 
-const openAI = OpenAI.configure({
+const openAI = OpenAI.openai({
   apiKey: process.env.OPENAI_API_KEY ?? "fixture",
 })
-const openAIChat = openAI.chat("gpt-4o-mini")
-const openAIResponses = openAI.responses("gpt-5.5")
-const anthropic = Anthropic.configure({
+const openAIChat = openAI.model("gpt-4o-mini", { api: "chat-completions" })
+const openAIResponses = openAI.model("gpt-5.5")
+const anthropic = Anthropic.anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY ?? "fixture",
 })
 const anthropicHaiku = anthropic.model("claude-haiku-4-5-20251001")
 const anthropicOpus = anthropic.model("claude-opus-4-7")
-const minimax = AnthropicCompatible.configure({
+const minimax = AnthropicCompatible.anthropicCompatible({
   apiKey: process.env.MINIMAX_API_KEY ?? "fixture",
   baseURL: "https://api.minimax.io/anthropic/v1",
   provider: "minimax",
 }).model("MiniMax-M3")
-const google = Google.configure({ apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "fixture" })
+const google = Google.google({ apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "fixture" })
 const gemini = google.model("gemini-2.5-flash")
-const xai = XAI.configure({ apiKey: process.env.XAI_API_KEY ?? "fixture" })
+const xai = XAI.xai({ apiKey: process.env.XAI_API_KEY ?? "fixture" })
 const xaiBasic = xai.model("grok-3-mini")
 const xaiFlagship = xai.model("grok-4.3")
-const cloudflareAIGateway = CloudflareAIGateway.configure({
+const cloudflareAIGatewaySettings = {
   accountId: process.env.CLOUDFLARE_ACCOUNT_ID ?? "fixture-account",
   gatewayId:
     process.env.CLOUDFLARE_GATEWAY_ID && process.env.CLOUDFLARE_GATEWAY_ID !== process.env.CLOUDFLARE_ACCOUNT_ID
       ? process.env.CLOUDFLARE_GATEWAY_ID
       : undefined,
   gatewayApiKey: process.env.CLOUDFLARE_API_TOKEN ?? "fixture",
-})
-const cloudflareWorkers = CloudflareWorkersAI.configure({
+}
+const cloudflareWorkers = CloudflareWorkersAI.cloudflareWorkersAI({
   accountId: process.env.CLOUDFLARE_ACCOUNT_ID ?? "fixture-account",
   apiKey: process.env.CLOUDFLARE_API_KEY ?? "fixture",
 })
-const cloudflareAIGatewayWorkers = cloudflareAIGateway.model("workers-ai/@cf/meta/llama-3.1-8b-instruct")
-const cloudflareAIGatewayWorkersTools = cloudflareAIGateway.model("workers-ai/@cf/openai/gpt-oss-20b")
-const cloudflareAIGatewayClaude = cloudflareAIGateway.model("anthropic/claude-haiku-4.5")
-const cloudflareAIGatewayOpenAI = cloudflareAIGateway.model("openai/gpt-5-nano")
+const cloudflareAIGatewayWorkers = CloudflareAIGateway.model(
+  "workers-ai/@cf/meta/llama-3.1-8b-instruct",
+  cloudflareAIGatewaySettings,
+)
+const cloudflareAIGatewayWorkersTools = CloudflareAIGateway.model(
+  "workers-ai/@cf/openai/gpt-oss-20b",
+  cloudflareAIGatewaySettings,
+)
+const cloudflareAIGatewayClaude = CloudflareAIGateway.model("anthropic/claude-haiku-4.5", cloudflareAIGatewaySettings)
+const cloudflareAIGatewayOpenAI = CloudflareAIGateway.model("openai/gpt-5-nano", cloudflareAIGatewaySettings)
 const cloudflareWorkersAI = cloudflareWorkers.model("@cf/meta/llama-3.1-8b-instruct")
 const cloudflareWorkersAITools = cloudflareWorkers.model("@cf/openai/gpt-oss-20b")
-const deepseek = DeepSeek.configure({ apiKey: process.env.DEEPSEEK_API_KEY ?? "fixture" }).model("deepseek-chat")
-const together = TogetherAI.configure({
+const deepseek = DeepSeek.deepseek({ apiKey: process.env.DEEPSEEK_API_KEY ?? "fixture" }).model("deepseek-chat")
+const together = TogetherAI.togetherai({
   apiKey: process.env.TOGETHER_API_KEY ?? process.env.TOGETHER_AI_API_KEY ?? "fixture",
 }).model("meta-llama/Llama-3.3-70B-Instruct-Turbo")
-const cerebras = Cerebras.configure({ apiKey: process.env.CEREBRAS_API_KEY ?? "fixture" }).model("gpt-oss-120b")
+const cerebras = Cerebras.cerebras({ apiKey: process.env.CEREBRAS_API_KEY ?? "fixture" }).model("gpt-oss-120b")
 // These older cassettes exercise generic Chat compatibility. Native Groq request
 // shaping and reasoning are covered by groq.recorded.test.ts.
-const groq = OpenAICompatible.configure({
+const groq = OpenAICompatible.openaiCompatible({
   provider: "groq",
   baseURL: "https://api.groq.com/openai/v1",
   apiKey: process.env.GROQ_API_KEY ?? "fixture",
 }).model("llama-3.3-70b-versatile")
-const deepInfra = DeepInfra.configure({ apiKey: process.env.DEEPINFRA_API_KEY ?? "fixture" }).model(
+const deepInfra = DeepInfra.deepinfra({ apiKey: process.env.DEEPINFRA_API_KEY ?? "fixture" }).model(
   "meta-llama/Llama-3.3-70B-Instruct-Turbo",
 )
-const openRouter = OpenRouter.configure({ apiKey: process.env.OPENROUTER_API_KEY ?? "fixture" })
+const openRouter = OpenRouter.openrouter({ apiKey: process.env.OPENROUTER_API_KEY ?? "fixture" })
 const openrouter = openRouter.model("openai/gpt-4o-mini")
 const openrouterGpt55 = openRouter.model("openai/gpt-5.5")
-const openrouterOpus = OpenRouter.configure({
+const openrouterOpus = OpenRouter.openrouter({
   apiKey: process.env.OPENROUTER_API_KEY ?? "fixture",
 }).model("anthropic/claude-opus-4.7")
 

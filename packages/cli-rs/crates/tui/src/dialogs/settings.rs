@@ -11,6 +11,8 @@ use opencode_ui::select::{Choice, Detail, select};
 use opencode_ui::theme::ModeSetting;
 use serde_json::Map;
 
+use super::scroll_config;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Lit {
     Bool(bool),
@@ -368,6 +370,14 @@ pub const SETTINGS: &[Setting] = &[
         false,
         &["attachments", "clipboard", "images", "prompt"],
     ),
+    toggle(
+        "Shortcut hints",
+        "Input",
+        &["prompt", "hints"],
+        "Whether agent and command shortcuts are shown under the prompt",
+        true,
+        &["footer hints", "keybind hints", "tab agents", "ctrl+p commands", "prompt"],
+    ),
     number(
         "Leader timeout",
         "Input",
@@ -613,6 +623,7 @@ fn apply(tui: &Tui, info: Info) {
         tui.theme_changed();
     }
     opencode_ui::motion::set_running(&tui.app, opencode_ui::motion::enabled(info.animations));
+    tui.dialogs.set_scroll(scroll_config(&info));
     let leader = tui.settings.config().leader_timeout;
     tui.keymap.set_leader_timeout(leader);
     let keybinds = tui.settings.config().keybinds();

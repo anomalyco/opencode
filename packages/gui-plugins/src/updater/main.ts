@@ -5,6 +5,7 @@ import { Effect, Exit, Schema, Scope } from "effect"
 import { builtinMainContext } from "@opencode/plugin/gui/builtin"
 import { MenubarItem, type Plugin } from "@opencode/plugin/gui/main"
 import { Updater } from "@opencode/plugin/gui/updater"
+import { UpdaterPreferences } from "./contract"
 import { logContext } from "./log"
 import { make } from "./machine"
 
@@ -29,9 +30,31 @@ const setup: Plugin.MainSetup = async (ctx) => {
     from: { settings: "ready", file: "opencode.updater" },
   })
 
+  // Opt-out preference: check for updates at launch and every 10 minutes. Networks that block the update service
+  // would otherwise see a failed connection every 10 minutes; the menu and Settings still check on request.
+  const autoCheck = ctx.storage.store("autoCheck", {
+    schema: Schema.Boolean,
+    initial: true,
+  })
+
+  // Opt-in preference: install a downloaded update automatically when the app quits.
+  const installOnQuit = ctx.storage.store("installOnQuit", {
+    schema: Schema.Boolean,
+    initial: false,
+  })
+
+  const publishPreferences = { changed: () => {} }
+
   // electron-updater loads only in packaged builds with a feed, after the first window is up.
   const platform = enabled
-    ? await import("./platform").then((module) => runPromise(module.make(build.channel)))
+    ? await import("./platform").then((module) =>
+        runPromise(
+          module.make(build.channel, {
+            installOnQuit: installOnQuit.value,
+            onQuitPendingChanged: () => publishPreferences.changed(),
+          }),
+        ),
+      )
     : undefined
 
   if (ctx.signal.aborted) return
@@ -39,10 +62,30 @@ const setup: Plugin.MainSetup = async (ctx) => {
   ctx.onCleanup(() => runPromise(Scope.close(scope, Exit.void)))
   const publish = { changed: () => {} }
 
+  const preferences = ctx.provide(UpdaterPreferences, {
+    state: () => ({
+      autoCheck: autoCheck.value,
+      installOnQuit: installOnQuit.value,
+      pendingQuitInstall: platform?.isPendingQuitInstall() ?? false,
+    }),
+    setAutoCheck: (value) => {
+      autoCheck.set(value)
+      preferences.changed()
+    },
+    setInstallOnQuit: (value) => {
+      installOnQuit.set(value)
+      platform?.setInstallOnQuit(value)
+      preferences.changed()
+    },
+  })
+
+  publishPreferences.changed = () => preferences.changed()
+
   const updater = await runPromise(
     make({
       currentVersion: build.version,
       platform,
+      automaticChecks: () => autoCheck.value,
       // The updater stays active through the handoff, so a failed install returns to a state the user can retry.
       restart: (handoff) =>
         Effect.tryPromise({

@@ -1,10 +1,11 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, Auth, LLMClient, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
-import { ZAI, ZAICodingPlan } from "../../src/providers.js"
+import { ai, LanguageModel, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { Auth } from "../../src/route/auth.js"
+import { ZAI } from "../../src/providers/zai.js"
+import { ZAICodingPlan } from "../../src/providers/zai-coding-plan.js"
 import { compileRequest } from "../../src/route/client.js"
-import { Endpoint } from "../../src/route/endpoint.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
@@ -17,25 +18,38 @@ const tool = ToolDefinition.make({
 
 it.effect("ZAI owns standard and Coding Plan endpoints and bearer credentials", () =>
   Effect.gen(function* () {
-    expect(ZAI.provider.model).toBe(ZAI.provider.chat)
-    expect(ZAICodingPlan.provider.model).toBe(ZAICodingPlan.provider.chat)
     for (const item of [
-      { model: ZAI.chat("glm-5.3"), path: "/paas/v4/chat/completions", provider: "zai" },
-      { model: ZAICodingPlan.chat("glm-5.3"), path: "/coding/paas/v4/chat/completions", provider: "zai-coding-plan" },
-      { model: ZAICodingPlan.messages("glm-5.3"), path: "/anthropic/v1/messages", provider: "zai-coding-plan" },
-      { model: ZAICodingPlan.responses("glm-5.3"), path: "/v1/responses", provider: "zai-coding-plan" },
+      { model: ZAI.zai().model("glm-5.3"), base: "/paas/v4", path: "/chat/completions", provider: "zai" },
+      {
+        model: ZAICodingPlan.zaiCodingPlan().model("glm-5.3"),
+        base: "/coding/paas/v4",
+        path: "/chat/completions",
+        provider: "zai-coding-plan",
+      },
+      {
+        model: ZAICodingPlan.zaiCodingPlan().model("glm-5.3", { api: "messages" }),
+        base: "/anthropic/v1",
+        path: "/messages",
+        provider: "zai-coding-plan",
+      },
+      {
+        model: ZAICodingPlan.zaiCodingPlan().model("glm-5.3", { api: "responses" }),
+        base: "/v1",
+        path: "/responses",
+        provider: "zai-coding-plan",
+      },
     ]) {
       const request = ai.request({ model: item.model, prompt: "Hello" })
       const compiled = yield* compileRequest(request)
-      const url = Endpoint.render(item.model.route.endpoint, { request, body: compiled.body }).toString()
-      expect(url).toBe(`https://api.z.ai/api${item.path}`)
+      expect(item.model.api.baseURL).toBe(`https://api.z.ai/api${item.base}`)
+      const url = `${item.model.api.baseURL}${item.path}`
       expect(item.model.provider).toBe(item.provider)
-      expect(item.model.route.providerMetadataKey).toBe("zai")
+      expect(item.model.api.metadataKey).toBe("zai")
       expect(compiled.body.thinking).toBeUndefined()
       expect(compiled.body.reasoning_effort).toBeUndefined()
       expect(compiled.body.reasoning).toBeUndefined()
       expect(compiled.body.output_config).toBeUndefined()
-      const headers = yield* item.model.route.auth.apply({
+      const headers = yield* item.model.api.auth.apply({
         request,
         method: "POST",
         url,
@@ -49,11 +63,12 @@ it.effect("ZAI owns standard and Coding Plan endpoints and bearer credentials", 
 
 it.effect("ZAI Chat retains native thinking fields and scopes tool streaming to supported models", () =>
   Effect.gen(function* () {
-    for (const configure of [ZAI.configure, ZAICodingPlan.configure]) {
-      const provider = configure({
-        baseURL: "https://gateway.example/custom",
-        auth: Auth.header("x-test-key", "fixture"),
-      })
+    for (const make of [ZAI.zai, ZAICodingPlan.zaiCodingPlan]) {
+      const provider = make({ baseURL: "https://gateway.example/custom" })
+      const withAuth = (id: string) => {
+        const base = provider.model(id)
+        return LanguageModel.update(base, { api: base.api.with({ auth: Auth.header("x-test-key", "fixture") }) })
+      }
       for (const [modelID, supported] of [
         ["glm-3.9", false],
         ["glm-4", false],
@@ -78,11 +93,11 @@ it.effect("ZAI Chat retains native thinking fields and scopes tool streaming to 
       ] as const) {
         const result = yield* compileRequest(
           ai.request({
-            model: provider.chat(modelID),
+            model: withAuth(modelID),
             prompt: "Hello",
             maxTokens: 123,
             tools: [tool],
-            providerOptions: { thinking: { type: "enabled", clear_thinking: false } },
+            native: { thinking: { type: "enabled", clear_thinking: false } },
           }),
         )
         expect(result.body).toMatchObject({
@@ -105,9 +120,9 @@ it.effect("ZAI Chat retains native thinking fields and scopes tool streaming to 
       ]) {
         const result = yield* compileRequest(
           ai.request({
-            model: provider.chat("glm-5.2"),
+            model: withAuth("glm-5.2"),
             prompt: "Hello",
-            providerOptions: {
+            native: {
               thinking,
               toolStream: false,
               doSample: false,
@@ -133,8 +148,8 @@ it.effect("ZAI Chat retains native thinking fields and scopes tool streaming to 
 
 it.effect("ZAI tool streaming defaults require tools and preserve explicit overrides", () =>
   Effect.gen(function* () {
-    for (const configure of [ZAI.configure, ZAICodingPlan.configure]) {
-      const provider = configure({ apiKey: "fixture" })
+    for (const make of [ZAI.zai, ZAICodingPlan.zaiCodingPlan]) {
+      const provider = make({ apiKey: "fixture" })
       for (const item of [
         { id: "glm-6.1", tools: [], toolStream: undefined, expected: undefined },
         { id: "glm-4.5", tools: [tool], toolStream: true, expected: true },
@@ -143,10 +158,10 @@ it.effect("ZAI tool streaming defaults require tools and preserve explicit overr
       ]) {
         const result = yield* compileRequest(
           ai.request({
-            model: provider.chat(item.id),
+            model: provider.model(item.id),
             prompt: "Hello",
             tools: item.tools,
-            providerOptions: { toolStream: item.toolStream },
+            native: { toolStream: item.toolStream },
           }),
         )
         expect(result.body.tool_stream).toBe(item.expected)
@@ -160,23 +175,27 @@ it.effect("ZAI lowers effort using the selected native API without inventing thi
     for (const effort of ["none", "minimal", "low", "medium", "high", "xhigh", "max", "future-effort"]) {
       const standard = yield* compileRequest(
         ai.request({
-          model: ZAI.configure({ apiKey: "fixture" }).chat("glm-5.3"),
+          model: ZAI.zai({ apiKey: "fixture" }).model("glm-5.3"),
           prompt: "Hello",
-          providerOptions: { reasoningEffort: effort },
+          native: { reasoningEffort: effort },
         }),
       )
-      const coding = ZAICodingPlan.configure({ apiKey: "fixture" })
+      const coding = ZAICodingPlan.zaiCodingPlan({ apiKey: "fixture" })
       const chat = yield* compileRequest(
-        ai.request({ model: coding.chat("glm-5.3"), prompt: "Hello", providerOptions: { reasoningEffort: effort } }),
+        ai.request({ model: coding.model("glm-5.3"), prompt: "Hello", native: { reasoningEffort: effort } }),
       )
       const messages = yield* compileRequest(
-        ai.request({ model: coding.messages("glm-5.3"), prompt: "Hello", providerOptions: { effort } }),
+        ai.request({
+          model: coding.model("glm-5.3", { api: "messages" }),
+          prompt: "Hello",
+          native: { effort },
+        }),
       )
       const responses = yield* compileRequest(
         ai.request({
-          model: coding.responses("glm-5.3"),
+          model: coding.model("glm-5.3", { api: "responses" }),
           prompt: "Hello",
-          providerOptions: { reasoningEffort: effort },
+          native: { reasoningEffort: effort },
         }),
       )
       expect(standard.body.reasoning_effort).toBe(effort)
@@ -188,9 +207,9 @@ it.effect("ZAI lowers effort using the selected native API without inventing thi
     for (const type of ["enabled", "adaptive", "disabled"]) {
       const result = yield* compileRequest(
         ai.request({
-          model: ZAICodingPlan.configure({ apiKey: "fixture", providerOptions: { thinking: { type } } }).messages(
-            "glm-5.3",
-          ),
+          model: ZAICodingPlan.zaiCodingPlan({ apiKey: "fixture", thinking: { type } }).model("glm-5.3", {
+            api: "messages",
+          }),
           prompt: "Hello",
         }),
       )
@@ -203,7 +222,7 @@ it.effect("ZAI Coding Chat sends PDFs from tool results as file parts", () =>
   Effect.gen(function* () {
     const prepared = yield* compileRequest(
       ai.request({
-        model: ZAICodingPlan.configure({ apiKey: "fixture" }).chat("glm-5.3-flash"),
+        model: ZAICodingPlan.zaiCodingPlan({ apiKey: "fixture" }).model("glm-5.3-flash"),
         messages: [
           Message.user("Read the report."),
           Message.assistant({ type: "tool-call", id: "call_pdf", name: "read", input: {} }),
@@ -233,10 +252,10 @@ it.effect("ZAI Coding Chat sends PDFs from tool results as file parts", () =>
 
 it.effect("ZAI rejects invalid typed thinking options before execution", () =>
   Effect.gen(function* () {
-    const model = ZAI.configure({ apiKey: "fixture" })
-      .chat("glm-5.3")
-      .route.with({ providerOptions: { thinking: { clear_thinking: "false" } } })
-      .model({ id: "glm-5.3" })
+    const base = ZAI.zai({ apiKey: "fixture" }).model("glm-5.3")
+    const model = LanguageModel.update(base, {
+      api: base.api.with({ options: { native: { thinking: { clear_thinking: "false" } } } }),
+    })
     const error = yield* compileRequest(ai.request({ model, prompt: "Hello" })).pipe(Effect.flip)
     expect(error.reason._tag).toBe("InvalidRequest")
     expect(error.message).toContain("clear_thinking")
@@ -247,14 +266,12 @@ it.effect("ZAI preserves unsigned and signed Messages reasoning", () =>
   Effect.gen(function* () {
     const result = yield* compileRequest(
       ai.request({
-        model: ZAICodingPlan.configure({ apiKey: "fixture" }).messages("glm-5.3"),
+        model: ZAICodingPlan.zaiCodingPlan({ apiKey: "fixture" }).model("glm-5.3", { api: "messages" }),
         messages: [
           Message.user("Hello"),
           Message.assistant([
-            ReasoningPart.make({ type: "reasoning", text: "unsigned" }),
-            ReasoningPart.make({
-              type: "reasoning",
-              text: "signed",
+            ReasoningPart.make("unsigned"),
+            ReasoningPart.make("signed", {
               providerMetadata: { zai: { signature: "opaque" } },
             }),
           ]),
@@ -276,99 +293,110 @@ it.effect("ZAI preserves unsigned and signed Messages reasoning", () =>
 )
 
 it.effect("ZAI applies configured options, request options, and final body overlays in order", () =>
-  LLMClient.generate(
-    ai.request({
-      model: ZAI.configure({
-        apiKey: "fixture",
-        baseURL: "https://gateway.example/custom",
-        providerOptions: { thinking: { type: "enabled", clear_thinking: true }, reasoningEffort: "high" },
-      }).chat("glm-5.3"),
-      prompt: "Hello",
-      providerOptions: { thinking: { clear_thinking: false }, reasoningEffort: "low" },
-      http: { body: { reasoning_effort: "max", extension: true } },
-    }),
-  ).pipe(
-    Effect.provide(
-      dynamicResponse((input) =>
-        Effect.sync(() => {
-          expect(input.request.url).toBe("https://gateway.example/custom/chat/completions")
-          expect(input.request.headers.authorization).toBe("Bearer fixture")
-          expect(JSON.parse(input.text)).toMatchObject({
-            thinking: { type: "enabled", clear_thinking: false },
-            reasoning_effort: "max",
-            extension: true,
-          })
-          return input.respond(
-            sseEvents({ choices: [{ delta: { content: "Hello" }, finish_reason: "stop" }] }, "[DONE]"),
-            { headers: { "content-type": "text/event-stream" } },
-          )
-        }),
+  ai
+    .generate(
+      ai.request({
+        model: ZAI.zai({
+          apiKey: "fixture",
+          baseURL: "https://gateway.example/custom",
+          thinking: { type: "enabled", clear_thinking: true },
+          reasoningEffort: "high",
+        }).model("glm-5.3"),
+        prompt: "Hello",
+        native: { thinking: { clear_thinking: false }, reasoningEffort: "low" },
+        http: { body: { reasoning_effort: "max", extension: true } },
+      }),
+    )
+    .pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.sync(() => {
+            expect(input.request.url).toBe("https://gateway.example/custom/chat/completions")
+            expect(input.request.headers.authorization).toBe("Bearer fixture")
+            expect(JSON.parse(input.text)).toMatchObject({
+              thinking: { type: "enabled", clear_thinking: false },
+              reasoning_effort: "max",
+              extension: true,
+            })
+            return input.respond(
+              sseEvents({ choices: [{ delta: { content: "Hello" }, finish_reason: "stop" }] }, "[DONE]"),
+              { headers: { "content-type": "text/event-stream" } },
+            )
+          }),
+        ),
       ),
     ),
-  ),
 )
 
 it.effect("ZAI Coding Responses uses HTTP with a supplied WebSocket executor", () =>
-  LLMClient.generate(
-    ai.request({ model: ZAICodingPlan.configure({ apiKey: "fixture" }).responses("glm-5.3"), prompt: "Hello" }),
-    {
-      webSocket: { execute: () => Effect.die("Unexpected WebSocket") },
-    },
-  ).pipe(
-    Effect.provide(
-      dynamicResponse((input) =>
-        Effect.sync(() => {
-          expect(input.request.url).toBe("https://api.z.ai/api/v1/responses")
-          return input.respond(sseEvents({ type: "response.completed", response: {} }), {
-            headers: { "content-type": "text/event-stream" },
-          })
-        }),
+  ai
+    .generate(
+      ai.request({
+        model: ZAICodingPlan.zaiCodingPlan({ apiKey: "fixture" }).model("glm-5.3", { api: "responses" }),
+        prompt: "Hello",
+      }),
+      {
+        webSocket: { execute: () => Effect.die("Unexpected WebSocket") },
+      },
+    )
+    .pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.sync(() => {
+            expect(input.request.url).toBe("https://api.z.ai/api/v1/responses")
+            return input.respond(sseEvents({ type: "response.completed", response: {} }), {
+              headers: { "content-type": "text/event-stream" },
+            })
+          }),
+        ),
       ),
     ),
-  ),
 )
 
 it.effect("ZAI Coding Messages serializes enabled thinking without a token budget", () =>
-  LLMClient.generate(
-    ai.request({
-      model: ZAICodingPlan.configure({
-        apiKey: "fixture",
-        baseURL: "https://gateway.example/messages/v1",
-        providerOptions: { thinking: { type: "enabled" }, effort: "max" },
-      }).messages("glm-5.3"),
-      prompt: "Hello",
-      providerOptions: { effort: "high" },
-    }),
-  ).pipe(
-    Effect.provide(
-      dynamicResponse((input) =>
-        Effect.sync(() => {
-          expect(input.request.url).toBe("https://gateway.example/messages/v1/messages")
-          expect(input.request.headers.authorization).toBe("Bearer fixture")
-          expect(input.request.headers["anthropic-version"]).toBe("2023-06-01")
-          expect(JSON.parse(input.text)).toMatchObject({
-            thinking: { type: "enabled" },
-            output_config: { effort: "high" },
-          })
-          return input.respond(
-            sseEvents(
-              {
-                type: "message_start",
-                message: {
-                  id: "msg_fixture",
-                  role: "assistant",
-                  model: "glm-5.3",
-                  content: [],
-                  usage: { input_tokens: 1, output_tokens: 0 },
+  ai
+    .generate(
+      ai.request({
+        model: ZAICodingPlan.zaiCodingPlan({
+          apiKey: "fixture",
+          baseURL: "https://gateway.example/messages/v1",
+          thinking: { type: "enabled" },
+          effort: "max",
+        }).model("glm-5.3", { api: "messages" }),
+        prompt: "Hello",
+        native: { effort: "high" },
+      }),
+    )
+    .pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.sync(() => {
+            expect(input.request.url).toBe("https://gateway.example/messages/v1/messages")
+            expect(input.request.headers.authorization).toBe("Bearer fixture")
+            expect(input.request.headers["anthropic-version"]).toBe("2023-06-01")
+            expect(JSON.parse(input.text)).toMatchObject({
+              thinking: { type: "enabled" },
+              output_config: { effort: "high" },
+            })
+            return input.respond(
+              sseEvents(
+                {
+                  type: "message_start",
+                  message: {
+                    id: "msg_fixture",
+                    role: "assistant",
+                    model: "glm-5.3",
+                    content: [],
+                    usage: { input_tokens: 1, output_tokens: 0 },
+                  },
                 },
-              },
-              { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
-              { type: "message_stop" },
-            ),
-            { headers: { "content-type": "text/event-stream" } },
-          )
-        }),
+                { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+                { type: "message_stop" },
+              ),
+              { headers: { "content-type": "text/event-stream" } },
+            )
+          }),
+        ),
       ),
     ),
-  ),
 )

@@ -24,6 +24,7 @@ import { DesktopCommands } from "@/shell/commands/desktop"
 import { KeySequenceHint } from "@/shell/commands/key-sequence"
 import { ProjectIconsProvider } from "@/shell/layout/project-icons"
 import { GlobalProvider } from "@/runtime/server/runtime"
+import { SessionTitleRegeneratorProvider } from "@/session/commands/regenerate-title"
 import { LanguageProvider, UiI18nBridge, type Locale } from "@/runtime/i18n/language"
 import { ServerConnection, ServersProvider } from "@/runtime/server/registry"
 import { SettingsProvider } from "@/settings/model"
@@ -59,6 +60,10 @@ function BodyTypography() {
   return null
 }
 
+// Prod crashes reach Sentry only when someone clicks Report; other channels send them as they happen.
+// Builds that set no channel, such as the web app's, count as prod.
+const CAPTURES_CRASHES = ["local", "dev", "beta"].includes(import.meta.env.VITE_OPENCODE_CHANNEL ?? "")
+
 export function AppBaseProviders(
   props: ParentProps<{
     locale?: Locale
@@ -77,7 +82,8 @@ export function AppBaseProviders(
           <UiI18nBridge>
             <ErrorBoundary
               fallback={(error) => {
-                void import("@sentry/solid").then(({ captureException }) => captureException(error))
+                if (CAPTURES_CRASHES)
+                  void import("@sentry/solid").then(({ captureException }) => captureException(error))
 
                 return <ErrorPage error={error} />
               }}
@@ -109,18 +115,20 @@ export function AppInterface(props: {
   const Root = (rootProps: ParentProps) => (
     <TabsProvider>
       <GlobalProvider>
-        <ProjectIconsProvider>
-          <BodyTypography />
-          <CommandProvider>
-            <DesktopCommands />
-            <VoiceProvider>
-              {props.children}
-              {rootProps.children}
-              <VoiceOverlay />
-            </VoiceProvider>
-            <KeySequenceHint />
-          </CommandProvider>
-        </ProjectIconsProvider>
+        <SessionTitleRegeneratorProvider>
+          <ProjectIconsProvider>
+            <BodyTypography />
+            <CommandProvider>
+              <DesktopCommands />
+              <VoiceProvider>
+                {props.children}
+                {rootProps.children}
+                <VoiceOverlay />
+              </VoiceProvider>
+              <KeySequenceHint />
+            </CommandProvider>
+          </ProjectIconsProvider>
+        </SessionTitleRegeneratorProvider>
       </GlobalProvider>
     </TabsProvider>
   )

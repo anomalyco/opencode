@@ -88,8 +88,8 @@ impl PaneResize {
         self.resizing.get()
     }
 
-    fn commit(&self, tui: &Tui, value: i64) {
-        let next = (self.rules.clamp)(tui, value);
+    /// Stores `next` as the preferred size, which `size` clamps to the room there is.
+    fn commit(&self, tui: &Tui, next: u16) {
         self.preferred.set(Some(next));
         if self.requested.get().unwrap_or_else(|| (self.rules.default)(tui)) == next {
             return;
@@ -102,7 +102,7 @@ impl PaneResize {
     fn down(&self, tui: &Tui, now: Instant) {
         if self.last_click.take().is_some_and(|click| now.duration_since(click) < DOUBLE_CLICK) {
             self.resizing.set(false);
-            self.commit(tui, i64::from((self.rules.default)(tui)));
+            self.commit(tui, (self.rules.default)(tui));
             return;
         }
         self.moved.set(false);
@@ -122,10 +122,12 @@ impl PaneResize {
         if !self.resizing.replace(false) {
             return;
         }
-        let moved = self.moved.get();
-        let next = if moved { (self.rules.from_mouse)(tui, x) } else { i64::from(self.size(tui)) };
-        self.last_click.set((!moved).then_some(now));
-        self.commit(tui, next);
+        if !self.moved.get() {
+            // A click keeps the preference: committing the size shown would store it clamped to this terminal.
+            self.last_click.set(Some(now));
+            return;
+        }
+        self.commit(tui, (self.rules.clamp)(tui, (self.rules.from_mouse)(tui, x)));
     }
 }
 
@@ -172,20 +174,5 @@ impl Component for Handle {
         }
         cx.defer(bind!(self.tui, |tui, _| super::refresh(&tui)));
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::layout;
-
-    #[test]
-    fn tab_rail_width_keeps_the_session_minimum() {
-        assert_eq!(layout::clamp_tabs_width(42, 120), 42);
-        assert_eq!(layout::clamp_tabs_width(100, 200), 72);
-        assert_eq!(layout::clamp_tabs_width(60, 90), 46);
-        assert_eq!(layout::clamp_tabs_width(1, 120), 5);
-        assert!(layout::tabs_fit_vertically(106, 42));
-        assert!(!layout::tabs_fit_vertically(105, 42));
     }
 }
