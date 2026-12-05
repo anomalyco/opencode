@@ -23,6 +23,7 @@ export function TestTuiContexts(
     paths?: Partial<TuiPaths>
     log?: LogSink
     clipboard?: ClipboardService
+    localServer?: boolean
   }>,
 ) {
   return (
@@ -36,7 +37,7 @@ export function TestTuiContexts(
           ...props.paths,
         }}
       >
-        <TuiTerminalEnvironmentProvider value={{ platform: "linux" }}>
+        <TuiTerminalEnvironmentProvider value={{ platform: "linux", localServer: props.localServer }}>
           <TuiStartupProvider value={{ skipInitialLoading: false }}>
             <ClipboardProvider value={props.clipboard ?? clipboard}>{props.children}</ClipboardProvider>
           </TuiStartupProvider>

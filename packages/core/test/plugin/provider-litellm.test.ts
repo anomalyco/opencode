@@ -108,6 +108,7 @@ const signInProxy = Effect.acquireRelease(
   Effect.sync(() => {
     const state = {
       discovery: true,
+      teamInfo: true,
       expiresIn: 86_400,
       refusal: undefined as string | undefined,
       challenge: "",
@@ -191,6 +192,14 @@ const signInProxy = Effect.acquireRelease(
         if (url.pathname === "/revoke") {
           state.revoked.push(Object.fromEntries(new URLSearchParams(await request.text())))
           return Response.json({})
+        }
+        if (url.pathname === "/team/info") {
+          if (!state.teamInfo || request.headers.get("authorization") !== `Bearer ${state.live.access}`)
+            return Response.json({ error: { message: "Not allowed" } }, { status: 403 })
+          return Response.json({
+            team_id: url.searchParams.get("team_id"),
+            team_info: { team_id: url.searchParams.get("team_id"), team_alias: "Payments" },
+          })
         }
         if (url.pathname === "/v1/model/info") {
           const authorization = request.headers.get("authorization")
@@ -527,7 +536,7 @@ describe("LiteLLMPlugin", () => {
         })
         const [stored] = yield* credentials.list(integrationID)
         expect(stored).toMatchObject({
-          label: "alice@company.example",
+          label: "alice@company.example · Payments",
           value: {
             type: "oauth",
             methodID: "browser",
@@ -541,6 +550,7 @@ describe("LiteLLMPlugin", () => {
               resource: litellm.origin,
               userID: "alice@company.example",
               teamID: "team-payments",
+              teamName: "Payments",
             },
           },
         })
@@ -555,12 +565,16 @@ describe("LiteLLMPlugin", () => {
       Effect.gen(function* () {
         const litellm = yield* signInProxy
         const credentials = yield* Credential.Service
+        // A proxy that won't describe the team still names it by its ID.
+        litellm.state.teamInfo = false
         yield* configure()
         yield* install()
 
         const { attempt } = yield* browserSignIn({ baseURL: `${litellm.origin}/v1` })
         expect(yield* attemptStatus(attempt.attemptID)).toMatchObject({ status: "complete" })
-        expect((yield* credentials.list(integrationID))[0]?.value.metadata).toMatchObject({ baseURL: litellm.origin })
+        const [stored] = yield* credentials.list(integrationID)
+        expect(stored?.label).toBe("alice@company.example · team-payments")
+        expect(stored?.value.metadata).toMatchObject({ baseURL: litellm.origin })
         expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
       }),
     ),

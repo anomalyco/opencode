@@ -107,8 +107,12 @@ const SignIn = Schema.Struct({
   resource: Schema.String,
   userID: Schema.optional(Schema.String),
   teamID: Schema.optional(Schema.String),
+  teamName: Schema.optional(Schema.String),
 })
 type SignIn = typeof SignIn.Type
+const TeamInfo = Schema.Struct({
+  team_info: Schema.Struct({ team_alias: Schema.optional(Schema.NullOr(Schema.String)) }),
+})
 const decodeSignIn = Schema.decodeUnknownOption(SignIn)
 const tooOld =
   "This LiteLLM proxy doesn't offer browser sign-in, which needs LiteLLM v1.99.0 or later. Connect with a LiteLLM API key instead."
@@ -280,7 +284,11 @@ export const LiteLLMPlugin = define({
           ),
         refresh: (value) => renew(client, ctx.app, value),
         revoke: (value) => revoke(client, ctx.app, value),
-        label: (value) => Option.getOrUndefined(decodeSignIn(value.metadata))?.userID,
+        // Reads like `maria@acme.dev · Platform`: who signed in and the team the consent page attributed it to.
+        label: (value) => {
+          const sign = Option.getOrUndefined(decodeSignIn(value.metadata))
+          return [sign?.userID, sign?.teamName ?? sign?.teamID].filter(Boolean).join(" · ") || undefined
+        },
       } satisfies IntegrationOAuthMethodRegistration)
       editor.method.update({
         integrationID,
@@ -495,6 +503,7 @@ function signIn(http: HttpClient.HttpClient, app: App.Info, root: string | undef
             resource: contract.resource,
           },
         ).pipe(
+          Effect.flatMap((credential) => withTeamName(http, app, root, credential)),
           Effect.tap(() => respond()),
           Effect.tapError((error) => respond(error.message)),
           // Bun's server.closeAllConnections() leaves an unanswered callback response pending.
@@ -504,6 +513,33 @@ function signIn(http: HttpClient.HttpClient, app: App.Info, root: string | undef
       submit: OauthRedirect.submit({ state, callback, received: (code) => ({ code }) }),
     }
   })
+}
+
+// The token response names the team only by ID. A member may read their team's info, which has its name; a proxy that
+// refuses leaves the ID to name it.
+function withTeamName(http: HttpClient.HttpClient, app: App.Info, root: string, credential: Credential.OAuth) {
+  const teamID = Option.getOrUndefined(decodeSignIn(credential.metadata))?.teamID
+  if (!teamID) return Effect.succeed(credential)
+  return HttpClient.filterStatusOk(http)
+    .execute(
+      HttpClientRequest.get(`${root}/team/info`).pipe(
+        HttpClientRequest.setUrlParam("team_id", teamID),
+        HttpClientRequest.acceptJson,
+        HttpClientRequest.bearerToken(credential.access),
+        HttpClientRequest.setHeader("User-Agent", App.useragent(app)),
+      ),
+    )
+    .pipe(
+      Effect.flatMap(HttpClientResponse.schemaBodyJson(TeamInfo)),
+      Effect.timeout("5 seconds"),
+      Effect.map((info) => info.team_info.team_alias),
+      Effect.orElseSucceed(() => undefined),
+      Effect.map((teamName) =>
+        teamName
+          ? Credential.OAuth.make({ ...credential, metadata: { ...credential.metadata, teamName } })
+          : credential,
+      ),
+    )
 }
 
 // LiteLLM's own client checks the same: the document must be issued for the proxy it was read from, and every
