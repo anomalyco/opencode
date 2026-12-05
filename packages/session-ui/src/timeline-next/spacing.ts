@@ -53,18 +53,16 @@ export function timelineGaps(
 }
 
 /**
- * The gap above the status line below a working turn. It stands in for the agent's next line of activity, so it sits
- * where that row would. Before the turn shows anything, such as while a hidden thought streams, it stands in for the
- * turn's first row, so it sits where that row will land.
+ * The gap above the status line, which always sits below the timeline's last row: under the working turn, or under
+ * input still waiting for delivery. Below the working turn it stands in for the agent's next line of activity, so it
+ * sits where that row would. Before the turn shows anything, such as while a hidden thought streams, it stands in for
+ * the turn's first row, so it sits where that row will land.
  */
 export function laneGap(
   rows: readonly TimelineRow.TimelineRow[],
-  turnID: string,
   messageByID: ReadonlyMap<string, SessionMessageInfo>,
 ): TimelineGap | undefined {
-  const last =
-    rows.findLast((row) => row.userMessageID === turnID && rowBlock(row, messageByID)) ??
-    rows.findLast((row) => rowBlock(row, messageByID))
+  const last = rows.findLast((row) => rowBlock(row, messageByID))
 
   const block = last && rowBlock(last, messageByID)
 
