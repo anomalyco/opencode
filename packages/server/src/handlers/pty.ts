@@ -8,8 +8,10 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
 import { Api } from "../api"
+import { ServerAuth } from "../auth"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
-import { ForbiddenError, PtyNotFoundError } from "@opencode/protocol/errors"
+import { authorizedRequest, singleSearchParam } from "../middleware/authorization"
+import { ForbiddenError, PtyNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import {
   PTY_CONNECT_TICKET_QUERY,
   PTY_CONNECT_TOKEN_HEADER,
@@ -25,31 +27,36 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
     const locations = yield* LocationServiceMap.Service
     const tickets = yield* PtyTicket.Service
     const cors = yield* CorsConfig
+    const auth = yield* ServerAuth.Config
 
     return handlers
       .handle(
         "pty.list",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           const pty = yield* Pty.Service
           return yield* response(pty.list())
         }),
       )
       .handle(
         "pty.create",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const pty = yield* Pty.Service
           const location = yield* Location.Service
           return yield* response(
-            pty.create({
-              ...ctx.payload,
-              cwd: ctx.payload.cwd || location.directory,
-            }),
+            pty
+              .create({
+                ...ctx.payload,
+                cwd: ctx.payload.cwd || location.directory,
+              })
+              .pipe(
+                Effect.mapError((error) => new ServiceUnavailableError({ message: error.message, service: "pty" })),
+              ),
           )
         }),
       )
       .handle(
         "pty.get",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const pty = yield* Pty.Service
           return yield* response(
             pty.get(ctx.params.ptyID).pipe(Effect.catchTag("Pty.NotFoundError", () => notFound(ctx.params.ptyID))),
@@ -58,7 +65,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
       )
       .handle(
         "pty.update",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const pty = yield* Pty.Service
           return yield* response(
             pty
@@ -69,7 +76,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
       )
       .handle(
         "pty.remove",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const pty = yield* Pty.Service
           yield* pty
             .remove(ctx.params.ptyID)
@@ -79,7 +86,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
       )
       .handle(
         "pty.connectToken",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const request = yield* HttpServerRequest.HttpServerRequest
           // The custom header forces a CORS preflight, so cross-origin browser pages cannot
           // mint tickets without passing the server's origin policy.
@@ -107,10 +114,10 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
             return HttpServerResponse.empty({ status: 403 })
 
           const ref = LocationServiceMap.canonical(requestRef(ctx.request))
-          const url = new URL(ctx.request.url, "http://localhost")
-          const ticket = url.searchParams.get(PTY_CONNECT_TICKET_QUERY)
+          const params = yield* HttpServerRequest.ParsedSearchParams
+          const ticket = singleSearchParam(params, PTY_CONNECT_TICKET_QUERY)
           if (
-            ticket &&
+            ticket !== undefined &&
             !(yield* tickets.consume({
               ticket,
               ptyID: ctx.params.ptyID,
@@ -119,6 +126,8 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
             }))
           )
             return HttpServerResponse.empty({ status: 403 })
+          if (ticket === undefined && ServerAuth.required(auth) && !(yield* authorizedRequest(ctx.request, auth)))
+            return HttpServerResponse.empty({ status: 401 })
 
           return yield* Effect.gen(function* () {
             const pty = yield* Pty.Service
@@ -127,8 +136,8 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
               Effect.catchTag("Pty.NotFoundError", () => Effect.succeed(false)),
             )
             if (!exists) return HttpServerResponse.empty({ status: 404 })
-            const parsedCursor = url.searchParams.get("cursor")
-            const cursorNumber = parsedCursor === null ? undefined : Number(parsedCursor)
+            const parsedCursor = singleSearchParam(params, "cursor")
+            const cursorNumber = parsedCursor === undefined ? undefined : Number(parsedCursor)
             const cursor =
               cursorNumber !== undefined && Number.isSafeInteger(cursorNumber) && cursorNumber >= -1
                 ? cursorNumber

@@ -6,7 +6,8 @@ process.env.DATA_DATABASE_HOST = "localhost"
 process.env.DATA_DATABASE_USERNAME = "stats"
 process.env.DATA_DATABASE_PASSWORD = "stats"
 
-const { buildRetentionEntries, buildStatsHomeData, normalizeStatRows } = await import("./home")
+const { buildRetentionEntries, buildStatsHomeData, buildStatsLabData, buildStatsModelData, normalizeStatRows } =
+  await import("./home")
 
 test("daily rankings use yesterday while weekly rankings retain seven days and their previous-period change", () => {
   const rows = Array.from({ length: 14 }, (_, index) =>
@@ -225,6 +226,29 @@ describe("model usage attribution", () => {
 
   test("keeps unknown usage when a different lab has the same model name", () => {
     expect(normalizeStatRows([row, { ...row, provider: "another-lab" }])).toHaveLength(2)
+  })
+
+  test("ignores zero-token rows so unrouted models and labs do not resolve to empty pages", () => {
+    const zeroTokenRow: ModelStatMetric = {
+      ...row,
+      periodKey: "2026-09-14",
+      provider: "ghost-lab",
+      model: "unrouted-model-1.0",
+      sessions: 14,
+      uniqueUsers: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    }
+    const zeroTokenWeek: ModelStatMetric = { ...zeroTokenRow, periodKey: "2026-W38" }
+
+    expect(normalizeStatRows([zeroTokenRow])).toEqual([])
+    expect(buildStatsModelData("unrouted-model-1-0", [row, zeroTokenRow], [zeroTokenWeek], [], "ghost-lab")).toBeNull()
+    expect(buildStatsLabData("ghost-lab", [row, zeroTokenRow], [zeroTokenWeek], [])).toBeNull()
+    expect(buildStatsModelData("longcat-2.5-preview", [row, zeroTokenRow], [], [], "meituan")).toMatchObject({
+      model: "longcat-2.5-preview",
+      totals: { tokens: 100 },
+    })
   })
 })
 

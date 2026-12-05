@@ -98,13 +98,6 @@ function UserMessageReference(props: { reference: Reference }) {
               <span data-slot="user-message-quote-reference-label" dir="ltr">
                 {props.reference.title?.trim() || props.reference.label}
               </span>
-              <Show when={props.reference.subtitle?.trim()}>
-                {(subtitle) => (
-                  <span data-slot="user-message-quote-reference-detail" dir="auto">
-                    {subtitle()}
-                  </span>
-                )}
-              </Show>
             </>
           ) : (
             <>

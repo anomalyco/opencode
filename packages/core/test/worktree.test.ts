@@ -17,14 +17,14 @@ import { WorktreeStrategies } from "@opencode/core/worktree/strategies"
 import { WorktreeDirectory } from "@opencode/core/worktree/directory"
 import { WorktreeTable } from "@opencode/core/worktree/sql"
 import { WorktreeGit } from "@opencode/core/worktree/git"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
+import { EnvironmentHost } from "@opencode/core/environment/host"
 import { Location } from "@opencode/core/location"
-import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { Global } from "@opencode/util/global"
 import { FSUtil } from "@opencode/util/fs-util"
+import { AppProcess } from "@opencode/util/process"
 import { Config } from "@opencode/core/config"
-import { ConfigWorktreePlugin } from "@opencode/core/config/plugin/worktree"
 import { ConfigNormalize } from "@opencode/core/config/normalize"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { EventManifest } from "@opencode/schema/event-manifest"
 import { Workspace } from "@opencode/schema/workspace"
@@ -229,6 +229,26 @@ describe("Worktree", () => {
     }),
   )
 
+  it.live("rolls back a worktree when the start command fails", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const worktree = yield* fixtureWorktree()
+      const projects = yield* Project.Service
+      const temp = yield* Effect.promise(() => fs.realpath(path.dirname(input.root.path)))
+      const parent = abs(path.join(temp, path.basename(input.root.path) + "-worktree-setup-failed"))
+      const target = abs(path.join(parent, "worktree"))
+      yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(parent, { recursive: true, force: true })))
+      yield* projects.update({ projectID: input.projectID, commands: { start: "exit 23" } })
+      const before = yield* worktree.list()
+
+      const error = yield* worktree.create({ directory: parent, name: "worktree" }).pipe(Effect.flip)
+
+      expect(error).toBeInstanceOf(AppProcess.AppProcessError)
+      expect(yield* worktree.list()).toEqual(before)
+      expect(yield* Effect.promise(() => fs.stat(target).then(() => true, () => false))).toBe(false)
+    }),
+  )
+
   it.live("defaults to the TUI worktree directory and suffixes duplicate names", () =>
     Effect.gen(function* () {
       const input = yield* setup()
@@ -283,7 +303,7 @@ describe("Worktree", () => {
           info: new Info({ worktree: { directory: ".lane/trees" } }),
         }),
       ])
-      yield* ConfigWorktreePlugin.Plugin.effect(host()).pipe(Effect.provide(context))
+      yield* ConfigObservers.worktree.effect(host()).pipe(Effect.provide(context))
       yield* projects.update({
         projectID: initial.id,
         commands: {
@@ -662,6 +682,50 @@ describe("Worktree", () => {
     }),
   )
 
+  it.live("refresh prunes missing rows when the project checkout is gone", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const linked = abs(`${input.root.path}-linked`)
+      yield* input.db
+        .insert(WorktreeTable)
+        .values({ project_id: input.projectID, directory: linked, strategy: Worktree.StrategyID.make("git") })
+        .run()
+        .pipe(Effect.orDie)
+      const worktree = yield* fixtureWorktree()
+      yield* Effect.promise(() => fs.rm(input.sourceDirectory, { recursive: true, force: true }))
+
+      yield* worktree.refresh()
+
+      expect(yield* stored(input.projectID)).toEqual([])
+    }),
+  )
+
+  // Git can't tell whether the worktree has changes once the project checkout is gone, so it is treated as dirty.
+  it.live("requires force to remove a worktree whose project checkout is gone", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const worktree = yield* fixtureWorktree()
+      const temp = yield* Effect.promise(() => fs.realpath(path.dirname(input.root.path)))
+      const parent = abs(path.join(temp, path.basename(input.root.path) + "-worktree-orphan"))
+      yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(parent, { recursive: true, force: true })))
+      const created = yield* worktree.create({ from: input.sourceDirectory, directory: parent, name: "wt" })
+      yield* Effect.promise(() => Bun.write(path.join(created.directory, "notes.txt"), "uncommitted"))
+      yield* Effect.promise(() => fs.rm(input.sourceDirectory, { recursive: true, force: true }))
+
+      const error = yield* worktree.remove({ directory: created.directory, force: false }).pipe(Effect.flip)
+
+      expect(error).toBeInstanceOf(Worktree.OperationError)
+      if (error instanceof Worktree.OperationError) expect(error.forceRequired).toBe(true)
+      expect(yield* stored(input.projectID)).toContainEqual({ directory: created.directory, strategy: "git" })
+      expect(yield* Effect.promise(() => Bun.file(path.join(created.directory, "notes.txt")).exists())).toBe(true)
+
+      yield* worktree.remove({ directory: created.directory, force: true })
+
+      expect(yield* stored(input.projectID)).not.toContainEqual({ directory: created.directory, strategy: "git" })
+      expect(yield* Effect.promise(() => fs.stat(created.directory).then(() => true, () => false))).toBe(false)
+    }),
+  )
+
   it.live("defaults to Git and configured directory without depending on Config", () =>
     Effect.gen(function* () {
       const input = yield* setup()
@@ -861,7 +925,7 @@ describe("Worktree", () => {
       yield* config.setEntries(documents)
       const git = yield* WorktreeGit.make
       yield* worktrees.transform((editor) => editor.add({ ...git, id: Worktree.StrategyID.make("custom") }))
-      yield* ConfigWorktreePlugin.Plugin.effect(
+      yield* ConfigObservers.worktree.effect(
         host({ event: { subscribe: () => bus.subscribe().pipe(Stream.filter(EventManifest.isServer)) } }),
       ).pipe(
         Effect.provideService(WorktreeStrategies.Service, {
@@ -909,7 +973,7 @@ describe("Worktree", () => {
             info: new Info({ worktree: { directory } }),
           }),
         ])
-        yield* ConfigWorktreePlugin.Plugin.effect(host()).pipe(
+        yield* ConfigObservers.worktree.effect(host()).pipe(
           Effect.provideService(Location.Service, { directory: nested, project }),
           Effect.provideService(Global.Service, { ...global, home }),
         )
@@ -952,7 +1016,7 @@ describe("Worktree", () => {
       const layer = AppNodeBuilder.build(Worktree.node, [
         Database.node.replace(Layer.succeed(Database.Service, database)),
         Bus.node.replace(Layer.succeed(Bus.Service, bus)),
-        CrossSpawnSpawner.node.replace(EnvironmentUnavailable.layer),
+        EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
       ])
 
       yield* Effect.gen(function* () {

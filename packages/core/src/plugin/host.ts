@@ -6,7 +6,7 @@ import { EventManifest } from "@opencode/schema/event-manifest"
 import type { Event } from "@opencode/schema/event"
 import { ServerConfig } from "@opencode/schema/mcp"
 import { App } from "../app.js"
-import { Effect, Schema, Stream } from "effect"
+import { Clock, Effect, Schema, Stream } from "effect"
 import { Agent } from "../agent.js"
 import { Artifact } from "../artifact.js"
 import { AISDK } from "../aisdk.js"
@@ -14,6 +14,7 @@ import { Automation } from "../automation.js"
 import { Command } from "../command.js"
 import { Credential } from "../credential.js"
 import { Environment } from "../environment/index.js"
+import { Form } from "../form.js"
 import { Bus } from "../bus.js"
 import { Integration } from "../integration.js"
 import { IntegrationConnection } from "../integration/connection.js"
@@ -26,6 +27,8 @@ import { Session } from "../session.js"
 import { InstructionEntry } from "../session/instruction-entry.js"
 import { PersistentPty } from "../persistent-pty.js"
 import { Provider } from "../provider.js"
+import { PushList } from "../push/list.js"
+import { PushSender } from "../push/sender.js"
 import { Reference } from "../reference.js"
 import { Rpc } from "../rpc.js"
 import { AbsolutePath, type DeepMutable } from "../schema.js"
@@ -66,6 +69,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
   const kv = yield* KV.Service
   const mcp = yield* Mcp.Service
   const environment = yield* Environment.Service
+  const forms = yield* Form.Service
   const location = yield* Location.Service
   const reference = yield* Reference.Service
   const rpc = yield* Rpc.Service
@@ -77,6 +81,8 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
   const generateText = (input: Generate.TextInput) => generate.text(input).pipe(Effect.map((text) => ({ text })))
   const permission = yield* Permission.Service
   const hooks = yield* PluginHooks.Service
+  const pushList = yield* PushList.Service
+  const pushSender = yield* PushSender.Service
   const sessions = yield* Session.Service
   const instructionEntries = yield* InstructionEntry.Service
   const persistentPty = yield* PersistentPty.Service
@@ -115,6 +121,25 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
           request?.sessionID === input.sessionID
             ? Effect.succeed(request)
             : Effect.fail(new Error(`Permission request not found: ${input.requestID}`)),
+        ),
+      )
+
+  // Forms live in the Location that owns their Session, like the HTTP routes resolve them.
+  const sessionForms = <A, E, R>(sessionID: string, use: (forms: Form.Interface) => Effect.Effect<A, E, R>) =>
+    Schema.decodeUnknownEffect(Session.ID)(sessionID).pipe(
+      Effect.flatMap(sessions.get),
+      Effect.flatMap((session) =>
+        isCurrentLocation(session.location)
+          ? use(forms)
+          : Effect.flatMap(Form.Service, use).pipe(Effect.provide(locations.get(session.location))),
+      ),
+    )
+  const ownedForm = (forms: Form.Interface, sessionID: string, formID: Form.ID) =>
+    forms
+      .get(formID)
+      .pipe(
+        Effect.flatMap((info) =>
+          info.sessionID === sessionID ? Effect.succeed(info) : Effect.fail(new Form.NotFoundError({ id: formID })),
         ),
       )
 
@@ -332,6 +357,35 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
           ),
         list: (input) => automations.list(input),
         delete: (input) => automations.remove(input.automationID),
+      },
+      push: {
+        hook: (name, callback) => hooks.register("push", name, callback),
+        send: Effect.fn(function* (input) {
+          const session = yield* sessions.get(input.sessionID)
+          if (!(yield* pushList.hasDevices())) return
+          const notification = {
+            id: input.id,
+            type: "plugin" as const,
+            sessionID: session.id,
+            directory: session.location.directory,
+            time: yield* Clock.currentTimeMillis,
+            title: input.title ?? (session.title || "OpenCode"),
+            body: input.body,
+            data: {},
+            attention: input.attention ?? false,
+          }
+          const event = yield* hooks.trigger("push", "send", { ...notification, skip: false })
+          if (event.skip) return
+          // Only these fields are the hook's to change, as for OpenCode's own notifications.
+          yield* pushSender.send({
+            ...notification,
+            title: event.title,
+            body: event.body,
+            attention: event.attention,
+            data: event.data,
+          })
+        }),
+        clear: (ids) => Clock.currentTimeMillis.pipe(Effect.flatMap((time) => pushSender.clear(ids, time))),
       },
     },
     generate: {
@@ -625,6 +679,37 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
           .pipe(Effect.map((interrupted) => ({ interrupted }))),
       wait: (input) => sessions.wait(input.sessionID),
       context: (input) => sessions.context(input.sessionID),
+      form: {
+        list: (input) => sessionForms(input.sessionID, (forms) => forms.list({ sessionID: input.sessionID })),
+        create: (input) =>
+          sessionForms(input.sessionID, (forms) =>
+            forms.create({
+              id: input.id,
+              sessionID: input.sessionID,
+              title: input.title,
+              metadata: input.metadata,
+              fields: input.fields,
+            }),
+          ),
+        get: (input) =>
+          sessionForms(input.sessionID, (forms) =>
+            ownedForm(forms, input.sessionID, input.formID).pipe(
+              Effect.flatMap((info) => forms.state(info.id).pipe(Effect.map((state) => ({ ...info, state })))),
+            ),
+          ),
+        reply: (input) =>
+          sessionForms(input.sessionID, (forms) =>
+            ownedForm(forms, input.sessionID, input.formID).pipe(
+              Effect.andThen(forms.reply({ id: input.formID, answer: input.answer })),
+            ),
+          ),
+        cancel: (input) =>
+          sessionForms(input.sessionID, (forms) =>
+            ownedForm(forms, input.sessionID, input.formID).pipe(
+              Effect.andThen(forms.cancel(input.formID, { message: input.message })),
+            ),
+          ),
+      },
       instructions: {
         entry: {
           list: Effect.fn(function* (input) {
@@ -662,6 +747,7 @@ export const requirements = LayerNode.group([
   KV.node,
   Mcp.node,
   Environment.node,
+  Form.node,
   Location.node,
   Reference.node,
   Rpc.node,
@@ -678,6 +764,8 @@ export const requirements = LayerNode.group([
   InstructionEntry.node,
   PersistentPty.node,
   LocationServiceMap.node,
+  PushList.node,
+  PushSender.node,
 ])
 
 export function storage(kv: KV.Interface, pluginID: string): Plugin.Context["storage"] {

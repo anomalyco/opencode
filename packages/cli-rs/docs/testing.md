@@ -56,7 +56,7 @@ shows whether a scenario is deterministic. Rust tests that run TypeScript helper
 | `bun run check:drift` | Generated files and oracle fixtures still match their TypeScript sources |
 | `bun run check:deny` | Licences, banned crates and sources of the dependencies (`deny.toml`) |
 | `bun run check:advisories` | Security advisories of the dependencies |
-| `bun run check:luau-types` | Every Luau plugin in the repository type-checks with `luau-analyze` |
+| `bun run check:plugin-types` | Every script plugin in the repository type-checks with `tsc`, and `tsc` refuses each file of `script/script-expect/` |
 | `bun run parity:machines` | The TypeScript reader of the plugin state machine |
 | `sh script/check-windows.sh [x64\|arm64]` | The workspace compiles for Windows, and `script/lint-windows.sh` finds no path code that is wrong there |
 | `sh script/check-target.sh <target>` | The workspace compiles for another target; nothing is linked or run |
@@ -283,8 +283,61 @@ normalized transcripts differ. Transcripts are kept in `$TMPDIR/opencode-parity/
 `crates/tui/tests/all/plugin_machines.rs`, and `parity/machines/plugins.test.tsx`, which drives the TypeScript TUI.
 `bun run parity:machines` covers each edge once and the seeded walks; `bun run parity:machines:deep` adds every path
 to the file's depth and the fault trials. The package has no `test` script, so the repository's `turbo test` does not
-run this suite on every pull request that touches a package it depends on, such as `@opencode/tui`. The Rust side runs the plugin as its Luau twin, `parity/plugins/life/init.luau`, beside
-the TypeScript `tui.tsx`.
+run this suite on every pull request that touches a package it depends on, such as `@opencode/tui`. The Rust side
+runs the machine on the plugin's script twin, `parity/plugins/life/init.js`, beside the TypeScript `tui.tsx`.
+
+## Plugin twins
+
+Two in-repo script plugins ([`plugins.md`](plugins.md#script-plugins)) are held to frozen traces in
+`parity/fixtures/script/<plugin>.json`, with no allow-list entries, at two levels of `cargo test`:
+
+- **Plugin calls (`crates/plugin/src/twin.rs`).** A recording `abi::Read`/`abi::Host` answers reads from a table,
+  drives a list of steps, and asserts the trace (manifest, setup, per-step return value and host log) equals the
+  fixture as JSON regardless of key order.
+- **TUI (`crates/tui/tests/all/plugin_twins.rs`).** Drives the real TUI on a fake server and asserts equal rendered
+  screens and server requests (writes in order, reads as a sorted set).
+
+Run them with `bun run cargo test -p opencode-plugin --lib twin::` and `-p opencode-tui --test all plugin_twins::`.
+
+The five in-repo script plugins are:
+
+- **Frozen traces:** `counter` (`crates/plugin/examples/script/counter`, trace in
+  `parity/fixtures/script/counter.json`) and `title` (`parity/plugins/title/init.js`, trace in
+  `parity/fixtures/script/title.json`; also paired with `parity/plugins/title/tui.ts` in the `P.0b` PTY scenarios).
+- **Quick start:** `hello` (`crates/plugin/examples/script/hello`), covered by loader, script, TUI and CLI tests
+  and paired with `parity/plugins/script-hello/tui.tsx` in the opt-in PTY test
+  (`parity/scenarios/P.script/hello.script-pty.ts`, run by path with `bun run parity:pty`).
+- **State machines:** `life` (`parity/plugins/life/init.js`, twin of `parity/plugins/life/tui.tsx`) and `other`
+  (`parity/plugins/other/init.js`, the failing distractor beside `parity/plugins/other/tui.tsx`), driven against
+  `parity/machines/plugins.json` by `crates/tui/tests/all/plugin_machines.rs`.
+
+### Ports outside the repository
+
+Set `OPENCODE_PORTS_DIR` to run every `<name>/` holding `script/`, `twin.json` and `twin.trace.json` (filter with
+`OPENCODE_PORTS_ONLY=<name>[,<name>...]`; skips when unset):
+
+```sh
+OPENCODE_PORTS_DIR=/path/to/plugins bun run cargo test -p opencode-plugin --lib twin::tests::ports_twins_produce_equal_traces -- --nocapture
+OPENCODE_PORTS_DIR=/path/to/plugins bun run cargo test -p opencode-tui --test all plugin_twins::ports_twins_match_in_the_tui -- --nocapture
+```
+
+`twin.json` defines either a single run (`options`, `answers`, `steps`, `allow`) or named `cases`
+(`{ name, options?, answers?, steps, allow? }`), plus an optional `tui` check (`{ width?, height?, route?, options?,
+steps }` with `wait_for`, `wait_gone`, `dispatch`, `press`):
+
+- `options`: optional JSON passed as `setup.options`.
+- `answers`: optional `RecordingHost` read table: `theme_mode`, `colors` (`{ token: "#rrggbbaa" }`), `storage`
+  (mutable across steps), `sessions`, `session_list`, `families`, `messages`, `pending`, `models`, `providers`,
+  `limits`, `model`, `info` (`{ version?, size?, location?, failed_plugins? }`), `route`, `interactive`,
+  `shortcuts`, `dialogs_open`, `keymap_pending`, `tabs_enabled`, `tabs`, `composer`, `variants`, `themes`,
+  `theme`, `selection`, `mode`, `settings`, `utc_offset`.
+- `steps`: tagged by `"type"`: `render_slot` (`{ path, input?, changed? }`), `render_route` (`{ name, changed? }`),
+  `render_code_block` (`{ language, fence }`), `command` (`{ name, input? }`), `mount` (`{ path, input?, mounted }`),
+  `route_mount` (`{ name, mounted }`), `event` (`{ event }`), `reply` (`{ id, ok? | error? }`), `cancel` (`{ id }`),
+  `dialog_answer` (`{ slot, input? }`), `dialog_close` (`{ number }`), `timer` (`{ id }`), `view_surface`
+  (`{ name, input?: { width?, height?, palette?, full?, panel?, changed?, slot? } }`), `key` (`{ surface?, event }`).
+- `allow`: optional `[{ "path": "/...", "reason": "..." }]` (non-empty JSON pointer and one-line reason; top-level
+  entries apply to every case).
 
 ## Generated files and drift
 

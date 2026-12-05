@@ -24,9 +24,9 @@ import {
 import { OAuthMetadataSchema, OpenIdProviderDiscoveryMetadataSchema } from "@modelcontextprotocol/core"
 import { Cause, Clock, Data, Deferred, Duration, Effect, Exit, Option, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
-import type { ServerResponse } from "node:http"
-import type { AddressInfo } from "node:net"
+import type { IncomingMessage, ServerResponse } from "node:http"
 import { Credential } from "../credential.js"
+import { OauthLoopback } from "../oauth/loopback.js"
 import { OauthCallbackPage } from "../oauth/page.js"
 import { OauthRedirect } from "../oauth/redirect.js"
 import type { Integration } from "../integration.js"
@@ -255,32 +255,46 @@ const memoryStore = (): Store => {
   }
 }
 
-export const clientFromCredential = (credential: Credential.OAuth) =>
-  credential.metadata?.client as StoredOAuthClientInformation | undefined
+// Where the login found its authorization server and which resource it named, so a refresh need not discover them.
+const Discovery = Schema.Struct({ authorizationServer: Schema.String, resource: Schema.String })
 
-const redirectUris = (client: StoredOAuthClientInformation) =>
-  "redirect_uris" in client && Array.isArray(client.redirect_uris)
-    ? client.redirect_uris.filter((uri): uri is string => typeof uri === "string")
-    : undefined
+// The client the login registered or was given. Fields beyond these are kept for the SDK, which reads more of them.
+const Client = Schema.StructWithRest(
+  Schema.Struct({
+    client_id: Schema.String,
+    client_secret: Schema.optional(Schema.String),
+    redirect_uris: Schema.optional(Schema.Array(Schema.String)),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+)
+
+// A field that is corrupt or was stored by an older version reads as absent, and the others still apply.
+const lenient = <S extends Schema.Top>(schema: S) =>
+  Schema.optional(schema.pipe(Schema.catchDecoding(() => Effect.succeedNone)))
+
+/** What a login stores with its credential, as far as a refresh or the next login reads it. */
+const Metadata = Schema.Struct({
+  scope: lenient(Schema.String),
+  issuer: lenient(Schema.String),
+  discovery: lenient(Discovery),
+  client: lenient(Client),
+})
+const decodeMetadata = Schema.decodeUnknownOption(Metadata)
+const metadataOf = (credential: Credential.OAuth): typeof Metadata.Type =>
+  Option.getOrElse(decodeMetadata(credential.metadata ?? {}), () => ({}))
+
+export const clientFromCredential = (credential: Credential.OAuth) => metadataOf(credential).client
 
 // A client without registered redirect URIs (a client ID metadata document) is not tied to one port.
-const coversRedirects = (client: StoredOAuthClientInformation, registered: ReadonlyArray<string>) => {
-  const uris = redirectUris(client)
-  return uris === undefined || registered.every((uri) => uris.includes(uri))
-}
+const coversRedirects = (client: typeof Client.Type, registered: ReadonlyArray<string>) =>
+  client.redirect_uris === undefined || registered.every((uri) => client.redirect_uris?.includes(uri))
 
-const registeredPort = (client: StoredOAuthClientInformation | undefined, path: string) => {
-  const uri = (client ? (redirectUris(client) ?? []) : [])
-    .flatMap((value) => (URL.canParse(value) ? [new URL(value)] : []))
+const registeredPort = (client: typeof Client.Type | undefined, path: string) => {
+  const uri = (client?.redirect_uris ?? [])
+    .flatMap((value) => URL.parse(value) ?? [])
     .find((url) => url.hostname === "127.0.0.1" && url.pathname === path && url.port)
   return uri ? Number(uri.port) : undefined
 }
-
-// Where the login found its authorization server and which resource it named, so a refresh need not discover them.
-const Discovery = Schema.Struct({ authorizationServer: Schema.String, resource: Schema.String })
-const decodeDiscovery = Schema.decodeUnknownOption(Discovery)
-const discoveryFromCredential = (credential: Credential.OAuth) =>
-  Option.getOrUndefined(decodeDiscovery(credential.metadata?.discovery))
 
 const toCredential = (input: {
   readonly methodID: Integration.MethodID
@@ -290,6 +304,7 @@ const toCredential = (input: {
   readonly discovery: typeof Discovery.Type | undefined
   /** The scope requested, kept when the token response leaves `scope` out (RFC 6749 §5.1: then it was granted). */
   readonly scope?: string
+  readonly now: number
 }) =>
   Credential.OAuth.make({
     type: "oauth",
@@ -297,7 +312,7 @@ const toCredential = (input: {
     access: input.tokens.access_token,
     refresh: input.tokens.refresh_token ?? "",
     // 0 means the server gave no lifetime, so the token is only refreshed after a 401.
-    expires: input.tokens.expires_in ? Date.now() + input.tokens.expires_in * 1000 : 0,
+    expires: input.tokens.expires_in ? input.now + input.tokens.expires_in * 1000 : 0,
     metadata: {
       serverUrl: input.serverUrl,
       tokenType: input.tokens.token_type,
@@ -326,13 +341,17 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
   const fetchFn = yield* loggedFetch({ server: input.server })
   const run = Effect.runPromiseWith(yield* Effect.context())
   const read = credentials.get(id).pipe(Effect.map((row) => (row?.value.type === "oauth" ? row.value : undefined)))
-  const refresh = (stale: (current: Credential.OAuth, now: number) => boolean, resourceMetadataUrl?: URL) =>
+  // Only a refresh after a 401 signs out: one ahead of expiry that is rejected still sends the current token.
+  const refresh = (
+    stale: (current: Credential.OAuth, now: number) => boolean,
+    options: { readonly signOut: boolean; readonly resourceMetadataUrl?: URL },
+  ) =>
     credentials.refresh(id, {
       stale,
       refresh: (current) =>
-        exchange({ target: input.target, fetchFn, current, resourceMetadataUrl }).pipe(
+        exchange({ target: input.target, fetchFn, current, resourceMetadataUrl: options.resourceMetadataUrl }).pipe(
           Effect.tapError((error) =>
-            error instanceof RefreshRejected
+            options.signOut && error instanceof RefreshRejected
               ? Effect.logWarning("mcp oauth credential invalidated", { credentialID: id, reason: error.message }).pipe(
                   Effect.andThen(credentials.remove(id)),
                 )
@@ -345,6 +364,8 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
   // The token last sent. A 401 refreshes only while the row still holds it: another connection or process may
   // have refreshed it already.
   let presented: string | undefined
+  // A refresh token rejected ahead of expiry is not sent again until a 401 decides.
+  let spent: string | undefined
   return {
     token: () =>
       run(
@@ -353,8 +374,22 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
           // Refreshing ahead needs the discovery the login saved. If it fails, the current token goes out and a
           // 401 decides.
           const ahead =
-            current?.refresh && discoveryFromCredential(current) && due(current, yield* Clock.currentTimeMillis)
-          const value = ahead ? yield* refresh(due).pipe(Effect.orElseSucceed(() => current)) : current
+            current?.refresh &&
+            current.refresh !== spent &&
+            metadataOf(current).discovery &&
+            due(current, yield* Clock.currentTimeMillis)
+          const value = ahead
+            ? yield* refresh(due, { signOut: false }).pipe(
+                Effect.tapError((error) =>
+                  error instanceof RefreshRejected
+                    ? Effect.sync(() => {
+                        spent = current.refresh
+                      })
+                    : Effect.void,
+                ),
+                Effect.orElseSucceed(() => current),
+              )
+            : current
           presented = value?.access
           return presented
         }),
@@ -364,10 +399,10 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
         Effect.gen(function* () {
           const rejected = presented
           if (!(yield* read)?.refresh) return yield* Effect.fail(refused())
-          const value = yield* refresh(
-            (current) => current.access === rejected,
-            extractWWWAuthenticateParams(context.response).resourceMetadataUrl,
-          ).pipe(
+          const value = yield* refresh((current) => current.access === rejected, {
+            signOut: true,
+            resourceMetadataUrl: extractWWWAuthenticateParams(context.response).resourceMetadataUrl,
+          }).pipe(
             Effect.catch((error) =>
               error instanceof RefreshRejected || error instanceof IssuerChanged
                 ? Effect.fail(refused())
@@ -410,11 +445,12 @@ const exchange = (input: {
         return response
       }
       const oauth = input.target.config.oauth || undefined
+      const metadata = metadataOf(input.current)
       const client = oauth?.client_id
         ? { client_id: oauth.client_id, client_secret: oauth.client_secret }
-        : clientFromCredential(input.current)
+        : metadata.client
       if (!client) throw new RefreshRejected({ message: "no OAuth client information" })
-      const saved = discoveryFromCredential(input.current)
+      const saved = metadata.discovery
       const configured = await configuredDiscovery({ target: input.target, fetchFn })
       const server =
         configured ??
@@ -426,12 +462,12 @@ const exchange = (input: {
             }
           : await discover(input.target.url, { resourceMetadataUrl: input.resourceMetadataUrl, fetchFn }))
       const found = server.authorizationServerMetadata?.issuer ?? server.authorizationServerUrl
-      const issuer = input.current.metadata?.issuer
-      if (typeof issuer === "string" && found.replace(/\/$/, "") !== issuer.replace(/\/$/, ""))
+      const issuer = metadata.issuer
+      if (issuer !== undefined && found.replace(/\/$/, "") !== issuer.replace(/\/$/, ""))
         throw new IssuerChanged({ message: `issued by ${issuer}, but discovery names ${found}` })
       const resource = saved?.resource ?? selectResource(input.target, server.resourceMetadata?.resource).toString()
       // Some authorization servers (Microsoft Entra ID) refuse a refresh that names no scope.
-      const scope = typeof input.current.metadata?.scope === "string" ? input.current.metadata.scope : oauth?.scope
+      const scope = metadata.scope ?? oauth?.scope
       const tokens = await refreshAuthorization(server.authorizationServerUrl, {
         metadata: server.authorizationServerMetadata,
         clientInformation: client,
@@ -440,7 +476,7 @@ const exchange = (input: {
         resource,
         fetchFn,
       })
-      return toCredential({
+      return {
         methodID: input.current.methodID,
         serverUrl: input.target.config.url,
         tokens: {
@@ -448,11 +484,11 @@ const exchange = (input: {
           ...tokens,
           issuer: found,
         },
-        client: clientFromCredential(input.current),
+        client: metadata.client,
         scope,
         // A configured metadata URL is read on every refresh, so changing it applies at once.
         discovery: configured ? undefined : { authorizationServer: server.authorizationServerUrl, resource },
-      })
+      }
     },
     catch: (error) =>
       error instanceof RefreshRejected || error instanceof IssuerChanged
@@ -460,7 +496,7 @@ const exchange = (input: {
         : error instanceof OAuthError && rejections.has(error.code)
           ? new RefreshRejected({ message: error.message })
           : error,
-  })
+  }).pipe(Effect.flatMap((fields) => Effect.map(Clock.currentTimeMillis, (now) => toCredential({ ...fields, now }))))
 
 export const authorize = (input: {
   readonly name: string
@@ -488,9 +524,7 @@ export const authorize = (input: {
     const redirectPath = redirect?.pathname ?? "/callback"
     const state = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")
 
-    // Lazy so runtimes without a loopback listener (workerd) never evaluate node:http.
-    const { createServer } = yield* Effect.promise(() => import("node:http"))
-    const server = createServer((request, response) => {
+    const handler = (request: IncomingMessage, response: ServerResponse) => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1")
       if (url.pathname !== redirectPath) {
         response.writeHead(404).end("Not found")
@@ -501,7 +535,13 @@ export const authorize = (input: {
         Deferred.doneUnsafe(code, Exit.fail(new Error(reason)))
         response
           .writeHead(400, { "Content-Type": "text/html" })
-          .end(OauthCallbackPage.error(reason, { provider: input.name }))
+          .end(
+            failure === "authorization_error" &&
+              url.searchParams.get("state") === state &&
+              url.searchParams.get("error") === "access_denied"
+              ? OauthCallbackPage.cancelled({ provider: input.name })
+              : OauthCallbackPage.error(reason, { provider: input.name }),
+          )
       }
       const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
       if (error) return fail(error, "authorization_error")
@@ -530,25 +570,19 @@ export const authorize = (input: {
         )
       )
         response.writeHead(409).end("OAuth callback already received")
-    })
+    }
 
     // callback_port, else the port pinned by redirect_uri, else the port the earlier login's client was registered
     // with, else ephemeral; a mismatch strands the browser.
     const redirectPort = Number(redirect?.port) || undefined
-    const listen = (port: number) =>
-      Effect.callback<number, Error>((resume) => {
-        server.once("error", (error) => resume(Effect.fail(error)))
-        server.listen(port, "127.0.0.1", () => {
-          resume(Effect.succeed((server.address() as AddressInfo).port))
-        })
-      })
     const pinned = oauth?.callback_port ?? redirectPort
     const reusable = pinned === undefined ? registeredPort(registeredClient, redirectPath) : undefined
     // A reused port another process holds now falls back to an ephemeral one and a new registration.
-    const port = yield* listen(pinned ?? reusable ?? 0).pipe(
-      Effect.catch((error) => (pinned === undefined && reusable !== undefined ? listen(0) : Effect.fail(error))),
-    )
-    yield* Effect.addFinalizer(() => Effect.sync(() => server.close()))
+    const { port } = yield* OauthLoopback.listenLoopback({
+      port: pinned ?? reusable ?? 0,
+      fallbackPort: pinned === undefined && reusable !== undefined ? 0 : undefined,
+      handler,
+    })
 
     // The server's 401 names where its resource metadata lives and which scopes it wants; without it
     // discovery can only guess the well-known path, which not every server layout answers.
@@ -632,6 +666,7 @@ export const authorize = (input: {
         serverUrl: input.target.config.url,
         tokens,
         client,
+        now: yield* Clock.currentTimeMillis,
         scope: authorizationUrl?.searchParams.get("scope") ?? undefined,
         discovery: input.target.metadata
           ? undefined
@@ -654,16 +689,7 @@ export const authorize = (input: {
     yield* Deferred.await(code).pipe(
       Effect.flatMap((value) => {
         if (value.host === `localhost:${port}`) reached = "localhost"
-        const respond = (error?: string) =>
-          Effect.sync(() =>
-            value.response
-              ?.writeHead(error ? 400 : 200, { "Content-Type": "text/html" })
-              .end(
-                error
-                  ? OauthCallbackPage.error(error, { provider: input.name })
-                  : OauthCallbackPage.success({ provider: input.name }),
-              ),
-          )
+        const respond = (error?: string) => OauthLoopback.answer(value.response, input.name, error)
         return Effect.tryPromise({
           try: () =>
             auth(oauthProvider, {
@@ -702,7 +728,8 @@ export const authorize = (input: {
         OauthRedirect.submit({
           state,
           callback: code,
-          received: (value, params) => ({ code: value, iss: params.get("iss") ?? undefined }),
+          // The host tells which registered redirect the server sent the browser to, as in the callback above.
+          received: (value, params, url) => ({ code: value, iss: params.get("iss") ?? undefined, host: url.host }),
         })(pasted).pipe(Effect.tap(() => Effect.logInfo("mcp oauth redirect pasted", fields))),
     }
   }).pipe(

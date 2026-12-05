@@ -1,31 +1,38 @@
 import { Clock, Duration, Effect, Schedule, Schema, Stream } from "effect"
 import { AIError, TimeoutError } from "./schema/errors.js"
 
-export const Status = Schema.Literals(["running", "completed", "error"])
-export type Status = Schema.Schema.Type<typeof Status>
-
 /** Why a generation ended in `error`. */
 export const Reason = Schema.Literals(["failed", "cancelled", "expired"])
 export type Reason = Schema.Schema.Type<typeof Reason>
 
-/** Provider-neutral view of one generation observation. */
-export interface Snapshot {
+/** One status read of a submitted generation. `progress` exists only while running and `reason` only on `error`. */
+export type Status =
+  | {
+      readonly status: "running"
+      /** Normalized 0..1 when the provider reports progress. */
+      readonly progress?: number
+    }
+  | { readonly status: "completed" }
+  | { readonly status: "error"; readonly reason: Reason }
+
+/** A submitted generation. Store `id` with the model to read the job later, from any process. */
+export interface Job {
+  /** The provider's job ID. */
   readonly id: string
-  readonly status: Status
-  /** Set when `status` is `error`. */
-  readonly reason?: Reason
-  /** Normalized 0..1 when the provider reports progress. */
-  readonly progress?: number
 }
 
-/**
- * Route-owned generation operations for one generation. The media route decodes its serializable token once (from the
- * submission response or a `resume` input) and closes over it, so `Generation` never sees the token's shape.
- */
+/** Route-owned operations for one generation, closed over its decoded job ID. */
 export interface Route<Response> {
-  readonly status: Effect.Effect<Snapshot, AIError>
+  readonly status: Effect.Effect<Status, AIError>
   readonly result: Effect.Effect<Response, AIError>
   readonly cancel?: Effect.Effect<void, AIError>
+}
+
+/** A generation `start` just submitted: its job ID, the status the submission reported, and its operations. */
+export interface Started<Response> {
+  readonly id: string
+  readonly status: Status
+  readonly route: Route<Response>
 }
 
 export interface Poll {
@@ -48,140 +55,67 @@ export const ProgressEvent = Schema.Struct({
 
 export type Observation = Schema.Schema.Type<typeof ProgressEvent>
 
-export type Event =
-  | Observation
-  | {
-      readonly type: "generation-finished"
-      readonly id: string
-      readonly status: Status
-      readonly reason?: Reason
-    }
+const isTerminal = (status: Status) => status.status !== "running"
 
-export const isTerminal = (status: Status) => status !== "running"
-
-export class Generation<Response> {
-  readonly id: string
-  readonly status: Status
-  readonly reason?: Reason
-  readonly progress?: number
-
-  constructor(
-    readonly route: Route<Response>,
-    /** Route-owned serializable JSON; pass it to the modality's `resume` from another process. */
-    readonly token: unknown,
-    snapshot: Snapshot,
-  ) {
-    this.id = snapshot.id
-    this.status = snapshot.status
-    this.reason = snapshot.reason
-    this.progress = snapshot.progress
-  }
-
-  get snapshot(): Snapshot {
-    return {
-      id: this.id,
-      status: this.status,
-      reason: this.reason,
-      progress: this.progress,
-    }
-  }
-
-  get terminal() {
-    return isTerminal(this.status)
-  }
-
-  refresh(): Effect.Effect<Generation<Response>, AIError> {
-    return this.route.status.pipe(Effect.map((snapshot) => new Generation(this.route, this.token, snapshot)))
-  }
-
-  /** Fetch the result without polling; non-completed terminal generations fail with the provider's terminal body. */
-  result(): Effect.Effect<Response, AIError> {
-    return this.route.result
-  }
-
-  /** Poll until the generation reaches a terminal status, then fetch the result. Fails with a `Timeout` reason on deadline. */
-  await(options?: AwaitOptions): Effect.Effect<Response, AIError> {
-    const timeout = Duration.fromInputUnsafe(options?.poll?.timeout ?? DEFAULT_POLL_TIMEOUT)
-    const settled = this.terminal ? Effect.succeed(this) : this.poll(options?.poll)
-    return settled.pipe(
-      // Non-completed terminal states also go through `result` so the route can surface its provider failure body.
-      Effect.flatMap((generation) => generation.result()),
-      Effect.timeoutOrElse({ duration: timeout, orElse: () => timeoutError(this.id, timeout) }),
-    )
-  }
-
-  cancel(): Effect.Effect<void, AIError> {
-    return this.route.cancel ?? Effect.void
-  }
-
-  /**
-   * Status observations as a stream, ending after the first terminal observation. Each poll and each sleep between polls
-   * is bounded by the time remaining until `poll.timeout`, so a hung status request or a long interval fails the stream at
-   * the deadline instead of stalling it. (`Stream.interruptWhen` would express this directly but deadlocks under
-   * `TestClock` when the source completes while the timer sleeps.)
-   */
-  events(options?: AwaitOptions): Stream.Stream<Event, AIError> {
-    if (this.terminal) return Stream.make(this.event())
-    const timeout = Duration.fromInputUnsafe(options?.poll?.timeout ?? DEFAULT_POLL_TIMEOUT)
-    return Stream.unwrap(
-      Clock.currentTimeMillis.pipe(
-        Effect.map((start) => {
-          const deadline = start + Duration.toMillis(timeout)
-          const refresh = within(this.refresh(), this.id, timeout, deadline)
-          const schedule = this.schedule(options?.poll).pipe(
-            Schedule.modifyDelay((meta) =>
-              Effect.succeed(Duration.min(meta.duration, Duration.millis(Math.max(0, deadline - meta.now)))),
-            ),
-          )
-          return Stream.fromEffectSchedule(refresh, schedule).pipe(
-            Stream.takeUntil((generation) => generation.terminal),
-            Stream.map((generation) => generation.event()),
-          )
-        }),
-      ),
-    )
-  }
-
-  private event(): Event {
-    if (this.terminal) return { type: "generation-finished", id: this.id, status: this.status, reason: this.reason }
-    return { type: "generation-progress", id: this.id, progress: this.progress }
-  }
-
-  private poll(poll: Poll | undefined) {
-    return this.refresh().pipe(
-      Effect.repeat({ schedule: this.schedule(poll), until: (generation) => generation.terminal }),
-    )
-  }
-
-  private schedule(poll: Poll | undefined) {
-    return Schedule.spaced(poll?.interval ?? DEFAULT_POLL_INTERVAL)
-  }
+/** Poll a started generation until it reaches a terminal status, then fetch the result. Fails with a `Timeout` reason on deadline. */
+export const wait = <Response>(
+  started: Started<Response>,
+  options?: AwaitOptions,
+): Effect.Effect<Response, AIError> => {
+  const timeout = timeoutOf(options)
+  const settled: Effect.Effect<unknown, AIError> = isTerminal(started.status)
+    ? Effect.void
+    : started.route.status.pipe(Effect.repeat({ schedule: schedule(options?.poll), until: isTerminal }))
+  return settled.pipe(
+    // Non-completed terminal states also go through `result` so the route can surface its provider failure body.
+    Effect.flatMap(() => started.route.result),
+    Effect.timeoutOrElse({ duration: timeout, orElse: () => timeoutError(started.id, timeout) }),
+  )
 }
 
-/** `events` followed by the expanded result, with the result fetch bounded by the same `poll.timeout` deadline. */
+/**
+ * Progress observations of a started generation, then the expanded result. Each poll, each sleep between polls and the
+ * result fetch are bounded by the time remaining until `poll.timeout`, so a hung request or a long interval fails the
+ * stream at the deadline instead of stalling it. (`Stream.interruptWhen` would express this directly but deadlocks
+ * under `TestClock` when the source completes while the timer sleeps.)
+ */
 export const resultEvents = <Response, A>(
-  generation: Generation<Response>,
+  started: Started<Response>,
   expand: (response: Response) => ReadonlyArray<A>,
   options?: AwaitOptions,
 ): Stream.Stream<Observation | A, AIError> => {
-  const timeout = Duration.fromInputUnsafe(options?.poll?.timeout ?? DEFAULT_POLL_TIMEOUT)
+  const timeout = timeoutOf(options)
   return Stream.unwrap(
     Clock.currentTimeMillis.pipe(
-      Effect.map((start) =>
-        generation.events(options).pipe(
-          Stream.filter((event): event is Observation => event.type !== "generation-finished"),
-          Stream.concat(
-            Stream.fromIterableEffect(
-              within(generation.result(), generation.id, timeout, start + Duration.toMillis(timeout)).pipe(
-                Effect.map(expand),
-              ),
-            ),
+      Effect.map((start) => {
+        const deadline = start + Duration.toMillis(timeout)
+        const result = Stream.fromIterableEffect(
+          within(started.route.result, started.id, timeout, deadline).pipe(Effect.map(expand)),
+        )
+        if (isTerminal(started.status)) return result
+        const refresh = within(started.route.status, started.id, timeout, deadline)
+        const spaced = schedule(options?.poll).pipe(
+          Schedule.modifyDelay((meta) =>
+            Effect.succeed(Duration.min(meta.duration, Duration.millis(Math.max(0, deadline - meta.now)))),
           ),
-        ),
-      ),
+        )
+        return Stream.fromEffectSchedule(refresh, spaced).pipe(
+          Stream.takeUntil(isTerminal),
+          Stream.filter((status) => status.status === "running"),
+          Stream.map(
+            (status): Observation => ({ type: "generation-progress", id: started.id, progress: status.progress }),
+          ),
+          Stream.concat(result),
+        )
+      }),
     ),
   )
 }
+
+const timeoutOf = (options: AwaitOptions | undefined) =>
+  Duration.fromInputUnsafe(options?.poll?.timeout ?? DEFAULT_POLL_TIMEOUT)
+
+const schedule = (poll: Poll | undefined) => Schedule.spaced(poll?.interval ?? DEFAULT_POLL_INTERVAL)
 
 /**
  * Run `effect` within the time left until `deadline`. Fails before starting once the deadline has passed: a fast

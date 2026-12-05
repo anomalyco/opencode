@@ -1,9 +1,9 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
+import { Api } from "../api.js"
 import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { JsonObject, ProviderShared, lenient, optionalNull } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
@@ -81,7 +81,7 @@ const fromRequest = Effect.fn("XAIImages.fromRequest")(function* (request: Reque
         aspect_ratio: request.aspect,
         resolution: resolution(request),
       },
-      nativeOptions(request.providerOptions),
+      nativeOptions(request.native),
       request.http?.body,
     ) ?? {},
   )
@@ -107,10 +107,11 @@ const decodeResponse = Effect.fn("XAIImages.decodeResponse")(function* (
     }),
   )
   if (images.length === 0) return yield* output.invalid(`${route.name} returned no images`)
-  // xAI reports a USD cost (`cost_in_usd_ticks`) rather than tokens, seconds, or credits; the raw record stays in
-  // provider metadata.
+  // xAI reports a USD cost (`cost_in_usd_ticks`) rather than tokens or seconds; the raw record stays in provider
+  // metadata.
   return new ImageResponse({
     images,
+    usage: ProviderShared.xaiUsage(decoded.usage),
     providerMetadata: decoded.usage === undefined ? undefined : { xai: { usage: decoded.usage } },
   })
 })
@@ -124,14 +125,16 @@ export const protocol = MediaProtocol.inline<Request, ImageResponse>(route, {
   response: { decode: decodeResponse },
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  ImageModel.fromRoute<XAIImageOptions>(
-    { protocol, baseURL: DEFAULT_BASE_URL, path: ({ request }) => (isEdit(request) ? EDIT_PATH : PATH) },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "xai-images",
+  kind: "image",
+  protocol,
+  path: ({ request }) => (isEdit(request) ? EDIT_PATH : PATH),
+})
 
 export const XAIImages = {
   protocol,
-  model,
   resolution,
+  api,
 } as const

@@ -81,24 +81,29 @@ test("inspects event and timer automations and manages the selected row", async 
   await page.goto(sessionHref("ses_release"))
   const nav = page.getByRole("button", { name: "Automations", exact: true })
   await nav.click()
-  await expect(page.getByRole("button", { name: /Morning release brief/ })).toContainText("Weekdays at 9:00 AM")
   const detail = page.getByRole("article")
+  await expect(page.getByRole("button", { name: /Morning release brief/ })).toContainText("Weekdays at 9:00 AM")
+  await page.getByRole("button", { name: /Morning release brief/ }).click()
+  await expect(detail).toContainText("Weekdays at 9:00 AM")
   await page.getByRole("button", { name: /Release health watch/ }).click()
   await expect(detail.getByRole("heading", { name: "Release health watch" })).toBeVisible()
   await expect(detail.getByText("deployment.finished from deployments", { exact: true })).toBeVisible()
   await expect(detail.getByText("release-runner-03")).toHaveCount(0)
-  await expect(detail.getByText('environment = "staging"', { exact: true })).toBeVisible()
+  await detail.getByText("deployment.finished from deployments", { exact: true }).hover()
+  await expect(page.getByRole("tooltip")).toContainText('environment = "staging"')
   await expect(detail.getByText("Next run")).toHaveCount(0)
   await expect(
-    detail.getByText("Wakes the creating session only when the code returns send", { exact: false }),
+    detail.getByText("Runs a script and messages the session if it returns send", { exact: false }),
   ).toBeVisible()
   await expect(detail.getByText(`${directory}/release`, { exact: true })).toBeVisible()
   await expect(detail.getByText("Deployment status: succeeded", { exact: true })).toBeVisible()
   await page.screenshot({ path: test.info().outputPath("automation-inspector.png"), animations: "disabled" })
+  await expect(nav).toHaveText("Automations")
   await detail.getByRole("button", { name: "Pause", exact: true }).click()
-  await expect(nav).toContainText("2")
+  await expect(detail.getByRole("button", { name: "Resume", exact: true })).toBeVisible()
+  await expect(nav).toHaveText("Automations")
   await detail.getByRole("button", { name: "Resume", exact: true }).click()
-  await expect(nav).toContainText("3")
+  await expect(detail.getByRole("button", { name: "Pause", exact: true })).toBeVisible()
   await detail.getByRole("button", { name: "Delete", exact: true }).click()
   await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click()
   await expect(page.getByRole("button", { name: /Release health watch/ })).toHaveCount(0)
@@ -107,11 +112,23 @@ test("inspects event and timer automations and manages the selected row", async 
   await expect(detail.getByRole("button", { name: "Release notes" })).toBeVisible()
   await page.getByRole("button", { name: /Nightly smoke test/ }).click()
   await expect(detail.getByText("bun run test:smoke --reporter=dot", { exact: true })).toBeVisible()
-  await expect(detail.getByText("Doesn’t wake a session", { exact: false })).toBeVisible()
+
+  const run = page.waitForRequest(
+    (request) => request.method() === "POST" && request.url().endsWith("/api/experimental/automation/aut_smoke/run"),
+  )
+
+  await detail.getByRole("button", { name: "Run now", exact: true }).click()
+  await run
+
   await page.getByRole("button", { name: /Documentation review/ }).click()
-  await expect(detail.getByText("Send a prompt to a new reviewer subagent")).toBeVisible()
+  await expect(detail.getByText("Sends a prompt to a new reviewer subagent")).toBeVisible()
+  await expect(detail.getByRole("button", { name: "Run now", exact: true })).toHaveCount(0)
   await page.getByRole("button", { name: "New automation" }).click()
-  await expect(page.locator('[data-component="composer-editor"]')).toHaveText(/\/automation/)
+  const editor = page.locator('[data-component="composer-editor"]')
+  await expect(editor).toHaveText("/automation Summarize open PRs every weekday at 9 AM")
+  await expect
+    .poll(() => page.evaluate(() => window.getSelection()?.toString() ?? ""))
+    .toBe("Summarize open PRs every weekday at 9 AM")
 })
 
 test("keeps the entry for an empty server and withdraws New automation when the server removes its command", async ({

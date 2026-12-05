@@ -136,6 +136,7 @@ describe("Code Mode Bun", () => {
         yield* Effect.promise(() => fs.writeFile(file, "session\n"))
         const result = yield* CodeModeTool.create(
           { tools: new Map() },
+          { full: true, agents: false },
           () => Effect.die("The program calls no tools."),
           yield* Permission.Service,
           yield* CodeModeTool.services,

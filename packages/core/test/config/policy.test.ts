@@ -1,16 +1,19 @@
 import { describe, expect } from "bun:test"
+import path from "node:path"
 import { Document, Event, Info, type Entry } from "@opencode/schema/config"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
-import { Permission } from "@opencode/schema/permission"
+import { Permission } from "@opencode/core/permission"
 import { Config } from "@opencode/core/config"
+import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
 import { Integration } from "@opencode/core/integration"
+import { Machines } from "@opencode/core/machine/machines"
+import { Workspace } from "@opencode/core/workspace"
 import { ConfigPolicyPlugin } from "@opencode/core/config/plugin/policy"
+import { ManagedPolicy } from "@opencode/core/managed-policy"
 import { Bus } from "@opencode/core/bus"
 import { Plugin } from "@opencode/core/plugin"
-import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { Provider } from "@opencode/core/provider"
-import { Session } from "@opencode/core/session"
 import { Credential } from "@opencode/core/credential"
 import { ConfigIntegration } from "@opencode/core/config/integration"
 import { WebSearch } from "@opencode/core/websearch"
@@ -20,6 +23,7 @@ import { Effect, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { waitUntil } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
+import { makeWorker } from "../fixture/machine-worker"
 import { organizationPolicy } from "../fixture/policy"
 import { PluginTestLayer } from "../plugin/fixture"
 
@@ -70,47 +74,111 @@ const addPlugin = Effect.fn(function* (entries: Entry[]) {
   yield* ConfigPolicyPlugin.Plugin.effect(host).pipe(Effect.provide(Config.testLayer(entries)))
 })
 
-const evaluate = Effect.fn(function* (action: string, resources: string[], effect: Permission.Effect = "allow") {
-  const hooks = yield* PluginHooks.Service
-  const event = yield* hooks.trigger("permission", "evaluate", {
-    sessionID: Session.ID.make("ses_policy"),
-    action,
-    resources,
-    effect,
-  })
-  return { effect: event.effect, message: event.message }
-})
+const evaluate = (
+  entries: Entry[],
+  action: string,
+  resources: string[],
+  effect: Permission.Rule["effect"] = "allow",
+  options?: Permission.Policy.EvaluateOptions,
+) => {
+  const match = ManagedPolicy.toolPolicy(ManagedPolicy.statements(entries), { action, resources }, options)
+  if (match?.effect === "deny") return { effect: "deny" as const, message: match.message }
+  return { effect, message: undefined }
+}
 
 describe("ConfigPolicyPlugin.Plugin", () => {
   it.effect("preserves last-match precedence for tool.use without granting approvals", () =>
-    Effect.gen(function* () {
-      yield* addPlugin([
+    Effect.sync(() => {
+      const entries = [
         document(tool("deny", "shell:*"), tool("allow", "shell:git *"), tool("deny", "shell:git push *")),
-      ])
-      expect((yield* evaluate("shell", ["git status"], "ask")).effect).toBe("ask")
-      expect((yield* evaluate("shell", ["git push origin main"])).effect).toBe("deny")
-      expect((yield* evaluate("shell", ["ls"])).effect).toBe("deny")
-      expect((yield* evaluate("edit", ["notes.md"])).effect).toBe("allow")
+      ]
+      expect(evaluate(entries, "shell", ["git status"], "ask").effect).toBe("ask")
+      expect(evaluate(entries, "shell", ["git push origin main"]).effect).toBe("deny")
+      expect(evaluate(entries, "shell", ["ls"]).effect).toBe("deny")
+      expect(evaluate(entries, "edit", ["notes.md"]).effect).toBe("allow")
     }),
   )
 
   it.effect("matches tool.use file policies without case where file systems ignore it by default", () =>
-    Effect.gen(function* () {
-      yield* addPlugin([organizationPolicy([tool("deny", "read:*.env"), tool("deny", "shell:git push*")], "Acme")])
+    Effect.sync(() => {
+      const entries = [organizationPolicy([tool("deny", "read:*.env"), tool("deny", "shell:git push*")], "Acme")]
       const files = process.platform === "darwin" || process.platform === "win32"
-      expect((yield* evaluate("read", ["secrets.ENV"])).effect).toBe(files ? "deny" : "allow")
+      expect(evaluate(entries, "read", ["secrets.ENV"]).effect).toBe(files ? "deny" : "allow")
       // Commands keep their case outside Windows.
-      expect((yield* evaluate("shell", ["GIT PUSH origin dev"])).effect).toBe(
+      expect(evaluate(entries, "shell", ["GIT PUSH origin dev"]).effect).toBe(
         process.platform === "win32" ? "deny" : "allow",
       )
     }),
   )
 
   it.effect("matches tool.use Windows machine file policies without case on any server", () =>
+    Effect.sync(() => {
+      const entries = [organizationPolicy([tool("deny", "read:win:C:/Secrets/*")], "Acme")]
+      expect(evaluate(entries, "read", ["win:c:/secrets/token.txt"]).effect).toBe("deny")
+      expect(evaluate(entries, "read", ["win:C:/Public/readme.md"]).effect).toBe("allow")
+    }),
+  )
+
+  it.effect("follows Linux and Windows sandbox path case-sensitivity for unprefixed tool.use file policies", () =>
     Effect.gen(function* () {
-      yield* addPlugin([organizationPolicy([tool("deny", "read:win:C:/Secrets/*")], "Acme")])
-      expect((yield* evaluate("read", ["win:c:/secrets/token.txt"])).effect).toBe("deny")
-      expect((yield* evaluate("read", ["win:C:/Public/readme.md"])).effect).toBe("allow")
+      const linux = Environment.workspace(Workspace.ID.make("wrk_policy"), makeMemoryDriver())
+      const linuxEntries = [
+        organizationPolicy(
+          [
+            tool("deny", "read:src/*"),
+            tool("allow", "read:src/public/*"),
+            tool("deny", "read:docs:v2/*"),
+            tool("allow", "read:docs:v2/public/*"),
+          ],
+          "Acme",
+        ),
+      ]
+      const linuxOptions = yield* Permission.evaluateOptions.pipe(Effect.provideService(Environment.Service, linux))
+      expect(evaluate(linuxEntries, "read", ["src/public/readme.md"], "allow", linuxOptions).effect).toBe("allow")
+      expect(evaluate(linuxEntries, "read", ["src/PUBLIC/secret.md"], "allow", linuxOptions).effect).toBe("deny")
+      expect(evaluate(linuxEntries, "read", ["docs:v2/PUBLIC/secret.ts"], "allow", linuxOptions).effect).toBe("deny")
+
+      const win = Environment.workspace(Workspace.ID.make("wrk_win_policy"), {
+        ...makeMemoryDriver(),
+        options: { path: path.win32 },
+      })
+      const winEntries = [organizationPolicy([tool("deny", "read:src/secret.ts")], "Acme")]
+      const winOptions = yield* Permission.evaluateOptions.pipe(Effect.provideService(Environment.Service, win))
+      expect(evaluate(winEntries, "read", ["src/SECRET.ts"], "allow", winOptions).effect).toBe("deny")
+    }),
+  )
+
+  it.effect("uses each paired machine's reported OS case-sensitivity for tool.use file policies", () =>
+    Effect.gen(function* () {
+      const entries = [
+        organizationPolicy(
+          [
+            tool("deny", "read:mac:/Users/x/.ssh/*"),
+            tool("deny", "read:box:/work/src/*"),
+            tool("allow", "read:box:/work/src/public/*"),
+          ],
+          "Acme",
+        ),
+      ]
+      const options = yield* Permission.evaluateOptions.pipe(
+        Effect.provideService(Environment.Service, Environment.bare()),
+      )
+      const machines = yield* Machines.Service
+      const pair = (name: string, os: "darwin" | "linux", home: string) =>
+        Effect.gen(function* () {
+          const id = yield* machines.add(name)
+          const worker = yield* makeWorker({ connect: (c) => machines.connect(id, c) }, undefined, { os, home })
+          yield* worker.restore
+          return worker
+        })
+      const macWorker = yield* pair("mac", "darwin", "/Users/x")
+      yield* pair("box", "linux", "/home/x")
+
+      expect(evaluate(entries, "read", ["mac:/Users/x/.SSH/id_rsa"], "allow", options).effect).toBe("deny")
+      yield* macWorker.cut
+      expect(evaluate(entries, "read", ["mac:/Users/x/.SSH/id_rsa"], "allow", options).effect).toBe("deny")
+      expect(evaluate(entries, "read", ["box:/work/src/public/readme.md"], "allow", options).effect).toBe("allow")
+      expect(evaluate(entries, "read", ["box:/work/src/PUBLIC/secret.md"], "allow", options).effect).toBe("deny")
     }),
   )
 
@@ -160,49 +228,49 @@ describe("ConfigPolicyPlugin.Plugin", () => {
   )
 
   it.effect("denies permissions matched as action:resource", () =>
-    Effect.gen(function* () {
-      yield* addPlugin([document(tool("deny", "shell:git push *"))])
+    Effect.sync(() => {
+      const entries = [document(tool("deny", "shell:git push *"))]
 
-      expect(yield* evaluate("shell", ["git push"])).toEqual({
+      expect(evaluate(entries, "shell", ["git push"])).toEqual({
         effect: "deny",
         message: "Blocked by configuration policy",
       })
-      expect(yield* evaluate("shell", ["git push origin main"])).toEqual({
+      expect(evaluate(entries, "shell", ["git push origin main"])).toEqual({
         effect: "deny",
         message: "Blocked by configuration policy",
       })
       // Compound commands check several resources; any denied resource denies the operation.
-      expect((yield* evaluate("shell", ["git status", "git push"])).effect).toBe("deny")
-      expect(yield* evaluate("shell", ["git status"])).toEqual({ effect: "allow", message: undefined })
-      expect(yield* evaluate("edit", ["git push"])).toEqual({ effect: "allow", message: undefined })
+      expect(evaluate(entries, "shell", ["git status", "git push"]).effect).toBe("deny")
+      expect(evaluate(entries, "shell", ["git status"])).toEqual({ effect: "allow", message: undefined })
+      expect(evaluate(entries, "edit", ["git push"])).toEqual({ effect: "allow", message: undefined })
     }),
   )
 
   it.effect("turns an ask into a deny but never grants", () =>
-    Effect.gen(function* () {
-      yield* addPlugin([document(tool("deny", "webfetch:*"), tool("allow", "shell:*"))])
+    Effect.sync(() => {
+      const entries = [document(tool("deny", "webfetch:*"), tool("allow", "shell:*"))]
 
-      expect((yield* evaluate("webfetch", ["https://example.com"], "ask")).effect).toBe("deny")
-      expect((yield* evaluate("shell", ["ls"], "ask")).effect).toBe("ask")
+      expect(evaluate(entries, "webfetch", ["https://example.com"], "ask").effect).toBe("deny")
+      expect(evaluate(entries, "shell", ["ls"], "ask").effect).toBe("ask")
     }),
   )
 
   it.effect("lets a later allow lift an earlier broad deny", () =>
-    Effect.gen(function* () {
-      yield* addPlugin([document(tool("deny", "shell:*"), tool("allow", "shell:git status *"))])
+    Effect.sync(() => {
+      const entries = [document(tool("deny", "shell:*"), tool("allow", "shell:git status *"))]
 
-      expect((yield* evaluate("shell", ["git status --short"])).effect).toBe("allow")
-      expect((yield* evaluate("shell", ["rm -rf /"])).effect).toBe("deny")
+      expect(evaluate(entries, "shell", ["git status --short"]).effect).toBe("allow")
+      expect(evaluate(entries, "shell", ["rm -rf /"]).effect).toBe("deny")
     }),
   )
 
   it.effect("denies every permission with a bare wildcard", () =>
-    Effect.gen(function* () {
-      yield* addPlugin([document(tool("deny", "*"))])
+    Effect.sync(() => {
+      const entries = [document(tool("deny", "*"))]
 
-      expect((yield* evaluate("question", ["*"])).effect).toBe("deny")
-      expect((yield* evaluate("read", ["/tmp/notes.txt"])).effect).toBe("deny")
-      expect((yield* evaluate("github_delete_repository", ["*"])).effect).toBe("deny")
+      expect(evaluate(entries, "question", ["*"]).effect).toBe("deny")
+      expect(evaluate(entries, "read", ["/tmp/notes.txt"]).effect).toBe("deny")
+      expect(evaluate(entries, "github_delete_repository", ["*"]).effect).toBe("deny")
     }),
   )
 
@@ -240,14 +308,14 @@ describe("ConfigPolicyPlugin.Plugin", () => {
     { organization: undefined, message: "Blocked by your organization's policy" },
   ])
     it.effect(`names the organization when its permission statement decides: ${input.organization}`, () =>
-      Effect.gen(function* () {
-        yield* addPlugin([
+      Effect.sync(() => {
+        const entries = [
           organizationPolicy([tool("deny", "shell:sudo *")], input.organization),
           document(tool("allow", "shell:*")),
-        ])
+        ]
 
-        expect(yield* evaluate("shell", ["sudo ls"])).toEqual({ effect: "deny", message: input.message })
-        expect((yield* evaluate("shell", ["ls"])).effect).toBe("allow")
+        expect(evaluate(entries, "shell", ["sudo ls"])).toEqual({ effect: "deny", message: input.message })
+        expect(evaluate(entries, "shell", ["ls"]).effect).toBe("allow")
       }),
     )
 

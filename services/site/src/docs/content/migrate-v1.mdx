@@ -504,10 +504,11 @@ When converting the frontmatter to native V2 fields:
 - Rename `disable` to `disabled` and `permission` to `permissions`.
 - Join `model` and `variant` as `provider/model#variant`.
 - Set sampling and provider options on a model variant, as shown [above](#agents-and-modes).
+- If a file sets a string `name` in frontmatter, that value is used as the agent ID instead of the file path; omit `name` or match the `agents.<id>` key in `opencode.json` so both merge into one agent.
 
 V1 agent frontmatter is deprecated but still translated automatically. Each file is read as one format. A file that
-uses any of `permissions`, `request`, `system`, or `disabled` is read as V2, and V1 fields in it, such as `name`,
-`tools`, `permission`, or `temperature`, are ignored with a warning in the log. Other files that use V1 fields are read
+uses any of `permissions`, `request`, `system`, or `disabled` is read as V2, and V1 fields in it, such as `tools`,
+`permission`, or `temperature`, are ignored with a warning in the log. Other files that use V1 fields are read
 as V1. Convert a file's frontmatter all at once rather than mixing the two formats. See [Agents](/agents).
 
 ### Command files

@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message, ToolRuntime } from "../../src/effect.js"
+import { ai, StreamEvent, Message, ToolRuntime } from "../../src/effect.js"
 import * as OpenAICompatible from "../../src/providers/openai-compatible.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { weatherRuntimeTool } from "../recorded-scenarios.js"
+import { generateResponse } from "../lib/response.js"
 
-const model = OpenAICompatible.configure({
+const model = OpenAICompatible.openaiCompatible({
   provider: "google",
   baseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
   apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "fixture",
@@ -36,8 +36,8 @@ describe("Gemini OpenAI-compatible Chat recorded", () => {
           tools,
           cache: "none",
         })
-        const first = yield* LLMClient.generate(request)
-        const calls = first.events.filter(LLMEvent.is.toolCall)
+        const first = yield* generateResponse(request)
+        const calls = first.events.filter((event) => event.type === "tool-call")
         expect(calls.map((call) => call.input)).toEqual([{ city: "Paris" }, { city: "Tokyo" }])
         const extraContent = calls[0]?.providerMetadata?.google?.extraContent
         expect(extraContent).toEqual({ google: { thought_signature: expect.any(String) } })
@@ -59,8 +59,8 @@ describe("Gemini OpenAI-compatible Chat recorded", () => {
           extraContent,
         )
 
-        const second = yield* LLMClient.generate(continuation)
-        expect(second.events.filter(LLMEvent.is.toolCall)).toHaveLength(0)
+        const second = yield* generateResponse(continuation)
+        expect(second.events.filter((event) => event.type === "tool-call")).toHaveLength(0)
         expect(second.text).toMatch(/Paris/)
         expect(second.text).toMatch(/Tokyo/)
       }),

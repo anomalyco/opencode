@@ -145,24 +145,6 @@ it.live(
       expect(result.content).toEqual([{ type: "text", text: "opened" }])
       expect(client.sessions).toEqual(["ses_client_mcp"])
 
-      // A second client with the same name stacks on top: it takes the calls while the first stays open.
-      const newer = yield* connectClient(server.url({ name: "tui" }), { authorization })
-      yield* until(() => call("ses_newer").then(() => newer.sessions.length > 0))
-      expect(newer.sessions.every((session) => session === "ses_newer")).toBeTrue()
-      expect(client.state.closed).toBeFalse()
-
-      // Once the newest closes, calls fall back to the earlier client.
-      const before = client.sessions.length
-      newer.socket.close()
-      yield* until(() => newer.state.closed)
-      yield* until(() =>
-        call("ses_fallback").then(
-          () => client.sessions.length > before,
-          () => false,
-        ),
-      )
-      expect(client.sessions.at(-1)).toBe("ses_fallback")
-
       client.socket.close()
       yield* until(async () => (await tools()).length === 0)
       yield* until(() =>
@@ -361,6 +343,18 @@ it.live(
       const closed = yield* Scope.close(scope, Exit.void).pipe(Effect.timeoutOption("5 seconds"))
       expect(closed._tag).toBe("Some")
       yield* until(() => client.state.closed)
+    }),
+  20_000,
+)
+
+it.live(
+  "rejects semicolon matrix-parameter ticket smuggling on client-mcp without credentials",
+  () =>
+    Effect.gen(function* () {
+      const server = yield* serve()
+      const smuggled = `${server.base}/api/experimental/client-mcp;location%5Bdirectory%5D=${encodeURIComponent(server.directory)}&name=tui&a=?ticket=1`
+      const response = yield* Effect.promise(() => fetch(smuggled))
+      expect(response.status).toBe(401)
     }),
   20_000,
 )

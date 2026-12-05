@@ -8,7 +8,7 @@ import { Database } from "@opencode/core/database/database"
 import { AppProcess } from "@opencode/util/process"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
-import { Environments } from "@opencode/core/environment/environments"
+import { Environments } from "@opencode/core/environments"
 import { FileAccess } from "@opencode/core/file-access"
 import { FileMutation } from "@opencode/core/file-mutation"
 import { FileWrite } from "@opencode/core/file-write"
@@ -31,6 +31,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionInstructions } from "@opencode/core/session/instructions"
+import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
 import { Shell } from "@opencode/core/shell"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { Skill } from "@opencode/core/skill"
@@ -96,6 +97,7 @@ const toolPlugins = makeLocationNode({
     Session.node,
     SessionInstructions.node,
     Shell.node,
+    RipgrepBinary.node,
     Shell.daemonNode,
     ShellSelect.node,
     Bus.node,
@@ -296,10 +298,45 @@ describe("EnvironmentPath", () => {
   for (const [input, expected] of environmentPaths)
     test(`parse ${JSON.stringify(input)}`, () => expect(plain(EnvironmentPath.parse(input))).toEqual(expected))
 
-  test("reads a drive path on this server as an environment path only on a Windows host", () =>
+  test("reads a drive or UNC path on this server as an environment path only on a Windows host", () => {
     expect(plain(EnvironmentPath.parse("local:C:\\x"))).toEqual(
       process.platform === "win32" ? { environment: "local", path: "C:\\x" } : undefined,
-    ))
+    )
+    expect(plain(EnvironmentPath.parse("local:\\\\server\\share\\x"))).toEqual(
+      process.platform === "win32" ? { environment: "local", path: "\\\\server\\share\\x" } : undefined,
+    )
+  })
+
+  test("rejects uppercase or invalid machine-like rooted prefixes in typed without breaking URLs, drives, or colon filenames", async () => {
+    const known = () => Effect.succeed(false)
+    for (const typo of [
+      "GPU:/work/x",
+      "GPU:~/notes",
+      "GPU:C:\\Users\\x",
+      "GPU:\\\\server\\share\\x",
+      "LOCAL:/etc/passwd",
+      "My_Box:/etc/passwd",
+      "WRK_01JXYZ:/workspace",
+      "wrk_:/x",
+    ]) {
+      expect(await Effect.runPromise(EnvironmentPath.typed(typo, known).pipe(Effect.flip))).toBeInstanceOf(
+        Machines.NotFound,
+      )
+    }
+    for (const allowed of [
+      "HTTPS://host/x",
+      "https://host/x",
+      "skill://thing",
+      "C:/Users/x",
+      "C:\\Users\\x",
+      "./GPU:/work/x",
+      "relative/GPU:/work/x",
+      "TODO:notes.txt",
+      "12:30/log.txt",
+    ]) {
+      expect(await Effect.runPromise(EnvironmentPath.typed(allowed, known))).toBeUndefined()
+    }
+  })
 
   test("types a bare Windows drive as a plain path, and a drive-relative machine path as not absolute", async () => {
     const known = () => Effect.succeed(true)
@@ -803,13 +840,13 @@ on.effect("counts a machine ready only while its worker is connected", () =>
       const machines = yield* Machines.Service
       const environments = yield* Environments.Service
       const id = yield* machines.add("gpu")
-      expect(yield* environments.ready(id)).toBe(false)
+      expect((yield* environments.availability(id))._tag).toBe("Unavailable")
       const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) })
       yield* worker.restore
-      expect(yield* environments.ready(id)).toBe(true)
+      expect((yield* environments.availability(id))._tag).toBe("Ready")
       yield* worker.cut
-      expect(yield* environments.ready(id)).toBe(false)
-      expect(yield* environments.ready(Environment.ID.make("ghost"))).toBe(false)
+      expect((yield* environments.availability(id))._tag).toBe("Unavailable")
+      expect((yield* environments.availability(Environment.ID.make("ghost")))._tag).toBe("Unavailable")
     }).pipe(Effect.provide(graph(fixture(tmp.path)))),
   ),
 )
@@ -887,6 +924,14 @@ on.effect("refuses a machine path that is not absolute by that machine's rules, 
         expect(String(refused)).toContain("write win:C:\\… or win:~/…")
       }
       expect(yield* access.locate("win:\\\\server\\share\\x")).toMatchObject({ absolute: "\\\\server\\share\\x" })
+      // UNC permission resources keep backslashes so they round-trip through EnvironmentPath.parse.
+      const unc = yield* access.resolve({ path: "win:\\\\server\\share\\sub\\x", kind: "file" })
+      expect(unc.resource).toBe("win:\\\\server\\share\\sub\\x")
+      expect(unc.externalDirectory?.resource).toBe("win:\\\\server\\share\\sub\\*")
+      expect(EnvironmentPath.parse(unc.resource)).toEqual({
+        environment: Environment.ID.make("win"),
+        path: "\\\\server\\share\\sub\\x",
+      })
       // An unknown machine's drive path is no path at all, rather than one under this server's working directory.
       expect((yield* access.locate("ghost:C:/x").pipe(Effect.flip)).cause).toBeInstanceOf(EnvironmentPath.NotAbsolute)
 
@@ -1399,6 +1444,24 @@ on.effect("refuses search on a machine instead of searching this server's disk",
         expect(result.status).toBe("error")
         expect(result.error?.message).toBe("Search is not available on gpu yet.")
       }
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
+on.effect("refuses uppercase machine typos instead of silently resolving locally under cwd", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const result = yield* executeTool(yield* Tool.Service, call("read", { path: "GPU:/work/a.txt" }))
+      expect(result.status).toBe("error")
+      expect(result.error?.message).toBe('No machine named "GPU".')
+      expect(tools.assertions).toEqual([])
+
+      // Explicit ./ still escapes to a local directory with that name.
+      const access = yield* FileAccess.Service
+      const escaped = yield* access.resolve({ path: "./GPU:/work/a.txt", kind: "file" })
+      expect(escaped.environment.id).toBe(Environment.localID)
+      expect(`${escaped.absolute}`).toBe(path.join(tmp.path, "GPU:/work/a.txt"))
     }).pipe(Effect.provide(graph(tools)))
   }),
 )

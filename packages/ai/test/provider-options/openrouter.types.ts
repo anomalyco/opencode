@@ -1,14 +1,14 @@
 import { ai } from "../../src/effect.js"
-import { OpenRouter } from "../../src/providers.js"
+import { OpenRouter } from "../../src/providers/openrouter.js"
 
-const model = OpenRouter.provider.model("anthropic/claude-sonnet-4.5")
+const model = OpenRouter.openrouter().model("anthropic/claude-sonnet-4.5")
 
-ai.request({ model, prompt: "Hello", providerOptions: { usage: true } })
+ai.request({ model, prompt: "Hello", native: { usage: true } })
 
 ai.request({
   model,
   prompt: "Hello",
-  providerOptions: {
+  native: {
     models: ["google/gemini-3.1-pro"],
     provider: {
       order: ["anthropic"],
@@ -29,15 +29,15 @@ ai.request({
   model,
   prompt: "Hello",
   // @ts-expect-error OpenRouter usage must be boolean or an option record.
-  providerOptions: { usage: "yes" },
+  native: { usage: "yes" },
 })
 
-const responses = OpenRouter.provider.responses("openai/gpt-5.4")
+const responses = OpenRouter.openrouter().model("openai/gpt-5.4", { api: "responses" })
 
 ai.request({
   model: responses,
   prompt: "Hello",
-  providerOptions: {
+  native: {
     reasoningEffort: "low",
     models: ["openai/gpt-5.4-mini"],
     provider: { only: ["openai"], sort: "future-sort", data_collection: "future-policy" },
@@ -51,5 +51,5 @@ ai.request({
   model: responses,
   prompt: "Hello",
   // @ts-expect-error OpenRouter fallback models must be a list of model IDs.
-  providerOptions: { models: "openai/gpt-5.4-mini" },
+  native: { models: "openai/gpt-5.4-mini" },
 })
