@@ -1162,7 +1162,7 @@ export const dict = {
   "session.goLimit.reset": "Es wird um {{time}} zurückgesetzt.",
   "session.goLimit.extraUsage": "Zusätzliche Nutzung aktivieren",
   "session.goLimit.switchFree": "Zu einem kostenlosen Modell wechseln",
-  "session.goLimit.titleWindow": "Go-Nutzungslimit ({{name}}) erreicht.",
+  "session.goLimit.titleWindow": "Nutzungslimit für {{product}} ({{name}}) erreicht.",
   "session.goLimit.window.fiveHour": "5 Stunden",
   "session.goLimit.window.weekly": "wöchentlich",
   "session.goLimit.window.monthly": "monatlich",
