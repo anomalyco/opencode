@@ -5,7 +5,7 @@ import type { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import type { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
-import { Clock, Effect, Exit, Option, Schema, Stream } from "effect"
+import { Cause, Clock, Effect, Exit, Option, Schema, Stream } from "effect"
 import { createHash } from "node:crypto"
 import { isAbsolute } from "node:path"
 import { TextBoundary } from "@opencode/util/text-boundary"
@@ -107,6 +107,9 @@ const TITLE_MAX_INPUT = 2_000
 const SETUP_MS = 15_000
 const IDLE_MS = 10 * 60_000
 const TURN_MS = 15 * 60_000
+const causeMessage = (cause: Cause.Cause<string>) =>
+  Option.getOrElse(Cause.findErrorOption(cause), () => Cause.pretty(cause))
+
 const stopReasons = new Set(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"])
 
 function cancelOnAbort(peer: Peer, signal: AbortSignal) {
@@ -456,7 +459,7 @@ export const make = Effect.gen(function* () {
           const aborted = Exit.hasInterrupts(result)
           const error = aborted
             ? ({ type: "aborted", message: "ACP turn interrupted" } as const)
-            : ({ type: "unknown", message: `Antigravity: ${String(result.cause)}` } as const)
+            : ({ type: "unknown", message: `Antigravity: ${causeMessage(result.cause)}` } as const)
           yield* publisher.failUnsettledTools(error)
           yield* publisher.failAssistant(error)
           yield* publisher.publishStepFailure({ snapshot: end, files })
@@ -682,7 +685,7 @@ export const make = Effect.gen(function* () {
             }
             return yield* Effect.interrupt
           }
-          const error = { type: "compaction.failed" as const, message: `Antigravity: ${String(result.cause)}` }
+          const error = { type: "compaction.failed" as const, message: `Antigravity: ${causeMessage(result.cause)}` }
           yield* bus.publish(SessionEvent.Compaction.Failed, {
             sessionID: input.sessionID,
             reason: input.reason,

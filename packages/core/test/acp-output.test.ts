@@ -215,9 +215,173 @@ describe("ACP output translation", () => {
         name: "shell",
         result: {
           text: "ok",
-          metadata: { status: "exited", exitCode: 0 },
+          metadata: { status: "completed", exit: 0 },
         },
       },
     ])
+  })
+
+  test("translates every native-aligned tool type with clean inputs and metadata", () => {
+    const events: StreamEvent[] = []
+    const completed: Array<{ id: string; name: string; result: { text: string; metadata?: Record<string, unknown> } }> =
+      []
+    const controller = new AbortController()
+    const turn = output(
+      (event) => events.push(event),
+      async () => false,
+      () => {},
+      controller.signal,
+      {
+        cwd: "/repo",
+        complete: (id, name, result) => completed.push({ id, name, result }),
+      },
+    )
+
+    // 1. read (clean input without raw ACP keys)
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "t-read",
+      name: "read_file",
+      title: "Read src/a.ts",
+      rawInput: { Path: "/repo/src/a.ts", StartLine: 10, EndLine: 29 },
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: "line 10\n" } }],
+    })
+    // 2. write
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "t-write",
+      name: "write_file",
+      title: "Write src/new.ts",
+      rawInput: { Path: "/repo/src/new.ts", Content: "export const x = 1\n" },
+      status: "completed",
+      content: [{ type: "diff", path: "/repo/src/new.ts", newText: "export const x = 1\n" }],
+    })
+    // 3. edit without diff content falls back to Target/Replacement diff
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "t-edit",
+      name: "edit_file",
+      title: "Edit src/a.ts",
+      rawInput: { Path: "/repo/src/a.ts", Target: "const a = 1\n", Replacement: "const a = 2\n" },
+      status: "completed",
+      rawOutput: {},
+    })
+    // 4. shell with non-zero exit code
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "t-shell",
+      name: "run_command",
+      title: "Run tests",
+      rawInput: { CommandLine: "bun test", toolSummary: "Run tests" },
+      status: "completed",
+      rawOutput: { output: "1 failed", exit_code: 1 },
+    })
+    // 5. grep
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "t-grep",
+      name: "grep_search",
+      title: "Search antigravity",
+      rawInput: { Query: "antigravity", SearchPath: "/repo/packages" },
+      status: "completed",
+      rawOutput: { output: "packages/core/src/flag.ts:1" },
+    })
+    // 6. glob
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "t-glob",
+      name: "find_by_name",
+      title: "Find *.ts",
+      rawInput: { Pattern: "*.ts", SearchDirectory: "/repo/packages" },
+      status: "completed",
+      rawOutput: { output: "a.ts\nb.ts" },
+    })
+    // 7. list (list_dir without pattern)
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "t-list",
+      name: "list_dir",
+      title: "List packages",
+      rawInput: { DirectoryPath: "/repo/packages" },
+      status: "completed",
+      rawOutput: { output: "core/\nserver/" },
+    })
+    // 8. webfetch
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "t-fetch",
+      name: "read_url_content",
+      title: "Fetch docs",
+      rawInput: { Url: "https://opencode.ai/docs" },
+      status: "completed",
+      rawOutput: { output: "# Docs" },
+    })
+    // 9. websearch
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "t-search",
+      name: "search_web",
+      title: "Search web",
+      rawInput: { query: "opencode acp" },
+      status: "completed",
+      rawOutput: { output: "https://opencode.ai/docs" },
+    })
+    // 10. unmapped fallback tool
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "t-custom",
+      name: "custom_mcp_tool",
+      title: "Custom tool",
+      rawInput: { key: "val" },
+      status: "completed",
+      rawOutput: { output: "done" },
+    })
+
+    const calls = events.filter((event) => event.type === "tool-call")
+    expect(calls.map((call) => call.name)).toEqual([
+      "read",
+      "write",
+      "edit",
+      "shell",
+      "grep",
+      "glob",
+      "list",
+      "webfetch",
+      "websearch",
+      "custom_mcp_tool",
+    ])
+    // Read input must not carry raw ACP keys that pollute TUI primitiveInputSummary.
+    expect(calls[0]?.input).toEqual({ path: "/repo/src/a.ts", offset: 10, limit: 20 })
+    expect(calls[1]?.input).toMatchObject({ path: "/repo/src/new.ts", content: "export const x = 1\n" })
+    expect(calls[2]?.input).toMatchObject({ path: "/repo/src/a.ts", oldString: "const a = 1\n", newString: "const a = 2\n" })
+    expect(calls[3]?.input).toMatchObject({ command: "bun test", description: "Run tests" })
+    expect(calls[4]?.input).toMatchObject({ pattern: "antigravity", path: "/repo/packages" })
+    expect(calls[5]?.input).toMatchObject({ pattern: "*.ts", path: "/repo/packages" })
+    expect(calls[6]?.input).toMatchObject({ path: "/repo/packages" })
+    expect(calls[7]?.input).toMatchObject({ url: "https://opencode.ai/docs" })
+    expect(calls[8]?.input).toMatchObject({ query: "opencode acp" })
+    expect(calls[9]?.input).toEqual({ key: "val", title: "Custom tool" })
+
+    expect(completed[1]?.result).toMatchObject({
+      text: "Created file successfully: src/new.ts",
+      metadata: { files: [expect.objectContaining({ file: "src/new.ts", status: "added" })] },
+    })
+    expect(completed[2]?.result).toMatchObject({
+      text: "Edited src/a.ts",
+      metadata: {
+        files: [
+          expect.objectContaining({
+            file: "src/a.ts",
+            status: "modified",
+            patch: expect.stringContaining("-const a = 1\n+const a = 2"),
+          }),
+        ],
+      },
+    })
+    expect(completed[3]?.result).toEqual({
+      text: "1 failed\n[exit code: 1]",
+      metadata: { status: "completed", exit: 1 },
+    })
   })
 })

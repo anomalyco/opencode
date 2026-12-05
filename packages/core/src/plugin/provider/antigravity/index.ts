@@ -54,7 +54,10 @@ export const AntigravityPlugin = define({
     if (!(yield* Flag.enabled("antigravity"))) return
     const environment = yield* Effect.serviceOption(Environment.Service)
     if (Option.isSome(environment) && !environment.value.local) return
-    const storedCatalog = Schema.decodeUnknownOption(StoredCatalog)(yield* ctx.storage.get(CATALOG_KEY))
+    const hasBinary = Boolean(which(antigravityCommand[0]))
+    const storedCatalog = hasBinary
+      ? Schema.decodeUnknownOption(StoredCatalog)(yield* ctx.storage.get(CATALOG_KEY))
+      : Option.none()
     let discovered: Awaited<ReturnType<typeof discover>> | undefined = Option.isSome(storedCatalog)
       ? {
           image: storedCatalog.value.image,
@@ -102,10 +105,12 @@ export const AntigravityPlugin = define({
         if (event.metadata?.antigravity === true && event.effect === "allow") event.effect = "ask"
       }),
     )
-    if (!which(antigravityCommand[0])) return
-    yield* Effect.tryPromise({
-      try: (signal) => discover(ctx.location.directory, signal),
-      catch: (error) => (error instanceof Error ? error.message : String(error)),
+    yield* Effect.suspend(() => {
+      if (!which(antigravityCommand[0])) return Effect.fail(`${antigravityCommand[0]} not found on PATH`)
+      return Effect.tryPromise({
+        try: (signal) => discover(ctx.location.directory, signal),
+        catch: (error) => (error instanceof Error ? error.message : String(error)),
+      })
     }).pipe(
       // `agy` may be installed or signed in after OpenCode starts, so keep trying briefly on cold cache.
       discovered

@@ -206,7 +206,7 @@ test("switches providers through the session API and preserves ACP context", () 
       expect(reviewTools).toHaveLength(1)
       expect(reviewTools?.[0]).toMatchObject({
         name: "read",
-        state: { status: "completed", input: { path: tmp.path, filePath: tmp.path } },
+        state: { status: "completed", input: { path: tmp.path } },
       })
       const acp = review.split(":")[1]!
       expect(review).toStartWith(`gemini-two:${acp}:`)
@@ -421,7 +421,11 @@ test("switches providers through the session API and preserves ACP context", () 
       yield* call(`${root}/model`, { model: { providerID: "antigravity", id: "gemini-4-neon", variant: "xhigh" } })
       yield* call(`${root}/prompt`, { text: "unpublished effort" })
       yield* wait()
-      expect((yield* messages()).findLast((message) => message.type === "assistant")).toMatchObject({
+      const unavailableAssistant = (yield* messages()).findLast((message) => message.type === "assistant")
+      expect(unavailableAssistant?.type === "assistant" ? unavailableAssistant.error?.message : "").not.toContain(
+        "Cause(",
+      )
+      expect(unavailableAssistant).toMatchObject({
         error: { type: "unknown", message: expect.stringContaining("gemini-4-neon#xhigh") },
         content: [],
       })

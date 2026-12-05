@@ -48,14 +48,12 @@ The plugin skips registration where opencode cannot start local processes
 
 ## Model Catalog
 
-- `agy` 1.5.16 publishes both native `model` and `thought_level` options and exact
-  model/thinking-level combinations in legacy `models.availableModels`. OpenCode
-  groups the verified Gemini 4 Neon, Carbon, Hydrogen, Claude Opus 5.5, and Claude
-  Sonnet 5.5 combinations into variants. When both lists are present, the native
-  model option must confirm the family; the exact IDs in the legacy list confirm
-  which levels can be dispatched for it. The currently selected model's native
-  `thought_level` choices are not applied to other models. Unknown entries retain
-  their own IDs, and a native-only model list is not rewritten as legacy IDs.
+- `agy` publishes exact model/thinking-level combinations in legacy `models.availableModels`.
+  OpenCode dynamically groups legacy choices whose IDs end in `-low`, `-medium`, `-high`, or
+  `-xhigh` with matching display suffixes (` (Low)`, ` (Medium)`, ` (High)`, ` (XHigh)`) into
+  variants of a single model when at least two effort levels exist and no ungrouped base model
+  with that ID is already present. Standalone entries retain their own IDs, and a native-only
+  model list is not rewritten as legacy IDs.
 - A grouped model's default selects the published High ID when available. OpenCode
   continues accepting each exact old ID for dispatch without listing it as a second
   model. Clients that store exact model IDs and resolve them only from the visible

@@ -135,9 +135,7 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
       return {
         name: "read",
         input: {
-          ...base,
           path,
-          filePath: path,
           ...(offset !== undefined ? { offset } : {}),
           ...(limit !== undefined ? { limit } : {}),
         },
@@ -199,6 +197,12 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
   if (nameLower === "find_by_name" || nameLower === "glob" || nameLower === "list_dir") {
     const pattern = firstString(raw, "Pattern", "pattern")
     const path = firstString(raw, "SearchDirectory", "DirectoryPath", "path") ?? locationPath
+    if (nameLower === "list_dir" && !pattern && path) {
+      return {
+        name: "list",
+        input: { ...base, path },
+      }
+    }
     if (pattern || path) {
       return {
         name: "glob",
@@ -299,9 +303,21 @@ function formatResult(
     return {
       text,
       metadata: {
-        status: update.status === "failed" ? "failed" : "exited",
-        ...(exitCode !== undefined ? { exitCode } : {}),
+        status: update.status === "failed" ? "failed" : "completed",
+        ...(exitCode !== undefined ? { exit: exitCode } : {}),
       },
+    }
+  }
+  if (
+    name === "edit" &&
+    typeof input.path === "string" &&
+    typeof input.oldString === "string" &&
+    typeof input.newString === "string"
+  ) {
+    const file = relativeFile(input.path, cwd)
+    return {
+      text: `Edited ${file}`,
+      metadata: { files: [fileDiff(file, input.oldString, input.newString, "modified")] },
     }
   }
   const readable = extractText(update.content) ?? extractRawText(update.rawOutput)
