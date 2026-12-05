@@ -36,6 +36,7 @@ const every = (state: Flag.State, local: Flag.State = { enabled: false, source: 
   todo: { enabled: false, source: "default" },
   opencode_api: local,
   google_ai_plan: local,
+  go_usage: local,
 })
 
 describe("Flag.resolve", () => {
