@@ -3,7 +3,17 @@ import type { FileDiff } from "@opencode/schema/file-diff"
 import path from "node:path"
 import { fileDiff } from "../../../tool/plugin/file-diff.js"
 import { TodoTool } from "../../../tool/plugin/todo.js"
-import { extractText, firstString, isRecord, parseTodos, unmappedTool, unmappedTools, type NormalizedTool, type ToolAdapter, type ToolPermission } from "../../../session/acp/tool.js"
+import {
+  extractText,
+  firstString,
+  isRecord,
+  parseTodos,
+  unmappedTool,
+  unmappedTools,
+  type NormalizedTool,
+  type ToolAdapter,
+  type ToolPermission,
+} from "../../../session/acp/tool.js"
 
 function firstNumber(record: Record<string, unknown> | undefined, ...keys: string[]) {
   if (!record) return undefined
@@ -153,8 +163,13 @@ function permissionRequest(tool: ToolCallUpdate, translated: NormalizedTool, cwd
     const command = translated.input.command
     const workdir = translated.input.workdir
     const raw = isRecord(tool.rawInput) ? tool.rawInput : undefined
-    if (translated.name !== "shell" || typeof command !== "string" || !command.trim() ||
-      command !== firstString(raw, "CommandLine", "command", "cmd")) return
+    if (
+      translated.name !== "shell" ||
+      typeof command !== "string" ||
+      !command.trim() ||
+      command !== firstString(raw, "CommandLine", "command", "cmd")
+    )
+      return
     return { action: "shell", command, cwd: typeof workdir === "string" ? workdir : undefined }
   }
   if (tool.kind === "fetch") {

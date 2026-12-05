@@ -548,6 +548,7 @@ describe("ACP output translation", () => {
     })
     for (const toolCall of [
       { toolCallId: "r", locations: [{ path: "b" }] },
+      { toolCallId: "r", locations: [{ path: "a" }, { path: "b" }] },
       { toolCallId: "conflict", kind: "read" as const, locations: [{ path: "a" }], rawInput: { Path: "b" } },
       { toolCallId: "unknown" },
     ])

@@ -1,7 +1,7 @@
 import type { RequestPermissionRequest, SessionUpdate, ToolCallUpdate } from "@agentclientprotocol/sdk"
 import { StreamEvent, ToolResultValue } from "@opencode/ai/effect"
 import { isDeepStrictEqual } from "node:util"
-import { parseTodos, type ToolAdapter, type ToolPermission, type ToolResult } from "./tool.js"
+import { parseTodos, type NormalizedTool, type ToolAdapter, type ToolPermission, type ToolResult } from "./tool.js"
 import { TodoTool } from "../../tool/plugin/todo.js"
 
 /** "unsupported" when the request maps to no OpenCode permission, so it is rejected without asking. */
@@ -9,6 +9,9 @@ type Ask = (permission: ToolPermission, tool: ToolCallUpdate, toolID: string, si
 type Complete = (id: string, name: string, result: ToolResult) => void
 
 export const cancelled = () => ({ outcome: { outcome: "cancelled" as const } })
+
+const permissionTarget = (permission: ToolPermission | undefined) =>
+  permission?.action === "edit" ? { action: permission.action, paths: permission.paths } : permission
 
 const UNSUPPORTED_PERMISSION =
   "[Rejected by OpenCode: this ACP action has no matching OpenCode permission, so it is denied by default.]"
@@ -21,10 +24,7 @@ export function output(
   signal: AbortSignal,
   options?: { cwd?: string; complete?: Complete; fail?: Complete },
 ) {
-  const tools = new Map<
-    string,
-    { id: string; name: string; input: Record<string, unknown>; settled: boolean; update: ToolCallUpdate }
-  >()
+  const tools = new Map<string, NormalizedTool & { id: string; settled: boolean; update: ToolCallUpdate }>()
   const unsupported = new Set<string>()
   let active: { type: "text" | "reasoning"; id: string } | undefined
   const end = () => {
@@ -39,8 +39,7 @@ export function output(
       const translated = adapter.normalize(update, options?.cwd)
       entry = {
         id: crypto.randomUUID(),
-        name: translated.name,
-        input: translated.input,
+        ...translated,
         update,
         settled: false,
       }
@@ -138,7 +137,11 @@ export function output(
       const entry = tool(request.toolCall)
       const translated = adapter.normalize(entry.update, options?.cwd)
       // A published tool call is immutable. Never approve a different operation under its ID.
-      const matches = translated.name === entry.name && isDeepStrictEqual(translated.input, entry.input)
+      const matches =
+        translated.name === entry.name &&
+        isDeepStrictEqual(translated.input, entry.input) &&
+        (entry.permission === undefined ||
+          isDeepStrictEqual(permissionTarget(translated.permission), permissionTarget(entry.permission)))
       const answer =
         !matches || entry.settled || !translated.permission
           ? "unsupported"

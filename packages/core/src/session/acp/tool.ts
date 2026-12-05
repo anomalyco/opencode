@@ -1,6 +1,6 @@
 import type { ToolCallUpdate } from "@agentclientprotocol/sdk"
 import type { FileDiff } from "@opencode/schema/file-diff"
-import { TodoTool } from "../../tool/plugin/todo.js"
+import type { TodoTool } from "../../tool/plugin/todo.js"
 
 export type ToolPermission =
   | { action: "shell"; command: string; cwd?: string }
@@ -123,6 +123,8 @@ export function extractText(content: ToolCallUpdate["content"]) {
 export const unmappedTools: ToolAdapter = {
   normalize: unmappedTool,
   format: (_name, update) => ({
-    text: extractText(update.content) ?? JSON.stringify({ title: update.title, output: update.rawOutput, content: update.content }),
+    text:
+      extractText(update.content) ??
+      JSON.stringify({ title: update.title, output: update.rawOutput, content: update.content }),
   }),
 }
