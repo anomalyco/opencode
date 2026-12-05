@@ -9,6 +9,7 @@ import { SessionInbox as CoreSessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage as CoreSessionMessage } from "@opencode/core/session/message"
 import { Agent } from "@opencode/schema/agent"
 import { Config } from "@opencode/schema/config"
+import { Environment } from "@opencode/schema/environment"
 import { Event } from "@opencode/schema/event"
 import { Location } from "@opencode/schema/location"
 import { Model } from "@opencode/schema/model"
@@ -18,6 +19,7 @@ import { WebSearch } from "@opencode/schema/websearch"
 import { Session } from "@opencode/schema/session"
 import { SessionInbox } from "@opencode/schema/session-inbox"
 import { SessionMessage } from "@opencode/schema/session-message"
+import { Tool } from "@opencode/schema/tool"
 import { Workspace } from "@opencode/schema/workspace"
 import { Worktree } from "@opencode/schema/worktree"
 import { Api } from "@opencode/server/api"
@@ -27,6 +29,9 @@ import { compile, emitPromise } from "@opencode/httpapi-codegen"
 const SDK = await import("../src/index")
 const SDKEffect = await import("../src/effect")
 const CoreAgent = await import("@opencode/core/agent")
+const CoreEnvironment = await import("@opencode/core/environment/index")
+const CoreTool = await import("@opencode/core/tool")
+const CoreWorkspace = await import("@opencode/core/workspace")
 const CoreModel = await import("@opencode/core/model")
 const CoreProject = await import("@opencode/core/project")
 const CoreSession = await import("@opencode/core/session")
@@ -35,12 +40,15 @@ const CoreWorktree = await import("@opencode/core/worktree")
 test("re-exports canonical contracts directly from Schema", () => {
   expect(SDK.Agent).toBe(Agent)
   expect(SDK.Config).toBe(Config)
+  expect(SDK.Environment).toBe(Environment)
   expect(SDK.Event).toBe(Event)
   expect(SDK.Model).toBe(Model)
   expect(SDK.WebSearch).toBe(WebSearch)
   expect(SDK.Session).toBe(Session)
   expect(SDK.Worktree).toBe(Worktree)
   expect(SDK.Workspace).toBe(Workspace)
+  expect(SDK.Tool.RegistrationError).toBe(Tool.RegistrationError)
+  expect(SDKEffect.Tool.RegistrationError).toBe(Tool.RegistrationError)
   expect(Object.keys(SDK).sort()).toEqual([
     "AbsolutePath",
     "Agent",
@@ -48,6 +56,7 @@ test("re-exports canonical contracts directly from Schema", () => {
     "Command",
     "Config",
     "Credential",
+    "Environment",
     "Event",
     "FileSystem",
     "Integration",
@@ -89,6 +98,19 @@ test("Core and Server reuse the authoritative Schema and Protocol values", () =>
   expect(CoreSessionInbox.Synthetic).toBe(SessionInbox.Synthetic)
   expect(CoreSessionMessage.Info).toBe(SessionMessage.Info)
   expect(CoreSessionMessage.AssistantText).toBe(SessionMessage.AssistantText)
+  expect(CoreEnvironment.ID).toBe(Environment.ID)
+  expect(CoreEnvironment.localID).toBe(Environment.localID)
+  expect(CoreEnvironment.Place).toBe(Environment.Place)
+  expect(CoreEnvironment.NotFound).toBe(Environment.NotFound)
+  expect(CoreEnvironment.WrongKind).toBe(Environment.WrongKind)
+  expect(CoreEnvironment.Failed).toBe(Environment.Failed)
+  expect(CoreWorkspace.Info).toBe(Workspace.Info)
+  expect(CoreWorkspace.NotFound).toBe(Workspace.NotFound)
+  expect(CoreWorkspace.CreateConflict).toBe(Workspace.CreateConflict)
+  expect(WorkspaceDriver.Binding).toBe(Workspace.Binding)
+  expect(WorkspaceDriver.Error).toBe(Workspace.ProviderError)
+  expect(WorkspaceDriver.ProviderNotFound).toBe(Workspace.ProviderNotFound)
+  expect(CoreTool.RegistrationError).toBe(Tool.RegistrationError)
   expect(Api.groups["server.session"].identifier).toBe("server.session")
   expect(Api.groups["server.project"].identifier).toBe("server.project")
   expect(Object.keys(ClientApi.groups)).toEqual(Object.keys(Api.groups))

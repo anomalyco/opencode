@@ -8,6 +8,7 @@ export {
   FileContent,
   idempotent,
   isIdempotent,
+  RegistrationError,
   TextContent,
 } from "@opencode/schema/tool"
 export type {
@@ -26,7 +27,7 @@ export type {
 
 import { ToolDefinition, type ToolCall } from "@opencode/ai/effect"
 import { CodeMode } from "@opencode/codemode"
-import { Tool } from "@opencode/schema/tool"
+import { RegistrationError, Tool } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
 import { isRecord } from "@opencode/util/record"
 import { Context, Effect, Exit, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
@@ -60,11 +61,6 @@ import {
   settle,
   settleError,
 } from "./tool/runtime.js"
-
-export class RegistrationError extends Schema.TaggedError<RegistrationError>()("Tool.RegistrationError", {
-  name: Schema.String,
-  message: Schema.String,
-}) {}
 
 type RegisteredTool = Tool.Info & { readonly id: string }
 
