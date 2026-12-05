@@ -1005,6 +1005,11 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
                   }
                   onClick={exportFile}
                 >
+                  {/* Every label the button can show, hidden, so it keeps the widest one's width as its label changes. */}
+                  <span data-slot="button-sizer" aria-hidden="true">
+                    <span>{format() === "embed" ? i18n.t("share.copyEmbed") : i18n.t("share.export")}</span>
+                    <span>{format() === "embed" ? i18n.t("share.copied") : "100%"}</span>
+                  </span>
                   {/* While it renders: the percentage, turning to Cancel under the pointer or keyboard focus. */}
                   <Show when={rendering() !== undefined}>
                     <span data-slot="button-cancel">{i18n.t("share.cancel")}</span>
