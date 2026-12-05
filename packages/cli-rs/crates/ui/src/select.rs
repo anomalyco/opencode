@@ -62,6 +62,9 @@ pub struct SelectOption<T> {
     pub title: String,
     pub value: T,
     pub description: Option<String>,
+    /// Replaces the description with spans, each in its own color, or in the description's for `None`; a color of
+    /// its own stays on the highlighted row.
+    pub description_spans: Option<Vec<(String, Option<Color>)>>,
     pub search_text: Option<String>,
     /// Replaces the description while the list is flattened by a search (`searchDescription`).
     pub search_description: Option<String>,
@@ -99,6 +102,7 @@ impl<T> SelectOption<T> {
             title: title.into(),
             value,
             description: None,
+            description_spans: None,
             search_text: None,
             search_description: None,
             search_footer: None,
@@ -402,6 +406,7 @@ impl<T: PartialEq> Row<T> {
             && self.footer.as_deref() == footer
             && row.title == option.title
             && row.title_spans == option.title_spans
+            && row.description_spans == option.description_spans
             && row.title_width == option.title_width
             && row.truncate == option.truncate
             && row.fg == option.fg
@@ -1585,8 +1590,16 @@ fn option_row<T>(
         Some(spans) => spans.iter().map(|(part, color)| part.clone().fg(color.unwrap_or(text))).collect(),
         None => vec![shown_title(option).fg(text)],
     };
-    if let Some(description) = description {
-        spans.push(format!(" {description}").fg(secondary));
+    match &option.description_spans {
+        Some(parts) => {
+            spans.push(" ".to_owned().fg(secondary));
+            spans.extend(parts.iter().map(|(part, color)| part.clone().fg(color.unwrap_or(secondary))));
+        }
+        None => {
+            if let Some(description) = description {
+                spans.push(format!(" {description}").fg(secondary));
+            }
+        }
     }
     // TS gives the title `paddingLeft={3}`, which Core 0.8.4 lays out but does not paint (anomalyco/opentui#2054). The
     // row grows into the same width without it, so leaving it out draws the title where TS does.

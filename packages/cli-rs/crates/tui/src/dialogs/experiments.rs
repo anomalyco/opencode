@@ -34,6 +34,11 @@ pub const EXPERIMENTS: &[Experiment] = &[
         title: "Model picker: older versions",
         description: "Collapse older model versions in the model picker; needs Model picker on too",
     },
+    Experiment {
+        id: "automations",
+        title: "Automations",
+        description: "List the server's automations with /automations",
+    },
     Experiment { id: "quiet-chrome", title: "Quiet chrome", description: "Show less around the prompt" },
     Experiment {
         id: "drawer-slide",

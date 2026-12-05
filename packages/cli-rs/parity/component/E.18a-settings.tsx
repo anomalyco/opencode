@@ -47,6 +47,12 @@ registry.push({
   title: "Model picker: older versions",
   description: "Collapse older model versions in the model picker; needs Model picker on too",
 })
+// The TS TUI has no automations UI; the Rust client adds the experiment (parity/deviations/X03-automations-dialog.md).
+registry.push({
+  id: "automations",
+  title: "Automations",
+  description: "List the server's automations with /automations",
+})
 // `quiet-chrome` is the Rust client's own (parity/deviations/Q01-quiet-chrome.md); the dialog lists it last.
 registry.push(
   { id: "quiet-chrome", title: "Quiet chrome", description: "Show less around the prompt" },
