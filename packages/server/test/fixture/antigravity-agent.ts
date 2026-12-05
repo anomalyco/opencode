@@ -9,7 +9,15 @@ let state = fresh()
 const writeState = () => Bun.write(statePath(state.sessionId), JSON.stringify(state))
 
 let model = ""
+let reportedLimit: number | undefined
 let permission: string | number | undefined
+const limitFor = (id: string) => (id.startsWith("new-model") ? 1_000_000 : 524_288)
+const emitLimit = (id: string) => {
+  const size = limitFor(id)
+  if (reportedLimit === size) return
+  reportedLimit = size
+  update({ sessionUpdate: "usage_update", used: 0, size })
+}
 let permissionTool = "read"
 const send = (message: object) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }))
 const reply = (id: string | number, result: object) => send({ id, result })
@@ -94,6 +102,8 @@ for await (const line of createInterface({ input: process.stdin })) {
           ],
         },
       })
+      reportedLimit = undefined
+      emitLimit("gemini-one")
       break
     case "session/resume":
     case "session/load": {
@@ -119,6 +129,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       model = request.params.modelId
       reply(request.id, {})
+      emitLimit(model)
       break
     case "session/prompt": {
       const input = request.params.prompt.map((part: { text?: string }) => part.text).join("\n")

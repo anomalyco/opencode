@@ -130,11 +130,13 @@ test("switches providers through the session API and preserves ACP context", () 
       ).toEqual(["gemini-4-neon", "gemini-4-neon-xhigh", "gemini-one", "gemini-two", "gemini-unavailable", "new-model"])
       const neon = models.find((model) => model.id === "gemini-4-neon")
       expect(neon).toMatchObject({ modelID: "gemini-4-neon-high", variants: [{ id: "low" }, { id: "high" }], cost: [] })
-      expect(neon?.limit).toEqual({ context: 0, output: 0 })
+      expect(neon?.limit).toEqual({ context: 524288, output: 0 })
       expect(models.find((model) => model.id === "new-model")).toMatchObject({
         modelID: "new-model-high",
         variants: [{ id: "low" }, { id: "high" }],
+        limit: { context: 1000000, output: 0 },
       })
+      expect(models.find((model) => model.id === "gemini-unavailable")?.limit).toEqual({ context: 0, output: 0 })
       expect(yield* call("/api/provider")).toEqual(
         expect.arrayContaining([expect.objectContaining({ id: "antigravity" })]),
       )

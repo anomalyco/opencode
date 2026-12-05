@@ -60,11 +60,14 @@ The plugin skips registration where opencode cannot start local processes
   model. Clients that store exact model IDs and resolve them only from the visible
   catalog can find the default via `modelID`, but need alias-aware migration for
   their other saved favorites.
-- The context limit starts at 0 (unknown) when ACP `session/new` does not report it,
-  and is populated dynamically when the agent reports `usage_update.size`. The provider
-  publishes no prices. Input is text, plus images only when the agent advertises image
-  prompts. Tools are marked unsupported because OpenCode does not offer its tools to
-  the agent.
+- During model discovery, OpenCode listens for `usage_update.size` from `session/new`
+  and probes each discovered catalog model with `session/set_model` (without sending
+  any prompt) so context windows are populated up front and persisted in plugin
+  storage; models still start at 0 if the agent does not emit `usage_update` during
+  setup, and are updated dynamically whenever a turn reports `usage_update.size`.
+  The provider publishes no prices. Input is text, plus images only when the agent
+  advertises image prompts. Tools are marked unsupported because OpenCode does not
+  offer its tools to the agent.
 - `provider.list` keeps the provider registered even when discovery fails, with an
   empty model list. The error is logged with the `agy` hint.
 
