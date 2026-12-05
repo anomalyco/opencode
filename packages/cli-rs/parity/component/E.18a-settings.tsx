@@ -36,6 +36,12 @@ registry.splice(
   registry.findIndex((experiment) => experiment.id === "new-designs"),
   1,
 )
+// The TS TUI has no automations UI; the Rust client adds the experiment (parity/deviations/X03-automations-dialog.md).
+registry.push({
+  id: "automations",
+  title: "Automations",
+  description: "List the server's automations with /automations",
+})
 const experiments = {
   width: 80,
   height: 24,

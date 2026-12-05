@@ -24,6 +24,11 @@ pub const EXPERIMENTS: &[Experiment] = &[
         title: "Find in session",
         description: "Search the open session's messages with /find or <leader>f",
     },
+    Experiment {
+        id: "automations",
+        title: "Automations",
+        description: "List the server's automations with /automations",
+    },
 ];
 
 fn options(tui: &Tui) -> Vec<SelectOption<&'static str>> {
