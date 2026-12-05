@@ -139,7 +139,7 @@ impl Default for Branches {
 
 impl Branches {
     /// Monotonic `(instance_id, version)` bumped whenever a resolved `Branch::Ok(_)` entry changes.
-    pub(super) fn version(&self) -> (u64, u64) {
+    pub(crate) fn version(&self) -> (u64, u64) {
         (self.id, self.version)
     }
 

@@ -1,0 +1,243 @@
+//! Cached per-server tab snapshots ([`Snap`]) taken when leaving a server checkout.
+
+#![forbid(unsafe_code)]
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use opencode_kit::model::Project;
+use opencode_kit::servers::ServerKey;
+use rune::Tracked;
+
+use crate::layout_state::TabLayout;
+use crate::{App, TabStatus};
+
+pub(super) type CellVer = (u32, u64);
+
+/// What a tab of a server the window isn't checked out on shows, as of its last checkout.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Snap {
+    pub(super) read_menu: Option<bool>,
+    pub(super) status: Option<TabStatus>,
+    pub(super) project: Option<Project>,
+    /// Its server has its session.
+    pub(super) known: bool,
+}
+
+fn same_project(a: &Project, b: &Project) -> bool {
+    let Project { id: a_id, name: a_name, directory: a_dir, active: a_active, icon: a_icon } = a;
+    let Project { id: b_id, name: b_name, directory: b_dir, active: b_active, icon: b_icon } = b;
+    a_id == b_id && a_name == b_name && a_dir == b_dir && a_active == b_active && a_icon == b_icon
+}
+
+impl PartialEq for Snap {
+    fn eq(&self, other: &Self) -> bool {
+        self.read_menu == other.read_menu
+            && self.status == other.status
+            && self.known == other.known
+            && match (&self.project, &other.project) {
+                (Some(a), Some(b)) => same_project(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+/// Exact version stamp of every input read by [`snap_tabs`] for one checked-out server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TabSnapStamp {
+    tabs: CellVer,
+    route: CellVer,
+    sessions: CellVer,
+    projects: CellVer,
+    running: CellVer,
+    requests: CellVer,
+    pending: CellVer,
+    inboxes: CellVer,
+    settings: CellVer,
+    new_worktree: CellVer,
+    permission_sent: CellVer,
+    menus: CellVer,
+    project_sandboxes_ver: u64,
+    unread_gen: u64,
+}
+
+/// Input stamp for deciding whether `background` needs to refresh `inbox_model::snap` on `key`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct InboxSnapStamp {
+    tab: TabSnapStamp,
+    recent_page: CellVer,
+    servers_ver: u64,
+    branches: (u64, u64),
+    asked_len: usize,
+}
+
+/// Memoized per-server snapshot input stamps stored in `RefCell`s so cache hits/updates never
+/// trigger `DerefMut` on `App::checkout` when no `Snap` entry changed.
+#[derive(Default)]
+pub(super) struct Stamps {
+    tabs: RefCell<HashMap<ServerKey, TabSnapStamp>>,
+    inbox: RefCell<HashMap<ServerKey, InboxSnapStamp>>,
+}
+
+impl Stamps {
+    pub(super) fn forget(&self, key: &ServerKey) {
+        self.tabs.borrow_mut().remove(key);
+        self.inbox.borrow_mut().remove(key);
+    }
+}
+
+#[inline]
+pub(super) fn cell<T>(t: &Tracked<T>) -> CellVer {
+    (Tracked::id(t), Tracked::version(t))
+}
+
+#[inline]
+fn slot<T: 'static>(s: &App, id: &'static opencode_kernel::Slot<T>) -> CellVer {
+    (s.kernel.slots.cell_id(id), s.kernel.slots.version(id))
+}
+
+pub(super) fn tab_stamp(s: &App) -> TabSnapStamp {
+    TabSnapStamp {
+        tabs: cell(&s.tabs),
+        route: cell(&s.route),
+        sessions: cell(&s.sessions),
+        projects: cell(&s.projects),
+        running: cell(&s.running),
+        requests: cell(&s.requests),
+        pending: cell(&s.pending),
+        inboxes: cell(&s.inboxes),
+        settings: cell(&s.settings),
+        new_worktree: slot(s, &crate::new_worktree::NEW_WORKTREE),
+        permission_sent: slot(s, &crate::permission::PERMISSION_SENT),
+        menus: slot(s, &crate::session_menu::MENUS),
+        project_sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
+        unread_gen: crate::session_menu::unread::current_generation(),
+    }
+}
+
+fn inbox_stamp(s: &App, tab: TabSnapStamp) -> InboxSnapStamp {
+    let inbox = Tracked::untracked(&s.sidebar_inbox);
+    InboxSnapStamp {
+        tab,
+        recent_page: cell(&s.recent_page),
+        servers_ver: super::runtime::version(),
+        branches: inbox.branches.version(),
+        asked_len: inbox.asked.len(),
+    }
+}
+
+fn record_inbox_snap(s: &App, key: &ServerKey, tab: TabSnapStamp) {
+    let stamps = &Tracked::untracked(&s.checkout).snap_stamps.inbox;
+    if s.tab_layout() == TabLayout::Inbox {
+        stamps.borrow_mut().insert(key.clone(), inbox_stamp(s, tab));
+    } else {
+        let mut map = stamps.borrow_mut();
+        if !map.is_empty() {
+            map.remove(key);
+        }
+    }
+}
+
+/// Notes the marks of the checked-out server's tabs, and their titles, for while it isn't.
+/// Skips rebuilding tab snapshots when every tracked input matches the last [`TabSnapStamp`].
+pub(super) fn snap(s: &mut App) {
+    let key = Tracked::untracked(&s.checkout).active.clone();
+    let (_, _, cur_tab) = refresh_tabs(s, &key, tab_stamp(s));
+    crate::inbox_model::snap(s);
+    record_inbox_snap(s, &key, cur_tab);
+}
+
+/// Refreshes tab snapshots when stale and invokes `inbox_model::snap` only when a tracked input
+/// changed during `background`, `redraw` fired, `asked` is non-empty, or the server has no
+/// current inbox snapshot yet. Returns `true` when any tab title, directory, or cached [`Snap`]
+/// actually changed.
+pub(super) fn snap_background(
+    s: &mut App,
+    key: &ServerKey,
+    before_tab: TabSnapStamp,
+    before_inbox: CellVer,
+    redraw: bool,
+) -> bool {
+    let after_tab = tab_stamp(s);
+    let (tabs_stale, tabs_changed, cur_tab) = refresh_tabs(s, key, after_tab);
+    if s.tab_layout() == TabLayout::Inbox {
+        let cur_inbox = inbox_stamp(s, cur_tab);
+        let inbox_stale = cur_inbox.asked_len != 0
+            || Tracked::untracked(&s.checkout).snap_stamps.inbox.borrow().get(key) != Some(&cur_inbox);
+        if redraw || tabs_stale || before_tab != after_tab || before_inbox != cell(&s.sidebar_inbox) || inbox_stale {
+            crate::inbox_model::snap(s);
+            record_inbox_snap(s, key, cur_tab);
+        }
+    } else {
+        let mut map = Tracked::untracked(&s.checkout).snap_stamps.inbox.borrow_mut();
+        if !map.is_empty() {
+            map.remove(key);
+        }
+    }
+    tabs_changed
+}
+
+fn refresh_tabs(s: &mut App, key: &ServerKey, stamp: TabSnapStamp) -> (bool, bool, TabSnapStamp) {
+    if Tracked::untracked(&s.checkout).snap_stamps.tabs.borrow().get(key) == Some(&stamp) {
+        return (false, false, stamp);
+    }
+    let diff = snap_tabs(s, key);
+    let updated = tab_stamp(s);
+    Tracked::untracked(&s.checkout).snap_stamps.tabs.borrow_mut().insert(key.clone(), updated);
+    (true, diff, updated)
+}
+
+fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
+    let mut changed = false;
+    let ids: Vec<String> = Tracked::untracked(&s.tabs)
+        .iter()
+        .filter(|t| !t.is_draft() && t.server == *key)
+        .map(|t| t.id.clone())
+        .collect();
+    for id in ids {
+        let status = s.tab_status(&id);
+        if let Some((title, dir)) = s.session(&id).map(|i| (i.title.clone(), i.directory.clone()))
+            && Tracked::untracked(&s.tabs)
+                .iter()
+                .any(|t| t.id == id && t.server == *key && (t.title != title || t.directory != dir))
+            && let Some(t) = s.tabs.iter_mut().find(|t| t.id == id && t.server == *key)
+        {
+            t.title = title;
+            t.directory = dir;
+            changed = true;
+        }
+        let dir = Tracked::untracked(&s.tabs)
+            .iter()
+            .find(|t| t.id == id && t.server == *key)
+            .map(|t| t.directory.clone())
+            .unwrap_or_default();
+        let project = s.session(&id).and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(&dir)).cloned();
+        let known = s.session(&id).is_some();
+        let marks = s.marks(s.root_of(&id));
+        let read_menu = (!marks.attention && !marks.busy && (marks.unread || s.session(&id).is_some_and(|i| i.idle.is_some()))).then_some(marks.unread);
+        changed |= upsert_snap(s, key, id, Snap { status, project, known, read_menu });
+    }
+    // A draft's project is its folder's on its own server (official
+    // `packages/app/src/shell/titlebar/auto-tab-sections.tsx:39-42`): kept too, so its tab stays
+    // in its group while the window works against another server.
+    let drafts: Vec<(String, String)> = Tracked::untracked(&s.tabs)
+        .iter()
+        .filter(|t| t.is_draft() && t.server == *key)
+        .map(|t| (t.id.clone(), t.directory.clone()))
+        .collect();
+    for (id, dir) in drafts {
+        let project = s.project_at(&dir).cloned();
+        changed |= upsert_snap(s, key, id, Snap { project, ..Snap::default() });
+    }
+    changed
+}
+
+fn upsert_snap(s: &mut App, key: &ServerKey, id: String, next: Snap) -> bool {
+    let snap_key = (key.clone(), id);
+    if Tracked::untracked(&s.checkout).snaps.get(&snap_key) == Some(&next) {
+        return false;
+    }
+    s.checkout.snaps.insert(snap_key, next);
+    true
+}

@@ -14,6 +14,7 @@ pub mod registry;
 pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sidecar;
+mod snap;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};

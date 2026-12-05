@@ -28,9 +28,10 @@ use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
 use opencode_servers::health::Health;
 use opencode_servers::{ServerConn, controllers};
-use rune::Tx;
 use rune::machine::Attempt;
+use rune::{Tracked, Tx};
 
+use super::snap::{self, Snap};
 use crate::windows::peer::{self, ServerPeer};
 use crate::{App, Route, Source, TabStatus};
 
@@ -127,14 +128,14 @@ pub(crate) fn all_cache_refs(s: &App) -> Vec<crate::session_pages::CacheRef> {
     s.pages
         .cache_ref()
         .into_iter()
-        .chain(s.checkout.parked.iter().filter_map(|(_, _, half)| half.pages.cache_ref()))
+        .chain(s.checkout.parked.iter().filter_map(|(_, _, half)| Tracked::untracked(&half.pages).cache_ref()))
         .collect()
 }
 
 /// True when `refs` already matches the exact set of `Pages` pools in this window (avoids
 /// reallocating `Open::pages` on every turn).
 pub(crate) fn same_cache_refs(s: &App, refs: &[crate::session_pages::CacheRef]) -> bool {
-    let expected = usize::from(s.pages.has_pool()) + s.checkout.parked.iter().filter(|(_, _, h)| h.pages.has_pool()).count();
+    let expected = usize::from(s.pages.has_pool()) + s.checkout.parked.iter().filter(|(_, _, h)| Tracked::untracked(&h.pages).has_pool()).count();
     if refs.len() != expected {
         return false;
     }
@@ -144,8 +145,9 @@ pub(crate) fn same_cache_refs(s: &App, refs: &[crate::session_pages::CacheRef]) 
         i += 1;
     }
     for (_, _, half) in &s.checkout.parked {
-        if half.pages.has_pool() {
-            if !half.pages.same_pool(&refs[i]) { return false; }
+        let pages = Tracked::untracked(&half.pages);
+        if pages.has_pool() {
+            if !pages.same_pool(&refs[i]) { return false; }
             i += 1;
         }
     }
@@ -157,7 +159,7 @@ pub(crate) fn parked_user_message_ids(s: &App) -> Vec<String> {
     s.checkout
         .parked
         .iter()
-        .flat_map(|(_, _, half)| half.pages.user_message_ids().into_iter().chain(half.store.local_user_message_ids()))
+        .flat_map(|(_, _, h)| Tracked::untracked(&h.pages).user_message_ids().into_iter().chain(Tracked::untracked(&h.store).local_user_message_ids()))
         .collect()
 }
 
@@ -320,19 +322,22 @@ struct Meta {
     auth: Option<String>,
 }
 
-/// A window's own part of one server, checked out into its plain fields while it works against
-/// that server.
+#[inline]
+fn swap_tracked<T>(a: &mut Tracked<T>, b: &mut Tracked<T>) { std::mem::swap(a, b); }
+
+/// A window's own part of one server, checked out while working against it. The six fields that
+/// match a whole `Tracked` cell on `App` keep their own `Tracked` wrappers (like `ServerData`).
 #[derive(Default)]
 pub struct Half {
-    source: Source,
+    source: Tracked<Source>,
     /// Its file reader, in-flight reads and cached pictures belong to this server.
     media: crate::attachments::MediaStore,
-    inbox: Option<Receiver<Incoming>>,
-    pages: crate::session_pages::State,
-    opening: Option<crate::session_pages::Opening>,
-    store: peer::Link,
+    inbox: Tracked<Option<Receiver<Incoming>>>,
+    pages: Tracked<crate::session_pages::State>,
+    opening: Tracked<Option<crate::session_pages::Opening>>,
+    store: Tracked<Box<peer::Link>>,
     jobs: crate::jobs::Jobs,
-    request_reads: crate::session_status::RequestReads,
+    request_reads: Tracked<crate::session_status::RequestReads>,
     used: Vec<String>,
     /// The server's models, providers and agents (the pickers' catalog).
     pickers: crate::pickers::Pickers,
@@ -341,23 +346,32 @@ pub struct Half {
 }
 
 impl Half {
-    /// Trades places with the window's fields: no copies.
+    /// Trades places with the window's fields: no copies, and no `Tracked` version bumps on the
+    /// six whole-cell fields.
     fn swap(&mut self, s: &mut App) {
         use std::mem::swap;
-        swap(&mut self.source, &mut s.source);
+        swap_tracked(&mut self.source, &mut s.source);
         swap(&mut self.media, &mut s.composer_ext.attach.store);
-        if s.composer_ext.attach.waker.is_none() && let Some(wake) = s.waker.as_ref() {
+        if Tracked::untracked(&s.composer_ext.attach).waker.is_none() && let Some(wake) = Tracked::untracked(&s.waker).as_ref() {
             s.composer_ext.attach.set_waker(wake.clone());
         }
-        swap(&mut self.inbox, &mut s.inbox);
-        swap(&mut self.pages, &mut s.pages);
-        swap(&mut self.opening, &mut s.opening);
-        swap(&mut self.store, &mut s.store);
+        swap_tracked(&mut self.inbox, &mut s.inbox);
+        swap_tracked(&mut self.pages, &mut s.pages);
+        swap_tracked(&mut self.opening, &mut s.opening);
+        swap_tracked(&mut self.store, &mut s.store);
         self.jobs.swap_server(&mut s.jobs);
-        swap(&mut self.request_reads, &mut s.request_reads);
-        swap(&mut self.used, &mut s.project_state.used);
+        swap_tracked(&mut self.request_reads, &mut s.request_reads);
+        if self.used != Tracked::untracked(&s.project_state).used {
+            swap(&mut self.used, &mut s.project_state.used);
+        }
         swap(&mut self.branches, &mut s.sidebar_inbox.branches);
         self.pickers.swap_server_catalog(&mut s.composer_ext.pickers);
+    }
+
+    /// Bumps swapped-out whole `Tracked` cells on a permanent switch so view `region`s rebuild.
+    fn touch_tracked(&self) {
+        Tracked::touch(&self.source); Tracked::touch(&self.inbox); Tracked::touch(&self.pages);
+        Tracked::touch(&self.opening); Tracked::touch(&self.store); Tracked::touch(&self.request_reads);
     }
 }
 
@@ -372,29 +386,20 @@ pub enum Boot {
 
 /// A window's servers: the one checked out into its fields, and its halves of the others.
 pub struct Checkout {
-    active: ServerKey,
+    pub(super) active: ServerKey,
     meta: Meta,
     parked: Vec<(ServerKey, Meta, Half)>,
     /// Each tab's mark and project on a server the window isn't checked out on, as of its last
     /// checkout; of a draft's tab, its project alone.
-    snaps: HashMap<(ServerKey, String), Snap>,
+    pub(super) snaps: HashMap<(ServerKey, String), Snap>,
+    pub(super) snap_stamps: snap::Stamps,
     pub boot: Boot,
     synced: u64,
 }
 
-/// What a tab of a server the window isn't checked out on shows, as of its last checkout.
-#[derive(Clone, Debug, Default)]
-struct Snap {
-    read_menu: Option<bool>,
-    status: Option<TabStatus>,
-    project: Option<Project>,
-    /// Its server has its session.
-    known: bool,
-}
-
 impl Default for Checkout {
     fn default() -> Self {
-        Checkout { active: ServerKey::sidecar(), meta: Meta::default(), parked: Vec::new(), snaps: HashMap::new(), boot: Boot::default(), synced: 0 }
+        Checkout { active: ServerKey::sidecar(), meta: Meta::default(), parked: Vec::new(), snaps: HashMap::new(), snap_stamps: snap::Stamps::default(), boot: Boot::default(), synced: 0 }
     }
 }
 
@@ -435,7 +440,7 @@ impl Checkout {
         let mut parked_xor = 0u64;
         for (key, meta, half) in &self.parked {
             let mut eh = std::collections::hash_map::DefaultHasher::new();
-            (key, &meta.base, &half.used, half.store.home_data_stamp()).hash(&mut eh);
+            (key, &meta.base, &half.used, Tracked::untracked(&half.store).home_data_stamp()).hash(&mut eh);
             parked_xor ^= eh.finish();
         }
         parked_xor.hash(&mut h);
@@ -488,7 +493,7 @@ pub(crate) fn session_server_key(s: &App, sid: &str) -> Option<ServerKey> {
     s.checkout
         .parked
         .iter()
-        .find(|(_, _, half)| half.store.has_session(sid))
+        .find(|(_, _, half)| Tracked::untracked(&half.store).has_session(sid))
         .map(|(k, ..)| k.clone())
 }
 
@@ -508,7 +513,7 @@ pub(crate) fn live_server_for_key(s: &App, key: &ServerKey) -> Option<Server> {
         .parked
         .iter()
         .find(|(k, ..)| k == key)
-        .and_then(|(_, _, half)| match &half.source {
+        .and_then(|(_, _, half)| match &*half.source {
             Source::Live { server, .. } => Some(server.clone()),
             _ => None,
         })
@@ -540,13 +545,13 @@ pub fn desired(s: &App) -> ServerKey {
 /// `App::turn_scope`: the turn starts checked out on the page's server.
 pub fn enter(s: &mut App) {
     let want = desired(s);
-    if want != s.checkout.active && s.live() {
+    if want != Tracked::untracked(&s.checkout).active && s.live() {
         peer::enter(s);
-        snap(s);
+        snap::snap(s);
         peer::leave(s);
-        swap_to(s, &want);
+        swap_to(s, &want, true);
     }
-    set_current(&s.checkout.active);
+    set_current(&Tracked::untracked(&s.checkout).active);
     peer::enter(s);
 }
 
@@ -559,12 +564,12 @@ pub fn leave(s: &mut App) {
 /// The window works against `key` from now on, mid-turn (a tab or a session of another server
 /// opens).
 pub fn switch(s: &mut App, key: &ServerKey) {
-    if *key == s.checkout.active || !s.live() {
+    if *key == Tracked::untracked(&s.checkout).active || !s.live() {
         return;
     }
-    snap(s);
+    snap::snap(s);
     peer::leave(s);
-    swap_to(s, key);
+    swap_to(s, key, true);
     set_current(key);
     peer::enter(s);
 }
@@ -572,30 +577,39 @@ pub fn switch(s: &mut App, key: &ServerKey) {
 /// Runs `f` checked out on `key`, then checks the window's own server out again. None when the
 /// window has no half of `key`.
 pub fn with_server<R>(s: &mut App, key: &ServerKey, f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    if *key == s.checkout.active {
+    with_server_inner(s, key, true, f)
+}
+
+fn with_server_inner<R>(s: &mut App, key: &ServerKey, run_snap: bool, f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    if *key == Tracked::untracked(&s.checkout).active {
         return Some(f(s));
     }
-    if !s.checkout.parked.iter().any(|(k, ..)| k == key) {
+    if !Tracked::untracked(&s.checkout).parked.iter().any(|(k, ..)| k == key) {
         return None;
     }
-    let back = s.checkout.active.clone();
+    let back = Tracked::untracked(&s.checkout).active.clone();
     peer::leave(s);
-    swap_to(s, key);
+    swap_to(s, key, false);
     set_current(key);
     peer::enter(s);
     let r = f(s);
-    snap(s);
+    if run_snap {
+        snap::snap(s);
+    }
     peer::leave(s);
-    swap_to(s, &back);
+    swap_to(s, &back, false);
     set_current(&back);
     peer::enter(s);
     Some(r)
 }
 
 /// Moves the window's fields to `key`'s half (made for it when the window has none), parking the
-/// checked-out one. Nothing may be checked out of a peer.
-fn swap_to(s: &mut App, key: &ServerKey) {
-    let (meta, mut half) = match s.checkout.parked.iter().position(|(k, ..)| k == key) {
+/// checked-out one. Nothing may be checked out of a peer. When `touch_old` is true (a permanent
+/// active-server switch), the parked half's whole `Tracked` cells are bumped so view regions that
+/// read the previous server rebuild.
+fn swap_to(s: &mut App, key: &ServerKey, touch_old: bool) {
+    let pos = Tracked::untracked(&s.checkout).parked.iter().position(|(k, ..)| k == key);
+    let (meta, mut half) = match pos {
         Some(at) => {
             let (_, meta, half) = s.checkout.parked.remove(at);
             (meta, half)
@@ -604,10 +618,14 @@ fn swap_to(s: &mut App, key: &ServerKey) {
     };
     peer::stash(s);
     half.swap(s);
+    if touch_old {
+        half.touch_tracked();
+    }
     peer::unstash(s);
-    let old_meta = std::mem::replace(&mut s.checkout.meta, meta);
-    let old = std::mem::replace(&mut s.checkout.active, key.clone());
-    s.checkout.parked.push((old, old_meta, half));
+    let checkout = &mut *s.checkout;
+    let old_meta = std::mem::replace(&mut checkout.meta, meta);
+    let old = std::mem::replace(&mut checkout.active, key.clone());
+    checkout.parked.push((old, old_meta, half));
 }
 
 /// A half for server `key`: connected to its listing, or, while it isn't listed (a tab's plugin
@@ -620,7 +638,7 @@ fn new_half(s: &mut App, key: &ServerKey, adopt: bool) -> (Meta, Half) {
     }
     // A server that refused our credentials gets no connection until it takes them again.
     let listed = listed().into_iter().find(|l| l.key == *key && !l.signed_out);
-    let allow_send = matches!(*s.source, Source::Live { allow_send: true, .. });
+    let allow_send = matches!(*Tracked::untracked(&s.source), Source::Live { allow_send: true, .. });
     let (meta, server) = match &listed {
         Some(l) => (Meta { listing: Listing::Listed(l.attempt), base: l.server.base.clone(), auth: l.server.auth_header().map(str::to_owned) }, l.server.clone()),
         None if key.is_sidecar() => (Meta::default(), own_server().unwrap_or_else(|| Server::new(opencode_kit::client::DEFAULT_SERVER))),
@@ -629,39 +647,13 @@ fn new_half(s: &mut App, key: &ServerKey, adopt: bool) -> (Meta, Half) {
     let phase = if listed.is_some() { crate::launch::Phase::Waiting { beta_tabs: false, fallback_fixture: false } } else { crate::launch::Phase::Unlisted };
     s.launch.set_phase(key.as_str(), phase);
     let wake = s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone());
-    let store = peer(key).filter(|_| adopt).map(|p| peer::member(p, wake)).unwrap_or_default();
-    (meta, Half { source: Source::Live { server, requests: None, writes: None, allow_send }, store, ..Half::default() })
-}
-
-/// Notes the marks of the checked-out server's tabs, and their titles, for while it isn't.
-fn snap(s: &mut App) {
-    let key = s.checkout.active.clone();
-    let ids: Vec<String> = s.tabs.iter().filter(|t| !t.is_draft() && t.server == key).map(|t| t.id.clone()).collect();
-    for id in ids {
-        let status = s.tab_status(&id);
-        if let Some((title, dir)) = s.session(&id).map(|i| (i.title.clone(), i.directory.clone()))
-            && s.tabs.iter().any(|t| t.id == id && t.server == key && (t.title != title || t.directory != dir))
-            && let Some(t) = s.tabs.iter_mut().find(|t| t.id == id && t.server == key)
-        {
-            t.title = title;
-            t.directory = dir;
-        }
-        let dir = s.tabs.iter().find(|t| t.id == id && t.server == key).map(|t| t.directory.clone()).unwrap_or_default();
-        let project = s.session(&id).and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(&dir)).cloned();
-        let known = s.session(&id).is_some();
-        let marks = s.marks(s.root_of(&id));
-        let read_menu = (!marks.attention && !marks.busy && (marks.unread || s.session(&id).is_some_and(|i| i.idle.is_some()))).then_some(marks.unread);
-        s.checkout.snaps.insert((key.clone(), id.clone()), Snap { status, project, known, read_menu });
-    }
-    // A draft's project is its folder's on its own server (official
-    // `packages/app/src/shell/titlebar/auto-tab-sections.tsx:39-42`): kept too, so its tab stays
-    // in its group while the window works against another server.
-    let drafts: Vec<(String, String)> = s.tabs.iter().filter(|t| t.is_draft() && t.server == key).map(|t| (t.id.clone(), t.directory.clone())).collect();
-    for (id, dir) in drafts {
-        let project = s.project_at(&dir).cloned();
-        s.checkout.snaps.insert((key.clone(), id), Snap { project, ..Snap::default() });
-    }
-    crate::inbox_model::snap(s);
+    let store = Tracked::new(Box::new(peer(key).filter(|_| adopt).map(|p| peer::member(p, wake)).unwrap_or_default()));
+    (meta, Half {
+        source: Tracked::new(Source::Live { server, requests: None, writes: None, allow_send }),
+        store, media: Default::default(), inbox: Tracked::default(), pages: Tracked::default(),
+        opening: Tracked::default(), jobs: Default::default(), request_reads: Tracked::default(),
+        used: Vec::new(), pickers: Default::default(), branches: Default::default(),
+    })
 }
 
 /// `poll`: the listing's changes reach the window's halves, the servers it hasn't started yet
@@ -683,38 +675,36 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         super::sidecar::poll_notice(s);
     }
     sync(s);
-    if s.checkout.synced != version() {
+    if Tracked::untracked(&s.checkout).synced != version() {
         s.checkout.synced = version();
         refit(s);
     }
     let mut changed = false;
-    for key in s.checkout.keys() {
-        if s.checkout.boot == Boot::Ready && s.launch.phase(key.as_str()).is_some_and(|p| matches!(p, crate::launch::Phase::Waiting { .. })) {
+    for key in Tracked::untracked(&s.checkout).keys() {
+        if Tracked::untracked(&s.checkout).boot == Boot::Ready && Tracked::untracked(&s.launch).phase(key.as_str()).is_some_and(|p| matches!(p, crate::launch::Phase::Waiting { .. })) {
             with_server(s, &key, |s| {
                 s.open_outbox();
                 crate::launch::start(s, tx);
             });
         }
-        if key != s.checkout.active {
-            changed |= with_server(s, &key, |s| background(s, tx)).unwrap_or(false);
+        if key != Tracked::untracked(&s.checkout).active {
+            changed |= with_server_inner(s, &key, false, |s| background(s, tx)).unwrap_or(false);
         }
     }
     // Another server's inbox rows, as `snap` took them.
-    changed || s.sidebar_inbox.redraw
+    changed || Tracked::untracked(&s.sidebar_inbox).redraw
 }
 
 /// A server the window isn't checked out on: runs every system marked `.per_server(...)` in the
-/// global resolved schedule order. True when its tabs' marks, titles, or inbox branches changed.
+/// global resolved schedule order, and snapshots only when tracked inputs changed or no snapshot
+/// exists yet. True when its tabs' marks, titles, or inbox branches changed.
 fn background(s: &mut App, tx: &mut Tx) -> bool {
-    let before = marks(s);
+    let key = Tracked::untracked(&s.checkout).active.clone();
+    let before_tab = snap::tab_stamp(s);
+    let before_inbox = snap::cell(&s.sidebar_inbox);
     let scheduler = s.kernel.scheduler.clone();
     let redraw = scheduler.run_per_server(s, *s.clock, tx);
-    before != marks(s) || redraw
-}
-
-fn marks(s: &App) -> Vec<(Option<TabStatus>, String)> {
-    let key = &s.checkout.active;
-    s.tabs.iter().filter(|t| t.server == *key && !t.is_draft()).map(|t| (s.tab_status(&t.id), s.session(&t.id).map_or_else(|| t.title.clone(), |i| i.title.clone()))).collect()
+    snap::snap_background(s, &key, before_tab, before_inbox, redraw) || redraw
 }
 
 /// The listing changed: halves of servers no longer listed, or listed anew, go (their tabs stay,
@@ -731,6 +721,7 @@ fn refit(s: &mut App) {
     for (key, old_base) in gone {
         with_server(s, &key, peer::leave_server);
         s.checkout.parked.retain(|(k, ..)| *k != key);
+        Tracked::untracked(&s.checkout).snap_stamps.forget(&key);
         s.launch.forget(key.as_str());
         s.services.server_links.forget(key.as_str());
         s.forget_server_caches(&key, &old_base);
@@ -747,6 +738,7 @@ fn refit(s: &mut App) {
         half.swap(s);
         peer::keep_reading(s, kept);
         s.checkout.meta = meta;
+        Tracked::untracked(&s.checkout).snap_stamps.forget(&key);
         peer::enter(s);
         s.forget_server_caches(&key, &old_base);
     }

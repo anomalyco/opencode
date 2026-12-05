@@ -357,8 +357,9 @@ pub fn leave(s: &mut App) {
         At::Out { token: other } => panic!("window {token}'s turn ended with the server data in window {other}'s"),
     }
     drop(vault);
-    if std::mem::take(&mut s.store.edit) == Edit::Dirty {
-        stale_others(&peer, s.store.token);
+    if Tracked::untracked(&s.store).edit == Edit::Dirty {
+        s.store.edit = Edit::Clean;
+        stale_others(&peer, token);
     }
 }
 
@@ -473,7 +474,8 @@ pub fn leave_server(s: &mut App) {
     drop(vault);
     peer.members.borrow_mut().retain(|m| m.token != token);
     peer.wakers.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| *t != token);
-    if std::mem::take(&mut s.store.edit) == Edit::Dirty {
+    if Tracked::untracked(&s.store).edit == Edit::Dirty {
+        s.store.edit = Edit::Clean;
         stale_others(&peer, token);
     }
 }
