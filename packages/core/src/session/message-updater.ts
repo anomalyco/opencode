@@ -1,5 +1,6 @@
 import { castDraft, produce, type WritableDraft } from "immer"
 import { DateTime, Effect, Match, pipe, Schema } from "effect"
+import { isRecord } from "@opencode/util/record"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
 
@@ -165,13 +166,16 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
         event.data.reason === "shutdown" ? clearCurrentRetry : idle("interrupted"),
       "session.instructions.updated": (event) => {
         if (event.data.text === undefined) return Effect.void
+        const sources = Object.keys(event.data.delta)
+        const rawSpans = isRecord(event.metadata?.instructions) ? event.metadata.instructions.spans : undefined
+        const instructionSpans = isRecord(rawSpans) ? rawSpans : sources.length === 1 ? { [sources[0]!]: event.data.text.length } : undefined
         return adapter.appendMessage(
           SessionMessage.System.make({
             id: SessionMessage.ID.fromEvent(event.id),
             type: "system",
             text: event.data.text,
-            description: `Instructions updated: ${Object.keys(event.data.delta).join(", ")}`,
-            metadata: { ...event.metadata, notice: "instructions", instructionSources: Object.keys(event.data.delta) },
+            description: `Instructions updated: ${sources.join(", ")}`,
+            metadata: { ...event.metadata, notice: "instructions", instructionSources: sources, ...(instructionSpans ? { instructionSpans } : {}) },
             time: { created },
           }),
         )

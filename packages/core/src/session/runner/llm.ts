@@ -15,6 +15,7 @@ import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
 import { SessionContext } from "../context.js"
+import { recordDispatchedRequest } from "../context-usage-prompt.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionBackground } from "../background.js"
@@ -282,6 +283,9 @@ const layer = Layer.effect(
           initial: loaded.initial,
           messages: loaded.messages,
         })
+        const preMessages = stepLimitReached
+          ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
+          : transcript.messages
         const prepared = yield* context.request
           .primary({
             session: loaded.session,
@@ -289,9 +293,7 @@ const layer = Layer.effect(
             model: loaded.model,
             tools: loaded.tools,
             system: transcript.system,
-            messages: stepLimitReached
-              ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
-              : transcript.messages,
+            messages: preMessages,
             // Keep tool definitions on the final Step to preserve the provider's cached prefix.
             toolChoice: stepLimitReached ? "none" : undefined,
             webSocket: "session",
@@ -308,6 +310,19 @@ const layer = Layer.effect(
               executeTool: prepared.executeTool,
             })),
           )
+        const firstMsg = loaded.messages[0]
+        recordDispatchedRequest({
+          sessionID,
+          model: loaded.model.ref,
+          agentID: loaded.agent.id,
+          agentHasSystem: Boolean(loaded.agent.info.system),
+          compactionID: firstMsg?.type === "compaction" && firstMsg.status === "completed" ? firstMsg.id : undefined,
+          preSystem: transcript.system,
+          initial: loaded.initial,
+          toolNames: loaded.tools.definitions.map((t) => t.name),
+          preMessages,
+          request: prepared.request,
+        })
         const activeCwd = yield* cwd.current(sessionID)
         const endsTurnTool =
           (yield* flags.enabled("codemode_agents")) &&

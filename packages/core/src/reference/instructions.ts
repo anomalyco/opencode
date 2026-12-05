@@ -11,7 +11,9 @@ const Summary = Schema.Struct({
   description: Schema.String.pipe(Schema.optional),
 })
 
-const entries = (references: ReadonlyArray<typeof Summary.Type>) =>
+export const codec = Schema.toCodecJson(Schema.Array(Summary))
+
+export const entries = (references: ReadonlyArray<typeof Summary.Type>) =>
   references.flatMap((reference) => [
     "  <reference>",
     `    <name>${reference.name}</name>`,
@@ -20,7 +22,7 @@ const entries = (references: ReadonlyArray<typeof Summary.Type>) =>
     "  </reference>",
   ])
 
-const render = (references: ReadonlyArray<typeof Summary.Type>) =>
+export const render = (references: ReadonlyArray<typeof Summary.Type>) =>
   [
     "Project references provide additional directories that can be accessed when relevant.",
     "<available_references>",

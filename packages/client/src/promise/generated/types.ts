@@ -166,7 +166,7 @@ export type SessionContextUsageReconcile =
 
 export type SessionContextUsageMediaDim = { width: number; height: number; mime: string }
 
-export type SessionContextUsagePromptSource = "live" | "estimated"
+export type SessionContextUsagePromptSource = "captured" | "live" | "estimated"
 
 export type SessionContextUsagePromptPart = {
   label: string
@@ -845,6 +845,8 @@ export type SessionContextUsagePrompt = {
   toolChars: number
   toolTokens: number
   toolCount: number
+  extraMessageCount?: number
+  extraMessageTokens?: number
   system: Array<SessionContextUsagePromptPart>
   tools: Array<SessionContextUsagePromptPart>
 }

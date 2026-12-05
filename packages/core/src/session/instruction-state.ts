@@ -2,6 +2,7 @@ export * as InstructionState from "./instruction-state.js"
 
 import { and, eq, gte, inArray, sql } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
+import { DatabaseBatch } from "../database/batch.js"
 import type { Database } from "../database/database.js"
 import type { Bus } from "../bus.js"
 import { Instructions } from "../instructions/index.js"
@@ -44,7 +45,9 @@ export const commit = Effect.fn("InstructionState.commit")(function* (
   if (!observation.initial && Object.keys(observation.delta).length === 0) return
   // The rendered text is frozen into the durable event because re-rendering it
   // later would require the original Location-scoped instruction sources.
-  const text = observation.initial ? "" : yield* renderUpdateText(db, instructions, observation)
+  const parts = observation.initial ? [] : yield* renderUpdateParts(db, instructions, observation)
+  const text = Instructions.join(parts)
+  const spans = parts.length > 1 ? Object.fromEntries(parts.map((part) => [part.key, part.text.length])) : undefined
   yield* bus.publish(
     SessionEvent.InstructionsUpdated,
     {
@@ -54,13 +57,17 @@ export const commit = Effect.fn("InstructionState.commit")(function* (
     },
     {
       // Initial sync establishes the baseline; unlike later deltas it is not chronological history.
-      ...(observation.initial ? { metadata: { instructions: { initial: true } } } : {}),
+      ...(observation.initial
+        ? { metadata: { instructions: { initial: true } } }
+        : spans
+          ? { metadata: { instructions: { spans } } }
+          : {}),
       commit: () => insertBlobs(db, observation.blobs),
     },
   )
 })
 
-const renderUpdateText = Effect.fnUntraced(function* (
+const renderUpdateParts = Effect.fnUntraced(function* (
   db: DatabaseService,
   instructions: Instructions.List,
   observation: Observation,
@@ -74,7 +81,7 @@ const renderUpdateText = Effect.fnUntraced(function* (
   const admitted = new Map(
     Object.entries(observation.blobs).map(([hash, value]) => [Instructions.Hash.make(hash), value]),
   )
-  return Instructions.renderUpdate(instructions, previous, dereferenceDelta(observation.delta, admitted))
+  return Instructions.renderUpdateParts(instructions, previous, dereferenceDelta(observation.delta, admitted))
 })
 
 export const prepare = Effect.fn("InstructionState.prepare")(function* (
@@ -233,20 +240,23 @@ const insertBlobs = Effect.fnUntraced(function* (db: DatabaseService, blobs: Rea
   yield* db.insert(InstructionBlobTable).values(rows).onConflictDoNothing().run().pipe(Effect.orDie)
 })
 
-const loadBlobs = Effect.fnUntraced(function* (db: DatabaseService, values: ReadonlyArray<Instructions.Hash>) {
+export const loadBlobs = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  values: ReadonlyArray<Instructions.Hash>,
+  options?: { readonly strict?: boolean },
+) {
   const hashes = [...new Set(values)]
-  const batches = Array.from({ length: Math.ceil(hashes.length / 500) }, (_, index) =>
-    hashes.slice(index * 500, (index + 1) * 500),
-  )
   const rows = (yield* Effect.forEach(
-    batches,
+    DatabaseBatch.batches(hashes, 1),
     (batch) =>
       db.select().from(InstructionBlobTable).where(inArray(InstructionBlobTable.hash, batch)).all().pipe(Effect.orDie),
     { concurrency: 4 },
   )).flat()
   const blobs = new Map(rows.map((row) => [row.hash, row.value]))
-  for (const hash of hashes) {
-    if (!blobs.has(hash)) return yield* Effect.die(new Error(`Instruction blob not found: ${hash}`))
+  if (options?.strict !== false) {
+    for (const hash of hashes) {
+      if (!blobs.has(hash)) return yield* Effect.die(new Error(`Instruction blob not found: ${hash}`))
+    }
   }
   return blobs
 })

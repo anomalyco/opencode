@@ -23,32 +23,55 @@ const GPT_6_2 = [
   "gpt-terra-latest",
 ]
 
-export const OpenAIPlugin = make("opencode.prompt.openai", (model) => {
-  const id = model.id.toLowerCase()
-  // Derived from Codex's prompts, where GPT-6.2 Sol and Astra share the same core instructions.
-  if (GPT_6_2.some((prefix) => id.includes(prefix))) return PROMPT_GPT_6_2
-  if (!id.includes("gpt")) return undefined
-  return id.includes("astra") ? PROMPT_ASTRA : PROMPT_GPT
-})
-
-export const AnthropicPlugin = make(
-  "opencode.prompt.anthropic",
-  (model) => {
-    const id = model.id.toLowerCase()
-    if (!id.includes("claude")) return undefined
-    return PROMPT_ANTHROPIC
+const RULES: ReadonlyArray<{
+  readonly id: string
+  readonly mode: "override" | "append"
+  readonly select: (modelID: string) => string | undefined
+}> = [
+  {
+    id: "opencode.prompt.openai",
+    mode: "override",
+    select: (raw) => {
+      const id = raw.toLowerCase()
+      // Derived from Codex's prompts, where GPT-6.2 Sol and Astra share the same core instructions.
+      if (GPT_6_2.some((prefix) => id.includes(prefix))) return PROMPT_GPT_6_2
+      if (!id.includes("gpt")) return undefined
+      return id.includes("astra") ? PROMPT_ASTRA : PROMPT_GPT
+    },
   },
-  "append",
-)
+  {
+    id: "opencode.prompt.anthropic",
+    mode: "append",
+    select: (raw) => (raw.toLowerCase().includes("claude") ? PROMPT_ANTHROPIC : undefined),
+  },
+  {
+    id: "opencode.prompt.arcee",
+    mode: "override",
+    select: (raw) => (raw.toLowerCase().includes("trinity") ? PROMPT_TRINITY : undefined),
+  },
+  {
+    id: "opencode.prompt.meta",
+    mode: "append",
+    select: (raw) => (raw.toLowerCase().includes("muse") ? PROMPT_META : undefined),
+  },
+]
 
-export const ArceePlugin = make("opencode.prompt.arcee", (model) =>
-  model.id.toLowerCase().includes("trinity") ? PROMPT_TRINITY : undefined,
-)
-export const MetaPlugin = make(
-  "opencode.prompt.meta",
-  (model) => (model.id.toLowerCase().includes("muse") ? PROMPT_META : undefined),
-  "append",
-)
+/** Pure equivalent of the built-in OptimizePlugin hooks for read-only prompt reconstruction. */
+export function apply(baseText: string, modelID: string, tools: string[]): string {
+  let text = baseText
+  for (const rule of RULES) {
+    const template = rule.select(modelID)
+    if (!template) continue
+    const rendered = SessionSystemPrompt.render(template, tools)
+    text = rule.mode === "append" ? `${text}\n\n${rendered}` : rendered
+  }
+  return text
+}
+
+export const OpenAIPlugin = make(RULES[0]!.id, (model) => RULES[0]!.select(model.id), RULES[0]!.mode)
+export const AnthropicPlugin = make(RULES[1]!.id, (model) => RULES[1]!.select(model.id), RULES[1]!.mode)
+export const ArceePlugin = make(RULES[2]!.id, (model) => RULES[2]!.select(model.id), RULES[2]!.mode)
+export const MetaPlugin = make(RULES[3]!.id, (model) => RULES[3]!.select(model.id), RULES[3]!.mode)
 
 export const Plugins = [OpenAIPlugin, AnthropicPlugin, ArceePlugin, MetaPlugin] as const
 

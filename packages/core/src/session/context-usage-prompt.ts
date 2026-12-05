@@ -1,39 +1,81 @@
-import { eq, inArray } from "drizzle-orm"
-import { Effect, Option, Schema } from "effect"
+import { createHash } from "node:crypto"
+import type { LLMRequest, SystemPart, ToolEntry } from "@opencode/ai/effect"
+import type { Agent } from "@opencode/schema/agent"
 import type { BucketID, ItemRef, Prompt, PromptPart, PromptSource } from "@opencode/schema/session-context-usage"
-import { isRecord } from "@opencode/util/record"
-import { CodeModeCatalog } from "../codemode/catalog.js"
+import { Effect, Option, Schema } from "effect"
 import { CodeModeInstructions } from "../codemode/instructions.js"
-import type { Database } from "../database/database.js"
+import { InstructionDiscovery } from "../instruction-discovery.js"
+import { AgentInstructions } from "../instructions/agent.js"
+import { InstructionBuiltIns } from "../instructions/builtins.js"
 import { Instructions } from "../instructions/index.js"
 import { Location } from "../location.js"
-import { McpTool } from "../tool/mcp.js"
+import { MachineInstructions } from "../machine/instructions.js"
+import { McpInstructions } from "../mcp/instructions.js"
+import { Model } from "../model.js"
+import { IdentityPlugin } from "../plugin/identity.js"
+import { OptimizePlugin } from "../plugin/optimize.js"
+import { ReferenceInstructions } from "../reference/instructions.js"
+import { SkillInstructions } from "../skill/instructions.js"
+import { SessionCompaction } from "./compaction.js"
 import { SessionContext } from "./context.js"
+import { type GlobalPaths, describeSource, estimateTokens, isGlobalAgentsPath, shortPath, snippet } from "./context-usage-classify.js"
+import { SessionCwdInstructions } from "./cwd-instructions.js"
+import { InstructionEntry } from "./instruction-entry.js"
+import type { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
-import { InstructionBlobTable, InstructionStateTable } from "./sql.js"
 import { SessionSystemPrompt } from "./system-prompt.js"
 
-type DatabaseService = Database.Interface["db"]
+const MAX_SESSIONS = 256
+const MAX_BLOBS = 512
+const DEFAULT_COLD_TOOLS = ["read", "write", "edit", "shell"]
 
-const BLOB_BATCH_SIZE = 500
-const decodeCodeModeSummary = Schema.decodeUnknownOption(CodeModeCatalog.Summary)
+const decodeWith =
+  <A>(codec: Schema.Codec<A, Schema.Json>, render: (v: A) => string) =>
+  (raw: Schema.Json) =>
+    Option.getOrUndefined(Option.map(Schema.decodeUnknownOption(codec)(raw), render))
 
-export const INSTRUCTION_SOURCE_ORDER: ReadonlyArray<string> = [
-  "core/codemode",
-  "core/codemode-agents",
-  "core/mcp-guidance",
-  "core/reference-guidance",
-  "core/skill-guidance",
-  "core/machines/v2",
-  "core/machines",
-  "core/instructions",
-  "core/date",
-  "core/environment",
-  "core/cwd-instructions",
-  "core/agent",
-]
+const decodeDiscovery = Schema.decodeUnknownOption(InstructionDiscovery.codec)
+const decodeCwd = Schema.decodeUnknownOption(SessionCwdInstructions.codec)
+const decodeAgent = Schema.decodeUnknownOption(AgentInstructions.codec)
 
-export type DetailedSystemSlice = {
+const COLD_RENDERERS: Readonly<Record<string, (v: Schema.Json) => string | undefined>> = {
+  "core/codemode": decodeWith(CodeModeInstructions.codec, CodeModeInstructions.render),
+  "core/codemode-agents": (v) => (typeof v === "string" ? v : undefined),
+  "core/mcp-guidance": decodeWith(McpInstructions.codec, McpInstructions.render),
+  "core/reference-guidance": decodeWith(ReferenceInstructions.codec, ReferenceInstructions.render),
+  "core/skill-guidance": decodeWith(SkillInstructions.codec, SkillInstructions.render),
+  "core/machines/v2": decodeWith(MachineInstructions.codec, MachineInstructions.render),
+  "core/instructions": decodeWith(InstructionDiscovery.codec, InstructionDiscovery.render),
+  "core/cwd-instructions": decodeWith(SessionCwdInstructions.codec, SessionCwdInstructions.render),
+  "core/date": (v) => (typeof v === "string" ? InstructionBuiltIns.renderDate(v) : undefined),
+  "core/environment": (v) => (typeof v === "string" ? InstructionBuiltIns.renderEnvironment(v) : undefined),
+  "core/agent": (v) => Option.getOrUndefined(Option.map(decodeAgent(v), AgentInstructions.render)) ?? (typeof v === "string" ? v : undefined),
+}
+
+interface CapturedSlice {
+  readonly wire: string
+  readonly label: string
+  readonly source: string
+  readonly category: BucketID
+  readonly chars: number
+  readonly hash: string
+  readonly ref: ItemRef
+}
+
+interface CapturedRequest {
+  readonly model: Model.Ref
+  readonly compactionID: SessionMessage.ID | undefined
+  readonly system: ReadonlyArray<CapturedSlice>
+  readonly systemChars: number
+  readonly systemTokens: number
+  readonly tools: ReadonlyArray<{ readonly label: string; readonly source: string; readonly chars: number; readonly hash: string }>
+  readonly toolChars: number
+  readonly toolsJsonHash: string
+  readonly extraMessageCount: number
+  readonly extraMessageTokens: number
+}
+
+interface DetailedSlice {
   readonly wire: string
   readonly label: string
   readonly source: string
@@ -45,7 +87,7 @@ export type DetailedSystemSlice = {
   readonly text?: string
 }
 
-export type DetailedPrompt = {
+export interface DetailedPrompt {
   readonly available: boolean
   readonly source: PromptSource
   readonly systemChars: number
@@ -53,521 +95,280 @@ export type DetailedPrompt = {
   readonly toolChars: number
   readonly toolTokens: number
   readonly toolCount: number
-  readonly system: ReadonlyArray<DetailedSystemSlice>
+  readonly extraMessageCount?: number
+  readonly extraMessageTokens?: number
+  readonly system: ReadonlyArray<DetailedSlice>
   readonly tools: ReadonlyArray<PromptPart>
   readonly toolsJson?: string
+  readonly rawValues: Readonly<Record<string, Schema.Json>>
 }
 
-export function instructionSourceRank(source: string) {
-  if (source === "core/agent") return INSTRUCTION_SOURCE_ORDER.length + 1
-  const idx = INSTRUCTION_SOURCE_ORDER.indexOf(source)
-  return idx >= 0 ? idx : INSTRUCTION_SOURCE_ORDER.length
-}
+const blobStore = new Map<string, string>()
+const sessionStore = new Map<string, CapturedRequest>()
 
-export function compareInstructionKeys(a: string, b: string) {
-  const diff = instructionSourceRank(a) - instructionSourceRank(b)
-  return diff !== 0 ? diff : a.localeCompare(b)
-}
-
-export function isGlobalAgentsPath(rawPath: string, home: string) {
-  const normalized = rawPath.replace(/\\/g, "/").toLowerCase()
-  if (normalized.includes("/temp/") || normalized.includes("/worktrees/")) return false
-  if (
-    normalized.includes("/.config/opencode/") ||
-    normalized.includes("/.claude/") ||
-    normalized.includes("/.opencode/agents") ||
-    normalized.includes("/appdata/roaming/opencode/") ||
-    normalized.includes("/appdata/roaming/rune-opencode/")
-  ) {
-    return true
+function lruSet<K, V>(map: Map<K, V>, key: K, value: V, limit: number) {
+  if (map.has(key)) map.delete(key)
+  else if (map.size >= limit) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
   }
-  const normalizedHome = home.replace(/\\/g, "/").toLowerCase()
-  return normalizedHome.length > 0 && normalized.startsWith(`${normalizedHome}/.`)
+  map.set(key, value)
 }
 
-export function shortPath(raw: string) {
-  if (!raw) return ""
-  const parts = raw.replace(/\\/g, "/").split("/").filter(Boolean)
-  return parts.length >= 2 ? parts.slice(-2).join("/") : raw
+function intern(text: string): string {
+  const hash = createHash("sha256").update(text).digest("hex")
+  lruSet(blobStore, hash, text, MAX_BLOBS)
+  return hash
 }
 
-export function estimatePromptTokens(chars: number) {
-  return chars > 0 ? Math.round(chars / 3.5) : 0
+const serializeTool = (tool: ToolEntry | { name: string; description: string; inputSchema: unknown; outputSchema?: unknown }) =>
+  "type" in tool && tool.type === "namespace"
+    ? JSON.stringify({ name: tool.name, description: tool.description, tools: tool.tools })
+    : JSON.stringify({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema, ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }) })
+
+const pluginLabel = (text: string, idx: number) => {
+  const first = text.split(/\r?\n/).find((l) => l.trim().length > 0)?.replace(/^#+\s*/, "").trim() ?? ""
+  return first ? snippet(first, 40) : `Plugin system prompt #${idx}`
 }
 
-export function labelForInstructionSource(key: string) {
-  if (key === "core/codemode") return "Code Mode catalog"
-  if (key === "core/codemode-agents") return "agent()/llm() guide"
-  if (key === "core/mcp-guidance") return "MCP server instructions"
-  if (key === "core/reference-guidance") return "project references"
-  if (key === "core/skill-guidance") return "skills index"
-  if (key === "core/machines/v2" || key === "core/machines") return "machines guidance"
-  if (key === "core/instructions") return "AGENTS.md instructions"
-  if (key === "core/cwd-instructions") return "cwd AGENTS.md instructions"
-  if (key === "core/date") return "current date"
-  if (key === "core/environment") return "environment"
-  if (key === "core/agent") return "agent instructions"
-  if (key.startsWith("api/")) return `entry: ${key.slice(4)}`
-  return key.replace(/^core\//, "")
-}
+/** Captures the exact post-hook request dispatched to the provider (content-addressed in memory, Option 2b). */
+export function recordDispatchedRequest(input: {
+  readonly sessionID: SessionSchema.ID
+  readonly model: Model.Ref
+  readonly agentID: Agent.ID
+  readonly agentHasSystem: boolean
+  readonly compactionID: SessionMessage.ID | undefined
+  readonly preSystem: ReadonlyArray<SystemPart>
+  readonly initial: ReadonlyArray<Instructions.Rendered>
+  readonly toolNames: string[]
+  readonly preMessages: ReadonlyArray<{ readonly id?: string }>
+  readonly request: LLMRequest
+}) {
+  const basePre = input.preSystem[0]?.text ?? ""
+  const baseOpt = input.agentHasSystem ? basePre : OptimizePlugin.apply(basePre, input.model.id, input.toolNames)
+  const joinedInitial = Instructions.join(input.initial)
+  const system: CapturedSlice[] = []
+  let systemChars = 0
+  let systemTokens = 0
+  let pluginIdx = 0
 
-export function categoryForInstructionSource(key: string): BucketID {
-  if (key === "core/codemode" || key === "core/codemode-agents") return "cm_catalog"
-  if (key === "core/mcp-guidance") return "mcp"
-  if (key === "core/skill-guidance") return "skills"
-  if (key === "core/instructions" || key === "core/cwd-instructions") return "agents_local"
-  return "baseline"
-}
-
-function refForInstructionSource(key: string): ItemRef {
-  if (key === "core/codemode" || key === "core/codemode-agents") {
-    return { kind: "instruction_codemode", source: key }
+  const add = (wire: string, label: string, source: string, category: BucketID, text: string, ref: ItemRef) => {
+    if (text) system.push({ wire, label, source, category, chars: text.length, hash: intern(text), ref })
   }
-  if (key === "core/mcp-guidance") return { kind: "instruction_mcp", source: key }
-  if (key === "core/skill-guidance") return { kind: "instruction_skill", source: key }
-  if (key === "core/reference-guidance") return { kind: "instruction_reference", source: key }
-  if (key === "core/instructions" || key === "core/cwd-instructions") {
-    return { kind: "instruction_agent", source: key }
+  const addInitial = (wireIdx: number) => {
+    for (const part of input.initial) {
+      if (!part.text) continue
+      const meta = describeSource(part.key)
+      add(`system[${wireIdx}] · ${part.key}`, meta.label, part.key, meta.cat, part.text, meta.ref)
+    }
   }
-  if (key.startsWith("api/")) return { kind: "instruction", source: key, name: key.slice(4) }
-  return { kind: "instruction", source: key }
-}
 
-export const loadInstructionBlobs = Effect.fnUntraced(function* (
-  db: DatabaseService,
-  hashes: ReadonlyArray<typeof InstructionBlobTable.$inferSelect.hash>,
-) {
-  const unique = [...new Set(hashes)]
-  if (unique.length === 0) return new Map<string, Schema.Json | null>()
-  const batches = Array.from({ length: Math.ceil(unique.length / BLOB_BATCH_SIZE) }, (_, index) =>
-    unique.slice(index * BLOB_BATCH_SIZE, (index + 1) * BLOB_BATCH_SIZE),
+  input.request.system.forEach(({ text }, i) => {
+    if (!text) return
+    systemChars += text.length
+    systemTokens += estimateTokens(text.length)
+    if (joinedInitial && text === joinedInitial) return addInitial(i)
+    if (joinedInitial && text.includes(joinedInitial)) {
+      const at = text.indexOf(joinedInitial)
+      const before = text.slice(0, at).trim()
+      const after = text.slice(at + joinedInitial.length).trim()
+      if (before) add(`system[${i}]`, pluginLabel(before, ++pluginIdx), "plugin/system", "baseline", before, { kind: "system_base", source: "plugin/system" })
+      addInitial(i)
+      if (after) add(`system[${i}]`, pluginLabel(after, ++pluginIdx), "plugin/system", "baseline", after, { kind: "system_base", source: "plugin/system" })
+      return
+    }
+    if (i === 0) {
+      const same = text === basePre
+      const opt = !same && text === baseOpt
+      const source = same ? (input.agentHasSystem ? `agent/${input.agentID}` : "core/system") : opt ? "core/system-model" : "plugin/system"
+      const label = same
+        ? input.agentHasSystem ? `Agent prompt: ${input.agentID}` : "Base harness prompt"
+        : opt ? `Model system prompt (${input.model.id})` : text.startsWith(baseOpt) || text.startsWith(basePre) ? "System prompt (+plugin)" : "Plugin system prompt"
+      return add("system[0]", label, source, "baseline", text, { kind: "system_base", source })
+    }
+    if (text.startsWith("# Your Model\n")) return add(`system[${i}]`, "Model identity", "plugin/identity", "baseline", text, { kind: "system_base", source: "plugin/identity" })
+    add(`system[${i}]`, pluginLabel(text, ++pluginIdx), "plugin/system", "baseline", text, { kind: "system_base", source: "plugin/system" })
+  })
+
+  const payloads: string[] = []
+  const tools = input.request.tools.map((t) => {
+    const payload = serializeTool(t)
+    payloads.push(payload)
+    return { label: t.name, source: `tool/${t.name}`, chars: payload.length, hash: intern(payload) }
+  })
+  const extraMessageCount = input.request.messages.length - input.preMessages.length
+  let extraMessageTokens = 0
+  if (extraMessageCount > 0) {
+    const preIDs = new Set(input.preMessages.flatMap((m) => (m.id ? [m.id] : [])))
+    for (const msg of input.request.messages.filter((m) => !m.id || !preIDs.has(m.id)).slice(-extraMessageCount)) {
+      for (const part of msg.content) extraMessageTokens += SessionCompaction.estimatePart(part)
+    }
+  }
+  lruSet(
+    sessionStore,
+    input.sessionID,
+    { model: input.model, compactionID: input.compactionID, system, systemChars, systemTokens, tools, toolChars: tools.reduce((s, t) => s + t.chars, 0), toolsJsonHash: payloads.length ? intern(`[${payloads.join(",")}]`) : "", extraMessageCount, extraMessageTokens },
+    MAX_SESSIONS,
   )
-  const rows = (yield* Effect.forEach(
-    batches,
-    (batch) =>
-      db
-        .select({ hash: InstructionBlobTable.hash, value: InstructionBlobTable.value })
-        .from(InstructionBlobTable)
-        .where(inArray(InstructionBlobTable.hash, batch))
-        .all()
-        .pipe(Effect.orDie),
-    { concurrency: 4 },
-  )).flat()
-  return new Map<string, Schema.Json | null>(rows.map((row) => [row.hash, row.value]))
-})
-
-export function toPromptSummary(detailed: DetailedPrompt): Prompt {
-  return {
-    available: detailed.available,
-    source: detailed.source,
-    systemChars: detailed.systemChars,
-    systemTokens: detailed.systemTokens,
-    toolChars: detailed.toolChars,
-    toolTokens: detailed.toolTokens,
-    toolCount: detailed.toolCount,
-    system: detailed.system.map((part) => ({
-      label: part.label,
-      source: part.source,
-      chars: part.chars,
-      tokens: part.tokens,
-      ...(part.text === undefined ? {} : { text: part.text }),
-    })),
-    tools: detailed.tools,
-  }
 }
 
-export const resolveDetailedPrompt = Effect.fnUntraced(function* (
-  db: DatabaseService,
-  sessionID: SessionSchema.ID,
-  targetLocation: { readonly directory: string; readonly workspaceID: string | undefined },
-  includeText: boolean,
-  home: string,
-  preloaded?: {
-    readonly initialValues: Readonly<Record<string, string>> | undefined
-    readonly blobs: ReadonlyMap<string, Schema.Json | null>
-  },
-): Effect.fn.Return<DetailedPrompt> {
-  const sessionContext = Option.getOrUndefined(yield* Effect.serviceOption(SessionContext.Service))
-  const location = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
-  const canUseLive =
-    sessionContext !== undefined &&
-    location !== undefined &&
-    location.directory === targetLocation.directory &&
-    location.workspaceID === targetLocation.workspaceID
-
-  // Mirrors SessionModelRequest.baseTranscript without triggering session.context plugin hooks (which have side effects).
-  const selection = canUseLive
-    ? yield* sessionContext.select(sessionID).pipe(Effect.orElseSucceed(() => undefined))
-    : undefined
-
-  let storedValues: Readonly<Record<string, string>> | undefined
-  let blobs: ReadonlyMap<string, Schema.Json | null>
-  if (preloaded) {
-    storedValues = preloaded.initialValues
-    blobs = preloaded.blobs
-  } else {
-    const row = yield* db
-      .select({ initialValues: InstructionStateTable.initial_values })
-      .from(InstructionStateTable)
-      .where(eq(InstructionStateTable.session_id, sessionID))
-      .get()
-      .pipe(Effect.orDie)
-    const rowValues = row?.initialValues
-    storedValues = rowValues
-    blobs = rowValues
-      ? yield* loadInstructionBlobs(db, Object.values(rowValues))
-      : new Map<string, Schema.Json | null>()
-  }
-
-  if (!selection) {
-    return buildColdPrompt(storedValues, blobs, includeText, home)
-  }
-
-  let rawValues: Record<string, Schema.Json> = {}
-  let initial: ReadonlyArray<Instructions.Rendered> = []
-  if (storedValues) {
-    for (const [key, hash] of Object.entries(storedValues)) {
-      const blob = blobs.get(hash)
-      if (blob !== undefined) rawValues[key] = blob
-    }
-    initial = Instructions.renderInitial(selection.instructions, rawValues)
-  } else {
-    const observed = yield* Instructions.read(selection.instructions)
-    const admission = yield* Instructions.diff(observed).pipe(Effect.orElseSucceed(() => undefined))
-    if (admission) {
-      const values: Record<string, Schema.Json> = {}
-      for (const [key, hash] of Object.entries(admission.delta)) {
-        if (typeof hash === "string" && Object.hasOwn(admission.blobs, hash)) {
-          const blob = admission.blobs[hash]
-          if (blob !== undefined) values[key] = blob
-        }
-      }
-      rawValues = values
-      initial = Instructions.renderInitial(selection.instructions, values)
-    }
-  }
-
-  const baseSystemText = selection.agent.info.system
-    ? selection.agent.info.system
-    : SessionSystemPrompt.make(selection.tools.definitions.map((tool) => tool.name))
-  const baseSource = selection.agent.info.system ? `agent/${selection.agent.id}` : "core/system"
-
-  const system: DetailedSystemSlice[] = []
-  if (baseSystemText.length > 0) {
-    system.push({
-      wire: "system[0]",
-      label: selection.agent.info.system ? `Agent prompt: ${selection.agent.id}` : "Base harness prompt",
-      source: baseSource,
-      category: "baseline",
-      chars: baseSystemText.length,
-      tokens: estimatePromptTokens(baseSystemText.length),
-      ref: { kind: "system_base", source: baseSource },
-      ...(includeText ? { text: baseSystemText } : {}),
-    })
-  }
-
-  let sectionCount = 0
-  let sectionChars = 0
-  for (const part of initial) {
-    if (part.text.length === 0) continue
-    sectionCount += 1
-    sectionChars += part.text.length
-    if (part.key === "core/instructions" || part.key === "core/cwd-instructions") {
-      const split = buildInstructionFileSlices(part.key, rawValues[part.key], includeText, home)
-      if (split.length > 0) {
-        system.push(...split)
-        continue
-      }
-    }
-    system.push({
-      wire: `system[1] · ${part.key}`,
-      label: labelForInstructionSource(part.key),
-      source: part.key,
-      category: categoryForInstructionSource(part.key),
-      chars: part.text.length,
-      tokens: estimatePromptTokens(part.text.length),
-      ref: refForInstructionSource(part.key),
-      ...(includeText ? { text: part.text } : {}),
-    })
-  }
-
-  const joinedInstructionsChars = sectionCount > 0 ? sectionChars + (sectionCount - 1) * 2 : 0
-  const systemChars = baseSystemText.length + joinedInstructionsChars
-  const systemTokens = estimatePromptTokens(baseSystemText.length) + estimatePromptTokens(joinedInstructionsChars)
-
-  const tools: PromptPart[] = []
-  const rawDefs: Array<Record<string, unknown>> = []
-  let toolChars = 0
-  for (const tool of selection.tools.definitions) {
-    const def = {
-      name: tool.name,
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-      ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
-    }
-    const payload = JSON.stringify(def)
-    const chars = payload.length
-    toolChars += chars
-    tools.push({
-      label: tool.name,
-      source: `tool/${tool.name}`,
-      chars,
-      tokens: estimatePromptTokens(chars),
-      ...(includeText ? { text: payload } : {}),
-    })
-    if (includeText) rawDefs.push(def)
-  }
-
-  return {
-    available: true,
-    source: "live",
-    systemChars,
-    systemTokens,
-    toolChars,
-    toolTokens: estimatePromptTokens(toolChars),
-    toolCount: tools.length,
-    system,
-    tools,
-    ...(includeText && rawDefs.length > 0 ? { toolsJson: JSON.stringify(rawDefs, null, 2) } : {}),
-  }
-})
-
-/** Reconstructs system[0] + system[1] slices from persisted instruction_state blobs when the instance is cold. */
-function buildColdPrompt(
-  initialValues: Readonly<Record<string, string>> | undefined,
-  blobs: ReadonlyMap<string, Schema.Json | null>,
-  includeText: boolean,
-  home: string,
-): DetailedPrompt {
-  const baseSystem = SessionSystemPrompt.make([])
-  const system: DetailedSystemSlice[] = [
-    {
-      wire: "system[0]",
-      label: "Base harness prompt",
-      source: "core/system",
-      category: "baseline",
-      chars: baseSystem.length,
-      tokens: estimatePromptTokens(baseSystem.length),
-      meta: "default fallback",
-      ref: { kind: "system_base", source: "core/system" },
-      ...(includeText ? { text: baseSystem } : {}),
-    },
-  ]
-
-  let sectionCount = 0
-  let sectionChars = 0
-  if (initialValues) {
-    const keys = Object.keys(initialValues).toSorted(compareInstructionKeys)
-    for (const key of keys) {
-      const hash = initialValues[key]
-      if (typeof hash !== "string") continue
-      const value = blobs.get(hash)
-      if (value === undefined) continue
-
-      if (key === "core/instructions" || key === "core/cwd-instructions") {
-        const split = buildInstructionFileSlices(key, value, includeText, home)
-        if (split.length > 0) {
-          sectionCount += 1
-          sectionChars += split.reduce((sum, slice) => sum + slice.chars, 0) + (split.length - 1) * 2
-          system.push(...split)
-        }
-        continue
-      }
-
-      const rendered = renderColdSource(key, value)
-      if (!rendered) continue
-      sectionCount += 1
-      sectionChars += rendered.length
-      system.push({
-        wire: `system[1] · ${key}`,
-        label: labelForInstructionSource(key),
-        source: key,
-        category: categoryForInstructionSource(key),
-        chars: rendered.length,
-        tokens: estimatePromptTokens(rendered.length),
-        ref: refForInstructionSource(key),
-        ...(includeText ? { text: rendered } : {}),
-      })
-    }
-  }
-
-  const joinedInstructionsChars = sectionCount > 0 ? sectionChars + (sectionCount - 1) * 2 : 0
-  const systemChars = baseSystem.length + joinedInstructionsChars
-  const systemTokens = estimatePromptTokens(baseSystem.length) + estimatePromptTokens(joinedInstructionsChars)
-
-  return {
-    available: false,
-    source: "estimated",
-    systemChars,
-    systemTokens,
-    toolChars: 0,
-    toolTokens: 0,
-    toolCount: 0,
-    system,
-    tools: [],
-  }
-}
-
-function buildInstructionFileSlices(
+function expandInstructionFile(
+  wire: string,
   key: string,
   value: Schema.Json | undefined,
   includeText: boolean,
-  home: string,
-): ReadonlyArray<DetailedSystemSlice> {
-  if (value === undefined || value === null) return []
-  const rawList = Array.isArray(value) ? value : isRecord(value) ? [value] : []
-  const slices: DetailedSystemSlice[] = []
-  rawList.forEach((item, index) => {
-    if (!isRecord(item)) return
-    const filePath = typeof item.path === "string" ? item.path : ""
-    const content = typeof item.content === "string" ? item.content : ""
-    if (!filePath && !content) return
-    const rendered = `Instructions from: ${filePath}\n${content}`
-    const isGlobal = isGlobalAgentsPath(filePath, home)
-    slices.push({
-      wire: `system[1] · ${key}[${index}]`,
-      label: shortPath(filePath) || "AGENTS.md",
-      source: key,
-      category: isGlobal ? "agents_global" : "agents_local",
-      chars: rendered.length,
-      tokens: estimatePromptTokens(rendered.length),
-      meta: isGlobal ? "global" : "dir-scoped",
-      ref: { kind: "instruction_agent", source: key, index, name: filePath || "AGENTS.md" },
-      ...(includeText ? { text: rendered } : {}),
-    })
+  paths: GlobalPaths,
+): DetailedSlice[] {
+  if (value === undefined || (key !== "core/instructions" && key !== "core/cwd-instructions")) return []
+  const files = key === "core/cwd-instructions" ? Option.getOrUndefined(Option.map(decodeCwd(value), (v) => (Array.isArray(v) ? v : [v]))) : Option.getOrUndefined(decodeDiscovery(value))
+  if (!files?.length) return []
+  return files.map((file, index) => {
+    const text = InstructionDiscovery.render([file])
+    const global = isGlobalAgentsPath(file.path, paths)
+    return { wire, label: shortPath(file.path) || "AGENTS.md", source: key, category: global ? "agents_global" : "agents_local", chars: text.length, tokens: estimateTokens(text.length), meta: global ? "global" : "dir-scoped", ref: { kind: "instruction_agent", source: key, index, name: file.path }, ...(includeText ? { text } : {}) }
   })
-  return slices
 }
 
-function renderColdSource(key: string, value: Schema.Json): string | undefined {
-  if (key.startsWith("api/")) {
-    const entryKey = key.slice(4)
-    const body = typeof value === "string" ? value : JSON.stringify(value, null, 2)
-    return `<context key="${entryKey}">\n${body}\n</context>`
-  }
-  if (value === null) return undefined
+export const toPromptSummary = (d: DetailedPrompt): Prompt => ({
+  available: d.available,
+  source: d.source,
+  systemChars: d.systemChars,
+  systemTokens: d.systemTokens,
+  toolChars: d.toolChars,
+  toolTokens: d.toolTokens,
+  toolCount: d.toolCount,
+  ...(d.extraMessageCount ? { extraMessageCount: d.extraMessageCount } : {}),
+  ...(d.extraMessageTokens ? { extraMessageTokens: d.extraMessageTokens } : {}),
+  system: d.system.map(({ label, source, chars, tokens, text }) => ({ label, source, chars, tokens, ...(text === undefined ? {} : { text }) })),
+  tools: d.tools,
+})
 
-  if (key === "core/codemode") {
-    const decoded = Option.getOrUndefined(decodeCodeModeSummary(value))
-    if (decoded) return CodeModeInstructions.render(decoded)
-    return renderLegacyCodeMode(value)
+const sourceRank = (key: string) => {
+  if (key === "core/agent") return SessionContext.INSTRUCTION_SOURCE_ORDER.length + 1
+  const idx = SessionContext.INSTRUCTION_SOURCE_ORDER.indexOf(key)
+  return idx >= 0 ? idx : SessionContext.INSTRUCTION_SOURCE_ORDER.length
+}
+
+/** Resolves prompt parts via precedence: `captured` (post-hook) -> `live` -> `estimated` (cold SQLite). */
+export const resolvePrompt = Effect.fnUntraced(function* (input: {
+  readonly sessionID: SessionSchema.ID
+  readonly model: Model.Ref | undefined
+  readonly compactionID: SessionMessage.ID | undefined
+  readonly targetLocation: { readonly directory: string; readonly workspaceID: string | undefined }
+  readonly rawValues: Readonly<Record<string, Schema.Json>>
+  readonly includeText: boolean
+  readonly paths: GlobalPaths
+}): Effect.fn.Return<DetailedPrompt> {
+  const { sessionID, model, compactionID, targetLocation, rawValues, includeText, paths } = input
+
+  const cap = sessionStore.get(sessionID)
+  if (
+    cap &&
+    cap.compactionID === compactionID &&
+    (!model || (cap.model.providerID === model.providerID && cap.model.id === model.id)) &&
+    (!includeText || (cap.system.every((s) => blobStore.has(s.hash)) && cap.tools.every((t) => blobStore.has(t.hash)) && (!cap.toolsJsonHash || blobStore.has(cap.toolsJsonHash))))
+  ) {
+    const system = cap.system.flatMap((s) => {
+      const split = expandInstructionFile(s.wire, s.source, rawValues[s.source], includeText, paths)
+      return split.length ? split : [{ wire: s.wire, label: s.label, source: s.source, category: s.category, chars: s.chars, tokens: estimateTokens(s.chars), ref: s.ref, ...(includeText ? { text: blobStore.get(s.hash) } : {}) }]
+    })
+    const tools = cap.tools.map((t) => ({ label: t.label, source: t.source, chars: t.chars, tokens: estimateTokens(t.chars), ...(includeText ? { text: blobStore.get(t.hash) } : {}) }))
+    return {
+      available: true,
+      source: "captured",
+      systemChars: cap.systemChars,
+      systemTokens: cap.systemTokens,
+      toolChars: cap.toolChars,
+      toolTokens: estimateTokens(cap.toolChars),
+      toolCount: tools.length,
+      ...(cap.extraMessageCount ? { extraMessageCount: cap.extraMessageCount } : {}),
+      ...(cap.extraMessageTokens ? { extraMessageTokens: cap.extraMessageTokens } : {}),
+      system,
+      tools,
+      ...(includeText && cap.toolsJsonHash ? { toolsJson: blobStore.get(cap.toolsJsonHash) } : {}),
+      rawValues,
+    }
   }
-  if (key === "core/codemode-agents") {
-    return typeof value === "string" && value.length > 0 ? value : undefined
-  }
-  if (key === "core/mcp-guidance" && Array.isArray(value)) {
-    const entries = value.flatMap((item) => {
-      if (!isRecord(item)) return []
-      const server = typeof item.server === "string" ? item.server : ""
-      const instructions = typeof item.instructions === "string" ? item.instructions : ""
-      const lines = [`  <server name="${server}">`]
-      if (item.codemode !== false) {
-        lines.push(
-          `    Use tools from this server through \`execute\` under \`tools[${JSON.stringify(McpTool.namespace(server))}]\`.`,
-        )
+
+  const catalog = Option.getOrUndefined(yield* Effect.serviceOption(Model.Service))
+  const modelName = (model && catalog ? (yield* catalog.get(model.providerID, model.id))?.name : undefined) ?? model?.id
+  const sc = Option.getOrUndefined(yield* Effect.serviceOption(SessionContext.Service))
+  const loc = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
+  const selection =
+    sc && loc && loc.directory === targetLocation.directory && loc.workspaceID === targetLocation.workspaceID
+      ? yield* sc.select(sessionID).pipe(Effect.orElseSucceed(() => undefined))
+      : undefined
+
+  let values = rawValues
+  let initial: ReadonlyArray<Instructions.Rendered> = []
+  if (selection) {
+    if (!Object.keys(values).length) {
+      const admission = yield* Instructions.read(selection.instructions).pipe(Effect.flatMap(Instructions.diff), Effect.orElseSucceed(() => undefined))
+      if (admission) {
+        values = Object.fromEntries(Object.entries(admission.delta).flatMap(([k, h]) => (h !== "removed" && Object.hasOwn(admission.blobs, h) ? [[k, admission.blobs[h]!]] : [])))
       }
-      lines.push(...instructions.split("\n").map((line) => `    ${line}`), "  </server>")
-      return lines
-    })
-    return entries.length === 0 ? undefined : ["<mcp_instructions>", ...entries, "</mcp_instructions>"].join("\n")
-  }
-  if (key === "core/reference-guidance" && Array.isArray(value)) {
-    const entries = value.flatMap((item) => {
-      if (!isRecord(item)) return []
-      const name = typeof item.name === "string" ? item.name : ""
-      const refPath = typeof item.path === "string" ? item.path : ""
-      const description = typeof item.description === "string" ? item.description : undefined
-      return [
-        "  <reference>",
-        `    <name>${name}</name>`,
-        `    <path>${refPath}</path>`,
-        ...(description === undefined ? [] : [`    <description>${description}</description>`]),
-        "  </reference>",
-      ]
-    })
-    if (entries.length === 0) return undefined
-    return [
-      "Project references provide additional directories that can be accessed when relevant.",
-      "<available_references>",
-      ...entries,
-      "</available_references>",
-    ].join("\n")
-  }
-  if (key === "core/skill-guidance" && Array.isArray(value)) {
-    const entries = value.flatMap((item) => {
-      if (!isRecord(item)) return []
-      const id = typeof item.id === "string" ? item.id : ""
-      const name = typeof item.name === "string" ? item.name : ""
-      const description = typeof item.description === "string" ? item.description : ""
-      return [
-        "  <skill>",
-        `    <id>${id}</id>`,
-        `    <name>${name}</name>`,
-        `    <description>${description}</description>`,
-        "  </skill>",
-      ]
-    })
-    return [
-      "Skills provide specialized instructions and workflows for specific tasks.",
-      "Use the skill tool to load a skill when a task matches its description.",
-      "The user may also invoke a skill directly. When that happens, its instructions appear in the conversation as a <skill_content> block, the same shape the skill tool returns. A skill that is already present this way does not need to be invoked again.",
-      ...(entries.length === 0
-        ? ["No skills are currently available."]
-        : ["<available_skills>", ...entries, "</available_skills>"]),
-    ].join("\n")
-  }
-  if (key === "core/machines/v2" && Array.isArray(value)) {
-    const usable: string[] = []
-    const blocked: string[] = []
-    for (const item of value) {
-      if (!isRecord(item) || typeof item.name !== "string") continue
-      if (item.availability === "needs-you") blocked.push(item.name)
-      else usable.push(item.name)
     }
-    const lines = [
-      ...(usable.length === 0
-        ? []
-        : [
-            `Other machines are available: ${usable.join(", ")}.`,
-            `Name one in a path, as in ${usable[0]}:/work/file, for the read, write, edit and patch tools, and as the shell tool's workdir to run a command there. Only these listed machines can be named in paths; use the shell tool (such as ssh) for any other host. A machine path is absolute or starts with ~/ for that machine's home. grep and glob cannot search another machine; run a search command there with the shell tool instead. A machine may be offline; the tool says so when it is.`,
-          ]),
-      ...(blocked.length === 0
-        ? []
-        : [`These machines can't be used until someone acts on that machine or this server: ${blocked.join(", ")}.`]),
-    ]
-    return lines.length === 0 ? undefined : lines.join("\n")
+    initial = Instructions.renderInitial(selection.instructions, values)
+  } else {
+    initial = Object.keys(values)
+      .toSorted((a, b) => sourceRank(a) - sourceRank(b) || a.localeCompare(b))
+      .flatMap((key) => {
+        const val = values[key]!
+        const text = key.startsWith("api/") ? InstructionEntry.renderBlock(key.slice(4), val) : COLD_RENDERERS[key] ? COLD_RENDERERS[key]!(val) : typeof val === "string" ? val : JSON.stringify(val, null, 2)
+        return text ? [{ key: Instructions.Key.make(key), text }] : []
+      })
   }
-  if (key === "core/date" && typeof value === "string") {
-    return `Today's date: ${value}`
-  }
-  if (key === "core/environment" && typeof value === "string") {
-    return `Here is some useful information about the environment you are running in:\n${value}`
-  }
-  if (key === "core/agent") {
-    if (isRecord(value) && typeof value.active === "string" && value.active.length > 0) return value.active
-    return typeof value === "string" && value.length > 0 ? value : undefined
-  }
-  return typeof value === "string" && value.length > 0 ? value : undefined
-}
 
-function renderLegacyCodeMode(value: Schema.Json): string | undefined {
-  if (!isRecord(value) || !Array.isArray(value.namespaces)) return undefined
-  const lines: string[] = ["# Code Mode", "", "## Code Mode tools (call only inside `execute`)", ""]
-  for (const namespace of value.namespaces) {
-    if (!isRecord(namespace)) continue
-    const name = typeof namespace.name === "string" ? namespace.name : ""
-    const description = typeof namespace.description === "string" ? namespace.description : ""
-    const total = Array.isArray(namespace.tools)
-      ? namespace.tools.length
-      : typeof namespace.count === "number"
-        ? Math.max(0, Math.round(namespace.count))
-        : 0
-    const entries = Array.isArray(namespace.entries) ? namespace.entries : []
-    const shown = entries.length === 0 ? "none shown" : `${entries.length} shown`
-    lines.push(`- ${name} (${total} tools, ${shown})${description ? ` // ${description}` : ""}`)
-    for (const entry of entries) {
-      if (isRecord(entry) && typeof entry.line === "string") lines.push(entry.line)
+  const toolNames = selection ? selection.tools.definitions.map((t) => t.name) : DEFAULT_COLD_TOOLS
+  const rawBase = selection?.agent.info.system ?? SessionSystemPrompt.make(toolNames)
+  const baseText = selection?.agent.info.system || !model ? rawBase : OptimizePlugin.apply(rawBase, model.id, toolNames)
+  const baseSource = selection?.agent.info.system ? `agent/${selection.agent.id}` : baseText !== rawBase ? "core/system-model" : "core/system"
+  const baseLabel = selection?.agent.info.system ? `Agent prompt: ${selection.agent.id}` : baseText !== rawBase && model ? `Model system prompt (${model.id})` : "Base harness prompt"
+  const system: DetailedSlice[] = []
+  let systemChars = 0
+  let systemTokens = 0
+
+  if (baseText) {
+    systemChars += baseText.length
+    systemTokens += estimateTokens(baseText.length)
+    system.push({ wire: "system[0]", label: baseLabel, source: baseSource, category: "baseline", chars: baseText.length, tokens: estimateTokens(baseText.length), ref: { kind: "system_base", source: baseSource }, ...(includeText ? { text: baseText } : {}) })
+  }
+  if (model && modelName) {
+    const idText = IdentityPlugin.identity({ name: modelName, ref: model })
+    systemChars += idText.length
+    systemTokens += estimateTokens(idText.length)
+    system.push({ wire: "system[1]", label: "Model identity", source: "plugin/identity", category: "baseline", chars: idText.length, tokens: estimateTokens(idText.length), ref: { kind: "system_base", source: "plugin/identity" }, ...(includeText ? { text: idText } : {}) })
+  }
+  const slot = model && modelName ? 2 : 1
+  const nonEmpty = initial.filter((p) => p.text.length > 0)
+  for (const part of nonEmpty) {
+    const wire = `system[${slot}] · ${part.key}`
+    const split = expandInstructionFile(wire, part.key, values[part.key], includeText, paths)
+    if (split.length) system.push(...split)
+    else {
+      const meta = describeSource(part.key)
+      system.push({ wire, label: meta.label, source: part.key, category: meta.cat, chars: part.text.length, tokens: estimateTokens(part.text.length), ref: meta.ref, ...(includeText ? { text: part.text } : {}) })
     }
   }
-  return lines.join("\n")
-}
+  const joinedLen = nonEmpty.length ? nonEmpty.reduce((s, p) => s + p.text.length, 0) + (nonEmpty.length - 1) * 2 : 0
+  const payloads: string[] = []
+  const tools = (selection?.tools.definitions ?? []).map((t) => {
+    const payload = serializeTool(t)
+    payloads.push(payload)
+    return { label: t.name, source: `tool/${t.name}`, chars: payload.length, tokens: estimateTokens(payload.length), ...(includeText ? { text: payload } : {}) }
+  })
+  const toolChars = tools.reduce((s, t) => s + t.chars, 0)
+  return {
+    available: Boolean(selection || nonEmpty.length || baseText),
+    source: selection ? "live" : "estimated",
+    systemChars: systemChars + joinedLen,
+    systemTokens: systemTokens + estimateTokens(joinedLen),
+    toolChars,
+    toolTokens: estimateTokens(toolChars),
+    toolCount: tools.length,
+    system,
+    tools,
+    ...(includeText && payloads.length ? { toolsJson: `[${payloads.join(",")}]` } : {}),
+    rawValues: values,
+  }
+})

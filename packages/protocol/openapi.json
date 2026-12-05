@@ -28840,8 +28840,7 @@
           "baseline",
           "reasoning",
           "chat"
-        ],
-        "description": "Context occupancy bucket identifier (\"compaction\" is Checkpoint; \"notices\" holds runtime session notices)."
+        ]
       },
       "SessionContextUsage.BucketItem": {
         "type": "object",
@@ -29189,6 +29188,16 @@
             "minimum": 0,
             "maximum": 9007199254740991
           },
+          "extraMessageCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "extraMessageTokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
           "system": {
             "type": "array",
             "items": {
@@ -29214,7 +29223,7 @@
           "tools"
         ],
         "additionalProperties": false,
-        "description": "Assembled base system prompt parts and direct tool schema definitions (pre-hook baseTranscript). Verbatim text/JSON is populated when includeText=true."
+        "description": "Assembled system prompt parts and direct tool definitions (post-hook when captured, otherwise live/estimated reconstruction). Verbatim text/JSON is populated when includeText=true."
       },
       "SessionContextUsage.PromptPart": {
         "type": "object",
@@ -29244,7 +29253,7 @@
       },
       "SessionContextUsage.PromptSource": {
         "type": "string",
-        "enum": ["live", "estimated"]
+        "enum": ["captured", "live", "estimated"]
       },
       "SessionContextUsage.RawInfo": {
         "type": "object",

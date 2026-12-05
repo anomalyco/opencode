@@ -146,6 +146,7 @@ export const hydrateInbox = Effect.fnUntraced(function* (db: DatabaseService, ro
 
 /** What a client that fetches bytes itself learns about a blob. */
 export interface Meta {
+  readonly mime: string
   readonly bytes: number
   readonly width: number | null
   readonly height: number | null
@@ -174,7 +175,13 @@ const loadMeta = Effect.fnUntraced(function* (db: DatabaseService, hashes: Reado
   const meta = new Map<string, Meta>()
   for (const batch of DatabaseBatch.batches([...hashes], 1)) {
     const found = yield* db
-      .select({ hash: BlobTable.hash, bytes: BlobTable.bytes, width: BlobTable.width, height: BlobTable.height })
+      .select({
+        hash: BlobTable.hash,
+        mime: BlobTable.mime,
+        bytes: BlobTable.bytes,
+        width: BlobTable.width,
+        height: BlobTable.height,
+      })
       .from(BlobTable)
       .where(
         and(
