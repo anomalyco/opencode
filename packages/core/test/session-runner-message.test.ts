@@ -1173,6 +1173,91 @@ Earlier work
     ])
   })
 
+  test("replays another provider's hosted calls as text, keeping its local calls", () => {
+    const messages = toLLMMessages(
+      [
+        SessionMessage.Assistant.make({
+          id: id("assistant-other-provider"),
+          type: "assistant",
+          agent: build,
+          model: { id: Model.ID.make("gemini-3.8-flash"), providerID: Provider.ID.make("antigravity") },
+          content: [
+            SessionMessage.AssistantText.make({ type: "text", text: "Reading the file." }),
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "hosted-read",
+              name: "read_file",
+              executed: true,
+              native: { itemId: "hosted-read" },
+              state: SessionMessage.ToolStateCompleted.make({
+                status: "completed",
+                input: { path: "README.md" },
+                content: [{ type: "text", text: '{"status":"completed","title":"Read README.md"}' }],
+              }),
+              time: { created, completed: created, ran: created },
+            }),
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "hosted-shell",
+              name: "run_command",
+              executed: true,
+              state: SessionMessage.ToolStateError.make({
+                status: "error",
+                input: { command: "false" },
+                error: { type: "unknown", message: "exit 1" },
+              }),
+              time: { created, completed: created, ran: created },
+            }),
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "local-read",
+              name: "read",
+              executed: false,
+              state: SessionMessage.ToolStateCompleted.make({
+                status: "completed",
+                input: { path: "README.md" },
+                content: [{ type: "text", text: "Hello" }],
+              }),
+              time: { created, completed: created, ran: created },
+            }),
+          ],
+          finish: "stop",
+          time: { created, completed: created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages[0]?.content).toEqual([
+      { type: "text", text: "Reading the file.", providerMetadata: undefined },
+      {
+        type: "text",
+        text: [
+          '<hosted-tool-call provider="antigravity">',
+          '{"name":"read_file","input":{"path":"README.md"},"status":"completed","output":"{\\"status\\":\\"completed\\",\\"title\\":\\"Read README.md\\"}"}',
+          "</hosted-tool-call>",
+        ].join("\n"),
+      },
+      {
+        type: "text",
+        text: [
+          '<hosted-tool-call provider="antigravity">',
+          '{"name":"run_command","input":{"command":"false"},"status":"error","output":"{\\"type\\":\\"unknown\\",\\"message\\":\\"exit 1\\"}"}',
+          "</hosted-tool-call>",
+        ].join("\n"),
+      },
+      {
+        type: "tool-call",
+        id: "local-read",
+        name: "read",
+        input: { path: "README.md" },
+        providerExecuted: false,
+        providerMetadata: undefined,
+      },
+    ])
+    expect(messages).toHaveLength(2)
+  })
+
   test("drops assistant text provider state across model changes, aborts, and provider failures", () => {
     const switched = toLLMMessages(
       [
