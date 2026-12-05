@@ -19,6 +19,8 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Bus } from "@opencode/core/bus"
 import { Location } from "@opencode/core/location"
 import { Machines } from "@opencode/core/machine/machines"
+import { Model } from "@opencode/core/model"
+import { Provider } from "@opencode/core/provider"
 import { Permission } from "@opencode/core/permission"
 import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { PermissionSaved } from "@opencode/core/permission/saved"
@@ -110,6 +112,7 @@ const toggled = Layer.succeed(
 const folders = { missingNow: false }
 const slack = { replies: 0, reads: 0, posts: [] as string[], failing: false, messageIDs: [] as SessionMessage.ID[] }
 let agentRules: Permission.Ruleset = [{ action: "*", resource: "*", effect: "allow" }]
+let availableModels: Model.Info[] = []
 let activationGate: Effect.Effect<void> = Effect.void
 let helperGone = false
 let threadGone = false
@@ -273,6 +276,9 @@ const locations = makeGlobalNode({
                 ),
               ),
             ),
+            Layer.mock(Model.Service, {
+              available: () => Effect.sync(() => availableModels),
+            }),
             Layer.mock(McpTool.Service, { flush: Effect.void }),
             Layer.mock(Plugin.Service, {
               awaitActivation: Effect.suspend(() => activationGate),
@@ -333,6 +339,7 @@ const setup = (directory = enabledDirectory) =>
     slack.posts = []
     slack.failing = false
     agentRules = [{ action: "*", resource: "*", effect: "allow" }]
+    availableModels = []
     activationGate = Effect.void
     helperGone = false
     threadGone = false
@@ -589,6 +596,96 @@ describe("Automation", () => {
         runCount: 2,
         lastOutput: `Started subagent ${children[1]}`,
       })
+    }),
+  )
+
+  it.effect("starts a prompt subagent on the model the automation names", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      const helper = Agent.ID.make("helper")
+      availableModels = [
+        {
+          ...Model.Info.default(Provider.ID.make("test"), Model.ID.make("subagent")),
+          variants: [{ id: Model.VariantID.make("low") }],
+        },
+      ]
+      const automation = yield* automations.create({
+        sessionID,
+        name: "triage",
+        trigger: every("1 minute"),
+        action: { type: "prompt", prompt: "triage the inbox", to: { subagent: helper, model: "test/subagent#low" } },
+      })
+      expect(automation.action).toEqual({
+        type: "prompt",
+        prompt: "triage the inbox",
+        to: { subagent: helper, model: "test/subagent#low" },
+      })
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      const child = Session.ID.make(`ses_${automation.id}_1`)
+      expect(yield* sessions.get(child)).toMatchObject({
+        agent: helper,
+        model: { providerID: "test", id: "subagent", variant: "low" },
+      })
+    }),
+  )
+
+  it.effect("starts a code handoff's child on the model it names", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      availableModels = [Model.Info.default(Provider.ID.make("test"), Model.ID.make("subagent"))]
+      const automation = yield* automations.create({
+        sessionID,
+        name: "triage",
+        trigger: every("1 minute"),
+        action: code(
+          `return { done: true, send: { to: { subagent: "helper", model: "test/subagent" }, prompt: "triage" } }`,
+        ),
+      })
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      const child = Session.ID.make(`ses_${automation.id}_1`)
+      expect(yield* sessions.get(child)).toMatchObject({
+        agent: "helper",
+        model: { providerID: "test", id: "subagent" },
+      })
+      expect(yield* automations.get(automation.id)).toMatchObject({ lastOutput: `Started subagent ${child}` })
+    }),
+  )
+
+  it.effect("keeps inheriting the creating Session's model when a subagent target names none", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      const inherited = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("parent") })
+      yield* sessions.switchModel({ sessionID, model: inherited })
+      const automation = yield* automations.create({
+        sessionID,
+        name: "triage",
+        trigger: every("1 minute"),
+        action: { type: "prompt", prompt: "triage the inbox", to: { subagent: Agent.ID.make("helper") } },
+      })
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      expect(yield* sessions.get(Session.ID.make(`ses_${automation.id}_1`))).toMatchObject({ model: inherited })
+    }),
+  )
+
+  it.effect("rejects an unavailable model when the automation is created", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      expect(
+        yield* Effect.flip(
+          automations.create({
+            sessionID,
+            name: "triage",
+            trigger: every("1 minute"),
+            action: { type: "prompt", prompt: "triage", to: { subagent: "helper", model: "missing/model" } },
+          }),
+        ),
+      ).toMatchObject({ _tag: "Automation.InvalidError", reason: 'Model "missing/model" is not available' })
     }),
   )
 

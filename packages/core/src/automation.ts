@@ -56,6 +56,7 @@ import { Instance } from "./instance/service.js"
 import { LeaderLease } from "./kv/lease.js"
 import { Location } from "./location.js"
 import { LocationServiceMap } from "./location-service-map.js"
+import { Model } from "./model.js"
 import { Permission } from "./permission.js"
 import { Plugin } from "./plugin/service.js"
 import { Project } from "./project.js"
@@ -302,6 +303,31 @@ const layer = Layer.effect(
         return agent
       }).pipe(instances.provide(owner))
 
+    /**
+     * A model a run names as "providerID/modelID" or "providerID/modelID#variant", checked to be an available chat model.
+     */
+    const modelRef = (owner: SessionSchema.Info, input: string) =>
+      Effect.gen(function* () {
+        const ref = yield* Effect.try({
+          try: () => Model.Ref.parse(input),
+          catch: () =>
+            new InvalidError({
+              reason: `Invalid model "${input}". Use "providerID/modelID" or "providerID/modelID#variant".`,
+            }),
+        })
+        const models = yield* Model.Service
+        const available = (yield* models.available()).find(
+          (model) => model.providerID === ref.providerID && model.id === ref.id,
+        )
+        if (available === undefined)
+          return yield* new InvalidError({ reason: `Model "${ref.providerID}/${ref.id}" is not available` })
+        if (ref.variant !== undefined && !available.variants.some((variant) => variant.id === ref.variant))
+          return yield* new InvalidError({
+            reason: `Variant "${ref.variant}" is not available for "${ref.providerID}/${ref.id}"`,
+          })
+        return ref
+      }).pipe(instances.provide(owner))
+
     /** Runs `effect` in the Location of `directory`; fails with DirectoryNotFoundError when the folder is gone. */
     const inDirectory =
       (directory: string) =>
@@ -422,13 +448,14 @@ const layer = Layer.effect(
       if (owner.projectID !== row.project_id)
         return yield* new InvalidError({ reason: "The session that created this automation moved to another project" })
       const agent = yield* subagent(owner, to.subagent)
+      const model = to.model === undefined ? undefined : yield* modelRef(owner, to.model)
       // The id is derived from the run too, so a retry adopts the child it already started instead of leaking one.
       // Like the subagent tool's children it inherits the parent's location and permissions, but it reports to no one.
       const child = yield* sessions.create({
         id: runSessionID(row.id, row.run_count + 1),
         parentID: owner.id,
         agent: agent.id,
-        model: agent.model ?? owner.model,
+        model: model ?? agent.model ?? owner.model,
         title: row.name,
       })
       // Session.create adopts an existing ID, even if its caller requested a different parent or agent.
@@ -1119,6 +1146,7 @@ const layer = Layer.effect(
             if (owner === undefined)
               return yield* new InvalidError({ reason: "A prompt to a subagent needs a session to be its parent" })
             yield* subagent(owner, to.subagent, invocation)
+            if (to.model !== undefined) yield* modelRef(owner, to.model)
           }
           return { type: "prompt" as const, prompt: action.prompt, to }
         }

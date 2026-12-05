@@ -359,6 +359,12 @@ describe("AutomationTools", () => {
           triggerText: "on ci build.changed",
           actionText: `prompt subagent helper: "check"`,
         },
+        {
+          trigger: { type: "every", every: "1 hour" },
+          action: { type: "prompt", prompt: "check", to: { subagent: "helper", model: "test/subagent#low" } },
+          triggerText: "every 1 hour",
+          actionText: `prompt subagent helper on test/subagent#low: "check"`,
+        },
       ] as const
       for (const item of cases) {
         const text = yield* direct(registry, "automation_create", {
