@@ -198,6 +198,23 @@ function TextareaPageCommands() {
       else editor.moveCursorDown()
     }
   }
+  // The first press moves within the line; a press while already at the line boundary moves to the buffer edge,
+  // instead of the buffer cycling to the neighboring line that gotoLineHome/gotoLineEnd do on their own.
+  // The boundary check compares the logical cursor with the line end in display cells: cursorOffset counts cells
+  // while plainText indexes UTF-16 units, so indexing the text with the offset breaks on wide characters.
+  const home = () => {
+    const editor = focusedEditor()
+    if (!editor) return false
+    if (editor.logicalCursor.col === 0) editor.gotoBufferHome()
+    else editor.gotoLineHome()
+  }
+  const end = () => {
+    const editor = focusedEditor()
+    if (!editor) return false
+    const eol = editor.editBuffer.getEOL()
+    if (editor.logicalCursor.col === eol.col && editor.logicalCursor.row === eol.row) editor.gotoBufferEnd()
+    else editor.gotoLineEnd()
+  }
   createLayer(() => ({
     // Global: while the textarea is focused the mode is composer, so a base-mode layer would never match.
     // Priority 1 beats the session layers, which bind the same navigation keys at priority 0.
@@ -207,6 +224,18 @@ function TextareaPageCommands() {
     commands: [
       { id: "input.page.up", title: "Page up", description: "Move up one page in input", run: () => page(-1) },
       { id: "input.page.down", title: "Page down", description: "Move down one page in input", run: () => page(1) },
+      { id: "input.home", title: "Home", description: "Move to start of line, then start of buffer in input", run: home },
+      { id: "input.end", title: "End", description: "Move to end of line, then end of buffer in input", run: end },
+    ],
+    // The base TextareaBindings layer also binds these, but at priority 0 the session layers win, so input
+    // navigation is registered here alongside the page commands.
+    bindings: [
+      "input.home",
+      "input.end",
+      "input.line.home",
+      "input.line.end",
+      "input.buffer.home",
+      "input.buffer.end",
     ],
   }))
   return null

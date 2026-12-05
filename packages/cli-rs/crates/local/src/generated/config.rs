@@ -167,6 +167,8 @@ pub const KEYBIND_NAMES: &[&str] = &[
     "input.move.down",
     "input.page.up",
     "input.page.down",
+    "input.home",
+    "input.end",
     "input.select.left",
     "input.select.right",
     "input.select.up",
