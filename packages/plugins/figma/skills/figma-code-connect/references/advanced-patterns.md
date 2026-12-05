@@ -146,7 +146,7 @@ if (example?.type === "CODE") {
 `instance.getInstanceSwap` and `instance.getString` are the preferred ways to access content when component properties are tied to the values you are looking for. However, if you need to access text node content or instances that are not bound to component properties, there are other methods to get you there:
 
 - `instance.hasCodeConnect()`: Whether or not the instance has code connect on it.
-- `instance.codeConnectId()`: String to identify the connected component, set in code connect docs, usefule in filtering or finding the component via methods below.
+- `instance.codeConnectId()`: String to identify the connected component, set in code connect docs, useful in filtering or finding the component via methods below.
 - `instance.findInstance()`: Only returns a single instance, found by layer name.
 - `instance.findText()`: Only returns a single text node, found by layer name.
 - `instance.findConnectedInstance()`: Can use the `id` of a descendant (defined in the descendant's export) to remove any variability (layer naming, etc) and find a single instance of a specific component. Returns `ErrorHandle` on failure — check `result.type === 'INSTANCE'` before use.
