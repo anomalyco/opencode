@@ -31,6 +31,7 @@ export const Plugin = define({
         item.mode = "primary"
         item.instructions = { selected: selected(directory), unselected }
         item.permissions.push({ action: "question", resource: "*", effect: "allow" })
+        item.permissions.push({ action: "shell", resource: "*", effect: "ask" })
         item.permissions.push({ action: "edit", resource: "*", effect: "deny" })
         item.permissions.push({ action: "edit", resource: path.join(directory, "*"), effect: "allow" })
       })
