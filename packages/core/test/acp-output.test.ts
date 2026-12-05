@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { StreamEvent } from "@opencode/ai/effect"
 import { output } from "../src/session/acp/output.js"
-import type { ToolCallUpdate } from "@agentclientprotocol/sdk"
+import type { ToolCall, ToolCallUpdate } from "@agentclientprotocol/sdk"
 import { antigravityTools } from "../src/plugin/provider/antigravity/tools.js"
 
 const permissionRequest = (tool: ToolCallUpdate, cwd?: string) => antigravityTools.normalize(tool, cwd).permission
@@ -612,5 +612,219 @@ describe("ACP output translation", () => {
     })
     resolveAsk?.(true)
     expect((await pending).outcome).toEqual({ outcome: "cancelled" })
+  })
+
+  test.each([
+    { rawOutput: "Two active subagents", text: "Two active subagents" },
+    {
+      rawOutput: { agents: [{ role: "Spec Reviewer" }] },
+      text: JSON.stringify({ title: "Run manage_subagents", output: { agents: [{ role: "Spec Reviewer" }] } }),
+    },
+  ])("keeps Antigravity raw output when ACP content is blank: $rawOutput", ({ rawOutput, text }) => {
+    const update: ToolCallUpdate = {
+      toolCallId: "list",
+      name: "manage_subagents",
+      title: "Run manage_subagents",
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: "   " } }],
+      rawOutput,
+    }
+    const tool = antigravityTools.normalize(update)
+    expect(antigravityTools.format(tool.name, update, tool.input)).toEqual({ text })
+  })
+
+  test("formats Antigravity subagent and task tools while preserving structured inputs and outputs", () => {
+    const events: StreamEvent[] = []
+    const completed: Array<{ name: string; text: string }> = []
+    const failed: Array<{ name: string; text: string }> = []
+    const turn = output(
+      antigravityTools,
+      (event) => events.push(event),
+      async () => false,
+      () => {},
+      new AbortController().signal,
+      {
+        complete: (_id, name, result) => completed.push({ name, text: result.text }),
+        fail: (_id, name, result) => failed.push({ name, text: result.text }),
+      },
+    )
+
+    const cases: Array<{ start: ToolCall; end: ToolCallUpdate }> = [
+      {
+        start: {
+          toolCallId: "sub-1",
+          name: "invoke_subagent",
+          title: "Run invoke_subagent",
+          status: "in_progress",
+          rawInput: {
+            TypeName: "research",
+            Role: "Standards Reviewer",
+            Prompt: "Review coding standards on this branch.",
+            Model: "inherit",
+            Workspace: "inherit",
+          },
+        },
+        end: { toolCallId: "sub-1", title: "Run invoke_subagent", status: "completed" },
+      },
+      {
+        // Matches by generic title only when name is omitted; empty string rawOutput still uses fallback.
+        start: {
+          toolCallId: "mgmt-1",
+          title: "Run manage_subagents",
+          status: "in_progress",
+          rawInput: { Action: "list" },
+        },
+        end: { toolCallId: "mgmt-1", title: "Run manage_subagents", status: "completed", rawOutput: "" },
+      },
+      {
+        // Preserves structured rawOutput instead of replacing it with fallback text.
+        start: {
+          toolCallId: "mgmt-structured",
+          name: "manage_subagents",
+          title: "Run manage_subagents",
+          status: "in_progress",
+          rawInput: { Action: "list" },
+        },
+        end: {
+          toolCallId: "mgmt-structured",
+          status: "completed",
+          rawOutput: { agents: [{ role: "Spec Reviewer", state: "running" }] },
+        },
+      },
+      {
+        // Empty text content block falls back to readable failure text.
+        start: {
+          toolCallId: "mgmt-2",
+          name: "manage_subagents",
+          title: "Run manage_subagents",
+          status: "in_progress",
+          rawInput: { Action: "kill", ConversationIds: ["conv-1", "conv-2"] },
+        },
+        end: {
+          toolCallId: "mgmt-2",
+          status: "failed",
+          content: [{ type: "content", content: { type: "text", text: "   " } }],
+        },
+      },
+      {
+        // Preserves non-string Input, unrecognized fields, and non-generic custom titles.
+        start: {
+          toolCallId: "task-1",
+          name: "manage_task",
+          title: "Send confirmation",
+          status: "in_progress",
+          rawInput: { Action: "send_input", TaskId: "task-42", Input: { confirm: true }, Extra: 1 },
+        },
+        end: {
+          toolCallId: "task-1",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "Input delivered" } }],
+        },
+      },
+      {
+        // Explicit unrelated tool name is not hijacked by a matching generic title.
+        start: {
+          toolCallId: "other-1",
+          name: "mcp_external",
+          title: "Run manage_subagents",
+          status: "in_progress",
+          rawInput: { query: "keep me" },
+        },
+        end: { toolCallId: "other-1", status: "completed", rawOutput: { ok: true } },
+      },
+    ]
+
+    for (const item of cases) {
+      turn.update({ sessionUpdate: "tool_call", ...item.start })
+      turn.update({ sessionUpdate: "tool_call_update", ...item.end })
+    }
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: "tool-call",
+        name: "invoke_subagent",
+        input: {
+          type: "research",
+          role: "Standards Reviewer",
+          prompt: "Review coding standards on this branch.",
+          model: "inherit",
+          workspace: "inherit",
+        },
+      }),
+      expect.objectContaining({
+        type: "tool-call",
+        name: "manage_subagents",
+        input: { action: "list" },
+      }),
+      expect.objectContaining({
+        type: "tool-call",
+        name: "manage_subagents",
+        input: { action: "list" },
+      }),
+      expect.objectContaining({
+        type: "tool-call",
+        name: "manage_subagents",
+        input: { action: "kill", conversationIds: ["conv-1", "conv-2"] },
+      }),
+      expect.objectContaining({
+        type: "tool-call",
+        name: "manage_task",
+        input: {
+          action: "send_input",
+          taskId: "task-42",
+          input: { confirm: true },
+          Extra: 1,
+          title: "Send confirmation",
+        },
+      }),
+      expect.objectContaining({
+        type: "tool-call",
+        name: "mcp_external",
+        input: { query: "keep me", title: "Run manage_subagents" },
+      }),
+    ])
+
+    expect(completed).toEqual([
+      {
+        name: "invoke_subagent",
+        text: 'Subagent "Standards Reviewer" started inside Antigravity. ACP v1 does not stream subagent activity.',
+      },
+      {
+        name: "manage_subagents",
+        text: "Antigravity completed manage_subagents (list) without returning output over ACP v1.",
+      },
+      {
+        name: "manage_subagents",
+        text: JSON.stringify({
+          title: "Run manage_subagents",
+          output: { agents: [{ role: "Spec Reviewer", state: "running" }] },
+        }),
+      },
+      {
+        name: "manage_task",
+        text: "Input delivered",
+      },
+      {
+        name: "mcp_external",
+        text: JSON.stringify({
+          title: "Run manage_subagents",
+          output: { ok: true },
+        }),
+      },
+    ])
+    expect(failed).toEqual([
+      {
+        name: "manage_subagents",
+        text: "Antigravity manage_subagents (kill) failed without returning output.",
+      },
+    ])
+    expect(
+      permissionRequest({
+        toolCallId: "sub-perm",
+        name: "invoke_subagent",
+        kind: "other",
+        rawInput: { Role: "Researcher", TypeName: "research", Prompt: "Check" },
+      }),
+    ).toBeUndefined()
   })
 })

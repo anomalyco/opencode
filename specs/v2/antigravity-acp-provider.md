@@ -286,6 +286,11 @@ results, remote ACP session IDs, raw peer errors, or credentials.
 - ACP elicitation (`clientCapabilities.elicitation`) is not advertised yet; on
   `agy acp` 1.5.24, `ask_question` falls back to plain chat text, and any unmapped
   permission requests fail closed (`cancelled`).
+- Subagent internal activity is not streamed over ACP v1: `agy acp` 1.5.24 only emits
+  parent-session tool calls such as `invoke_subagent` and `manage_subagents` without
+  child session updates or tool result bodies. OpenCode renders those parent tool calls
+  with readable summaries and displays the parent agent's final response, without
+  mirroring Antigravity's private local brain directory.
 - Default model selection (`Model.default()` and implicit agent/previous-model
   fallback in `SessionRunnerModel`) excludes registered ACP providers so subagents and
   non-interactive callers cannot accidentally select an ACP model; users select

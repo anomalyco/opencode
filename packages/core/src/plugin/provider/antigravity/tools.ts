@@ -24,6 +24,76 @@ function firstNumber(record: Record<string, unknown> | undefined, ...keys: strin
   return undefined
 }
 
+const passthroughTools = new Set(["invoke_subagent", "manage_subagents", "manage_task"])
+
+const passthroughAliases: Record<string, Record<string, string>> = {
+  invoke_subagent: {
+    Role: "role",
+    TypeName: "type",
+    typeName: "type",
+    type_name: "type",
+    Prompt: "prompt",
+    Model: "model",
+    Workspace: "workspace",
+  },
+  manage_subagents: {
+    Action: "action",
+    ConversationIds: "conversationIds",
+    conversation_ids: "conversationIds",
+  },
+  manage_task: {
+    Action: "action",
+    TaskId: "taskId",
+    task_id: "taskId",
+    Input: "input",
+  },
+}
+
+function matchPassthroughTool(nameLower: string, titleLower: string | undefined) {
+  if (nameLower) return passthroughTools.has(nameLower) ? nameLower : undefined
+  if (!titleLower) return undefined
+  const normalized = titleLower.startsWith("run ") ? titleLower.slice(4) : titleLower
+  return passthroughTools.has(normalized) ? normalized : undefined
+}
+
+function normalizePassthroughInput(name: string, update: ToolCallUpdate, raw: Record<string, unknown> | undefined) {
+  const aliases = passthroughAliases[name] ?? {}
+  const input: Record<string, unknown> = {}
+  if (raw) {
+    for (const [key, value] of Object.entries(raw)) {
+      if (value === undefined) continue
+      const target = aliases[key] ?? key
+      if (!(target in input)) input[target] = value
+    }
+  }
+  const title = update.title?.trim()
+  const titleLower = title?.toLowerCase()
+  const genericTitle = titleLower === name || titleLower === `run ${name}`
+  if (title && !genericTitle && !("title" in input)) input.title = title
+  if (update.locations?.length && !("locations" in input)) input.locations = update.locations
+  if (raw === undefined && update.rawInput !== undefined) input.input = update.rawInput
+  return input
+}
+
+function hasNonEmptyOutput(update: ToolCallUpdate) {
+  if (Array.isArray(update.content)) {
+    const hasContent = update.content.some((item) => {
+      if (!isRecord(item)) return true
+      if (item.type === "content" && isRecord(item.content) && item.content.type === "text") {
+        return typeof item.content.text === "string" && item.content.text.trim().length > 0
+      }
+      return true
+    })
+    if (hasContent) return true
+  }
+  const raw = update.rawOutput
+  if (raw === undefined || raw === null) return false
+  if (typeof raw === "string") return raw.trim().length > 0
+  if (Array.isArray(raw)) return raw.length > 0
+  if (isRecord(raw)) return Object.keys(raw).length > 0
+  return true
+}
+
 // Mapped tools keep only the fields of OpenCode's own tool, so stored inputs and renderers match native calls.
 function translateTool(update: ToolCallUpdate): { name: string; input: Record<string, unknown> } {
   const raw = isRecord(update.rawInput) ? update.rawInput : undefined
@@ -144,13 +214,15 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
     if (query) return { name: "websearch", input: { query } }
   }
 
-  if (
-    nameLower === "update_steps" ||
-    nameLower === TodoTool.name ||
-    update.title?.trim().toLowerCase() === "update steps"
-  ) {
+  const titleLower = update.title?.trim().toLowerCase()
+  if (nameLower === "update_steps" || nameLower === TodoTool.name || titleLower === "update steps") {
     const todos = parseTodos(raw?.steps ?? raw?.todos)
     if (todos) return { name: TodoTool.name, input: { todos } }
+  }
+
+  const passthrough = matchPassthroughTool(nameLower, titleLower)
+  if (passthrough) {
+    return { name: passthrough, input: normalizePassthroughInput(passthrough, update, raw) }
   }
 
   return unmappedTool(update)
@@ -278,11 +350,51 @@ function formatResult(
       metadata: { files: [fileDiff(file, input.oldString, input.newString, "modified")] },
     }
   }
-  const readable = extractText(update.content) ?? extractRawText(update.rawOutput)
-  if (readable !== undefined) return { text: readable }
+  const passthrough = passthroughTools.has(name)
+  const contentText = extractText(update.content)
+  const blankContent = passthrough && contentText !== undefined && !contentText.trim()
+  const readable = (blankContent ? undefined : contentText) ?? extractRawText(update.rawOutput)
+  if (readable !== undefined && (!passthrough || readable.trim())) {
+    return { text: readable }
+  }
   if ((name === "edit" || name === "write") && typeof input.path === "string") {
     const file = relativeFile(input.path, cwd)
     return { text: name === "write" ? `Wrote file successfully: ${file}` : `Edited ${file}` }
+  }
+  if (passthrough && !hasNonEmptyOutput(update)) {
+    if (name === "invoke_subagent") {
+      const role = typeof input.role === "string" && input.role.length > 0 ? input.role : undefined
+      if (update.status === "failed") {
+        return {
+          text: role
+            ? `Subagent "${role}" failed inside Antigravity without returning output.`
+            : "Subagent failed inside Antigravity without returning output.",
+        }
+      }
+      return {
+        text: role
+          ? `Subagent "${role}" started inside Antigravity. ACP v1 does not stream subagent activity.`
+          : "Subagent started inside Antigravity. ACP v1 does not stream subagent activity.",
+      }
+    }
+    const action = typeof input.action === "string" && input.action.length > 0 ? input.action : undefined
+    if (update.status === "failed") {
+      return {
+        text: action
+          ? `Antigravity ${name} (${action}) failed without returning output.`
+          : `Antigravity ${name} failed without returning output.`,
+      }
+    }
+    return {
+      text: action
+        ? `Antigravity completed ${name} (${action}) without returning output over ACP v1.`
+        : `Antigravity completed ${name} without returning output over ACP v1.`,
+    }
+  }
+  if (blankContent) {
+    // Keep non-text blocks in the generic result without letting blank text mask structured output.
+    const content = update.content?.filter((item) => item.type !== "content" || item.content.type !== "text")
+    return unmappedTools.format(name, { ...update, content: content?.length ? content : undefined }, input, cwd)
   }
   return unmappedTools.format(name, update, input, cwd)
 }
