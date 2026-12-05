@@ -25,15 +25,26 @@ export function getUserShell() {
   }
 }
 
+// Login shells can print to stdout before running the command (a MOTD, an rc file's echo), so the probe
+// prints this marker first and only what follows it is parsed as `env -0` output.
+const MARKER = "__OPENCODE_SHELL_ENV__"
+const COMMAND = `echo ${MARKER}; env -0`
+
 export function parseShellEnv(out: Buffer) {
   const env: Record<string, string> = {}
+  const text = out.toString("utf8")
+  const start = text.indexOf(`${MARKER}\n`)
+  const body = start === -1 ? text : text.slice(start + MARKER.length + 1)
 
-  for (const line of out.toString("utf8").split("\0")) {
+  for (const line of body.split("\0")) {
     if (!line) continue
     const ix = line.indexOf("=")
 
     if (ix <= 0) continue
-    env[line.slice(0, ix)] = line.slice(ix + 1)
+    const name = line.slice(0, ix)
+    // A real variable name never holds whitespace or control characters; such an entry is stray output.
+    if (/[\s\x00-\x1f\x7f]/.test(name)) continue
+    env[name] = line.slice(ix + 1)
   }
 
   return env
@@ -42,7 +53,7 @@ export function parseShellEnv(out: Buffer) {
 // Async so the main thread keeps painting the window and serving renderer assets while a slow rc file runs.
 const run = (shell: string, mode: "-il" | "-l") =>
   Effect.callback<Run>((resume) => {
-    const child = spawn(shell, [mode, "-c", "env -0"], {
+    const child = spawn(shell, [mode, "-c", COMMAND], {
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
     })
