@@ -20,6 +20,8 @@ export const State = Schema.Struct({
   maxRounds: Schema.Number,
   /** Rounds in a row without progress: no tool calls, or the same reason as the round before. */
   stalls: optional(Schema.Number),
+  /** Objectives that start once this one is met, in the order they were set. */
+  queue: optional(Schema.Array(Schema.String)),
   /** The server process that armed the goal. */
   boot: Schema.String,
   updatedAt: Schema.Number,
