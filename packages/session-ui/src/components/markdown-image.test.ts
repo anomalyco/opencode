@@ -184,7 +184,16 @@ describe("createMarkdownImages", () => {
     const item = root.querySelector("#item")!
     expect(first.hasAttribute("data-markdown-gallery")).toBe(true)
     expect(first.nextElementSibling?.id).toBe("plain")
-    expect(Array.from(item.children, (child) => child.tagName)).toEqual(["CODE", "CODE", "CODE", "DIV", "UL"])
+    expect(Array.from(item.children, (child) => child.tagName)).toEqual(["CODE", "CODE", "CODE", "BUTTON", "DIV", "UL"])
+
+    // The button after the line's last mention folds its gallery away, and brings it back.
+    const toggle = item.querySelector<HTMLButtonElement>('[data-slot="markdown-gallery-toggle"]')!
+    const gallery = item.querySelector<HTMLElement>("[data-markdown-gallery]")!
+    toggle.click()
+    expect(gallery.hidden).toBe(true)
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    toggle.click()
+    expect(gallery.hidden).toBe(false)
     expect(root.querySelectorAll("[data-markdown-gallery]")).toHaveLength(2)
     expect(
       Array.from(root.querySelectorAll("[data-markdown-embed]"), (embed) => [

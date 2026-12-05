@@ -53,6 +53,49 @@
   }
 }
 
+[data-markdown-gallery][hidden] {
+  display: none;
+}
+
+/* After a path whose media shows under its line: folds that media away, and back */
+[data-slot="markdown-gallery-toggle"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  height: 1rem;
+  margin-inline-start: 0.25rem;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: none;
+  color: var(--v2-text-text-muted);
+  vertical-align: middle;
+  cursor: pointer;
+  user-select: none;
+
+  &::before {
+    content: "";
+    border-inline: 4px solid transparent;
+    border-block-start: 5px solid currentColor;
+    transition: rotate 0.12s ease;
+  }
+
+  &[aria-expanded="false"]::before {
+    rotate: -90deg;
+  }
+
+  &:hover {
+    background: var(--v2-background-bg-layer-02);
+    color: var(--v2-text-text-base);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--v2-border-border-focus);
+    outline-offset: 1px;
+  }
+}
+
 /* The gallery of a whole turn, between its last reply and the footer */
 [data-component="turn-media"]:not(:empty) {
   margin-block: 0.25rem 0.75rem;

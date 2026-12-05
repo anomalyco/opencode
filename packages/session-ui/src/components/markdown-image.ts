@@ -169,7 +169,13 @@ function createEmbed(path: string, url: string) {
   return embed
 }
 
-type Gallery = { readonly element: HTMLElement; readonly bento: HTMLElement; readonly resize?: ResizeObserver }
+type Gallery = {
+  readonly element: HTMLElement
+  readonly bento: HTMLElement
+  readonly resize?: ResizeObserver
+  /** The button after the line's last mention that folds this gallery. */
+  toggle?: HTMLButtonElement
+}
 
 // The line a mention sits on: its paragraph, list item or heading, or the table around its cell.
 function lineOf(code: HTMLElement) {
@@ -195,6 +201,9 @@ function placeUnder(line: Element, element: HTMLElement) {
   if (element.parentElement !== line || element.nextElementSibling !== (nested ?? null))
     line.insertBefore(element, nested ?? null)
 }
+
+// The galleries the reader folded away, by the files they hold. They stay folded while the app is open.
+const folded = new Set<string>()
 
 /**
  * Reads the local images of a container and the media it names in inline code (`code[data-local-media]`). Once
@@ -225,7 +234,7 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
     Array.from(container.querySelectorAll<HTMLElement>("code[data-local-media]"))
 
   // Each file to show with the element it goes under: the host for given files, else by the placement.
-  const named = (container: HTMLElement): (readonly [Element | null, string])[] => {
+  const named = (container: HTMLElement): (readonly [Element | null, string, HTMLElement?])[] => {
     if (given) return given.map((path) => [container, path] as const)
 
     if (options.placement === "none") return []
@@ -236,7 +245,7 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
       .filter((code) => !options.skip?.some((file) => sameMediaFile(file, code.dataset.localMedia ?? "")))
       .map(
         (code) =>
-          [options.placement === "line" ? lineOf(code) : (last ?? null), code.dataset.localMedia ?? ""] as const,
+          [options.placement === "line" ? lineOf(code) : (last ?? null), code.dataset.localMedia ?? "", code] as const,
       )
   }
 
@@ -330,6 +339,7 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
 
   const removeGallery = (line: Element) => {
     const gallery = galleries.get(line)
+    gallery?.toggle?.remove()
     gallery?.resize?.disconnect()
     gallery?.element.remove()
     galleries.delete(line)
@@ -340,14 +350,18 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
     // often give the absolute path and then the relative one, so a path that ends another names the same file.
     const seen = images(container).flatMap((image) => image.dataset.localImage || [])
     const lines = new Map<Element, string[]>()
+    // The last mention of each line's files, which its fold button follows.
+    const anchors = new Map<Element, HTMLElement>()
 
-    named(container).forEach(([line, path]) => {
+    named(container).forEach(([line, path, code]) => {
       if (!line || seen.some((other) => other === path || other.endsWith(`/${path}`) || path.endsWith(`/${other}`)))
         return
       seen.push(path)
 
       if (selectMarkdownImageUrl(state, path) === undefined) return
       lines.set(line, [...(lines.get(line) ?? []), path])
+
+      if (code) anchors.set(line, code)
     })
 
     // A line that left, or whose gallery a re-render of its block dropped, starts again.
@@ -382,6 +396,30 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
       })
 
       gallery.bento.hidden = gallery.bento.querySelector("[data-markdown-embed]") === null
+
+      // As a chat app folds a link's preview: a caret after the path hides what shows under it, and brings it back.
+      const key = paths.join("\n")
+      const anchor = anchors.get(line)
+      const toggle = anchor ? (gallery.toggle ?? document.createElement("button")) : undefined
+
+      if (!toggle) gallery.toggle?.remove()
+      gallery.toggle = toggle
+
+      if (toggle && anchor) {
+        toggle.type = "button"
+        toggle.dataset.slot = "markdown-gallery-toggle"
+        toggle.setAttribute("aria-expanded", String(!folded.has(key)))
+        toggle.setAttribute("aria-label", folded.has(key) ? "Show media" : "Hide media")
+        toggle.onclick = () => {
+          if (!folded.delete(key)) folded.add(key)
+
+          if (root) syncDom(root)
+        }
+
+        if (anchor.nextSibling !== toggle) anchor.after(toggle)
+      }
+
+      gallery.element.hidden = folded.has(key)
       layout(gallery)
 
       return created
