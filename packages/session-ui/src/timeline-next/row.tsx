@@ -29,7 +29,7 @@ import { springStyle } from "@opencode/ui/motion/solid"
 import { Dynamic } from "solid-js/web"
 import type { SessionUserActions, SessionUserAttachmentReference, SessionUserComment } from "../actions"
 import { useData } from "../context"
-import { goAccessLine, goWindowLabel } from "../timeline/go-access"
+import { goAccessLine, goProductName, goWindowLabel } from "../timeline/go-access"
 import { useSources } from "../context/sources"
 import { turnSources } from "../sources/sources"
 import { mediaExperiment } from "../media/experiment"
@@ -1610,7 +1610,9 @@ export function createNextTimelineRowRenderer(input: {
       const window = kind === "go-limit" && data.flag("go_notices") ? goWindowLabel(current(), i18n) : undefined
 
       if (at === undefined || !Number.isFinite(at) || Number.isNaN(new Date(at).getTime()))
-        return window ? i18n.t("ui.sessionTurn.goLimit.titleWindow", { window }) : i18n.t(keys.title)
+        return window
+          ? i18n.t("ui.sessionTurn.goLimit.titleWindow", { window, product: goProductName(current()) })
+          : i18n.t(keys.title)
 
       const now = Date.now()
       const sameDay = new Date(at).toDateString() === new Date(now).toDateString() && at - now < 86_400_000
@@ -1621,7 +1623,7 @@ export function createNextTimelineRowRenderer(input: {
       ).format(at)
 
       return window
-        ? i18n.t("ui.sessionTurn.goLimit.lineWindowReset", { window, time })
+        ? i18n.t("ui.sessionTurn.goLimit.lineWindowReset", { window, time, product: goProductName(current()) })
         : i18n.t(keys.lineReset, { time })
     })
 

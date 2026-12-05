@@ -84,8 +84,11 @@ export function SessionGoLimitTray(props: {
 
     if (!refusal) return
 
+    // Go Teams names itself; Go and Go Plus both read as Go.
+    const product = refusal.product === "go-teams" ? "Go Teams" : "Go"
+
     const actions = [refusal.action, refusal.secondary].flatMap((action) =>
-      action ? [{ label: language.t(actionKeys[action.kind]), url: action.url }] : [],
+      action ? [{ label: language.t(actionKeys[action.kind], { product }), url: action.url }] : [],
     )
 
     if (event.data.error.type === "provider.go-limit") {
@@ -95,7 +98,7 @@ export function SessionGoLimitTray(props: {
           : undefined
 
       const title = window
-        ? language.t("session.goLimit.titleWindow", { name: language.t(window) })
+        ? language.t("session.goLimit.titleWindow", { product, name: language.t(window) })
         : language.t("session.goLimit.title")
 
       if (actions.length > 0) return { title, actions }
@@ -108,11 +111,15 @@ export function SessionGoLimitTray(props: {
     if (actions.length === 0) return
 
     if (refusal.reason === "ended")
-      return { title: language.t("session.goAccess.ended"), body: language.t("session.goAccess.unchanged"), actions }
+      return {
+        title: language.t("session.goAccess.ended", { product }),
+        body: language.t("session.goAccess.unchanged"),
+        actions,
+      }
 
     if (refusal.reason === "lapsed")
       return {
-        title: language.t("session.goAccess.lapsed"),
+        title: language.t("session.goAccess.lapsed", { product }),
         body: language.t(
           refusal.action?.kind === "pay" ? "session.goAccess.lapsedPay" : "session.goAccess.lapsedUpdatePayment",
         ),
@@ -122,12 +129,13 @@ export function SessionGoLimitTray(props: {
     if (refusal.reason === "paused")
       return refusal.resumesAt === undefined
         ? {
-            title: language.t("session.goAccess.pausedUndated"),
+            title: language.t("session.goAccess.pausedUndated", { product }),
             body: language.t("session.goAccess.pausedBody"),
             actions,
           }
         : {
             title: language.t("session.goAccess.paused", {
+              product,
               date: new Intl.DateTimeFormat(language.locale(), { month: "short", day: "numeric" }).format(
                 refusal.resumesAt,
               ),

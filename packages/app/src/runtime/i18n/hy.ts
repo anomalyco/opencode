@@ -1126,7 +1126,7 @@ export const dict = {
   "session.goLimit.reset": "Այն կվերակայվի {{time}}-ին։",
   "session.goLimit.extraUsage": "Միացնել լրացուցիչ օգտագործումը",
   "session.goLimit.switchFree": "Անցնել անվճար մոդելի",
-  "session.goLimit.titleWindow": "Go {{name}}-ի օգտագործման սահմանաչափը սպառված է։",
+  "session.goLimit.titleWindow": "{{product}} {{name}}-ի օգտագործման սահմանաչափը սպառված է։",
   "session.goLimit.window.fiveHour": "5-ժամյա",
   "session.goLimit.window.weekly": "շաբաթական",
   "session.goLimit.window.monthly": "ամսական",

@@ -15,23 +15,31 @@ export function goAccess(message: Pick<SessionMessageAssistant, "error">) {
 
   if (!refusal?.action) return {}
 
-  if (refusal.reason === "ended") return { kind: "go-ended" as const }
+  // Only Go Teams is named, so a Go or Go Plus row reads as before.
+  const goTeams = refusal.product === "go-teams" ? true : undefined
 
-  if (refusal.reason === "lapsed") return { kind: "go-lapsed" as const }
+  if (refusal.reason === "ended") return { kind: "go-ended" as const, goTeams }
 
-  if (refusal.reason === "paused") return { kind: "go-paused" as const, resetAt: refusal.resumesAt }
+  if (refusal.reason === "lapsed") return { kind: "go-lapsed" as const, goTeams }
+
+  if (refusal.reason === "paused") return { kind: "go-paused" as const, resetAt: refusal.resumesAt, goTeams }
 
   return {}
 }
 
 // A Go usage limit's window and, on the Go plan, the Go Plus upgrade OpenCode Console offered.
-function goLimit(body: string | undefined): Pick<TurnErrorInfo, "goWindow" | "goUpgrade"> {
+function goLimit(body: string | undefined): Pick<TurnErrorInfo, "goWindow" | "goUpgrade" | "goTeams"> {
   const refusal = GoRefusal.decode(body)
   const name = refusal?.limitName
   const goWindow = name === "5 hour" || name === "weekly" || name === "monthly" ? name : undefined
   const upgrade = [refusal?.action, refusal?.secondary].find((action) => action?.kind === "upgrade")?.url
 
-  return { goWindow, goUpgrade: upgrade }
+  return { goWindow, goUpgrade: upgrade, goTeams: refusal?.product === "go-teams" ? true : undefined }
+}
+
+/** The plan a Go row names: OpenCode Go Teams, or OpenCode Go for Go and Go Plus. */
+export function goProductName(row: Pick<TurnErrorInfo, "goTeams">) {
+  return row.goTeams ? "OpenCode Go Teams" : "OpenCode Go"
 }
 
 /** The name of the Go window a usage limit row names, such as "5-hour", or undefined. */
@@ -46,16 +54,19 @@ export function goWindowLabel(row: Pick<TurnErrorInfo, "goWindow">, i18n: UiI18n
 }
 
 /** The status line an error row with a `goAccess` kind shows, or undefined for any other row. */
-export function goAccessLine(row: Pick<TurnErrorInfo, "kind" | "resetAt">, i18n: UiI18n) {
-  if (row.kind === "go-ended") return i18n.t("ui.sessionTurn.goAccess.ended")
+export function goAccessLine(row: Pick<TurnErrorInfo, "kind" | "resetAt" | "goTeams">, i18n: UiI18n) {
+  const product = goProductName(row)
 
-  if (row.kind === "go-lapsed") return i18n.t("ui.sessionTurn.goAccess.lapsed")
+  if (row.kind === "go-ended") return i18n.t("ui.sessionTurn.goAccess.ended", { product })
+
+  if (row.kind === "go-lapsed") return i18n.t("ui.sessionTurn.goAccess.lapsed", { product })
 
   if (row.kind !== "go-paused") return undefined
 
-  if (row.resetAt === undefined) return i18n.t("ui.sessionTurn.goAccess.pausedUndated")
+  if (row.resetAt === undefined) return i18n.t("ui.sessionTurn.goAccess.pausedUndated", { product })
 
   return i18n.t("ui.sessionTurn.goAccess.paused", {
+    product,
     date: new Intl.DateTimeFormat(i18n.locale(), { month: "short", day: "numeric" }).format(row.resetAt),
   })
 }
