@@ -1,6 +1,7 @@
 export * as Link from "./link.js"
 
 import { Cause, Effect, Option, Result, Schema } from "effect"
+import type { Scope } from "effect"
 import { Environment } from "../environment/index.js"
 import { Frames } from "./frames.js"
 import { Identity } from "./identity.js"
@@ -184,7 +185,8 @@ const refuse = (step: string) => (cause: Cause.Cause<unknown>) =>
 export const accept = Effect.fn("Link.accept")(
   function* (carrier: Carrier, fixed: Fixed = {}) {
     const machines = yield* Machines.Service
-    const accepted = yield* handshake(carrier, authenticateMachine(machines), fixed)
+    const identity = yield* Identity.Service
+    const accepted = yield* handshake(carrier, authenticateMachine(machines), fixed, identity)
     return { machine: accepted.machine, send: accepted.ciphers.send, receive: accepted.ciphers.receive }
   },
   Effect.timeout(DEADLINE),
@@ -218,9 +220,10 @@ const serveWith = Effect.fnUntraced(function* (
   refused: (machine: Environment.ID, reason: Machine.Refusal) => Effect.Effect<void>,
   fixed: Fixed,
   options: ServeOptions,
+  identity: Identity.Signer,
 ) {
   const accepted = yield* Effect.gen(function* () {
-    const accepted = yield* handshake(carrier, authenticate, fixed)
+    const accepted = yield* handshake(carrier, authenticate, fixed, identity)
     return { ...accepted, first: yield* Frames.read(carrier, accepted.ciphers.receive) }
   }).pipe(Effect.timeout(DEADLINE), Effect.catchCause(refuse("Link.serve")))
   const parsed = parseHello(accepted.first)
@@ -328,7 +331,8 @@ export const serve = Effect.fn("Link.serve")(function* (
   options: ServeOptions = {},
 ) {
   const machines = yield* Machines.Service
-  return yield* serveWith(carrier, authenticateMachine(machines), machines.refuse, fixed, options)
+  const identity = yield* Identity.Service
+  return yield* serveWith(carrier, authenticateMachine(machines), machines.refuse, fixed, options, identity)
 })
 
 /**
@@ -365,14 +369,18 @@ export const resume = Effect.fn("Link.resume")(function* (
   )
 })
 
-/**
- * Serves a direct (pull-mode or relay-bridged) link to a worker whose Ed25519 public key `peerKey` is already
- * pinned by the caller (e.g. a cloud VM or sandbox binding), without consulting `Machines.Service`.
- */
-export const serveDirect = Effect.fn("Link.serveDirect")(function* (
+export interface ServeDirectOptions {
+  readonly machine: Environment.ID
+  readonly peerKey: Uint8Array
+  /** Explicit host-identity signer; when omitted, reads `Identity.Service` from context. */
+  readonly hostIdentity?: Identity.Signer
+}
+
+const serveDirectWithIdentity = Effect.fn("Link.serveDirect")(function* (
   carrier: Carrier,
   options: { readonly machine: Environment.ID; readonly peerKey: Uint8Array },
-  fixed: Fixed = {},
+  fixed: Fixed,
+  identity: Identity.Signer,
 ) {
   const expected = new Uint8Array(options.peerKey)
   if (expected.length !== KEY) return yield* new Refused()
@@ -383,11 +391,41 @@ export const serveDirect = Effect.fn("Link.serveDirect")(function* (
     () => Effect.void,
     fixed,
     {},
+    identity,
   )
 })
 
-const handshake = Effect.fnUntraced(function* (carrier: Carrier, authenticate: Authenticate, fixed: Fixed) {
-  const identity = yield* Identity.Service
+type DirectServed = Effect.Success<ReturnType<typeof serveDirectWithIdentity>>
+
+/**
+ * Serves a direct (pull-mode or relay-bridged) link to a worker whose Ed25519 public key `peerKey` is already
+ * pinned by the caller (e.g. a cloud VM or sandbox binding), without consulting `Machines.Service`.
+ */
+export function serveDirect(
+  carrier: Carrier,
+  options: ServeDirectOptions & { readonly hostIdentity: Identity.Signer },
+  fixed?: Fixed,
+): Effect.Effect<DirectServed, Refused, Scope.Scope>
+export function serveDirect(
+  carrier: Carrier,
+  options: ServeDirectOptions,
+  fixed?: Fixed,
+): Effect.Effect<DirectServed, Refused, Scope.Scope | Identity.Service>
+export function serveDirect(
+  carrier: Carrier,
+  options: ServeDirectOptions,
+  fixed: Fixed = {},
+): Effect.Effect<DirectServed, Refused, Scope.Scope | Identity.Service> {
+  if (options.hostIdentity) return serveDirectWithIdentity(carrier, options, fixed, options.hostIdentity)
+  return Effect.flatMap(Identity.Service, (identity) => serveDirectWithIdentity(carrier, options, fixed, identity))
+}
+
+const handshake = Effect.fnUntraced(function* (
+  carrier: Carrier,
+  authenticate: Authenticate,
+  fixed: Fixed,
+  identity: Identity.Signer,
+) {
   const local = fixed.static ?? Noise.generateKeyPair()
   const noise = yield* Effect.fromResult(
     Noise.handshake({ initiator: false, prologue: PROLOGUE, static: local, ephemeral: fixed.ephemeral }),
