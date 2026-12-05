@@ -215,6 +215,8 @@ export const Definitions = {
   "input.move.right": keybind("right,ctrl+f", "Move cursor right in input"),
   "input.move.up": keybind("up", "Move cursor up in input"),
   "input.move.down": keybind("down", "Move cursor down in input"),
+  "input.page.up": keybind("pageup", "Move up one page in input"),
+  "input.page.down": keybind("pagedown", "Move down one page in input"),
   "input.select.left": keybind("shift+left", "Select left in input"),
   "input.select.right": keybind("shift+right", "Select right in input"),
   "input.select.up": keybind("shift+up", "Select up in input"),
