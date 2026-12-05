@@ -25,6 +25,16 @@ pub const EXPERIMENTS: &[Experiment] = &[
         description: "Search the open session's messages with /find or <leader>f",
     },
     Experiment {
+        id: "model-picker",
+        title: "Model picker",
+        description: "Try the model picker changes in progress, such as search by model ID and provider/model",
+    },
+    Experiment {
+        id: "model-picker-collapse",
+        title: "Model picker: older versions",
+        description: "Collapse older model versions in the model picker; needs Model picker on too",
+    },
+    Experiment {
         id: "automations",
         title: "Automations",
         description: "List the server's automations with /automations",

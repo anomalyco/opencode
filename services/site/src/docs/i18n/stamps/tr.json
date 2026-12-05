@@ -1,8 +1,8 @@
 {
   "agents": "3vhmpa2qabxxj",
-  "attachments": "v5h55z8vvxwh",
+  "attachments": "zuvxac90wv3u",
   "build": "3vzl2o1cmmhk2",
-  "build/client": "1gfihxpspixpa",
+  "build/client": "2d5o4b2n0bxtx",
   "build/client/effect": "1lan33vho2ipu",
   "build/plugins": "27jt8b8iikm9i",
   "build/plugins/cli": "35ltvp6zzx8li",
@@ -16,7 +16,7 @@
   "build/sdk/cloudflare": "3tc59xgaz64do",
   "build/sdk/effect": "2rzysi1sacji1",
   "claude-agent": "2t01vgl433s0k",
-  "cli": "26x47mzpu1d7",
+  "cli": "32xhoztz2lvhv",
   "cli/acp": "2kczo43qdlxle",
   "cli/commands": "sbme7478t9d0",
   "cli/config": "1m4hmih70nu9j",
@@ -27,7 +27,7 @@
   "cli/tui": "zy0hgjgrf633",
   "cli/web": "sermwlt5ic2c",
   "commands": "3e20ww2hhuso",
-  "compaction": "39bunol4qp6fq",
+  "compaction": "27773hgxgi8bc",
   "config": "187olyll3vrgq",
   "console": "2unld10z5w6dq",
   "console/api": "3ax9xbti27s5r",
@@ -69,7 +69,7 @@
   "snapshots": "3bnwytuwk5qnd",
   "themes": "3q3foqbxudzst",
   "tools": "ddhloys7bbln",
-  "troubleshooting": "r2fv8v1ppkdc",
+  "troubleshooting": "3ueu9qhathybp",
   "warming": "1xpnenymhau2w",
   "websearch": "3tyqwfkrdg2mi"
 }
