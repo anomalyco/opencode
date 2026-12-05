@@ -109,6 +109,20 @@ export const Cost = Schema.Struct({
   }),
 }).annotate({ identifier: "Model.Cost" })
 
+/** How a realtime model authenticates its WebSocket session: mint an ephemeral token, send no key, or pass the configured key directly. */
+export const RealtimeAuth = Schema.Literals(["ephemeral", "none", "direct"]).annotate({
+  identifier: "Model.RealtimeAuth",
+})
+export type RealtimeAuth = typeof RealtimeAuth.Type
+
+/** How a realtime model is reached: its voice protocol (`openai-realtime`, `openai-live`, `xai-realtime`, `gemini-live`), transports, and WebSocket auth mode. */
+export interface Realtime extends Schema.Schema.Type<typeof Realtime> {}
+export const Realtime = Schema.Struct({
+  protocol: Schema.String,
+  transports: Schema.Array(Schema.Literals(["webrtc", "websocket"])).pipe(optional),
+  auth: RealtimeAuth.pipe(optional),
+}).annotate({ identifier: "Model.Realtime" })
+
 export interface Variant extends Schema.Schema.Type<typeof Variant> {}
 export const Variant = Schema.Struct({
   id: VariantID,
@@ -141,6 +155,7 @@ export const Info = Schema.Struct({
   name: Schema.String,
   compatibility: Compatibility.pipe(optional),
   package: Provider.Package.pipe(optional),
+  realtime: Realtime.pipe(optional),
   ...Overlays,
   capabilities: Capabilities,
   variants: Schema.Array(Variant),

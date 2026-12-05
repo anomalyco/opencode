@@ -1519,6 +1519,7 @@ declare module "opencode:plugin" {
     releaseDate?: string
     compatibility?: ModelCompatibility
     package?: string
+    realtime?: ModelRealtime
     settings?: ConfigModelSettings
     headers?: Record<string, string>
     body?: Record<string, unknown>
@@ -2603,6 +2604,7 @@ declare module "opencode:plugin" {
     name: string
     compatibility?: ModelCompatibility
     package?: string
+    realtime?: ModelRealtime
     settings?: ModelSettings
     headers?: Record<string, string>
     body?: Record<string, unknown>
@@ -2627,6 +2629,14 @@ declare module "opencode:plugin" {
   export type ModelMaxTokensField = "max_completion_tokens" | "max_tokens"
 
   export type ModelMediaInput = "assets" | "state" | "root"
+
+  export type ModelRealtime = {
+    protocol: string
+    transports?: Array<"webrtc" | "websocket">
+    auth?: ModelRealtimeAuth
+  }
+
+  export type ModelRealtimeAuth = "ephemeral" | "none" | "direct"
 
   export type ModelReasoningField = "reasoning" | "reasoning_content" | "reasoning_text" | string
 

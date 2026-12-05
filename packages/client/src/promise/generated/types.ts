@@ -198,6 +198,8 @@ export type ModelCacheFormat = "anthropic" | "alibaba"
 
 export type ModelMediaInput = "assets" | "state" | "root"
 
+export type ModelRealtimeAuth = "ephemeral" | "none" | "direct"
+
 export type ToolFreeformFormat = "text" | "regex" | "lark"
 
 export type ModelSpeed = { base: string; id: string; faster: boolean }
@@ -783,6 +785,8 @@ export type ProviderCompatibility = {
   requireSignature?: boolean
   mediaInput?: ModelMediaInput
 }
+
+export type ModelRealtime = { protocol: string; transports?: Array<"webrtc" | "websocket">; auth?: ModelRealtimeAuth }
 
 export type ModelCapabilities = {
   tools: boolean
@@ -2604,6 +2608,7 @@ export type ModelInfo = {
   name: string
   compatibility?: ModelCompatibility
   package?: string
+  realtime?: ModelRealtime
   settings?: ModelSettings
   headers?: { [x: string]: string }
   body?: { [x: string]: any }
@@ -2827,6 +2832,7 @@ export type ConfigEntry =
                 releaseDate?: string
                 compatibility?: ModelCompatibility
                 package?: string
+                realtime?: ModelRealtime
                 settings?: ConfigModelSettings
                 headers?: { [x: string]: string }
                 body?: { [x: string]: JsonValue }
