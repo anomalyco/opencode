@@ -746,7 +746,7 @@ export const SessionQuestionDockClassic: Component<{
   ])
 
   const minimize = () => {
-    if (sending()) return
+    if (sending() || store.minimized) return
 
     if (optionsRef) setStore("optionsHeight", optionsRef.offsetHeight)
     setStore("editing", false)
@@ -754,9 +754,28 @@ export const SessionQuestionDockClassic: Component<{
   }
 
   const restore = () => {
-    if (sending()) return
+    if (sending() || !store.minimized) return
     setStore("minimized", false)
+
+    if (props.composer) return land()
     focus(pickFocus())
+  }
+
+  // In the New question UI the header itself folds and unfolds the question, so it needs no button of its own. Its
+  // links and buttons keep their own clicks, and selecting its text doesn't fold it.
+  const foldFromHeader = (event: MouseEvent) => {
+    if (!props.composer || !(event.target instanceof Element)) return
+
+    if (
+      !event.target.closest('[data-slot="question-header"]') ||
+      event.target.closest('a, button, [data-slot="question-header-actions"]')
+    )
+      return
+
+    if (window.getSelection()?.isCollapsed === false) return
+
+    if (store.minimized) return restore()
+    minimize()
   }
 
   const customField = () => (
@@ -856,8 +875,10 @@ export const SessionQuestionDockClassic: Component<{
       data-component="session-question-dock"
       data-keyboard={store.keyboard}
       data-composer={props.composer || undefined}
+      data-minimized={store.minimized || undefined}
       onPointerDown={() => setStore("keyboard", false)}
       onKeyDown={() => setStore("keyboard", true)}
+      onClick={foldFromHeader}
     >
       <DockPrompt
         kind="question"
@@ -872,26 +893,33 @@ export const SessionQuestionDockClassic: Component<{
                 </div>
               </Show>
               <div data-slot="question-header-actions">
-                <Show when={total() > 1}>
-                  <div data-slot="question-progress">
-                    <For each={questions()}>
-                      {(_, i) => (
-                        <button
-                          type="button"
-                          data-slot="question-progress-segment"
-                          data-active={i() === form.tab()}
-                          data-answered={form.answered(i())}
-                          disabled={sending()}
-                          onClick={() => jump(i())}
-                          aria-label={language.t("session.question.number", { number: i() + 1 })}
-                          aria-current={i() === form.tab() ? "step" : undefined}
-                        >
-                          <span data-slot="question-progress-bar" aria-hidden="true" />
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                </Show>
+                <div data-slot="question-fold-swap">
+                  <Show when={props.composer}>
+                    <span data-slot="question-fold-cue" data-folded={store.minimized || undefined} aria-hidden="true">
+                      <Icon name="chevron-down" size="normal" />
+                    </span>
+                  </Show>
+                  <Show when={total() > 1}>
+                    <div data-slot="question-progress">
+                      <For each={questions()}>
+                        {(_, i) => (
+                          <button
+                            type="button"
+                            data-slot="question-progress-segment"
+                            data-active={i() === form.tab()}
+                            data-answered={form.answered(i())}
+                            disabled={sending()}
+                            onClick={() => jump(i())}
+                            aria-label={language.t("session.question.number", { number: i() + 1 })}
+                            aria-current={i() === form.tab() ? "step" : undefined}
+                          >
+                            <span data-slot="question-progress-bar" aria-hidden="true" />
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </div>
                 <div class="flex items-center">
                   <Show when={!props.composer}>
                     <IconButton
@@ -933,7 +961,7 @@ export const SessionQuestionDockClassic: Component<{
                 id={props.composer ? questionID : undefined}
                 style={{
                   display: store.minimized ? "-webkit-box" : undefined,
-                  "-webkit-line-clamp": store.minimized ? "3" : undefined,
+                  "-webkit-line-clamp": store.minimized ? (props.composer ? "2" : "3") : undefined,
                   "-webkit-box-orient": store.minimized ? "vertical" : undefined,
                   overflow: store.minimized ? "hidden" : undefined,
                 }}
@@ -1091,7 +1119,7 @@ export const SessionQuestionDockClassic: Component<{
           style={{
             "max-height": hidden() > 0 ? `${Math.max(0, store.optionsHeight * (1 - hidden()))}px` : undefined,
             opacity: `${Math.max(0, Math.min(1, 1 - hidden()))}`,
-            visibility: optionsOff() ? "hidden" : "visible",
+            visibility: optionsOff() && store.minimized ? "hidden" : "visible",
           }}
         >
           <For each={options()}>

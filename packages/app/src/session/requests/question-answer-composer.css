@@ -278,3 +278,99 @@
     }
   }
 }
+
+/* Folded, the New question UI keeps only its header. Clicking the header folds and unfolds it, so the header shows
+   that on hover with a tint and a chevron in place of the progress lines, keeping the default desktop cursor. */
+[data-component="session-question-dock"][data-composer] > [data-component="dock-prompt"] {
+  [data-slot="question-header"] {
+    position: relative;
+    isolation: isolate;
+
+    /* The tint is its own layer, 8px around the question text, so the dock keeps its size and spacing. */
+    &::before {
+      content: "";
+      position: absolute;
+      position-anchor: --question-fold-text;
+      inset-block-start: calc(anchor(top) - 8px);
+      inset-block-end: calc(anchor(bottom) - 8px);
+      inset-inline: -10px -6px;
+      z-index: -1;
+      border-radius: 8px;
+      pointer-events: none;
+      transition: background-color 120ms ease-out;
+    }
+  }
+
+  [data-slot="question-text"] {
+    anchor-name: --question-fold-text;
+  }
+
+  [data-slot="question-fold-swap"] {
+    display: grid;
+    align-items: center;
+    justify-items: end;
+
+    > * {
+      grid-area: 1 / 1;
+    }
+  }
+
+  [data-slot="question-fold-cue"] {
+    display: flex;
+    color: var(--v2-icon-icon-muted);
+    opacity: 0;
+    transition:
+      opacity 120ms ease-out,
+      rotate 180ms ease-out;
+
+    &[data-folded] {
+      rotate: 180deg;
+    }
+  }
+}
+
+[data-component="session-question-dock"][data-composer][data-minimized] > [data-component="dock-prompt"] {
+  [data-slot="question-footer"] {
+    display: none;
+  }
+
+  [data-slot="question-body"] {
+    padding-block-end: 10px;
+  }
+
+  /* Folded, the card holds only the header, so the tint sits 8px inside the card on both sides: the body's 10px
+     padding above, and below it that padding plus the 4px gap to the hidden answers. */
+  [data-slot="question-header"]::before {
+    inset-block: -2px -6px;
+  }
+}
+
+/* The dashes and × keep their own clicks, so the header only reads as one target away from them. */
+@media (hover: hover) {
+  [data-component="session-question-dock"][data-composer]
+    > [data-component="dock-prompt"]
+    [data-slot="question-header"]:hover:not(:has([data-slot="question-header-actions"]:hover)) {
+    &::before {
+      background-color: var(--v2-background-bg-layer-01);
+    }
+
+    [data-slot="question-fold-cue"] {
+      opacity: 1;
+    }
+
+    [data-slot="question-progress"] {
+      opacity: 0;
+    }
+  }
+
+  /* While the header is the hover target, the keyboard's highlighted answer steps back, so only one thing reads as
+     hovered. The keyboard position is unchanged. */
+  [data-component="session-question-dock"][data-composer]
+    > [data-component="dock-prompt"]
+    [data-slot="question-body"]:has([data-slot="question-header"]:hover):not(
+      :has([data-slot="question-header-actions"]:hover)
+    )
+    [data-slot="question-option"][data-active]:not([data-picked="true"])::before {
+    opacity: 0;
+  }
+}

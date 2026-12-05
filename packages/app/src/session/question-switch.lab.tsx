@@ -1,5 +1,12 @@
-import { activeQuestionRequest, questionPendingDocument } from "@opencode/session-ui/lab"
+import {
+  activeQuestionRequest,
+  editThenTestDocument,
+  questionPendingDocument,
+  recoveryDocument,
+  requestHistoryDocument,
+} from "@opencode/session-ui/lab"
 import type { FormInfo } from "@opencode/client/promise"
+import { Show } from "solid-js"
 import { SessionPreview } from "./lab-model"
 import { SessionQuestionDockClassic } from "./requests/session-question-dock-classic"
 
@@ -184,6 +191,79 @@ export const ComposerChecks = {
         />
       )}
     />
+  ),
+}
+
+// A long conversation before the question, so there is something to read while it is folded.
+const foldDocument = {
+  ...questionPendingDocument,
+  messages: [
+    ...editThenTestDocument.messages,
+    ...recoveryDocument.messages,
+    ...requestHistoryDocument.messages,
+    ...questionPendingDocument.messages,
+  ],
+}
+
+const foldQuestions = {
+  short: "Which Session layout should I implement?",
+  long: "The review panel can either sit beside the conversation, which keeps both visible on wide screens but squeezes the transcript on a laptop, or replace the transcript while it is open, which gives the diff the whole width but hides what the agent said about it. Which layout should I implement for the Session review panel?",
+  markdown: `## Review panel layout
+
+Two layouts work with the current timeline:
+
+- **Beside the conversation**: both stay visible; the transcript narrows to about 60% on a 1440px screen.
+- **Over the conversation**: the diff gets the full width; \`Esc\` returns to the transcript.
+
+The first matches [the files panel](https://example.com/files). The second is closer to how the classic review dialog worked, and is simpler to build because it reuses the dialog's keyboard handling.
+
+Which layout should I implement?`,
+}
+
+// Clicking the question's header folds it to the header and back, to read the conversation behind it. Folded, it stays
+// pending and still blocks a new prompt.
+export const ComposerFold = {
+  name: "New question UI, fold",
+  args: { question: "short" },
+  argTypes: {
+    question: {
+      name: "Question",
+      control: { type: "select", labels: { short: "Short", long: "Long sentence", markdown: "Several paragraphs" } },
+      options: Object.keys(foldQuestions),
+      table: { category: "Question" },
+    },
+  },
+  render: (args: { question: keyof typeof foldQuestions }) => (
+    <Show when={args.question} keyed>
+      {(question) => (
+        <SessionPreview
+          title="Add the Session review panel"
+          description="opencode · question composer"
+          document={foldDocument}
+          draft="Keep the review panel compact on smaller screens."
+          composerPreview={(finish) => (
+            <SessionQuestionDockClassic
+              request={{
+                ...composerAnswerRequest,
+                id: "form_fold",
+                fields: [
+                  { ...composerAnswerRequest.fields[0], description: foldQuestions[question] },
+                  ...composerAnswerRequest.fields.slice(1),
+                ],
+              }}
+              composer
+              respond={(action) =>
+                finish(
+                  action.type === "reply"
+                    ? `Answered locally: ${JSON.stringify(action.answer)}`
+                    : "Dismissed the question locally",
+                )
+              }
+            />
+          )}
+        />
+      )}
+    </Show>
   ),
 }
 

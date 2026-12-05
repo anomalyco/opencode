@@ -542,6 +542,48 @@ test.describe("New question UI", () => {
     await expect(component.locator("output")).not.toHaveText(/Answered/)
   })
 
+  test("folds to its header from a header click, and its dashes and × keep their own clicks", async ({
+    mount,
+    page,
+  }) => {
+    const component = await mount("session-question-switch--composer-fold")
+
+    const dock = component.locator('[data-component="session-question-dock"][data-composer]')
+
+    const list = dock.getByRole("listbox")
+
+    const question = dock.locator('[data-slot="question-text"]')
+
+    await expect(list).toBeFocused()
+    await question.click()
+    await expect(dock).toHaveAttribute("data-minimized", "true")
+    await expect(list).toBeHidden()
+    await expect(dock.getByRole("textbox", { name: "Type your answer…", exact: true })).toBeHidden()
+    await expect(component.locator('[data-component="composer-editor"]')).toBeHidden()
+
+    await question.click()
+    await expect(dock).not.toHaveAttribute("data-minimized")
+    await expect(list).toBeFocused()
+
+    const text = await question.innerText()
+
+    await dock.getByRole("button", { name: "Question 2", exact: true }).click()
+    await expect(question).not.toHaveText(text)
+    await expect(dock).not.toHaveAttribute("data-minimized")
+
+    const box = await question.boundingBox()
+
+    expect(box).not.toBeNull()
+    await page.mouse.move(box!.x + 1, box!.y + 8)
+    await page.mouse.down()
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + 8, { steps: 8 })
+    await page.mouse.up()
+    await expect(dock).not.toHaveAttribute("data-minimized")
+
+    await dock.getByRole("button", { name: "Dismiss", exact: true }).click()
+    await expect(component.locator("output")).toHaveText("Dismissed the question locally")
+  })
+
   test("leaves the field with Escape, then dismisses and gives focus back to the chat draft", async ({
     mount,
     page,
