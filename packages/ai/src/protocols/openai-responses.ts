@@ -399,12 +399,7 @@ export const protocol = Protocol.make({
     schema: OpenAIResponsesBody,
     from: fromRequest,
   },
-  stream: ResponsesHostedTools.stream(adapter, HOSTED_TOOLS, (state, event) => {
-    if (event.type !== "response.reasoning_text.delta") return undefined
-    return event.item_id !== undefined
-      ? Effect.succeed(OpenResponses.onReasoningDelta(state, event, event.item_id))
-      : ProviderShared.eventError(ADAPTER, `${event.type} is missing item_id`)
-  }),
+  stream: ResponsesHostedTools.stream(adapter, HOSTED_TOOLS),
   supportsEffortUpdates,
   toolUpdates,
   namespaces: true,
