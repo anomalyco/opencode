@@ -60,7 +60,7 @@ export async function findFileLink(input: {
 
 /**
  * Whether a path named in a message is a file, without reading it: absolute paths by listing their directory,
- * workspace paths by the search index.
+ * workspace paths by the search index, then by listing the directory when the index has not caught up.
  */
 export async function checkFileLinkExists(input: {
   readonly files: Pick<Files, "search" | "resolve" | "exists">
@@ -79,7 +79,13 @@ export async function checkFileLinkExists(input: {
     return !resolved.startsWith("~") && input.files.exists(resolved)
   }
 
-  return !!(await findFileLink({ files: input.files, path: parsed.path, signal: input.signal }))
+  if (await findFileLink({ files: input.files, path: parsed.path, signal: input.signal })) return true
+
+  // The search index refreshes on a delay, so a file the agent just created can miss it. Listing the
+  // directory is the same live check absolute paths use.
+  const query = parsed.path.replace(/^(?:\.\.\/)+/, "")
+
+  return !!query && input.files.exists(query)
 }
 
 function extractLineSelection(input: string, isFileUrl: boolean) {

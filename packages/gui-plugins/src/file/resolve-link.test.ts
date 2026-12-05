@@ -83,8 +83,8 @@ describe("findFileLink", () => {
 })
 
 describe("checkFileLinkExists", () => {
-  test("confirms indexed and absolute files without reading them", async () => {
-    const onDisk = new Set(["C:/tmp/out.html", "win:C:/tmp/out.html"])
+  test("confirms indexed, live and absolute files without reading them", async () => {
+    const onDisk = new Set(["C:/tmp/out.html", "win:C:/tmp/out.html", "fresh/REPORT.md"])
     const signal = new AbortController().signal
 
     const check = (href: string) =>
@@ -105,6 +105,10 @@ describe("checkFileLinkExists", () => {
     expect(await check("interaction.ts:74")).toBe(true)
     expect(await check("index.ts")).toBe(true)
     expect(await check("Interaction.ts")).toBe(false)
+    // A file the agent just created can be missing from the search index; the live listing still finds it.
+    expect(await check("fresh/REPORT.md")).toBe(true)
+    expect(await check("../fresh/REPORT.md")).toBe(true)
+    expect(await check("fresh/MISSING.md")).toBe(false)
     expect(await check("C:/tmp/out.html")).toBe(true)
     expect(await check("C:/tmp/missing.html")).toBe(false)
     expect(await check("win:C:\\tmp\\out.html:3")).toBe(true)
