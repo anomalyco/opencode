@@ -2,6 +2,7 @@ import type { SessionUserActions } from "@opencode/session-ui/message"
 import type { ShellOutputInput } from "@opencode/client/promise"
 import { getFilename, sameDirectory } from "@opencode/util/path"
 import { useDialog } from "@opencode/ui/context/dialog"
+import { hasProviderIcon } from "@opencode/ui/provider-icon"
 import { isScrollKeyTarget, scrollKey, scrollKeyOwner } from "@opencode/ui/scroll-view"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { useNavigate } from "@solidjs/router"
@@ -40,7 +41,12 @@ import { createSessionComposerController, type SessionComposerController } from 
 import { SessionQueuePanel } from "./queue-panel"
 import { SessionGoLimitTray } from "./go-limit-tray"
 import { SessionFreeLimitPanel, useFreeLimit } from "./free-limit-panel"
-import { reuseActivityItems, SessionActivityChips, type SessionActivityItem } from "./activity-chips"
+import {
+  reuseActivityItems,
+  SessionActivityChips,
+  type SessionActivityItem,
+  type SessionActivityModel,
+} from "./activity-chips"
 import { SessionComposerLane, useComposerLaneAlignment } from "./composer-lane"
 import { SessionTodoPill } from "./todo-pill"
 import { sessionTodos, todoFinished } from "./todos"
@@ -461,6 +467,39 @@ export function ActiveSessionComposerRegion(props: {
     },
   )
 
+  const providers = useProviders(() => props.session.data.info()?.location.directory)
+
+  const modelLabels = createMemo(() =>
+    composerModelLabels(
+      providers.all(),
+      providers.connected().map((provider) => provider.id),
+    ),
+  )
+
+  const activityModel = (sessionID: string): SessionActivityModel | undefined => {
+    const ref =
+      data.session.get(sessionID)?.model ??
+      data.session.message.list(sessionID).findLast((message) => message.type === "assistant")?.model
+
+    if (!ref) return
+    const provider = providers.all().get(ref.providerID)
+    const catalogModel = provider?.models?.[ref.id]
+    const label = modelLabels().get(composerModelLabelKey(ref.providerID, ref.id))
+
+    const providerIcon = [
+      ref.id.includes("/") ? ref.id.split("/")[0] : undefined,
+      provider?.canonical,
+      provider?.canonical?.replace(/-token-plan$/, ""),
+      ref.providerID.replace(/^console-/, ""),
+    ].find((id): id is string => !!id && id !== "synthetic" && hasProviderIcon(id))
+
+    return {
+      providerIcon,
+      name: label?.model ?? catalogModel?.name ?? ref.id,
+      variant: ref.variant,
+    }
+  }
+
   const subagents = createMemo<SessionActivityItem[]>((previous = []) =>
     reuseActivityItems(
       previous,
@@ -470,6 +509,7 @@ export function ActiveSessionComposerRegion(props: {
         .map((task) => ({
           ...task,
           agent: task.agent ?? data.session.get(task.sessionID)?.agent,
+          model: activityModel(task.sessionID),
           key: task.id,
           target: task.id,
         })),
@@ -562,15 +602,6 @@ export function ActiveSessionComposerRegion(props: {
         () => undefined,
       ),
   }
-
-  const providers = useProviders(() => props.session.data.info()?.location.directory)
-
-  const modelLabels = createMemo(() =>
-    composerModelLabels(
-      providers.all(),
-      providers.connected().map((provider) => provider.id),
-    ),
-  )
 
   const subagentModel = () => {
     const ref =
