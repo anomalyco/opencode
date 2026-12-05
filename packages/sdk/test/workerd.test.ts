@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, setSystemTime, test } from "bun:test"
 import { makeMemoryDriver } from "@opencode/core/environment/index"
 import { WorkspaceDriver } from "@opencode/core/workspace/driver"
 import { Effect } from "effect"
@@ -78,6 +78,61 @@ test("OpenCodeWorkerd serves the API behind its password and site checks, and ma
   expect("WebSocketPair" in globalThis).toBe(false)
 
   await opencode.alarm()
+})
+
+test("OpenCodeWorkerd runs and re-arms timer automations after eviction", async () => {
+  const start = Date.UTC(2026, 0, 1)
+  const firstDue = start + 60_000
+  const storage = makeDurableObjectStorage()
+  const options: OpenCodeWorkerd.CreateOptions = {
+    storage,
+    config: { permissions: [{ action: "*", resource: "*", effect: "allow" }] },
+  }
+
+  setSystemTime(start)
+  try {
+    const id = await (async () => {
+      await using opencode = await OpenCodeWorkerd.create(options)
+      const session = await opencode.sessions.create({ location: { directory: "/workspace" } })
+      const automation = await opencode.experimental.automation.create({
+        sessionID: session.id,
+        name: "timer",
+        trigger: { type: "cron", cron: "* * * * *", tz: "UTC" },
+        action: { type: "code", code: "return { state: { ran: true } }" },
+      })
+      expect(await storage.getAlarm()).toBe(firstDue)
+      return automation.id
+    })()
+
+    // Eviction does not let the old scheduler release its lease. Simulate that persisted row.
+    storage.sql.exec(
+      "INSERT OR REPLACE INTO kv (key, value, time_created, time_updated) VALUES (?, ?, ?, ?)",
+      "automation:leader",
+      JSON.stringify({ owner: "evicted", until: firstDue + 60_000 }),
+      start,
+      start,
+    )
+    setSystemTime(firstDue)
+    await storage.deleteAlarm()
+    await using restarted = await OpenCodeWorkerd.create(options)
+    await Promise.all([restarted.alarm(), restarted.alarm()])
+
+    expect(await restarted.experimental.automation.get({ automationID: id })).toMatchObject({
+      runCount: 1,
+      lastOutcome: "fired",
+      state: { ran: true },
+    })
+    expect(await storage.getAlarm()).toBe(firstDue + 60_000)
+
+    await restarted.experimental.automation.pause({ automationID: id })
+    expect(await storage.getAlarm()).toBeNull()
+    await restarted.experimental.automation.resume({ automationID: id })
+    expect(await storage.getAlarm()).toBe(firstDue + 60_000)
+    await restarted.experimental.automation.delete({ automationID: id })
+    expect(await storage.getAlarm()).toBeNull()
+  } finally {
+    setSystemTime()
+  }
 })
 
 test("Effect OpenCodeWorkerd serves fetch behind its password, CORS origins, and workspaceProviders", async () => {

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto"
 import os from "node:os"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { and, asc, eq, gt, isNotNull, isNull, lte, min, ne, or } from "drizzle-orm"
+import { and, asc, eq, gt, isNotNull, isNull, lte, min, ne, or, sql } from "drizzle-orm"
 import {
   absurd,
   Cause,
@@ -129,6 +129,9 @@ export interface Interface {
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Automation") {}
+
+type ScheduleAlarm = (at: number | undefined) => Effect.Effect<void, unknown>
+const TimerAlarm = Context.Service<ScheduleAlarm>("@opencode/Automation/TimerAlarm")
 
 type Row = typeof AutomationTable.$inferSelect
 
@@ -257,6 +260,7 @@ const layer = Layer.effect(
     const scope = yield* Effect.scope
     const doorbell = yield* Latch.make()
     const watches = yield* FiberMap.make<ID>()
+    const timerAlarm = Option.getOrUndefined(yield* Effect.serviceOption(TimerAlarm))
 
     /**
      * The agent a run's child Session starts with, if `owner` could start it with the subagent tool: not hidden, not
@@ -756,7 +760,29 @@ const layer = Layer.effect(
       )
     }, Effect.withSpan("Automation.tick"))
 
-    const tick = Effect.flatMap(Clock.currentTimeMillis, tickAt)
+    const armTimer = timerAlarm
+      ? Semaphore.makeUnsafe(1).withPermits(1)(
+          Effect.gen(function* () {
+            const due = AutomationTable.next_due_at
+            const row = yield* db
+              .select({ at: sql<number | null>`min(max(${due}, coalesce(${AutomationTable.retry_at}, ${due})))` })
+              .from(AutomationTable)
+              .where(and(eq(AutomationTable.status, "active"), isNotNull(due)))
+              .get()
+            yield* timerAlarm(row?.at ?? undefined)
+          }).pipe(Effect.orDie),
+        )
+      : Effect.void
+    const updateTimer = armTimer.pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logError("automation alarm scheduling failed", { cause }),
+      ),
+    )
+    const tickDue = Effect.flatMap(Clock.currentTimeMillis, tickAt)
+    // Duplicate alarm deliveries can overlap in one isolate. Recheck due rows after the first delivery finishes.
+    const tick = timerAlarm ? Semaphore.makeUnsafe(1).withPermits(1)(tickDue.pipe(Effect.andThen(armTimer))) : tickDue
 
     // Rows due by `from` that could not run (a failed prompt, a retry_at not yet reached) are rechecked after at most
     // MAX_SLEEP, not in a spin.
@@ -783,12 +809,19 @@ const layer = Layer.effect(
         Effect.flatMap((rows) => Effect.forEach(rows, (row) => execution.wake(row.sessionID), { discard: true })),
       )
 
-    const hasActiveRows = (timersOnly = false) =>
+    const hasActiveRows = (kind?: "timer" | "event") =>
       db
         .select({ id: AutomationTable.id })
         .from(AutomationTable)
         .where(
-          and(eq(AutomationTable.status, "active"), timersOnly ? isNotNull(AutomationTable.next_due_at) : undefined),
+          and(
+            eq(AutomationTable.status, "active"),
+            kind === "timer"
+              ? isNotNull(AutomationTable.next_due_at)
+              : kind === "event"
+                ? isNull(AutomationTable.next_due_at)
+                : undefined,
+          ),
         )
         .limit(1)
         .get()
@@ -797,11 +830,13 @@ const layer = Layer.effect(
           Effect.map((row) => row !== undefined),
         )
 
-    const ownerID = randomUUID()
     // Claim once on startup even with nothing active: a finished automation may have left a prompt pending.
     let leadership: "unchecked" | "leader" | "follower" = "unchecked"
 
-    const lease = yield* LeaderLease.make({ key: LEADER_KEY, owner: ownerID, ttl: LEADER_TTL })
+    // Durable Object storage belongs to one live isolate. A lease left by an evicted isolate must not delay its alarm.
+    const lease: LeaderLease.Interface = timerAlarm
+      ? { claim: () => Effect.succeed(true), release: Effect.void }
+      : yield* LeaderLease.make({ key: LEADER_KEY, owner: randomUUID(), ttl: LEADER_TTL })
 
     const releaseLeader = Effect.gen(function* () {
       yield* FiberMap.clear(watches)
@@ -993,13 +1028,14 @@ const layer = Layer.effect(
 
     /** Sleeps until the doorbell rings (an automation was created or resumed) or MAX_SLEEP passes. */
     const idle = doorbell.await.pipe(Effect.timeoutOption(MAX_SLEEP))
+    const idleWithoutWork = timerAlarm ? doorbell.await : idle
 
     const loop = Effect.gen(function* () {
       yield* doorbell.close
-      const active = yield* hasActiveRows()
+      const active = yield* hasActiveRows(timerAlarm ? "event" : undefined)
       if (!active && leadership !== "unchecked") {
         if (leadership === "leader") yield* releaseLeader
-        return yield* idle
+        return yield* idleWithoutWork
       }
       const now = yield* Clock.currentTimeMillis
       if (!(yield* lease.claim(now))) {
@@ -1013,10 +1049,11 @@ const layer = Layer.effect(
       }
       if (!active) {
         yield* releaseLeader
-        return yield* idle
+        return yield* idleWithoutWork
       }
-      // No timer tick or next-slot query for event-only databases; timer-only databases need no extra probe.
-      if ((yield* reconcileWatches(now)) > 0 && !(yield* hasActiveRows(true))) return yield* idle
+      const activeWatches = yield* reconcileWatches(now)
+      // Workerd timers are dispatched by the durable alarm. The loop still maintains MCP watches and recovers wakeups.
+      if (timerAlarm || (activeWatches > 0 && !(yield* hasActiveRows("timer")))) return yield* idle
       yield* Effect.scoped(
         Effect.forkScoped(heartbeat).pipe(
           Effect.andThen(
@@ -1145,6 +1182,8 @@ const layer = Layer.effect(
       }
     })
 
+    yield* updateTimer
+
     return Service.of({
       create: Effect.fn("Automation.create")(function* (input, invocation) {
         const owner = input.sessionID === undefined ? undefined : yield* sessions.get(input.sessionID)
@@ -1230,6 +1269,7 @@ const layer = Layer.effect(
           .get()
           .pipe(Effect.orDie)
         yield* doorbell.open
+        yield* updateTimer
         return toInfo(row)
       }),
       list: Effect.fn("Automation.list")(function* (input) {
@@ -1280,6 +1320,7 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
         if (row.trigger.type === "event") yield* FiberMap.remove(watches, id)
+        yield* updateTimer
         return toInfo(yield* find(id))
       }),
       resume: Effect.fn("Automation.resume")(function* (id) {
@@ -1304,6 +1345,7 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
         yield* doorbell.open
+        yield* updateTimer
         return toInfo(yield* find(id))
       }),
       runNow: Effect.fn("Automation.runNow")(function* (id) {
@@ -1327,12 +1369,14 @@ const layer = Layer.effect(
             })
           }),
         )
+        yield* updateTimer
         return toInfo(yield* find(id))
       }),
       remove: Effect.fn("Automation.remove")(function* (id) {
         yield* findVisible(id)
         yield* db.delete(AutomationTable).where(eq(AutomationTable.id, id)).run().pipe(Effect.orDie)
         yield* FiberMap.remove(watches, id)
+        yield* updateTimer
       }),
       enabled: (directory) => settings(directory).pipe(Effect.map((value) => value.enabled)),
       tick,
@@ -1340,6 +1384,11 @@ const layer = Layer.effect(
     })
   }),
 )
+
+/** Uses the alarm of the Durable Object that owns this database to drive due timers. */
+export function alarmDriven(schedule: ScheduleAlarm) {
+  return node.mapLayer((implementation) => implementation.pipe(Layer.provide(Layer.succeed(TimerAlarm, schedule))))
+}
 
 export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.global> = makeGlobalNode({
   service: Service,

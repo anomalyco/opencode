@@ -2,6 +2,7 @@ import { expect } from "bun:test"
 import { Clock, Context, Deferred, Effect, Layer, Option, Result, Schema, Sink, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
+import { Automation } from "@opencode/core/automation"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment, makeFiles, makeMemoryDriver } from "@opencode/core/environment/index"
 import { FileSystem } from "@opencode/core/filesystem"
@@ -20,6 +21,7 @@ import { Project } from "@opencode/core/project"
 import { Pty } from "@opencode/core/pty"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
+import { Session } from "@opencode/core/session"
 import { Snapshot } from "@opencode/core/snapshot"
 import { Vcs } from "@opencode/core/vcs"
 import { Workspace } from "@opencode/core/workspace"
@@ -195,6 +197,60 @@ it.effect("closes workerd workspace connections immediately and suspends idle wo
     expect(suspended).toEqual([workspaceID])
     // Once no pending idle deadlines remain, the DO alarm is cleared via deleteAlarm().
     expect(yield* Effect.promise(() => storage.getAlarm())).toBeNull()
+  }),
+)
+
+it.effect("shares the workerd alarm between automation runs and workspace suspension", () =>
+  Effect.gen(function* () {
+    const storage = makeDurableObjectStorage()
+    const suspended: Workspace.ID[] = []
+    const memory = makeMemoryDriver()
+    const driver = WorkspaceDriver.make({
+      create: () => Effect.succeed({ binding: {} }),
+      connect: () => Effect.succeed(memory),
+      suspendForIdle: ({ workspaceID }) => Effect.sync(() => void suspended.push(workspaceID)),
+      destroy: () => Effect.void,
+    })
+    const config = { content: JSON.stringify({ permissions: [{ action: "*", resource: "*", effect: "allow" }] }) }
+    const context = yield* ServerFetch.build(
+      ServerWorkerd.routes({ storage, config }, [
+        WorkspaceDriver.node.replace(WorkspaceDriver.registryNode({ fake: driver })),
+      ]),
+    )
+    const handler = yield* ServerWorkerd.serve(context, {})
+    const workspace = Context.get(context, Workspace.Service)
+    const automations = Context.get(context, Automation.Service)
+    const sessions = Context.get(context, Session.Service)
+
+    const workspaceID = yield* workspace.attach({ provider: "fake", binding: {} })
+    yield* makeFiles(yield* workspace.connect(workspaceID)).mkdir("/workerd-workspace")
+    const session = yield* sessions.create({ location: { directory: AbsolutePath.make("/workspace") } })
+    const create = (at: string) =>
+      automations.create({
+        sessionID: session.id,
+        name: at,
+        trigger: { type: "at", at },
+        action: { type: "code", code: "return {}" },
+      })
+    const first = yield* create("in 5 minutes")
+    yield* create("in 25 minutes")
+    expect(yield* Effect.promise(() => storage.getAlarm())).toBe(5 * 60_000)
+
+    yield* automations.pause(first.id)
+    expect(yield* Effect.promise(() => storage.getAlarm())).toBe(20 * 60_000)
+
+    const sleeps = yield* trackSleeps
+    yield* automations.run.pipe(
+      Effect.provideService(Clock.Clock, sleeps.clock),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    yield* TestClock.adjust("1 millis")
+    expect(sleeps.pending()).toBe(0)
+
+    yield* TestClock.adjust("20 minutes")
+    yield* Effect.promise(() => handler.alarm())
+    expect(suspended).toEqual([workspaceID])
+    expect(yield* Effect.promise(() => storage.getAlarm())).toBe(25 * 60_000)
   }),
 )
 
