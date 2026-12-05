@@ -163,6 +163,18 @@ test("global --server and --standalone flags parse in any position for server-co
   await runArgs(["session", "--standalone", "list"])
   expect(captured).toEqual([{ path: "opencode session list", server: undefined, standalone: true }])
 
+  for (const server of ["example.com", "localhost:4096", "ftp://example.com"]) {
+    captured.length = 0
+    await expect(runArgs(["--server", server, "session", "list"])).rejects.toMatchObject({
+      errors: [
+        {
+          message: `Invalid value for flag --server: "${server}". Expected a server URL starting with http:// or https://`,
+        },
+      ],
+    })
+    expect(captured).toEqual([])
+  }
+
   await expect(runArgs(["plugin", "add", "some-plugin", "--server", url])).rejects.toThrow()
   await expect(runArgs(["plugin", "remove", "some-plugin", "--server", url])).rejects.toThrow()
   await expect(runArgs(["mcp", "add", "my-mcp", "--url", "https://example.com/mcp", "--server", url])).rejects.toThrow()

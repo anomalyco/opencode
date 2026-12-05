@@ -22,6 +22,13 @@ export const Standalone = GlobalFlag.Setting("standalone")({
 export const Server = GlobalFlag.Setting("server")({
   flag: Flag.String("server").pipe(
     Flag.withDescription("Connect to a server URL instead of the background service"),
+    Flag.mapTryCatch(
+      (value) => {
+        if (!["http:", "https:"].includes(URL.parse(value)?.protocol ?? "")) throw new Error("Invalid server URL")
+        return value
+      },
+      () => "Expected a server URL starting with http:// or https://",
+    ),
     Flag.optional,
   ),
 })
