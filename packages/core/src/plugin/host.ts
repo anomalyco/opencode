@@ -125,12 +125,13 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
       )
 
   // Forms live in the Location that owns their Session, like the HTTP routes resolve them.
-  const sessionForms = <A, E, R>(sessionID: string, use: (forms: Form.Interface) => Effect.Effect<A, E, R>) =>
+  const sessionForms = <A, E>(sessionID: string, use: (forms: Form.Interface) => Effect.Effect<A, E>) =>
     Schema.decodeUnknownEffect(Session.ID)(sessionID).pipe(
       Effect.flatMap(sessions.get),
       Effect.flatMap((session) =>
         isCurrentLocation(session.location)
-          ? use(forms)
+          ? // Plugin callbacks may run outside this Location; its form events must still carry it.
+            use(forms).pipe(Effect.provideService(Location.Service, location))
           : Effect.flatMap(Form.Service, use).pipe(Effect.provide(locations.get(session.location))),
       ),
     )

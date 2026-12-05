@@ -1,9 +1,12 @@
 import { expect } from "bun:test"
+import { Bus } from "@opencode/core/bus"
 import { Form } from "@opencode/core/form"
+import { Location } from "@opencode/core/location"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginPromise } from "@opencode/core/plugin/promise"
 import { Session } from "@opencode/core/session"
+import { Event } from "@opencode/schema/event"
 import { Effect, Fiber } from "effect"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
@@ -129,5 +132,30 @@ it.live("Promise plugins can create, list, get, reply to, and cancel session for
 
     expect(yield* forms.state(ids[0])).toEqual({ status: "answered", answer: { name: "Ava" } })
     expect(yield* forms.state(ids[1])).toEqual({ status: "cancelled", message: "Not needed" })
+  }),
+)
+
+it.live("plugin session forms created outside the Location still publish it", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const bus = yield* Bus.Service
+    const location = yield* Location.Service
+    const context = yield* PluginHost.make(plugins, "test")
+    const session = yield* context.session.create({ title: "Plugin form location" })
+    const created: Array<Event.Payload> = []
+    yield* bus.listen((event) =>
+      Effect.sync(() => {
+        if (event.type === Form.Event.Created.type) created.push(event)
+      }),
+    )
+
+    // A plugin callback (e.g. a timer) runs the effect without the plugin's Location in context.
+    const form = yield* Effect.promise(() =>
+      Effect.runPromise(context.session.form.create({ sessionID: session.id, title: "Later", fields })),
+    )
+
+    expect(created).toHaveLength(1)
+    expect(created[0]?.location).toEqual({ directory: location.directory, workspaceID: location.workspaceID })
+    expect(created[0]?.data).toMatchObject({ form: { id: form.id } })
   }),
 )
