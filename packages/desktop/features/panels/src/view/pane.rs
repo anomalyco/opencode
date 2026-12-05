@@ -52,13 +52,20 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
     let hide_bar = compact_active && entries.len() == 1 && live_new.is_empty();
     let compact_bar = (pane == SessionPane::Bottom && compact_active)
         || (pane != SessionPane::Bottom && pane_size.0 <= 88.0);
+    let bar_w = if pane != SessionPane::Bottom && compact_bar {
+        0.0
+    } else if pane != SessionPane::Bottom && host.side().chat_resize.dragging() {
+        (pane_size.0.max(0.0) / 8.0).floor() * 8.0
+    } else {
+        pane_size.0
+    };
     let bar = (!hide_bar).then(|| {
         let bar_hash = compute_bar_hash(
             host,
             p,
             pane,
             &reg.session_id,
-            pane_size.0,
+            bar_w,
             &entries,
             pane_active.as_deref(),
             preview_key,
@@ -75,7 +82,7 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
                     host,
                     p,
                     pane,
-                    (&reg.session_id, pane_size.0),
+                    (&reg.session_id, bar_w),
                     &entries,
                     pane_active.as_deref(),
                     preview_key,

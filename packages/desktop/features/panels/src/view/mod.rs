@@ -89,10 +89,11 @@ static LAYOUT_RIGHT_FULL: Icon = Icon {
 /// Right-hand column of `Side` tabs, animated on `SIDE_SPRING`.
 ///
 /// A region: a keystroke elsewhere builds none of it, nor resolves its tabs (each panel's `list`).
-/// What isn't `Tracked` is its inputs: the palette, the chrome, the laid width, the reserve, the
-/// plugins' versions and whether the composer has the keyboard.
-/// `main` is the main area's origin, used for the outer region's containment and to align the
-/// column's top edge (`layer_top`) to `<main>`'s pixel grid.
+/// What isn't `Tracked` is its inputs: the palette, the chrome, the resolved side width, the
+/// reserve, the plugins' versions, whether the composer has the keyboard, and `main[1]`
+/// (`layer_top` vertical alignment). `main[0]` (`sidebar_w`) stays outside the region on
+/// `.paint_contained(main)` and `side_width` is resolved up front so dragging the left sidebar
+/// skips rebuilding `side-region` whenever the side panel's own width does not change.
 pub fn side_region<H: PanelsHost + 'static>(
     host: &H,
     p: &Pal,
@@ -108,39 +109,41 @@ pub fn side_region<H: PanelsHost + 'static>(
         host.side().laid_w.set(zoomed_w);
     }
     let laid_w = host.side().laid_w.get();
+    let on_session = host.active_session_id().is_some() && !host.settings_open();
+    let col_open = on_session && side_open(host);
+    let shown = col_open || cx.layout_size("side-region").is_some_and(|[sw, _]| sw > 0.5);
+    let w = side_width(host, laid_w);
     let scale = cx.env().scale;
     let chrome = host.panel_chrome();
     let inputs = (
         (p.theme, p.generation, p.dark),
         opencode_i18n::locale().id(),
         (chrome.top.to_bits(), chrome.foot.to_bits(), chrome.stamp),
-        laid_w.to_bits(),
+        (on_session, col_open, shown, w.to_bits()),
         bottom_reserve.to_bits(),
         crate::width::active_compact_in_pane(host, SessionPane::Side),
         host.plugin_surfaces_version(),
         host.plugin_tooltip_version(),
         host.composer_focused(),
-        main.map(f32::to_bits),
+        main[1].to_bits(),
         scale.to_bits(),
     );
     rune::region_with("side-region", inputs, || {
-        side_region_in(host, p, laid_w, bottom_reserve, main, scale, cx).paint_contained(main)
+        side_region_in(host, p, (on_session, col_open, shown), w, bottom_reserve, main[1], cx)
     })
+    .paint_contained(main)
 }
 
 fn side_region_in<H: PanelsHost + 'static>(
     host: &H,
     p: &Pal,
-    laid_w: f32,
+    (on_session, col_open, shown): (bool, bool, bool),
+    w: f32,
     bottom_reserve: f32,
-    main: [f32; 2],
-    scale: f32,
+    main_top: f32,
     cx: &mut Cx<H>,
 ) -> El {
-    let on_session = host.active_session_id().is_some() && !host.settings_open();
-    let w = side_width(host, laid_w);
-
-    let col_open = on_session && side_open(host);
+    let scale = cx.env().scale;
     let slot_w = if col_open { w + 8.0 } else { 0.0 };
 
     let outer = el()
@@ -156,7 +159,6 @@ fn side_region_in<H: PanelsHost + 'static>(
     // The slot clips what slides out of it, but lets the card's raised ring and shadow
     // ("--v2-elevation-raised", outside its box) show past its start edge while it is open or
     // still sliding shut, as Desktop's aside does; a slot at rest shut shows none.
-    let shown = col_open || cx.layout_size("side-region").is_some_and(|[w, _]| w > 0.5);
     let bleed = if shown { SIDE_BLEED } else { 0.0 };
     let mut clip = el().key("side-region-clip").pin(Some(-bleed), Some(0.0), Some(0.0), Some(0.0)).clip_soft(0.0);
 
@@ -169,7 +171,7 @@ fn side_region_in<H: PanelsHost + 'static>(
     let col_bottom = (if col_open { 8.0 + bottom_reserve } else { 8.0 }) + chrome.foot;
     let top = chrome.top;
     let layer_top = if scale > 0.0 {
-        ((main[1] * scale + 0.5).floor() + ((top - main[1]) * scale + 0.5).floor()) / scale
+        ((main_top * scale + 0.5).floor() + ((top - main_top) * scale + 0.5).floor()) / scale
     } else {
         top
     };

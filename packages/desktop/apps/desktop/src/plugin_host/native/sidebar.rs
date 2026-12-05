@@ -5,6 +5,8 @@
 //! sits on are one preference every panel shares, as Desktop's `PanelSidebar`
 //! (`createPanelSidebar`, `review-panel-v2`), which ⌘\ toggles.
 
+use std::cell::Cell;
+
 use opencode_i18n::t;
 use rune::{Align, Cursor, Drag, El, KeyEvent, Phase, PointerPress, PopupAnchor, Tx, col, el, row};
 use rune_psychoscript::NodeArgs;
@@ -22,6 +24,9 @@ pub const MAX_W: f32 = 480.0;
 /// Below this panel width (`MIN_W` + a usable main column), `ui.panelSidebar` switches to a
 /// single-pane view instead of squeezing the file sidebar and main pane side by side.
 pub const SINGLE_PANE_W: f32 = 420.0;
+/// Live bucket step while dragging `ui.panelSidebar`'s inner divider; endpoint hits (`min`/`max`)
+/// and pointer release (`Phase::Up`) always commit the exact dragged width.
+const DRAG_STEP_PX: f32 = 4.0;
 
 /// The resize handle's gesture.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -81,11 +86,20 @@ pub struct PanelSidebar {
     pub resize: Resize,
     /// Active single pane when the panel is narrower than [`SINGLE_PANE_W`].
     pub narrow_pane: NarrowPane,
+    /// Exact dragged width deferred within the current `DRAG_STEP_PX` bucket until pointer release.
+    pending_width: Cell<Option<f32>>,
 }
 
 impl Default for PanelSidebar {
     fn default() -> Self {
-        Self { opened: true, width: None, side: Side::Start, resize: Resize::Idle, narrow_pane: NarrowPane::Main }
+        Self {
+            opened: true,
+            width: None,
+            side: Side::Start,
+            resize: Resize::Idle,
+            narrow_pane: NarrowPane::Main,
+            pending_width: Cell::new(None),
+        }
     }
 }
 
@@ -100,6 +114,7 @@ impl PanelSidebar {
             side: Side::parse(v["sidebarSide"].as_str().unwrap_or_default()),
             resize: Resize::Idle,
             narrow_pane: NarrowPane::Main,
+            pending_width: Cell::new(None),
         }
     }
 
@@ -166,6 +181,7 @@ impl PanelSidebar {
     }
 
     fn step_resize(&mut self, event: ResizeEvent) {
+        self.pending_width.set(None);
         self.resize = match (self.resize, event) {
             (_, ResizeEvent::Down { width }) => Resize::Dragging { from: width, was: self.width },
             (Resize::Dragging { from, was }, ResizeEvent::Move { dx, min, max }) => {
@@ -357,16 +373,48 @@ fn handle(width: f32, min: f32, max: f32, at: Side) -> El {
             s.workspace_panes.panel_sidebar.step(ResizeEvent::Reset);
         })
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
-            tx.instant();
             // The pointer's travel towards the panel's middle widens it: left to right from the
             // start edge, and the other way from the end edge or in a right-to-left layout.
             let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
             let dx = if (at == Side::End) != rtl { -d.dx } else { d.dx };
-            let event = match d.phase {
-                Phase::Down => ResizeEvent::Down { width },
-                Phase::Move => ResizeEvent::Move { dx, min, max },
-                Phase::Up => ResizeEvent::Up { cancelled: d.cancelled() },
-            };
-            s.workspace_panes.panel_sidebar.step(event);
+            match d.phase {
+                Phase::Down => {
+                    tx.instant();
+                    s.workspace_panes.panel_sidebar.step(ResizeEvent::Down { width });
+                }
+                Phase::Move => {
+                    let ps_u = rune::Tracked::untracked(&s.workspace_panes.panel_sidebar);
+                    let Resize::Dragging { from, .. } = ps_u.resize else {
+                        return tx.live_only();
+                    };
+                    let next = (from + dx).clamp(min, max);
+                    let cur = ps_u.width.unwrap_or(from).clamp(min, max);
+                    if !next.is_finite() || (next - cur).abs() < 0.25 {
+                        ps_u.pending_width.set(None);
+                        return tx.live_only();
+                    }
+                    let hit_bound = (next <= min && cur > min) || (next >= max && cur < max);
+                    let crossed = (next / DRAG_STEP_PX).floor() != (cur / DRAG_STEP_PX).floor();
+                    if !hit_bound && !crossed {
+                        ps_u.pending_width.set(Some(next));
+                        return tx.live_only();
+                    }
+                    ps_u.pending_width.set(None);
+                    tx.instant();
+                    s.workspace_panes.panel_sidebar.step(ResizeEvent::Move { dx, min, max });
+                }
+                Phase::Up => {
+                    tx.instant();
+                    let ps = &mut *s.workspace_panes.panel_sidebar;
+                    let pending = ps.pending_width.take();
+                    if !d.cancelled()
+                        && let Some(final_w) = pending
+                        && matches!(ps.resize, Resize::Dragging { .. })
+                    {
+                        ps.width = Some(final_w.clamp(min, max));
+                    }
+                    ps.step(ResizeEvent::Up { cancelled: d.cancelled() });
+                }
+            }
         })
 }

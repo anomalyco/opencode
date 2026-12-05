@@ -69,11 +69,9 @@ impl App {
     }
 
     fn home_groups_in<'a>(&'a self, roots: Vec<&'a SessionInfo>) -> Vec<Group<'a>> {
-        let day = |ms: i64| {
-            let t = rune::LocalTime::at(ms);
-            (t.year, t.month, t.day)
-        };
-        let (today, yesterday) = (day(*self.now_ms), day(*self.now_ms - 86_400_000));
+        let now_ms = *self.now_ms;
+        let day = |ms: i64| crate::view::sidebar::recent_view::local_day_cached(ms, now_ms);
+        let (today, yesterday) = (day(now_ms), day(now_ms.saturating_sub(86_400_000)));
         let hold = self.kernel.slots.get(&crate::home_search::HOME_SEARCH).hold.at();
         let bucket = |ses: &SessionInfo| {
             if let Some(&(_, b)) = hold.and_then(|h| h.get(&ses.id)) {

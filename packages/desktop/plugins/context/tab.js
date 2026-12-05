@@ -567,7 +567,7 @@ tab.panel = function (env, view, props) {
     const exp = env.state.export;
     const exporting = exp.kind === "exporting" && exp.sessionId === sid;
     const look = `${env.Theme.Current().id}:${env.Theme.IsDark()}:${env.I18n.Locale().id}`;
-    const version = `${session ? session.version : null}:${generation}:${env.state.toggles}:${exporting}:${wide}:${Math.round(props.width)}:${props.placement}:${look}`;
+    const version = `${session ? session.version : null}:${generation}:${env.state.toggles}:${exporting}:${wide}:${props.placement}:${look}`;
     return view.Memo(`panel-${sid}`, version, () => {
         // The figures move only with the session and its messages: a rebuild for a raw message
         // opening or an export reuses them.

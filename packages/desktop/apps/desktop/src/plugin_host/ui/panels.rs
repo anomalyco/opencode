@@ -283,6 +283,44 @@ fn props(app: &App, panel: &Panel, session: &str, tab: &str, active: bool, place
     ])
 }
 
+/// Floor-bucket step for JS panel `props.width` / `props.height` while a divider drag is active.
+/// Matches `plugins/perf/charts.js::bucketDim` (8 px): rounding down guarantees zero clipping or
+/// overflow mid-drag, and `512` (Context wide breakpoint) is an exact multiple of 8.
+const RESIZE_BUCKET_PX: i64 = 8;
+
+fn quantize_resize_px(v: f32) -> i64 {
+    if !v.is_finite() || v <= 0.0 {
+        return 0;
+    }
+    let floored = v.floor() as i64;
+    (floored / RESIZE_BUCKET_PX * RESIZE_BUCKET_PX).max(1)
+}
+
+/// Returns `(resizing_width, resizing_height)` for `pane`.
+///
+/// `sidebar_drag` is probed untracked while idle so left-sidebar drags do not subscribe or
+/// invalidate `side-region` when `side_width` is unchanged; once a resize frame enters `render`
+/// mid-drag, a tracked read is registered so `Phase::Up` wakes the region once for exact pixels.
+fn active_resize_axes(app: &App, pane: SessionPane, mobile: bool) -> (bool, bool) {
+    if mobile {
+        return (false, false);
+    }
+    let side = app.kernel.slots.get(&crate::panels::SIDE);
+    let sidebar_dragging = matches!(
+        rune::Tracked::untracked(&app.gestures.sidebar_drag),
+        crate::view::sidebar::Resize::Dragging(_)
+    );
+    if sidebar_dragging {
+        let _ = &*app.gestures.sidebar_drag;
+    }
+    match pane {
+        SessionPane::Side | SessionPane::Split => {
+            (side.chat_resize.dragging() || sidebar_dragging, side.split_resize.dragging())
+        }
+        SessionPane::Bottom => (sidebar_dragging, side.bottom_resize.dragging()),
+    }
+}
+
 /// A tab's content.
 pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
     let Some((i, spec_id, is_instance, f)) = find_panel_fn(app, ctx.plugin, &ctx.tab.id, "render") else {
@@ -305,7 +343,9 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
     let _restore_scale = RestoreScale(&plugins.panel_scale, plugins.panel_scale.replace(ctx.env_scale));
     let _restore_width = RestoreWidth(&plugins.panel_width, plugins.panel_width.replace(ctx.pane_size.0));
     let directory = app.session(ctx.session_id).map_or("", |s| s.directory.as_str());
-    let (w_px, h_px) = (ctx.pane_size.0.round() as i64, ctx.pane_size.1.round() as i64);
+    let (resize_w, resize_h) = active_resize_axes(app, ctx.pane, ctx.mobile);
+    let w_px = if resize_w { quantize_resize_px(ctx.pane_size.0) } else { ctx.pane_size.0.round() as i64 };
+    let h_px = if resize_h { quantize_resize_px(ctx.pane_size.1) } else { ctx.pane_size.1.round() as i64 };
     let compact = if !ctx.mobile {
         let tab_key = crate::panels::panel_key(ctx.plugin, &ctx.tab.id);
         let root = app.panel_root(ctx.session_id);
@@ -560,11 +600,17 @@ pub fn restore(app: &mut App, plugin: &str, session: &str, tab: &str, data: Opti
 
 /// Whether one of the plugin's panels asks for the wider session minimum now.
 pub fn wide(app: &App, plugin: &str) -> bool {
-    let Some((i, all)) = panels(app, plugin) else { return false };
-    all.iter().any(|p| match &p.is_wide {
-        Some(f) => answer(app, i, &format!("wide:{}", p.spec.id), f, &[]) == Some(Data::Bool(true)),
-        None => p.spec.wide == Some(true),
-    })
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let Some((i, p)) = plugins.running().find(|(_, p)| p.manifest.id == plugin) else { return false };
+    let mut checks = Vec::new();
+    for c in &p.half.contribs.borrow().panels {
+        if let Some(f) = c.f("isWide") {
+            checks.push((c.spec.id.clone(), f.clone()));
+        } else if c.spec.wide == Some(true) {
+            return true;
+        }
+    }
+    checks.into_iter().any(|(id, f)| answer(app, i, &format!("wide:{id}"), &f, &[]) == Some(Data::Bool(true)))
 }
 
 /// The pane the plugin's first panel names for a new tab; `dock` asks Settings › Terminal.

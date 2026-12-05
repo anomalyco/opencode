@@ -4,7 +4,7 @@
 //! registered `opencode_kernel::Slot`, with pointer drag and `Shift+Arrow` keyboard resize
 //! clamped cleanly to `[minSize, maxSize]`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -20,6 +20,9 @@ const DEFAULT_SIZE: f32 = 240.0;
 const DEFAULT_MIN_SIZE: f32 = 80.0;
 const KEY_STEP: f32 = 16.0;
 const HANDLE_THICKNESS: f32 = 6.0;
+/// Live bucket step while dragging an uncontrolled `ui.splitPane` (no `onResize` callback).
+/// Cuts enclosing JS surface re-renders while endpoint hits and `Phase::Up` commit exact pixels.
+const UNCONTROLLED_DRAG_STEP: f32 = 4.0;
 
 /// Kernel slot holding this window's plugin `ui.splitPane` runtime state.
 pub(crate) static SPLIT_PANE: opencode_kernel::Slot<SplitPaneRuntime> = opencode_kernel::Slot::new();
@@ -96,12 +99,21 @@ impl SplitDragState {
         }
     }
 
-    fn would_move(&self, delta: f32) -> bool {
+    fn next_size(&self, delta: f32) -> Option<f32> {
         let Self::Dragging { start_size, min_size, max_size, current, .. } = self else {
-            return false;
+            return None;
         };
         let next = (*start_size + delta).clamp(*min_size, *max_size);
-        (next - *current).abs() >= 0.25
+        (next.is_finite() && (next - *current).abs() >= 0.25).then_some(next)
+    }
+
+    fn should_commit_uncontrolled(&self, next: f32) -> bool {
+        let Self::Dragging { min_size, max_size, current, .. } = self else {
+            return false;
+        };
+        let hit_bound = (next <= *min_size && *current > *min_size)
+            || (next >= *max_size && *current < *max_size);
+        hit_bound || (next / UNCONTROLLED_DRAG_STEP).floor() != (*current / UNCONTROLLED_DRAG_STEP).floor()
     }
 }
 
@@ -191,6 +203,8 @@ pub(crate) struct SplitPaneRuntime {
     pub drag: SplitDragState,
     sizes: RefCell<HashMap<String, StoredSize>>,
     extents: RefCell<HashMap<String, f32>>,
+    /// Exact dragged size deferred within `UNCONTROLLED_DRAG_STEP` until `Phase::Up`.
+    pending_size: Cell<Option<f32>>,
 }
 
 impl SplitPaneRuntime {
@@ -234,6 +248,9 @@ pub(crate) fn clear_plugin(app: &mut App, plugin: &str) {
         .retain(|k, _| !k.starts_with(&prefix));
     if has_any {
         let rt = app.kernel.slots.get_mut(&SPLIT_PANE);
+        if rt.drag.plugin() == Some(plugin) {
+            rt.pending_size.set(None);
+        }
         let _ = step(&mut rt.drag, SplitDragEvent::ClearPlugin(Rc::from(plugin)));
         rt.sizes.borrow_mut().retain(|k, _| !k.starts_with(&prefix));
     }
@@ -325,12 +342,9 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
             let (min_s, max_s) = effective_bounds(app, &drag_key, min_size, max_prop);
             let event = match d.phase {
                 Phase::Down => {
-                    let start = app
-                        .kernel
-                        .slots
-                        .untracked(&SPLIT_PANE)
-                        .live_size(&drag_key, prop_size, false)
-                        .clamp(min_s, max_s);
+                    let rt_u = app.kernel.slots.untracked(&SPLIT_PANE);
+                    rt_u.pending_size.set(None);
+                    let start = rt_u.live_size(&drag_key, prop_size, false).clamp(min_s, max_s);
                     SplitDragEvent::Down {
                         plugin: drag_plugin.clone(),
                         key: drag_key.clone(),
@@ -347,14 +361,31 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                         }
                         SplitDir::Vertical => d.dy,
                     };
-                    if !app.kernel.slots.untracked(&SPLIT_PANE).drag.would_move(delta) {
+                    let rt_u = app.kernel.slots.untracked(&SPLIT_PANE);
+                    let Some(next) = rt_u.drag.next_size(delta) else {
+                        rt_u.pending_size.set(None);
+                        return tx.live_only();
+                    };
+                    if drag_cb.is_none() && !rt_u.drag.should_commit_uncontrolled(next) {
+                        rt_u.pending_size.set(Some(next));
                         return tx.live_only();
                     }
+                    rt_u.pending_size.set(None);
                     SplitDragEvent::Move { delta }
                 }
                 Phase::Up => SplitDragEvent::Up { cancelled: d.cancelled() },
             };
             let rt = app.kernel.slots.get_mut(&SPLIT_PANE);
+            let pending_up = if matches!(d.phase, Phase::Up) {
+                let pending = rt.pending_size.take();
+                if !d.cancelled() {
+                    pending.and_then(|size| rt.drag.dragging_key().map(|k| (k.to_owned(), size)))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let effect = step(&mut rt.drag, event);
             match effect {
                 SplitDragEffect::Resize { key, size } | SplitDragEffect::Restore { key, size } => {
@@ -365,7 +396,10 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                     }
                 }
                 SplitDragEffect::None => {
-                    if matches!(d.phase, Phase::Down | Phase::Up) {
+                    if let Some((key, size)) = pending_up {
+                        rt.sizes.borrow_mut().insert(key, StoredSize { size, prop_bits });
+                        tx.instant();
+                    } else if matches!(d.phase, Phase::Down | Phase::Up) {
                         tx.instant();
                     } else {
                         tx.live_only();

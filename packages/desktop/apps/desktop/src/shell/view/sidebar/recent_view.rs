@@ -3,6 +3,7 @@
 //!
 //! Persisted globally in `opencode.global.dat` under `"navigation.recent-view"` in Desktop's shape.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 use opencode_i18n::t;
@@ -324,9 +325,11 @@ pub fn build_groups<T>(
                 order.reverse();
             }
             let specs: Vec<(String, String)> = order.into_iter().map(|d| (d.id().to_owned(), d.label().to_owned())).collect();
+            let today = local_day_cached(now_ms, now_ms);
+            let yesterday = local_day_cached(now_ms.saturating_sub(86_400_000), now_ms);
             let by = |r: &ViewRow<T>| {
                 let ts = if view.sort_by == SortBy::Created { r.created } else { r.updated };
-                date_bucket(now_ms, ts).id().to_owned()
+                date_bucket(now_ms, today, yesterday, ts).id().to_owned()
             };
             fixed_groups(view.group_by, view.empty_groups, &specs, rows, by)
         }
@@ -394,19 +397,50 @@ fn compare_rows<T>(view: &RecentView, a: &ViewRow<T>, b: &ViewRow<T>) -> std::cm
     primary.then_with(|| b.updated.cmp(&a.updated)).then_with(|| a.key.cmp(&b.key))
 }
 
-fn date_bucket(now_ms: i64, ts_ms: i64) -> RecentDate {
-    let day = |ms: i64| {
-        let t = rune::LocalTime::at(ms);
-        (t.year, t.month, t.day)
-    };
-    let d = day(ts_ms);
-    if d == day(now_ms) {
+pub(crate) type LocalDay = (i32, u32, u32);
+
+struct DayCache {
+    now_min: i64,
+    days: HashMap<i64, LocalDay>,
+}
+
+const DAY_CACHE_CAP: usize = 1024;
+
+/// Local calendar date `(year, month, day)` for `ms`, cached per UTC minute `ms.div_euclid(60_000)`
+/// and flushed whenever `now_ms` enters a different minute (or past `DAY_CACHE_CAP` entries).
+///
+/// Keying by each timestamp's own UTC minute preserves DST transitions across historical rows;
+/// flushing on minute rollover picks up midnight and OS timezone changes within 60 s.
+pub(crate) fn local_day_cached(ms: i64, now_ms: i64) -> LocalDay {
+    thread_local! {
+        static DAY_CACHE: RefCell<DayCache> = RefCell::new(DayCache {
+            now_min: i64::MIN,
+            days: HashMap::new(),
+        });
+    }
+    let at_min = ms.div_euclid(60_000);
+    let now_min = now_ms.div_euclid(60_000);
+    DAY_CACHE.with_borrow_mut(|cache| {
+        if cache.now_min != now_min || (cache.days.len() >= DAY_CACHE_CAP && !cache.days.contains_key(&at_min)) {
+            cache.days.clear();
+            cache.now_min = now_min;
+        }
+        *cache.days.entry(at_min).or_insert_with(|| {
+            let t = rune::LocalTime::at(ms);
+            (t.year, t.month, t.day)
+        })
+    })
+}
+
+fn date_bucket(now_ms: i64, today: LocalDay, yesterday: LocalDay, ts_ms: i64) -> RecentDate {
+    let d = local_day_cached(ts_ms, now_ms);
+    if d == today {
         return RecentDate::Today;
     }
-    if d == day(now_ms - 86_400_000) {
+    if d == yesterday {
         return RecentDate::Yesterday;
     }
-    if ts_ms >= now_ms - 7 * 86_400_000 {
+    if ts_ms >= now_ms.saturating_sub(7 * 86_400_000) {
         return RecentDate::Week;
     }
     RecentDate::Older
