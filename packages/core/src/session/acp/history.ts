@@ -65,9 +65,36 @@ function isTextMedia(mime: string) {
   return mime.startsWith("text/") || mime === "application/json" || mime === "application/xml"
 }
 
+function safeSlice(value: string, length: number) {
+  if (length <= 0) return ""
+  if (length >= value.length) return value
+  const code = value.charCodeAt(length - 1)
+  return code >= 0xd800 && code <= 0xdbff ? value.slice(0, length - 1) : value.slice(0, length)
+}
+
 function trimText(value: string, maxChars: number) {
   if (value.length <= maxChars) return value
-  return `${value.slice(0, maxChars)}…[truncated ${value.length - maxChars} chars]`
+  const head = safeSlice(value, maxChars)
+  return `${head}…[truncated ${value.length - head.length} chars]`
+}
+
+function trimJsonStringToBytes(value: string, maxBytes: number) {
+  if (Buffer.byteLength(JSON.stringify(value), "utf8") <= maxBytes) return value
+  let lo = 0
+  let hi = value.length
+  let best = ""
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    const head = safeSlice(value, mid)
+    const candidate = `${head}…[truncated ${value.length - head.length} chars]`
+    if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= maxBytes) {
+      best = candidate
+      lo = mid + 1
+      continue
+    }
+    hi = mid - 1
+  }
+  return best || undefined
 }
 
 function textLimit(value: string) {
@@ -86,10 +113,18 @@ function fitEntry(entry: { role: string; content: unknown[] }, budget: number) {
   let used = Buffer.byteLength(JSON.stringify({ role: entry.role, content: [] }), "utf8")
   for (let index = entry.content.length - 1; index >= 0; index--) {
     const part = entry.content[index]
-    const bytes = Buffer.byteLength(JSON.stringify(part), "utf8") + (parts.length > 0 ? 1 : 0)
-    if (used + bytes > budget) break
-    parts.push(part)
-    used += bytes
+    const separator = parts.length > 0 ? 1 : 0
+    const bytes = Buffer.byteLength(JSON.stringify(part), "utf8") + separator
+    if (used + bytes <= budget) {
+      parts.push(part)
+      used += bytes
+      continue
+    }
+    if (!parts.length && typeof part === "string") {
+      const trimmed = trimJsonStringToBytes(part, budget - used)
+      if (trimmed) parts.push(trimmed)
+    }
+    break
   }
   if (!parts.length) return
   parts.reverse()

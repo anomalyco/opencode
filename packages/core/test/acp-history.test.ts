@@ -149,4 +149,25 @@ describe("ACP history handoff", () => {
     })
     expect(next.blocks.slice(next.currentOffset)).toEqual([{ type: "text", text: "continue" }])
   })
+
+  test("preserves oversized multi-byte Chinese compaction checkpoints within the UTF-8 byte budget", () => {
+    const chineseSummary = "中文摘要内容".repeat(2_000) // 12,000 chars = 36,000 UTF-8 bytes (> 32 KB)
+    const checkpointMessage: SessionMessage.Info = {
+      type: "compaction",
+      id: SessionMessage.ID.create(),
+      time: { created: DateTime.makeUnsafe(1) },
+      reason: "manual",
+      status: "completed",
+      summary: chineseSummary,
+      model,
+    }
+    const result = content([checkpointMessage], [userMessage("next question")], model, false)
+    const payload = result.blocks[1]
+    expect(payload?.type).toBe("text")
+    if (payload?.type !== "text") throw new Error("expected text history payload")
+    expect(Buffer.byteLength(payload.text, "utf8")).toBeLessThanOrEqual(32_000)
+    expect(payload.text).toContain("<conversation-checkpoint>")
+    expect(payload.text).toContain("中文摘要内容")
+    expect(payload.text).toContain("truncated")
+  })
 })
