@@ -641,7 +641,13 @@ pub fn detail(model: &ModelInfo, price: bool) -> select::Detail {
                 .map_or(String::new(), |cost| format!("${}/${}", dollars(cost.input), dollars(cost.output)))
         };
         let mut facts: Vec<String> = vec![
-            model.capabilities.input.iter().map(|value| modality(value)).collect::<Vec<_>>().join(", "),
+            // models.dev lists kinds and/or exact MIME types; show each kind once.
+            ["text", "image", "audio", "video", "pdf"]
+                .into_iter()
+                .filter(|kind| model.capabilities.input.iter().any(|value| media_kind(value) == *kind))
+                .map(modality)
+                .collect::<Vec<_>>()
+                .join(", "),
             tokens(model.limit.context),
         ];
         if !model.variants.is_empty() {
@@ -672,6 +678,13 @@ pub fn detail(model: &ModelInfo, price: bool) -> select::Detail {
 
 fn dollars(value: f64) -> String {
     format!("{}", (value * 100.0).round() / 100.0)
+}
+
+fn media_kind(value: &str) -> &str {
+    if value == "application/pdf" {
+        return "pdf";
+    }
+    value.split('/').next().unwrap_or(value)
 }
 
 fn modality(value: &str) -> String {
