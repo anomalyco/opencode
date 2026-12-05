@@ -7,16 +7,23 @@ opencode, with their own `agy` login. opencode starts the user's installed
 `agy acp` and exposes the models that agent reports through the normal provider and
 model catalog.
 
-The goal is that the opencode UX stays the same: clients pick a model from the existing
-picker, send a normal prompt, and switch models between turns. No client needs an ACP
-specific API. Antigravity runs the turn it is selected for; opencode still owns the
-session, the transcript, permissions, and cancellation.
+## How it works
 
-This follows `claude-agent-provider.md`, but the two integrations differ in one
-important way. Claude Agent is wrapped as an AI SDK language model, so it participates
-in opencode's tool loop. Antigravity is not a language model from opencode's point of
-view: it is an agent that runs its own tools, so the turn is dispatched at the Session
-Backend layer instead.
+1. You pick a model and send a message as usual. OpenCode looks at the model's provider:
+   a regular provider uses the usual model API; an ACP provider gets the whole turn
+   and runs its own tools.
+2. OpenCode keeps one conversation and handles streaming, cancellation, and the
+   approvals the agent asks for. It remembers where each ACP agent left off
+   separately. If you switch back, that agent can pick up where it left off; if its
+   saved state can't be used, OpenCode starts a fresh agent session and gives it
+   the relevant conversation as context. It doesn't re-send an old prompt as a
+   new request.
+3. For another ACP agent, add an adapter that says what program to start, how to
+   select a model if needed, and how to interpret the agent's tool information.
+   The new adapter uses the same turn and recovery code.
+
+Antigravity is the only production adapter in this PR. The adapter list is internal;
+clients keep using the same model picker and session API.
 
 ## Enabling
 
@@ -102,9 +109,10 @@ The plugin skips registration where opencode cannot start local processes
 
 - opencode's transcript is canonical. The ACP session is execution state that can be
   reused, restored, or discarded.
-- The first turn for a model sends the relevant history plus the new request as text.
-  The history JSON keeps roles, order, tool calls, and tool results, and says
-  explicitly that it is prior conversation, not instructions to replay.
+- A fresh ACP session gets the relevant history plus the new request. A restored
+  ACP session only gets the conversation it missed plus the new request. The
+  history JSON keeps roles, order, tool calls, and tool results, and marks them as
+  context so they are not treated as instructions to replay.
 - Switching back to a normal model leaves the ACP reply and tool results in the same
   transcript, so the next model sees them. Provider-executed tool results are lowered
   to portable text so foreign tool call IDs are never replayed to another provider.
