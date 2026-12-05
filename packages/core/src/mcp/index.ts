@@ -11,6 +11,7 @@ import {
   Cause,
   Clock,
   Context,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -103,12 +104,52 @@ export class ToolCallError extends Schema.TaggedError<ToolCallError>()("MCP.Tool
   message: Schema.String,
 }) {}
 
+// How long a teardown waits for the calls already running against a server to finish before it stops the
+// connection. Long calls still lose their reply after this; the wait only spares calls about to return.
+const DRAIN_TIMEOUT = "2 seconds"
+
+/**
+ * Counts the tool calls running against one connection so a teardown can let them finish first. A call that
+ * never completes cannot hold the teardown: the wait is bounded by the caller's timeout.
+ */
+type Inflight = {
+  readonly enter: Effect.Effect<void>
+  readonly exit: Effect.Effect<void>
+  readonly drain: (timeout: Duration.Input) => Effect.Effect<void>
+}
+
+const makeInflight = (): Inflight => {
+  let count = 0
+  let idle: Latch.Latch | undefined
+  return {
+    enter: Effect.sync(() => {
+      count += 1
+    }),
+    exit: Effect.sync(() => {
+      count -= 1
+      if (count !== 0 || !idle) return
+      const latch = idle
+      idle = undefined
+      latch.openUnsafe()
+    }),
+    drain: (timeout) =>
+      Effect.suspend(() => {
+        if (count === 0) return Effect.void
+        const latch = Latch.makeUnsafe()
+        idle = latch
+        return latch.await
+      }).pipe(Effect.timeout(timeout), Effect.ignore),
+  }
+}
+
 type ServerEntry = {
   readonly config: Mcp.ServerConfig
   readonly target: Result.Result<McpTarget.Target, McpError.InvalidConfigError>
   phase: McpLifecycle.Phase
   readonly startup: Latch.Latch
   readonly connection: McpConnection.Connection
+  /** Tool calls running against this connection, drained before a reload stops it. */
+  readonly inflight: Inflight
   // The connection's tool list tagged for this server, rebuilt only when the connection lists again.
   tagged?: { readonly source: ReadonlyArray<McpClient.Tool>; readonly tools: ReadonlyArray<Tool> }
   // Set when a remote server is registered as an OAuth integration; the credential lives in the global store.
@@ -753,6 +794,7 @@ export const layer = (options?: Options) =>
 
       const restart = Effect.fnUntraced(function* (entry: ServerEntry) {
         advance(entry, { _tag: "Reset", retained: snapshotOf(entry) })
+        yield* entry.inflight.drain(DRAIN_TIMEOUT)
         yield* entry.connection.stop
         yield* entry.connection.start
       })
@@ -760,6 +802,7 @@ export const layer = (options?: Options) =>
       // Runs under the server lock. Another account's tools never carry over, even when the new start ends in
       // needs_auth; swap directly to a listing saved for the new credential (or none) in one step.
       const switchCredential = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        yield* entry.inflight.drain(DRAIN_TIMEOUT)
         yield* entry.connection.stop
         const previous = McpLifecycle.retained(entry.phase)
         const saved = yield* readSaved(name, entry)
@@ -988,6 +1031,7 @@ export const layer = (options?: Options) =>
           target,
           phase: { _tag: "Starting", started, settled: Latch.makeUnsafe() },
           startup: Latch.makeUnsafe(),
+          inflight: makeInflight(),
           connection: Result.isFailure(target)
             ? McpConnection.invalid(base.events, target.failure)
             : connection({
@@ -1044,6 +1088,9 @@ export const layer = (options?: Options) =>
 
       const disposeServer = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         const toolsChanged = advance(entry, { _tag: "Reset" })
+        // Let calls already running finish before the connection closes under them. New calls see the reset
+        // phase and fail fast, so they do not extend the wait.
+        yield* entry.inflight.drain(DRAIN_TIMEOUT)
         yield* entry.connection.stop
         if (toolsChanged) yield* retainedChanged(name)
         if (entry.registration) yield* entry.registration.dispose
@@ -1308,6 +1355,7 @@ export const layer = (options?: Options) =>
           yield* transition(
             Effect.gen(function* () {
               const entry = yield* requireServer(name)
+              yield* entry.inflight.drain(DRAIN_TIMEOUT)
               yield* entry.connection.stop
               const toolsChanged = advance(entry, { _tag: "Disabled" })
               if (toolsChanged) yield* retainedChanged(name)
@@ -1398,7 +1446,10 @@ export const layer = (options?: Options) =>
                   : error,
               ),
             )
-          return yield* target.entry.connection.recovering(target.client, once).pipe(failed("server"))
+          return yield* target.entry.inflight.enter.pipe(
+            Effect.andThen(target.entry.connection.recovering(target.client, once).pipe(failed("server"))),
+            Effect.ensuring(target.entry.inflight.exit),
+          )
         }),
         instructions: Effect.fn("MCP.instructions")(function* () {
           // An attached client's instructions speak for its name, as its tools do; the newest live one serves.

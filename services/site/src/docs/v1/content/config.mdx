@@ -756,7 +756,7 @@ You can configure file watcher ignore patterns through the `watcher` option.
 }
 ```
 
-Patterns follow glob syntax. Use explicit recursive patterns, as above, for directories you want to ignore at any depth.
+Patterns follow glob syntax. Use explicit recursive patterns, as above, for directories you want to ignore at any depth. Ignore patterns also apply to plugin sources, including the `.opencode/plugin` and `.opencode/plugins` directories, so build output inside a plugin does not reload it.
 
 ---
 

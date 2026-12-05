@@ -51,6 +51,7 @@ export const layer = Layer.effect(
     const watchConfiguredSources = Effect.fn("ConfigPluginSource.watchConfiguredSources")(function* (
       entries: readonly Entry[],
       operations: readonly Operation[],
+      ignore: readonly string[],
     ) {
       for (const operation of operations) {
         if (operation.type !== "add" || !path.isAbsolute(operation.target)) continue
@@ -61,7 +62,7 @@ export const layer = Layer.effect(
         const updates = yield* watcher.subscribe({
           path: operation.target,
           type: (yield* fs.isDir(operation.target)) ? "directory" : "file",
-          ignore: FSUtil.ignoreGlobs,
+          ignore,
         })
         yield* updates.pipe(
           Stream.runForEach(() => PubSub.publish(configuredChanges, undefined)),
@@ -77,7 +78,7 @@ export const layer = Layer.effect(
       operations: Effect.fn("ConfigPluginSource.operations")(function* () {
         const entries = yield* config.entries()
         const operations = yield* scan(fs, location, entries)
-        yield* watchConfiguredSources(entries, operations)
+        yield* watchConfiguredSources(entries, operations, Config.watcherIgnore(entries))
         return operations
       }),
       changes: () =>
