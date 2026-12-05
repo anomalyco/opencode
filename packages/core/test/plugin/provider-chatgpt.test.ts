@@ -6,12 +6,16 @@ import { classifyProviderFailure } from "@opencode/ai/internal"
 import { compileRequest } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
 // import { DateTime, Deferred, Effect, Schedule } from "effect"
-import { Effect, Schedule } from "effect"
+import path from "path"
+import { Context, Deferred, Effect, Layer, Schedule } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { App } from "@opencode/core/app"
 import { Credential } from "@opencode/core/credential"
+import { Database } from "@opencode/core/database/database"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Bus } from "@opencode/core/bus"
 import { Integration } from "@opencode/core/integration"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
@@ -24,10 +28,13 @@ import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { ChatGPTPlugin, refresh, revoke, verifyIDToken } from "@opencode/core/plugin/provider/chatgpt"
 import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { Provider } from "@opencode/core/provider"
+import { SharedCache } from "@opencode/core/shared-cache"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import { testEffect } from "../lib/effect"
-import { PluginTestLayer } from "./fixture"
+import { drain } from "../lib/clock"
+import { tmpdirScoped } from "../fixture/tmpdir"
+import { makePluginTestLayer, PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
 
@@ -990,6 +997,124 @@ describe("ChatGPTPlugin", () => {
       }
       expect(requests[0]).toBe("https://api.openai.com/v1/models Bearer chatgpt-token")
     }),
+  )
+
+  it.effect("refreshes externally selected ChatGPT account model lists without mixing accounts", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const file = path.join(tmp.path, "chatgpt.db")
+        const graph = () =>
+          makePluginTestLayer(undefined, undefined, [Database.node.replace(Database.configured({ path: file }))])
+        const warm = yield* Layer.build(Layer.fresh(graph()))
+        const local = Context.get(warm, Credential.Service)
+        yield* local.create({
+          integrationID: Integration.ID.make("openai"),
+          value: Credential.Key.make({ type: "key", key: "fake-key" }),
+        })
+        const setup = Effect.gen(function* () {
+          const provider = yield* Provider.Service
+          yield* provider.transform((editor) => {
+            editor.update(Provider.ID.openai, (item) => {
+              item.package = "@opencode/ai/providers/openai"
+            })
+            for (const id of ["gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol"])
+              editor.models.update(Provider.ID.openai, Model.ID.make(id), () => {})
+          })
+        })
+        yield* setup.pipe(Effect.provide(warm))
+        const releaseB = yield* Deferred.make<void>()
+        yield* Effect.addFinalizer(() => Deferred.succeed(releaseB, undefined).pipe(Effect.asVoid))
+        const requests: string[] = []
+        const http = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            expect(request.url).toBe("https://api.openai.com/v1/models")
+            const token = request.headers.authorization
+            requests.push(token ?? "")
+            if (token === "Bearer fake-b") yield* Deferred.await(releaseB)
+            const slug = token === "Bearer fake-a" ? "gpt-6.1-sol" : "gpt-6.2-sol"
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                models: [{ slug, visibility: "list", supported_in_api: true }],
+              }),
+            )
+          }),
+        )
+        const activate = addPlugin(http).pipe(
+          Effect.provideService(
+            ModelsDev.Service,
+            subscriptionCatalog({ current: { "openai-chatgpt": ["gpt-6-sol"] } }),
+          ),
+        )
+        yield* activate.pipe(Effect.provide(warm))
+        const bus = Context.get(warm, Bus.Service)
+        const switches = { count: 0 }
+        yield* Effect.acquireRelease(
+          bus.listen((event) =>
+            Effect.sync(() => {
+              if (event.type === Credential.Event.Switched.type) switches.count++
+            }),
+          ),
+          (unsubscribe) => unsubscribe,
+        )
+        yield* drain
+        expect(requests).toEqual([])
+        const external = Context.get(
+          yield* Layer.build(
+            Layer.fresh(
+              AppNodeBuilder.build(Credential.node, [Database.node.replace(Database.configured({ path: file }))]),
+            ),
+          ),
+          Credential.Service,
+        )
+        const sharing = (account: string) =>
+          Credential.OAuth.make({
+            type: "oauth",
+            methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+            access: `fake-${account}`,
+            refresh: "fake-refresh",
+            expires: 4_000_000_000_000,
+            metadata: { clientID: `fake-client-${account}` },
+          })
+        const available = (models: Model.Interface) =>
+          models.available().pipe(
+            Effect.map((all) =>
+              all
+                .filter((model) => model.providerID === Provider.ID.openai)
+                .map((model) => String(model.id))
+                .sort(),
+            ),
+          )
+        const models = Context.get(warm, Model.Service)
+        yield* external.create({ integrationID: Integration.ID.make("openai"), value: sharing("a") })
+        yield* TestClock.adjust("2 seconds")
+        yield* drain
+        const warmA = yield* available(models)
+        expect(switches.count).toBe(0)
+        const beforeCold = requests.length
+        const cold = yield* Layer.build(Layer.fresh(graph()))
+        yield* setup.pipe(Effect.provide(cold))
+        yield* activate.pipe(
+          Effect.provideService(SharedCache.Service, Context.get(warm, SharedCache.Service)),
+          Effect.provide(cold),
+        )
+        yield* drain
+        expect(requests.length).toBe(beforeCold)
+        expect(yield* available(Context.get(cold, Model.Service))).toEqual(["gpt-6.1-sol"])
+        expect(warmA).toEqual(["gpt-6.1-sol"])
+
+        yield* external.create({ integrationID: Integration.ID.make("openai"), value: sharing("b") })
+        yield* TestClock.adjust("2 seconds")
+        yield* drain
+        expect(requests).toContain("Bearer fake-b")
+        expect(yield* available(models)).toEqual(["gpt-6-sol"])
+        expect(switches.count).toBe(0)
+        yield* Deferred.succeed(releaseB, undefined)
+        yield* drain
+        expect(yield* available(models)).toEqual(["gpt-6.2-sol"])
+      }),
+    ),
   )
 
   it.effect("keeps the token-sharing safeguards when the token cannot be refreshed at load", () =>

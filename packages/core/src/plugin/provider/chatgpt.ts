@@ -1,7 +1,7 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { define } from "@opencode/plugin/effect/plugin"
-import { Deferred, Effect, Equal, Exit, Option, Schema, Semaphore } from "effect"
+import { Deferred, Effect, Exit, Option, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
 import type { Server, ServerResponse } from "node:http"
 import { App } from "../../app.js"
@@ -13,9 +13,8 @@ import { Provider } from "../../provider.js"
 import { SessionAffinity } from "../../session/affinity.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredSettings } from "./configured.js"
-import { storedCredential } from "./credential-settings.js"
+import { OpenAISelection } from "./openai-selection.js"
 import { OpenAISubscriptionModels } from "./openai-subscription-models.js"
-import { ProviderRefresh } from "./refresh.js"
 
 // First-time sign-in registers a user-owned client; OpenAI returns its issued client ID on the callback.
 const registrationClientID = "dynamic_agent_client"
@@ -108,7 +107,7 @@ const decodeMetadata = Schema.decodeUnknownOption(
   }),
 )
 
-const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, storage: Context["storage"]) =>
+const signIn = (app: App.Info, active: () => typeof Metadata.Type | undefined, storage: Context["storage"]) =>
   ({
     integrationID,
     method: {
@@ -126,7 +125,7 @@ const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, stora
         const nonce = randomValue()
         // Each issued client only accepts its own ChatGPT account. Signing in while connected adds another account,
         // which needs a new client, unless the active connection has expired and this reconnects it.
-        const metadata = Option.getOrUndefined(decodeMetadata(active()?.metadata))
+        const metadata = active()
         const expired = yield* expiredClients(storage)
         const reconnect = metadata && expired.includes(metadata.clientID) ? metadata : undefined
         const savedID = reconnect?.clientID
@@ -261,20 +260,12 @@ export const ChatGPTPlugin = define({
   id: "opencode.provider.chatgpt",
   effect: Effect.fn(function* (ctx) {
     const credentials = yield* Credential.Service
-    const loading = Semaphore.makeUnsafe(1)
-    let chatgpt: Credential.OAuth | undefined
-    let source: Effect.Success<ReturnType<typeof ctx.integration.connection.active>>
-
-    const load = Effect.fn("ChatGPTPlugin.load")(function* () {
-      const { connection, credential } = yield* storedCredential(ctx, integrationID)
-      chatgpt = credential?.type === "oauth" && credential.methodID === methodID ? credential : undefined
-      const previous = source
-      source = chatgpt ? connection : undefined
-      return !Equal.equals(previous, source)
-    })
+    const selection = yield* OpenAISelection.Service
+    const active = () => !!selection.current()?.sharing
+    const metadata = () => selection.current()?.sharing?.metadata
 
     yield* ctx.integration.transform((editor) => {
-      editor.method.update(signIn(ctx.app, () => chatgpt, ctx.storage))
+      editor.method.update(signIn(ctx.app, metadata, ctx.storage))
     })
     yield* Effect.forEach(
       yield* credentials.list(Integration.ID.make("openai")),
@@ -296,11 +287,12 @@ export const ChatGPTPlugin = define({
       },
       { discard: true },
     )
-    yield* load()
+    yield* selection.refresh
     // Temporary: the Sign in with ChatGPT list from models.dev, see openai-subscription-models.ts.
     const plan = yield* OpenAISubscriptionModels.track("openai-chatgpt", ctx.provider.reload())
     const account = yield* OpenAISubscriptionModels.live(ctx, {
       methods: new Set([methodID]),
+      changes: selection.changes,
       request: (credential) =>
         HttpClientRequest.get(`${resource}/models`).pipe(HttpClientRequest.bearerToken(credential.access)),
     })
@@ -308,7 +300,7 @@ export const ChatGPTPlugin = define({
       "retry",
       (event) =>
         Effect.sync(() => {
-          if (!chatgpt || !nonRetryableSharingCodes.some((code) => event.error.response?.body.includes(code))) return
+          if (!active() || !nonRetryableSharingCodes.some((code) => event.error.response?.body.includes(code))) return
           event.decision = { retry: false }
         }),
       { providerID },
@@ -317,7 +309,7 @@ export const ChatGPTPlugin = define({
       "model.request",
       (evt) =>
         Effect.gen(function* () {
-          if (!chatgpt) return
+          if (!active()) return
           const session = yield* ctx.session
             .get({ sessionID: evt.sessionID })
             .pipe(Effect.orElseSucceed(() => undefined))
@@ -331,9 +323,11 @@ export const ChatGPTPlugin = define({
     // Config applies after provider plugins, so read it here: a custom baseURL may not decode zstd.
     const configured = yield* configuredSettings(providerID)
     yield* ctx.provider.transform((providers) => {
+      const source = selection.current()?.sharing?.source
       const item = providers.get(providerID)
       if (!item) return
-      if (!chatgpt || !source) return
+      if (!active() || !source) return
+      const listed = account.currentFor(source)
       providers.update(providerID, (provider) => {
         provider.settings = Provider.mergeOverlay(provider.settings, {
           baseURL: resource,
@@ -350,17 +344,16 @@ export const ChatGPTPlugin = define({
         // The account's own list decides, like GitHub Copilot's; the models.dev list, then the built-in one, stand in
         // until it loads.
         models: Array.from(item.models.values()).filter((model) =>
-          account.current
-            ? OpenAISubscriptionModels.allowed(account.current, model)
-            : (plan.current ?? fallbackModels).has(model.id),
+          listed ? OpenAISubscriptionModels.allowed(listed, model) : (plan.current ?? fallbackModels).has(model.id),
         ),
         sourceConnection: source,
       })
     })
     yield* ctx.model.transform((models) => {
+      const signedIn = active()
       for (const model of models.list(providerID)) {
         models.update(model.providerID, model.id, (draft) => {
-          if (!chatgpt) return
+          if (!signedIn) return
           draft.compatibility = { ...draft.compatibility, supportsEffortUpdates: false }
           // Token sharing does not support native /responses/compact.
           draft.settings = { ...draft.settings, compaction: { type: "summary" } }
@@ -372,10 +365,6 @@ export const ChatGPTPlugin = define({
         })
       }
     })
-    yield* ProviderRefresh.onSwitch(
-      integrationID,
-      loading.withPermit(ProviderRefresh.reloadIfChanged(load(), ctx.provider.reload())),
-    )
   }),
 } satisfies PluginInternal.InternalPlugin)
 

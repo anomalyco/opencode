@@ -11,7 +11,7 @@ import { IntegrationConnection } from "../../integration/connection.js"
 import { Provider } from "../../provider.js"
 import { ModelsDev } from "../../models-dev.js"
 import { SharedCache } from "../../shared-cache.js"
-import { activeCredential, storedCredential } from "./credential-settings.js"
+import { storedCredential } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
 
 // Temporary stopgap, OpenAI-only, until opencode moves to the official v2 models.dev API. The Codex and Sign in with
@@ -89,14 +89,18 @@ export const live = Effect.fnUntraced(function* (
   input: {
     readonly methods: ReadonlySet<string>
     readonly request: (credential: Credential.OAuth) => HttpClientRequest.HttpClientRequest
+    readonly changes?: Stream.Stream<unknown>
   },
 ) {
   const cache = yield* SharedCache.Service
   const credentials = yield* Credential.Service
   const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
-  return yield* ProviderRefresh.start({
+  const state = yield* ProviderRefresh.start({
     integrationID: "openai",
-    initial: undefined as Readonly<Record<string, readonly string[]>> | undefined,
+    initial: undefined as
+      | { readonly connection: string; readonly models: Readonly<Record<string, readonly string[]>> }
+      | undefined,
+    changes: input.changes,
     active: ctx.integration.connection.active("openai"),
     reload: ctx.provider.reload(),
     load: Effect.fn("OpenAISubscriptionModels.live")(function* (_, options) {
@@ -104,8 +108,18 @@ export const live = Effect.fnUntraced(function* (
       const stored = yield* storedCredential(ctx, "openai").pipe(Effect.provideService(Credential.Service, credentials))
       if (!stored.connection || stored.credential?.type !== "oauth" || !input.methods.has(stored.credential.methodID))
         return { connection: stored.connection, value: undefined, poll: false }
-      const { connection, credential } = yield* activeCredential(ctx, "openai")
-      if (!connection || credential?.type !== "oauth") return { connection, value: undefined }
+      const connection = stored.connection
+      const credential = yield* ctx.integration.connection
+        .resolve(connection)
+        .pipe(Effect.orElseSucceed(() => undefined))
+      if (!credential) return { connection, value: undefined }
+      if (
+        credential.type !== "oauth" ||
+        !input.methods.has(credential.methodID) ||
+        IntegrationConnection.key(connection) !==
+          IntegrationConnection.key(yield* ctx.integration.connection.active("openai"))
+      )
+        return { connection, value: undefined, poll: false }
       const value = yield* cache
         .get({
           key: `openai-subscription-models:${credential.methodID}:${IntegrationConnection.key(connection)}`,
@@ -127,9 +141,19 @@ export const live = Effect.fnUntraced(function* (
             ),
         })
         .pipe(Effect.orElseSucceed(() => undefined))
-      return { connection, value }
+      return {
+        connection,
+        value: value ? { connection: IntegrationConnection.key(connection)!, models: value } : undefined,
+      }
     }),
   })
+  return {
+    currentFor: (connection: Parameters<typeof IntegrationConnection.key>[0]) => {
+      const current = state.current
+      return connection && current?.connection === IntegrationConnection.key(connection) ? current?.models : undefined
+    },
+    refresh: state.refresh,
+  }
 })
 
 // The speeds these sign-ins offer, by model ID suffix, and the tier each one asks for. Any other tier the account
