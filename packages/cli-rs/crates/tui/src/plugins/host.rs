@@ -1054,6 +1054,11 @@ impl abi::Read for Reader<'_> {
         if name == FOOTER_COST {
             return Some(Value::Bool(crate::frame::session_cost(self.tui)));
         }
+        // How the footer draws its context ring, resolved to what this terminal can show; a constant for the same scan.
+        const CONTEXT_RING: &str = "session.context_ring";
+        if name == CONTEXT_RING {
+            return Some(crate::frame::context_ring(self.tui));
+        }
         let path = setting_path(name)?;
         let config = self.tui.settings.info().to_value();
         path.iter().try_fold(&config, |value, key| value.get(key)).filter(|value| !value.is_null()).cloned()

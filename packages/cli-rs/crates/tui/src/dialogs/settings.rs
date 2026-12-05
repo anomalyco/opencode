@@ -239,6 +239,16 @@ pub const SETTINGS: &[Setting] = &[
         &["spend", "cost", "price", "footer", "money"],
     ),
     choice(
+        "Context ring",
+        "Session",
+        &["session", "context_ring"],
+        "How the footer's context ring is drawn (Quiet chrome); slices need a Nerd Font, pixels kitty graphics",
+        S("quarters"),
+        &[S("quarters"), S("slices"), S("pixels")],
+        &[],
+        &["pie", "context", "footer", "nerd font", "graphics"],
+    ),
+    choice(
         "New session location",
         "Session",
         &["session", "new_location"],

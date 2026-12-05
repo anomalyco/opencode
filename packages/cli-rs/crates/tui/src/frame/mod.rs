@@ -373,6 +373,17 @@ fn set_rail_hidden(tui: &Tui, hide: bool) {
     refresh(tui);
 }
 
+/// How the quiet footer draws its context ring: the setting `session.context_ring`, `"quarters"` by default and
+/// wherever the chosen way cannot show.
+pub(crate) fn context_ring(tui: &Tui) -> Value {
+    use opencode_local::cli_config::ContextRing;
+    let chosen = tui.config().info.session.as_ref().and_then(|session| session.context_ring);
+    match chosen.unwrap_or(ContextRing::Quarters) {
+        ContextRing::Slices => json!("slices"),
+        _ => json!("quarters"),
+    }
+}
+
 /// Whether the quiet footer shows the session's cost beside the tokens: the setting `session.footer_cost`.
 pub(crate) fn session_cost(tui: &Tui) -> bool {
     tui.config().info.session.as_ref().and_then(|session| session.footer_cost).unwrap_or(false)

@@ -28,6 +28,20 @@ const NEAR: i64 = 80;
 const FULL: i64 = 95;
 /// The ring filled by quarters, each one cell wide.
 const RING: [char; 5] = ['○', '◔', '◑', '◕', '●'];
+/// The Nerd Font circle slices (`md-circle_slice`): an empty ring, then eighths from 12 o'clock.
+const SLICES: [char; 9] = [
+    '\u{F0766}',
+    '\u{F0A9E}',
+    '\u{F0A9F}',
+    '\u{F0AA0}',
+    '\u{F0AA1}',
+    '\u{F0AA2}',
+    '\u{F0AA3}',
+    '\u{F0AA4}',
+    '\u{F0AA5}',
+];
+/// The setting that picks how the ring is drawn, as the host resolves it.
+const RING_STYLE: &str = "session.context_ring";
 /// The indicator keeps its cost from this terminal width.
 const NARROW: u16 = 60;
 /// The setting that shows the session's cost in the quiet footer.
@@ -137,6 +151,33 @@ struct Model {
     cost: bool,
     /// The pointer is on the indicator, which then says its numbers in words.
     hovered: bool,
+    /// How the ring is drawn.
+    glyphs: Glyphs,
+}
+
+/// The glyph set the ring is drawn with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Glyphs {
+    #[default]
+    Quarters,
+    Slices,
+}
+
+impl Glyphs {
+    fn read(read: &dyn abi::Read) -> Self {
+        match read.setting(RING_STYLE).as_ref().and_then(serde_json::Value::as_str) {
+            Some("slices") => Glyphs::Slices,
+            _ => Glyphs::Quarters,
+        }
+    }
+
+    /// The glyph for `percent`, rounded to the nearest step the set has.
+    fn glyph(self, percent: i64) -> char {
+        match self {
+            Glyphs::Quarters => ring(percent),
+            Glyphs::Slices => SLICES[((percent.clamp(0, 100) * 8 + 50) / 100) as usize],
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -201,6 +242,7 @@ impl Footer {
                     .any(|plugin| plugin.id == CONTEXT && plugin.status == abi::PluginStatus::Active),
             cost: quiet && read.setting(COST) == Some(serde_json::Value::Bool(true)),
             hovered: quiet && hovered,
+            glyphs: Glyphs::read(read),
         };
         if !fresh && self.shown.as_ref() == Some(&model) {
             return kept(ROOT);
@@ -241,7 +283,9 @@ fn view(model: &Model, session: &str) -> Node {
     let usage_room = if hint_fits { budget.saturating_sub(hint_width + 2) } else { budget };
     let numbers: Vec<Span> = match (model.usage, model.quiet) {
         (None, _) => Vec::new(),
-        (Some((usage, cost)), true) => fitted_in(usage, cost, model.width, usage_room, model.sidebar, model.cost),
+        (Some((usage, cost)), true) => {
+            fitted_in(usage, cost, model.width, usage_room, model.sidebar, model.cost, model.glyphs)
+        }
         (Some((usage, cost)), false) => {
             let parts: Vec<String> =
                 [usage.map(format_usage), (cost > 0.0).then(|| money(cost))].into_iter().flatten().collect();
@@ -329,7 +373,15 @@ enum Detail {
 
 /// The indicator in `room` cells: the cost goes first (and below [`NARROW`] columns), then the tokens, then the ring
 /// and the percent, leaving nothing.
-fn fitted_in(usage: Option<Usage>, cost: f64, width: u16, room: usize, sidebar: bool, show_cost: bool) -> Vec<Span> {
+fn fitted_in(
+    usage: Option<Usage>,
+    cost: f64,
+    width: u16,
+    room: usize,
+    sidebar: bool,
+    show_cost: bool,
+    glyphs: Glyphs,
+) -> Vec<Span> {
     let fits = |spans: &Vec<Span>| spans.iter().map(|span| span.text.width()).sum::<usize>() <= room;
     let first = if sidebar {
         Detail::Ring
@@ -341,7 +393,7 @@ fn fitted_in(usage: Option<Usage>, cost: f64, width: u16, room: usize, sidebar: 
     [Detail::Cost, Detail::Tokens, Detail::Percent, Detail::Ring]
         .into_iter()
         .filter(|detail| *detail <= first && (!sidebar || *detail == Detail::Ring))
-        .map(|detail| indicator(usage, cost, detail))
+        .map(|detail| indicator(usage, cost, detail, glyphs))
         .find(fits)
         .unwrap_or_default()
 }
@@ -354,9 +406,9 @@ fn room(width: u16) -> usize {
 
 /// The quiet usage up to `detail`: the ring, then `429k $3.1k`, with the percent before them once the context
 /// nears full: `◕ 86% 172k $3.1k`. The spans without a role take the indicator's colour.
-fn indicator(usage: Option<Usage>, cost: f64, detail: Detail) -> Vec<Span> {
+fn indicator(usage: Option<Usage>, cost: f64, detail: Detail, glyphs: Glyphs) -> Vec<Span> {
     let percent = usage.and_then(|usage| usage.percent);
-    let ring = percent.map(|percent| Span::new(ring(percent).to_string()));
+    let ring = percent.map(|percent| Span::new(glyphs.glyph(percent).to_string()));
     let lead = percent
         .filter(|_| detail >= Detail::Percent)
         .and_then(|percent| Some(Span::new(format!("{percent}%")).fg(role(percent)?)));
@@ -487,13 +539,16 @@ mod tests {
     fn the_percent_shows_iff_the_context_nears_full() {
         for percent in 0..=150 {
             let usage = Some(Usage { tokens: 1000.0, percent: Some(percent), window: None });
-            let spans = indicator(usage, 1.0, Detail::Cost);
+            let spans = indicator(usage, 1.0, Detail::Cost, Glyphs::Quarters);
             let lead = spans.iter().find(|span| span.text == format!("{percent}%"));
             let error = lead.is_some_and(|span| span.fg == Some("text.feedback.error.base".into()));
             assert_eq!(lead.is_some(), percent >= NEAR, "{percent}");
             assert_eq!(error, percent >= FULL, "{percent}");
             // While the sidebar shows the numbers, the indicator repeats none of them.
-            let ring: String = fitted_in(usage, 1.0, 200, 80, true, true).into_iter().map(|span| span.text).collect();
+            let ring: String = fitted_in(usage, 1.0, 200, 80, true, true, Glyphs::Quarters)
+                .into_iter()
+                .map(|span| span.text)
+                .collect();
             assert_eq!(ring, super::ring(percent).to_string());
         }
     }
@@ -505,7 +560,7 @@ mod tests {
             for show in [false, true] {
                 let mut wider = (false, false);
                 for room in 0..=40 {
-                    let spans = fitted_in(Some(usage), cost, 200, room, false, show);
+                    let spans = fitted_in(Some(usage), cost, 200, room, false, show, Glyphs::Quarters);
                     let text: String = spans.into_iter().map(|span| span.text).collect();
                     let shown = (text.contains(&compact(usage.tokens)), text.contains('$'));
                     assert!(text.width() <= room, "{room}: {text}");
@@ -514,7 +569,7 @@ mod tests {
                     assert!(shown.0 >= wider.0 && shown.1 >= wider.1, "{room}: more room shows less: {text}");
                     wider = shown;
                 }
-                let narrow: String = fitted_in(Some(usage), cost, NARROW - 1, 40, false, show)
+                let narrow: String = fitted_in(Some(usage), cost, NARROW - 1, 40, false, show, Glyphs::Quarters)
                     .into_iter()
                     .map(|span| span.text)
                     .collect();
