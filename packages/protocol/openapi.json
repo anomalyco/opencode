@@ -5028,6 +5028,20 @@
             "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
           },
           {
+            "name": "mime",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["true", "false"]
+                }
+              ]
+            },
+            "required": false,
+            "description": "Also list exact MIME types (image/png) after their kinds in capabilities.input and output, which otherwise hold only kinds."
+          },
+          {
             "name": "types",
             "in": "query",
             "schema": {
@@ -5146,6 +5160,20 @@
             "style": "deepObject",
             "explode": true,
             "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
+          },
+          {
+            "name": "mime",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["true", "false"]
+                }
+              ]
+            },
+            "required": false,
+            "description": "Also list exact MIME types (image/png) after their kinds in capabilities.input and output, which otherwise hold only kinds."
           }
         ],
         "security": [],
