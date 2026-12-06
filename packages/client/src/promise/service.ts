@@ -1,5 +1,5 @@
 import { readFile, rm } from "node:fs/promises"
-import type { DiscoverOptions, Endpoint, Info, EnsureOptions, StopOptions } from "../service.js"
+import type { DiscoverOptions, Endpoint, Info, EnsureOptions, EnsureReason, StopOptions } from "../service.js"
 import { contenderPool, spawnServiceContender } from "../service-contender.js"
 import { defaultEnsureTiming, ensureTiming, type EnsureTiming } from "../service-timing.js"
 import { matchesVersion } from "../service-version.js"
@@ -20,6 +20,7 @@ export async function discover(options: DiscoverOptions = {}) {
   const found = (await registered(options.file)).service
   if (found?.state !== "ready") return undefined
   if (!found.compatible) return undefined
+  if (!found.bootstrap) return undefined
   if (!matchesVersion(found.version, options)) return undefined
   return found.endpoint
 }
@@ -31,8 +32,12 @@ export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
   const pool = contenderPool(timing)
   let timeouts: { readonly info: Info; readonly count: number } | undefined
   let announced = false
+  // A session-stale service can only be replaced by a client that still lives in a login
+  // session. Replacing once is safe; a second stale answer means this client is stale too,
+  // and another restart would loop.
+  let staleReplacements = 0
 
-  const announce = (reason: "missing" | "version-mismatch", previousVersion?: string) => {
+  const announce = (reason: EnsureReason, previousVersion?: string) => {
     if (announced) return
     announced = true
     options.onStart?.(reason, previousVersion)
@@ -78,9 +83,19 @@ export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
           return service.endpoint
         }
         if (decision._tag === "replace") {
-          announce("version-mismatch", service.version)
-          if (service.state !== "ready")
-            console.warn("Background service is not ready; replacement cannot preserve persistent terminals")
+          if (!service.bootstrap) {
+            staleReplacements += 1
+            if (staleReplacements > 1)
+              throw new Error(
+                "The background server is outside the macOS login session and this client cannot start a replacement in the current session. Restart your terminal and OpenCode again.",
+              )
+            announce("session-stale", service.version)
+            console.warn("Background server lost its macOS login session; replacing it without persistent terminals")
+          } else {
+            announce("version-mismatch", service.version)
+            if (service.state !== "ready")
+              console.warn("Background service is not ready; replacement cannot preserve persistent terminals")
+          }
           await stop({ file: options.file, pty: decision.pty }).catch(() => undefined)
           pool.evict(service.info.pid)
         }
