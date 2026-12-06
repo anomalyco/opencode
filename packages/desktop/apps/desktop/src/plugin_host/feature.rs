@@ -131,15 +131,12 @@ const MAX_PANEL_ANSWERS: usize = 512;
 /// Maximum memoized `cx::answer` command flag entries retained after live-command pruning.
 const MAX_COMMAND_ANSWERS: usize = 512;
 
-fn keep_panel_answer(key: &str, plugins: &[crate::plugin_host::Plugin], keep: &dyn Fn(&str) -> bool) -> bool {
+fn keep_panel_answer(key: &crate::plugin_host::panels::AnswerKey, plugins: &[crate::plugin_host::Plugin], keep: &dyn Fn(&str) -> bool) -> bool {
     plugins.iter().any(|p| {
-        if p.adopted_script().is_none() {
+        if p.adopted_script().is_none() || key.plugin() != &*p.half.id {
             return false;
         }
-        let Some(rest) = key.strip_prefix(&*p.half.id).and_then(|r| r.strip_prefix(':')) else {
-            return false;
-        };
-        let Some((kind, tail)) = rest.split_once(':') else {
+        let Some((kind, tail)) = key.key().split_once(':') else {
             return true;
         };
         if matches!(kind, "when" | "opened" | "detail" | "enabled" | "title")
@@ -178,7 +175,7 @@ impl PluginHostFeature {
         {
             let mut panel_listed = plugins.panel_listed.borrow_mut();
             let before = panel_listed.len();
-            panel_listed.retain(|(_, _, sid), _| sid.is_empty() || keep(sid));
+            panel_listed.retain(|key, _| key.session().is_empty() || keep(key.session()));
             pruned |= panel_listed.len() != before;
         }
         {

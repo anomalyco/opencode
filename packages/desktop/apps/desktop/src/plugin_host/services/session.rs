@@ -171,7 +171,8 @@ fn last_usage_for<'a>(
     let transcripts = Stamp(rune::Tracked::id(&app.transcripts), app.own_transcript_version(id));
     let window = Stamp::of(&app.context_windows);
     let revert = info.revert.as_deref();
-    if let Some((_, at)) = app.plugins.last_usage.borrow().get(id).filter(|(k, _)| {
+    let last_usage = &rune::Tracked::untracked(&app.plugins).last_usage;
+    if let Some((_, at)) = last_usage.borrow().get(id).filter(|(k, _)| {
         &k.server == server
             && k.transcripts == transcripts
             && k.window == window
@@ -188,7 +189,7 @@ fn last_usage_for<'a>(
         window,
         revert: info.revert.clone(),
     };
-    let mut cache = app.plugins.last_usage.borrow_mut();
+    let mut cache = last_usage.borrow_mut();
     if let Some(slot) = cache.get_mut(id) {
         *slot = (key, at);
     } else {

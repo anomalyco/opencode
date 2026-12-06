@@ -8,6 +8,7 @@ pub(crate) mod inspector;
 pub(crate) mod nodes;
 #[cfg(feature = "office")]
 mod office_nodes;
+mod panel_cache;
 pub mod panels;
 pub(crate) mod prompt_dialog;
 pub mod slots;

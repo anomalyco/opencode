@@ -559,7 +559,8 @@ fn render_entry(app: &mut App, plugin: &str, id: &str, force: bool) -> bool {
     };
     let p = *pal(effective_dark(app));
     let surface_key = format!("window:{id}");
-    let reads = app.plugins.list[i]
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let reads = plugins.list[i]
         .half
         .reads
         .borrow()
@@ -568,12 +569,12 @@ fn render_entry(app: &mut App, plugin: &str, id: &str, force: bool) -> bool {
         .unwrap_or_default();
     let mut h = std::hash::DefaultHasher::new();
     (
-        app.plugins.list[i].half.surface_version(app.plugins.list[i].script()),
+        plugins.list[i].half.surface_version(plugins.list[i].script()),
         p.theme,
         p.generation,
         p.dark,
         app.settings.scheme,
-        cx::stamp(app, &reads),
+        surfaces::stamp_surface_deps(app, plugins, &reads),
         &title,
         focused,
         width.to_bits(),

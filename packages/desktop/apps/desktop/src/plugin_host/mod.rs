@@ -158,9 +158,9 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
         .then(|| shown_sid.filter(|&id| Some(id) != active_sid).map(|id| app.panel_root(id)))
         .flatten();
     let mut has_titlebar = false;
-    // Defer `SideWidth` / `Sidebar` past all borrow guards (`contribs`, `reads`, `panel_answers`):
+    // Defer `SideWidth` / `Sidebar` past all borrow guards (`contribs`, `reads`, `panel_answers`, `panel_listed`):
     // both can call `app.side_width` -> `panels::wide` -> `panels::answer` (`borrow_mut()`s `panel_answers`).
-    let (mut hash_side_width, mut hash_sidebar) = (false, false);
+    let mut defer = (false, false);
     for p in plugins.list.iter() {
         let c = p.half.contribs.borrow();
         if !plugin_in_scope(&c, scope) {
@@ -183,28 +183,20 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
             }
             for dep in deps {
                 match dep {
-                    cx::Dep::SideWidth => hash_side_width = true,
-                    cx::Dep::Sidebar => hash_sidebar = true,
+                    cx::Dep::SideWidth => defer.0 = true,
+                    cx::Dep::Sidebar => defer.1 = true,
                     _ => surfaces::hash_dep_scoped(app, plugins, dep, &mut h),
                 }
             }
         }
     }
     if scope == SurfaceScope::Panels {
-        for (_, _, deps) in plugins.panel_answers.borrow().values() {
-            for dep in deps {
-                match dep {
-                    cx::Dep::SideWidth => hash_side_width = true,
-                    cx::Dep::Sidebar => hash_sidebar = true,
-                    _ => surfaces::hash_dep_scoped(app, plugins, dep, &mut h),
-                }
-            }
-        }
+        panels::hash_cached_deps(app, plugins, [active_sid, shown_sid, panel_sid, shown_panel_sid], &mut defer, &mut h);
     }
-    if hash_side_width {
+    if defer.0 {
         surfaces::hash_dep_scoped(app, plugins, &cx::Dep::SideWidth, &mut h);
     }
-    if hash_sidebar {
+    if defer.1 {
         surfaces::hash_dep_scoped(app, plugins, &cx::Dep::Sidebar, &mut h);
     }
     if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) && has_titlebar {
@@ -391,9 +383,9 @@ pub struct PluginHost {
     /// Per-window memo cache for reactive command flags (`cx::answer`).
     pub(crate) command_answers: RefCell<HashMap<String, cx::Answer>>,
     /// Per-window memo cache for panel listing callbacks (`panels::answer`).
-    pub(crate) panel_answers: RefCell<HashMap<String, panels::AnswerEntry>>,
+    pub(crate) panel_answers: RefCell<HashMap<panels::AnswerKey, panels::AnswerEntry>>,
     /// Per-window memo cache for instance panel tab lists (`panels::listed`).
-    pub(crate) panel_listed: RefCell<HashMap<(String, String, String), panels::Listed>>,
+    pub(crate) panel_listed: RefCell<HashMap<panels::ListedKey, panels::Listed>>,
     /// Per-window memo cache for `AddTitlebarItem` `show()` answers (`surfaces::titlebar_pills`).
     pub(crate) titlebar_answers: RefCell<surfaces::TitlebarAnswerCache>,
     /// Fingerprint of listed titlebar-item plugins and VM ids, used to prune stale cache entries.

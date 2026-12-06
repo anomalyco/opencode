@@ -10,7 +10,10 @@ use rune::{El, Tx, col};
 use rune_psychoscript::{Data, JsFn};
 
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
+use super::panel_cache::{AnswerKeyRef, ListedKeyRef, deps_may_reenter};
+pub(crate) use super::panel_cache::{AnswerEntry, AnswerKey, Listed, ListedKey, hash_cached_deps};
 use super::surfaces::{render_lazy, stamp_surface_deps};
 use crate::App;
 use crate::palette::Pal;
@@ -32,8 +35,6 @@ struct Panel {
     restore: Option<JsFn>,
 }
 
-pub(crate) type AnswerEntry = (u64, Option<Data>, Vec<cx::Dep>);
-
 /// `f(args)` of plugin `i`, the last answer while nothing it read changed.
 pub(crate) fn answer(app: &App, i: usize, key: &str, f: &JsFn, args: &[Data]) -> Option<Data> {
     let plugins = rune::Tracked::untracked(&app.plugins);
@@ -44,17 +45,32 @@ pub(crate) fn answer(app: &App, i: usize, key: &str, f: &JsFn, args: &[Data]) ->
         (p.half.surface_version(Some(script)), epoch(), stamp_surface_deps(app, plugins, deps)).hash(&mut h);
         h.finish()
     };
-    let key = format!("{}:{key}", p.half.id);
-    if let Some(found) = plugins.panel_answers.borrow().get(&key).filter(|(v, _, deps)| *v == base(deps)).map(|(_, d, _)| d.clone()) {
-        return found;
+    let lookup: &(dyn AnswerKeyRef + '_) = &(&*p.half.id, key);
+    let deferred = {
+        let answers = plugins.panel_answers.borrow();
+        match answers.get(lookup) {
+            Some((v, d, deps)) if deps_may_reenter(deps) => Some((*v, d.clone(), deps.clone())),
+            Some((v, d, deps)) if *v == base(deps) => return d.clone(),
+            _ => None,
+        }
+    };
+    if let Some((v, d, deps)) = deferred
+        && v == base(&deps)
+    {
+        return d;
     }
     let t0 = crate::files::trace::on().then(rune::time::Instant::now);
     let (out, deps) = cx::recording(|| cx::enter(app, || script.eval_fn(f, args).ok()));
     if let Some(t0) = t0 {
-        crate::files::trace::plugin(&p.half.id, "answer", &key, "", t0.elapsed().as_micros() as u64);
+        crate::files::trace::plugin(&p.half.id, "answer", &format!("{}:{key}", p.half.id), "", t0.elapsed().as_micros() as u64);
     }
     let v = base(&deps);
-    plugins.panel_answers.borrow_mut().insert(key, (v, out.clone(), deps));
+    let mut answers = plugins.panel_answers.borrow_mut();
+    if let Some(slot) = answers.get_mut(lookup) {
+        *slot = (v, out.clone(), deps);
+    } else {
+        answers.insert(AnswerKey { plugin: Rc::clone(&p.half.id), key: key.to_owned() }, (v, out.clone(), deps));
+    }
     out
 }
 
@@ -198,35 +214,38 @@ pub fn list(app: &App, ctx: &PanelSessionCtx) -> Vec<PanelTabDesc> {
         if open.is_empty() {
             continue;
         }
-        let tabs = listed(app, &rune::Tracked::untracked(&app.plugins).list[i], list, ctx.plugin, &p.spec.id, ctx.session_id, &open);
+        let Some(tabs) = listed(app, &rune::Tracked::untracked(&app.plugins).list[i], list, ctx.plugin, &p.spec.id, ctx.session_id, &open) else {
+            continue;
+        };
         let group = intern(&p.spec.id);
-        out.extend(tabs.into_iter().filter(|t| open.contains(&t.instance)).map(|t| instance_tab(ctx.plugin, &p.spec, group, t)));
+        out.extend(tabs.iter().filter(|t| open.contains(&t.instance)).map(|t| instance_tab(ctx.plugin, &p.spec, group, t)));
     }
     out
-}
-
-/// An instance panel's `list` answer and what it was asked on: the script's version, the open
-/// tabs, and what the call read (`cx::Dep`) as it read it.
-pub(crate) struct Listed {
-    asked: u64,
-    reads: Vec<cx::Dep>,
-    read: u64,
-    tabs: Vec<PanelTab>,
 }
 
 /// `list(session, open)` of an instance panel, asked again only when the script ran, the open
 /// tabs changed, or something the last call read did: the strip is built every frame, and an
 /// unchanged frame enters no VM.
-fn listed(app: &App, owner: &Plugin, list: &JsFn, plugin: &str, panel: &str, session: &str, open: &[String]) -> Vec<PanelTab> {
-    let Some(script) = owner.adopted_script() else { return Vec::new() };
+fn listed(app: &App, owner: &Plugin, list: &JsFn, plugin: &str, panel: &str, session: &str, open: &[String]) -> Option<Rc<[PanelTab]>> {
+    let script = owner.adopted_script()?;
     let mut h = std::hash::DefaultHasher::new();
     std::hash::Hash::hash(&(owner.half.surface_version(Some(script)), open), &mut h);
     let asked = std::hash::Hasher::finish(&h);
-    let key = (plugin.to_owned(), panel.to_owned(), session.to_owned());
     let plugins = rune::Tracked::untracked(&app.plugins);
-    let hit = plugins.panel_listed.borrow().get(&key).filter(|l| l.asked == asked && cx::stamp(app, &l.reads) == l.read).map(|l| l.tabs.clone());
-    if let Some(tabs) = hit {
-        return tabs;
+    let lookup: &(dyn ListedKeyRef + '_) = &(plugin, panel, session);
+    let deferred = {
+        let map = plugins.panel_listed.borrow();
+        match map.get(lookup) {
+            Some(l) if l.asked != asked => None,
+            Some(l) if deps_may_reenter(&l.reads) => Some((l.read, l.reads.clone(), Rc::clone(&l.tabs))),
+            Some(l) if stamp_surface_deps(app, plugins, &l.reads) == l.read => return Some(Rc::clone(&l.tabs)),
+            _ => None,
+        }
+    };
+    if let Some((read, reads, tabs)) = deferred
+        && stamp_surface_deps(app, plugins, &reads) == read
+    {
+        return Some(tabs);
     }
     let t0 = crate::files::trace::on().then(rune::time::Instant::now);
     let open_data = Data::List(open.iter().cloned().map(Data::String).collect());
@@ -234,21 +253,29 @@ fn listed(app: &App, owner: &Plugin, list: &JsFn, plugin: &str, panel: &str, ses
     if let Some(t0) = t0 {
         crate::files::trace::plugin(plugin, "list", &format!("{panel}:{session}"), &format!("{open:?}"), t0.elapsed().as_micros() as u64);
     }
-    let tabs: Vec<PanelTab> = answer.and_then(|d| d.decode().ok()).unwrap_or_default();
-    let read = cx::stamp(app, &reads);
-    plugins.panel_listed.borrow_mut().insert(key, Listed { asked, reads, read, tabs: tabs.clone() });
-    tabs
+    let tabs: Rc<[PanelTab]> = answer.and_then(|d| d.decode::<Vec<PanelTab>>().ok()).unwrap_or_default().into();
+    let read = stamp_surface_deps(app, plugins, &reads);
+    let mut map = plugins.panel_listed.borrow_mut();
+    if let Some(slot) = map.get_mut(lookup) {
+        *slot = Listed { asked, reads, read, tabs: Rc::clone(&tabs) };
+    } else {
+        map.insert(
+            ListedKey { plugin: plugin.to_owned(), panel: panel.to_owned(), session: session.to_owned() },
+            Listed { asked, reads, read, tabs: Rc::clone(&tabs) },
+        );
+    }
+    Some(tabs)
 }
 
-fn instance_tab(plugin: &str, spec: &PanelSpec, group: &'static str, t: PanelTab) -> PanelTabDesc {
+fn instance_tab(plugin: &str, spec: &PanelSpec, group: &'static str, t: &PanelTab) -> PanelTabDesc {
     let icon = match (&t.icon, &t.file) {
         (Some(name), _) => resolve(plugin, name),
         (None, Some(file)) => rune_theme_opencode::file_icons::file(opencode_kit::path::basename(file)),
         (None, None) => icon_of(plugin, spec),
     };
-    let mut tab = PanelTabDesc::new(t.instance, t.title).icon(icon).group(group).missing(t.missing == Some(true));
-    if let Some(file) = t.file {
-        tab = tab.file(file);
+    let mut tab = PanelTabDesc::new(t.instance.clone(), t.title.clone()).icon(icon).group(group).missing(t.missing == Some(true));
+    if let Some(file) = &t.file {
+        tab = tab.file(file.clone());
     }
     if t.pinned == Some(true) {
         tab = tab.pinned();
