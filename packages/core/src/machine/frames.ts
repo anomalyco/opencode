@@ -1,6 +1,6 @@
 export * as Frames from "./frames.js"
 
-import { Deferred, Effect, Queue, Result, Stream } from "effect"
+import { Deferred, Effect, Option, Queue, Result, Stream } from "effect"
 import type { Carrier } from "./link.js"
 import type { Noise } from "./noise.js"
 
@@ -35,6 +35,14 @@ export type Ciphers = ReturnType<typeof rekeying>
 export interface Codec<In, Out> {
   readonly decode: (bytes: Uint8Array) => Effect.Effect<In, unknown>
   readonly encode: (message: Out) => Effect.Effect<Uint8Array, unknown>
+}
+
+export interface OpenOptions<Out> {
+  /**
+   * Returns true for messages that should be sent ahead of queued non-priority messages. Within each lane, messages
+   * stay FIFO and pieces of two messages never interleave.
+   */
+  readonly prioritize?: (message: Out) => boolean
 }
 
 /** Whether a frame's plaintext is a piece the next frame continues, so its message is still half across. */
@@ -86,24 +94,22 @@ export const write = (carrier: Carrier, cipher: Ciphers["send"], message: Uint8A
  * the outbox behind a carrier that stops reading, or the time between pieces of one message: the endpoint that owns the
  * socket sets those limits (an idle timeout, a send buffer limit) and closes the scope on every exit.
  */
-export const open = <In, Out>(carrier: Carrier, ciphers: Ciphers, codec: Codec<In, Out>) =>
+export const open = <In, Out>(carrier: Carrier, ciphers: Ciphers, codec: Codec<In, Out>, options?: OpenOptions<Out>) =>
   Effect.gen(function* () {
-    const outbox = yield* Queue.unbounded<Out>()
+    const outbox = yield* makeOutbox(options?.prioritize)
     const ended = yield* Deferred.make<void>()
-    const end = Effect.andThen(Deferred.succeed(ended, undefined), Queue.shutdown(outbox))
+    const end = Effect.andThen(Deferred.succeed(ended, undefined), outbox.shutdown)
     // On the scope, not only on the writer: a writer interrupted before its first step never runs its own finalizers.
     yield* Effect.addFinalizer(() => end)
     yield* Effect.forkScoped(
       Effect.forever(
-        Effect.flatMap(Queue.take(outbox), (message) =>
+        Effect.flatMap(outbox.take, (message) =>
           Effect.flatMap(codec.encode(message), (bytes) => write(carrier, ciphers.send, bytes)),
         ),
       ).pipe(Effect.ignore, Effect.ensuring(end)),
     )
     return {
-      send: (message: Out) => {
-        Queue.offerUnsafe(outbox, message)
-      },
+      send: outbox.offer,
       // Checked before each read, since `interruptWhen` would start the read first and deliver a frame already waiting.
       messages: Stream.fromEffectRepeat(
         Effect.suspend(() =>
@@ -112,6 +118,39 @@ export const open = <In, Out>(carrier: Carrier, ciphers: Ciphers, codec: Codec<I
             : Effect.flatMap(read(carrier, ciphers.receive), codec.decode),
         ).pipe(Effect.onError(() => end)),
       ).pipe(Stream.interruptWhen(Deferred.await(ended)), Stream.ignore),
+    }
+  })
+
+const makeOutbox = <Out>(prioritize: ((message: Out) => boolean) | undefined) =>
+  Effect.gen(function* () {
+    if (!prioritize) {
+      const queue = yield* Queue.unbounded<Out>()
+      return {
+        offer: (message: Out) => {
+          Queue.offerUnsafe(queue, message)
+        },
+        take: Queue.take(queue),
+        shutdown: Queue.shutdown(queue),
+      }
+    }
+    const high = yield* Queue.unbounded<Out>()
+    const normal = yield* Queue.unbounded<Out>()
+    const wake = yield* Queue.dropping<void>(1)
+    const take = Effect.gen(function* () {
+      while (true) {
+        const prioritized = yield* Queue.poll(high)
+        if (Option.isSome(prioritized)) return prioritized.value
+        const standard = yield* Queue.poll(normal)
+        if (Option.isSome(standard)) return standard.value
+        yield* Queue.take(wake)
+      }
+    })
+    return {
+      offer: (message: Out) => {
+        if (Queue.offerUnsafe(prioritize(message) ? high : normal, message)) Queue.offerUnsafe(wake, undefined)
+      },
+      take,
+      shutdown: Effect.all([Queue.shutdown(high), Queue.shutdown(normal), Queue.shutdown(wake)], { discard: true }),
     }
   })
 

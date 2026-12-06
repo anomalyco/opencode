@@ -513,11 +513,13 @@ describe("machine driver", () => {
       worker.drop("home", "fs")
       const waiting = yield* Effect.forkChild(environment.files.stat("/work"), { startImmediately: true })
       const closeOld = yield* worker.redial
-      const error = yield* Fiber.join(waiting).pipe(Effect.flip)
-      expect(error._tag === "Environment.Failed" && error.cause).toBeInstanceOf(Machine.Unknown)
+      // New work routes to the new connection right away while the same-instance old link is still draining.
       yield* run.print("b")
       yield* environment.files.write("/work/on-new.txt", bytes("new"))
+      expect(waiting.pollUnsafe()).toBeUndefined()
       yield* closeOld
+      const error = yield* Fiber.join(waiting).pipe(Effect.flip)
+      expect(error._tag === "Environment.Failed" && error.cause).toBeInstanceOf(Machine.Unknown)
       yield* run.print("c")
       yield* run.exit(0)
       expect(yield* text(handle.all)).toBe("abc")
@@ -1444,6 +1446,223 @@ describe("machine wire", () => {
         same(fromWorker, json)
 
       expect(Object.hasOwn(Schema.decodeUnknownSync(Machine.Hello)(hello()), "capabilities")).toBe(false)
+    }),
+  )
+
+  it.effect("drains in-flight RPCs on the previous link after a same-instance replacement while routing new calls to current", () =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const firstQueue = yield* Queue.unbounded<Exclude<Machine.FromWorker, Machine.Hello>, Cause.Done>()
+      const secondQueue = yield* Queue.unbounded<Exclude<Machine.FromWorker, Machine.Hello>, Cause.Done>()
+      const firstSent: Machine.ToWorker[] = []
+      const secondSent: Machine.ToWorker[] = []
+      const firstBusy: boolean[] = []
+      const secondBusy: boolean[] = []
+
+      const first = yield* Effect.forkChild(
+        machine.connect({
+          hello: hello(),
+          send: (message) => void firstSent.push(message),
+          messages: Stream.fromQueue(firstQueue),
+          busy: (value) => void firstBusy.push(value),
+        }),
+        { startImmediately: true },
+      )
+
+      const oldStat = yield* Effect.forkChild(machine.environment.files.stat("/old"), { startImmediately: true })
+      expect(firstSent).toHaveLength(1)
+      const oldReq = firstSent[0].type === "fs" ? firstSent[0].req : -1
+
+      // Same worker instance switches transport while /old is still in flight on `first`.
+      const second = yield* Effect.forkChild(
+        machine.connect({
+          hello: hello(),
+          send: (message) => void secondSent.push(message),
+          messages: Stream.fromQueue(secondQueue),
+          busy: (value) => void secondBusy.push(value),
+        }),
+        { startImmediately: true },
+      )
+      expect(secondBusy).toEqual([true])
+      expect(oldStat.pollUnsafe()).toBeUndefined()
+      expect(first.pollUnsafe()).toBeUndefined()
+
+      // New RPCs immediately route to `second`.
+      const newStat = yield* Effect.forkChild(machine.environment.files.stat("/new"), { startImmediately: true })
+      expect(secondSent).toHaveLength(1)
+      const newReq = secondSent[0].type === "fs" ? secondSent[0].req : -1
+      Queue.offerUnsafe(secondQueue, {
+        type: "fs",
+        req: newReq,
+        ok: true,
+        result: { type: "file", size: 7, mtimeMs: 1 },
+      })
+      expect(yield* Fiber.join(newStat)).toEqual({ type: "file", size: 7, mtimeMs: 1 })
+
+      // Reply for `/old` arrives on `first`: settles oldStat, ends `first` cleanly, and keeps `second` connected.
+      Queue.offerUnsafe(firstQueue, {
+        type: "fs",
+        req: oldReq,
+        ok: true,
+        result: { type: "file", size: 42, mtimeMs: 2 },
+      })
+      expect(yield* Fiber.join(oldStat)).toEqual({ type: "file", size: 42, mtimeMs: 2 })
+      yield* Fiber.join(first)
+      expect(second.pollUnsafe()).toBeUndefined()
+      expect(secondBusy).toEqual([true, false])
+      expect(machine.status()._tag).toBe("Connected")
+
+      Queue.endUnsafe(secondQueue)
+      yield* Fiber.join(second)
+    }),
+  )
+
+  it.effect("fails unanswered RPCs on a draining link after 5 seconds without disconnecting the current link", () =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const firstQueue = yield* Queue.unbounded<Exclude<Machine.FromWorker, Machine.Hello>, Cause.Done>()
+      const secondQueue = yield* Queue.unbounded<Exclude<Machine.FromWorker, Machine.Hello>, Cause.Done>()
+      const secondSent: Machine.ToWorker[] = []
+
+      const first = yield* Effect.forkChild(
+        machine.connect({
+          hello: hello(),
+          send: () => {},
+          messages: Stream.fromQueue(firstQueue),
+        }),
+        { startImmediately: true },
+      )
+      const oldStat = yield* Effect.forkChild(machine.environment.files.stat("/stuck"), { startImmediately: true })
+
+      const second = yield* Effect.forkChild(
+        machine.connect({
+          hello: hello(),
+          send: (message) => void secondSent.push(message),
+          messages: Stream.fromQueue(secondQueue),
+        }),
+        { startImmediately: true },
+      )
+      yield* Effect.yieldNow
+
+      yield* TestClock.adjust("4999 millis")
+      expect(oldStat.pollUnsafe()).toBeUndefined()
+      expect(first.pollUnsafe()).toBeUndefined()
+
+      yield* TestClock.adjust("1 millis")
+      const error = yield* Fiber.join(oldStat).pipe(Effect.flip)
+      expect(error._tag === "Environment.Failed" && error.cause).toBeInstanceOf(Machine.Unknown)
+      yield* Fiber.join(first)
+      expect(second.pollUnsafe()).toBeUndefined()
+      expect(machine.status()._tag).toBe("Connected")
+
+      // `second` continues serving RPCs after `first` timed out.
+      const probe = yield* Effect.forkChild(machine.environment.files.stat("/after"), { startImmediately: true })
+      const probeReq = secondSent[0]?.type === "fs" ? secondSent[0].req : -1
+      Queue.offerUnsafe(secondQueue, {
+        type: "fs",
+        req: probeReq,
+        ok: true,
+        result: { type: "file", size: 1, mtimeMs: 3 },
+      })
+      expect(yield* Fiber.join(probe)).toEqual({ type: "file", size: 1, mtimeMs: 3 })
+      Queue.endUnsafe(secondQueue)
+      yield* Fiber.join(second)
+    }),
+  )
+
+  it.effect("fails previous pending RPCs immediately when a restarted worker instance connects", () =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const firstQueue = yield* Queue.unbounded<Exclude<Machine.FromWorker, Machine.Hello>, Cause.Done>()
+      const secondQueue = yield* Queue.unbounded<Exclude<Machine.FromWorker, Machine.Hello>, Cause.Done>()
+
+      const first = yield* Effect.forkChild(
+        machine.connect({
+          hello: hello(),
+          send: () => {},
+          messages: Stream.fromQueue(firstQueue),
+        }),
+        { startImmediately: true },
+      )
+      const oldStat = yield* Effect.forkChild(machine.environment.files.stat("/old"), { startImmediately: true })
+
+      const second = yield* Effect.forkChild(
+        machine.connect({
+          hello: { ...hello(), instance: Machine.Instance.make("restarted") },
+          send: () => {},
+          messages: Stream.fromQueue(secondQueue),
+        }),
+        { startImmediately: true },
+      )
+
+      const error = yield* Fiber.join(oldStat).pipe(Effect.flip)
+      expect(error._tag === "Environment.Failed" && error.cause).toBeInstanceOf(Machine.Unknown)
+      yield* Fiber.join(first)
+      expect(second.pollUnsafe()).toBeUndefined()
+      Queue.endUnsafe(secondQueue)
+      yield* Fiber.join(second)
+    }),
+  )
+
+  it.effect("does not report busy on a draining link while reconciling missing processes", () =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const firstQueue = yield* Queue.unbounded<Exclude<Machine.FromWorker, Machine.Hello>, Cause.Done>()
+      const secondQueue = yield* Queue.unbounded<Exclude<Machine.FromWorker, Machine.Hello>, Cause.Done>()
+      const firstSent: Machine.ToWorker[] = []
+      const firstBusy: boolean[] = []
+      const secondBusy: boolean[] = []
+
+      const first = yield* Effect.forkChild(
+        machine.connect({
+          hello: hello(),
+          send: (message) => void firstSent.push(message),
+          messages: Stream.fromQueue(firstQueue),
+          busy: (value) => void firstBusy.push(value),
+        }),
+        { startImmediately: true },
+      )
+
+      const started = yield* Effect.forkChild(machine.environment.spawner.spawn(command), { startImmediately: true })
+      const startMsg = firstSent.find((message) => message.type === "start")
+      expect(startMsg?.type).toBe("start")
+      if (startMsg?.type === "start") {
+        Queue.offerUnsafe(firstQueue, { type: "started", id: startMsg.id, pid: 100 })
+      }
+      const handle = yield* Fiber.join(started)
+      const oldStat = yield* Effect.forkChild(machine.environment.files.stat("/old"), { startImmediately: true })
+      const statMsg = firstSent.find((message) => message.type === "fs")
+      const oldReq = statMsg?.type === "fs" ? statMsg.req : -1
+      // Reset busy state tracking before replacement: `first` must not receive any callback while reconciling.
+      const beforeReplace = firstBusy.length
+
+      // Same-instance reconnect without listing the running process deletes it during reconciliation while `first` drains.
+      const second = yield* Effect.forkChild(
+        machine.connect({
+          hello: hello(),
+          send: () => {},
+          messages: Stream.fromQueue(secondQueue),
+          busy: (value) => void secondBusy.push(value),
+        }),
+        { startImmediately: true },
+      )
+
+      expect(firstBusy.slice(beforeReplace)).toEqual([])
+      expect(secondBusy).toEqual([true])
+      expect(cause(yield* handle.exitCode.pipe(Effect.flip))).toBeInstanceOf(Machine.ProcessLost)
+
+      Queue.offerUnsafe(firstQueue, {
+        type: "fs",
+        req: oldReq,
+        ok: true,
+        result: { type: "file", size: 9, mtimeMs: 1 },
+      })
+      expect(yield* Fiber.join(oldStat)).toEqual({ type: "file", size: 9, mtimeMs: 1 })
+      yield* Fiber.join(first)
+      expect(firstBusy.slice(beforeReplace)).toEqual([])
+      expect(secondBusy).toEqual([true, false])
+      Queue.endUnsafe(secondQueue)
+      yield* Fiber.join(second)
     }),
   )
 })

@@ -4,7 +4,7 @@ import { Info, type InviteReach, Name, Status } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { createHash, randomBytes } from "node:crypto"
 import { eq } from "drizzle-orm"
-import { Cause, Clock, Context, Effect, Layer, Option, Schema } from "effect"
+import { Cause, Clock, Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { Database } from "../database/database.js"
 import { isUniqueViolation } from "../database/errors.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
@@ -104,6 +104,18 @@ export interface Interface {
   readonly get: (id: Environment.ID) => Effect.Effect<Environment.Interface, NotFound>
   /** Whether file paths on `id` ignore case by default, from its newest hello; `undefined` when unknown or before any hello. */
   readonly caseInsensitive: (id: Environment.ID) => boolean | undefined
+  /** Whether `id` is currently connected over a relayed Iroh path. */
+  readonly isRelayed: (id: Environment.ID) => boolean
+  /** Whether this home is configured to use custom Iroh relay servers instead of n0's rate-limited public relays. */
+  readonly hasCustomRelays: () => boolean
+  /** Records whether this home's Iroh endpoint is bound with custom relay servers. */
+  readonly setCustomRelays: (enabled: boolean) => void
+  /**
+   * Limits concurrent relayed bulk writes across the entire home (1 chunk in flight on n0 public relays, 4 on custom
+   * relays) when `id` is currently connected over a relayed Iroh link; passes straight through on direct Iroh or
+   * WebSocket links.
+   */
+  readonly withRelayBulkPermit: <A, E, R>(id: Environment.ID, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   /**
    * Serves one worker's connection as the machine `id` until it is lost or replaced. `id` is the one the link's handshake
    * proved, never one the worker named, and a connection that proved a key the machine no longer wears is refused.
@@ -226,10 +238,24 @@ const layer = Layer.effect(
     // A restart or a wake starts with none, so a live link it never ended is left alone when its worker reconnects.
     const endedLinks = new Map<Machine.Interface, Set<Machine.PeerLink>>()
     const linking = KeyedMutex.makeUnsafe<string>()
+    // Home-global gates for relayed bulk writes so parallel home->worker uploads over the shared relay pipe
+    // do not stack bufferbloat onto idle bystander workers: 1 permit on n0's 95 KB/s public relays, 4 on custom relays.
+    const defaultRelayBulkGate = Semaphore.makeUnsafe(1)
+    const customRelayBulkGate = Semaphore.makeUnsafe(4)
+    let customRelays = false
     const forwards = new Map<
       string,
       { readonly from: Machine.Interface; readonly to: Machine.Interface; readonly token: string }
     >()
+
+    const isRelayed = (id: Environment.ID) => {
+      const current = instances.get(id)?.status()
+      return (
+        current?._tag === "Connected" &&
+        current.connection?.type === "iroh" &&
+        current.connection.route?.path === "relayed"
+      )
+    }
 
     const status = (id: Environment.ID, current: Machine.Status): Status => {
       if (current._tag === "Connected") {
@@ -471,6 +497,17 @@ const layer = Layer.effect(
         return machine.environment
       }),
       caseInsensitive: (id) => instances.get(id)?.caseInsensitive(),
+      isRelayed,
+      hasCustomRelays: () => customRelays,
+      setCustomRelays: (enabled) => {
+        customRelays = enabled
+      },
+      withRelayBulkPermit: (id, effect) =>
+        Effect.suspend(() => {
+          if (!isRelayed(id)) return effect
+          const gate = customRelays ? customRelayBulkGate : defaultRelayBulkGate
+          return gate.withPermits(1)(effect).pipe(Effect.tap(() => Effect.yieldNow))
+        }),
       connect: Effect.fn("Machines.connect")(function* (id, connection) {
         const machine = instances.get(id)
         if (!machine) return yield* new NotFound({ machine: id })

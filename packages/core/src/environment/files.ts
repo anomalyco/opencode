@@ -84,14 +84,15 @@ const REMOTE_CHUNK_BYTES = 4 * 1024 * 1024
 
 export const paginate = <E>(
   options: StreamOptions | undefined,
-  chunkBytes: number,
+  chunkBytes: number | (() => number),
   read: (offset: number, length: number) => Effect.Effect<Uint8Array, E>,
 ): Stream.Stream<Uint8Array, E> => {
   const start = Math.max(0, options?.offset ?? 0)
   const end = options?.bytesToRead === undefined ? Infinity : start + Math.max(0, options.bytesToRead)
   if (end <= start) return Stream.empty
   return Stream.paginate(start, (offset) => {
-    const length = Math.min(chunkBytes, end - offset)
+    const size = typeof chunkBytes === "function" ? chunkBytes() : chunkBytes
+    const length = Math.min(size, end - offset)
     return Effect.map(read(offset, length), (bytes) => {
       const next = offset + bytes.length
       const done = bytes.length < length || next >= end

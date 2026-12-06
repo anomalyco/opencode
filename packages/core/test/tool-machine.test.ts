@@ -9,6 +9,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
 import { FileWrite } from "@opencode/core/file-write"
 import { Flag } from "@opencode/core/flag"
+import { Machine } from "@opencode/core/machine/index"
 import { Join } from "@opencode/core/machine/join"
 import { Location } from "@opencode/core/location"
 import { Machines } from "@opencode/core/machine/machines"
@@ -110,12 +111,20 @@ const list = (registry: Tool.Interface) =>
   run(registry, "return await tools.machine.list()").pipe(Effect.map((text) => JSON.parse(text)))
 
 /** A paired, connected machine whose worker reaches the other fake workers through `peers`. */
-const paired = (machines: Machines.Interface, name: string, peers: Peers) =>
+const paired = (
+  machines: Machines.Interface,
+  name: string,
+  peers: Peers,
+  describe?: Machine.Connection["describe"],
+) =>
   Effect.gen(function* () {
     const id = yield* machines.add(name)
     const invite = yield* machines.invite(id, { reach: [{ type: "url", url: "https://home.example" }] })
     yield* machines.join({ secret: Option.getOrThrow(Join.decode(invite)).secret, key: randomBytes(32) })
-    const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, peers)
+    const worker = yield* makeWorker(
+      { connect: (connection) => machines.connect(id, describe ? { ...connection, describe } : connection) },
+      peers,
+    )
     yield* worker.restore
     return { id, worker, files: Environment.makeFiles(worker.files) }
   })
@@ -713,4 +722,325 @@ describe("MachineTools", () => {
       ])
     }).pipe(Effect.provide(makeGraph({ environment: Environment.bare() }))),
   )
+
+  const connectGated = (
+    machines: Machines.Interface,
+    name: string,
+    describe: NonNullable<Machine.Connection["describe"]>,
+    record: number[],
+    gate?: { readonly entered: Deferred.Deferred<void>; readonly release: Deferred.Deferred<void> },
+  ) =>
+    Effect.gen(function* () {
+      const id = yield* machines.add(name)
+      const invite = yield* machines.invite(id, { reach: [{ type: "url", url: "https://home.example" }] })
+      yield* machines.join({ secret: Option.getOrThrow(Join.decode(invite)).secret, key: randomBytes(32) })
+      let held = false
+      const worker = yield* makeWorker({
+        connect: (connection) =>
+          Effect.gen(function* () {
+            const services = yield* Effect.context<never>()
+            return yield* machines.connect(id, {
+              ...connection,
+              describe,
+              send: (message) => {
+                if (message.type === "fs" && (message.call === "write" || message.call === "append")) {
+                  record.push(message.bytes.byteLength)
+                  if (gate && !held) {
+                    held = true
+                    Effect.runForkWith(services)(
+                      Deferred.succeed(gate.entered, undefined).pipe(
+                        Effect.andThen(Deferred.await(gate.release)),
+                        Effect.andThen(Effect.sync(() => connection.send(message))),
+                      ),
+                    )
+                    return
+                  }
+                }
+                connection.send(message)
+              },
+            })
+          }),
+      })
+      yield* worker.restore
+      return { id, worker, files: Environment.makeFiles(worker.files) }
+    })
+
+  on.effect("uses 64 KiB chunks and home-global serialization when copying to relayed Iroh machines", () => {
+    const work = path.join(filesystemRoot, "opencode-machine-relay-governor")
+    const base = Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true })
+    const source = path.join(work, "payload.bin")
+    const proChunkRead = Deferred.makeUnsafe<void>()
+    let sourceReads = 0
+    const environment = {
+      ...base,
+      files: {
+        ...base.files,
+        read: (file: string, range?: { readonly offset: number; readonly length: number }) =>
+          base.files.read(file, range).pipe(
+            Effect.tap(() => {
+              if (file === source) {
+                sourceReads++
+                // 1st read is copyGpu chunk 0; 2nd read is copyPro chunk 0 right before entering withRelayBulkPermit.
+                if (sourceReads === 2) Deferred.doneUnsafe(proChunkRead, Effect.void)
+              }
+              return Effect.void
+            }),
+          ),
+      },
+    }
+    return Effect.gen(function* () {
+      yield* base.files.mkdir(work)
+      const payload = new Uint8Array(150_000).map((_, index) => index % 251)
+      yield* base.files.write(source, payload)
+
+      const registry = yield* setup("machines")
+      const machines = yield* Machines.Service
+      const gpuEntered = yield* Deferred.make<void>()
+      const releaseGpu = yield* Deferred.make<void>()
+      const proWriteSizes: number[] = []
+      const gpuWriteSizes: number[] = []
+
+      const relayed: NonNullable<Machine.Connection["describe"]> = () => ({
+        type: "iroh",
+        route: { path: "relayed", rtt: 180 },
+      })
+      const gpu = yield* connectGated(machines, "gpu", relayed, gpuWriteSizes, {
+        entered: gpuEntered,
+        release: releaseGpu,
+      })
+      const pro = yield* connectGated(machines, "pro", relayed, proWriteSizes)
+      yield* gpu.files.mkdir("/out")
+      yield* pro.files.mkdir("/out")
+
+      const copyGpu = yield* Effect.forkChild(
+        executeTool(registry, {
+          sessionID: Session.ID.make("ses_machine_tool_test"),
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "call-relay-gpu",
+            name: "machine.copy",
+            input: { from: source, to: "gpu:/out/a.bin" },
+          },
+        }),
+        { startImmediately: true },
+      )
+      yield* Deferred.await(gpuEntered)
+
+      // Start a second copy to a different relayed machine while gpu's first chunk is still in flight.
+      const copyPro = yield* Effect.forkChild(
+        executeTool(registry, {
+          sessionID: Session.ID.make("ses_machine_tool_test"),
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "call-relay-pro",
+            name: "machine.copy",
+            input: { from: source, to: "pro:/out/b.bin" },
+          },
+        }),
+        { startImmediately: true },
+      )
+      // Wait deterministically until copyPro has finished its stat RPCs and read its first chunk.
+      yield* Deferred.await(proChunkRead)
+      // The home-global relay gate blocks pro's first bulk write until gpu's chunk settles.
+      expect(proWriteSizes).toEqual([])
+
+      yield* Deferred.succeed(releaseGpu, undefined)
+      yield* Fiber.join(copyGpu)
+      yield* Fiber.join(copyPro)
+
+      expect(gpuWriteSizes).toEqual([64 * 1024, 64 * 1024, 150_000 - 128 * 1024])
+      expect(proWriteSizes).toEqual([64 * 1024, 64 * 1024, 150_000 - 128 * 1024])
+      expect((yield* gpu.files.read("/out/a.bin")).bytes).toEqual(payload)
+      expect((yield* pro.files.read("/out/b.bin")).bytes).toEqual(payload)
+    }).pipe(Effect.provide(makeGraph({ environment, directory: work })))
+  })
+
+  on.effect("uses 256 KiB chunks and allows concurrent relayed uploads when custom relays are configured", () => {
+    const work = path.join(filesystemRoot, "opencode-machine-custom-relay-copy")
+    const base = Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true })
+    return Effect.gen(function* () {
+      yield* base.files.mkdir(work)
+      const payload = new Uint8Array(300_000).map((_, index) => index % 251)
+      const source = path.join(work, "payload.bin")
+      yield* base.files.write(source, payload)
+
+      const registry = yield* setup("machines")
+      const machines = yield* Machines.Service
+      machines.setCustomRelays(true)
+      const gpuEntered = yield* Deferred.make<void>()
+      const proEntered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const gpuWriteSizes: number[] = []
+      const proWriteSizes: number[] = []
+
+      const relayed: NonNullable<Machine.Connection["describe"]> = () => ({
+        type: "iroh",
+        route: { path: "relayed", rtt: 40 },
+      })
+      const gpu = yield* connectGated(machines, "gpu", relayed, gpuWriteSizes, { entered: gpuEntered, release })
+      const pro = yield* connectGated(machines, "pro", relayed, proWriteSizes, { entered: proEntered, release })
+      yield* gpu.files.mkdir("/out")
+      yield* pro.files.mkdir("/out")
+
+      const copyGpu = yield* Effect.forkChild(
+        executeTool(registry, {
+          sessionID: Session.ID.make("ses_machine_tool_test"),
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "call-custom-relay-gpu",
+            name: "machine.copy",
+            input: { from: source, to: "gpu:/out/a.bin" },
+          },
+        }),
+        { startImmediately: true },
+      )
+      const copyPro = yield* Effect.forkChild(
+        executeTool(registry, {
+          sessionID: Session.ID.make("ses_machine_tool_test"),
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "call-custom-relay-pro",
+            name: "machine.copy",
+            input: { from: source, to: "pro:/out/b.bin" },
+          },
+        }),
+        { startImmediately: true },
+      )
+
+      // Both chunks overlap in flight before either is released.
+      yield* Deferred.await(gpuEntered)
+      yield* Deferred.await(proEntered)
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(copyGpu)
+      yield* Fiber.join(copyPro)
+
+      expect(gpuWriteSizes).toEqual([256 * 1024, 300_000 - 256 * 1024])
+      expect(proWriteSizes).toEqual([256 * 1024, 300_000 - 256 * 1024])
+      expect((yield* gpu.files.read("/out/a.bin")).bytes).toEqual(payload)
+      expect((yield* pro.files.read("/out/b.bin")).bytes).toEqual(payload)
+    }).pipe(Effect.provide(makeGraph({ environment: base, directory: work })))
+  })
+
+  on.effect("uses 64 KiB chunks when copying from a relayed Iroh source to this server", () => {
+    const work = path.join(filesystemRoot, "opencode-machine-relayed-source-copy")
+    const base = Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true })
+    const localWrites: number[] = []
+    const environment = {
+      ...base,
+      files: {
+        ...base.files,
+        write: (file: string, chunk: Uint8Array) => {
+          localWrites.push(chunk.byteLength)
+          return base.files.write(file, chunk)
+        },
+        append: (file: string, chunk: Uint8Array) => {
+          localWrites.push(chunk.byteLength)
+          return base.files.append(file, chunk)
+        },
+      },
+    }
+    return Effect.gen(function* () {
+      yield* environment.files.mkdir(work)
+      const payload = new Uint8Array(150_000).map((_, index) => index % 251)
+      const registry = yield* setup("machines")
+      const machines = yield* Machines.Service
+      const gpu = yield* paired(machines, "gpu", makePeers(), () => ({
+        type: "iroh",
+        route: { path: "relayed", rtt: 180 },
+      }))
+      yield* gpu.files.mkdir("/src")
+      yield* gpu.files.write("/src/payload.bin", payload)
+
+      const dest = path.join(work, "out.bin")
+      yield* run(
+        registry,
+        `return await tools.machine.copy({ from: "gpu:/src/payload.bin", to: ${JSON.stringify(dest)} })`,
+      )
+
+      const readLengths = gpu.worker.received.flatMap((message) =>
+        message.type === "fs" && message.call === "read" && message.path === "/src/payload.bin" && message.range
+          ? [message.range.length]
+          : [],
+      )
+      expect(readLengths).toEqual([64 * 1024, 64 * 1024, 64 * 1024])
+      expect(localWrites).toEqual([64 * 1024, 64 * 1024, 150_000 - 128 * 1024])
+      expect((yield* environment.files.read(dest)).bytes).toEqual(payload)
+    }).pipe(Effect.provide(makeGraph({ environment, directory: work })))
+  })
+
+  on.effect("keeps 4 MiB chunks and parallel copies untouched on direct Iroh and WebSocket links", () => {
+    const work = path.join(filesystemRoot, "opencode-machine-direct-copy")
+    const base = Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true })
+    return Effect.gen(function* () {
+      yield* base.files.mkdir(work)
+      const payload = new Uint8Array(150_000).map((_, index) => index % 251)
+      const source = path.join(work, "payload.bin")
+      yield* base.files.write(source, payload)
+
+      const registry = yield* setup("machines")
+      const machines = yield* Machines.Service
+      const gpuEntered = yield* Deferred.make<void>()
+      const proEntered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const directWriteSizes: number[] = []
+      const wsWriteSizes: number[] = []
+
+      const direct = yield* connectGated(
+        machines,
+        "gpu",
+        () => ({ type: "iroh", route: { path: "direct", rtt: 12 } }),
+        directWriteSizes,
+        { entered: gpuEntered, release },
+      )
+      const ws = yield* connectGated(machines, "pro", () => ({ type: "websocket" }), wsWriteSizes, {
+        entered: proEntered,
+        release,
+      })
+      yield* direct.files.mkdir("/out")
+      yield* ws.files.mkdir("/out")
+
+      const copyDirect = yield* Effect.forkChild(
+        executeTool(registry, {
+          sessionID: Session.ID.make("ses_machine_tool_test"),
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "call-direct-gpu",
+            name: "machine.copy",
+            input: { from: source, to: "gpu:/out/a.bin" },
+          },
+        }),
+        { startImmediately: true },
+      )
+      const copyWs = yield* Effect.forkChild(
+        executeTool(registry, {
+          sessionID: Session.ID.make("ses_machine_tool_test"),
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "call-ws-pro",
+            name: "machine.copy",
+            input: { from: source, to: "pro:/out/b.bin" },
+          },
+        }),
+        { startImmediately: true },
+      )
+
+      // Both non-relayed writes enter simultaneously before either is released.
+      yield* Deferred.await(gpuEntered)
+      yield* Deferred.await(proEntered)
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(copyDirect)
+      yield* Fiber.join(copyWs)
+
+      expect(directWriteSizes).toEqual([150_000])
+      expect(wsWriteSizes).toEqual([150_000])
+      expect((yield* direct.files.read("/out/a.bin")).bytes).toEqual(payload)
+      expect((yield* ws.files.read("/out/b.bin")).bytes).toEqual(payload)
+    }).pipe(Effect.provide(makeGraph({ environment: base, directory: work })))
+  })
 })
