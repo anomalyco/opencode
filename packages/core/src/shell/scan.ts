@@ -6,6 +6,7 @@ export type OpaqueReason =
   | "dynamic-command-name"
   | "dynamic-execution"
   | "heredoc"
+  | "input-too-long"
   | "invalid-redirect"
   | "invalid-structure"
   | "unsupported-escape"
@@ -1836,9 +1837,9 @@ function bashHeredoc(
 }
 
 export function scanPowerShell(input: string): Result {
-  if (input.length > MAX_INPUT_LENGTH) return { kind: "opaque", reason: "invalid-structure" }
+  if (input.length > MAX_INPUT_LENGTH) return { kind: "opaque", reason: "input-too-long" }
   // PowerShell's Unicode quotes, dashes, and whitespace differ from JavaScript's token rules.
-  if (/[\0\u0085\u2013-\u2015\u2018-\u201e\ufeff]/.test(input)) return { kind: "opaque", reason: "invalid-structure" }
+  if (/[\0\u0085\u2018-\u201e\ufeff]/.test(input)) return { kind: "opaque", reason: "invalid-structure" }
   const result = scanPowerShellList(input, 0, 0, { remaining: MAX_INPUT_LENGTH * MAX_SUBSTITUTION_DEPTH })
   if (result.kind === "opaque") return result
   return { kind: "scanned", commands: result.commands }
@@ -1959,6 +1960,7 @@ function scanPowerShellList(
     if (stopParsing) {
       const stop = powerShellStopParsing(input, index, skipped)
       const text = input.slice(index, stop).trim()
+      if (/[\u2013-\u2015]/.test(text)) return { kind: "opaque", reason: "invalid-structure" }
       if (text) {
         wordStart = index + input.slice(index, stop).search(/\S/)
         word = text
@@ -2073,6 +2075,7 @@ function scanPowerShellList(
       index = input[newline] === "\r" && input[newline + 1] === "\n" ? newline + 1 : newline
       continue
     }
+    if (/[\u2013-\u2015]/.test(char)) return { kind: "opaque", reason: "invalid-structure" }
     if (inExpression && started && (char === ">" || (char === "*" && input[index + 1] === ">"))) finishWord(index)
     const redirect =
       !started &&
