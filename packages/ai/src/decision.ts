@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { AI } from "./ai.js"
 import type { Execute } from "./decision-client.js"
 import { Media } from "./media.js"
-import { tryRequest, type builtRoute } from "./media-model.js"
+import { requestParser, type builtRoute } from "./media-model.js"
 import {
   AIError,
   type BaseRequest,
@@ -312,7 +312,7 @@ export const request = <const Model extends DecisionModel, const Questions exten
   input: isParts(input.input) ? input.input.map(decisionPart) : [{ type: "json", value: input.input }],
 })
 
-const validate = Schema.decodeUnknownSync(DecisionRequestSchema)
+const parseRequest = requestParser(DecisionRequestSchema)
 
 // `Array.isArray` doesn't narrow a readonly array union, so the object branch would keep the parts type.
 const isParts = (input: DecisionInput): input is ReadonlyArray<DecisionPartInput> => Array.isArray(input)
@@ -327,11 +327,9 @@ export function generate<const Model extends DecisionModel, const Questions exte
   input: DecisionRequestInput<Model, Questions>,
 ): Effect.Effect<DecisionResponseFor<Questions>, AIError, AI.Service>
 export function generate(input: DecisionRequestInput) {
-  return tryRequest(() => {
-    const normalized = request(input)
-    validate(normalized)
-    return normalized
-  }).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.decision.generate(request))))
+  return parseRequest(() => request(input)).pipe(
+    Effect.flatMap((request) => AI.Service.use((ai) => ai.decision.generate(request))),
+  )
 }
 
 export const Decision = {

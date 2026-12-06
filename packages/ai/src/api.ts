@@ -528,7 +528,6 @@ const customProtocol = (name: string) =>
     namespaces: true,
     sanitizer: "none",
     body: {
-      schema: Schema.Unknown,
       from: (request: LLMRequest) => Effect.succeed<unknown>(request),
     },
     stream: {

@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { AI } from "./ai.js"
 import type { Execute } from "./embedding-client.js"
 import { Media } from "./media.js"
-import { tryRequest, type builtRoute } from "./media-model.js"
+import { requestParser, type builtRoute } from "./media-model.js"
 import {
   type AIError,
   type BaseRequest,
@@ -155,16 +155,14 @@ export const request = <const Model extends EmbeddingModel>(
   values: input.values.map((value) => (typeof value === "string" ? value : Media.make(value))),
 })
 
-const validate = Schema.decodeUnknownSync(EmbeddingRequestSchema)
+const parseRequest = requestParser(EmbeddingRequestSchema)
 
 export function generate<const Model extends EmbeddingModel>(
   input: EmbeddingRequestInput<Model>,
 ): Effect.Effect<EmbeddingResponse, AIError, AI.Service> {
-  return tryRequest(() => {
-    const normalized = request(input)
-    validate(normalized)
-    return normalized
-  }).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.embedding.generate(request))))
+  return parseRequest(() => request(input)).pipe(
+    Effect.flatMap((request) => AI.Service.use((ai) => ai.embedding.generate(request))),
+  )
 }
 
 export const Embedding = {

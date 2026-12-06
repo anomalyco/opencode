@@ -1,7 +1,7 @@
 import { Effect, Schema, Stream } from "effect"
 import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./generation.js"
 import { Media } from "./media.js"
-import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
+import { MediaModel, composeRoute, requestParser } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
 import { AIError, NativeMetadata, NativeOptions, Usage, type BaseRequest } from "./schema/index.js"
 import { AI } from "./ai.js"
@@ -188,14 +188,9 @@ export const request = <const Model extends TranscriptionModel>(
   audio: Media.make(input.audio),
 })
 
-const validate = Schema.decodeUnknownSync(TranscriptionRequestSchema)
+const parseRequest = requestParser(TranscriptionRequestSchema)
 
-const requestEffect = (input: TranscriptionRequestInput) =>
-  tryRequest(() => {
-    const normalized = request(input)
-    validate(normalized)
-    return normalized
-  })
+const requestEffect = (input: TranscriptionRequestInput) => parseRequest(() => request(input))
 
 export function generate<const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
