@@ -684,6 +684,7 @@ export const create = (
   const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
     Effect.gen(function* () {
       const callIndex = yield* Ref.make(restored?.callIndex ?? 0)
+      const nextIndex = Ref.getAndUpdate(callIndex, (index) => index + 1)
       const files = yield* Ref.make<Array<CollectedFiles>>(
         restored?.files.map((item) => ({ index: item.index, files: item.files.slice() })) ?? [],
       )
@@ -751,7 +752,7 @@ export const create = (
           Effect.provideService(Run, {
             executeTool: (name, tool, input, callContext) =>
               Effect.gen(function* () {
-                const index = yield* Ref.getAndUpdate(callIndex, (index) => index + 1)
+                const index = yield* nextIndex
                 const key = callContext.key
                 // A call run again after a suspend reuses its ID and the input its before hook produced.
                 const recorded = callContext.again === true ? beforeCalls.get(key) : undefined
@@ -802,7 +803,7 @@ export const create = (
                     // returned is added once it does, so a run that can't be resumed can cancel the work.
                     start: (name, tool, input, key) =>
                       Effect.gen(function* () {
-                        const index = yield* Ref.getAndUpdate(callIndex, (index) => index + 1)
+                        const index = yield* nextIndex
                         const call = { index, input: jsonClone(input), name }
                         durableCalls.set(key, call)
                         return yield* phases.start(name, tool, input).pipe(
@@ -813,7 +814,7 @@ export const create = (
                     wait: (name, tool, data, key) =>
                       Effect.gen(function* () {
                         const started = durableCalls.get(key)
-                        const index = started?.index ?? (yield* Ref.getAndUpdate(callIndex, (index) => index + 1))
+                        const index = started?.index ?? (yield* nextIndex)
                         const waited = yield* phases.wait(name, tool, data)
                         settledCalls.set(key, { name, input: started?.input, index, result: waited })
                         return resultValue(waited)
