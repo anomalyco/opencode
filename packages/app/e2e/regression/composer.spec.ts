@@ -981,6 +981,26 @@ test("keeps a line added at the end of a scrolling prompt clear of the bottom fa
     .toBe(0)
 })
 
+test("keeps IME preedit in the composer until the candidate is committed", async ({ page }) => {
+  const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0]["body"][] = []
+  const view = await openSession(page, { name: "ComposerImeInput", onPrompt: (input) => void prompts.push(input.body) })
+  const submit = page.locator('[data-action="composer-submit"]')
+  const input = await page.context().newCDPSession(page)
+
+  await view.editor.click()
+  await input.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 })
+  await expect(view.editor).toHaveText("nihao")
+  await expect(submit).toBeDisabled()
+
+  await input.send("Input.imeSetComposition", { text: "nihaoshijie", selectionStart: 11, selectionEnd: 11 })
+  await expect(view.editor).toHaveText("nihaoshijie")
+  await input.send("Input.insertText", { text: "你好世界" })
+  await expect(view.editor).toHaveText("你好世界")
+  await expect(submit).toBeEnabled()
+  await view.editor.press("Enter")
+  await expect.poll(() => prompts.map((body) => body.text)).toEqual(["你好世界"])
+})
+
 test("Enter that confirms an IME candidate never sends, even after Safari's early compositionend", async ({ page }) => {
   const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0]["body"][] = []
   const view = await openSession(page, { name: "ComposerImeEnter", onPrompt: (input) => void prompts.push(input.body) })

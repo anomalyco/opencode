@@ -189,6 +189,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
     })
   })
   let sync = INITIAL_EDITOR_SYNC_STATE
+  const [composing, setComposing] = createSignal(false)
   let firstFocus = true
   // A press puts the caret where it lands, and focus follows in the same task.
   let pressed = false
@@ -197,9 +198,27 @@ export function ComposerEditor(props: ComposerEditorProps) {
   onCleanup(() => clearTimeout(pressTimer))
 
   const updateCursor = () => {
+    if (composing()) return
+
     const cursor = editor && getCursorPosition(editor)
 
     if (cursor !== undefined) props.controller.onCursor(cursor)
+  }
+
+  const syncDraft = (element: HTMLDivElement) => {
+    const prompt = parseComposerEditor(element)
+    const cursor = getCursorPosition(element) ?? promptLength(prompt)
+    const parts = props.controller.parts()
+    sync = transitionEditorSync(
+      sync,
+      element.firstChild && isPromptInlineBlank(prompt) ? INPUT_PARSED_BLANK : INPUT_PARSED,
+    ).state
+    // Every keystroke runs this, so a plain text draft skips the copies a mixed one needs.
+    props.controller.onInput(
+      prompt.length === 1 ? prompt[0]!.content : prompt.map((part) => part.content).join(""),
+      parts.some(isAttachment) ? [...prompt, ...parts.filter(isAttachment)] : prompt,
+      cursor,
+    )
   }
 
   const mode = createMemo(() => props.controller.mode())
@@ -222,7 +241,8 @@ export function ComposerEditor(props: ComposerEditorProps) {
   createEffect(() => {
     const parts = props.controller.parts()
 
-    if (!editor) return
+    // The browser owns the DOM until the IME commits or cancels its candidate.
+    if (!editor || composing()) return
     // The DOM already shows the user's own input and any update that leaves the text alone (an attachment), so
     // neither rewrites it, which would move the caret and drop native undo. Each check reads every part, so an
     // in-place store update runs this again.
@@ -386,22 +406,19 @@ export function ComposerEditor(props: ComposerEditorProps) {
                 event.preventDefault()
                 menu({ sessionID: part.id, x: event.clientX, y: event.clientY })
               }}
+              onCompositionStart={() => setComposing(true)}
+              onCompositionEnd={(event) => {
+                syncDraft(event.currentTarget)
+                setComposing(false)
+              }}
               onInput={(event) => {
-                const prompt = parseComposerEditor(event.currentTarget)
-                const cursor = getCursorPosition(event.currentTarget) ?? promptLength(prompt)
-                const parts = props.controller.parts()
-                sync = transitionEditorSync(
-                  sync,
-                  event.currentTarget.firstChild && isPromptInlineBlank(prompt) ? INPUT_PARSED_BLANK : INPUT_PARSED,
-                ).state
-                // Every keystroke runs this, so a plain text draft skips the copies a mixed one needs.
-                props.controller.onInput(
-                  prompt.length === 1 ? prompt[0]!.content : prompt.map((part) => part.content).join(""),
-                  parts.some(isAttachment) ? [...prompt, ...parts.filter(isAttachment)] : prompt,
-                  cursor,
-                )
+                if (event.isComposing || composing()) return
+
+                syncDraft(event.currentTarget)
               }}
               onKeyDown={(event) => {
+                if (event.isComposing || composing()) return
+
                 // A touch keyboard's Return only ever adds a line, even over suggestions; the touch bar sends. iOS
                 // also reports Shift on Return whenever autocapitalization arms it, which used to flip Return
                 // between sending and a newline. Only a hardware keyboard (an iPad's) has Cmd or Ctrl, and
@@ -426,7 +443,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
 
                 // Safari delivers the Enter that confirms an IME candidate after compositionend, so only its
                 // keyCode 229 shows it belongs to the composition.
-                if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+                if (event.key === "Enter" && !event.shiftKey && event.keyCode !== 229) {
                   event.preventDefault()
 
                   if (event.repeat) return
@@ -445,11 +462,13 @@ export function ComposerEditor(props: ComposerEditorProps) {
               // with the line break Shift+Enter inserts. Only beforeinput is cancelled, so iOS still applies its
               // autocorrection and capitalization around the Return.
               onBeforeInput={(event) => {
-                if (event.inputType !== "insertParagraph") return
+                if (event.inputType !== "insertParagraph" || event.isComposing || composing()) return
                 event.preventDefault()
                 document.execCommand("insertLineBreak")
               }}
-              onKeyUp={updateCursor}
+              onKeyUp={(event) => {
+                if (!event.isComposing) updateCursor()
+              }}
               onPointerUp={updateCursor}
               onPaste={(event) => {
                 props.controller.onPaste(event)
@@ -484,7 +503,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
                 props.controller.dispatch({ type: "focus.editor" })
               }}
             />
-            <Show when={!props.controller.value()}>
+            <Show when={!composing() && !props.controller.value()}>
               <div
                 dir={mode() === "normal" ? "auto" : "ltr"}
                 class="pointer-events-none absolute inset-x-0 top-0 ps-4 pe-[var(--composer-scroll-end)] pt-4 text-[13px] font-[440] leading-5 text-v2-text-text-faint"
