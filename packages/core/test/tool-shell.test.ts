@@ -1,8 +1,9 @@
+import childProcess from "node:child_process"
 import fs from "fs/promises"
 import { realpathSync, watch } from "node:fs"
 import os from "os"
 import path from "path"
-import { describe, expect } from "bun:test"
+import { describe, expect, spyOn } from "bun:test"
 import {
   Cause,
   Deferred,
@@ -2099,6 +2100,60 @@ describe("ShellTool", () => {
         )
       }),
     { timeout: 15_000 },
+  )
+
+  it.effect("times out a foreground shell that never signals process readiness", () =>
+    withTempDir((tmp) => {
+      reset()
+      const marker = "opencode-stalled-launch"
+      const command = isWindows ? `[Console]::Out.Write('${marker}')` : `printf '${marker}'`
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const entered = yield* Deferred.make<void>()
+          const proc = new childProcess.ChildProcess()
+          const kill = spyOn(proc, "kill")
+          const original = childProcess.spawn
+          // Keep the real host spawner and withhold only this child's OS readiness event.
+          const spawn = spyOn(childProcess, "spawn").mockImplementation(
+            new Proxy(original, {
+              apply(target, receiver, args) {
+                if (!Array.isArray(args[1]) || !args[1].join(" ").includes(marker))
+                  // oxlint-disable-next-line no-restricted-globals -- Forward the native spawn overloads unchanged.
+                  return Reflect.apply(target, receiver, args)
+                Deferred.doneUnsafe(entered, Exit.succeed(undefined))
+                return proc
+              },
+            }),
+          )
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              spawn.mockRestore()
+              kill.mockRestore()
+            }),
+          )
+
+          const pending = yield* executeTool(registry, call({ command, timeout: 200 })).pipe(
+            Effect.forkChild({ startImmediately: true }),
+          )
+          const launched = yield* Effect.raceFirst(
+            Deferred.await(entered).pipe(Effect.as(true)),
+            Fiber.await(pending).pipe(Effect.as(false)),
+          )
+          expect(launched).toBe(true)
+          yield* TestClock.adjust("200 millis")
+          const completed = pending.pollUnsafe()
+          // Let a regressed call unwind before failing the assertion.
+          if (completed === undefined) proc.emit("error", new Error("fixture cleanup"))
+          const result = yield* Fiber.join(pending)
+          expect(completed).toBeDefined()
+          expect(result.status).toBe("error")
+          expect(result.error?.message).toContain("Operation timed out after '200ms'")
+          expect(kill).toHaveBeenCalledWith("SIGTERM")
+          const shell = yield* Shell.Service
+          expect(yield* shell.list()).toEqual([])
+        }),
+      )
+    }),
   )
 
   it.live("moves a foreground timeout to the background and delivers its original process result once", () =>

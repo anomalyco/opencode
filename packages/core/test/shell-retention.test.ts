@@ -2,6 +2,7 @@ import { expect } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Layer, Queue, Scope, Sink, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { ExitCode, makeHandle, ProcessId } from "effect/process/ChildProcessSpawner"
+import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
@@ -18,6 +19,78 @@ import { tempGlobalLayer } from "./fixture/global"
 import { location, tempLocationLayer } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+
+// The timeout is the contract; advance its clock only after real setup reaches the spawner.
+for (const input of [
+  { name: "zero timeout permits delayed process creation", timeout: 0 },
+  { name: "process creation can finish before its timeout", timeout: 500 },
+]) {
+  it.effect(input.name, () =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const environment = Layer.effect(
+        Environment.Service,
+        Effect.gen(function* () {
+          const host = yield* Environment.Service
+          const scope = yield* Scope.Scope
+          return Environment.Service.of({
+            ...host,
+            spawner: ChildProcessSpawner.make(() =>
+              Effect.withFiber((fiber) =>
+                Scope.addFinalizer(scope, Fiber.interrupt(fiber)).pipe(
+                  Effect.andThen(Deferred.succeed(entered, undefined)),
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.as(
+                    makeHandle({
+                      pid: ProcessId(1),
+                      exitCode: Effect.succeed(ExitCode(0)),
+                      isRunning: Effect.succeed(false),
+                      kill: () => Effect.void,
+                      stdin: Sink.drain,
+                      stdout: Stream.succeed(Buffer.from("ready")),
+                      stderr: Stream.empty,
+                      all: Stream.succeed(Buffer.from("ready")),
+                      getInputFd: () => Sink.drain,
+                      getOutputFd: () => Stream.empty,
+                      unref: Effect.succeed(Effect.void),
+                    }),
+                  ),
+                ),
+              ),
+            ),
+          })
+        }),
+      ).pipe(Layer.provide(hostEnvironmentLayer))
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const pending = yield* shell
+          .create({ shell: "sh", command: "delayed", timeout: input.timeout })
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Deferred.await(entered)
+        yield* TestClock.adjust("200 millis")
+        expect(pending.pollUnsafe()).toBeUndefined()
+        yield* Deferred.succeed(release, undefined)
+        const info = yield* Fiber.join(pending)
+        expect(yield* shell.result(info)).toMatchObject({
+          info: { status: "exited", exit: 0 },
+          capture: { output: "ready", truncated: false },
+        })
+      }).pipe(
+        Effect.provide(
+          AppNodeBuilder.build(Shell.node, [
+            Location.node.replace(tempLocationLayer),
+            Global.node.replace(tempGlobalLayer),
+            Config.node.replace(Config.testLayer()),
+            Environment.node.replace(environment),
+            PersistentPty.node.replace(disabledPersistentPtyLayer),
+          ]),
+        ),
+      )
+    }),
+  )
+}
 
 it.live("eviction makes progress past an already-removed shell", () =>
   Effect.gen(function* () {
