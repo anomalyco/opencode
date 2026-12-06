@@ -1,5 +1,17 @@
 import { expect, test } from "../../lab/playwright/test"
 
+for (const extension of ["bsl", "1c", "sdbl"]) {
+  test(`highlights .${extension} in the file and diff viewers`, async ({ mount }) => {
+    const root = await mount("components-session-review--enterprise-languages", { args: { extension } })
+    const viewers = root.locator("diffs-container")
+    await expect(viewers).toHaveCount(2)
+    for (const viewer of await viewers.all()) {
+      const tokens = viewer.locator('[data-line] [style*="--syntax-keyword"]')
+      await expect(tokens.filter({ hasText: extension === "sdbl" ? "ВЫБРАТЬ" : "Процедура" }).first()).toBeVisible()
+    }
+  })
+}
+
 for (const split of [false, true]) {
   for (const theme of ["light", "dark"]) {
     test(`highlights changed words in ${split ? "split" : "unified"} ${theme} diffs`, async ({ mount }) => {
