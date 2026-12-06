@@ -364,18 +364,13 @@ const scan = (pattern: string, input?: string | ScanOptions) => {
   const options = typeof input === "string" ? { cwd: input } : input
   supports("A Bun.Glob scan", options, ["cwd", "dot", "absolute", "onlyFiles"])
   const cwd = options?.cwd ?? "."
-  return call("scandir", cwd, (host) =>
-    Effect.gen(function* () {
-      const entries = (yield* glob(host, pattern, cwd, options?.dot === true)).filter(
-        (entry) => options?.onlyFiles === false || entry.type === "file",
-      )
-      return entries.map((entry) => (options?.absolute === true ? entry.absolute : entry.path))
-    }),
-  )
+  const onlyFiles = options?.onlyFiles !== false
+  const wantAbsolute = options?.absolute === true
+  return call("scandir", cwd, (host) => glob(host, pattern, cwd, options?.dot === true, onlyFiles, wantAbsolute))
 }
 
 // The entries under `cwd` that a pattern matches, each by its path as the pattern names it, without a leading `./`.
-const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
+const glob = (host: Host, given: string, cwd: string, dot: boolean, onlyFiles: boolean, wantAbsolute: boolean) =>
   Effect.gen(function* () {
     const parsed = EnvironmentPath.parse(given)
     // When the pattern itself names an environment (`win:C:/repo/**/*.ts`, `pro:/work/**/*.ts`), resolve its anchor so
@@ -432,21 +427,16 @@ const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
       prefixID === undefined ? value : EnvironmentPath.resource(prefixID, value, rules)
     if (wild < 0) {
       const type = yield* typeOf(target.environment.files, root)
-      if (type === undefined) return []
-      const formatted = formatAbsolute(root)
-      return [
-        {
-          path: prefixed ? formatted : rules.sep === "\\" && pattern !== "" ? rules.normalize(pattern) : pattern,
-          absolute: formatted,
-          type,
-        },
-      ]
+      if (type === undefined || (onlyFiles && type !== "file")) return []
+      if (wantAbsolute || prefixed) return [formatAbsolute(root)]
+      return [rules.sep === "\\" && pattern !== "" ? rules.normalize(pattern) : pattern]
     }
     const entries = yield* walk(target.environment, root, {
       // Deep enough for every segment after the fixed part; `**` can match any depth.
       depth: pattern.includes("**") ? Infinity : segments.length - wild,
       // Without `dot`, only a segment that names a leading dot itself matches inside a hidden directory.
       hidden: dot || segments.slice(wild).some((segment) => /(^|[{,(|])\./.test(segment)),
+      onlyFiles,
     }).pipe(
       // As in Bun, a fixed part that isn't a directory matches nothing, while a `cwd` that isn't one fails.
       Effect.catchIf(
@@ -455,14 +445,28 @@ const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
       ),
     )
     const matches = Glob.matcher(pattern, { dot })
-    return entries.flatMap((entry) => {
-      const full = rules.join(root, entry.path)
+    const isWin = rules.sep === "\\"
+    const relativeRoot = absolute ? "" : rules.relative(origin.absolute, root)
+    const results: Array<string> = []
+    for (const entryPath of entries) {
       // Paths relative to `origin`, or absolute for an absolute pattern, by the rules of the machine they are on.
-      const matched = absolute ? full : rules.join(rules.relative(origin.absolute, root), entry.path)
-      if (!matches(rules.sep === "\\" ? matched.replaceAll("\\", "/") : matched)) return []
-      const formatted = formatAbsolute(full)
-      return [{ path: prefixed ? formatted : matched, absolute: formatted, type: entry.type }]
-    })
+      const matched = absolute
+        ? rules.join(root, entryPath)
+        : relativeRoot === ""
+          ? isWin
+            ? entryPath.replaceAll("/", "\\")
+            : entryPath
+          : rules.join(relativeRoot, entryPath)
+      const normalized = isWin ? matched.replaceAll("\\", "/") : matched
+      if (!matches(normalized)) continue
+      if (wantAbsolute || prefixed) {
+        const full = absolute ? matched : rules.join(root, entryPath)
+        results.push(formatAbsolute(full))
+        continue
+      }
+      results.push(matched)
+    }
+    return results
   })
 
 // Keeps a home-prefixed pattern relative to `origin` (already resolved to home by `anchor`) so glob metacharacters in
@@ -483,7 +487,7 @@ const patternAnchor = (value: string) => {
   return value
 }
 
-type Entry = { readonly path: string; readonly type: Environment.FileType }
+const WALK_CONCURRENCY = 16
 
 // Lists `depth` levels below `directory`: 1 is its own entries, Infinity everything. It goes into a directory whose
 // name starts with a dot only when `hidden` is set. It walks with the target environment's rules, and names each entry
@@ -491,22 +495,46 @@ type Entry = { readonly path: string; readonly type: Environment.FileType }
 const walk = (
   environment: Environment.Interface,
   directory: string,
-  options: { readonly depth: number; readonly hidden: boolean },
-  prefix = "",
-): Effect.Effect<Array<Entry>, Environment.NotFound | Environment.WrongKind | Environment.Failed> =>
-  environment.files.list(environment.path.join(directory, prefix)).pipe(
-    Effect.flatMap((entries) =>
-      Effect.forEach(entries, (entry) => {
-        const item = { path: prefix === "" ? entry.name : `${prefix}/${entry.name}`, type: entry.type }
-        if (options.depth <= 1 || entry.type !== "directory" || (!options.hidden && entry.name.startsWith(".")))
-          return Effect.succeed([item])
-        return walk(environment, directory, { ...options, depth: options.depth - 1 }, item.path).pipe(
-          Effect.map((inside) => [item, ...inside]),
-        )
-      }),
-    ),
-    Effect.map((items) => items.flat()),
-  )
+  options: { readonly depth: number; readonly hidden: boolean; readonly onlyFiles: boolean },
+): Effect.Effect<Array<string>, Environment.NotFound | Environment.WrongKind | Environment.Failed> =>
+  Effect.gen(function* () {
+    const out: Array<string> = []
+    const isWin = environment.path.sep === "\\"
+    let frontier: Array<{ readonly full: string; readonly prefix: string }> = [{ full: directory, prefix: "" }]
+    let remaining = options.depth
+    while (frontier.length > 0 && remaining > 0) {
+      const next: Array<{ readonly full: string; readonly prefix: string }> = []
+      const descend = remaining > 1
+      const batches = yield* Effect.forEach(
+        frontier,
+        (dir) =>
+          Effect.map(environment.files.list(dir.full), (entries) => {
+            const files: Array<string> = []
+            const dirs: Array<{ readonly full: string; readonly prefix: string }> = []
+            const base = !isWin ? (dir.full.endsWith("/") ? dir.full : `${dir.full}/`) : ""
+            for (const entry of entries) {
+              const rel = dir.prefix === "" ? entry.name : `${dir.prefix}/${entry.name}`
+              if (!options.onlyFiles || entry.type === "file") files.push(rel)
+              if (descend && entry.type === "directory" && (options.hidden || !entry.name.startsWith("."))) {
+                dirs.push({
+                  full: isWin ? environment.path.join(dir.full, entry.name) : `${base}${entry.name}`,
+                  prefix: rel,
+                })
+              }
+            }
+            return { files, dirs }
+          }),
+        { concurrency: WALK_CONCURRENCY },
+      )
+      for (const batch of batches) {
+        for (const file of batch.files) out.push(file)
+        for (const dir of batch.dirs) next.push(dir)
+      }
+      frontier = next
+      remaining -= 1
+    }
+    return out
+  })
 
 // Only part of Bun's options are implemented. Naming another fails, since ignoring it would give a wrong result.
 const supports = (api: string, options: object | undefined, supported: ReadonlyArray<string>) => {
@@ -597,12 +625,12 @@ export const extension = Extension.make({
         (args) => {
           const pattern = args[0]
           if (typeof pattern !== "string") throw new TypeError("Bun.Glob expects a pattern string.")
-          const matches = Glob.matcher(pattern)
+          let matches: ((name: string) => boolean) | undefined
           return {
             scan: (options?: string | ScanOptions) => scan(pattern, options),
             scanSync: (options?: string | ScanOptions) => scan(pattern, options),
             // As in Bun, `match` takes a dot file that a scan without `dot` leaves out.
-            match: (name: string) => matches(name),
+            match: (name: string) => (matches ??= Glob.matcher(pattern))(name),
           }
         },
         { constructible: true },
