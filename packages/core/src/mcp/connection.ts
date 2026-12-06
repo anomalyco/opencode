@@ -162,6 +162,25 @@ export const invalid = (events: Events, error: McpError.InvalidConfigError): Con
 
 export function make(input: Input): Connection {
   let state: State = { _tag: "Idle" }
+  const requests = new Map<McpClient.Connection, { count: number; scope?: Scope.Closeable }>()
+
+  const request = <A, E>(client: McpClient.Connection, run: (client: McpClient.Connection) => Effect.Effect<A, E>) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const active = requests.get(client) ?? { count: 0 }
+        active.count++
+        requests.set(client, active)
+        return active
+      }),
+      () => run(client),
+      (active) =>
+        Effect.suspend(() => {
+          active.count--
+          if (active.count > 0) return Effect.void
+          requests.delete(client)
+          return active.scope ? Scope.close(active.scope, Exit.void) : Effect.void
+        }),
+    )
   const current = (): Connected | undefined => {
     switch (state._tag) {
       case "Connected":
@@ -215,7 +234,7 @@ export function make(input: Input): Connection {
       if (current()?.client !== client) return
       yield* Effect.logInfo("mcp session expired, reconnecting", { server: input.spec.name })
       if (input.events.expired) yield* input.events.expired
-      yield* stop
+      yield* stop(true)
       yield* start
     }).pipe(input.lock)
 
@@ -232,7 +251,7 @@ export function make(input: Input): Connection {
   ) => {
     // A retry after reconnecting runs on the new client, so a refusal there must end that one.
     const attempt = (target: McpClient.Connection) =>
-      run(target).pipe(
+      request(target, run).pipe(
         Effect.tapError((error) =>
           error instanceof McpError.NeedsAuthError ? refused(target, error.message) : Effect.void,
         ),
@@ -353,13 +372,28 @@ export function make(input: Input): Connection {
     ),
   )
 
-  const stop = Effect.gen(function* () {
-    const scope = current()?.scope
-    if (!scope) return
-    state = { _tag: "Idle" }
-    yield* Scope.close(scope, Exit.void)
-    for (const kind of KINDS) yield* input.events.changed(kind)
-  })
+  const stop = (drain = false) =>
+    Effect.gen(function* () {
+      if (!drain) {
+        yield* Effect.forEach(
+          [...requests.values()],
+          (active) => {
+            const scope = active.scope
+            active.scope = undefined
+            return scope ? Scope.close(scope, Exit.void) : Effect.void
+          },
+          { discard: true },
+        )
+      }
+      const live = current()
+      if (!live) return
+      state = { _tag: "Idle" }
+      const active = drain ? requests.get(live.client) : undefined
+      // Closing the SDK client would reject requests the server has already accepted.
+      if (active) active.scope = live.scope
+      else yield* Scope.close(live.scope, Exit.void)
+      for (const kind of KINDS) yield* input.events.changed(kind)
+    })
 
   return {
     get client() {
@@ -375,7 +409,7 @@ export function make(input: Input): Connection {
       return current()?.skills
     },
     start,
-    stop,
+    stop: stop(),
     recovering,
     catalog: (client) => recovering(client, readCatalog),
   }
