@@ -284,6 +284,14 @@ const layer = Layer.effect(
       }
     })
 
+    const annotateCall = (name: string, id: Tool.CallID, context: Pick<Call, "sessionID" | "agent">) =>
+      Effect.annotateCurrentSpan({
+        "gen_ai.tool.name": name,
+        "gen_ai.tool.call.id": id,
+        "session.id": context.sessionID,
+        "gen_ai.agent.name": context.agent,
+      })
+
     const executeTool = Effect.fn("Tool.execute")(function* (
       tool: Tool.Info,
       name: string,
@@ -291,12 +299,7 @@ const layer = Layer.effect(
       context: Call,
       reachable: ReadonlyMap<string, Tool.Info>,
     ) {
-      yield* Effect.annotateCurrentSpan({
-        "gen_ai.tool.name": name,
-        "gen_ai.tool.call.id": context.id,
-        "session.id": context.sessionID,
-        "gen_ai.agent.name": context.agent,
-      })
+      yield* annotateCall(name, context.id, context)
       const phases = Tool.durablePhases(tool.execute)
       // Only execute saves its run ID on the running part for a restarted server to wait on; any other durable call
       // runs the durable execute itself, which always cancels on failure.
@@ -422,12 +425,7 @@ const layer = Layer.effect(
         return yield* Effect.scoped(
           Effect.gen(function* () {
             const id = callID === undefined ? Tool.CallID.make(`call_${Identifier.ascending()}`) : yield* callID
-            yield* Effect.annotateCurrentSpan({
-              "gen_ai.tool.name": name,
-              "gen_ai.tool.call.id": id,
-              "session.id": context.sessionID,
-              "gen_ai.agent.name": context.agent,
-            })
+            yield* annotateCall(name, id, context)
             if (callID === undefined) yield* permission.nested(id, context.id)
             const phase = { ...context, id, codemode: true, progress: () => Effect.void, cancel: undefined }
             const event = yield* beforeExecute(name, tool, input, phase)
@@ -492,12 +490,7 @@ const layer = Layer.effect(
         const spec = durableSpec(tool)
         if (spec === undefined)
           return yield* new Tool.Error({ message: `Tool "${name}" cannot resume its durable call.` })
-        yield* Effect.annotateCurrentSpan({
-          "gen_ai.tool.name": name,
-          "gen_ai.tool.call.id": record.callID,
-          "session.id": context.sessionID,
-          "gen_ai.agent.name": context.agent,
-        })
+        yield* annotateCall(name, record.callID, context)
         return yield* Effect.scoped(
           Effect.gen(function* () {
             const id = record.callID
@@ -522,12 +515,7 @@ const layer = Layer.effect(
         if ("result" in record) return
         const spec = durableSpec(tool)
         if (spec === undefined) return
-        yield* Effect.annotateCurrentSpan({
-          "gen_ai.tool.name": name,
-          "gen_ai.tool.call.id": record.callID,
-          "session.id": context.sessionID,
-          "gen_ai.agent.name": context.agent,
-        })
+        yield* annotateCall(name, record.callID, context)
         yield* Effect.suspend(() => spec.cancel(record.data, context)).pipe(Effect.mapError(settleError))
       }),
     })
