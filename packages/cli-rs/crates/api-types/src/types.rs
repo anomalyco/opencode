@@ -11254,6 +11254,8 @@ pub struct AutomationTargetObject {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AutomationTargetObject2 {
     pub subagent: AgentID,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// `Automation.Target`
