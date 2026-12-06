@@ -59,9 +59,12 @@ export const RunID = Context.Reference<string | undefined>("@opencode/CodeModeJo
   defaultValue: () => undefined,
 })
 
+const textOf = (content: ReadonlyArray<Tool.Content>) =>
+  content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+
 const truncate = Effect.fnUntraced(function* (output: ToolOutput.Interface, text: string) {
   const bounded = yield* output.truncate({ content: [{ type: "text", text }] })
-  return bounded.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+  return textOf(bounded.content)
 })
 
 // Runs an execute call and turns its exit into the job's output, bounding what the step itself would.
@@ -97,9 +100,7 @@ const finish = (
         yield* restore(CodeModeTool.parkSaved(id))
         return yield* Effect.fail(new Error("Interrupted by server restart."))
       }
-      const text = Exit.isFailure(bounded)
-        ? Cause.pretty(bounded.cause)
-        : bounded.value.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+      const text = Exit.isFailure(bounded) ? Cause.pretty(bounded.cause) : textOf(bounded.value.content)
       const body = single ? text : yield* truncate(output, text)
       if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(body))
       return body
@@ -134,10 +135,11 @@ const deliver = (input: {
   readonly notificationID: SessionMessage.ID
   readonly worker: boolean
   /**
-   * For a resumed job: whether its session was durably marked closed. No worker is open yet at boot, so the in-process
-   * handle set cannot tell a torn-down worker from one waiting for this notice.
+   * Whether the session this script ran for was torn down, so its notice must not wake anything. A resumed job reads
+   * the persisted marker: no worker is open yet at boot, so the in-process handle set cannot tell a torn-down worker
+   * from one waiting for this notice.
    */
-  readonly closed?: Effect.Effect<boolean>
+  readonly closed: Effect.Effect<boolean>
   readonly result: Deferred.Deferred<Tool.NormalizedResult, Tool.Error>
   readonly scope: Scope.Scope
 }) => {
@@ -153,8 +155,7 @@ const deliver = (input: {
     // none; a caller cancel is reported here like any other outcome, while a teardown cancel stays silent so it does
     // not wake the session it interrupted.
     if (!info || (info.status === "cancelled" && !(yield* input.jobs.isCancelled(input.id)))) return
-    const closed =
-      input.closed === undefined ? input.worker && !CodeModeAgents.isOpenWorker(input.sessionID) : yield* input.closed
+    const closed = yield* input.closed
     if (CodeModeAgents.isStopping(input.sessionID) || closed) {
       yield* input.jobs.completeBackground(input.notificationID)
       return
@@ -318,6 +319,7 @@ export const make = Effect.fnUntraced(function* (
           sessionID,
           notificationID: job.notificationID,
           worker,
+          closed: Effect.sync(() => worker && !CodeModeAgents.isOpenWorker(sessionID)),
           result,
           scope,
         })
