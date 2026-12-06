@@ -397,6 +397,16 @@ $ opencode serve --cors https://app.example.com
 $ opencode serve --help
 ```
 
+## machine
+
+فعّل `experimental.machines` على الخادم وثبّت برنامج عامل متوافقًا على الحاسوب البعيد. أعطِ العامل الدعوة التي ينشئها الأمر `machine add`. السلسلة التي تبدأ بـ `ocjoin_` سرية، وتُستخدم مرة واحدة وتنتهي صلاحيتها بعد خمس دقائق.
+
+```bash
+$ opencode machine add gpu --url https://dev.example.com
+$ opencode machine list
+$ opencode machine --help
+```
+
 ## pair
 
 يطبع روابط تُستخدم مرة واحدة، مع رمز QR للرابط الأول، تسجّل متصفحًا أو

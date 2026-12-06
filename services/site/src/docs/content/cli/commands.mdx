@@ -397,6 +397,34 @@ View all subcommands and flags.
 $ opencode serve --help
 ```
 
+## machine
+
+On a running server with `experimental.machines` enabled, use
+`machine add` to invite a remote computer. Install a compatible worker program
+on that computer first. The CLI calls it `opencode-worker`.
+
+```bash
+$ opencode machine add gpu --url https://dev.example.com
+```
+
+Use a server URL the worker can reach. Enter the printed `ocjoin_` string using
+the worker's pairing instructions. Keep it private: it works once and expires
+after five minutes. Check the connection on the server:
+
+```bash
+$ opencode machine list
+```
+
+Use `opencode machine add gpu --replace` to issue a new invitation for a paired
+name. The old worker loses access when its replacement joins. To remove the
+pairing, run `opencode machine remove gpu`.
+
+View all subcommands and flags.
+
+```bash
+$ opencode machine --help
+```
+
 ## pair
 
 Prints one-time links, plus a QR code of the first one, that sign a browser or

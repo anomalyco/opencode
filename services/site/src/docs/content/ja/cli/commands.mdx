@@ -397,6 +397,16 @@ $ opencode serve --cors https://app.example.com
 $ opencode serve --help
 ```
 
+## machine
+
+サーバーで `experimental.machines` を有効にし、リモートのコンピューターに互換性のあるワーカーをインストールします。`machine add` で生成した招待文字列をワーカーに渡してください。`ocjoin_` で始まる文字列は秘密にしてください。使用できるのは一度だけで、5分後に失効します。
+
+```bash
+$ opencode machine add gpu --url https://dev.example.com
+$ opencode machine list
+$ opencode machine --help
+```
+
 ## pair
 
 ブラウザまたはアプリをサーバーにサインインさせる 1 回限りのリンクと、最初のリンクの QR コードを出力します。リンクは 5 分後に失効し、1 回だけ機能します。

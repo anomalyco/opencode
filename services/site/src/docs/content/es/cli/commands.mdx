@@ -397,6 +397,16 @@ Ver todos los subcomandos y flags.
 $ opencode serve --help
 ```
 
+## machine
+
+Activa `experimental.machines` en el servidor e instala un worker compatible en el equipo remoto. Entrega al worker la invitación creada con `machine add`. La cadena que empieza por `ocjoin_` es secreta, solo se puede usar una vez y caduca a los cinco minutos.
+
+```bash
+$ opencode machine add gpu --url https://dev.example.com
+$ opencode machine list
+$ opencode machine --help
+```
+
 ## pair
 
 Imprime enlaces de un solo uso, además de un código QR del primero, que inician la sesión de un navegador o
