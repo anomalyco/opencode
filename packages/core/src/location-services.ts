@@ -16,6 +16,7 @@ import {
 } from "effect"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Instance } from "./instance.js"
 import { Location } from "./location.js"
 import { LocationLifecycle } from "./location-lifecycle.js"
@@ -95,6 +96,7 @@ export function buildLocationServiceMap(
         // Fork into globalScope so one cancelled Location boot cannot interrupt the shared Stage-1 build,
         // while closing the host cleanly interrupts it.
         return build.pipe(
+          withoutParentSpan,
           Effect.forkIn(globalScope, { startImmediately: true }),
           Effect.andThen(Deferred.await(pending)),
         )
@@ -112,12 +114,14 @@ export function buildLocationServiceMap(
       // Tracking RcMap's own scope (not a child) ensures shutdown also cancels held-warning timers and interrupts
       // detached in-flight builds.
       const live = new Set<Scope.Closeable>()
+      const listeners = new Set<(ref: Location.Ref) => void>()
       const entryScope = (key: Key) => {
         const state = inner.rcMap.state
         return state._tag === "Open" ? Option.getOrUndefined(MutableHashMap.get(state.map, key))?.scope : undefined
       }
       const inner: LayerMap.LayerMap<Key, LocationServices, Instance.Error> = yield* LayerMap.make(
         (key: Key) => {
+          for (const listener of listeners) listener(key.ref)
           const build: { close?: Effect.Effect<void> } = {}
           MutableHashMap.set(builds, key, build)
           const tracked = entryScope(key)
@@ -130,7 +134,7 @@ export function buildLocationServiceMap(
                   Effect.sync(() => live.delete(tracked)),
                 )
               }
-              return yield* Layer.buildWithMemoMap(boot(key, yield* host), memoMap, scope)
+              return yield* Layer.buildWithMemoMap(boot(key, yield* host), memoMap, scope).pipe(withoutParentSpan)
             }).pipe(
               Effect.onExit((exit) => {
                 const finish = Effect.suspend(() => {
@@ -259,6 +263,12 @@ export function buildLocationServiceMap(
               has: (ref, instance) => RcMap.has(inner.rcMap, key(ref, instance)),
             }
           }),
+        onBoot: (listener) => {
+          listeners.add(listener)
+          return () => {
+            listeners.delete(listener)
+          }
+        },
       }
       // Stage 1 runs lazily on the first Location or private instance boot, into globalScope (which closes last), so
       // hosts that never open a Location skip Location-only globals while hosts that do build them once for life.

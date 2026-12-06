@@ -156,14 +156,10 @@ impl Inner {
     fn clear(&self) {
         let (Some(tui), Some(session)) = (self.tui.upgrade(), self.session.borrow().clone()) else { return };
         let client = tui.data.client().clone();
+        let input = SessionRevertClearInput { session_id: session.clone() };
         tui.request(
-            async move {
-                client
-                    .session_revert_clear(&SessionRevertClearInput { session_id: session })
-                    .await
-                    .map_err(|error| error.tui_message())
-            },
-            |_, ()| {},
+            async move { client.session_revert_clear(&input).await.map_err(|error| error.tui_message()) },
+            move |tui, ()| tui.prompt.drafts.clear_restored(tui, &session),
         );
     }
 }

@@ -84,9 +84,10 @@ jobs:
   # ---- Gate: the full check suite, before anything is published ------------------------------------------------
 
   # release.yml does not wait for the check-test push run on the same commit, so a stable release would publish
-  # whatever that run later says. This gate runs the whole suite — unit tests on both OSes, the compiled builds and
-  # the Linux browser suites — before any publish job below. Dev and beta builds skip it: check-test already
-  # runs on pushes to those branches.
+  # whatever that run later says. This gate runs the suite — the compiled builds on both OSes, and the unit tests and
+  # browser suites on Linux — before the release is tagged or anything is published. Windows unit tests are left
+  # out while Bun crashes in the file watcher on Windows runners; pushes still run them. Dev and beta builds skip
+  # the gate: check-test already runs on pushes to those branches.
   verify:
     needs: plan
     if: needs.plan.outputs.channel == 'latest'
@@ -98,9 +99,10 @@ jobs:
       release_gate: true
 
   # A versioned release builds from a commit with its versions and changelog on the dispatched dev commit,
-  # tagged v<version>. Runs git only.
+  # tagged v<version>. Runs git only. Waits for verify, so a stable release is tagged only after the gate passes.
   tag:
-    needs: plan
+    needs: [plan, verify]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     runs-on: ubuntu-24.04
     # Stable tags are pushed with the release deploy key, the only non-releasers actor the v* tag ruleset admits.
     environment: ${{ needs.plan.outputs.channel == 'latest' && needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -143,10 +145,13 @@ jobs:
           OPENCODE_RELEASE_NOTES: ${{ inputs.release_notes }}
 
   # ---- Build: repository code; no environment, secrets or id-token --------------------------------------------
+  # verify is skipped outside stable releases, and a skipped job skips every job below it whose condition has no
+  # status check, so the jobs below tag check its result.
 
   # Fetches the models.dev catalog once per run, so every CLI bundles the same copy.
   models-catalog:
     needs: [plan, tag]
+    if: ${{ !cancelled() && needs.tag.result == 'success' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     env: *env
@@ -170,6 +175,7 @@ jobs:
 
   build-cli:
     needs: [plan, tag, models-catalog]
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     env: *env
@@ -205,7 +211,7 @@ jobs:
 
   build-node:
     needs: [plan, tag, models-catalog]
-    if: needs.plan.outputs.node == 'true'
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.plan.outputs.node == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -289,7 +295,7 @@ jobs:
 
   build-docker:
     needs: [plan, tag, build-cli]
-    if: needs.plan.outputs.release == 'true'
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.plan.outputs.release == 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     env: *env
     steps:
@@ -315,7 +321,7 @@ jobs:
   # afterPack rejects a bundle whose CLI or node-pty does not match the target CPU.
   build-desktop:
     needs: [plan, tag, build-cli]
-    if: needs.plan.outputs.desktop == 'true'
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.plan.outputs.desktop == 'true' }}
     permissions:
       contents: read
     strategy:

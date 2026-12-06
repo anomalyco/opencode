@@ -1052,7 +1052,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode подключён",
   "provider.connect.console.noModels":
     "Аккаунт подключён, но в этом рабочем пространстве Console нет доступных моделей. Проверьте его настройки в Console и обновите.",
-  "provider.connect.console.modelsLoading": "Модели ещё загружаются. Обновите, чтобы проверить снова.",
   "provider.connect.console.refresh": "Обновить модели",
   "provider.connect.console.openingBrowser": "Открытие браузера",
   "provider.connect.remote.label": "на {{server}}",
@@ -1490,10 +1489,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Теперь используется {{account}}.",
   "settings.providers.account.removed.title": "{{account}} удалён",
   "settings.providers.account.removed.description": "{{provider}} больше не будет использовать этот аккаунт.",
-  "settings.providers.console.available.one": "Доступен {{count}} провайдер",
-  "settings.providers.console.available.few": "Доступно {{count}} провайдера",
-  "settings.providers.console.available.many": "Доступно {{count}} провайдеров",
-  "settings.providers.console.available.other": "Доступно {{count}} провайдера",
   "settings.providers.tag.account": "Аккаунт",
   "settings.models.enableAll": "Включить все модели",
   "settings.models.disableAll": "Отключить все модели",

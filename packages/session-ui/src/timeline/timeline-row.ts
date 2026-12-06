@@ -38,9 +38,15 @@ export namespace TimelineRow {
     messageID: string
   }> {}
 
+  /**
+   * `alongside` is a second notice drawn in the same row: the model switched to with the agent before one prompt.
+   * `from` is the first model switch of a run that later ones replaced, which the row names the change since.
+   */
   export class Notice extends Data.TaggedClass("Notice")<{
     userMessageID: string
     messageID: string
+    alongside?: string
+    from?: string
   }> {}
 
   export class TurnDivider extends Data.TaggedClass("TurnDivider")<{
@@ -153,7 +159,11 @@ export namespace TimelineRow {
     TurnGap: () => (other: TimelineRow) => Predicate.isTagged(other, "TurnGap"),
     UserMessage: () => (other: TimelineRow) => Predicate.isTagged(other, "UserMessage"),
     Shell: (row) => (other: TimelineRow) => Predicate.isTagged(other, "Shell") && other.messageID === row.messageID,
-    Notice: (row) => (other: TimelineRow) => Predicate.isTagged(other, "Notice") && other.messageID === row.messageID,
+    Notice: (row) => (other: TimelineRow) =>
+      Predicate.isTagged(other, "Notice") &&
+      other.messageID === row.messageID &&
+      other.alongside === row.alongside &&
+      other.from === row.from,
     TurnDivider: () => (other: TimelineRow) => Predicate.isTagged(other, "TurnDivider"),
     AssistantPart: (row) => (other: TimelineRow) =>
       Predicate.isTagged(other, "AssistantPart") &&

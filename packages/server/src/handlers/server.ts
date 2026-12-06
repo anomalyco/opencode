@@ -31,7 +31,7 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
       .handle("server.pair", () => pairing.issue())
       .handle(
         "server.connect",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const request = yield* HttpServerRequest.HttpServerRequest
           // Browser navigations ask for HTML; everything else is an API client that wants the token.
           const browser = request.headers.accept?.includes("text/html") === true

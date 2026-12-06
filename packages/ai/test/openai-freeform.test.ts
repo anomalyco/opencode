@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { LLMEvent, ToolDefinition } from "../src/effect.js"
+import { StreamEvent, ToolDefinition } from "../src/effect.js"
 import { OpenAIFreeform } from "../src/protocols/openai-freeform.js"
 import { ToolStream } from "../src/protocols/utils/tool-stream.js"
 
@@ -78,7 +78,9 @@ describe("OpenAI freeform tools", () => {
     expect(closed.events).toEqual([])
     expect(JSON.parse(closed.tools.ctc_1?.input ?? "")).toEqual({ code: "different" })
     expect(
-      OpenAIFreeform.close(tools, ["ctc_1"], customs, "openai").events.filter(LLMEvent.is.toolInputDelta),
+      OpenAIFreeform.close(tools, ["ctc_1"], customs, "openai").events.filter(
+        (event) => event.type === "tool-input-delta",
+      ),
     ).toHaveLength(1)
   })
 
@@ -241,12 +243,12 @@ describe("OpenAI freeform tools with other parameters", () => {
       id: "call_1",
       name: "run",
       input: OpenAIFreeform.streamStart(options, raw),
-      providerMetadata: { openai: { itemId: "ctc_1", custom: true } },
+      native: { openai: { itemId: "ctc_1", custom: true } },
     })
     const closed = OpenAIFreeform.close(started, [0], new Map([["run", options]]), "openai")
     expect(closed.events).toMatchObject([{ type: "tool-input-delta", text: '"}' }])
     expect(JSON.parse(closed.tools[0]?.input ?? "")).toEqual({ code: "x", background: true })
-    expect(closed.tools[0]?.providerMetadata).toEqual({
+    expect(closed.tools[0]?.native).toEqual({
       openai: { itemId: "ctc_1", custom: true, header: '// @options: {"background": true}' },
     })
   })

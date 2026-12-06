@@ -968,7 +968,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCodeが接続されました",
   "provider.connect.console.noModels":
     "アカウントは接続されましたが、このConsoleワークスペースには利用可能なモデルがありません。Consoleで設定を確認してから更新してください。",
-  "provider.connect.console.modelsLoading": "モデルはまだ読み込み中です。更新してもう一度確認してください。",
   "provider.connect.console.refresh": "モデルを更新",
   "provider.connect.console.openingBrowser": "ブラウザーを開いています",
   "provider.connect.remote.label": "{{server}}上",
@@ -1384,8 +1383,6 @@ export const dict = {
   "settings.providers.account.switched.description": "現在{{account}}を使用しています。",
   "settings.providers.account.removed.title": "{{account}}を削除しました",
   "settings.providers.account.removed.description": "{{provider}}はこのアカウントを使用しなくなります。",
-  "settings.providers.console.available.one": "{{count}}件のプロバイダーが利用可能",
-  "settings.providers.console.available.other": "{{count}}件のプロバイダーが利用可能",
   "settings.providers.tag.account": "アカウント",
   "settings.models.enableAll": "すべてのモデルを有効にする",
   "settings.models.disableAll": "すべてのモデルを無効にする",

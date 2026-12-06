@@ -1,7 +1,6 @@
 import { DialogBody, DialogTitle } from "@opencode/ui/dialog"
 import { SearchHighlight, SearchList } from "@opencode/ui/search-list"
 import { createMemo, createSignal, Show } from "solid-js"
-import { consoleProviderName } from "@/providers/catalog/console"
 import { matchesModelSearch } from "@/providers/models/search"
 import { useLanguage } from "@/runtime/i18n/language"
 import { modelKey } from "./controller"
@@ -24,8 +23,6 @@ export function ConnectedModelPicker(props: {
   /** The remote server a Console sign-in is stored on. */
   server?: string
   groups: ConnectionGroup[]
-  /** A Console workspace's providers, whose section names drop the workspace prefix. */
-  workspace?: { prefix: string }
   onSelect: (model: ConnectionModel) => void
 }) {
   const language = useLanguage()
@@ -42,12 +39,6 @@ export function ConnectedModelPicker(props: {
       ),
     )
   })
-
-  const providerName = (provider: Row["provider"]) => {
-    const workspace = props.workspace
-
-    return workspace ? consoleProviderName(workspace, provider.name) : provider.name
-  }
 
   return (
     <>
@@ -75,7 +66,7 @@ export function ConnectedModelPicker(props: {
             props.groups.length > 1
               ? (row) => (
                   <span data-slot="model-dialog-header-label" class="flex min-w-0 items-center gap-1.5">
-                    <span class="min-w-0 truncate">{providerName(row.provider)}</span>
+                    <span class="min-w-0 truncate">{row.provider.name}</span>
                   </span>
                 )
               : undefined

@@ -1,9 +1,9 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
-import { SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
+import { type SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 import { SpeechStream } from "./utils/speech-stream.js"
 
@@ -96,11 +96,11 @@ const OUTPUT_FORMATS: Readonly<Record<string, string>> = {
 
 /** WAV is served only by the non-streaming endpoints. */
 const outputFormat = Effect.fnUntraced(function* (request: MediaProtocol.Addressed<Request>) {
-  const format = request.providerOptions?.outputFormat ?? OUTPUT_FORMATS[request.format ?? "mp3"]
+  const format = request.native?.outputFormat ?? OUTPUT_FORMATS[request.format ?? "mp3"]
   if (format === undefined)
     return yield* route.unsupported(
       "media.format",
-      `${route.name} has no default output format for "${request.format}"; pass providerOptions.outputFormat`,
+      `${route.name} has no default output format for "${request.format}"; pass native.outputFormat`,
     )
   if (request.mode === "stream" && format.startsWith("wav_"))
     return yield* route.unsupported(
@@ -113,7 +113,7 @@ const outputFormat = Effect.fnUntraced(function* (request: MediaProtocol.Address
 const fromRequest = Effect.fn("ElevenLabsSpeech.fromRequest")(function* (request: MediaProtocol.Addressed<Request>) {
   if (request.voice === undefined)
     return yield* ProviderShared.invalidRequest(`${route.name} requires a voice id; pass it as \`voice\``)
-  const { outputFormat: _outputFormat, ...native } = request.providerOptions ?? {}
+  const { outputFormat: _outputFormat, ...native } = request.native ?? {}
   return MediaProtocol.json(
     mergeJsonRecords(
       {
@@ -174,8 +174,8 @@ const finish = Effect.fnUntraced(function* (state: State, context: MediaProtocol
   return yield* SpeechStream.finish(route, state, {
     ...describeOutput(yield* outputFormat(context.request)),
     // `character-cost` is billed credits, not a character count (3 for 20 characters on `eleven_flash_v2_5`).
-    usage: SpeechStream.headerUsage("credits", context.http.headers["character-cost"]),
-    providerMetadata: requestID === undefined ? undefined : { elevenlabs: { requestId: requestID } },
+    usage: SpeechStream.headerUsage("planCredits", context.http.headers["character-cost"]),
+    native: requestID === undefined ? undefined : { elevenlabs: { requestId: requestID } },
   })
 })
 
@@ -195,13 +195,15 @@ export const protocol = MediaProtocol.stream<Request, SpeechEvent, string | Uint
   finish,
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  SpeechModel.fromRoute<ElevenLabsSpeechOptions, string | Uint8Array, State>(
-    { protocol, baseURL: DEFAULT_BASE_URL, path: ({ request }) => path(request) },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "elevenlabs-speech",
+  kind: "speech",
+  protocol,
+  path: ({ request }) => path(request),
+})
 
 export const ElevenLabsSpeech = {
   protocol,
-  model,
+  api,
 } as const

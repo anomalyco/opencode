@@ -3,8 +3,8 @@ export * as OpencodeArtifacts from "./opencode-artifacts.js"
 import { createHash } from "node:crypto"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Session } from "@opencode/schema/session"
-import { Effect, Option, Schema } from "effect"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Effect, Schema } from "effect"
+import { type HttpClient, HttpClientResponse } from "effect/http"
 import { ConsoleAccess } from "../../console-access.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { OpencodeWatches } from "./opencode-watches.js"
@@ -181,41 +181,31 @@ const sender = Effect.fnUntraced(function* (
   const credential = yield* ctx.integration.connection.resolve(connection)
   if (!credential || credential.type === "external")
     return yield* Effect.fail(new Error("OpenCode Console is not connected"))
-  return (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: Uint8Array | object) => {
-    const request = HttpClientRequest.make(method)(`${ConsoleAccess.server(credential)}${path}`).pipe(
-      HttpClientRequest.acceptJson,
-      HttpClientRequest.setHeaders(ConsoleAccess.headers(credential)),
-    )
-    return HttpClient.withScope(http)
-      .execute(
-        body instanceof Uint8Array
-          ? HttpClientRequest.bodyUint8Array(request, body, "application/octet-stream")
-          : body === undefined
-            ? request
-            : HttpClientRequest.bodyJsonUnsafe(request, body),
-      )
-      .pipe(
-        Effect.flatMap((response) =>
-          response.status < 300 || (method === "DELETE" && response.status === 404)
-            ? Effect.succeed(response)
-            : HttpClientResponse.schemaBodyJson(Problem)(response).pipe(
-                Effect.option,
-                Effect.map(Option.getOrUndefined),
-                Effect.flatMap((problem) =>
-                  Effect.fail(
-                    new Error(
-                      problem?.owner !== undefined
-                        ? `${problem.owner} already shared an OpenCode Console artifact named ${slug}; give this one another title`
-                        : response.status === 404
-                          ? method === "GET"
-                            ? `OpenCode Console has no artifact named ${slug}`
-                            : "Artifacts are off for this OpenCode Console workspace"
-                          : (problem?.message ?? `OpenCode Console answered ${response.status}`),
-                    ),
+  return (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: Uint8Array | object) =>
+    ConsoleAccess.request(http, {
+      url: `${ConsoleAccess.server(credential)}${path}`,
+      headers: ConsoleAccess.headers(credential),
+      method,
+      body,
+    }).pipe(
+      Effect.flatMap((response) =>
+        response.status < 300 || (method === "DELETE" && response.status === 404)
+          ? Effect.succeed(response)
+          : ConsoleAccess.problem(response, Problem).pipe(
+              Effect.flatMap((problem) =>
+                Effect.fail(
+                  new Error(
+                    problem?.owner !== undefined
+                      ? `${problem.owner} already shared an OpenCode Console artifact named ${slug}; give this one another title`
+                      : response.status === 404
+                        ? method === "GET"
+                          ? `OpenCode Console has no artifact named ${slug}`
+                          : "Artifacts are off for this OpenCode Console workspace"
+                        : (problem?.message ?? `OpenCode Console answered ${response.status}`),
                   ),
                 ),
               ),
-        ),
-      )
-  }
+            ),
+      ),
+    )
 })

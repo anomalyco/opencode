@@ -1,7 +1,8 @@
 import path from "path"
 import fs from "fs/promises"
 import { describe, expect, test } from "bun:test"
-import { Arbitrary, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
+import { Duration, Arbitrary, Clock, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
+import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { ConfigDiscovery } from "@opencode/core/config/discovery"
 import { ConfigIntegration } from "@opencode/core/config/integration"
@@ -33,6 +34,7 @@ import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes
 import { withEnv } from "../fixture/env"
 import { location } from "../fixture/location"
 import { tmpdir, withTempDir } from "../fixture/tmpdir"
+import { advance, trackSleeps } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(Layer.empty)
@@ -72,7 +74,7 @@ function testLayer(
     ),
   )
   const built = AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node]), [
-    Config.node.replace(Config.configured({ system: false, ...options })),
+    Config.node.replace(Config.configured({ system: false, debounce: Duration.millis(5), ...options })),
     Location.node.replace(locationLayer),
     Global.node.replace(Global.layerWith({ config: globalDirectory, home: path.join(globalDirectory, "home") })),
     Credential.node.replace(credentialNode),
@@ -252,6 +254,39 @@ describe("Config", () => {
             }).pipe(Effect.provide(testLayer(project, global))),
           ),
           Effect.scoped,
+        )
+      }),
+    ),
+  )
+
+  it.live("loads the project .opencode inside the global config directory when it is the location", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const global = AbsolutePath.make(path.join(tmp.path, "global"))
+        const project = AbsolutePath.make(path.join(global, ".opencode"))
+        return Effect.promise(async () => {
+          await fs.mkdir(project, { recursive: true })
+          await fs.mkdir(path.join(tmp.path, ".opencode"), { recursive: true })
+          await fs.writeFile(path.join(global, "opencode.json"), JSON.stringify({ shell: "global" }))
+          await fs.writeFile(path.join(project, "opencode.json"), JSON.stringify({ shell: "project" }))
+          // The global dir is also the server's base configuration, so its ancestors stay out.
+          await fs.writeFile(path.join(tmp.path, "opencode.json"), JSON.stringify({ shell: "ancestor" }))
+          await fs.writeFile(path.join(tmp.path, ".opencode", "opencode.json"), JSON.stringify({ shell: "ancestor" }))
+        }).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              const entries = yield* config.entries()
+              expect(entries.flatMap((entry) => (entry.type === "directory" ? [entry.path] : []))).toEqual([
+                global,
+                project,
+              ])
+              expect(entries.flatMap((entry) => (entry.type === "document" ? [entry.info.shell] : []))).toEqual([
+                "global",
+                "project",
+              ])
+            }).pipe(Effect.provide(testLayer(global, global))),
+          ),
         )
       }),
     ),
@@ -856,8 +891,8 @@ describe("Config", () => {
               path.join(global, "skills", "demo", "SKILL.md"),
               path.join(global, "opencode.json.bak"),
             ])
-            // Outlasts the 100 ms reload debounce; proving no reload needs a wait.
-            yield* Effect.sleep("250 millis")
+            // Outlasts the 5 ms reload debounce; proving no reload needs a wait.
+            yield* Effect.sleep("50 millis")
             expect(counter.reloads).toBe(before)
             expect(Config.latest(yield* config.entries(), "shell")).toBe("one")
           }).pipe(
@@ -992,7 +1027,7 @@ describe("Config", () => {
           }).pipe(
             Effect.provide(
               AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node]), [
-                Config.node.replace(Config.configured({ system: false })),
+                Config.node.replace(Config.configured({ system: false, debounce: Duration.millis(5) })),
                 Location.node.replace(
                   Layer.succeed(
                     Location.Service,
@@ -2120,6 +2155,88 @@ describe("Config", () => {
             ),
           )
         })
+      }),
+    ),
+  )
+
+  it.effect("polls wellknown config every 10 minutes only while sources exist", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const sleeps = yield* trackSleeps
+        let entries: WellKnown.Entry[] = []
+        let refreshes = 0
+        const entry: WellKnown.Entry = {
+          origin: "https://wellknown.example.com",
+          integrationID: Integration.ID.make("https://wellknown.example.com"),
+          manifest: { auth: { command: ["login"], env: "TOKEN" } },
+        }
+        const wellknownNode = makeGlobalNode({
+          service: WellKnown.Service,
+          layer: Layer.succeed(
+            WellKnown.Service,
+            WellKnown.Service.of({
+              entries: () => Effect.sync(() => [...entries]),
+              snapshot: () => [...entries],
+              refresh: () =>
+                Effect.sync(() => {
+                  refreshes++
+                  return false
+                }),
+              add: () => Effect.die("unused WellKnown.add"),
+              remove: () => Effect.void,
+              resolve: () => Effect.succeed([]),
+              cached: () => Effect.succeed([]),
+              clearCached: () => Effect.void,
+            }),
+          ),
+          deps: [],
+        })
+        const layer = testLayer(
+          tmp.path,
+          path.join(tmp.path, "global"),
+          tmp.path,
+          undefined,
+          Watcher.testLayer,
+          emptyCredentialNode,
+          wellknownNode,
+          { project: false, global: false, claude: false },
+        )
+
+        yield* Effect.gen(function* () {
+          yield* Config.Service
+          const bus = yield* Bus.Service
+          yield* Effect.yieldNow
+          expect(sleeps.pending()).toBe(0)
+          expect(sleeps.total()).toBe(0)
+
+          yield* TestClock.adjust("30 minutes")
+          expect(sleeps.pending()).toBe(0)
+          expect(sleeps.total()).toBe(0)
+          expect(refreshes).toBe(0)
+
+          // Adding a wellknown source arms the 10-minute refresh loop.
+          entries = [entry]
+          yield* bus.publish(WellKnown.Event.Updated, {}, { global: true })
+          yield* advance(() => sleeps.pending() === 1)
+          expect(sleeps.pending()).toBe(1)
+
+          yield* TestClock.adjust("10 minutes")
+          yield* advance(() => refreshes === 1 && sleeps.pending() === 1)
+          expect(refreshes).toBe(1)
+          expect(sleeps.pending()).toBe(1)
+
+          // Removing the last source immediately clears the timer.
+          entries = []
+          yield* bus.publish(WellKnown.Event.Updated, {}, { global: true })
+          yield* advance(() => sleeps.pending() === 0)
+          expect(sleeps.pending()).toBe(0)
+
+          const before = sleeps.total()
+          yield* TestClock.adjust("30 minutes")
+          expect(sleeps.pending()).toBe(0)
+          expect(sleeps.total()).toBe(before)
+          expect(refreshes).toBe(1)
+        }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, sleeps.clock))
       }),
     ),
   )

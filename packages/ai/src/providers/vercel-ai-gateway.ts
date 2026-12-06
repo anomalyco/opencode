@@ -1,35 +1,20 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
-import { OpenResponses } from "../protocols/open-responses.js"
 import { OpenAIDecisions } from "../protocols/openai-decisions.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
 import { OpenAIImages, type OpenAIImageSizing } from "../protocols/openai-images.js"
-import { XAIImages } from "../protocols/xai-images.js"
+import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
 import { gatewayProtocol } from "../protocols/utils/gateway-protocol.js"
+import { XAIImages } from "../protocols/xai-images.js"
 import type { ProviderPackage } from "../provider-package.js"
-import type { ProviderAuthOption } from "../route/auth-options.js"
-import { Route } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Provider } from "../provider.js"
 import { Framing } from "../route/framing.js"
-import { MediaRoute } from "../route/media.js"
 import type { Protocol } from "../route/protocol.js"
-import {
-  mergeTransport,
-  type LLMRequest,
-  ModelID,
-  ProviderID,
-  ProviderMetadata,
-  ReasoningEffort,
-  type ProviderOptions,
-  type RequestOptions,
-} from "../schema/index.js"
-import type { OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
-import { bearerRouteDefaults, toConfig } from "./settings.js"
-
-export const id = ProviderID.make("vercel-ai-gateway")
-const baseURL = "https://ai-gateway.vercel.sh/v1"
+import { type LLMRequest, NativeMetadata, ReasoningEffort } from "../schema/index.js"
+import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export interface GatewayOptions {
   /** Service-owned options added by the Gateway without requiring an SDK update. */
@@ -83,7 +68,7 @@ export interface GatewayOptions {
   }
 }
 
-export type ProviderOptionsInput = OpenResponsesProviderOptionsInput &
+export type NativeOptionsInput = OpenResponsesNativeOptionsInput &
   Omit<AnthropicMessages.OptionsInput, "thinking"> & {
     /** Reasoning configuration for Messages (`thinking`) or Chat (`reasoning.enabled` + `reasoning.max_tokens`). */
     readonly thinking?:
@@ -103,17 +88,9 @@ export type ProviderOptionsInput = OpenResponsesProviderOptionsInput &
     readonly cacheAnchorItems?: number
   }
 
-export type Config = Omit<RequestOptions, "providerOptions"> &
-  ProviderAuthOption<"optional"> & {
-    readonly baseURL?: string
-    readonly providerOptions?: ProviderOptionsInput
-  }
-
-export type Settings = ProviderPackage.Settings & ProviderOptionsInput & { readonly apiKey?: string | false }
-
 const GatewayOptionsSchema = Schema.Struct({
   gateway: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-  upstream: Schema.optional(ProviderMetadata),
+  upstream: Schema.optional(NativeMetadata),
   reasoningEffort: Schema.optional(ReasoningEffort),
   thinking: Schema.optional(
     Schema.Struct({
@@ -129,7 +106,7 @@ const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Gat
 
 const prepare = (api: "messages" | "responses" | "chat") =>
   Effect.fnUntraced(function* (request: LLMRequest) {
-    const options = yield* decodeOptions(request.providerOptions ?? {})
+    const options = yield* decodeOptions(request.native ?? {})
     const providerOptions = (() => {
       if (!options.upstream && !options.gateway) return undefined
       if (!options.gateway) return options.upstream
@@ -140,11 +117,11 @@ const prepare = (api: "messages" | "responses" | "chat") =>
         const effort = options.reasoningEffort
         if (effort === undefined) return { request, body: { providerOptions } }
         const enabled = effort !== "none"
-        const thinking = request.providerOptions?.thinking ?? { type: enabled ? "adaptive" : "disabled" }
+        const thinking = request.native?.thinking ?? { type: enabled ? "adaptive" : "disabled" }
         const next = {
           ...request,
-          providerOptions: {
-            ...request.providerOptions,
+          native: {
+            ...request.native,
             effort: enabled ? effort : undefined,
             thinking,
           },
@@ -171,51 +148,23 @@ const prepare = (api: "messages" | "responses" | "chat") =>
     }
   })
 
-const route = <Body, Event, State>(input: {
+const api = <const Name extends string, Body, Event, State>(input: {
+  readonly name: Name
   readonly id: string
   readonly protocol: Protocol<Body, string, Event, State>
   readonly api: "messages" | "responses" | "chat"
   readonly path: string
   readonly framing: Framing.Definition<string>
-  readonly options?: RequestOptions
 }) =>
-  Route.make({
-    id: input.id,
-    provider: id,
-    providerMetadataKey: id,
+  Api.http({
+    name: input.name,
+    kind: "language",
     protocol: gatewayProtocol(input.protocol, { id: input.id, prepare: prepare(input.api) }),
-    endpoint: Endpoint.path(input.path, { baseURL }),
+    path: input.path,
     framing: input.framing,
     headers: ({ request }): Record<string, string> =>
-      request.promptCacheKey ? { "x-session-affinity": request.promptCacheKey } : {},
-    options: input.options,
+      request.affinity ? { "x-session-affinity": request.affinity } : {},
   })
-
-const messagesRoute = route({
-  id: "vercel-ai-gateway-messages",
-  protocol: AnthropicMessages.protocol,
-  api: "messages",
-  path: "/messages",
-  framing: AnthropicMessages.framing,
-  options: { headers: { "anthropic-version": "2023-06-01" } },
-})
-const responsesRoute = route({
-  id: "vercel-ai-gateway-responses",
-  protocol: OpenResponses.protocol,
-  api: "responses",
-  path: "/responses",
-  framing: Framing.sse,
-  options: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
-})
-const chatRoute = route({
-  id: "vercel-ai-gateway-chat",
-  protocol: OpenAIChat.protocol,
-  api: "chat",
-  path: "/chat/completions",
-  framing: OpenAIChat.framing,
-})
-
-export const routes = [messagesRoute, responsesRoute, chatRoute]
 
 // The Gateway passes `size` through to most image models, but Grok ignores it and renders 1024x1024; it only reads
 // sizing from `providerOptions.xai`.
@@ -225,76 +174,58 @@ const imageSizing: OpenAIImageSizing = (request) => {
   return { providerOptions: { xai: { aspect_ratio: request.aspect, resolution: XAIImages.resolution(request) } } }
 }
 
-export const configure = (input: Config = {}) => {
-  const configured = bearerRouteDefaults(input, ["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"], baseURL)
-  const messages = (modelID: string | ModelID) =>
-    messagesRoute.with(configured).model<ProviderOptionsInput>({
-      id: modelID,
-      // Recorded Gateway translations for non-Claude models return thinking with empty signatures.
-      compatibility: { requireSignature: modelID.startsWith("anthropic/") },
-    })
-  const responses = (modelID: string | ModelID) =>
-    responsesRoute.with(configured).model<ProviderOptionsInput>({ id: modelID })
-  const chat = (modelID: string | ModelID) =>
-    chatRoute
-      .with(configured)
-      .model<ProviderOptionsInput>({ id: modelID, compatibility: { reasoningField: "reasoning" } })
-  // Each family uses the API whose Gateway translation carries its reasoning state across turns.
-  const model = (modelID: string | ModelID) => {
-    if (/^(openai\/gpt-|spacexai\/grok-)/.test(modelID)) return responses(modelID)
-    if (modelID.startsWith("meta/muse-")) return chat(modelID)
-    return messages(modelID)
-  }
-  const media = MediaRoute.deployment({ ...input, baseURL: configured.endpoint.baseURL }, configured.auth)
-  const image = (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
-    OpenAIImages.model({ ...media, id: modelID, provider: id, providerOptions, sizing: imageSizing })
-  const decisionRoute = OpenAIDecisions.route.with({
-    provider: id,
-    endpoint: { baseURL: configured.endpoint.baseURL },
-    auth: configured.auth,
-    ...mergeTransport(input),
+export const vercelAIGateway = Provider.make({
+  id: "vercel-ai-gateway",
+  baseURL: "https://ai-gateway.vercel.sh/v1",
+  auth: Provider.apiKey(["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"]),
+  apis: {
+    language: [
+      api({
+        name: "messages",
+        id: "vercel-ai-gateway-messages",
+        protocol: AnthropicMessages.protocol,
+        api: "messages",
+        path: "/messages",
+        framing: AnthropicMessages.framing,
+      }).with<NativeOptionsInput>({
+        options: { http: { headers: { "anthropic-version": "2023-06-01" } } },
+        // Recorded Gateway translations for non-Claude models return thinking with empty signatures.
+        compatibility: (modelID) => ({ requireSignature: modelID.startsWith("anthropic/") }),
+        cachePolicy: "gateway",
+      }),
+      api({
+        name: "responses",
+        id: "vercel-ai-gateway-responses",
+        protocol: OpenResponses.protocol,
+        api: "responses",
+        path: "/responses",
+        framing: Framing.sse,
+      }).with<NativeOptionsInput>({ options: statelessResponses }),
+      api({
+        name: "chat-completions",
+        id: "vercel-ai-gateway-chat",
+        protocol: OpenAIChat.protocol,
+        api: "chat",
+        path: "/chat/completions",
+        framing: OpenAIChat.framing,
+      }).with<NativeOptionsInput>({ compatibility: { reasoningField: "reasoning" } }),
+    ],
+    image: OpenAIImages.variant({ sizing: imageSizing }),
+    decision: OpenAIDecisions.api,
+    embedding: OpenAIEmbeddings.api,
+  },
+})
+
+export type Settings = Provider.SettingsOf<typeof vercelAIGateway>
+
+/** Each family uses the API whose Gateway translation carries its reasoning state across turns. */
+export const model: ProviderPackage.Model<Settings, NativeOptionsInput> = (modelID, settings) =>
+  vercelAIGateway(settings).model(modelID, {
+    api: /^(openai\/gpt-|spacexai\/grok-)/.test(modelID)
+      ? "responses"
+      : modelID.startsWith("meta/muse-")
+        ? "chat-completions"
+        : "messages",
   })
-  const decision = (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
-    decisionRoute.model({ id: modelID, providerOptions })
-  const embeddingRoute = OpenAIEmbeddings.route.with({
-    provider: id,
-    endpoint: { baseURL: configured.endpoint.baseURL },
-    auth: configured.auth,
-    ...mergeTransport(input),
-  })
-  const embedding = (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
-    embeddingRoute.model({ id: modelID, providerOptions })
-  return { id, model, messages, responses, chat, image, decision, embedding, configure }
-}
-
-export const provider = configure()
-export const decision = provider.decision
-export const embedding = provider.embedding
-export const messages = provider.messages
-export const responses = provider.responses
-export const chat = provider.chat
-export const image = provider.image
-
-export const model: ProviderPackage.Model<Settings, ProviderOptionsInput> = (modelID, settings) =>
-  configure(toConfig(settings)).model(modelID)
-export const messagesModel: ProviderPackage.Model<Settings, ProviderOptionsInput> = (modelID, settings) =>
-  configure(toConfig(settings)).messages(modelID)
-export const responsesModel: ProviderPackage.Model<Settings, ProviderOptionsInput> = (modelID, settings) =>
-  configure(toConfig(settings)).responses(modelID)
-export const chatModel: ProviderPackage.Model<Settings, ProviderOptionsInput> = (modelID, settings) =>
-  configure(toConfig(settings)).chat(modelID)
-export const imageModel = (modelID: string, settings?: Settings) => {
-  const input = toConfig(settings)
-  return configure(input).image(modelID, input.providerOptions)
-}
-export const decisionModel = (modelID: string, settings?: Settings) => {
-  const input = toConfig(settings)
-  return configure(input).decision(modelID, input.providerOptions)
-}
-
-export const embeddingModel = (modelID: string, settings?: Settings) => {
-  const input = toConfig(settings)
-  return configure(input).embedding(modelID, input.providerOptions)
-}
 
 export * as VercelAIGateway from "./vercel-ai-gateway.js"

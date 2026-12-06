@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
-import { Backend, Frontend, Handshake, JsonRpc } from "../src/protocol"
+import { Backend, Frontend, Handshake, Image, JsonRpc, Terminal } from "../src/protocol"
 
 const successResponse: Schema.Schema.Type<typeof JsonRpc.Response> = { jsonrpc: "2.0", id: 1, result: null }
 // @ts-expect-error responses require one outcome
@@ -343,5 +343,41 @@ describe("simulation.handshake", () => {
         }),
       ),
     ).resolves.toMatchObject({ capabilities: Frontend.Capabilities })
+  })
+})
+
+describe("frontend surfaces", () => {
+  test("a handshake without a surface is a terminal", async () => {
+    const response = await Effect.runPromise(Handshake.dispatch(ui, params))
+    expect(response).not.toHaveProperty("surface")
+    expect(Handshake.surfaceOf(response)).toBe(Terminal.Surface)
+    expect(
+      Handshake.surfaceOf(
+        await Effect.runPromise(
+          Handshake.dispatch(
+            { ...ui, capabilities: [...Frontend.Capabilities, ...Image.Capabilities], surface: Image.Surface },
+            params,
+          ),
+        ),
+      ),
+    ).toBe("image")
+  })
+
+  test("keeps surface captures out of the core protocol", () => {
+    for (const method of ["ui.capture", "ui.captureImage", "ui.recording.finish"])
+      expect(() => Frontend.decodeRequest({ jsonrpc: "2.0", id: 1, method })).toThrow()
+    expect(Frontend.Capabilities).not.toContain("ui.capture")
+    const terminal = Schema.decodeUnknownSync(Terminal.Request)
+    expect(terminal({ jsonrpc: "2.0", id: 1, method: "ui.capture" })).toMatchObject({ method: "ui.capture" })
+    expect(() => terminal({ jsonrpc: "2.0", id: 1, method: "ui.captureImage" })).toThrow()
+    const image = Schema.decodeUnknownSync(Image.Request)
+    expect(image({ jsonrpc: "2.0", id: 1, method: "ui.captureImage" })).toMatchObject({ method: "ui.captureImage" })
+    expect(() => image({ jsonrpc: "2.0", id: 1, method: "ui.capture" })).toThrow()
+  })
+
+  test("decodes an image frame", () => {
+    const decode = Schema.decodeUnknownSync(Image.CapturedFrame)
+    expect(decode({ format: "png", width: 2, height: 2, scale: 2, data: "iVBORw0KGgo=" })).toMatchObject({ scale: 2 })
+    expect(() => decode({ format: "png", width: 0, height: 2, scale: 2, data: "iVBORw0KGgo=" })).toThrow()
   })
 })

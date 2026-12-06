@@ -161,11 +161,11 @@ fn run(recording: &Recording) -> (bool, String) {
     let starting = || {
         tui.plugins.entries().iter().any(|entry| match &entry.status {
             opencode_plugin::Status::Skipped(reason) => {
-                #[cfg(luau)]
-                let luau = reason == opencode_plugin::luau::STARTING;
-                #[cfg(not(luau))]
-                let luau = false;
-                luau || reason == opencode_plugin::loader::STARTING
+                #[cfg(script)]
+                let script = reason == opencode_plugin::script::STARTING;
+                #[cfg(not(script))]
+                let script = false;
+                script || reason == opencode_plugin::loader::STARTING
             }
             _ => false,
         })
@@ -188,13 +188,20 @@ fn run(recording: &Recording) -> (bool, String) {
                 app.mouse(MouseEventKind::Down(MouseButton::Right), *x, *y);
                 app.mouse(MouseEventKind::Up(MouseButton::Right), *x, *y);
             }
+            Step::Hover { hover: [x, y] } => {
+                app.render();
+                app.hover(*x, *y);
+            }
             Step::Event { event } => memory.emit(event),
             Step::Release { release } => memory.release(release),
             Step::Wait { wait } => {
                 app.wait_until(Duration::from_millis(*wait), || false);
                 app.advance(Duration::from_millis(*wait));
             }
-            Step::Drag { drag: [from, to] } => app.drag((from[0], from[1]), (to[0], to[1])),
+            Step::Drag { drag: [from, to] } => {
+                app.render();
+                app.drag((from[0], from[1]), (to[0], to[1]));
+            }
             Step::Ide { ide: message } => {
                 let ide = ide.as_ref().expect("an ide step needs `ide` in the scenario");
                 app.wait_until(UNTIL, || ide.initialized());

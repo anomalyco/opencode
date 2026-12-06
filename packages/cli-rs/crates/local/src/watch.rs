@@ -1,20 +1,26 @@
-//! Debounced, nonrecursive directory watches. A watch survives directory removal and recreation. If setup fails, only
-//! live reload is disabled.
+//! Debounced, nonrecursive directory watches served by a single shared thread. A watch survives directory removal and
+//! recreation. If setup fails, only live reload is disabled.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::path::Path;
-use std::sync::mpsc;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{OnceLock, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DEBOUNCE: Duration = Duration::from_millis(50);
 
-/// A running watch; dropping it stops the watcher and its threads.
+const REARM_INTERVAL: Duration = Duration::from_millis(250);
+
+type Filter = Box<dyn Fn(&OsStr) -> bool + Send>;
+type Callback = Box<dyn FnMut() + Send>;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A running watch; dropping it unregisters the watch and drops its callback.
 pub struct Watch {
-    #[cfg(target_os = "linux")]
-    _stop: std::io::PipeWriter,
-    #[cfg(not(target_os = "linux"))]
-    _stop: mpsc::Sender<()>,
+    id: u64,
     _also: Option<Box<Watch>>,
 }
 
@@ -23,6 +29,12 @@ impl Watch {
     pub fn with(mut self, other: Option<Watch>) -> Watch {
         self._also = other.map(Box::new);
         self
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        platform::remove(self.id);
     }
 }
 
@@ -39,94 +51,40 @@ pub fn watch(
     dir: &Path,
     filter: impl Fn(&OsStr) -> bool + Send + Sync + 'static,
     debounce: Duration,
-    mut on_change: impl FnMut() + Send + 'static,
+    on_change: impl FnMut() + Send + 'static,
 ) -> Option<Watch> {
     if disabled(|name| std::env::var(name).ok()) {
         return None;
     }
-    let (tx, rx) = mpsc::channel::<()>();
-    let watch = start(dir, filter, tx)
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    platform::add(id, dir, Box::new(filter), debounce, Box::new(on_change))
         .inspect_err(|error| log::error!("Failed to watch path, live-reload disabled: {}: {error}", dir.display()))
         .ok()?;
-    // Ends when the watcher, and with it the sender, is dropped.
-    thread::spawn(move || {
-        while rx.recv().is_ok() {
-            loop {
-                match rx.recv_timeout(debounce) {
-                    Ok(()) => continue,
-                    Err(mpsc::RecvTimeoutError::Timeout) => break,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                }
-            }
-            on_change();
-        }
-    });
-    Some(watch)
+    Some(Watch { id, _also: None })
 }
 
-// `notify` stops a watch whose directory is removed without an event (Windows), so a thread looks for the
-// directory every `REARM`: its removal is a change, and once it is back it is watched again.
-#[cfg(not(target_os = "linux"))]
-fn start(
-    dir: &Path,
-    filter: impl Fn(&OsStr) -> bool + Send + Sync + 'static,
-    tx: mpsc::Sender<()>,
-) -> notify::Result<Watch> {
-    let filter = std::sync::Arc::new(filter);
-    let mut watcher = Some(arm(dir, &filter, &tx)?);
-    let (stop_tx, stop) = mpsc::channel::<()>();
-    let dir = dir.to_path_buf();
-    thread::spawn(move || {
-        while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(Duration::from_millis(250)) {
-            if watcher.is_some() == dir.is_dir() {
-                continue;
-            }
-            watcher = if watcher.is_some() { None } else { arm(&dir, &filter, &tx).ok() };
-            let _ = tx.send(());
-        }
-    });
-    Ok(Watch { _stop: stop_tx, _also: None })
-}
-
-#[cfg(not(target_os = "linux"))]
-fn arm(
-    dir: &Path,
-    filter: &std::sync::Arc<impl Fn(&OsStr) -> bool + Send + Sync + 'static>,
-    tx: &mpsc::Sender<()>,
-) -> notify::Result<notify::RecommendedWatcher> {
-    use notify::{RecursiveMode, Watcher};
-    let (filter, tx) = (filter.clone(), tx.clone());
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        let Ok(event) = event else { return };
-        if event.paths.iter().any(|path| path.file_name().is_some_and(&*filter)) {
-            let _ = tx.send(());
-        }
-    })?;
-    watcher.watch(dir, RecursiveMode::NonRecursive)?;
-    Ok(watcher)
+fn call_safely(on_change: &mut Callback) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(on_change));
 }
 
 #[cfg(target_os = "linux")]
-fn start(dir: &Path, filter: impl Fn(&OsStr) -> bool + Send + 'static, tx: mpsc::Sender<()>) -> std::io::Result<Watch> {
-    use rustix::fs::inotify;
-    let fd = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)?;
-    let wd = inotify::add_watch(&fd, dir, MASK)?;
-    let (stop, stop_tx) = std::io::pipe()?;
-    let dir = dir.to_path_buf();
-    thread::spawn(move || {
-        if let Err(error) = read(&fd, &dir, wd, &stop, &filter, &tx) {
-            log::error!("Watch failed, live-reload disabled: {}: {error}", dir.display());
-        }
-    });
-    Ok(Watch { _stop: stop_tx, _also: None })
-}
+mod platform {
+    use std::io::{Read, Write};
+    use std::mem::MaybeUninit;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
 
-#[cfg(target_os = "linux")]
-const MASK: rustix::fs::inotify::WatchFlags = {
-    use rustix::fs::inotify::WatchFlags;
-    // libuv's `fs.watch` mask, which TS `safeWatch` uses, plus CLOSE_WRITE. Not OPEN: `notify` had it, but
-    // reading a watched file would then reload it again.
-    WatchFlags::CREATE
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
+    use rustix::io::Errno;
+
+    use super::*;
+
+    // libuv's `fs.watch` mask, which TS `safeWatch` uses, plus CLOSE_WRITE. Not OPEN: reading a watched file would
+    // trigger another reload.
+    const MASK: WatchFlags = WatchFlags::CREATE
         .union(WatchFlags::MODIFY)
         .union(WatchFlags::ATTRIB)
         .union(WatchFlags::CLOSE_WRITE)
@@ -134,82 +92,482 @@ const MASK: rustix::fs::inotify::WatchFlags = {
         .union(WatchFlags::MOVED_FROM)
         .union(WatchFlags::DELETE)
         .union(WatchFlags::DELETE_SELF)
-        .union(WatchFlags::MOVE_SELF)
-};
+        .union(WatchFlags::MOVE_SELF);
 
-/// How often a watch whose directory is gone looks for it again.
-#[cfg(target_os = "linux")]
-const REARM: rustix::event::Timespec = rustix::event::Timespec { tv_sec: 0, tv_nsec: 250_000_000 };
+    enum Cmd {
+        Add {
+            id: u64,
+            dir: PathBuf,
+            filter: Filter,
+            debounce: Duration,
+            on_change: Callback,
+            reply: mpsc::Sender<Result<(), String>>,
+        },
+        Remove(u64),
+    }
 
-/// Reads events until `stop` closes. `wd` is `None` while the directory is gone; the loop polls for it and
-/// watches it again when it is back.
-#[cfg(target_os = "linux")]
-fn read(
-    fd: &std::os::fd::OwnedFd,
-    dir: &Path,
-    wd: i32,
-    stop: &std::io::PipeReader,
-    filter: &impl Fn(&OsStr) -> bool,
-    tx: &mpsc::Sender<()>,
-) -> rustix::io::Result<()> {
-    use rustix::event::{PollFd, PollFlags, poll};
-    use rustix::fs::inotify::{self, ReadFlags};
-    use rustix::io::Errno;
-    use std::mem::MaybeUninit;
-    use std::os::unix::ffi::OsStrExt;
+    struct Entry {
+        dir: PathBuf,
+        wd: Option<i32>,
+        filter: Filter,
+        debounce: Duration,
+        on_change: Callback,
+        due: Option<Instant>,
+    }
 
-    let mut wd = Some(wd);
-    let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
-    loop {
-        if wd.is_none() {
-            wd = inotify::add_watch(fd, dir, MASK).ok();
-            if wd.is_some() {
-                let _ = tx.send(());
+    struct Hub {
+        tx: mpsc::Sender<Cmd>,
+        wake: std::io::PipeWriter,
+        woken: Arc<AtomicBool>,
+    }
+
+    impl Hub {
+        fn send(&self, cmd: Cmd) -> Result<(), String> {
+            self.tx.send(cmd).map_err(|_| "file watcher thread stopped".to_owned())?;
+            if !self.woken.swap(true, Ordering::SeqCst) {
+                let _ = (&self.wake).write(&[1]);
             }
+            Ok(())
         }
-        let mut fds = [PollFd::new(stop, PollFlags::IN), PollFd::new(fd, PollFlags::IN)];
-        let watched = if wd.is_some() { 2 } else { 1 };
-        match poll(&mut fds[..watched], wd.is_none().then_some(&REARM)) {
-            Err(Errno::INTR) => continue,
-            result => result?,
-        };
-        if !fds[0].revents().is_empty() {
-            return Ok(());
+    }
+
+    static HUB: OnceLock<Result<Hub, String>> = OnceLock::new();
+
+    fn hub() -> Result<&'static Hub, String> {
+        HUB.get_or_init(|| {
+            let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).map_err(|error| error.to_string())?;
+            let (wake_rx, wake_tx) = std::io::pipe().map_err(|error| error.to_string())?;
+            let (tx, rx) = mpsc::channel::<Cmd>();
+            let woken = Arc::new(AtomicBool::new(false));
+            let woken_thread = woken.clone();
+            thread::Builder::new()
+                .name("file-watch".to_owned())
+                .spawn(move || {
+                    if let Err(error) = run(&fd, &wake_rx, &woken_thread, &rx) {
+                        log::error!("File watcher stopped, live-reload disabled: {error}");
+                    }
+                })
+                .map_err(|error| error.to_string())?;
+            Ok(Hub { tx, wake: wake_tx, woken })
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+    }
+
+    pub(super) fn add(
+        id: u64,
+        dir: &Path,
+        filter: Filter,
+        debounce: Duration,
+        on_change: Callback,
+    ) -> Result<(), String> {
+        let hub = hub()?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        hub.send(Cmd::Add { id, dir: dir.to_path_buf(), filter, debounce, on_change, reply: reply_tx })?;
+        reply_rx.recv().map_err(|_| "file watcher thread stopped".to_owned())?
+    }
+
+    pub(super) fn remove(id: u64) {
+        if let Some(Ok(hub)) = HUB.get() {
+            let _ = hub.send(Cmd::Remove(id));
         }
-        let mut changed = false;
-        let mut lost = false;
-        let mut overflow = false;
-        let mut reader = inotify::Reader::new(fd, &mut buf);
+    }
+
+    fn run(
+        fd: &OwnedFd,
+        mut wake_rx: &std::io::PipeReader,
+        woken: &AtomicBool,
+        rx: &mpsc::Receiver<Cmd>,
+    ) -> rustix::io::Result<()> {
+        let mut entries: HashMap<u64, Entry> = HashMap::new();
+        let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
+        let mut next_rearm: Option<Instant> = None;
+
         loop {
-            let event = match reader.next() {
-                Err(Errno::AGAIN | Errno::INTR) => break,
+            let now = Instant::now();
+            if entries.values().any(|entry| entry.wd.is_none()) {
+                if next_rearm.is_none_or(|at| now >= at) {
+                    for entry in entries.values_mut().filter(|entry| entry.wd.is_none()) {
+                        if let Ok(wd) = inotify::add_watch(fd, &entry.dir, MASK) {
+                            entry.wd = Some(wd);
+                            entry.due = Some(now + entry.debounce);
+                        }
+                    }
+                    next_rearm = entries.values().any(|entry| entry.wd.is_none()).then(|| now + REARM_INTERVAL);
+                }
+            } else {
+                next_rearm = None;
+            }
+
+            let due_ids: Vec<u64> =
+                entries.iter().filter_map(|(&id, entry)| entry.due.is_some_and(|at| now >= at).then_some(id)).collect();
+            for id in due_ids {
+                if let Some(entry) = entries.get_mut(&id) {
+                    entry.due = None;
+                    call_safely(&mut entry.on_change);
+                }
+            }
+
+            // Re-drain commands that a callback may have queued before computing the poll timeout.
+            if drain_cmds(fd, rx, &mut entries) {
+                continue;
+            }
+
+            let now = Instant::now();
+            let timeout = entries.values().filter_map(|entry| entry.due).chain(next_rearm).min().map(|at| {
+                let wait = at.saturating_duration_since(now);
+                Timespec { tv_sec: wait.as_secs() as _, tv_nsec: wait.subsec_nanos() as _ }
+            });
+
+            let mut fds = [PollFd::new(wake_rx, PollFlags::IN), PollFd::new(fd, PollFlags::IN)];
+            match poll(&mut fds, timeout.as_ref()) {
+                Err(Errno::INTR) => continue,
                 result => result?,
             };
-            if event.events().contains(ReadFlags::QUEUE_OVERFLOW) {
-                overflow = true;
+
+            if !fds[0].revents().is_empty() {
+                let mut scratch = [0u8; 64];
+                let _ = wake_rx.read(&mut scratch);
+                woken.store(false, Ordering::SeqCst);
+            }
+            drain_cmds(fd, rx, &mut entries);
+
+            if fds[1].revents().is_empty() {
                 continue;
             }
-            if Some(event.wd()) != wd {
-                continue;
+
+            let now = Instant::now();
+            let mut overflow = false;
+            let mut lost_wds: Vec<(i32, bool)> = Vec::new();
+            let mut reader = inotify::Reader::new(fd, &mut buf);
+            loop {
+                let event = match reader.next() {
+                    Err(Errno::AGAIN | Errno::INTR) => break,
+                    result => result?,
+                };
+                if event.events().contains(ReadFlags::QUEUE_OVERFLOW) {
+                    overflow = true;
+                    continue;
+                }
+                let wd = event.wd();
+                let flags = event.events();
+                let lost = flags.intersects(ReadFlags::IGNORED | ReadFlags::DELETE_SELF | ReadFlags::MOVE_SELF);
+                let name = event.file_name().map(|name| OsStr::from_bytes(name.to_bytes()));
+                for entry in entries.values_mut().filter(|entry| entry.wd == Some(wd)) {
+                    if lost {
+                        entry.wd = None;
+                        entry.due = Some(now + entry.debounce);
+                        continue;
+                    }
+                    if name.is_some_and(|name| (entry.filter)(name)) {
+                        entry.due = Some(now + entry.debounce);
+                    }
+                }
+                if lost {
+                    lost_wds.push((wd, flags.contains(ReadFlags::IGNORED)));
+                }
             }
-            if event.events().intersects(ReadFlags::IGNORED | ReadFlags::DELETE_SELF | ReadFlags::MOVE_SELF) {
-                lost = true;
+            for (wd, ignored) in lost_wds {
+                if !ignored && !entries.values().any(|entry| entry.wd == Some(wd)) {
+                    let _ = inotify::remove_watch(fd, wd);
+                }
             }
-            changed |= event.file_name().is_some_and(|name| filter(OsStr::from_bytes(name.to_bytes())));
-        }
-        // Events may be missing after an overflow, the directory's removal among them: watch the path
-        // again, which gives the same descriptor while it names the same directory.
-        if overflow && !lost {
-            match inotify::add_watch(fd, dir, MASK) {
-                Ok(fresh) if Some(fresh) == wd => {}
-                _ => lost = true,
+            if overflow {
+                let mut stale = Vec::new();
+                for entry in entries.values_mut() {
+                    if let Some(wd) = entry.wd {
+                        match inotify::add_watch(fd, &entry.dir, MASK) {
+                            Ok(fresh) if fresh == wd => {}
+                            _ => {
+                                entry.wd = None;
+                                stale.push(wd);
+                            }
+                        }
+                    }
+                    entry.due = Some(now + entry.debounce);
+                }
+                for wd in stale {
+                    if !entries.values().any(|entry| entry.wd == Some(wd)) {
+                        let _ = inotify::remove_watch(fd, wd);
+                    }
+                }
             }
         }
-        if lost && let Some(old) = wd.take() {
-            let _ = inotify::remove_watch(fd, old);
+    }
+
+    fn drain_cmds(fd: &OwnedFd, rx: &mpsc::Receiver<Cmd>, entries: &mut HashMap<u64, Entry>) -> bool {
+        let mut changed = false;
+        while let Ok(cmd) = rx.try_recv() {
+            changed = true;
+            handle_cmd(fd, entries, cmd);
         }
-        if changed || overflow || lost {
-            let _ = tx.send(());
+        changed
+    }
+
+    fn handle_cmd(fd: &OwnedFd, entries: &mut HashMap<u64, Entry>, cmd: Cmd) {
+        match cmd {
+            Cmd::Add { id, dir, filter, debounce, on_change, reply } => {
+                let result = inotify::add_watch(fd, &dir, MASK)
+                    .map(|wd| {
+                        entries.insert(id, Entry { dir, wd: Some(wd), filter, debounce, on_change, due: None });
+                    })
+                    .map_err(|error| error.to_string());
+                let _ = reply.send(result);
+            }
+            Cmd::Remove(id) => {
+                if let Some(entry) = entries.remove(&id)
+                    && let Some(wd) = entry.wd
+                    && !entries.values().any(|other| other.wd == Some(wd))
+                {
+                    let _ = inotify::remove_watch(fd, wd);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn read_wds(fd: &OwnedFd, file: &OsStr) -> Vec<i32> {
+            let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
+            let mut reader = inotify::Reader::new(fd, &mut buf);
+            let mut wds = Vec::new();
+            loop {
+                match reader.next() {
+                    Ok(event) => {
+                        let name = event.file_name().map(|name| OsStr::from_bytes(name.to_bytes()));
+                        if name == Some(file) {
+                            wds.push(event.wd());
+                        }
+                    }
+                    Err(Errno::AGAIN | Errno::INTR) => break,
+                    Err(error) => panic!("inotify read failed: {error}"),
+                }
+            }
+            wds
+        }
+
+        fn add_cmd(id: u64, dir: &Path) -> (Cmd, mpsc::Receiver<Result<(), String>>) {
+            let (reply, rx) = mpsc::channel();
+            let cmd = Cmd::Add {
+                id,
+                dir: dir.to_path_buf(),
+                filter: Box::new(|_| true),
+                debounce: DEBOUNCE,
+                on_change: Box::new(|| {}),
+                reply,
+            };
+            (cmd, rx)
+        }
+
+        #[test]
+        fn add_and_remove_for_same_dir_leave_live_watch() {
+            let dir = opencode_util::temp::tempdir().unwrap();
+            let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+            let mut entries = HashMap::new();
+
+            // Remove before Add: the old wd is removed, and Add gets a fresh live wd.
+            let (cmd1, rx1) = add_cmd(1, dir.path());
+            handle_cmd(&fd, &mut entries, cmd1);
+            rx1.recv().unwrap().unwrap();
+            let wd1 = entries[&1].wd.unwrap();
+
+            handle_cmd(&fd, &mut entries, Cmd::Remove(1));
+            assert!(entries.is_empty());
+
+            let (cmd2, rx2) = add_cmd(2, dir.path());
+            handle_cmd(&fd, &mut entries, cmd2);
+            rx2.recv().unwrap().unwrap();
+            let wd2 = entries[&2].wd.unwrap();
+            assert_ne!(wd2, wd1);
+
+            std::fs::write(dir.path().join("after_remove"), "1").unwrap();
+            assert!(read_wds(&fd, OsStr::new("after_remove")).contains(&wd2));
+
+            // Add before Remove: both share wd2, so removing 2 keeps wd2 alive for 3.
+            let (cmd3, rx3) = add_cmd(3, dir.path());
+            handle_cmd(&fd, &mut entries, cmd3);
+            rx3.recv().unwrap().unwrap();
+            assert_eq!(entries[&3].wd, Some(wd2));
+
+            handle_cmd(&fd, &mut entries, Cmd::Remove(2));
+            std::fs::write(dir.path().join("shared"), "2").unwrap();
+            assert!(read_wds(&fd, OsStr::new("shared")).contains(&wd2));
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod platform {
+    use notify::{RecursiveMode, Watcher};
+
+    use super::*;
+
+    enum Cmd {
+        Add {
+            id: u64,
+            dir: PathBuf,
+            filter: Filter,
+            debounce: Duration,
+            on_change: Callback,
+            reply: mpsc::Sender<Result<(), String>>,
+        },
+        Remove(u64),
+        Event(Vec<PathBuf>),
+    }
+
+    struct Entry {
+        dir: PathBuf,
+        canonical: PathBuf,
+        armed: bool,
+        filter: Filter,
+        debounce: Duration,
+        on_change: Callback,
+        due: Option<Instant>,
+    }
+
+    static HUB: OnceLock<Result<mpsc::Sender<Cmd>, String>> = OnceLock::new();
+
+    fn hub() -> Result<&'static mpsc::Sender<Cmd>, String> {
+        HUB.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<Cmd>();
+            let event_tx = tx.clone();
+            let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                if let Ok(event) = event {
+                    let _ = event_tx.send(Cmd::Event(event.paths));
+                }
+            })
+            .map_err(|error| error.to_string())?;
+            thread::Builder::new()
+                .name("file-watch".to_owned())
+                .spawn(move || run(watcher, rx))
+                .map_err(|error| error.to_string())?;
+            Ok(tx)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+    }
+
+    pub(super) fn add(
+        id: u64,
+        dir: &Path,
+        filter: Filter,
+        debounce: Duration,
+        on_change: Callback,
+    ) -> Result<(), String> {
+        let tx = hub()?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(Cmd::Add { id, dir: dir.to_path_buf(), filter, debounce, on_change, reply: reply_tx })
+            .map_err(|_| "file watcher thread stopped".to_owned())?;
+        reply_rx.recv().map_err(|_| "file watcher thread stopped".to_owned())?
+    }
+
+    pub(super) fn remove(id: u64) {
+        if let Some(Ok(tx)) = HUB.get() {
+            let _ = tx.send(Cmd::Remove(id));
+        }
+    }
+
+    fn run(mut watcher: notify::RecommendedWatcher, rx: mpsc::Receiver<Cmd>) {
+        let mut entries: HashMap<u64, Entry> = HashMap::new();
+        let mut next_rearm = Instant::now() + REARM_INTERVAL;
+
+        loop {
+            let now = Instant::now();
+            if now >= next_rearm {
+                for entry in entries.values_mut() {
+                    if entry.armed == entry.dir.is_dir() {
+                        continue;
+                    }
+                    entry.armed = if entry.armed {
+                        let _ = watcher.unwatch(&entry.dir);
+                        false
+                    } else {
+                        watcher.watch(&entry.dir, RecursiveMode::NonRecursive).is_ok()
+                    };
+                    entry.due = Some(now + entry.debounce);
+                }
+                next_rearm = now + REARM_INTERVAL;
+            }
+
+            let due_ids: Vec<u64> =
+                entries.iter().filter_map(|(&id, entry)| entry.due.is_some_and(|at| now >= at).then_some(id)).collect();
+            for id in due_ids {
+                if let Some(entry) = entries.get_mut(&id) {
+                    entry.due = None;
+                    call_safely(&mut entry.on_change);
+                }
+            }
+
+            let now = Instant::now();
+            let timeout = if entries.is_empty() {
+                None
+            } else {
+                Some(
+                    entries
+                        .values()
+                        .filter_map(|entry| entry.due)
+                        .chain(std::iter::once(next_rearm))
+                        .min()
+                        .unwrap()
+                        .saturating_duration_since(now),
+                )
+            };
+
+            let first = match timeout {
+                Some(wait) => match rx.recv_timeout(wait) {
+                    Ok(cmd) => Some(cmd),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                },
+                None => match rx.recv() {
+                    Ok(cmd) => Some(cmd),
+                    Err(_) => return,
+                },
+            };
+
+            for cmd in first.into_iter().chain(rx.try_iter()) {
+                handle_cmd(&mut watcher, &mut entries, cmd);
+            }
+        }
+    }
+
+    fn handle_cmd(watcher: &mut notify::RecommendedWatcher, entries: &mut HashMap<u64, Entry>, cmd: Cmd) {
+        match cmd {
+            Cmd::Add { id, dir, filter, debounce, on_change, reply } => {
+                let already = entries.values().any(|entry| entry.armed && entry.dir == dir);
+                let result = if already {
+                    Ok(())
+                } else {
+                    watcher.watch(&dir, RecursiveMode::NonRecursive).map_err(|error| error.to_string())
+                };
+                if result.is_ok() {
+                    let canonical = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                    entries.insert(id, Entry { dir, canonical, armed: true, filter, debounce, on_change, due: None });
+                }
+                let _ = reply.send(result);
+            }
+            Cmd::Remove(id) => {
+                if let Some(entry) = entries.remove(&id)
+                    && entry.armed
+                    && !entries.values().any(|other| other.armed && other.dir == entry.dir)
+                {
+                    let _ = watcher.unwatch(&entry.dir);
+                }
+            }
+            Cmd::Event(paths) => {
+                let now = Instant::now();
+                for entry in entries.values_mut() {
+                    let matched = paths.iter().any(|path| {
+                        path.parent().is_some_and(|parent| parent == entry.dir || parent == entry.canonical)
+                            && path.file_name().is_some_and(&*entry.filter)
+                    });
+                    if matched {
+                        entry.due = Some(now + entry.debounce);
+                    }
+                }
+            }
         }
     }
 }
@@ -217,7 +575,6 @@ fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     #[test]
     fn disable_switches_follow_typescript() {

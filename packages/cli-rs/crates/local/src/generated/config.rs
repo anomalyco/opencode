@@ -74,6 +74,8 @@ pub const KEYBIND_NAMES: &[&str] = &[
     "session.tab.close",
     "session.tab.reopen",
     "session.timeline",
+    "session.find",
+    "session.media.view",
     "session.fork",
     "session.rename",
     "session.delete",
@@ -252,6 +254,9 @@ pub const KEYBIND_NAMES: &[&str] = &[
     "which-key.page.down",
     "which-key.home",
     "which-key.end",
+    "media.pip.toggle",
+    "media.pip.expand",
+    "media.pip.close",
 ];
 
 /// Keybind names of the V1 `tui.json`, in definition order.
