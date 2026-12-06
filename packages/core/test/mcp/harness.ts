@@ -1,5 +1,6 @@
 import path from "node:path"
 import { Document, Event, Info } from "@opencode/schema/config"
+import { ConfigIdentity } from "@opencode/schema/config/identity"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { Bus } from "@opencode/core/bus"
@@ -79,6 +80,8 @@ export const DIRECTORIES = [import.meta.dir, path.join(import.meta.dir, "fixture
   AbsolutePath.make(item),
 )
 
+const decodeIdentities = Schema.decodeUnknownSync(Schema.Record(Schema.String, ConfigIdentity.Info))
+
 export const remote = (url: string, fields: Partial<ConfigMCP.Remote> = {}) =>
   new ConfigMCP.Remote({ type: "remote", url, oauth: false, ...fields })
 
@@ -152,6 +155,7 @@ export interface Configuration {
   readonly policies?: ReadonlyArray<ConfigPolicy.Info>
   /** Any other setting, which no MCP server depends on. */
   readonly username?: string
+  readonly identities?: Record<string, unknown>
 }
 
 export interface Open extends Configuration {
@@ -209,6 +213,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
             username: configuration.username,
             policies: [...(configuration.policies ?? [])],
             mcp: new ConfigMCP.Info({ timeout: configuration.timeout, servers: configuration.servers ?? {} }),
+            identities: configuration.identities && decodeIdentities(configuration.identities),
           }),
         })
       const config = yield* Layer.build(Config.testLayer([document(input)]))
@@ -236,7 +241,8 @@ const makeWorld = (options?: { readonly database?: string }) =>
             Credential.node.replace(Layer.succeed(Credential.Service, credentials)),
             McpPool.node.replace(Layer.succeed(McpPool.Service, pool)),
             Config.node.replace(Layer.succeed(Config.Service, Context.get(config, Config.Service))),
-            Flag.node.replace(Flag.testLayer([], { overrides: input.flags ?? "mcp_skills" })),
+            // The flag fixture also provides its config, which the identities services read.
+            Flag.node.replace(Flag.testLayer([document(input)], { overrides: input.flags ?? "mcp_skills" })),
             Location.node.replace(Layer.succeed(Location.Service, Location.Service.of(location({ directory })))),
             Environment.node.replace(input.environment ?? hostEnvironmentLayer),
             Integration.node.replace(input.integration ?? integration()),

@@ -6,8 +6,10 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Document, type Entry } from "@opencode/schema/config"
 import { ConfigProvider } from "@opencode/schema/config/provider"
 import { Money } from "@opencode/schema/money"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
 import { Config } from "../../config.js"
+import { Flag } from "../../flag.js"
+import { Integration } from "../../integration.js"
 import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
 import { Variant } from "../../variant.js"
@@ -18,13 +20,23 @@ export const Plugin = define({
   id: "opencode.config.provider",
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
+    const flags = yield* Flag.Service
     const loaded = yield* ConfigEntryObserver.observe(
       config,
       ctx.event,
       ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload())),
     )
+    yield* flags.changes().pipe(
+      Stream.filter((changed) => changed.has("identities")),
+      Stream.runForEach(() => ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload()))),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    // A provider that names an identity signs in through the identity's integration and has none of its own.
+    const identity = (item: ConfigProvider.Info) =>
+      flags.current().identities.enabled && item.identity ? Integration.ID.make(item.identity) : undefined
     yield* ctx.integration.transform((integrations) => {
       for (const [id, provider] of configuredProviders(loaded.entries)) {
+        if (identity(provider)) continue
         const integrationID = id
         if (!integrations.get(integrationID)) {
           integrations.method.update({
@@ -58,7 +70,7 @@ export const Plugin = define({
       const next: typeof sources.models = new Map()
       for (const [id, item] of configuredProviders(loaded.entries)) {
         const providerID = id
-        const { current, source, changed } = overlayProvider(providers, providerID, item)
+        const { current, source, changed } = overlayProvider(providers, providerID, item, identity(item))
         const definitions = new Map<string, { readonly inherit: boolean; readonly base?: Model.Info }>()
         for (const [id, config] of Object.entries(item.models ?? {})) {
           const base = source?.models.get(config.modelID ?? id) ?? source?.models.get(id)
