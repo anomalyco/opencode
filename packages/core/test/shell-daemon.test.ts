@@ -374,6 +374,27 @@ describe("Shell on the process daemon", () => {
     }),
   )
 
+  it.live("caps exited commands across the server's Locations, forgetting the oldest first", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      let next = 1
+      // Five Locations of 21 commands each stay under the per-Location cap, but not under the server's.
+      for (let place = 0; place < 5; place++) {
+        const directory = path.join(env.directory, `worktree-${place}`)
+        yield* Effect.promise(() => mkdir(directory))
+        const opened = yield* env.openLocation(directory)
+        for (let index = 0; index < 21; index++) {
+          const info = yield* opened.shell.create({ shell: "/bin/sh", command: `echo ${index}` })
+          env.daemon.exit(next++, 0)
+          yield* opened.shell.wait(info.id)
+        }
+        yield* opened.close
+      }
+      yield* until(() => env.daemon.processes.length === 100)
+      expect(env.daemon.processes.map((process) => process.id)).toEqual(Array.from({ length: 100 }, (_, i) => i + 6))
+    }),
+  )
+
   it.live("takes its commands back after a restart and leaves other Locations' alone", () =>
     Effect.gen(function* () {
       const env = yield* daemonShells()

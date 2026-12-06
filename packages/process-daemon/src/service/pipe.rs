@@ -18,7 +18,7 @@
 
 use std::fs::File;
 use std::io::{self, Write};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -188,9 +188,19 @@ fn start_pipe(
     } = actor;
     let mut joins = vec![thread];
     let reader_actor_tx = actor_tx.clone();
+    // A finished reader no longer needs cancelling, so it closes the cancel
+    // handle itself; exited records are kept until terminated.
+    let cancel = Arc::new(Mutex::new(Some(cancel)));
+    let reader_cancel = Arc::downgrade(&cancel);
+    let cancel: Box<dyn Send> = Box::new(cancel);
     let reader = thread::Builder::new()
         .name(format!("opencode-pty-reader-{id}"))
-        .spawn(move || reader(reader_actor_tx))
+        .spawn(move || {
+            reader(reader_actor_tx);
+            if let Some(cancel) = reader_cancel.upgrade() {
+                cancel.lock().unwrap_or_else(PoisonError::into_inner).take();
+            }
+        })
         .context("failed to spawn terminal reader");
     let reader = match reader {
         Ok(reader) => reader,

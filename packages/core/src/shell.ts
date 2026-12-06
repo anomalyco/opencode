@@ -52,6 +52,9 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Shell.No
 // the time-based sweep deletes files, including those left by restarts. A retained shell waits for its call to
 // read the result, so it does not count against the cap; the time-based sweep still deletes its output file.
 const EXITED_LIMIT = 25
+// The daemon keeps every exited process until it is forgotten, and a server sees Locations come and go (worktrees),
+// so its exited processes are also capped across all Locations.
+const DAEMON_EXITED_LIMIT = 100
 export const RETENTION = Duration.days(7)
 export const DIRECTORY = "shell"
 const SPAN_COMMAND_LIMIT = 200
@@ -275,6 +278,14 @@ export interface DaemonInterface {
 /** The process daemon's shell commands, owned by the server and grouped by Location. */
 export class Daemon extends Context.Service<Daemon, DaemonInterface>()("@opencode/Shell/Daemon") {}
 
+// Exited processes across a server's daemon Locations, oldest first.
+type DaemonExited = Array<{
+  readonly id: Shell.ID
+  readonly completed: number
+  readonly evictable: () => boolean
+  readonly forget: Effect.Effect<void>
+}>
+
 // Unified process lifecycle (timeout, stop escalation, exit, retention eviction, removal) shared by
 // persistent daemon runs and Location-scoped spawned runs.
 const makeRunPool = <E, Extra = {}>(options: {
@@ -282,6 +293,7 @@ const makeRunPool = <E, Extra = {}>(options: {
   readonly bus: Bus.Interface
   readonly fork: (effect: Effect.Effect<void>) => Effect.Effect<Fiber.Fiber<void>>
   readonly persistent: boolean
+  readonly daemonExited?: DaemonExited
   readonly lost: string
   readonly stopGrace?: Duration.Input
   readonly start: (input: RunCreateInput & Extra & { readonly metadata: Stored }) => Effect.Effect<CommandProcess, E>
@@ -327,6 +339,8 @@ const makeRunPool = <E, Extra = {}>(options: {
     const run = runs.get(id)
     const index = exitOrder.indexOf(id)
     if (index !== -1) exitOrder.splice(index, 1)
+    const shared = options.daemonExited?.findIndex((item) => item.id === id) ?? -1
+    if (shared !== -1) options.daemonExited?.splice(shared, 1)
     if (!run) return
     runs.delete(id)
     if (run.timeoutFiber) yield* Fiber.interrupt(run.timeoutFiber)
@@ -343,10 +357,18 @@ const makeRunPool = <E, Extra = {}>(options: {
 
   const remove = (id: Shell.ID) => forget(id, true)
 
+  const shareExited = (id: Shell.ID, completed: number) => ({
+    id,
+    completed,
+    evictable: () => runs.get(id)?.retain !== true,
+    forget: forget(id),
+  })
+
   const evict = Effect.fnUntraced(function* () {
     const evictable = exitOrder.filter((id) => runs.get(id)?.retain !== true)
-    if (evictable.length <= EXITED_LIMIT) return
-    for (const id of evictable.slice(0, evictable.length - EXITED_LIMIT)) yield* forget(id)
+    for (const id of evictable.slice(0, Math.max(0, evictable.length - EXITED_LIMIT))) yield* forget(id)
+    const shared = options.daemonExited?.filter((item) => item.evictable()) ?? []
+    for (const item of shared.slice(0, Math.max(0, shared.length - DAEMON_EXITED_LIMIT))) yield* item.forget
   })
 
   // A retained shell is only evictable once released, so releasing may take it (or others) past the cap now.
@@ -382,6 +404,7 @@ const makeRunPool = <E, Extra = {}>(options: {
       publishOptions,
     )
     exitOrder.push(id)
+    options.daemonExited?.push(shareExited(id, outcome.completed))
     yield* evict()
   })
 
@@ -547,11 +570,12 @@ const makeRunPool = <E, Extra = {}>(options: {
       yield* Deferred.succeed(run.done, run.info)
       finished.push(run)
     }
-    exitOrder.push(
-      ...finished
-        .toSorted((a, b) => (a.info.time.completed ?? 0) - (b.info.time.completed ?? 0))
-        .map((run) => run.info.id),
-    )
+    const sorted = finished.toSorted((a, b) => (a.info.time.completed ?? 0) - (b.info.time.completed ?? 0))
+    exitOrder.push(...sorted.map((run) => run.info.id))
+    if (options.daemonExited) {
+      options.daemonExited.push(...sorted.map((run) => shareExited(run.info.id, run.info.time.completed ?? 0)))
+      options.daemonExited.sort((a, b) => a.completed - b.completed)
+    }
     yield* evict()
   })
 
@@ -594,6 +618,7 @@ export const daemonNode = makeGlobalNode({
       // Fibers run with the server's context in its scope, so a Location closing never interrupts them.
       const fork = (effect: Effect.Effect<void>) =>
         effect.pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.setContext(context))
+      const daemonExited: DaemonExited = []
 
       const wrapPipe = (info: PersistentPty.PipeInfo): CommandProcess => {
         let lines: number | undefined = info.lifecycle.status === "running" ? undefined : info.outputLines
@@ -635,6 +660,7 @@ export const daemonNode = makeGlobalNode({
           bus,
           fork,
           persistent: true,
+          daemonExited,
           lost: "Command was killed: the process daemon stopped",
           start: (input) =>
             pty
