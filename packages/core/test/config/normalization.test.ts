@@ -835,6 +835,56 @@ describe("ConfigNormalize", () => {
     expect(result.encoded.providers).not.toHaveProperty(["untouched", "compatibility"])
   })
 
+  test("drops v1 SDK-only provider options and disabled variants", () => {
+    const sdkOnly = { includeUsage: true, name: "Proxy", supportsStructuredOutputs: true, strictJsonSchema: false }
+    const cases = [
+      {
+        legacy: {
+          npm: "@ai-sdk/openai-compatible",
+          options: { baseURL: "https://proxy.test/v1", user: "u", extraBody: { a: 1 }, disabled: false, ...sdkOnly },
+        },
+        expected: {
+          package: "aisdk:@ai-sdk/openai-compatible",
+          settings: { baseURL: "https://proxy.test/v1", user: "u", extraBody: { a: 1 } },
+        },
+      },
+      {
+        legacy: {
+          npm: "@ai-sdk/openai-compatible",
+          models: {
+            chat: {
+              options: { user: "m", strictJsonSchema: true, disabled: false, includeUsage: true },
+              variants: {
+                off: { disabled: true },
+                low: { disabled: false, strictJsonSchema: true, reasoningEffort: "low" },
+              },
+            },
+          },
+        },
+        expected: {
+          package: "aisdk:@ai-sdk/openai-compatible",
+          models: {
+            chat: {
+              settings: { user: "m" },
+              // V1's openai-compatible package sent unread model options in the body.
+              body: { includeUsage: true },
+              variants: [{ id: "low", settings: { reasoningEffort: "low" } }],
+            },
+          },
+        },
+      },
+      {
+        legacy: {
+          options: sdkOnly,
+          models: { chat: { options: { strictJsonSchema: true, disabled: false, thinking: { type: "enabled" } } } },
+        },
+        expected: { settings: {}, models: { chat: { settings: { thinking: { type: "enabled" } } } } },
+      },
+    ]
+    for (const item of cases)
+      expect(normalized({ provider: { proxy: item.legacy } }).encoded.providers).toEqual({ proxy: item.expected })
+  })
+
   test("invalid legacy provider overlays skip only that provider", () => {
     const result = normalized({
       provider: {

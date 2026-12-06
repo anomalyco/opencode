@@ -253,7 +253,12 @@ function migrateModel(info: typeof ConfigProviderV1.Model.Type, npm: string | un
     capabilities,
     headers: info.headers,
     body: migrated?.body,
-    variants: info.variants && Object.entries(info.variants).map(([id, options]) => ({ id, ...split(options) })),
+    // V1 removed a variant marked `disabled`; v2 can't remove a built-in one, so only a custom variant goes away.
+    variants:
+      info.variants &&
+      Object.entries(info.variants)
+        .filter(([, options]) => options.disabled !== true)
+        .map(([id, options]) => ({ id, ...split(options) })),
     cost: costs,
     disabled: info.status === "deprecated" ? true : undefined,
     limit: info.limit && {
