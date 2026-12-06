@@ -71,6 +71,7 @@ const execution = Layer.succeed(
         interruptContinuations.push(options?.resume)
         return activeSessions.delete(sessionID)
       }),
+    wakeIfIdle: () => Effect.succeed(false),
     wake: (sessionID) =>
       Effect.sync(() => {
         wakeCalls.push(sessionID)

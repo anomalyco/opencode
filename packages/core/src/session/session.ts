@@ -355,8 +355,7 @@ export const make = Effect.fn("Session.make")(function* () {
           if (current !== input.agent) return { admitted, wake: { started: false as const, reason: "agent_mismatch" as const } }
           // The call is the linearization point: admission is durable, and mutations and
           // ordinary starts cannot interleave. The drain itself runs outside this lock.
-          const start = execution.wakeIfIdle?.(sessionID) ?? Effect.succeed(false)
-          const started = yield* start
+          const started = yield* execution.wakeIfIdle(sessionID)
           return { admitted, wake: started ? { started: true as const } : { started: false as const, reason: "busy" as const } }
         }),
       )

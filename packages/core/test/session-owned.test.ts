@@ -122,7 +122,7 @@ const setup = Effect.fnUntraced(function* (options?: {
           .pipe(Effect.orDie)
         wakes.push({ sessionID: id, pending: pending.map((item) => item.id), enqueued: events.length })
       }),
-    wakeIfIdle: options?.wakeIfIdle,
+    wakeIfIdle: options?.wakeIfIdle ?? (() => Effect.succeed(false)),
   })
   const services = Layer.mergeAll(
     Layer.succeed(PluginHooks.Service, hooks),
@@ -749,6 +749,7 @@ describe("Session-owned handles", () => {
               if (resumes.length === 2) yield* Deferred.succeed(joining, undefined)
               yield* coordinator.run(id)
             }),
+          wakeIfIdle: coordinator.wakeIfIdle,
           wake: coordinator.wake,
           awaitIdle: coordinator.awaitIdle,
           interrupt: (id, options) =>
