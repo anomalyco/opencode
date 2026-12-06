@@ -127,11 +127,16 @@ function migrateStandardProvider(info: ConfigProviderV1.Info) {
   // V1 `setCacheKey` toggled `prompt_cache_key` for the whole provider; it is not a provider package setting.
   const { setCacheKey, ...rest } = info.options ?? {}
   const options = ConfigProviderOptionsV1.provider(rest)
+  // V1 `includeUsage: false` turned off `stream_options` for hosts that reject it.
+  const compatibility = {
+    ...(setCacheKey === undefined ? {} : { supportsPromptCacheKey: setCacheKey }),
+    ...(rest.includeUsage === false ? { streamUsage: false } : {}),
+  }
   return {
     name: info.name,
     env: info.env,
     package: info.npm ? packageSpecifier(info.npm) : undefined,
-    compatibility: setCacheKey === undefined ? undefined : { supportsPromptCacheKey: setCacheKey },
+    compatibility: Object.keys(compatibility).length ? compatibility : undefined,
     settings: info.api
       ? { ...options.settings, baseURL: options.settings.baseURL || info.api }
       : info.options
@@ -253,7 +258,12 @@ function migrateModel(info: typeof ConfigProviderV1.Model.Type, npm: string | un
     capabilities,
     headers: info.headers,
     body: migrated?.body,
-    variants: info.variants && Object.entries(info.variants).map(([id, options]) => ({ id, ...split(options) })),
+    // V1 removed a variant marked `disabled`; v2 can't remove a built-in one, so only a custom variant goes away.
+    variants:
+      info.variants &&
+      Object.entries(info.variants)
+        .filter(([, options]) => options.disabled !== true)
+        .map(([id, options]) => ({ id, ...split(options) })),
     cost: costs,
     disabled: info.status === "deprecated" ? true : undefined,
     limit: info.limit && {

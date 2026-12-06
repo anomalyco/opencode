@@ -193,7 +193,7 @@ function build(id: Model.ID, remote: UsableModel, baseURL: string, previous?: Mo
       input,
       output: ["text"],
     },
-    variants: variants(remote, route.endpoint === "messages"),
+    variants: variants(remote, route.endpoint),
     time: { released: Number.isFinite(released) ? released : 0 },
     cost: [
       {
@@ -251,9 +251,12 @@ function fallbackEndpoint(modelID: string): Endpoint {
   return "chat"
 }
 
-function variants(remote: UsableModel, messages: boolean): Model.Info["variants"] {
+function variants(remote: UsableModel, endpoint: Endpoint): Model.Info["variants"] {
   const efforts = remote.capabilities.supports.reasoning_effort ?? []
-  if (!messages && efforts.length) {
+  // Chat Completions takes only `reasoning_effort`; reasoning summaries and encrypted reasoning are Responses options.
+  if (endpoint === "chat" && efforts.length)
+    return efforts.map((effort) => ({ id: Model.VariantID.make(effort), settings: { reasoningEffort: effort } }))
+  if (endpoint === "responses" && efforts.length) {
     return efforts.map((effort) => ({
       id: Model.VariantID.make(effort),
       settings: {
@@ -263,6 +266,8 @@ function variants(remote: UsableModel, messages: boolean): Model.Info["variants"
       },
     }))
   }
+  // `thinking` is an Anthropic Messages setting; the OpenAI APIs have no thinking budget.
+  if (endpoint !== "messages") return []
   if (efforts.length && remote.capabilities.supports.adaptive_thinking) {
     return efforts.map((effort) => ({
       id: Model.VariantID.make(effort),

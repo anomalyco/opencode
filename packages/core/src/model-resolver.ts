@@ -18,6 +18,7 @@ import { Integration } from "./integration.js"
 import { Capabilities, Compatibility, ID, Info, Model, Ref, VariantID } from "./model.js"
 import type { RuntimeInfo } from "./model.js"
 import { Npm } from "@opencode/util/npm"
+import { isRecord } from "@opencode/util/record"
 import { Provider } from "./provider.js"
 
 export class VariantUnavailableError extends Schema.TaggedError<VariantUnavailableError>()(
@@ -340,14 +341,29 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
     Effect.mapError((error) => initialization(resolved, "load", error.cause)),
   )
   const settings = {
-    ...(credential ? Struct.omit(mapped, ["accessToken", "apiKey", "authToken"]) : mapped),
-    ...(resolved.canonical === undefined ? {} : { provider: resolved.canonical }),
+    ...Struct.omit(mapped, credential ? ["accessToken", "apiKey", "authToken", ...CORE_KEYS] : CORE_KEYS),
+    ...providerSetting(specifier, resolved.canonical, mapped.provider),
     ...nativeCredentialSettings(resolved, specifier, credential),
     headers: resolved.headers,
-    body: resolved.body,
+    // `extraBody` is the AI SDK spelling of `body`; a key in both takes the `body` value.
+    body: Provider.mergeOverlay(isRecord(mapped.extraBody) ? mapped.extraBody : undefined, resolved.body),
   }
   return { resolved, configured, module, settings }
 })
+
+// Settings Core translates here, so the package never sees them as provider options.
+const CORE_KEYS = ["extraBody", "provider"] as const
+const COMPATIBLE_PACKAGES = ["@opencode/ai/providers/openai-compatible", "@opencode/ai/providers/anthropic-compatible"]
+
+// Only the compatible packages read `provider`, as the host they report. Anywhere else a string is that identity
+// inherited from a compatible provider, while OpenRouter's `provider` routing is an object and passes through.
+function providerSetting(specifier: string, canonical: string | undefined, provider: unknown) {
+  if (COMPATIBLE_PACKAGES.some((name) => specifier.startsWith(name))) {
+    const host = canonical ?? provider
+    return host === undefined ? {} : { provider: host }
+  }
+  return isRecord(provider) ? { provider } : {}
+}
 
 type MediaModel = ImageModel | VideoModel | DecisionModel
 
