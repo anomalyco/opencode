@@ -263,17 +263,14 @@ interface Link {
   readonly send: Connection["send"]
   /** Told as the worker reports a link over, for the home to forget what it asked it to close. */
   readonly closed?: (link: PeerLink) => void
-  /** Completed once this link is no longer current (either replaced to drain or lost). */
-  readonly detached: Deferred.Deferred<void>
-  /** Completed when this link enters make-before-break drain after a same-instance replacement. */
-  readonly drain: Deferred.Deferred<void>
+  /** Completed once this link is no longer current (`"drain"` on same-instance replacement, `"lost"` otherwise). */
+  readonly detached: Deferred.Deferred<"lost" | "drain">
   /** Completed once a draining link has no pending RPCs remaining. */
   readonly drained: Deferred.Deferred<void>
   readonly lost: Deferred.Deferred<void>
   /** Requests sent on this connection and not yet answered (file calls, stdin writes, peer requests, updates). */
   readonly pending: Map<number, Pending>
   readonly links: Set<PeerLink>
-  draining: boolean
   /** What `busy` was last told, so it hears only of changes. */
   told?: boolean
 }
@@ -362,10 +359,9 @@ export const make = (id: Environment.ID): Interface => {
 
   // Idempotent, so a replaced or draining connection ending later changes nothing on the active link.
   const lose = (current: Link) => {
-    current.draining = false
     const wasDraining = draining.delete(current)
     if (link() === current) state = disconnected
-    Deferred.doneUnsafe(current.detached, Effect.void)
+    Deferred.doneUnsafe(current.detached, Effect.succeed("lost"))
     Deferred.doneUnsafe(current.lost, Effect.void)
     const error = new Unknown({ machine: id })
     current.pending.forEach((entry) => entry.fail(error))
@@ -375,12 +371,10 @@ export const make = (id: Environment.ID): Interface => {
   }
 
   const drainLink = (previous: Link) => {
-    previous.draining = true
     draining.add(previous)
     // Detach `previous` from `state` before process reconciliation runs so `processes.delete` never reports `busy` on it.
     if (link() === previous) state = disconnected
-    Deferred.doneUnsafe(previous.detached, Effect.void)
-    Deferred.doneUnsafe(previous.drain, Effect.void)
+    Deferred.doneUnsafe(previous.detached, Effect.succeed("drain"))
   }
 
   const sendRequest = <A, E = never>(
@@ -448,10 +442,7 @@ export const make = (id: Environment.ID): Interface => {
         if (previous) lose(previous)
         for (const old of [...draining]) lose(old)
       }
-      if (!restarted && previous) {
-        if (previous.pending.size > 0) drainLink(previous)
-        if (previous.pending.size === 0) lose(previous)
-      }
+      if (!restarted && previous) (previous.pending.size > 0 ? drainLink : lose)(previous)
       // Links this home ended while the worker was away are not links of this connection: they are left out before
       // anything counts them busy, and closed once the connection is served.
       const ended = new Set(options?.closeLinks ?? [])
@@ -462,18 +453,16 @@ export const make = (id: Environment.ID): Interface => {
         send: connection.send,
         closed: options?.linkClosed,
         detached: Deferred.makeUnsafe(),
-        drain: Deferred.makeUnsafe(),
         drained: Deferred.makeUnsafe(),
         lost: Deferred.makeUnsafe(),
         pending: new Watched(() => {
-          if (current.draining && current.pending.size === 0) Deferred.doneUnsafe(current.drained, Effect.void)
+          if (draining.has(current) && current.pending.size === 0) Deferred.doneUnsafe(current.drained, Effect.void)
           report()
         }),
         links: new WatchedSet(
           report,
           (connection.hello.links ?? []).filter((stale) => !ended.has(stale)),
         ),
-        draining: false,
       }
       instance = connection.hello.instance
       reported = connection.hello
@@ -527,9 +516,14 @@ export const make = (id: Environment.ID): Interface => {
       next = Deferred.makeUnsafe()
       const stop = Effect.raceFirst(
         Deferred.await(current.lost),
-        Deferred.await(current.drain).pipe(
-          Effect.andThen(Effect.raceFirst(Deferred.await(current.drained), Effect.sleep(DRAIN_GRACE))),
-          Effect.andThen(Effect.sync(() => lose(current))),
+        Deferred.await(current.detached).pipe(
+          Effect.flatMap((reason) =>
+            reason === "drain"
+              ? Effect.raceFirst(Deferred.await(current.drained), Effect.sleep(DRAIN_GRACE)).pipe(
+                  Effect.andThen(Effect.sync(() => lose(current))),
+                )
+              : Effect.void,
+          ),
         ),
       )
       return connection.messages.pipe(
@@ -556,7 +550,7 @@ export const make = (id: Environment.ID): Interface => {
   const updated = (current: Link, message: UpdateReply) =>
     Effect.suspend(() => {
       const active = link() === current
-      if (!active && !current.draining) return Effect.void
+      if (!active && !draining.has(current)) return Effect.void
       if (message.req !== undefined && deliverPending(current, active, message.req, message)) return Effect.void
       if (!active) return Effect.void
       if (!message.ok)
@@ -568,7 +562,7 @@ export const make = (id: Environment.ID): Interface => {
 
   const receive = (current: Link, message: Exclude<FromWorker, Hello | UpdateReply>) => {
     const active = link() === current
-    if (!active && !current.draining) return
+    if (!active && !draining.has(current)) return
     if (message.type === "stdin" || message.type === "fs" || message.type === "peer") {
       deliverPending(current, active, message.req, message)
       return
@@ -964,7 +958,9 @@ export const make = (id: Environment.ID): Interface => {
         (msg) => {
           if (msg.type !== "peer") return undefined
           if (!msg.ok) return Effect.fail(new PeerFailed({ machine: id, reason: msg.message }))
-          // Updated before `pending.delete` runs so `busy` never dips to false between the reply and fiber resume.
+          // Update the current active link (not `current`, which may be draining after same-instance failover) before
+          // `pending.delete` runs so `busy` never dips to false. If no link is connected, the next `hello.links`
+          // carries the worker's live peer links.
           const active = link()
           if (request.type === "peer-accept" || request.type === "peer-connect") active?.links.add(request.link)
           if (request.type === "peer-close") active?.links.delete(request.link)

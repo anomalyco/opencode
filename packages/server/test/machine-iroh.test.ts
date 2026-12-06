@@ -484,17 +484,14 @@ it.live("wires experimental.machine_relays into Iroh.listen and appends iroh aft
 
 it.live("catches synchronous RelayMode.customFromUrls throws in Iroh.listen and falls back to WebSockets", () =>
   Effect.gen(function* () {
-    const throwingBinding = (): Binding => {
-      const base = recordingBinding([])
-      return {
-        ...base,
-        RelayMode: {
-          customFromUrls: () => {
-            throw new Error("invalid relay URL")
-          },
-        } as unknown as Binding["RelayMode"],
-      }
-    }
+    const throwingBinding = (): Binding => ({
+      ...recordingBinding([]),
+      RelayMode: {
+        customFromUrls: () => {
+          throw new Error("invalid relay URL")
+        },
+      } as unknown as Binding["RelayMode"],
+    })
 
     const server = yield* home(true)
     const exit = yield* Effect.exit(
@@ -534,7 +531,15 @@ it.effect("validates experimental.machine_relays and Machine.InviteReach relay U
     expect(Option.isSome(decodeConfig({}))).toBe(true)
     expect(Option.isSome(decodeConfig({ machine_relays: false }))).toBe(true)
     expect(Option.isSome(decodeConfig({ machine_relays: [] }))).toBe(true)
-    const valid = ["https://relay.example", "http://127.0.0.1:3340/", "http://[::1]:3340"]
+    const valid = [
+      "https://relay.example",
+      "https://relay.example.",
+      "https://a.0xzz",
+      `https://${"a".repeat(63)}.com`,
+      `https://${`${"a".repeat(63)}.`.repeat(3)}${"a".repeat(57)}.com`,
+      "http://127.0.0.1:3340/",
+      "http://[::1]:3340",
+    ]
     expect(Option.isSome(decodeConfig({ machine_relays: valid }))).toBe(true)
     expect(Option.isSome(decodeReach({ type: "iroh", relays: valid }))).toBe(true)
     expect(Option.isNone(decodeConfig({ machine_relays: true }))).toBe(true)
@@ -569,6 +574,13 @@ it.effect("validates experimental.machine_relays and Machine.InviteReach relay U
       "https://a%41.com",
       "https://1.2.3",
       "http://0x7f.1",
+      "https://a.0x7f",
+      "https://a.0x",
+      `https://${"a".repeat(64)}.com`,
+      `https://${`${"a".repeat(63)}.`.repeat(3)}${"a".repeat(58)}.com`,
+      "http://[::g]",
+      "http://[::1]x",
+      "http://[::1]:",
     ]) {
       expect(Option.isNone(decodeConfig({ machine_relays: [url] }))).toBe(true)
       expect(Option.isNone(decodeReach({ type: "iroh", relays: [url] }))).toBe(true)

@@ -132,11 +132,7 @@ const isRelayAuthority = (authority: string) => {
 
 // Kept identical to opencode-worker's `join::is_valid_relay_url` so invites emitted by the server are never dropped.
 const isRelayUrl = (value: string) => {
-  if (value.length === 0) return false
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
-    if (code <= 0x20 || code === 0x7f || code === 0x5c) return false
-  }
+  if (value.length === 0 || /[\x00-\x20\x7f\\]/.test(value)) return false
   const rest = value.startsWith("https://")
     ? value.slice("https://".length)
     : value.startsWith("http://")
@@ -145,19 +141,7 @@ const isRelayUrl = (value: string) => {
   if (rest === undefined) return false
   const end = rest.search(/[/?#]/)
   const authority = end < 0 ? rest : rest.slice(0, end)
-  if (!isRelayAuthority(authority)) return false
-  try {
-    const url = new URL(value)
-    return (
-      (url.protocol === "http:" || url.protocol === "https:") &&
-      url.hostname.length > 0 &&
-      url.username.length === 0 &&
-      url.password.length === 0 &&
-      url.port !== "0"
-    )
-  } catch {
-    return false
-  }
+  return isRelayAuthority(authority) && URL.canParse(value)
 }
 
 /** An `http://` or `https://` URL for an Iroh relay server. */

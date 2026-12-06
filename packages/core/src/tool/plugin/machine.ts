@@ -135,12 +135,8 @@ export const Plugin = {
         )
         if (targetKind === "directory")
           return yield* new ToolFailure({ message: `Destination ${target.resource} is a directory, not a file.` })
-        const sourceMachine = source.machine
-        const targetMachine = target.machine
         const chunkBytes = () => {
-          const relayed =
-            (sourceMachine !== undefined && machines.isRelayed(sourceMachine)) ||
-            (targetMachine !== undefined && machines.isRelayed(targetMachine))
+          const relayed = [source.machine, target.machine].some((id) => id !== undefined && machines.isRelayed(id))
           if (!relayed) return COPY_CHUNK_BYTES
           return machines.hasCustomRelays() ? CUSTOM_RELAY_COPY_CHUNK_BYTES : RELAY_COPY_CHUNK_BYTES
         }
@@ -166,7 +162,7 @@ export const Plugin = {
             }),
           )
           // Home->worker uploads share one home upload pipe; worker->home reads are per-worker, so gate only relayed targets.
-          return targetMachine !== undefined ? machines.withRelayBulkPermit(targetMachine, run) : run
+          return target.machine !== undefined ? machines.withRelayBulkPermit(target.machine, run) : run
         }
         yield* Effect.gen(function* () {
           yield* Stream.runForEach(chunks, writeChunk)

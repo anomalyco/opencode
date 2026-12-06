@@ -100,12 +100,14 @@ const baseConfigMachineRelays = Effect.gen(function* () {
   const global = yield* Global.Service
   const locations = yield* LocationServiceMap.Service
   return Config.Service.use((config) =>
-    Effect.map(config.entries(), (entries) => {
-      const configured = entries.findLast(
-        (entry) => entry.type === "document" && entry.info.experimental?.machine_relays !== undefined,
-      )
-      return configured?.type === "document" ? configured.info.experimental?.machine_relays : undefined
-    }),
+    Effect.map(
+      config.entries(),
+      (entries) =>
+        entries.findLast(
+          (entry): entry is Extract<typeof entry, { readonly type: "document" }> =>
+            entry.type === "document" && entry.info.experimental?.machine_relays !== undefined,
+        )?.info.experimental?.machine_relays,
+    ),
   ).pipe(
     Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))),
     Effect.tapError((error) =>
@@ -408,7 +410,7 @@ export const makeMachine = Effect.gen(function* () {
       Iroh.listen(enabled, { relays: configured }).pipe(
         Effect.map((endpoint) => ({
           endpoint,
-          relays: Array.isArray(configured) && configured.length > 0 ? [...configured] : undefined,
+          relays: Array.isArray(configured) && configured.length > 0 ? configured : undefined,
         })),
       ),
     ).pipe(
@@ -681,7 +683,8 @@ export const makeMachine = Effect.gen(function* () {
         )
       }
       yield* ensureJoinFits(payload.reach)
-      // Explicit URLs come first (direct LAN/tunnel/wss); Iroh follows as fallback when URLs are unreachable.
+      // Explicit URLs come first (direct LAN/tunnel/wss) with Iroh appended; roaming laptops don't hang on stale LAN
+      // URLs because opencode-worker's dial() opens all candidates concurrently in FuturesUnordered.
       const bound = yield* iroh
       const reach = Option.isSome(bound)
         ? [...payload.reach, { type: "iroh" as const, ...(bound.value.relays ? { relays: bound.value.relays } : {}) }]
