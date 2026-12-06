@@ -82,7 +82,7 @@ describe("CodeModeRepl", () => {
 
       const run = (runID: string, code: string, messageID = mid1, runtime = rt) =>
         Effect.gen(function* () {
-          const notice = yield* CodeModeRepl.consumeNotice(db, sid, "full:plain", [])
+          const empty = yield* CodeModeRepl.isEmpty(db, sid, "full:plain")
           const outcome = yield* CodeModeRepl.program({
             db,
             sessionID: sid,
@@ -95,7 +95,7 @@ describe("CodeModeRepl", () => {
             bindings: undefined,
           }).run()
           expect(outcome.ok).not.toBe("suspended")
-          return { outcome: outcome as CodeMode.Result, notice }
+          return { outcome: outcome as CodeMode.Result, empty }
         })
 
       // Cell 1 declares a big string + closure using a tool.
@@ -122,7 +122,7 @@ describe("CodeModeRepl", () => {
       CodeModeRepl.forget(sid)
       const afterRestart = yield* run("r_after", "await fn()")
       expect(afterRestart.outcome).toMatchObject({ ok: true, value: 20005 })
-      expect(afterRestart.notice).toBeUndefined()
+      expect(afterRestart.empty).toBe(false)
 
       // Inventory change (new tool added on a new Runtime) keeps all REPL bindings alive!
       const rt2 = makeToolRuntime({
@@ -135,7 +135,7 @@ describe("CodeModeRepl", () => {
       })
       const swapped = yield* run("r_swap", "[old.length, (await tools.pong({})).ok]", mid1, rt2)
       expect(swapped.outcome).toMatchObject({ ok: true, value: [20000, true] })
-      expect(swapped.notice).toBeUndefined()
+      expect(swapped.empty).toBe(false)
 
       // Fork shares blobs zero-copy and isolates subsequent mutations.
       const forkID = Session.ID.make("ses_repl_fork")
@@ -166,15 +166,11 @@ describe("CodeModeRepl", () => {
       expect(forkRead).toMatchObject({ ok: true, value: 20002 })
       expect(blobsBeforeFork).toBeGreaterThan(0)
 
-      // Mid-history fork (before latest visible_seq) emits a proactive reset notice before the next execute.
+      // Mid-history fork (before latest visible_seq) leaves the fork empty with zero copied blobs.
       const earlyForkID = Session.ID.make("ses_repl_early_fork")
       yield* insertSession(earlyForkID)
       yield* CodeModeRepl.fork(db, forkID, earlyForkID, -1)
-      const earlyNotice = yield* CodeModeRepl.consumeNotice(db, earlyForkID, "full:plain", [])
-      expect(earlyNotice).toContain("<system-update>")
-      expect(earlyNotice).toContain("forked before latest REPL state")
-      expect(earlyNotice).toContain("old")
-      expect(yield* CodeModeRepl.consumeNotice(db, earlyForkID, "full:plain", [])).toBeUndefined()
+      expect(yield* CodeModeRepl.isEmpty(db, earlyForkID, "full:plain")).toBe(true)
       const earlyRead = yield* CodeModeRepl.program({
         db,
         sessionID: earlyForkID,
@@ -188,15 +184,11 @@ describe("CodeModeRepl", () => {
       }).run()
       expect(earlyRead).toMatchObject({ ok: true, value: "undefined" })
 
-      // Revert past visible_seq deletes unreferenced blobs AND emits a proactive reset notice (survives double revert).
+      // Revert past visible_seq deletes the row and all unreferenced blobs (idempotent on double revert).
       yield* CodeModeRepl.releaseFrom(db, forkID, 0)
       yield* CodeModeRepl.releaseFrom(db, forkID, 0)
-      const remainingBlobs = yield* db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)
-      expect(remainingBlobs).toHaveLength(0)
-      const revertNotice = yield* CodeModeRepl.consumeNotice(db, forkID, "full:plain", [])
-      expect(revertNotice).toContain("<system-update>")
-      expect(revertNotice).toContain("session reverted")
-      expect(revertNotice).toContain("old")
+      expect(yield* db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(0)
+      expect(yield* CodeModeRepl.isEmpty(db, forkID, "full:plain")).toBe(true)
       const afterRevert = yield* CodeModeRepl.program({
         db,
         sessionID: forkID,
@@ -248,11 +240,8 @@ describe("CodeModeRepl", () => {
       }).run()
       expect(r2).toMatchObject({ ok: true, value: ["hello", "undefined"] })
 
-      // Mode key change emits a proactive reset notice and resets persisted state before the next execute.
-      const modeNotice = yield* CodeModeRepl.consumeNotice(db, sid, "full:agents", [])
-      expect(modeNotice).toContain("<system-update>")
-      expect(modeNotice).toContain("runtime configuration changed")
-      expect(modeNotice).toContain("keep")
+      // Mode key mismatch treats the row as empty and deletes the stale snapshot before the next execute.
+      expect(yield* CodeModeRepl.isEmpty(db, sid, "full:agents")).toBe(true)
       const r3 = yield* CodeModeRepl.program({
         db,
         sessionID: sid,
@@ -392,65 +381,22 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live("emits a one-time notice when REPL starts empty after prior execute calls or compaction", () =>
-    Effect.gen(function* () {
-      const { db, insertSession } = yield* setupDb
-      const sid = Session.ID.make("ses_repl_midsession")
-      yield* insertSession(sid)
-
-      expect(yield* CodeModeRepl.consumeNotice(db, sid, "full:plain", [])).toBeUndefined()
-
-      const checkpoint = {
-        type: "compaction",
-        status: "completed",
-      } as unknown as SessionMessage.Info
-      const first = yield* CodeModeRepl.consumeNotice(db, sid, "full:plain", [checkpoint])
-      expect(first).toContain("<system-update>")
-      expect(first).toContain("starts empty")
-
+  it.live("requests an empty-REPL notice only after prior execute calls or compaction without repeating", () =>
+    Effect.sync(() => {
+      const checkpoint = { type: "compaction", status: "completed" } as unknown as SessionMessage.Info
       const emitted = {
         type: "synthetic",
         metadata: { notice: CodeModeRepl.NOTICE_KIND },
       } as unknown as SessionMessage.Info
-      expect(yield* CodeModeRepl.consumeNotice(db, sid, "full:plain", [checkpoint, emitted])).toBeUndefined()
-
       const priorExecute = {
         type: "assistant",
         content: [{ type: "tool", name: "execute", state: { status: "completed" } }],
       } as unknown as SessionMessage.Info
-      const again = yield* CodeModeRepl.consumeNotice(db, sid, "full:plain", [checkpoint, emitted, priorExecute])
-      expect(again).toContain("starts empty")
 
-      // Fallback reset during acquire() (e.g. host mismatch or mode flip after pre-step check) survives saveRow().
-      const rt = makeToolRuntime()
-      yield* CodeModeRepl.program({
-        db,
-        sessionID: sid,
-        messageID: undefined,
-        runID: "ms_1",
-        runtime: rt,
-        extensions: [],
-        modeKey: "full:plain",
-        code: "const keep = 1; keep",
-        bindings: undefined,
-      }).run()
-      CodeModeRepl.forget(sid)
-      yield* CodeModeRepl.program({
-        db,
-        sessionID: sid,
-        messageID: undefined,
-        runID: "ms_2",
-        runtime: rt,
-        extensions: [],
-        modeKey: "full:agents",
-        code: "const next = 2; next",
-        bindings: undefined,
-      }).run()
-      const deferred = yield* CodeModeRepl.consumeNotice(db, sid, "full:agents", [])
-      expect(deferred).toContain("runtime configuration changed")
-      expect(deferred).toContain("keep")
-      expect(yield* CodeModeRepl.consumeNotice(db, sid, "full:agents", [])).toBeUndefined()
-      yield* CodeModeRepl.releaseSession(db, sid)
-    }).pipe(Effect.scoped),
+      expect(CodeModeRepl.needsEmptyNotice([])).toBe(false)
+      expect(CodeModeRepl.needsEmptyNotice([checkpoint])).toBe(true)
+      expect(CodeModeRepl.needsEmptyNotice([checkpoint, emitted])).toBe(false)
+      expect(CodeModeRepl.needsEmptyNotice([checkpoint, emitted, priorExecute])).toBe(true)
+    }),
   )
 })

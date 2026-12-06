@@ -221,17 +221,11 @@ const layer = Layer.effect(
                     })
                   if (promoted > 0) step = 1
                   const loaded = yield* context.load(selected)
-                  if (selected.replModeKey !== undefined) {
-                    const notice = yield* CodeModeRepl.consumeNotice(
-                      db,
-                      sessionID,
-                      selected.replModeKey,
-                      loaded.messages,
-                    )
-                    if (notice !== undefined) {
+                  if (selected.replModeKey !== undefined && CodeModeRepl.needsEmptyNotice(loaded.messages)) {
+                    if (yield* CodeModeRepl.isEmpty(db, sessionID, selected.replModeKey)) {
                       yield* bus.publish(SessionEvent.Synthetic, {
                         sessionID,
-                        text: notice,
+                        text: CodeModeRepl.EMPTY_NOTICE,
                         description: "Code Mode REPL reset",
                         metadata: { notice: CodeModeRepl.NOTICE_KIND },
                       })
