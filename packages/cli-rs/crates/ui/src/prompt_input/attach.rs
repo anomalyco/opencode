@@ -7,10 +7,8 @@ use serde_json::{Value, json};
 
 /// Bounds filesystem work per paste; the byte budget also bounds the staged data.
 const MAX_PASTED_FILEPATHS: usize = 32;
+/// What one paste may attach in all, a video as much as any file.
 pub const MAX_LOCAL_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
-/// Core sends a video only up to 18 MiB of base64, 13.5 MiB of file. A larger clip would be attached and stored, then
-/// dropped on the first model turn.
-pub const MAX_LOCAL_VIDEO_BYTES: u64 = 18 * 1024 * 1024 * 3 / 4;
 
 /// A pasted file, ready to become a prompt part.
 #[derive(Clone, Debug, PartialEq)]
@@ -220,18 +218,18 @@ impl Local {
     }
 }
 
-/// `readPastedAttachment`: with `video`, a video up to [`MAX_LOCAL_VIDEO_BYTES`]; otherwise
-/// [`read_local_attachment`]. The paste reads it on a worker, so typing does not wait for it (RM-prompt-video).
+/// `readPastedAttachment`: with `video`, a video within `max` bytes; otherwise [`read_local_attachment`]. The paste
+/// reads it on a worker, so typing does not wait for it (RM-prompt-video).
 fn read_pasted(path: &str, max: u64, video: bool) -> Option<Local> {
     if !video || video_mime(path).is_none() {
         return read_local_attachment(path, max);
     }
-    let bytes = read_bounded(path, max.min(MAX_LOCAL_VIDEO_BYTES))?;
+    let bytes = read_bounded(path, max)?;
     Some(Local::Binary(video_mime(path)?, bytes))
 }
 
 /// `oversizedPastedVideo`: the video that takes a paste of otherwise attachable files over the attachment limit, so
-/// the paste stays text.
+/// the paste stays text; `None` when the file that crosses the limit is not a video.
 pub fn oversized_video(text: &str, windows: bool) -> Option<String> {
     let pasted = text.trim();
     for files in [vec![normalize_pasted_filepath(pasted, windows)], parse_pasted_filepaths(pasted, windows)] {
@@ -244,9 +242,9 @@ pub fn oversized_video(text: &str, windows: bool) -> Option<String> {
             .collect();
         let Some(sizes) = sizes.filter(|_| !files.is_empty()) else { continue };
         let mut total = 0;
-        let over = files.iter().zip(&sizes).find(|(file, size)| {
+        let over = files.iter().zip(&sizes).find(|(_, size)| {
             total += **size;
-            total > MAX_LOCAL_ATTACHMENT_BYTES || (video_mime(file).is_some() && **size > MAX_LOCAL_VIDEO_BYTES)
+            total > MAX_LOCAL_ATTACHMENT_BYTES
         });
         return over.filter(|(file, _)| video_mime(file).is_some()).map(|(file, _)| file.clone());
     }

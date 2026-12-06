@@ -19,6 +19,9 @@
 //     zoom        [{geometry, view, cellPixels, steps}]  fillZoom, actualZoom, then layoutView after each zoomAt or panBy step
 //     protocol    [{configured, tmux, kitty, sixel, resolution}]  resolveImageRenderProtocol("auto", ...)
 //     oversized   [{text}]                         oversizedPastedVideo on this platform
+//     paste       [{text, video}]                  resolvePastedAttachments on this platform, each attachment as {type,
+//                                                  filename, path, video, bytes}: bytes is a data: URI's size, null for
+//                                                  a video kept as its path
 //     prompts     [{state}]                        prunePromptMedia, then the names left
 const root = process.argv[2]
 const model = await import(`${root}/packages/tui/src/component/media/model.ts`)
@@ -92,6 +95,22 @@ const run: Record<string, (value: any) => unknown> = {
       value.resolution,
     ),
   oversized: async (value) => (await attachment.oversizedPastedVideo(value.text, process.platform)) ?? null,
+  paste: async (value) => {
+    const attachments = await attachment.resolvePastedAttachments(value.text, process.platform, value.video)
+    return (
+      attachments?.map((item: any) =>
+        item.type === "text"
+          ? { type: "text", filename: item.filename, path: null, video: false, bytes: null }
+          : {
+              type: "file",
+              filename: item.filename,
+              path: item.path,
+              video: item.uri.startsWith("data:video/") || item.uri.startsWith("file:"),
+              bytes: item.uri.startsWith("data:") ? Buffer.from(item.uri.split(",")[1], "base64").length : null,
+            },
+      ) ?? null
+    )
+  },
   prompts: async (value) => {
     await history.prunePromptMedia(value.state)
     return await names(`${value.state}/prompt-media`)

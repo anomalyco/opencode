@@ -150,7 +150,7 @@ pub fn sendable(entry: &Value, local: bool, server: Option<&str>) -> (Value, Vec
 }
 
 /// `readKeptAttachments`: the bytes of each kept `file://` file with a local path, as `data:` URIs by index; the
-/// files that cannot be read are left out. A restored video may be as large as core accepts.
+/// files that cannot be read within the attachment limit are left out.
 pub fn read_kept(prompt: &Value) -> Vec<(usize, String, String)> {
     use base64::Engine;
     let files = prompt["files"].as_array().cloned().unwrap_or_default();
@@ -160,7 +160,8 @@ pub fn read_kept(prompt: &Value) -> Vec<(usize, String, String)> {
         .filter_map(|(index, file)| {
             let uri = file["uri"].as_str().filter(|uri| uri.starts_with("file:"))?;
             let path = file["path"].as_str().filter(|path| !path.is_empty())?;
-            let info = fs::metadata(path).ok().filter(|info| info.is_file() && info.len() <= 20 * 1024 * 1024)?;
+            let limit = opencode_ui::prompt_input::attach::MAX_LOCAL_ATTACHMENT_BYTES;
+            let info = fs::metadata(path).ok().filter(|info| info.is_file() && info.len() <= limit)?;
             let bytes = fs::read(path).ok().filter(|bytes| bytes.len() as u64 == info.len())?;
             let extension =
                 Path::new(path).extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();

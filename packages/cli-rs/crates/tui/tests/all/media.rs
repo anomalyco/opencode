@@ -1053,30 +1053,39 @@ fn kept_attachments_match_typescript() {
     }
 }
 
-/// A paste of attachable files that a video takes over the limit stays text and names that video, as TypeScript's.
+/// A paste attaches what TypeScript's attaches, and stays text where TypeScript's does, naming the same video as the
+/// one over the shared attachment limit. The files probe that limit: a video near it, two videos near half of it, and a
+/// video beside a few bytes.
 #[test]
-fn oversized_pastes_match_typescript() {
+fn pastes_match_typescript() {
+    use opencode_ui::prompt_input::attach::{self, MAX_LOCAL_ATTACHMENT_BYTES as LIMIT, Resolved};
     if support::ts_root().is_none() {
         return;
     }
     let dir = opencode_util::temp::tempdir().unwrap();
-    let sizes = [
-        ("small.mp4", 1u64 << 20),
-        ("big.mp4", 14 << 20),
-        ("huge.png", 19 << 20),
-        ("a.png", 2 << 20),
-        ("b.MOV", 6 << 20),
+    let files = [
+        ("near.mp4", LIMIT - 1),
+        ("at.mov", LIMIT),
+        ("over.m4v", LIMIT + 1),
+        ("half.mp4", LIMIT / 2),
+        ("half.MOV", LIMIT / 2 + 1),
+        ("less.m4v", LIMIT / 2 - 1),
+        ("few.mp4", 2),
+        ("few.png", 2),
+        ("few.svg", 3),
+        ("few.pdf", 3),
+        ("big.png", LIMIT + 1),
         ("notes.txt", 10),
     ];
-    for (name, size) in sizes {
+    for (name, size) in files {
         std::fs::File::create(dir.path().join(name)).unwrap().set_len(size).unwrap();
     }
     let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    let names: Vec<&str> = files.iter().map(|(name, _)| *name).chain(["missing.mp4"]).collect();
     let mut rng = Rng::new(41);
-    let names = ["small.mp4", "big.mp4", "huge.png", "a.png", "b.MOV", "notes.txt", "missing.mp4"];
-    let pastes: Vec<String> = (0..120)
+    let pastes: Vec<(String, bool)> = (0..60)
         .map(|_| {
-            (0..1 + rng.below(4))
+            let text = (0..1 + rng.below(3))
                 .map(|_| {
                     let file = path(rng.pick(&names));
                     match rng.below(3) {
@@ -1086,15 +1095,46 @@ fn oversized_pastes_match_typescript() {
                     }
                 })
                 .collect::<Vec<_>>()
-                .join(" ")
+                .join(" ");
+            (text, rng.below(3) > 0)
         })
         .collect();
-    let cases: Vec<Value> = pastes.iter().map(|text| json!({ "text": text })).collect();
-    let expected = typescript("oversized", &cases).unwrap();
-    for (text, expected) in pastes.iter().zip(expected) {
-        let actual = opencode_ui::prompt_input::attach::oversized_video(text, cfg!(windows));
-        assert_eq!(json!(actual), expected, "{text}");
+    let cases: Vec<Value> = pastes.iter().map(|(text, video)| json!({ "text": text, "video": video })).collect();
+    let attached = typescript("paste", &cases).unwrap();
+    let oversized = typescript("oversized", &cases).unwrap();
+    let mut seen = [0; 3];
+    for (((text, video), attached), oversized) in pastes.iter().zip(attached).zip(oversized) {
+        let actual = attach::resolve(text, cfg!(windows), *video).map(|items| {
+            let items = items.iter().map(|item| match item {
+                Resolved::Text { filename, .. } => {
+                    json!({ "type": "text", "filename": filename, "path": null, "video": false, "bytes": null })
+                }
+                Resolved::File { uri, filename, path } => {
+                    let bytes = attach::data_uri(uri).unwrap().len() as u64;
+                    let video = uri.starts_with("data:video/");
+                    // A pasted video is read at once, all of it (RM-prompt-video), where TypeScript keeps its path.
+                    if video {
+                        assert_eq!(bytes, std::fs::metadata(path).unwrap().len(), "{text}");
+                    }
+                    let bytes = (!video).then_some(bytes);
+                    json!({ "type": "file", "filename": filename, "path": path, "video": video, "bytes": bytes })
+                }
+            });
+            items.collect::<Vec<_>>()
+        });
+        assert_eq!(json!(actual), attached, "{text} with video {video}");
+        let named = attach::oversized_video(text, cfg!(windows));
+        assert_eq!(json!(named), oversized, "{text}");
+        seen[if named.is_some() {
+            2
+        } else if actual.is_some() {
+            1
+        } else {
+            0
+        }] += 1;
     }
+    // The pastes reach every outcome: text, attached, and text naming a video over the limit.
+    assert!(seen.iter().all(|count| *count > 0), "{seen:?}");
 }
 
 fn file(name: &str, mime: &str, data: &str) -> Value {

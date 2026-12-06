@@ -8,7 +8,8 @@ stash entry back restarts its kept videos' grace period. The palette's `prompt.i
 attachments".
 
 Rust (`crates/ui/src/prompt_input/attach.rs`, `crates/tui/src/prompt/media.rs`): the paste already resolves files on
-a worker, so it reads the video there, up to the same 13.5 MiB, and attaches it as a `data:` URI with its path; the
+a worker, so it reads the video there, within the same 20 MiB a paste may attach, and attaches it as a `data:` URI
+with its path; the
 label is the same `[Video N]`, history and the stash write the same entries, and the request is the same unless the file
 changes between paste and send. A prompt put back from history or the stash reads its kept videos again on a worker
 then; a file it could not read is left out when the prompt is sent, with TypeScript's warning. A `file://` video
