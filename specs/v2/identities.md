@@ -1,6 +1,6 @@
 # Identities
 
-Status: **Draft.** Not implemented.
+Status: **Draft.** Partly implemented behind the `identities` flag; see [Implementation status](#implementation-status).
 
 ## Overview
 
@@ -49,7 +49,7 @@ A new top-level `identities` map. Each entry has a `type`.
 
 - `issuer` is used to discover the provider's endpoints (`/.well-known/openid-configuration`).
 - `client_id` is a public client registered by IT. `client_secret` is accepted for identity providers that require one, as with MCP's `oauth` block, but is not recommended.
-- `scope` is the default scope. `offline_access` (or the provider's equivalent) lets opencode renew tokens without a new sign-in.
+- `scope` is the default scope, `openid` when unset. `offline_access` (or the provider's equivalent) lets opencode renew tokens without a new sign-in.
 - `token` picks what is sent: `"access"` (default) or `"id"`. Most gateways validate access tokens; some setups validate ID tokens.
 - `callback_port` and `redirect_uri` mean the same as in MCP's `oauth` block.
 
@@ -67,7 +67,7 @@ A new top-level `identities` map. Each entry has a `type`.
 }
 ```
 
-- The command prints either a bare token or JSON with `token` and an optional `expires_at`. Without an expiry, the token is cached for a short default and the command runs again.
+- The command prints either a bare token or JSON with `token` and an optional `expires_at` (ISO 8601 or Unix seconds). Without an expiry, the token is cached for 5 minutes and the command runs again. A token within 30 seconds of its expiry is renewed, as with `oidc`.
 - The command runs on the machine running the opencode server.
 
 ### Using an identity
@@ -107,6 +107,7 @@ When a gateway expects the token somewhere else, `{identity:<id>}` can be used i
 
 - Unlike `{env:...}`, `{identity:...}` is resolved on every request, not when config loads, so renewed tokens are used.
 - An `identity` on an MCP server replaces its own OAuth discovery. A server with neither keeps today's behavior.
+- A provider with an `identity` signs in through the identity's integration and has no integration of its own; a key configured for it is ignored.
 
 ### One identity provider, several audiences
 
@@ -159,6 +160,23 @@ A plugin reads the token through the provider's identity, so it works the same w
 
 - Behind an `identities` flag.
 - First target: Kong with Okta. Then LiteLLM with JWT auth, then Portkey.
+
+## Implementation Status
+
+Implemented behind the `identities` flag:
+
+- The `identities` config with `oidc` and `command` entries, `identity` on providers and remote MCP servers, and `{identity:<id>}` in provider and model `headers`.
+- Each `oidc` identity as an integration with one OAuth method: discovery from `issuer`, PKCE, the loopback callback and the pasted redirect URL, refresh, and the credential in the global store under the identity's ID.
+- Providers and remote MCP servers sending the token as `Authorization: Bearer <token>`, read again on every request, and "Sign in to <name> in /connect." when there is no token. A refresh token the identity provider refuses signs the identity out.
+
+Not yet:
+
+- The per-consumer `{ id, scope }` form of `identity`.
+- Showing `command` identities in `/connect`.
+- The device authorization grant.
+- `{identity:<id>}` in MCP server `headers`.
+- Retrying a provider request once with a renewed token after a 401.
+- Token exchange and trust rules for identities from `/.well-known/opencode` (see below).
 
 ## Open Questions
 
