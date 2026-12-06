@@ -674,6 +674,7 @@ export class RunFooter implements FooterApi {
 
     this.themes.splice(index, 1)
     theme.block.syntax?.destroy()
+    theme.block.commandSyntax?.destroy()
   }
 
   public close(): void {
@@ -926,6 +927,7 @@ export class RunFooter implements FooterApi {
       this.flushing = this.flushing.then(async () => {
         if (this.isClosed) {
           theme.block.syntax?.destroy()
+          theme.block.commandSyntax?.destroy()
           return
         }
         await this.scrollback.setMono(settings.mono)
@@ -1053,6 +1055,7 @@ export class RunFooter implements FooterApi {
         .then(() => {
           if (this.isGone || mono !== this.miniSettings().mono) {
             theme.block.syntax?.destroy()
+            theme.block.commandSyntax?.destroy()
             return
           }
           this.applyTheme(theme)
