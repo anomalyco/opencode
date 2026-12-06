@@ -81,6 +81,7 @@ const FontSetting: Component<{
             placement="bottom-end"
             gutter={6}
             appearance="base"
+            sameWidth
             searchable
             searchPlaceholder={language.t("settings.appearance.font.search")}
             aria-label={language.t(config().title)}

@@ -136,8 +136,6 @@ export function Select<T>(props: SelectProps<T>) {
 
   let trigger: HTMLDivElement | undefined
 
-  let searchInput: HTMLInputElement | undefined
-
   const [search, setSearch] = createSignal("")
 
   const overlayFocus = createOverlayFocus()
@@ -259,11 +257,7 @@ export function Select<T>(props: SelectProps<T>) {
 
         if (others.open === undefined) dispatch({ type: "open.changed", open })
 
-        if (open) {
-          if (local.searchable) requestAnimationFrame(() => searchInput?.focus())
-        } else {
-          setSearch("")
-        }
+        if (!open) setSearch("")
 
         local.onOpenChange?.(open)
       }}
@@ -312,7 +306,10 @@ export function Select<T>(props: SelectProps<T>) {
           <Show when={local.searchable}>
             <div data-slot="select-v2-search">
               <input
-                ref={searchInput}
+                ref={(el) => {
+                  // Focus after the listbox mounts, so the filter field is ready to type in as soon as the menu opens.
+                  if (el) requestAnimationFrame(() => el.focus({ preventScroll: true }))
+                }}
                 type="text"
                 value={search()}
                 placeholder={local.searchPlaceholder}
