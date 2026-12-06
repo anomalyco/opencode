@@ -344,7 +344,7 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
       label,
       /** The name a list row shows next to its item: nothing for the current server or when it is the only one. */
       tag(conn: ServerConnection.Any) {
-        return allServers().length < 2 || current(conn) ? undefined : label(conn)
+        return visibleServers().length < 2 || current(conn) ? undefined : label(conn)
       },
       /** "This computer" beside the current server's name, unless the name already says it. */
       hint(conn: ServerConnection.Any) {

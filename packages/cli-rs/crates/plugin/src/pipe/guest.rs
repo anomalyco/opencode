@@ -201,6 +201,9 @@ pub(crate) fn define(scripts: &Rc<Scripts>, loaded: Rc<Loaded>) -> (Definition, 
                 rects: Cell::new((u64::MAX, 0)),
             });
             register(setup, &guest);
+            if let Some(error) = setup.take_error() {
+                return Err(error);
+            }
             scripts.guests.borrow_mut().insert(loaded.id.clone(), Rc::downgrade(&guest));
             scripts.registered(&loaded.id);
             for (key, request) in loaded.watches.take() {
@@ -1063,11 +1066,11 @@ fn register(setup: &mut Setup<'_>, guest: &Rc<Guest>) {
         });
     }
     for (handler, types) in manifest.events.iter().enumerate() {
-        let (called, kinds) = (Rc::downgrade(guest), types.clone());
+        let (called, kinds) = (Rc::downgrade(guest), crate::EventKinds::named(types));
         let subscription = setup.host().on_event(
-            types,
+            kinds.clone(),
             Rc::new(move |event| {
-                if let Some(called) = called.upgrade().filter(|_| kinds.iter().any(|kind| kind == event.tag())) {
+                if let Some(called) = called.upgrade().filter(|_| kinds.contains(event)) {
                     called.call("on-event", Request::Event { handler, event: Box::new(event.clone()) }, false);
                 }
             }),

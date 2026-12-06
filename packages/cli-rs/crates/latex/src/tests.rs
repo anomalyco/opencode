@@ -176,7 +176,7 @@ fn markdown_math_renders() {
         ("Energy is $E=mc^2$ here.", "Energy is E = mc² here."),
         ("Then \\(\\alpha \\le \\frac{1}{2}\\) holds.", "Then α ≤ 1/2 holds."),
         ("A root $\\sqrt{x+1}$, a sum $\\sum_{i=1}^n i$.", "A root √(x + 1), a sum ∑ⁿᵢ₌₁ i."),
-        ("Broken $\\frac{1}{x$ here.", "Broken \\frac{1}{x here."),
+        ("Broken $\\frac{1}{x$ here.", "Broken $\\frac{1}{x$ here."),
         ("cost \\$5 and $x^2$ now", "cost $5 and x² now"),
         ("Text $x \\$ y$ after", "Text x$y after"),
         ("an $open formula", "an $open formula"),
@@ -215,7 +215,8 @@ fn streaming_inline_math_shows_once_closed() {
         assert!(frame.contains("Energy E = mc² now"), "{frame}");
     }
     assert!(frames[4].contains("and $x^"), "{}", frames[4]);
-    assert!(frames[5].contains("and x^ too"), "{}", frames[5]);
+    // TeX that does not render keeps its delimiters, as in TS.
+    assert!(frames[5].contains("and $x^$ too"), "{}", frames[5]);
 }
 
 fn stream(chunks: &[&str], stop: bool) -> Vec<String> {
@@ -548,4 +549,19 @@ fn sources_layouts_and_nesting_are_bounded() {
         .spawn(move || sources.iter().map(|source| crate::parse::parse(source).is_err()).collect::<Vec<_>>());
     assert_eq!(parsed.unwrap().join().unwrap(), [true; 6]);
     assert_eq!(crate::render(&format!("{}x{}", "{".repeat(255), "}".repeat(255))).unwrap().to_string(), "x");
+}
+
+#[test]
+fn accepts_the_control_space_in_strict_mode() {
+    use crate::parse::{Node, Role};
+    let expected = Node::Row(vec![
+        Node::Symbol { value: "a".into(), role: Some(Role::Ordinary) },
+        Node::Space(1),
+        Node::Symbol { value: "b".into(), role: Some(Role::Ordinary) },
+    ]);
+    assert_eq!(crate::parse::parse(r"a\ b").unwrap(), expected);
+    assert!(crate::parse::parse(r"\forall \varepsilon>0\ \exists K\in\mathbb{N}").is_ok());
+    for whitespace in ["\n", "\t", "\r\n"] {
+        assert_eq!(crate::parse::parse(&format!("a\\{whitespace}b")).unwrap(), expected, "{whitespace:?}");
+    }
 }

@@ -41,8 +41,11 @@ fn settings_table_matches_the_typescript_table() {
         std::process::Command::new("bun").arg("oracle/E.18a-settings.ts").current_dir(&parity).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let expected: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // Rust's own rows, recorded in parity/deviations/Q01-quiet-chrome.md, have no TypeScript counterpart.
+    let rust_only: &[&[&str]] = &[&["session", "footer_cost"], &["session", "context_ring"]];
     let actual: Vec<serde_json::Value> = settings::SETTINGS
         .iter()
+        .filter(|setting| !rust_only.contains(&setting.path))
         .zip(expected.as_array().unwrap().iter().chain(std::iter::repeat(&serde_json::Value::Null)))
         .map(|(setting, expected)| {
             let range = setting.range.map(|range| {
@@ -107,6 +110,22 @@ fn settings_dialog_shows_configured_values_as_typescript() {
     settings::show(&tui, None);
     app.type_text("speed");
     assert_dialog(&app, "E.18a/settings-config", "Scroll speed");
+}
+
+#[test]
+fn a_wheel_step_in_a_dialog_scrolls_by_scroll_speed() {
+    let app = TestApp::new(80, 30);
+    let tui = support::mount_empty(&app, support::component_info(json!({ "scroll": { "speed": 2 } })), None);
+    settings::show(&tui, None);
+    let row = |title: &str| {
+        wait_for(&app, title);
+        app.text().lines().position(|line| line.contains(title)).unwrap() as i32
+    };
+    let before = row("Scrollbar");
+    app.scroll(40, before as u16, true);
+    app.advance(std::time::Duration::from_millis(1));
+    let after = row("Scrollbar");
+    assert_eq!(before - after, 2, "one wheel step did not move two rows:\n{}", app.text());
 }
 
 #[test]

@@ -9,7 +9,7 @@ import { startServer } from "./fixture/server"
 import { OpenCode } from "@opencode/client"
 import { initRepo } from "../../core/test/fixture/git"
 
-it.live("list reads saved inventory even when its checkout is missing, without booting a location", () =>
+it.live("list and refresh read saved inventory even when its checkout is missing, without booting a location", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-worktree-list-")))
     const directory = path.join(tmp.path, "repo")
@@ -29,11 +29,8 @@ it.live("list reads saved inventory even when its checkout is missing, without b
         name: "WorktreeError",
         data: { message: `Worktree directory unavailable: ${directory}` },
       })
-      await expect(api.worktree.refresh({ projectID: session.projectID })).rejects.toMatchObject({
-        _tag: "WorktreeError",
-        name: "WorktreeError",
-        data: { message: `Worktree directory unavailable: ${directory}` },
-      })
+      await api.worktree.refresh({ projectID: session.projectID })
+      expect(await api.worktree.list({ projectID: session.projectID })).toEqual([])
       expect(await api.debug.location.list()).toEqual(loaded)
       const missing = await fetch(`${server.base}/api/worktree?projectID=unknown`, { headers: server.headers })
       expect(missing.status).toBe(404)

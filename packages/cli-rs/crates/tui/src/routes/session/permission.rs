@@ -144,34 +144,48 @@ impl Permission {
 
     pub fn sync(&self, tui: &Tui, changes: &Changes) {
         let inner = &self.0;
+        // The family's info and requests, the asked request's messages, and a request no prompt shows yet.
+        let autoaccept = tui.config().permissions == Permissions::Autoaccept;
+        let content = Touched::SHAPE | Touched::CONTENT;
+        let asked = inner.prompt.borrow().request().map(|request| changes.has(&request.session_id, content));
+        let waiting = || {
+            let family = inner.family.borrow();
+            tui.data.read(|state| family.iter().any(|id| state.permissions(id).is_some_and(|list| !list.is_empty())))
+        };
+        let members = inner.family.borrow().iter().any(|id| changes.has(id, Touched::INFO | Touched::PERMISSIONS));
+        if !(autoaccept || members || changes.all() || asked.unwrap_or_else(waiting)) {
+            return;
+        }
         let (requests, family) = tui.data.read(|state| {
             let family = family(state, &inner.session);
             let requests: Vec<PermissionRequest> =
                 family.iter().flat_map(|id| state.permissions(id).unwrap_or_default()).cloned().collect();
             (requests, family)
         });
-        if changes.all || family.iter().any(|id| changes.session(id)) || *inner.family.borrow() != family {
+        if changes.all() || family.iter().any(|id| changes.has(id, Touched::INFO)) || *inner.family.borrow() != family {
             for id in &family {
                 super::form::quiet(tui, tui.data.permission_sync(id));
             }
             *inner.family.borrow_mut() = family;
         }
-        if tui.config().permissions == Permissions::Autoaccept {
-            // Hide any existing prompt when entering auto-accept mode.
-            if inner.shown() {
-                inner.show(tui, Prompt::Hidden);
-            }
+        let mut requests = requests;
+        if autoaccept {
             inner.auto_approve(tui, &requests);
-            return;
+            requests.retain(is_required);
         }
-        let head = requests.into_iter().next();
+        // The shown request stays until it is answered, so a newer one can't take its place under the cursor.
         let current = inner.prompt.borrow().request().map(|request| request.id.clone());
+        let head = current
+            .as_ref()
+            .and_then(|id| requests.iter().position(|request| &request.id == id))
+            .map(|index| requests.remove(index))
+            .or_else(|| requests.into_iter().next());
         if head.as_ref().map(|request| &request.id) != current.as_ref() {
             inner.ask(tui, head);
             return;
         }
         let refreshed = match (head, &mut *inner.prompt.borrow_mut()) {
-            (Some(head), Prompt::Asking { request, .. }) if changes.any_message(&head.session_id) => {
+            (Some(head), Prompt::Asking { request, .. }) if changes.has(&head.session_id, content) => {
                 *request = head;
                 true
             }
@@ -195,15 +209,17 @@ impl Drop for Permission {
     }
 }
 
-/// Is this call waiting on the session's first permission request? Read from the supplied state so the transcript can
-/// check inside its store read.
+fn is_required(request: &PermissionRequest) -> bool {
+    request.metadata.as_ref().and_then(|meta| meta.get("required")).is_some_and(|value| value == true)
+}
+
+/// Is this call waiting on the session's first prompted permission request? Read from the supplied state so the
+/// transcript can check inside its store read.
 pub fn tool_pending(tui: &Tui, state: &State, session: &SessionID, part: &str) -> bool {
-    if tui.config().permissions == Permissions::Autoaccept {
-        return false;
-    }
+    let autoaccept = tui.config().permissions == Permissions::Autoaccept;
     state
         .permissions(session)
-        .and_then(<[_]>::first)
+        .and_then(|list| list.iter().find(|request| !autoaccept || is_required(request)))
         .and_then(|request| request.source.as_ref())
         .is_some_and(|source| source.r#type == "tool" && source.id == part)
 }
@@ -218,6 +234,9 @@ fn family(state: &State, session: &SessionID) -> Vec<SessionID> {
 impl Inner {
     fn auto_approve(self: &Rc<Self>, tui: &Tui, requests: &[PermissionRequest]) {
         for request in requests {
+            if is_required(request) {
+                continue;
+            }
             if !self.approved.borrow_mut().insert(request.id.clone()) {
                 continue;
             }
@@ -613,7 +632,6 @@ fn reply(
     message: Option<String>,
     failed: Box<dyn FnOnce()>,
 ) {
-    let data = tui.data.clone();
     let input = PermissionReplyInput {
         session_id: request.session_id.clone(),
         request_id: request.id.clone(),
@@ -621,7 +639,7 @@ fn reply(
         message,
     };
     let weak = tui.weak();
-    tui.app.spawn(async move { data.permission_reply(input).await }, move |_, result| {
+    tui.app.spawn(tui.data.permission_reply(input), move |_, result| {
         let Err(error) = result else { return };
         failed();
         if let Some(tui) = weak.upgrade() {
@@ -700,7 +718,12 @@ fn presentation_body(tui: &Tui, theme: &Theme, request: &PermissionRequest, curr
 fn edit_body(tui: &Tui, theme: &Theme, current: &Presentation) -> View {
     let app = &tui.app;
     let syntax = opencode_ui::code::syntax_theme(theme);
-    let scroll = || ScrollBox::new(app).height(Length::percent(100.0));
+    let config = crate::dialogs::scroll_config(&tui.settings.info());
+    let scroll = || {
+        let scroll = ScrollBox::new(app).height(Length::percent(100.0));
+        opencode_ui::scroll::apply(&scroll, config);
+        scroll
+    };
     let column = View::new(app).column().gap(1).grow(1.0).basis(Length::Auto).min_height(0);
     if let Some(diff) = &current.diff {
         let view = match tui.config().info.diffs.as_ref().and_then(|diffs| diffs.view) {

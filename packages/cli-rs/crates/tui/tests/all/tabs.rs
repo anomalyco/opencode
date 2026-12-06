@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use opencode_api::generated::SessionID;
+use opencode_api::generated::{EventKind, SessionID, V2Event};
 use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_plugin::abi::{self, v2};
+use opencode_tui::dialogs::settings;
 use opencode_tui::panel::{Presentation, Target};
 use opencode_tui::{Deps, Route};
 use serde_json::{Value, json};
@@ -61,7 +62,7 @@ impl Tabs {
     /// Waits until the tabs are `ids` and the route is the session `route`, or home.
     fn wait_tabs(&self, ids: &[&str], route: Option<&str>) {
         let route = route.map_or(Route::Home, support::session_route);
-        let found = self.app.wait_until(WAIT, || self.ids() == ids && self.tui.route() == route);
+        let found = self.app.wait_until(WAIT, || self.ids() == ids && *self.tui.route() == route);
         assert!(found, "tabs {:?}, route {:?}", self.ids(), self.tui.route());
     }
 
@@ -79,13 +80,33 @@ impl Tabs {
     }
 
     fn ids(&self) -> Vec<String> {
-        self.tui.tabs.tabs(&self.tui).into_iter().map(|tab| tab.session_id).collect()
+        self.tui.tabs.tabs(&self.tui).iter().map(|tab| tab.session_id.clone()).collect()
+    }
+
+    /// Waits for the work a tab change started to land before a measurement: the tab file it wrote lists `tabs`, the
+    /// storage watch's debounced reload has run, and the reads the tabs prefetch are answered. Their replies are
+    /// output, not idle; counting them would make a measurement depend on when those threads ran.
+    fn settled(&self, tabs: &Value) {
+        self.wait_file("tabs", |file| file["cwd"][cwd()]["tabs"] == *tabs);
+        // The watch debounces a write by 50 ms and nothing says when it reloads, so that time passes here, while the
+        // app's mail is drained.
+        self.app.wait_until(std::time::Duration::from_millis(100), || false);
+        let quiet = self.app.wait_until(WAIT, || {
+            self.app.render();
+            self.memory.in_flight() == 0 && !self.app.needs_frame()
+        });
+        assert!(quiet, "the work the app started did not land");
     }
 }
 
 /// The stored tabs once both sessions are open and their titles have loaded.
 fn both_tabs() -> Value {
     json!([{ "sessionID": "ses_a", "title": "Fix the parser" }, { "sessionID": "ses_b", "title": "Write the docs" }])
+}
+
+/// The stored tabs once the busy session's tab is closed.
+fn only_b() -> Value {
+    json!([{ "sessionID": "ses_b", "title": "Write the docs" }])
 }
 
 fn cwd() -> String {
@@ -100,6 +121,15 @@ fn tabs_open_close_and_persist_in_the_cwd_scope() {
     assert!(screen.lines().next().unwrap().contains("Fix the parser"), "{screen}");
     let file = h.wait_file("tabs", |file| file["cwd"][cwd()]["tabs"] == both_tabs());
     assert_eq!(file["cwd"][cwd()]["unread"], json!({}));
+    // A background tab's rename reaches the strip.
+    h.memory.emit(&json!({
+        "id": "evt_1", "created": 3, "type": "session.renamed",
+        "durable": { "aggregateID": "ses_a", "seq": 1, "version": 1 },
+        "location": { "directory": "/project" },
+        "data": { "sessionID": "ses_a", "title": "Parse it all" },
+    }));
+    let screen = h.wait_for("Parse it all");
+    assert!(screen.lines().next().unwrap().contains("Parse it all"), "{screen}");
 
     h.app.press("ctrl+x");
     h.app.press("w");
@@ -119,7 +149,7 @@ fn deleting_the_open_tab_selects_another_without_a_toast() {
         "location": { "directory": "/project" },
         "data": { "sessionID": "ses_b" },
     }));
-    let moved = h.app.wait_until(WAIT, || h.tui.route() == support::session_route("ses_a"));
+    let moved = h.app.wait_until(WAIT, || *h.tui.route() == support::session_route("ses_a"));
     assert!(moved, "{:?}", h.tui.route());
     assert_eq!(h.ids(), ["ses_a"]);
     assert!(!h.app.text().contains("was deleted"), "{}", h.app.text());
@@ -226,7 +256,7 @@ fn closing_a_session_whose_tab_another_tui_closed_selects_its_former_neighbour()
     };
     let h = support::mount(100, 30, deps);
     h.wait_for("Write the docs");
-    let ids = || h.tui.tabs.tabs(&h.tui).into_iter().map(|tab| tab.session_id).collect::<Vec<_>>();
+    let ids = || h.tui.tabs.tabs(&h.tui).iter().map(|tab| tab.session_id.clone()).collect::<Vec<_>>();
 
     h.tui
         .storage()
@@ -234,10 +264,10 @@ fn closing_a_session_whose_tab_another_tui_closed_selects_its_former_neighbour()
         .update("tabs", &json!({}), |value| *value = serde_json::from_str(&file(&["ses_a", "ses_c"])).unwrap())
         .unwrap();
     assert!(h.app.wait_until(WAIT, || ids() == ["ses_a", "ses_c"]), "{:?}", ids());
-    assert_eq!(h.tui.route(), support::session_route("ses_b"));
+    assert_eq!(*h.tui.route(), support::session_route("ses_b"));
 
     opencode_tui::tabs::close(&h.tui, None);
-    let moved = h.app.wait_until(WAIT, || h.tui.route() == support::session_route("ses_c"));
+    let moved = h.app.wait_until(WAIT, || *h.tui.route() == support::session_route("ses_c"));
     assert!(moved, "{:?}", h.tui.route());
     assert_eq!(ids(), ["ses_a", "ses_c"]);
 }
@@ -280,7 +310,7 @@ fn a_reload_keeps_the_writes_held_behind_the_lock() {
     let lock = opencode_local::lock::acquire(&locks, &file.to_string_lossy(), &Default::default()).unwrap();
     let title = |id: &str| {
         let tabs = h.tui.tabs.tabs(&h.tui);
-        tabs.into_iter().find(|tab| tab.session_id == id).and_then(|tab| tab.title)
+        tabs.iter().find(|tab| tab.session_id == id).and_then(|tab| tab.title.clone())
     };
     h.tui.navigate(support::session_route("ses_b"));
     let titled = h.app.wait_until(WAIT, || title("ses_b").as_deref() == Some("Write the docs"));
@@ -299,15 +329,14 @@ fn a_reload_keeps_the_writes_held_behind_the_lock() {
     h.wait_file("tabs", |file| file["cwd"][cwd()]["tabs"] == both_tabs());
 }
 
-// A burst that overflows the store's signal channel while the UI is busy skips the `session.deleted` in it; the
-// skip resyncs as a reconnect does, and the store saw the deletion, so the tab still closes.
+// A `session.deleted` in a burst of signals the store passes on while the UI is busy still closes its tab.
 #[test]
-fn a_deletion_lost_in_a_signal_overflow_still_closes_its_tab() {
+fn a_deletion_in_a_burst_of_signals_still_closes_its_tab() {
     let h = mount(100, json!({ "animations": false }));
     h.open("ses_b");
     h.tui.navigate(support::session_route("ses_a"));
     h.wait_for("Write the docs");
-    let _listening = opencode_tui::features::events::subscribe(&h.tui, ["filesystem.changed"], |_, _| {});
+    let _listening = opencode_tui::features::events::subscribe(&h.tui, [EventKind::FilesystemChanged], |_, _| {});
     let deleted = json!({
         "id": "evt_deleted", "created": 3, "type": "session.deleted",
         "durable": { "aggregateID": "ses_b", "seq": 1, "version": 1 },
@@ -321,11 +350,11 @@ fn a_deletion_lost_in_a_signal_overflow_still_closes_its_tab() {
         })
     });
     let events: Vec<_> =
-        std::iter::once(deleted).chain(burst).map(|event| serde_json::from_value(event).unwrap()).collect();
+        std::iter::once(deleted).chain(burst).map(|event| serde_json::from_value::<V2Event>(event).unwrap()).collect();
     // The UI thread is busy: nothing drains its queue until it is full.
     let proxy = h.app.proxy();
     while proxy.post(|_| {}) != Err(opentui::app::ProxyError::Full) {}
-    h.tui.data.apply(&events);
+    h.tui.data.apply(events);
     h.wait_tabs(&["ses_a"], Some("ses_a"));
 }
 
@@ -334,15 +363,15 @@ fn a_closed_busy_tab_stops_the_pulse_ticks() {
     let h = mount(100, json!({}));
     h.open("ses_b");
     h.wait_for("Write the docs");
-    // The app at rest, after the startup's one-off timers.
-    h.app.idle(std::time::Duration::from_secs(8));
+    // The app at rest, after the startup's one-off timers, its tab write and the reads it prefetched.
+    h.settled(&both_tabs());
     let rest = h.app.idle(std::time::Duration::from_secs(8));
     let event = json!({
         "id": "evt_1", "created": 10_000, "type": "session.execution.started",
         "durable": { "aggregateID": "ses_a", "seq": 1, "version": 1 },
         "data": { "sessionID": "ses_a" },
     });
-    h.tui.data.apply(&[serde_json::from_value(event).unwrap()]);
+    h.tui.data.apply(vec![serde_json::from_value::<V2Event>(event).unwrap()]);
     h.app.render();
     h.app.advance(std::time::Duration::from_millis(200));
     assert!(h.app.needs_frame(), "a busy tab pulses");
@@ -354,11 +383,13 @@ fn a_closed_busy_tab_stops_the_pulse_ticks() {
         !h.app.needs_frame()
     });
     assert!(still, "a closed tab still ticks");
-    // The same in `App::run`'s loop: once the close's one-off timers have run, a closed tab costs what the app costs
-    // at rest, or a fixture retry's frame.
-    h.app.idle(std::time::Duration::from_secs(8));
+    // The same in `App::run`'s loop: once the close's one-off timers have run and its writes and reads have landed,
+    // a closed tab costs what the app costs at rest. A pulse wakes the loop every 50 ms (about 160 times in 8 s); a
+    // reply that lands late costs a frame or two, so the window is bounded well under a pulse, not at an exact count.
+    h.settled(&only_b());
     let closed = h.app.idle(std::time::Duration::from_secs(8));
-    assert!(closed.frames <= 1 && closed.wakeups <= rest.wakeups + closed.frames, "{closed:?}, at rest {rest:?}");
+    assert!(closed.frames <= 4, "{closed:?}, at rest {rest:?}");
+    assert!(closed.wakeups <= rest.wakeups + closed.frames, "{closed:?}, at rest {rest:?}");
 }
 
 #[test]
@@ -369,7 +400,7 @@ fn a_busy_tab_paints_on_its_own_and_stops_when_idle() {
             "durable": { "aggregateID": "ses_a", "seq": seq, "version": 1 },
             "data": { "sessionID": "ses_a" },
         });
-        serde_json::from_value(event).unwrap()
+        serde_json::from_value::<V2Event>(event).unwrap()
     };
     let vertical = json!({ "tabs": { "layout": "vertical" } });
     for (name, config, compact, busy) in [
@@ -393,7 +424,7 @@ fn a_busy_tab_paints_on_its_own_and_stops_when_idle() {
         // The app's other timers, which wake `App::run`'s loop without a frame.
         let rest = h.app.idle(std::time::Duration::from_secs(8));
         h.app.advance(std::time::Duration::from_millis(30));
-        h.tui.data.apply(&[execution("started", 1)]);
+        h.tui.data.apply(vec![execution("started", 1)]);
         if compact && busy > 0 {
             // The change lands before the spinner first paints, so only that paint can ask for the next step.
             assert!(h.app.wait_until(WAIT, || h.tui.tabs.status(&h.tui, "ses_a").busy), "{name}: not busy");
@@ -428,19 +459,26 @@ fn a_busy_tab_paints_on_its_own_and_stops_when_idle() {
             h.app.advance(opencode_ui::motion::SPINNER_INTERVAL * 5);
             assert_eq!(glyph(), Some((first + 5) % frames.len()), "{name}: a late frame");
             if name.contains("rail") {
-                h.app.resize(60, 30);
+                // Only the setting switches the rail and the strip; each starts its spinner again when shown.
+                let layout = |layout: &'static str| {
+                    settings::update(&h.tui, move |draft| {
+                        settings::set_path(draft, &["tabs", "layout"], json!(layout))
+                    });
+                    assert!(h.app.wait_until(WAIT, || (h.tui.frame.rail_width(&h.tui) > 0) == (layout == "vertical")));
+                };
+                layout("horizontal");
                 h.app.render();
                 h.app.advance(opencode_ui::motion::SPINNER_INTERVAL * 3);
                 assert_eq!(glyph(), Some(3), "{name}: the strip");
-                h.app.resize(120, 30);
+                layout("vertical");
                 assert_eq!(glyph(), Some(0), "{name}: the rail shown again");
-                h.app.resize(60, 30);
+                layout("horizontal");
                 assert_eq!(glyph(), Some(0), "{name}: the strip shown again");
-                h.app.resize(120, 30);
+                layout("vertical");
             }
         }
         h.app.resize(60, 30);
-        h.tui.data.apply(&[execution("succeeded", 2)]);
+        h.tui.data.apply(vec![execution("succeeded", 2)]);
         frames(&h);
         assert!(frames(&h).len() <= 1, "{name}: idle again");
         let again = h.app.idle(std::time::Duration::from_secs(8));
@@ -649,4 +687,127 @@ fn a_reload_keeps_the_rail_width_a_drag_committed() {
         h.tui.frame.rail_width(&h.tui) == 50
     });
     assert!(applied, "another client's width did not apply: rail {}", h.tui.frame.rail_width(&h.tui));
+}
+
+#[test]
+fn a_terminal_too_narrow_for_the_session_keeps_the_compact_rail() {
+    let h = mount(120, json!({ "tabs": { "layout": "vertical" } }));
+    h.open("ses_b");
+    h.app.resize(60, 30);
+    assert_eq!(h.tui.frame.rail_width(&h.tui), 5, "the tabs turned into the strip");
+}
+#[test]
+fn compact_rail_tooltip_hides_while_dragging_and_on_leave() {
+    let h = mount(120, json!({ "tabs": { "layout": "vertical" } }));
+    h.open("ses_b");
+    h.wait_for("Write the docs");
+    h.app.drag((41, 10), (3, 10));
+    assert!(h.app.wait_until(WAIT, || h.tui.frame.rail_width(&h.tui) == 5), "no compact rail");
+    h.app.render();
+
+    // Hovering a compact tab shows its title beside the rail.
+    h.app.hover(2, 3);
+    assert!(h.app.render().text().contains("Fix the parser"), "tooltip missing on hover:\n{}", h.app.text());
+
+    // Pressing to drag hides the tooltip until release.
+    h.app.mouse(opentui::input::MouseEventKind::Down(opentui::input::MouseButton::Left), 2, 3);
+    assert!(!h.app.render().text().contains("Fix the parser"), "tooltip stayed during press:\n{}", h.app.text());
+    h.app.mouse(opentui::input::MouseEventKind::Up(opentui::input::MouseButton::Left), 2, 3);
+    assert!(h.app.render().text().contains("Fix the parser"), "tooltip did not return on release:\n{}", h.app.text());
+
+    // Leaving the rail (including moving onto the tooltip's own cells) hides the tooltip.
+    h.app.hover(10, 3);
+    assert!(!h.app.render().text().contains("Fix the parser"), "tooltip stayed after leave:\n{}", h.app.text());
+}
+
+#[test]
+fn compact_rail_tooltip_follows_scroll() {
+    let h = mount(120, json!({ "tabs": { "layout": "vertical" } }));
+    h.open("ses_b");
+    h.wait_for("Write the docs");
+    h.app.drag((41, 10), (3, 10));
+    assert!(h.app.wait_until(WAIT, || h.tui.frame.rail_width(&h.tui) == 5), "no compact rail");
+    h.app.resize(120, 7);
+    h.app.render();
+
+    h.app.hover(2, 3);
+    assert!(
+        h.app.render().text().lines().nth(3).is_some_and(|line| line.contains("Fix the parser")),
+        "tooltip missing on hover:\n{}",
+        h.app.text()
+    );
+
+    // One step puts the gap under the pointer; a second puts the next tab under it.
+    h.app.mouse(opentui::input::MouseEventKind::ScrollDown, 2, 3);
+    assert!(
+        h.app.render().text().lines().nth(3).is_some_and(|line| !line.contains("Fix the parser")),
+        "tooltip stayed over the gap:\n{}",
+        h.app.text()
+    );
+    h.app.mouse(opentui::input::MouseEventKind::ScrollDown, 2, 3);
+    assert!(
+        h.app.render().text().lines().nth(3).is_some_and(|line| line.contains("Write the docs")),
+        "tooltip did not move to the next tab:\n{}",
+        h.app.text()
+    );
+
+    // Scrolling past the active tab's clamp keeps the tooltip on the tab still under the pointer.
+    h.app.mouse(opentui::input::MouseEventKind::ScrollDown, 2, 3);
+    assert!(
+        h.app.render().text().lines().nth(3).is_some_and(|line| line.contains("Write the docs")),
+        "tooltip left the tab when scroll clamped:\n{}",
+        h.app.text()
+    );
+}
+
+#[test]
+fn vertical_rail_scrolls_only_on_overflow() {
+    let memory = Memory::new(routes());
+    let config = support::config(support::decode(r#"{ "animations": false, "tabs": { "layout": "vertical" } }"#));
+    let h = support::mount(120, 30, Deps { config, ..support::deps(Arc::new(memory.clone())) });
+    // Settled once no task is alive, a frame has drawn what the last ones handed over, and none is wanted. The memory
+    // server's in-flight count is not enough: it drops when the client takes a response, before the store's task hands
+    // the read to this thread, so a session's messages could land after the capture and want a frame of their own.
+    let tasks = h.app.runtime().metrics();
+    let settle = |height: u16| {
+        h.app.resize(120, height);
+        assert!(h.app.wait_until(WAIT, || {
+            if tasks.num_alive_tasks() != 0 {
+                return false;
+            }
+            h.app.render();
+            tasks.num_alive_tasks() == 0 && !h.app.needs_frame()
+        }));
+    };
+    h.wait_for("Fix the parser");
+    h.tui.navigate(support::session_route("ses_b"));
+    h.wait_for("Write the docs");
+
+    // Two tabs fit at height 8 wide (1 + 2*3 + 1) and height 9 compact (2 + 2*2 + 3).
+    for (compact, fit, short, marker) in [(false, 8, 6, "+ New session"), (true, 9, 7, "+")] {
+        if compact {
+            h.tui.navigate(support::session_route("ses_b"));
+            settle(30);
+            h.app.drag((41, 4), (3, 4));
+            assert!(h.app.wait_until(WAIT, || h.tui.frame.rail_width(&h.tui) == 5), "no compact rail");
+        }
+        let y = if compact { 3 } else { 1 };
+        for height in [30, fit] {
+            settle(height);
+            h.app.hover(2, y);
+            let before = h.app.render().text();
+            h.app.scroll(2, y, true);
+            assert!(!h.app.needs_frame() && h.app.render().text() == before, "compact={compact} height={height}");
+        }
+        h.tui.navigate(support::session_route("ses_a"));
+        settle(short);
+        assert!(!h.app.render().text().lines().nth(5).unwrap().trim_start().starts_with(marker));
+        h.app.scroll(2, 3, true);
+        h.app.scroll(2, 3, true);
+        let bottom = h.app.render().text();
+        assert!(bottom.lines().nth(5).unwrap().trim_start().starts_with(marker), "{bottom}");
+        assert!(!compact || bottom.lines().nth(1).unwrap().trim_start().starts_with('⌕'), "{bottom}");
+        h.app.scroll(2, 3, true);
+        assert!(!h.app.needs_frame() && h.app.render().text() == bottom, "compact={compact}: scrolled past end");
+    }
 }

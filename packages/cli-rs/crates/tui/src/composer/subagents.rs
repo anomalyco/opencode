@@ -2,11 +2,10 @@
 
 use opencode_api::generated::{SessionInfo, SessionInterruptInput};
 use opencode_store::SessionStatus;
-use opentui::prelude::Container;
 use regex::Regex;
 use std::sync::LazyLock;
 
-use super::{Inner, Label, RowState, Tab, clamp_offset, empty, row, window};
+use super::{Inner, Page, Row, RowState, Tab, clamp_offset, window};
 
 use crate::prelude::*;
 
@@ -80,7 +79,7 @@ pub(super) fn update(inner: &Rc<Inner>, tui: &Tui) {
         .data
         .read(|state| {
             let sessions = state.sessions();
-            let jobs = state.jobs(&state.root(&inner.session));
+            let jobs = state.jobs(&SessionID::from(state.root(&inner.session)));
             family(&sessions, &inner.session)
                 .into_iter()
                 .map(|(session, prefix)| Entry {
@@ -155,16 +154,17 @@ pub(super) fn commands(inner: &Rc<Inner>) -> Vec<TuiCommand> {
                 state.entries.get(state.selected).cloned()
             };
             let Some(entry) = entry else { return };
-            let data = tui.data.clone();
+            let client = tui.data.client().clone();
+            let cancels: Vec<_> = entry.jobs.iter().map(|job| tui.data.job_cancel(job)).collect();
             tui.app.runtime().spawn(async move {
                 if entry.running {
                     let input = SessionInterruptInput { session_id: entry.session, resume: None };
-                    if let Err(error) = data.client().session_interrupt(&input).await {
+                    if let Err(error) = client.session_interrupt(&input).await {
                         log::warn!("failed to interrupt the subagent: {error}");
                     }
                 }
-                for job in entry.jobs {
-                    if let Err(error) = data.job_cancel(&job).await {
+                for cancel in cancels {
+                    if let Err(error) = cancel.await {
                         log::warn!("failed to cancel the subagent's job: {error}");
                     }
                 }
@@ -173,56 +173,57 @@ pub(super) fn commands(inner: &Rc<Inner>) -> Vec<TuiCommand> {
     ]
 }
 
-pub(super) fn draw(inner: &Rc<Inner>, tui: &Tui, theme: &Theme) -> Vec<(String, String)> {
+pub(super) fn hover(inner: &Rc<Inner>, tui: &Tui, slot: usize) {
+    let changed = {
+        let mut state = inner.subagents.borrow_mut();
+        let range = window(&state.entries, state.offset);
+        let index = range.start + slot;
+        index < range.end && std::mem::replace(&mut state.selected, index) != index
+    };
+    if changed {
+        inner.redraw_later(tui);
+    }
+}
+
+pub(super) fn click(inner: &Rc<Inner>, tui: &Tui, slot: usize) {
+    let id = {
+        let mut state = inner.subagents.borrow_mut();
+        let range = window(&state.entries, state.offset);
+        let index = range.start + slot;
+        if index >= range.end {
+            return;
+        }
+        state.selected = index;
+        state.entries[index].session.clone()
+    };
+    tui.app.defer(bind!(tui, |tui, _| tui.navigate(Route::Session { id })));
+}
+
+pub(super) fn page(inner: &Rc<Inner>, tui: &Tui) -> Page {
     let filter = tui.composer.active.get();
     let (entries, selected, offset) = {
         let state = inner.subagents.borrow();
         (state.entries.clone(), state.selected, state.offset)
     };
-    if entries.is_empty() {
-        let label = if filter { "active" } else { "inactive" };
-        inner.body.add(&empty(tui, theme, format!(" No {label} subagents")));
-    }
-    for index in window(&entries, offset) {
-        let entry = &entries[index];
-        let state = if index == selected {
-            RowState::Focused
-        } else if entry.current {
-            RowState::Selected
-        } else {
-            RowState::Base
-        };
-        let hover = {
-            bind!(inner, |inner| {
-                let Some(tui) = inner.tui.upgrade() else { return };
-                if std::mem::replace(&mut inner.subagents.borrow_mut().selected, index) != index {
-                    inner.redraw_later(&tui);
-                }
-            })
-        };
-        let click = {
-            let id = entry.session.clone();
-            bind!(inner, |inner| {
-                let Some(tui) = inner.tui.upgrade() else { return };
-                inner.subagents.borrow_mut().selected = index;
-                let id = id.clone();
-                tui.app.defer(bind!(tui, |tui, _| tui.navigate(Route::Session { id })));
-            })
-        };
-        inner.body.add(&row(
-            tui,
-            theme,
-            state,
-            Label {
+    let empty = entries.is_empty().then(|| format!(" No {} subagents", if filter { "active" } else { "inactive" }));
+    let rows = window(&entries, offset)
+        .map(|index| {
+            let entry = &entries[index];
+            let state = if index == selected {
+                RowState::Focused
+            } else if entry.current {
+                RowState::Selected
+            } else {
+                RowState::Base
+            };
+            Row {
+                state,
                 text: format!("{}{}: {}", entry.prefix, entry.agent, entry.title),
                 status: entry.running.then(|| "Running".to_owned()),
-                truncate: false,
-                gap: 0,
-            },
-            hover,
-            click,
-        ));
-    }
+                clickable: true,
+            }
+        })
+        .collect();
     let mut hints = Vec::new();
     if entries.get(selected).is_some_and(Entry::active) {
         hints.push(("interrupt".to_owned(), tui.keymap.shortcut("composer.subagent.interrupt").unwrap_or_default()));
@@ -231,7 +232,7 @@ pub(super) fn draw(inner: &Rc<Inner>, tui: &Tui, theme: &Theme) -> Vec<(String, 
         format!("show {}", if filter { "inactive" } else { "active" }),
         tui.keymap.shortcut("composer.subagent.toggle-activity").unwrap_or_default(),
     ));
-    hints
+    Page { empty, rows, hints }
 }
 
 fn entry(session: &SessionInfo, prefix: String, current: &SessionID, status: SessionStatus) -> Entry {

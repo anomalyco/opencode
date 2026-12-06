@@ -12,7 +12,7 @@ use opencode_tui::{Deps, Route};
 use opentui::input::{MouseButton, MouseEventKind};
 use serde_json::{Value, json};
 
-use crate::plugin_pipe::{Pipe, config, copy, open};
+use crate::plugin_pipe::{Pipe, config, copy, open, save, still};
 use crate::support;
 
 const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../plugin/examples/pipe");
@@ -588,7 +588,7 @@ fn a_route_draws_a_bordered_box_and_a_scroll_with_its_data() {
     pipe.retired();
     assert_eq!(pipe.status(PROBE), Some(Status::Active));
     let screen = pipe.harness.app.text();
-    assert_eq!(pipe.harness.tui.route(), Route::Plugin { id: PROBE.to_owned(), name: "page".to_owned() });
+    assert_eq!(*pipe.harness.tui.route(), Route::Plugin { id: PROBE.to_owned(), name: "page".to_owned() });
     assert!(screen.contains("╭─Page") && screen.contains("data n=3"), "{screen}");
     assert!(screen.contains("line 4") && !screen.contains("line 9"), "{screen}");
     let (x, y) = pipe.harness.find("line 2");
@@ -740,9 +740,11 @@ fn a_page_whose_commands_have_no_id_draws_and_settles() {
     let (pipe, log) = probe(config);
     let tui = &pipe.harness.tui;
     tui.keymap.dispatch("v2probe.inline", None);
-    pipe.retired();
+    // A settle's last turns send the page's mount and input, and the pushes after them, with no ping after them: the
+    // baseline waits for a round that crosses nothing else (flakes-z: what the JS host wrote after an answer crossed
+    // during a 400 ms sleep).
+    pipe.quiet();
     let quiet = opencode_plugin::pipe::crossed();
-    std::thread::sleep(Duration::from_millis(400));
     for _ in 0..5 {
         pipe.harness.app.advance(Duration::from_millis(16));
     }
@@ -758,17 +760,37 @@ fn a_page_whose_commands_have_no_id_draws_and_settles() {
 fn a_page_that_names_its_commands_anew_each_mount_settles() {
     let Some(config) = config() else { return };
     let (pipe, _log) = probe(config);
-    pipe.harness.tui.keymap.dispatch("v2probe.churn", None);
+    let (app, tui) = (&pipe.harness.app, &pipe.harness.tui);
+    tui.keymap.dispatch("v2probe.churn", None);
     pipe.retired();
+    // Each registration reload mounts the page again, and its next mount names its next command anew. Keep the host and
+    // the app's frames in step until neither a tree nor that name changes and nothing waits: a loaded machine reaches
+    // that in more frames, not in more seconds (flakes-q: one more mount crossed past a 400 ms sleep).
+    let churn = || {
+        tui.keymap
+            .commands()
+            .iter()
+            .filter_map(|command| command.id.strip_prefix("v2probe.churn-")?.parse::<u32>().ok())
+            .max()
+    };
+    let mut settled = (opencode_plugin::pipe::crossed().trees, churn());
+    for _ in 0..200 {
+        app.advance(Duration::from_millis(16));
+        pipe.settle();
+        let now = opencode_plugin::pipe::crossed();
+        if (now.trees, churn()) == settled && pipe.scripts().idle() {
+            break;
+        }
+        settled = (now.trees, churn());
+    }
     let quiet = opencode_plugin::pipe::crossed();
-    std::thread::sleep(Duration::from_millis(400));
     for _ in 0..5 {
-        pipe.harness.app.advance(Duration::from_millis(16));
+        app.advance(Duration::from_millis(16));
     }
     let after = opencode_plugin::pipe::crossed();
     assert_eq!((after.received, after.trees), (quiet.received, quiet.trees), "the page did not settle");
     assert_eq!(pipe.status(PROBE), Some(Status::Active));
-    assert!(pipe.harness.app.text().contains("churn page"), "{}", pipe.harness.app.text());
+    assert!(app.text().contains("churn page"), "{}", app.text());
 }
 
 #[test]
@@ -815,7 +837,7 @@ fn a_session_panel_stays_open_across_a_reload() {
     let pipe = crate::plugin_pipe::open_on(&[("v2probe", Some(options))], config, (120, 30), Vec::new(), server);
     pipe.active(PROBE);
     pipe.harness.tui.navigate(Route::Session { id: opencode_api::generated::SessionID("ses_a".into()) });
-    pipe.until("the session shows", || matches!(pipe.harness.tui.route(), Route::Session { .. }));
+    pipe.until("the session shows", || matches!(&*pipe.harness.tui.route(), Route::Session { .. }));
     pipe.settle();
     pipe.harness.tui.keymap.dispatch("v2probe.panel", None);
     assert_eq!(logged(&pipe, &log, 1), [json!({ "opened": true })]);
@@ -835,7 +857,7 @@ fn a_session_panel_toggles_focuses_and_closes_itself() {
     let pipe = crate::plugin_pipe::open_on(&[("v2probe", Some(options))], config, (120, 30), Vec::new(), server);
     pipe.active(PROBE);
     pipe.harness.tui.navigate(Route::Session { id: opencode_api::generated::SessionID("ses_a".into()) });
-    pipe.until("the session shows", || matches!(pipe.harness.tui.route(), Route::Session { .. }));
+    pipe.until("the session shows", || matches!(&*pipe.harness.tui.route(), Route::Session { .. }));
     pipe.settle();
     pipe.harness.tui.keymap.dispatch("v2probe.panel", None);
     assert_eq!(logged(&pipe, &log, 1), [json!({ "opened": true })]);
@@ -936,6 +958,27 @@ fn a_stalled_js_host_holds_keys_no_longer_than_the_limit() {
     assert_eq!(logged(&pipe, &log, 3).len(), 3);
     pipe.settle();
     assert_eq!(harness.text(), "%ab%c%x");
+}
+
+// Expected (the key hold's bound): the JS host's entry for the command that stalls it is not its answer, even when it
+// comes after the limit; the keys typed while that handler still runs are not held again. Held, the messages a CI run
+// can apply between the limit and the next key are applied there, in the order they came.
+#[test]
+fn a_stalled_js_hosts_entry_holds_the_keys_after_it_no_more() {
+    let Some(config) = config() else { return };
+    let (pipe, _log) = probe(config);
+    let harness = &pipe.harness;
+    harness.tui.keymap.dispatch("v2probe.arm", Some("stall"));
+    pipe.settle();
+    pipe.scripts().hold_answers(true);
+    harness.app.type_text("%ab");
+    pipe.until("the JS host entered the command", || pipe.scripts().held_types().iter().any(|kind| kind == "entered"));
+    harness.app.advance(Duration::from_millis(51));
+    assert_eq!(harness.text(), "%ab");
+    pipe.scripts().hold_answers(false);
+    harness.app.type_text("%c");
+    harness.app.advance(Duration::from_millis(1));
+    assert_eq!(harness.text(), "%ab%c", "the entry of a stalled command held the keys after it");
 }
 
 #[test]
@@ -1169,7 +1212,7 @@ fn a_late_rejection_of_a_reloaded_plugin_fails_nothing() {
     let file = pipe.root.path().join("config/plugins/v2probe/tui.tsx");
     let source = std::fs::read_to_string(&file).unwrap();
     let before = generation(&pipe);
-    std::fs::write(&file, format!("{source}\n// reloaded\n")).unwrap();
+    save(&file, format!("{source}\n// reloaded\n"));
     opencode_tui::plugins::host::reconcile(tui);
     // The new build loads and takes over; the old activation's late rejection comes as it ends.
     reloaded(&pipe, before);
@@ -1268,7 +1311,7 @@ fn a_save_after_approval_runs_nothing_unapproved() {
     });
     let file = dir.join("tui.tsx");
     let source = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, source.replace("const MODULE = true", "const MODULE = \"saved\"")).unwrap();
+    save(&file, source.replace("const MODULE = true", "const MODULE = \"saved\""));
     pipe.settle();
     opencode_tui::plugins::host::reconcile(tui);
     pipe.settle();
@@ -1291,7 +1334,7 @@ fn a_save_before_the_approved_copy_runs_nothing() {
     assert_eq!(crate::plugin_pipe::decide(&pipe.harness, &target, &shown, Decision::Approved), Ok(true));
     let file = dir.join("tui.tsx");
     let source = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, source.replace("const MODULE = true", "const MODULE = \"saved\"")).unwrap();
+    save(&file, source.replace("const MODULE = true", "const MODULE = \"saved\""));
     pipe.scripts().pause_stages(false);
     pipe.harness.wait("the saved build is held", || {
         pipe.settle();
@@ -1934,4 +1977,30 @@ fn keys_typed_as_a_dialog_opens_go_to_its_field() {
     let screen = pipe.harness.app.text();
     assert!(screen.contains("Plain dialog"), "{screen}");
     assert!(!pipe.scripts().holds_input(), "the keys wait for a dialog with nothing to focus");
+}
+
+#[test]
+fn keys_typed_as_a_dialog_opens_wait_for_the_focus_its_first_tree_asks_for() {
+    let Some(config) = config() else { return };
+    let (pipe, log) = probe(config);
+    let (app, scripts) = (&pipe.harness.app, pipe.scripts());
+    let held = |kind: &str| scripts.held_types().iter().any(|held| held == kind);
+    // The JS host sends the focus the dialog's field asks for after the dialog's first tree, in a message of its own,
+    // which a loaded machine reads a turn later (flakes-z). Its messages are held, not its trees: the tree comes alone.
+    scripts.hold_answers(true);
+    app.press("f2");
+    app.type_text("ab");
+    pipe.until("the command answered", || held("done"));
+    while scripts.held_types().first().is_some_and(|kind| kind != "done") {
+        scripts.release_one();
+    }
+    scripts.release_one();
+    pipe.until("the dialog's first tree came, and its focus after it", || held("effects"));
+    // A frame adopts the tree, and the turn after runs what waited for it.
+    still(app);
+    still(app);
+    assert!(scripts.holds_input(), "the keys went on with the dialog's first tree, before its field had the focus");
+    scripts.hold_answers(false);
+    let ahead = || calls(&log).into_iter().filter_map(|call| call.get("ahead").cloned()).collect::<Vec<_>>();
+    pipe.until("the field heard the keys", || ahead().last() == Some(&json!("ab")));
 }

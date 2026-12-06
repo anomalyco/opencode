@@ -136,7 +136,7 @@ fn a_session_moves_to_a_worktree() {
     let moved = setup.wait_request("POST", "/api/session/ses_a/move");
     assert_eq!(moved, vec![(String::new(), json!({ "directory": "/project-spike" }))]);
     assert!(!setup.tui.dialogs.is_open());
-    assert_eq!(setup.tui.route(), support::session_route("ses_a"));
+    assert_eq!(*setup.tui.route(), support::session_route("ses_a"));
 }
 
 #[test]
@@ -146,10 +146,86 @@ fn picking_a_worktree_goes_home_there() {
     setup.open_worktrees();
     setup.app.press("down");
     setup.app.press("return");
-    let home = setup.app.wait_until(WAIT, || setup.tui.route() == Route::Home);
+    let home = setup.app.wait_until(WAIT, || *setup.tui.route() == Route::Home);
     assert!(home, "{:?}", setup.tui.route());
     setup.wait_for("/project-spike");
     assert!(setup.requests("POST", "/api/session/ses_a/move").is_empty());
+}
+
+#[test]
+fn switching_home_between_worktrees_loads_the_branch_of_each() {
+    let alpha = "/tmp/wt-alpha";
+    let beta = "/tmp/wt-beta";
+    let fake = Fake::new(move |seen| {
+        let dir = {
+            let value = seen.param("location[directory]");
+            if value.is_empty() { DIRECTORY.to_owned() } else { value }
+        };
+        let project = json!({ "id": "project", "directory": DIRECTORY, "canonical": DIRECTORY });
+        match (seen.method.as_str(), seen.path.as_str()) {
+            ("GET", "/api/location") => (200, json!({ "directory": dir, "project": project })),
+            ("GET", "/api/vcs") => {
+                let branch = dir.rsplit('/').next().unwrap_or("main").trim_start_matches("wt-");
+                (
+                    200,
+                    json!({
+                        "location": { "directory": dir, "project": project },
+                        "data": { "branch": { "current": branch, "default": "main" } },
+                    }),
+                )
+            }
+            ("GET", "/api/worktree") => (
+                200,
+                json!([
+                    { "directory": DIRECTORY },
+                    { "directory": alpha, "strategy": "git" },
+                    { "directory": beta, "strategy": "git" },
+                ]),
+            ),
+            ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
+            ("POST", "/api/worktree/refresh") => (204, Value::Null),
+            _ => support::base(seen, &dir),
+        }
+    });
+    let seen = fake.log();
+    let deps = Deps {
+        directory: DIRECTORY.into(),
+        route: Route::Home,
+        config: support::config(support::decode(r#"{ "animations": false }"#)),
+        ..support::deps(Arc::new(fake))
+    };
+    let h = support::mount(120, 30, deps);
+    opencode_tui::features::overlays::connection_changed(
+        &h.tui,
+        &opencode_api::events::State { status: opencode_api::events::Status::Connected, attempt: 0, error: None },
+    );
+    h.wait_for("/project");
+
+    let select = |filter: &str, other: &str| {
+        h.app.type_text("/worktrees");
+        h.app.press("return");
+        h.wait("worktrees listed", || {
+            let text = h.app.text();
+            text.contains(alpha) && text.contains(beta)
+        });
+        h.app.type_text(filter);
+        h.wait("filtered worktrees", || !h.app.text().contains(other));
+        h.app.press("return");
+    };
+
+    select("alpha", beta);
+    h.wait_for(&format!("{alpha}:alpha"));
+    select("beta", alpha);
+    let screen = h.wait_for(&format!("{beta}:beta"));
+    assert!(screen.contains(&format!("{beta}:beta")), "{screen}");
+    let vcs_dirs: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|req| req.path == "/api/vcs")
+        .map(|req| req.param("location[directory]"))
+        .collect();
+    assert!(vcs_dirs.iter().any(|dir| dir == beta), "{vcs_dirs:?}");
 }
 
 #[test]
@@ -195,7 +271,7 @@ fn a_new_worktree_is_staged_on_home_and_created_by_the_first_submit() {
         .map(|(method, path, _, _)| format!("{method} {path}"))
         .collect();
     assert_eq!(order[..3], ["POST /api/worktree", "GET /api/location", "POST /api/session"]);
-    let opened = setup.app.wait_until(WAIT, || setup.tui.route() == support::session_route(&id));
+    let opened = setup.app.wait_until(WAIT, || *setup.tui.route() == support::session_route(&id));
     assert!(opened, "{:?}", setup.tui.route());
 }
 
@@ -209,13 +285,13 @@ fn quick_switch_opens_pinned_sessions_and_deletes_drop_pins() {
     // Slot 1 is the first pin.
     setup.app.press("ctrl+x");
     setup.app.press("1");
-    assert_eq!(setup.tui.route(), support::session_route("ses_b"));
+    assert_eq!(*setup.tui.route(), support::session_route("ses_b"));
     setup.app.press("ctrl+x");
     setup.app.press("2");
-    assert_eq!(setup.tui.route(), support::session_route("ses_a"));
+    assert_eq!(*setup.tui.route(), support::session_route("ses_a"));
     setup.app.press("ctrl+x");
     setup.app.press("3");
-    assert_eq!(setup.tui.route(), support::session_route("ses_a"));
+    assert_eq!(*setup.tui.route(), support::session_route("ses_a"));
 
     let deleted: V2Event = serde_json::from_value(json!({
         "id": "evt_1", "created": 1, "type": "session.deleted",
@@ -223,7 +299,7 @@ fn quick_switch_opens_pinned_sessions_and_deletes_drop_pins() {
         "data": { "sessionID": "ses_b" },
     }))
     .unwrap();
-    setup.tui.data.apply(&[deleted]);
+    setup.tui.data.apply(vec![deleted]);
     let pruned = setup.app.wait_until(WAIT, || setup.pins().contains(r#""ses_a""#) && !setup.pins().contains("ses_b"));
     assert!(pruned, "{}", setup.pins());
 }

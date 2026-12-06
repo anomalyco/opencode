@@ -28,18 +28,17 @@ const catalog = (input: Partial<Extract<ModelsRevealEvent, { type: "catalog.sync
   type: "catalog.synced",
   hasFilter: false,
   inCatalog: true,
-  inConsoleGroup: false,
   sectionReady: false,
   ...input,
 })
 
 describe("settings models reveal", () => {
-  test("a provider nested in a collapsed Console group expands the group before its section exists", () => {
+  test("a listed provider expands before its section exists, then scrolls once the section is ready", () => {
     const waiting = run([target("console-google")])
     expect(waiting.effects).toEqual([{ type: "timeout.start", attempt: 1, timeoutMs: 5_000 }])
 
-    const expanded = run([catalog({ inConsoleGroup: true })], waiting.state)
-    expect(expanded.effects).toEqual([{ type: "section.expand", provider: "console-google", expandConsole: true }])
+    const expanded = run([catalog({})], waiting.state)
+    expect(expanded.effects).toEqual([{ type: "section.expand", provider: "console-google" }])
 
     const scrolling = run([{ type: "section.ready", provider: "console-google" }], expanded.state)
     expect(scrolling.state).toEqual({ status: "scrolling", attempt: 1, provider: "console-google" })
@@ -89,7 +88,7 @@ describe("settings models reveal", () => {
 
   test("a listed section scrolls on the next frame, expanding the provider itself first", () => {
     expect(run([target("anthropic"), catalog({ sectionReady: true })]).effects).toEqual([
-      { type: "section.expand", provider: "anthropic", expandConsole: false },
+      { type: "section.expand", provider: "anthropic" },
       { type: "timeout.cancel" },
       { type: "frame.scroll", attempt: 1, provider: "anthropic" },
     ])

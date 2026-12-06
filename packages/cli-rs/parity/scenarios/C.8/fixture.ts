@@ -6,6 +6,7 @@
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { command, type Side } from "../../cli/client"
+import { defineCli } from "../../cli/run"
 import type { Route } from "../../lib/fake-server"
 
 export const env = { OPENCODE_CHANNEL: "local", OPENCODE_TS_BIN: "/nonexistent/opencode-ts" }
@@ -17,12 +18,12 @@ export async function writeConfig(root: string, config: unknown) {
   await writeFile(path.join(root, configFile), JSON.stringify(config, null, 2) + "\n", { mode: 0o600 })
 }
 
-export async function register(root: string, server: string | undefined) {
-  if (server === undefined) throw new Error("register needs a fake server")
+export async function register(root: string, server: string | undefined, password: string | undefined) {
+  if (server === undefined || password === undefined) throw new Error("register needs the fake server")
   await mkdir(path.join(root, "home/.local/state/opencode"), { recursive: true })
   await writeFile(
     path.join(root, "home/.local/state/opencode/service-local.json"),
-    JSON.stringify({ id: "fake", version: "local", url: server, pid: process.pid, password: "private" }),
+    JSON.stringify({ id: "fake", version: "local", url: server, pid: process.pid, password }),
     { mode: 0o600 },
   )
 }
@@ -36,6 +37,15 @@ export function info(urls: string[]): Route {
 }
 
 export const pairRoute: Route = { method: "POST", path: "/api/pair", json: { code: "PAIRCODE42", expires_in: 600 } }
+
+export const registered = (steps: string[][], routes: Route[]) =>
+  defineCli({
+    args: [],
+    command: script(steps),
+    env,
+    server: { version: false, routes: [info(["http://127.0.0.1:4096"]), ...routes] },
+    setup: register,
+  })
 
 // Several commands in one shell, each followed by its exit code, then the config file, so a case compares what the
 // edits wrote.

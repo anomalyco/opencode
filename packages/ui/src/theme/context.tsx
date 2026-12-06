@@ -12,16 +12,19 @@ import {
   DEFAULT_THEME_ID,
   parseColorScheme,
   selectColorScheme,
+  selectCommittedThemeId,
   selectMode,
   selectThemeId,
   selectThemesLoading,
   transitionTheme,
   type ColorScheme,
+  type ResolvedMode,
   type ThemeEffect,
   type ThemeEvent,
   type ThemeMachineState,
   type ThemeTransition,
 } from "./machine"
+import { getBundledThemeSwatch, resolveThemeSwatch, type ThemeSwatchColors } from "./swatch"
 
 export type { ColorScheme } from "./machine"
 
@@ -33,6 +36,12 @@ const STORAGE_KEYS = {
 } as const
 
 const THEME_STYLE_ID = "oc-theme"
+
+const THEME_TRANSITION_STYLE_ID = "oc-theme-no-transition"
+
+let transitionFrameA: number | undefined
+
+let transitionFrameB: number | undefined
 
 let files: Record<string, () => Promise<{ default: DesktopTheme }>> | undefined
 
@@ -66,6 +75,7 @@ function knownThemes() {
 const names = new Map(
   Object.entries({
     "oc-2": "OpenCode",
+    alabaster: "Alabaster",
     amoled: "AMOLED",
     aura: "Aura",
     ayu: "Ayu",
@@ -75,7 +85,11 @@ const names = new Map(
     "catppuccin-macchiato": "Catppuccin Macchiato",
     cobalt2: "Cobalt2",
     cursor: "Cursor",
+    cyberdream: "Cyberdream",
     dracula: "Dracula",
+    dune: "Dune",
+    eink: "E-Ink",
+    espresso: "Espresso",
     everforest: "Everforest",
     flexoki: "Flexoki",
     github: "GitHub",
@@ -85,6 +99,7 @@ const names = new Map(
     material: "Material",
     matrix: "Matrix",
     mercury: "Mercury",
+    modus: "Modus",
     monokai: "Monokai",
     nightowl: "Night Owl",
     nord: "Nord",
@@ -92,14 +107,19 @@ const names = new Map(
     onedarkpro: "One Dark Pro",
     orng: "Orng",
     "osaka-jade": "Osaka Jade",
+    oxocarbon: "Oxocarbon",
     palenight: "Palenight",
+    poimandres: "Poimandres",
     rosepine: "Rose Pine",
+    sakura: "Sakura",
     shadesofpurple: "Shades of Purple",
     solarized: "Solarized",
     synthwave84: "Synthwave '84",
     tokyonight: "Tokyonight",
     vercel: "Vercel",
     vesper: "Vesper",
+    vscode: "VS Code",
+    witchhazel: "Witch Hazel",
     zenburn: "Zenburn",
   }),
 )
@@ -149,12 +169,35 @@ function getSystemMode(): "light" | "dark" {
   return globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light"
 }
 
-function applyThemeCss(theme: DesktopTheme, themeId: string, mode: "light" | "dark") {
+function resolveRootHex(tokens: Record<string, string>, key: string, fallback: string): string {
+  let current = tokens[key]
+
+  for (let i = 0; i < 6 && current?.startsWith("var(--"); i++) {
+    current = tokens[current.slice(6, -1)]
+  }
+
+  if (current && /^#[0-9a-fA-F]{6,8}$/.test(current)) return current.slice(0, 7)
+
+  return fallback
+}
+
+const themeCssCache = new WeakMap<DesktopTheme, Partial<Record<ResolvedMode, string>>>()
+
+const themeRootBgCache = new WeakMap<DesktopTheme, Partial<Record<ResolvedMode, string>>>()
+
+function getThemeCss(theme: DesktopTheme, mode: ResolvedMode) {
+  const cachedCss = themeCssCache.get(theme)?.[mode]
+  const cachedBg = themeRootBgCache.get(theme)?.[mode]
+
+  if (cachedCss && cachedBg) return { fullCss: cachedCss, rootBg: cachedBg }
+
   const isDark = mode === "dark"
   const variant = isDark ? theme.dark : theme.light
   const tokens = resolveThemeVariant(variant, isDark)
+  const v2Tokens = resolveThemeVariantV2(variant, isDark)
   const css = themeToCss(tokens)
-  const v2 = themeV2ToCss(resolveThemeVariantV2(variant, isDark))
+  const v2 = themeV2ToCss(v2Tokens)
+  const rootBg = resolveRootHex(v2Tokens, "v2-background-bg-deep", isDark ? "#080808" : "#fafafa")
 
   const fullCss = `:root {
   color-scheme: ${mode};
@@ -163,16 +206,64 @@ function applyThemeCss(theme: DesktopTheme, themeId: string, mode: "light" | "da
   ${v2}
 }`
 
+  const cssEntry = themeCssCache.get(theme) ?? {}
+  cssEntry[mode] = fullCss
+  themeCssCache.set(theme, cssEntry)
+
+  const bgEntry = themeRootBgCache.get(theme) ?? {}
+  bgEntry[mode] = rootBg
+  themeRootBgCache.set(theme, bgEntry)
+
+  return { fullCss, rootBg }
+}
+
+function suppressThemeTransitions() {
+  const schedule = globalThis.requestAnimationFrame
+
+  if (!schedule) return
+
+  if (transitionFrameA !== undefined) globalThis.cancelAnimationFrame(transitionFrameA)
+
+  if (transitionFrameB !== undefined) globalThis.cancelAnimationFrame(transitionFrameB)
+  transitionFrameA = undefined
+  transitionFrameB = undefined
+
+  const existing = document.getElementById(THEME_TRANSITION_STYLE_ID)
+
+  if (!existing) {
+    const element = document.createElement("style")
+    element.id = THEME_TRANSITION_STYLE_ID
+    element.textContent = "*, *::before, *::after { transition: none !important; }"
+    document.head.appendChild(element)
+  }
+
+  transitionFrameA = schedule(() => {
+    transitionFrameA = undefined
+    transitionFrameB = schedule(() => {
+      transitionFrameB = undefined
+      document.getElementById(THEME_TRANSITION_STYLE_ID)?.remove()
+    })
+  })
+}
+
+function applyThemeCss(theme: DesktopTheme, themeId: string, mode: ResolvedMode) {
+  const { fullCss, rootBg } = getThemeCss(theme, mode)
+  const prevTheme = document.documentElement.dataset.theme
+  const prevMode = document.documentElement.dataset.colorScheme
+
+  // Suppress CSS transitions for one paint so tinted chrome snaps together instead of trailing 120ms behind.
+  if (prevTheme && (prevTheme !== themeId || prevMode !== mode)) suppressThemeTransitions()
+
   document.getElementById("oc-theme-preload")?.remove()
   ensureThemeStyleElement().textContent = fullCss
   document.documentElement.dataset.theme = themeId
   document.documentElement.dataset.colorScheme = mode
-  document.documentElement.style.backgroundColor = isDark ? "#080808" : "#fafafa"
+  document.documentElement.style.backgroundColor = rootBg
 
-  // Update theme-color meta tag to match light/dark mode
+  // Update theme-color meta tag to match active theme background
   const meta = document.querySelector('meta[name="theme-color"]')
 
-  if (meta) meta.setAttribute("content", isDark ? "#080808" : "#fafafa")
+  if (meta) meta.setAttribute("content", rootBg)
 }
 
 function cacheThemeVariants(theme: DesktopTheme) {
@@ -317,9 +408,21 @@ export const { use: useTheme, provider: ThemeProvider } = createSimpleContext({
     return {
       /** The theme the window shows: a previewed one, the selected one, or the default while that one is not coming. */
       themeId: createMemo(() => selectThemeId(state(), knownThemes())),
+      /** The committed theme ID (never changes during previewTheme). */
+      committedThemeId: createMemo(() => selectCommittedThemeId(state(), knownThemes())),
       colorScheme: createMemo(() => selectColorScheme(state())),
       /** The mode the window shows, a previewed scheme included. */
       mode: createMemo(() => selectMode(state())),
+      swatch: (id: string, targetMode?: ResolvedMode): ThemeSwatchColors | undefined => {
+        const m = targetMode ?? selectMode(state())
+        const bundled = getBundledThemeSwatch(id, m)
+
+        if (bundled) return bundled
+
+        const loaded = state().themes[id]
+
+        return loaded ? resolveThemeSwatch(loaded, m) : undefined
+      },
       // Bundled and registered themes in one list, alphabetical by name.
       ids: () =>
         [...themeIDs(), ...Object.keys(state().themes).filter((id) => !knownThemes().has(id))].toSorted((a, b) =>

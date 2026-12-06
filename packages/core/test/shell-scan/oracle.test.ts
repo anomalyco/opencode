@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { Effect, Exit } from "effect"
 import fs from "fs"
 import os from "os"
@@ -18,25 +18,14 @@ const shells = [
 // machine with all of them to also verify that every fixture still executes somewhere.
 const strict = process.env.SHELL_ORACLE_STRICT === "1"
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-shell-oracle-"))
-const bin = path.join(root, "bin")
-const target = path.join(root, "target")
-const log = path.join(root, "log")
-fs.mkdirSync(bin)
-fs.mkdirSync(target)
-fs.writeFileSync(
-  path.join(bin, "scan_probe"),
-  '#!/bin/sh\nprintf \'%s\\n\' "scan_probe${1:+ $*}" >> "$SCAN_PROBE_LOG"\n',
-  {
-    mode: 0o755,
-  },
-)
-// Dash runs `scan_probe[x y]=1` as the command `scan_probe[x`.
-fs.copyFileSync(path.join(bin, "scan_probe"), path.join(bin, "scan_probe[x"))
-// Zsh treats a trailing parenthesized group after an existing file name as glob qualifiers.
-fs.writeFileSync(path.join(root, "a="), "")
+const state = { tmp: "", root: "", target: "" }
+const observations = new Map<string, string[]>()
 
-afterAll(() => fs.rmSync(root, { recursive: true, force: true }))
+afterAll(() => {
+  if (!state.tmp) return
+  fs.rmSync(state.tmp, { recursive: true, force: true })
+  state.tmp = ""
+})
 
 function shellFlags(executable: string) {
   if (executable.endsWith("/bash")) return ["--noprofile", "--norc"]
@@ -44,19 +33,63 @@ function shellFlags(executable: string) {
   return []
 }
 
-// Runs source in a real shell and returns the lines it logged.
-function observe(executable: string, source: string) {
+function quote(source: string) {
+  return `'${source.replaceAll("'", "'\\''")}'`
+}
+
+function marker(index: number) {
+  return `__OPENCODE_SHELL_ORACLE_${index}__`
+}
+
+// Runs every source in its own subshell of one real shell process and returns each fixture's logged lines.
+async function observeAll(executable: string, index: number, bin: string, sources: readonly string[]) {
+  const script = [
+    ...sources.flatMap((source, i) => {
+      // Zsh only runs zshexit for a process exit. Other fixtures must not see extra trace/debug commands.
+      const epilogue =
+        path.basename(executable) === "zsh" && source.includes("zshexit")
+          ? "; (( $+functions[zshexit] )) && zshexit 2>&1"
+          : ""
+      return [
+        `printf '%s\\n' '${marker(i)}' >> "$SCAN_PROBE_LOG"`,
+        // Eval contains syntax errors; command substitution isolates state and drains background probes.
+        `: "$(eval ${quote(source.startsWith("-") ? ` ${source}` : source)} 2>&1${epilogue})"`,
+      ]
+    }),
+    `printf '%s\\n' '${marker(sources.length)}' >> "$SCAN_PROBE_LOG"`,
+  ].join("\n")
+  const log = path.join(state.tmp, `log-${index}`)
+  const scriptPath = path.join(state.tmp, `batch-${index}.sh`)
   fs.writeFileSync(log, "")
-  Bun.spawnSync([executable, ...shellFlags(executable), "-c", source], {
-    cwd: root,
-    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: root, LC_ALL: "C", SCAN_PROBE_LOG: log },
-    timeout: 2_000,
+  fs.writeFileSync(scriptPath, script)
+  const child = Bun.spawn([executable, ...shellFlags(executable), scriptPath], {
+    cwd: state.root,
+    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: state.root, LC_ALL: "C", SCAN_PROBE_LOG: log },
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "pipe",
+    timeout: 25_000,
   })
-  return fs
-    .readFileSync(log, "utf8")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
+  const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
+  if (exitCode !== 0)
+    throw new Error(`Shell oracle batch failed for ${executable}: ${child.signalCode ?? exitCode}\n${stderr}`)
+
+  const lines = fs.readFileSync(log, "utf8").split("\n")
+  let cursor = 0
+  const batch = sources.map((source, i) => {
+    if (lines[cursor] !== marker(i)) throw new Error(`Missing shell oracle start marker for ${executable}: ${source}`)
+    const end = lines.indexOf(marker(i + 1), cursor + 1)
+    if (end < 0) throw new Error(`Missing shell oracle end marker for ${executable}: ${source}`)
+    const invocations = lines
+      .slice(cursor + 1, end)
+      .map((line) => line.trim())
+      .filter(Boolean)
+    cursor = end
+    return invocations
+  })
+  if (lines.slice(cursor + 1).some(Boolean))
+    throw new Error(`Unexpected trailing shell oracle output for ${executable}`)
+  return batch
 }
 
 // Each dialect must report what its shells run; posix, the default, covers every shell.
@@ -726,6 +759,61 @@ const wrappers: Array<[name: string, wrap: (inner: string) => string]> = [
   ["brace group", (inner) => `{ ${inner}\n}`],
 ]
 
+const directoryTemplates = ["cd >/dev/null TARGET", "cd 2>/dev/null TARGET", "cd $'TARGET'", 'cd "TARGET"']
+
+beforeAll(async () => {
+  if (process.platform === "win32") return
+  state.tmp = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-shell-oracle-"))
+  state.root = path.join(state.tmp, "work")
+  const bin = path.join(state.root, "bin")
+  state.target = path.join(state.root, "target")
+  fs.mkdirSync(state.root)
+  fs.mkdirSync(bin)
+  fs.mkdirSync(state.target)
+  const probeShell = fs.existsSync("/bin/dash") ? "/bin/dash" : "/bin/sh"
+  fs.writeFileSync(
+    path.join(bin, "scan_probe"),
+    `#!${probeShell}\n` + 'printf \'%s\\n\' "scan_probe${1:+ $*}" >> "$SCAN_PROBE_LOG"\n',
+    {
+      mode: 0o755,
+    },
+  )
+  // Dash runs `scan_probe[x y]=1` as the command `scan_probe[x`.
+  fs.copyFileSync(path.join(bin, "scan_probe"), path.join(bin, "scan_probe[x"))
+  // Zsh treats a trailing parenthesized group after an existing file name as glob qualifiers.
+  fs.writeFileSync(path.join(state.root, "a="), "")
+  // Keep the working directory identical to individual runs; per-shell batch files live beside it in state.tmp.
+  fs.writeFileSync(path.join(state.root, "log"), "")
+
+  const observedSources = [
+    ...new Set([
+      ...fixtures,
+      ...nestedFixtures,
+      ...wrappers.flatMap(([, wrap]) => nestedFixtures.map((source) => wrap(source))),
+      ...directoryTemplates.map((template) => `${template.replace("TARGET", state.target)}\npwd >> "$SCAN_PROBE_LOG"`),
+    ]),
+  ]
+  const results = await Promise.allSettled(
+    shells.map(async (executable, index) => {
+      const batch = await observeAll(executable, index, bin, observedSources)
+      return observedSources.map((source, i) => [`${executable}\0${source}`, batch[i]] as const)
+    }),
+  )
+  const failure = results.find((result) => result.status === "rejected")
+  if (failure) throw failure.reason
+  observations.clear()
+  for (const result of results) {
+    if (result.status !== "fulfilled") continue
+    for (const entry of result.value) observations.set(entry[0], entry[1])
+  }
+}, 30_000)
+
+function observe(executable: string, source: string) {
+  const invocations = observations.get(`${executable}\0${source}`)
+  if (!invocations) throw new Error(`Missing shell oracle observation for ${executable}: ${source}`)
+  return invocations
+}
+
 describe.skipIf(process.platform === "win32")("real-shell soundness oracle", () => {
   test("discovers at least bash on PATH", () => {
     expect(shells.some((item) => item.endsWith("/bash"))).toBe(true)
@@ -744,19 +832,17 @@ describe.skipIf(process.platform === "win32")("real-shell soundness oracle", () 
 })
 
 describe.skipIf(process.platform === "win32")("real-shell directory oracle", () => {
-  test.each(["cd >/dev/null TARGET", "cd 2>/dev/null TARGET", "cd $'TARGET'", 'cd "TARGET"'])(
-    "reports the directory a real shell changes to: %s",
-    async (template) => {
-      const source = template.replace("TARGET", target)
-      const targets = [target, fs.realpathSync(target)]
-      const changed = shells.filter((executable) =>
-        targets.includes(observe(executable, `${source}\npwd >> "$SCAN_PROBE_LOG"`).at(-1) ?? ""),
-      )
-      expect(changed.length, `Fixture never changed directory in any real shell: ${source}`).toBeGreaterThan(0)
-      for (const executable of changed) {
-        const parsed = await Effect.runPromiseExit(ShellParse.scan(source, executable, root))
-        if (Exit.isSuccess(parsed)) expect(parsed.value.directories, `${executable} in: ${source}`).toContain(target)
-      }
-    },
-  )
+  test.each(directoryTemplates)("reports the directory a real shell changes to: %s", async (template) => {
+    const source = template.replace("TARGET", state.target)
+    const targets = [state.target, fs.realpathSync(state.target)]
+    const changed = shells.filter((executable) =>
+      targets.includes(observe(executable, `${source}\npwd >> "$SCAN_PROBE_LOG"`).at(-1) ?? ""),
+    )
+    expect(changed.length, `Fixture never changed directory in any real shell: ${source}`).toBeGreaterThan(0)
+    for (const executable of changed) {
+      const parsed = await Effect.runPromiseExit(ShellParse.scan(source, executable, state.root))
+      if (Exit.isSuccess(parsed))
+        expect(parsed.value.directories, `${executable} in: ${source}`).toContain(state.target)
+    }
+  })
 })

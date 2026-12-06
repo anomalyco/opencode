@@ -32,6 +32,26 @@ test("remembers the first startup failure and reports it once no attempt is left
   expect(pool.reap()?.message).toContain("first failure")
 })
 
+test("reports a startup failure while a descendant keeps stderr open", async () => {
+  const pool = contenderPool({ ...defaultEnsureTiming, spawnDelay: 0 })
+  const failed = spawn(
+    `const descendant = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { stdio: ["ignore", "ignore", "inherit"] })
+    console.error("descendant " + descendant.pid)
+    console.error("storage initialization denied")
+    process.exit(17)`,
+  )
+  pool.add(failed)
+  await finished(failed)
+  const descendant = Number(failed.stderr().match(/descendant (\d+)/)?.[1])
+  try {
+    const error = pool.reap()
+    expect(error?.message).toContain("Server process exited with code 17")
+    expect(error?.message).toContain("storage initialization denied")
+  } finally {
+    if (descendant) process.kill(descendant, "SIGKILL")
+  }
+})
+
 test("evicting a replaced owner forgets its failure and restarts the spawn clock", async () => {
   const pool = contenderPool({ ...defaultEnsureTiming, spawnDelay: 60_000 })
   const owner = running()

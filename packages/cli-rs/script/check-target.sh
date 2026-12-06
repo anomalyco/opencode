@@ -72,8 +72,8 @@ case $target in
     *) printf '#!/bin/sh\nexec %s ar "$@"\n' "$zig" > "$tools/ar" ;;
 esac
 # The objects are never linked. zig cc takes the target from -target, so the wrapper drops cc-rs's --target, and the
-# -arch pair Apple's clang takes. C++ (Luau's, with the luau feature) goes through zig c++ the same way: without it
-# cc-rs falls back to the host's GNU c++, which makes ELF objects for Windows and refuses Apple's flags.
+# -arch pair Apple's clang takes. C++ (for any tree-sitter scanner compiled with c++) goes through zig c++ the same way:
+# without it cc-rs falls back to the host's GNU c++, which makes ELF objects for Windows and refuses Apple's flags.
 for tool in cc c++; do
     cat > "$tools/$tool" <<EOF
 #!/bin/sh

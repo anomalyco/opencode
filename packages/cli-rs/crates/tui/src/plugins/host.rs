@@ -5,9 +5,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use opencode_api::generated::{
-    IntegrationInfo, LocationQueryInput, McpServer, ModelInfo, ModelRef, PluginInfo, PluginListInput, PluginSource,
-    PluginState, ProviderID, ProviderInfo, SessionInboxDelivery, UsageLimitsInfo, V2Event, VcsInfo,
+    EventKind, IntegrationInfo, LocationQueryInput, McpServer, ModelInfo, ModelRef, PluginInfo, PluginListInput,
+    PluginSource, PluginState, ProviderID, ProviderInfo, SessionInboxDelivery, UsageLimitsInfo, V2Event, VcsInfo,
 };
+use opencode_api::kinds::EventKinds;
 use opencode_local::cli_config::AttentionSoundName;
 use opencode_local::serial::Serial;
 use opencode_local::storage::Storage;
@@ -21,6 +22,7 @@ use opencode_store::location::{Catalog, Location, LocationData};
 use opencode_ui::dialog::DialogKeymap;
 use opencode_ui::markdown::CodeBlockRenderers;
 
+use crate::dialogs::experiments::EXPERIMENTS;
 use crate::features::attention::focus::When;
 use crate::features::attention::notify::{self, Request, Sound};
 use crate::prelude::*;
@@ -137,18 +139,18 @@ impl Host for Tui {
         let mut options = ToastOptions::new(variant, toast.message.clone());
         options.title = toast.title.clone();
         // Only offer to open a session outside the visible family. Queue plugin toasts behind host failure notices.
-        let Some(session) = toast.session.as_ref().map(|id| SessionID(id.clone())) else {
+        let Some(session) = toast.session.as_deref() else {
             return self.toasts.show_behind_kept(options);
         };
-        let here = match self.route() {
-            Route::Session { id: open } => self.data.read(|state| state.root(&open) == state.root(&session)),
+        let here = match &*self.route() {
+            Route::Session { id: open } => self.data.read(|state| state.root(&open) == state.root(session)),
             _ => false,
         };
         if !here {
             if options.title.is_none() {
-                options.title = self.data.read(|state| state.session(&session).and_then(|info| info.title.clone()));
+                options.title = self.data.read(|state| state.session(session).and_then(|info| info.title.clone()));
             }
-            let route = Route::Session { id: session };
+            let route = Route::Session { id: SessionID::from(session) };
             options = options.action("Open", bind!(self, |tui| tui.navigate(route.clone())));
         }
         self.toasts.show_behind_kept(options);
@@ -206,14 +208,14 @@ impl Host for Tui {
     }
 
     fn pending(&self, target: &str) {
-        #[cfg(luau)]
+        #[cfg(script)]
         if held(self, target)
             .and_then(|(artifact, _)| artifact.ok())
             .as_ref()
-            .is_some_and(opencode_plugin::luau::approves)
+            .is_some_and(opencode_plugin::script::approves)
         {
             let message =
-                "This project wants to run a Luau plugin inside opencode. Run /plugins to approve or decline it.";
+                "This project wants to run a script plugin inside opencode. Run /plugins to approve or decline it.";
             return pending_toast(self, target, message);
         }
         let message =
@@ -248,12 +250,8 @@ impl Host for Tui {
         notify::notify(self, &request);
     }
 
-    fn on_event(&self, types: &[String], run: Rc<dyn Fn(&V2Event)>) -> Option<Disposer> {
-        Some(crate::features::events::subscribe(self, types.iter().cloned(), move |_, event| run(event)))
-    }
-
-    fn slot(&self, parent: &View, path: &str, input: &SlotInput) -> Option<SlotMount> {
-        Some(self.plugins.mount(self, parent, path, input, |_| {}))
+    fn on_event(&self, kinds: EventKinds, run: Rc<dyn Fn(&V2Event)>) -> Option<Disposer> {
+        Some(crate::features::events::subscribe(self, kinds, move |_, event| run(event)))
     }
 
     fn open_route(&self, id: &str, name: &str) {
@@ -265,7 +263,7 @@ impl Host for Tui {
     }
 
     fn remount(&self) {
-        self.navigate(self.route());
+        self.navigate(Route::clone(&self.route()));
         tell_plugins(self);
     }
 
@@ -351,7 +349,7 @@ impl Host for Tui {
         if !crate::tabs::Tabs::enabled(self) {
             return false;
         }
-        let root = |session: &str| self.data.read(|state| state.root(&SessionID(session.to_owned()))).0;
+        let root = |session: &str| self.data.read(|state| state.root(session).to_owned());
         // Apply tab edits in call order.
         let (mut open, mut current) = (self.tabs.open_ids(self), self.tabs.current(self));
         for edit in staged {
@@ -451,10 +449,14 @@ impl Host for Tui {
     }
 
     fn read(&self, f: &mut dyn FnMut(&dyn abi::Read)) {
+        self.read_by(None, f);
+    }
+
+    fn read_by(&self, built_in: Option<&str>, f: &mut dyn FnMut(&dyn abi::Read)) {
         // One store snapshot for every read within `f`, a whole plugin call, which reads again and again: the reads
-        // nest in this one, and a batch another thread applies meanwhile waits until the call returns. Every read is
-        // pure, so nothing writes the store inside it.
-        self.data.read(|_| f(&Reader { tui: self, theme: OnceCell::new() }));
+        // nest in this one, and a batch that arrives meanwhile applies once the call returns. Every read is pure, so
+        // nothing writes the store inside it, apart from the footer's ring image below.
+        self.data.read(|_| f(&Reader { tui: self, theme: OnceCell::new(), built_in }));
     }
 
     fn local_revision(&self) -> Option<u64> {
@@ -514,7 +516,8 @@ impl Host for Tui {
             return;
         }
         // Beside the session it names, or the one on screen, while that session shows.
-        let Route::Session { id: shown } = self.route() else {
+        let route = self.route();
+        let Route::Session { id: shown } = &*route else {
             log::warn!("plugin {id}: its panel {} opens beside a session, and none shows", open.surface);
             return;
         };
@@ -522,7 +525,8 @@ impl Host for Tui {
             log::warn!("plugin {id}: its panel {} names a session that is not on screen", open.surface);
             return;
         }
-        let target = crate::panel::Target { plugin: id.to_owned(), name: open.surface.clone(), session: shown.0 };
+        let target =
+            crate::panel::Target { plugin: id.to_owned(), name: open.surface.clone(), session: shown.0.clone() };
         let presentation =
             if open.fullscreen { crate::panel::Presentation::Fullscreen } else { crate::panel::Presentation::Panel };
         self.panels.open(self, target, presentation);
@@ -577,6 +581,13 @@ impl Host for Tui {
     }
 }
 
+/// Has every mounted claim render again as after a resize.
+pub(crate) fn tell_size(tui: &Tui) {
+    let watchers: Vec<Rc<Push>> = tui.reads.watchers.borrow().iter().filter_map(Weak::upgrade).collect();
+    watchers.iter().for_each(|push| push(&abi::Changed { size: true, ..abi::Changed::default() }));
+    tui.app.request_redraw();
+}
+
 /// Advance the shared local revision before notifying watchers, once per change.
 pub(crate) fn count_local(tui: &Tui) {
     let revision = tui.reads.revision.clone();
@@ -592,21 +603,24 @@ pub fn changed(tui: &Tui, changes: &Changes, sync: impl FnOnce(Option<&abi::Chan
     }
     // Refilled with each change batch, so a batch like the one before costs no allocation.
     let mut changed = tui.reads.batch.take();
-    changed.all = changes.all;
-    let sessions = changes.session.iter().chain(&changes.status).chain(changes.selected.keys()).chain(&changes.jobs);
-    refill(&mut changed.sessions, sessions, |into, id| assign(into, &id.0));
-    refill(&mut changed.lists, &changes.messages, |into, id| assign(into, &id.0));
-    let messages = changes.message.iter().flat_map(|(session, ids)| ids.iter().map(move |id| (session, id)));
-    refill(&mut changed.messages, messages, |(into_session, into_id), (session, id)| {
-        assign(into_session, &session.0);
-        assign(into_id, &id.0);
-    });
-    refill(&mut changed.locations, &changes.locations, |into, location| {
-        assign(&mut into.directory, &location.directory);
-        match &location.workspace_id {
-            Some(workspace) => assign(into.workspace.get_or_insert_default(), workspace),
-            None => into.workspace = None,
-        }
+    changed.all = changes.all();
+    tui.data.read(|state| {
+        let sessions = [Touched::INFO, Touched::STATUS, Touched::SELECTED, Touched::JOBS]
+            .into_iter()
+            .flat_map(|bits| changes.sessions_with(state, bits));
+        refill(&mut changed.sessions, sessions, |into, id| assign(into, &id.0));
+        refill(&mut changed.lists, changes.sessions_with(state, Touched::SHAPE), |into, id| assign(into, &id.0));
+        refill(&mut changed.messages, changes.changed_messages(state), |(into_session, into_id), (session, id)| {
+            assign(into_session, &session.0);
+            assign(into_id, id);
+        });
+        refill(&mut changed.locations, changes.locations(state), |into, location| {
+            assign(&mut into.directory, &location.directory);
+            match &location.workspace_id {
+                Some(workspace) => assign(into.workspace.get_or_insert_default(), workspace),
+                None => into.workspace = None,
+            }
+        });
     });
     (changed.local, changed.size, changed.woken) = (false, false, false);
     sync(Some(&changed));
@@ -790,6 +804,8 @@ impl Reads {
 struct Reader<'a> {
     tui: &'a Tui,
     theme: OnceCell<Theme>,
+    /// The built-in plugin whose call reads, in process; `None` for any other plugin.
+    built_in: Option<&'a str>,
 }
 
 impl Reader<'_> {
@@ -880,7 +896,7 @@ impl abi::Read for Reader<'_> {
         self.session(id, |state, id| state.pending(id).to_vec())
     }
 
-    fn models(&self, location: Option<&abi::LocationRef>) -> Option<Vec<ModelInfo>> {
+    fn models(&self, location: Option<&abi::LocationRef>) -> Option<Arc<[ModelInfo]>> {
         self.catalog(location, Catalog::Model, |data| data.model.clone())
     }
 
@@ -897,8 +913,8 @@ impl abi::Read for Reader<'_> {
         self.tui.local.usage().flatten()
     }
 
-    fn providers(&self) -> Option<Vec<ProviderInfo>> {
-        self.catalog(None, Catalog::Provider, |data| data.provider.clone())
+    fn providers(&self, location: Option<&abi::LocationRef>) -> Option<Arc<[ProviderInfo]>> {
+        self.catalog(location, Catalog::Provider, |data| data.provider.clone())
     }
 
     fn info(&self) -> abi::Info {
@@ -914,11 +930,11 @@ impl abi::Read for Reader<'_> {
         }
     }
 
-    fn mcp_servers(&self, location: Option<&abi::LocationRef>) -> Option<Vec<McpServer>> {
+    fn mcp_servers(&self, location: Option<&abi::LocationRef>) -> Option<Arc<[McpServer]>> {
         self.catalog(location, Catalog::McpServer, |data| data.mcp_server.clone())
     }
 
-    fn integrations(&self, location: Option<&abi::LocationRef>) -> Option<Vec<IntegrationInfo>> {
+    fn integrations(&self, location: Option<&abi::LocationRef>) -> Option<Arc<[IntegrationInfo]>> {
         self.catalog(location, Catalog::Integration, |data| data.integration.clone())
     }
 
@@ -927,10 +943,10 @@ impl abi::Read for Reader<'_> {
     }
 
     fn route(&self) -> abi::Route {
-        match self.tui.route() {
+        match &*self.tui.route() {
             Route::Home => abi::Route::Home,
-            Route::Session { id } => abi::Route::Session { id: id.0 },
-            Route::Plugin { id, name } => abi::Route::Plugin { id, name },
+            Route::Session { id } => abi::Route::Session { id: id.0.clone() },
+            Route::Plugin { id, name } => abi::Route::Plugin { id: id.clone(), name: name.clone() },
         }
     }
 
@@ -962,7 +978,7 @@ impl abi::Read for Reader<'_> {
         let tabs = &self.tui.tabs;
         let current = tabs.current(self.tui);
         tabs.tabs(self.tui)
-            .into_iter()
+            .iter()
             .map(|tab| {
                 let status = tabs.status(self.tui, &tab.session_id);
                 abi::Tab {
@@ -973,8 +989,8 @@ impl abi::Read for Reader<'_> {
                         crate::tabs::model::Unread::Activity => abi::Unread::Activity,
                         crate::tabs::model::Unread::Error => abi::Unread::Error,
                     }),
-                    session_id: tab.session_id,
-                    title: tab.title,
+                    session_id: tab.session_id.clone(),
+                    title: tab.title.clone(),
                 }
             })
             .collect()
@@ -1039,6 +1055,34 @@ impl abi::Read for Reader<'_> {
     }
 
     fn setting(&self, name: &str) -> Option<Value> {
+        // The experiments read as `experimental.<id>`, so the built-in footer follows `quiet-chrome`; no plugin sets them.
+        let experiment =
+            name.strip_prefix("experimental.").filter(|id| EXPERIMENTS.iter().any(|known| known.id == *id));
+        if let Some(id) = experiment {
+            return Some(Value::Bool(self.tui.settings.experiment(id)));
+        }
+        // The setting that shows the session's cost in the quiet footer. A constant, so the event-name scan
+        // (`api-types/tests/event_names.rs`) does not read the comparison as an event.
+        const FOOTER_COST: &str = "session.footer_cost";
+        if name == FOOTER_COST {
+            return Some(Value::Bool(crate::frame::session_cost(self.tui)));
+        }
+        // How the footer draws its context ring, resolved to what this terminal can show; a constant for the same scan.
+        const CONTEXT_RING: &str = "session.context_ring";
+        if name == CONTEXT_RING {
+            return Some(crate::frame::ring::context_ring(self.tui));
+        }
+        // The id of the ring's image at a percent in a colour, `session.context_ring.image.<percent>.<#rrggbbaa>`,
+        // which the host sends to the terminal for its Unicode placeholder. Only the built-in footer gets it: the read
+        // sends image data, which no other plugin may make the host do.
+        if let Some(image) = name.strip_prefix("session.context_ring.image.") {
+            if self.built_in != Some(super::prompt_footer::ID) {
+                return None;
+            }
+            let (percent, color) = image.split_once('.')?;
+            let id = crate::frame::ring::image(self.tui, percent.parse().ok()?, abi::Rgba::parse(color)?)?;
+            return Some(Value::from(id));
+        }
         let path = setting_path(name)?;
         let config = self.tui.settings.info().to_value();
         path.iter().try_fold(&config, |value, key| value.get(key)).filter(|value| !value.is_null()).cloned()
@@ -1228,7 +1272,7 @@ pub fn install(tui: &Rc<Tui>) {
     // Notify plugin keymap readers when pending keys, layers, or focus change.
     let keymap = tui.keymap.keymap().on_state(bind!(tui, |tui| local_changed(&tui)));
     tui.layers.borrow_mut().push(keymap);
-    crate::features::events::subscribe(tui, ["plugin.updated", "server.connected"], |tui, event| {
+    crate::features::events::subscribe(tui, [EventKind::PluginUpdated, EventKind::ServerConnected], |tui, event| {
         if matches!(event, V2Event::PluginUpdated(_) | V2Event::ServerConnected(_)) {
             sync_server_plugins(tui);
         }
@@ -1239,8 +1283,7 @@ pub fn install(tui: &Rc<Tui>) {
 
 /// Reads the server plugins again once the default location changed.
 pub fn sync(tui: &Tui) {
-    let default = tui.data.read(|state| state.default_location().clone());
-    if tui.reads.server.borrow().0.as_ref() != Some(&default) {
+    if tui.data.read(|state| tui.reads.server.borrow().0.as_ref() != Some(state.default_location())) {
         sync_server_plugins(tui);
     }
 }
@@ -1337,8 +1380,8 @@ fn set_server_parts(tui: &Rc<Tui>, plugins: &[PluginInfo]) {
     }
 }
 
-/// Report each skipped plugin once per run, grouped by reason: TypeScript plugins, unless a library or a Luau plugin is
-/// among them, which a build without its carrier skips.
+/// Report each skipped plugin once per run, grouped by reason: TypeScript plugins, unless a library or a script plugin
+/// is among them, which a build without its carrier skips.
 fn tell_skipped(tui: &Tui) {
     if !tui.plugins.heard_server.get() || tui.plugins.loader.borrow().is_none() {
         return;
@@ -1348,8 +1391,8 @@ fn tell_skipped(tui: &Tui) {
     for entry in tui.plugins.entries() {
         let Status::Skipped(reason) = &entry.status else { continue };
         let starting = reason == opencode_plugin::loader::STARTING;
-        #[cfg(luau)]
-        let starting = starting || reason == opencode_plugin::luau::STARTING;
+        #[cfg(script)]
+        let starting = starting || reason == opencode_plugin::script::STARTING;
         if !entry.key.starts_with("target:") || starting || !told.insert(entry.key) {
             continue;
         }
@@ -1364,8 +1407,13 @@ fn tell_skipped(tui: &Tui) {
         return;
     }
     let lines: Vec<String> = reasons.iter().map(|(reason, names)| format!("{}: {reason}.", names.join(", "))).collect();
-    let other =
-        [opencode_plugin::SKIPPED_NATIVE, opencode_plugin::SKIPPED_NO_LUAU, opencode_plugin::SKIPPED_NO_PLUGINS];
+    let other = [
+        opencode_plugin::SKIPPED_NATIVE,
+        opencode_plugin::SKIPPED_NO_LUAU,
+        opencode_plugin::SKIPPED_NO_SCRIPT,
+        opencode_plugin::SKIPPED_SCRIPT_OFF,
+        opencode_plugin::SKIPPED_NO_PLUGINS,
+    ];
     let kind = match reasons.iter().any(|(reason, _)| other.contains(&reason.as_str())) {
         true => "",
         false => "TypeScript ",
@@ -1430,9 +1478,7 @@ fn server_name(plugin: &PluginInfo) -> String {
     match &plugin.source {
         PluginSource::Package(package) => package.target.clone(),
         PluginSource::Local(local) => local.path.clone(),
-        PluginSource::Builtin(source) => source.r#type.clone(),
-        PluginSource::Sdk(source) => source.r#type.clone(),
-        PluginSource::Unknown(value) => value.get("type").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        source => source.tag().to_owned(),
     }
 }
 
@@ -1503,11 +1549,11 @@ pub fn external_with(tui: &Rc<Tui>, external: External, scripts: Option<JsHost>)
         true => (loader.without_plugins(), None),
         false => (loader, scripts),
     };
-    #[cfg(luau)]
-    let loader = match opencode_plugin::luau::enabled() && !off {
+    #[cfg(script)]
+    let loader = match opencode_plugin::script::enabled() && !off {
         true => {
             let proxy = tui.app.proxy();
-            loader.with_luau(move || {
+            loader.with_script(move || {
                 let _ = proxy.send(PluginsChanged);
             })
         }
@@ -1688,12 +1734,15 @@ fn identity(dir: &std::path::Path) -> Option<u64> {
 pub fn add(tui: &Rc<Tui>, plugin: Definition) {
     tui.plugins.add(plugin);
     tui.plugins.activate(&host(tui));
-    tui.navigate(tui.route());
+    tui.navigate(Route::clone(&tui.route()));
     tell_plugins(tui);
 }
 
-pub fn slot(tui: &Tui, parent: &View, path: &str, input: &SlotInput, content: impl FnOnce(&View)) -> SlotMount {
-    tui.plugins.mount(tui, parent, path, input, content)
+/// Mounts slot `path` after the other children of `parent`.
+pub fn slot(tui: &Tui, parent: &impl Container, path: &str, input: &SlotInput) -> SlotMount {
+    let slot = tui.plugins.mount(tui, path, input);
+    parent.add(&slot);
+    slot
 }
 
 pub fn route(tui: &Tui, id: &str, name: &str) -> Option<RouteMount> {
@@ -1716,11 +1765,14 @@ pub fn markdown(tui: &Tui) -> opentui::widget::Markdown {
 }
 
 pub fn markdown_with(tui: &Tui, renderers: &CodeBlockRenderers) -> opentui::widget::Markdown {
-    let page = tui.page();
+    markdown_in(tui, &tui.page(), renderers)
+}
+
+pub fn markdown_in(tui: &Tui, theme: &Theme, renderers: &CodeBlockRenderers) -> opentui::widget::Markdown {
     let conceal = tui.config().info.session.as_ref().and_then(|session| session.markdown)
         != Some(opencode_local::cli_config::Markdown::Source);
-    let syntax = opencode_ui::code::syntax_theme(&page);
-    opencode_ui::markdown::view(&tui.app, &page, &syntax, renderers, conceal, false)
+    let syntax = opencode_ui::code::syntax_theme(theme);
+    opencode_ui::markdown::view(&tui.app, theme, &syntax, renderers, conceal, false)
 }
 
 /// A Code Mode script the session itself runs (the prompt footer's and the Scripts tab's count).

@@ -101,10 +101,11 @@ export type DialogState =
       readonly step: "polling" | "waiting"
       readonly retries: number
     }
-  | { readonly status: "code"; readonly attempt: number; readonly tunnel: string }
+  /** `address` is the origin the link and QR code carry: the tunnel's, or the one the user chose. */
+  | { readonly status: "code"; readonly attempt: number; readonly address: string }
   | {
       readonly status: "ready"
-      readonly tunnel: string
+      readonly address: string
       readonly code: string
       readonly url: string
       readonly expiresIn: number
@@ -112,7 +113,7 @@ export type DialogState =
       /** The attempt fetching the next code while this one stays on screen. */
       readonly refreshing: number | undefined
     }
-  | { readonly status: "code-error"; readonly tunnel: string }
+  | { readonly status: "code-error"; readonly address: string }
   | { readonly status: "failed"; readonly reason: "remote" | "tunnel" }
 
 /**
@@ -124,6 +125,11 @@ export type PairingState = {
   readonly issued: number
   /** Whether the local server is listed. Codes come from it, so they never wait for main. */
   readonly server: boolean
+  /**
+   * The HTTPS address the user chose for pairing, such as Tailscale Serve's, as `opencode pair --url` takes it. While
+   * it is set, the dialog pairs through it and never reads or changes remote access.
+   */
+  readonly address: string | undefined
   readonly remote: RemoteState
   readonly screen: ScreenState
   readonly dialog: DialogState
@@ -168,6 +174,8 @@ export type PairingEvent =
   /** The code request failed or timed out. */
   | { readonly type: "code.failed"; readonly attempt: number }
   | { readonly type: "code.refresh" }
+  /** The user saved the dialog's address field; undefined, from an empty field, returns to remote access. */
+  | { readonly type: "address.saved"; readonly address: string | undefined }
   | { readonly type: "retry" }
   /** The dialog's clock: a code that expired, even while the window slept, is replaced. */
   | { readonly type: "tick"; readonly now: number }
@@ -207,15 +215,18 @@ export type PairingEffect =
   | { readonly type: "abort"; readonly attempt: number }
   | { readonly type: "open-dialog" }
   | { readonly type: "close-dialog" }
+  /** Remembers the chosen address, so the next pairing uses it too. */
+  | { readonly type: "store-address"; readonly address: string | undefined }
 
 export type PairingTransition = { readonly state: PairingState; readonly effects: readonly PairingEffect[] }
 
 const NONE: readonly PairingEffect[] = []
 
-export function createPairingState(): PairingState {
+export function createPairingState(address?: string): PairingState {
   return {
     issued: 0,
     server: false,
+    address,
     remote: { status: "pending" },
     screen: { status: "pending" },
     dialog: { status: "closed" },
@@ -377,13 +388,28 @@ export function transitionPairing(state: PairingState, event: PairingEvent): Pai
     const opened: PairingState = { ...state, dialog: { status: "turning-on" } }
     const effects: readonly PairingEffect[] = [{ type: "open-dialog" }]
 
-    // Every pairing goes through remote access, so opening the dialog tries again after a failure.
-    if (remote.status === "failed") return settle(...change(opened, effects, true, false))
+    // Pairing through remote access tries it again after a failure; a chosen address never touches it.
+    if (remote.status === "failed" && state.address === undefined)
+      return settle(...change(opened, effects, true, false))
 
     return settle(opened, effects)
   }
 
   if (event.type === "dialog.closed") return toDialog(state, NONE, { status: "closed" })
+
+  if (event.type === "address.saved") {
+    if (dialog.status === "closed") return { state, effects: NONE }
+
+    const pairing = dialog.status === "code" || dialog.status === "ready" || dialog.status === "code-error"
+
+    if (pairing && event.address === state.address) return { state, effects: NONE }
+
+    // The dialog starts again from the top, through the new address or through remote access.
+    return settle({ ...state, address: event.address, dialog: { status: "turning-on" } }, [
+      ...abortDialog(dialog),
+      { type: "store-address", address: event.address },
+    ])
+  }
 
   if (event.type === "retry") {
     if (dialog.status !== "failed") return { state, effects: NONE }
@@ -530,7 +556,7 @@ function transitionCode(state: PairingState, event: PairingEvent): PairingTransi
       return { state, effects: NONE }
 
     return {
-      state: { ...state, issued: attempt, dialog: { status: "code", attempt, tunnel: event.tunnel } },
+      state: { ...state, issued: attempt, dialog: { status: "code", attempt, address: event.tunnel } },
       effects: [
         { type: "abort", attempt: event.attempt },
         { type: "fetch-code", attempt, timeoutMs: CODE_TIMEOUT_MS },
@@ -582,7 +608,8 @@ function transitionCode(state: PairingState, event: PairingEvent): PairingTransi
 
     if (!current) return { state, effects: NONE }
 
-    const url = event.type === "code.loaded" ? URL.parse(`/auth/connect/${event.code}`, dialog.tunnel)?.href : undefined
+    const url =
+      event.type === "code.loaded" ? URL.parse(`/auth/connect/${event.code}`, dialog.address)?.href : undefined
 
     return {
       state: {
@@ -591,14 +618,14 @@ function transitionCode(state: PairingState, event: PairingEvent): PairingTransi
           event.type === "code.loaded" && url
             ? {
                 status: "ready",
-                tunnel: dialog.tunnel,
+                address: dialog.address,
                 code: event.code,
                 url,
                 expiresIn: event.expiresIn,
                 loadedAt: event.now,
                 refreshing: undefined,
               }
-            : { status: "code-error", tunnel: dialog.tunnel },
+            : { status: "code-error", address: dialog.address },
       },
       effects: [{ type: "abort", attempt: event.attempt }],
     }
@@ -607,7 +634,7 @@ function transitionCode(state: PairingState, event: PairingEvent): PairingTransi
   if (event.type === "code.refresh") {
     if (dialog.status === "code-error")
       return {
-        state: { ...state, issued: attempt, dialog: { status: "code", attempt, tunnel: dialog.tunnel } },
+        state: { ...state, issued: attempt, dialog: { status: "code", attempt, address: dialog.address } },
         effects: [{ type: "fetch-code", attempt, timeoutMs: CODE_TIMEOUT_MS }],
       }
 
@@ -692,6 +719,9 @@ function settle(state: PairingState, effects: readonly PairingEffect[]): Pairing
     dialog.status === "ready" ||
     dialog.status === "code-error"
   ) {
+    // A chosen address needs only the server.
+    if (state.address !== undefined) return { state, effects }
+
     if (remote.status === "failed") return toDialog(state, effects, { status: "failed", reason: "remote" })
 
     // Main going away or restarting is a suspension: the code needs only the server.
@@ -713,7 +743,18 @@ function settle(state: PairingState, effects: readonly PairingEffect[]): Pairing
     return { state, effects }
   }
 
+  if (state.address !== undefined) return fetchAddressCode(state, effects, state.address)
+
   return setUp(state, effects)
+}
+
+function fetchAddressCode(state: PairingState, effects: readonly PairingEffect[], address: string): PairingTransition {
+  const attempt = state.issued + 1
+
+  return {
+    state: { ...state, issued: attempt, dialog: { status: "code", attempt, address } },
+    effects: [...effects, ...abortDialog(state.dialog), { type: "fetch-code", attempt, timeoutMs: CODE_TIMEOUT_MS }],
+  }
 }
 
 function setUp(state: PairingState, effects: readonly PairingEffect[]): PairingTransition {
@@ -844,7 +885,7 @@ export function viewDialog(dialog: DialogState): DialogView {
     return {
       kind: "ready",
       url: dialog.url,
-      qr: JSON.stringify({ code: dialog.code, urls: [dialog.tunnel] }),
+      qr: JSON.stringify({ code: dialog.code, urls: [dialog.address] }),
       refreshing: dialog.refreshing !== undefined,
     }
 

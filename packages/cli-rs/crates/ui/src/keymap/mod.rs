@@ -13,8 +13,8 @@ use opentui::input::KeyEvent;
 use opentui::keymap::addons::{self, EDIT_COMMANDS, ManagedTextarea, TimedLeader};
 use opentui::keymap::extras::{FormatOptions, format_command_bindings, format_key_sequence};
 use opentui::keymap::{
-    Binding, Command, CommandQuery, Condition, Disposer, Key, KeyResult, Keymap, Layer, Outcome, RunResult, Stroke,
-    Visibility,
+    Binding, Command, CommandQuery, Condition, Disposer, Key, KeyReason, KeyResult, Keymap, Layer, Outcome, RunResult,
+    Stroke, Visibility,
 };
 use opentui::widget::EditorAction;
 use std::cell::{Cell, RefCell};
@@ -349,30 +349,41 @@ pub struct TuiKeymap<T> {
     format: FormatOptions,
     /// The plugins' slash names [`Self::commands`] left out and logged, each `(command, name)`, so each logs once.
     shadowed: RefCell<std::collections::HashSet<(String, String)>>,
+    /// Shortcut labels by command, formatted once per engine revision ([`Self::labels`]).
+    labels: RefCell<Labels>,
+    /// The textarea's edit bindings ([`textarea_layer`]), registered again with new keybinds.
+    textarea: RefCell<Disposer>,
+    options: Options,
     _addons: Vec<Disposer>,
+}
+
+/// Formatted shortcuts of the commands asked for since the engine's `revision` last moved. Registered queries read only
+/// the registered layers, and registering or removing one moves the revision.
+#[derive(Default)]
+struct Labels {
+    revision: u64,
+    /// `None` for a command no layer registers.
+    commands: std::collections::HashMap<String, Option<Shortcuts>>,
+}
+
+struct Shortcuts {
+    /// One per binding.
+    each: Vec<String>,
+    /// Every binding, joined.
+    all: Option<String>,
 }
 
 impl<T: Clone + PartialEq + 'static> TuiKeymap<T> {
     pub fn new(keybinds: Keybinds<T>, options: Options) -> Self {
         let keymap = Keymap::new();
-        let textarea_bindings: Vec<Binding<T>> =
-            EDIT_COMMANDS.iter().flat_map(|(_, name, _)| keybinds.get(name).iter().cloned()).collect();
-        // Preserve the editing commands' registration order.
         let addons = vec![
             addons::comma_bindings(&keymap),
             addons::key_aliases(&keymap, ALIASES),
             addons::base_layout_fallback(&keymap),
             addons::escape_clears_pending_sequence(&keymap, 0),
             addons::backspace_pops_pending_sequence(&keymap, 0),
-            addons::managed_textarea_layer(
-                &keymap,
-                ManagedTextarea {
-                    enabled: options.textarea_enabled,
-                    bindings: textarea_bindings,
-                    run: options.textarea_run,
-                },
-            ),
         ];
+        let textarea = textarea_layer(&keymap, &keybinds, &options);
         let leader_key = keybinds.get("leader").first().map(|binding| binding.key.clone());
         let leader = leader_key
             .clone()
@@ -393,7 +404,10 @@ impl<T: Clone + PartialEq + 'static> TuiKeymap<T> {
             next_mode: Cell::new(0),
             invocation: Rc::new(RefCell::new(None)),
             shadowed: RefCell::default(),
+            labels: RefCell::default(),
             format,
+            textarea: RefCell::new(textarea),
+            options,
             _addons: addons,
         };
         tui.sync_mode();
@@ -409,14 +423,16 @@ impl<T: Clone + PartialEq + 'static> TuiKeymap<T> {
         self.keybinds.borrow().clone()
     }
 
-    /// Takes new keybinds and binds every live layer again with them. The leader and the textarea's edit bindings
-    /// keep the keys they started with, as TS reads those once.
+    /// Takes new keybinds and binds the textarea and every live layer again with them. The leader keeps the key it
+    /// started with, as TS reads it once.
     pub fn set_keybinds(&self, keybinds: Keybinds<T>) {
         *self.keybinds.borrow_mut() = Rc::new(keybinds);
+        // Before the layers, which take a key they share with the textarea.
+        let textarea = textarea_layer(&self.keymap, &self.keybinds(), &self.options);
         let layers: Vec<(u64, KeymapLayer<T>)> =
             self.layers.borrow().iter().map(|registered| (registered.id, registered.layer.clone())).collect();
         // The replaced registrations drop last: a layer's handlers may own disposers of other layers.
-        let mut replaced = Vec::new();
+        let mut replaced = vec![self.textarea.replace(textarea)];
         for (id, layer) in layers {
             let Ok(engine) = self.compile(layer) else { continue };
             let engine = self.keymap.register_layer(engine);
@@ -432,7 +448,13 @@ impl<T: Clone + PartialEq + 'static> TuiKeymap<T> {
     /// Passes a key to the keymap. Skip the focused widget's own handling when the result stops propagation.
     pub fn handle_key(&self, event: &KeyEvent) -> KeyResult {
         self.sync_mode();
-        self.keymap.handle_key(event)
+        let leader = self.leader_active();
+        let result = self.keymap.handle_key(event);
+        // A leader sequence with no reachable command must not type its last key into the focused input.
+        if leader && result.reason == KeyReason::SequenceMiss {
+            return KeyResult { handled: true, prevent_default: true, stop_propagation: true, ..result };
+        }
+        result
     }
 
     /// Runs a reachable command by ID; its handler receives `input`.
@@ -749,23 +771,40 @@ impl<T: Clone + PartialEq + 'static> TuiKeymap<T> {
 
     /// The first shortcut of a registered command, such as `ctrl+x n`.
     pub fn shortcut(&self, id: &str) -> Option<String> {
-        let sequences = self.sequences(id)?;
-        sequences.first().map(|sequence| format_key_sequence(sequence, &self.format))
+        self.labels(id, |shortcuts| shortcuts?.each.first().cloned())
     }
 
     /// Every shortcut of a registered command, joined, such as `ctrl+c, ctrl+d, ctrl+x q`.
     pub fn shortcut_all(&self, id: &str) -> Option<String> {
-        let sequences = self.sequences(id)?;
-        format_command_bindings(sequences.iter().map(Vec::as_slice), &self.format)
+        self.labels(id, |shortcuts| shortcuts?.all.clone())
     }
 
     /// Every shortcut of a registered command, one per binding.
     pub fn shortcuts(&self, id: &str) -> Vec<String> {
-        self.sequences(id)
-            .unwrap_or_default()
-            .iter()
-            .map(|sequence| format_key_sequence(sequence, &self.format))
-            .collect()
+        self.labels(id, |shortcuts| shortcuts.map(|shortcuts| shortcuts.each.clone()).unwrap_or_default())
+    }
+
+    /// Reads `id`'s formatted shortcuts, formatting them only on the first read since the engine's revision moved.
+    fn labels<R>(&self, id: &str, read: impl FnOnce(Option<&Shortcuts>) -> R) -> R {
+        let revision = self.keymap.revision();
+        {
+            let labels = self.labels.borrow();
+            if labels.revision == revision
+                && let Some(shortcuts) = labels.commands.get(id)
+            {
+                return read(shortcuts.as_ref());
+            }
+        }
+        let shortcuts = self.sequences(id).map(|sequences| Shortcuts {
+            each: sequences.iter().map(|sequence| format_key_sequence(sequence, &self.format)).collect(),
+            all: format_command_bindings(sequences.iter().map(Vec::as_slice), &self.format),
+        });
+        let mut labels = self.labels.borrow_mut();
+        if labels.revision != revision {
+            labels.revision = revision;
+            labels.commands.clear();
+        }
+        read(labels.commands.entry(id.to_owned()).or_insert(shortcuts).as_ref())
     }
 
     fn sequences(&self, id: &str) -> Option<Vec<Vec<opentui::keymap::KeySequencePart>>> {
@@ -817,6 +856,22 @@ impl<T: Clone + PartialEq + 'static> TuiKeymap<T> {
     pub fn leader_active(&self) -> bool {
         self.keymap.pending_sequence().first().is_some_and(|part| part.token.as_deref() == Some("leader"))
     }
+}
+
+/// The managed textarea layer with the configured `input.*` keys, in the editing commands' order.
+fn textarea_layer<T: Clone + PartialEq + 'static>(
+    keymap: &Keymap<T>,
+    keybinds: &Keybinds<T>,
+    options: &Options,
+) -> Disposer {
+    addons::managed_textarea_layer(
+        keymap,
+        ManagedTextarea {
+            enabled: options.textarea_enabled.clone(),
+            bindings: EDIT_COMMANDS.iter().flat_map(|(_, name, _)| keybinds.get(name).iter().cloned()).collect(),
+            run: options.textarea_run.clone(),
+        },
+    )
 }
 
 fn current_mode(modes: &[ModeEntry]) -> String {

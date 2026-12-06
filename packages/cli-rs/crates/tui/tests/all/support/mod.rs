@@ -4,6 +4,7 @@
 pub mod heap;
 pub mod ide;
 pub mod model;
+pub mod probe;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -304,6 +305,20 @@ pub fn roots(paths: Paths, channel: &str) -> Option<Roots> {
 }
 
 /// Clear with the dark page background so dialog backdrop blending matches the fixture.
+/// A store the thread of `app` owns, drained in `app`'s turns.
+pub fn store(app: &App, client: Client, options: opencode_store::Options) -> opencode_store::Data {
+    struct Mail;
+    let proxy = app.proxy();
+    let data = opencode_store::Data::new(client, options, app.runtime(), move || match proxy.send(Mail) {
+        Ok(()) => Ok(()),
+        Err(opentui::app::ProxyError::Full) => Err(opencode_store::Unwoken::Busy),
+        Err(opentui::app::ProxyError::Closed) => Err(opencode_store::Unwoken::Gone),
+    });
+    let owner = data.clone();
+    app.on_message(move |_, _: &Mail| owner.drain());
+    data
+}
+
 pub fn dark_app(width: u16, height: u16) -> TestApp {
     let theme =
         opencode_ui::theme::Catalog::default().load("opencode", opencode_ui::theme::ThemeMode::Dark).unwrap().theme;
@@ -639,11 +654,14 @@ fn switch_theme(harness: &impl Mounted, remount: bool) {
     assert!(tui.theme.borrow_mut().set(SWITCHED));
     tui.theme_changed();
     if remount {
-        tui.navigate(tui.route());
+        tui.navigate(Route::clone(&tui.route()));
     }
     harness.app().advance(Duration::from_millis(1));
 }
 
+/// Compares a screen restyled in place with one mounted in the new theme. `ready` must name the state to compare,
+/// including what a mount's last request draws: a dialog closing is not enough while the content behind it loads.
+/// Both screens are waited on together, so neither can drift after its own wait while the other catches up.
 #[track_caller]
 pub fn assert_restyles_in_place<H: Mounted>(open: impl Fn() -> H, prepare: impl Fn(&H), ready: impl Fn(&str) -> bool) {
     let in_place = open();
@@ -652,11 +670,8 @@ pub fn assert_restyles_in_place<H: Mounted>(open: impl Fn() -> H, prepare: impl 
     let mounted = open();
     switch_theme(&mounted, true);
     prepare(&mounted);
-    for harness in [&in_place, &mounted] {
-        let app = harness.app();
-        let shown = app.wait_until(WAIT, || ready(&app.text()));
-        assert!(shown, "the state never showed:\n{}", app.text());
-    }
+    let shown = in_place.app().wait_until(WAIT, || ready(&in_place.app().text()) && ready(&mounted.app().text()));
+    assert!(shown, "the state never showed in place:\n{}\nmounted:\n{}", in_place.app().text(), mounted.app().text());
     let (switched, expected) = (in_place.app().render(), mounted.app().render());
     let differ: Vec<_> = (0..expected.height)
         .flat_map(|y| (0..expected.width).map(move |x| (x, y)))
