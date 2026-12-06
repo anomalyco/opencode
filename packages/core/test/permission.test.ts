@@ -837,6 +837,24 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("rejects a duplicate pending request ID without replacing the original", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const first = yield* service.ask(assertion({ id: Permission.ID.create("per_duplicate") }))
+      expect(first).toEqual({ id: Permission.ID.create("per_duplicate"), effect: "ask" })
+      const duplicate = yield* Effect.flip(service.ask(assertion({ id: Permission.ID.create("per_duplicate") })))
+      expect(duplicate).toMatchObject({
+        _tag: "Permission.AlreadyExistsError",
+        requestID: "per_duplicate",
+      })
+      expect((yield* service.list()).map((request) => request.id)).toEqual([Permission.ID.create("per_duplicate")])
+      expect((yield* service.get(Permission.ID.create("per_duplicate")))?.id).toBe(
+        Permission.ID.create("per_duplicate"),
+      )
+    }),
+  )
+
   it.effect("defects when an asked permission is declined", () =>
     Effect.gen(function* () {
       yield* setup()

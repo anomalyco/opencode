@@ -147,6 +147,8 @@ export const Info = Schema.Struct({
   lastRunAt: DateTimeUtcFromMillis.pipe(optional),
   lastOutcome: Outcome.pipe(optional),
   lastOutput: Schema.String.pipe(optional),
+  /** True while a shell command or code run is in progress on the server that answered. Prompt runs only enqueue. */
+  running: Schema.Boolean.pipe(optional),
   state: Schema.Json.pipe(optional),
   time: Schema.Struct({ created: DateTimeUtcFromMillis, updated: DateTimeUtcFromMillis }),
 }).annotate({ identifier: "Automation.Info" })

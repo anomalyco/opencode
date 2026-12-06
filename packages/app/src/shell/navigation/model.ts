@@ -25,7 +25,7 @@ export const SHOW_COUNTS = ["5", "10", "30", "week", "all"] as const
 export type ShowCount = (typeof SHOW_COUNTS)[number]
 
 /** Inline row buttons, always rendered in this order. */
-export const ROW_ACTIONS = ["archive", "pin", "markRead", "hideUntilReply"] as const
+export const ROW_ACTIONS = ["markRead", "hideUntilReply", "pin", "archive"] as const
 
 export type RowAction = (typeof ROW_ACTIONS)[number]
 

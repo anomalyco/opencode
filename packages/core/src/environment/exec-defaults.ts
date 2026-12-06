@@ -1,5 +1,7 @@
 import { collectStream } from "@opencode/util/process"
-import { Effect, Stream } from "effect"
+import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
+import { Effect, PlatformError, Result, Stream } from "effect"
+import path from "node:path"
 import { ChildProcess } from "effect/process"
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import type { Driver } from "./driver.js"
@@ -122,7 +124,7 @@ export const execDefaults = (spawner: ChildProcessSpawner["Service"]): FilesImpl
         ),
       ),
     write: (path, bytes) =>
-      run(path, `mkdir -p "$(dirname "$1")" && cat > "$1"`, [], bytes).pipe(
+      run(path, `mkdir -p -- "$(dirname -- "$1")" && cat > "$1"`, [], bytes).pipe(
         Effect.flatMap((result) => complete(path, result)),
       ),
     list: (path) => run(path, listScript).pipe(Effect.flatMap((result) => classify(path, result, parseList))),
@@ -134,6 +136,71 @@ export const execDefaults = (spawner: ChildProcessSpawner["Service"]): FilesImpl
       run(path, `cat >> "$1"`, [], bytes).pipe(Effect.flatMap((result) => complete(path, result))),
   }
 }
+
+// Runs the command with fd 1 and fd 2 both on the output file, so the file grows without any output frames crossing
+// the link. Only a failed mkdir or redirection reaches the dedicated stderr pipe.
+const spawnToFileScript = `
+out=$1
+shift
+(umask 077 && command -p mkdir -p -- "$(command -p dirname -- "$out")") || exit 1
+mask=$(umask); umask 077; set -C
+exec >"$out" 2>&1
+set +C; umask "$mask"
+exec "$@"
+`
+
+/**
+ * The `spawnToFile` every driver falls back to: the target's own `sh` writes the merged output straight to the file.
+ * `paths` is the target's path rules, which say whether its process starts detached.
+ */
+export const execSpawnToFile =
+  (spawner: ChildProcessSpawner["Service"], paths: path.PlatformPath): NonNullable<Driver["spawnToFile"]> =>
+  (input) =>
+    Effect.gen(function* () {
+      // The wrapper hands the command to `exec`, which reads a name starting with "-" as an option, so it never runs.
+      if (input.command.startsWith("-"))
+        return yield* PlatformError.badArgument({
+          module: "Environment",
+          method: "spawnToFile",
+          description: `${JSON.stringify(input.command)} is not a command: it starts with "-"`,
+        })
+      const handle = yield* spawner.spawn(
+        ChildProcess.make("sh", ["-c", spawnToFileScript, "sh", input.outputFile, input.command, ...input.args], {
+          cwd: input.cwd,
+          env: input.env,
+          extendEnv: true,
+          stdin: "ignore",
+          stdout: "ignore",
+          detached: paths !== path.win32,
+          forceKillAfter: input.forceKillAfter,
+        }),
+      )
+      return {
+        pid: handle.pid,
+        exit: Effect.gen(function* () {
+          const [exitResult, stderr] = yield* Effect.all(
+            [
+              Effect.result(handle.exitCode),
+              collectStream(handle.stderr, MAX_ERROR_BYTES).pipe(
+                Effect.orElseSucceed(() => ({ buffer: new Uint8Array(0), truncated: false })),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          )
+          if (Result.isFailure(exitResult)) {
+            if (exitResult.failure.cause instanceof CrossSpawnSpawner.KilledBySignal)
+              return { code: null, signal: exitResult.failure.cause.signal }
+            return yield* exitResult.failure
+          }
+          const outputError = utf8.decode(stderr.buffer).trim()
+          return {
+            code: exitResult.success,
+            ...(exitResult.success !== 0 && outputError ? { outputError } : {}),
+          }
+        }),
+        kill: handle.kill,
+      }
+    })
 
 /** `classify` for scripts whose protocol never reports WrongKind. */
 const classifyPlain = <A>(

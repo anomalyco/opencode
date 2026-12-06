@@ -710,10 +710,10 @@ impl Shows for Core {
         &self.claim.host_time
     }
 
-    fn show(&self, key: ImageKey, image: &opentui::native::Image) {
-        self.state.borrow().tree.each_image(&mut |source, view| {
+    fn show(&self, key: ImageKey, image: Option<&opentui::native::Image>) {
+        self.state.borrow().tree.each_image(&mut |source, node| {
             if ImageKey::of(source) == Some(key) {
-                view.image(Some(image.clone()));
+                node.set(image.cloned());
             }
         });
     }

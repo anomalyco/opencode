@@ -97,6 +97,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
         auto: args.permissions.auto(),
         environment: local.then(opencode_store::environment::session_environment),
         no_plugins: args.no_plugins,
+        flags: std::env::var("OPENCODE_FLAGS").ok(),
         ..Args::default()
     };
     let plugins = External { config_dir: paths.config.clone(), cwd: directory.clone() };

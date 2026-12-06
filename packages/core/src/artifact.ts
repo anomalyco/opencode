@@ -18,7 +18,7 @@ import {
 import type { SessionID } from "@opencode/schema/session-id"
 import { Global } from "@opencode/util/global"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
+import { Clock, Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { Bus } from "./bus.js"
 import { Flag } from "./flag.js"
 import { KV } from "./kv.js"
@@ -200,6 +200,18 @@ export const locate = (kv: KV.Interface, id: ID) =>
     }),
   )
 
+// The artifact service is location-scoped while artifact directories are global, so one lock per artifact
+// is shared by every location in this process. It serializes directory swaps so two writes cannot move the
+// same directory out from under each other.
+const writeLocks = new Map<ID, Semaphore.Semaphore>()
+const lockFor = (id: ID) => {
+  const current = writeLocks.get(id)
+  if (current) return current
+  const created = Semaphore.makeUnsafe(1)
+  writeLocks.set(id, created)
+  return created
+}
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -226,10 +238,16 @@ const layer = Layer.effect(
       prompt:
         "Artifacts are served as HTML by this OpenCode server. Only people who can reach this server can open them.",
       create: (input) =>
-        replaceDirectoryFiles(itemDir(input.id), input.files).pipe(Effect.as({ url: viewURL(input.id) })),
-      read: (id) => readDirectoryFiles(itemDir(id)),
-      update: (id, input) => replaceDirectoryFiles(itemDir(id), input.files).pipe(Effect.as({ url: viewURL(id) })),
-      delete: (id) => Effect.promise(() => fs.rm(itemDir(id), { recursive: true, force: true })),
+        lockFor(input.id).withPermit(
+          replaceDirectoryFiles(itemDir(input.id), input.files).pipe(Effect.as({ url: viewURL(input.id) })),
+        ),
+      read: (id) => lockFor(id).withPermit(readDirectoryFiles(itemDir(id))),
+      update: (id, input) =>
+        lockFor(id).withPermit(
+          replaceDirectoryFiles(itemDir(id), input.files).pipe(Effect.as({ url: viewURL(id) })),
+        ),
+      delete: (id) =>
+        lockFor(id).withPermit(Effect.promise(() => fs.rm(itemDir(id), { recursive: true, force: true }))),
     }
 
     const snapshotProviders = (data: Data) =>

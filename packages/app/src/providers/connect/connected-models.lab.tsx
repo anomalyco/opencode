@@ -35,7 +35,7 @@ const workspace: Groups = [
 ]
 
 // The connect dialog's models step around the real picker. Picking only shows a toast here.
-function PickerLab(props: { providerName: string; groups: Groups; workspace?: { prefix: string }; server?: string }) {
+function PickerLab(props: { providerName: string; groups: Groups; server?: string }) {
   const dialog = useDialog()
 
   const open = () =>
@@ -44,7 +44,6 @@ function PickerLab(props: { providerName: string; groups: Groups; workspace?: { 
         <ConnectedModelPicker
           providerName={props.providerName}
           groups={props.groups}
-          workspace={props.workspace}
           server={props.server}
           onSelect={(model) => {
             dialog.close()
@@ -71,14 +70,12 @@ export default {
 /** One provider: no section headers. Type to filter, Enter or click picks. */
 export const SingleProvider = { render: () => <PickerLab providerName="Google" groups={google} /> }
 
-/** A Console workspace: one section per provider, named without the workspace prefix. */
+/** A Console workspace: one section per provider, named as the server sends it. */
 export const ConsoleWorkspace = {
-  render: () => <PickerLab providerName="OpenCode" groups={workspace} workspace={{ prefix: "Acme / " }} />,
+  render: () => <PickerLab providerName="OpenCode" groups={workspace} />,
 }
 
 /** A Console sign-in through a remote server names the server it is stored on. */
 export const ConsoleRemote = {
-  render: () => (
-    <PickerLab providerName="OpenCode" groups={workspace} workspace={{ prefix: "Acme / " }} server="Dev box" />
-  ),
+  render: () => <PickerLab providerName="OpenCode" groups={workspace} server="Dev box" />,
 }

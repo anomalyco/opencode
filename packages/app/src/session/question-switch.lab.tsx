@@ -77,6 +77,7 @@ const composerAnswerRequest = {
         { value: "unread", label: "Files I haven’t reviewed yet" },
         { value: "commented", label: "Files with unresolved comments" },
       ],
+      custom: true,
     },
     {
       key: "empty",
@@ -108,6 +109,70 @@ export const ComposerAnswer = {
       composerPreview={(finish) => (
         <SessionQuestionDockClassic
           request={composerAnswerRequest}
+          composer
+          respond={(action) =>
+            finish(
+              action.type === "reply"
+                ? `Answered locally: ${JSON.stringify(action.answer)}`
+                : "Dismissed the question locally",
+            )
+          }
+        />
+      )}
+    />
+  ),
+}
+
+// A required answer, fixed answers with a minimum, and an optional typed one, as the server checks them.
+const composerChecksRequest = {
+  ...activeQuestionRequest,
+  id: "form_session_checks",
+  fields: [
+    {
+      key: "layout",
+      type: "string",
+      title: "Layout",
+      description: "Which layout should the session use?",
+      required: true,
+      options: [
+        { value: "focused", label: "Focused" },
+        { value: "wide", label: "Wide" },
+      ],
+      custom: true,
+    },
+    {
+      key: "panels",
+      type: "multiselect",
+      title: "Panels",
+      description: "Which panels should stay open?",
+      required: true,
+      minItems: 2,
+      options: [
+        { value: "files", label: "Changed files" },
+        { value: "terminal", label: "Terminal" },
+        { value: "tasks", label: "Background tasks" },
+      ],
+    },
+    {
+      key: "notes",
+      type: "string",
+      title: "Notes",
+      description: "Anything else?",
+    },
+  ],
+} satisfies FormInfo
+
+export const ComposerChecks = {
+  name: "New question UI, required and fixed answers",
+  render: () => (
+    <SessionPreview
+      title="Add the Session review panel"
+      description="opencode · question composer"
+      document={questionPendingDocument}
+      draft="Keep the review panel compact on smaller screens."
+      composerPreview={(finish) => (
+        <SessionQuestionDockClassic
+          request={composerChecksRequest}
           composer
           respond={(action) =>
             finish(

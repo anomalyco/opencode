@@ -644,6 +644,22 @@ const refreshes: ReadonlyArray<{
     },
   },
   {
+    name: "keeps the credential when a refresh ahead of expiry is rejected, and signs out only on the 401",
+    saved: (server) => ({
+      expires: Date.now() + 10_000,
+      metadata: { discovery: { authorizationServer: server.origin, resource: server.url } },
+    }),
+    run: async (server, saved) => {
+      server.state.token = { _tag: "Reject", error: "invalid_grant" }
+      const provider = await saved.provider()
+      expect([await provider.token(), await provider.token()]).toEqual(["a1", "a1"])
+      expect(server.state.tokens).toHaveLength(1)
+      expect((await saved.stored())?.access).toBe("a1")
+      expect(await unauthorized(provider, server.url, undefined, true)).toBeInstanceOf(UnauthorizedError)
+      expect(await saved.stored()).toBeUndefined()
+    },
+  },
+  {
     name: "refreshes the credential it was made with, not one signed in since",
     server: { guarded: true },
     run: async (server, saved) => {
@@ -720,8 +736,8 @@ const refreshes: ReadonlyArray<{
       server.state.token = { _tag: "Unavailable" }
       const failed = failure(await connect(await saved.provider(), server.url))
       expect(failed).toBeInstanceOf(McpClient.ConnectError)
-      expect(failed instanceof McpClient.ConnectError && [failed.answered, failed.message]).toEqual([
-        false,
+      expect(failed instanceof McpClient.ConnectError && [failed.refusal, failed.message]).toEqual([
+        undefined,
         "Could not refresh the OAuth token: HTTP 503 (temporarily_unavailable)",
       ])
       expect((await saved.stored())?.access).toBe("a1")
@@ -748,7 +764,7 @@ const refreshes: ReadonlyArray<{
       closed.stop(true)
       server.state.tokenEndpoint = `${closed.url.origin}/token`
       const failed = failure(await connect(await saved.provider(), server.url))
-      expect(failed instanceof McpClient.ConnectError && failed.answered).toBe(false)
+      expect(failed instanceof McpClient.ConnectError && failed.refusal).toBe(undefined)
       expect((await saved.stored())?.access).toBe("a1")
       server.state.tokenEndpoint = undefined
       expect(Exit.isSuccess(await connect(await saved.provider(), server.url))).toBe(true)

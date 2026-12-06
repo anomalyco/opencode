@@ -115,6 +115,8 @@ export interface Interface {
   ) => Effect.Effect<Info, NotFoundError | DisabledError>
   readonly pause: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError>
   readonly resume: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError>
+  /** Runs an active timer automation once now, leaving its schedule as it was. Event watches can't run now. */
+  readonly runNow: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError | InvalidError>
   readonly remove: (id: ID) => Effect.Effect<void, NotFoundError | DisabledError>
   /** Whether automations are enabled in the config of `directory`. */
   readonly enabled: (directory: string) => Effect.Effect<boolean, FileSystem.DirectoryNotFoundError>
@@ -221,7 +223,7 @@ const optionalTime = (value: number | null) => (value === null ? undefined : Dat
 const deliverySummary = (sessionID: SessionSchema.ID, subagent?: Agent.ID) =>
   `${subagent === undefined ? "Prompted" : "Started subagent"} ${sessionID}`
 
-const toInfo = (row: Row): Info => ({
+const toInfo = (row: Row, running: boolean): Info => ({
   id: row.id,
   name: row.name,
   projectID: row.project_id,
@@ -237,6 +239,7 @@ const toInfo = (row: Row): Info => ({
   lastRunAt: optionalTime(row.last_run_at),
   lastOutcome: row.last_outcome ?? undefined,
   lastOutput: row.last_output ?? undefined,
+  ...(running && { running }),
   state: row.state ?? undefined,
   time: { created: DateTime.makeUnsafe(row.time_created), updated: DateTime.makeUnsafe(row.time_updated) },
 })
@@ -255,6 +258,20 @@ const layer = Layer.effect(
     const scope = yield* Effect.scope
     const doorbell = yield* Latch.make()
     const watches = yield* FiberMap.make<ID>()
+    // Runs in progress in this process, counted because a timer slot can start before the previous command exits.
+    const inflight = new Map<ID, number>()
+    const running = <A, E, R>(id: ID, effect: Effect.Effect<A, E, R>) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => inflight.set(id, (inflight.get(id) ?? 0) + 1)),
+        () => effect,
+        () =>
+          Effect.sync(() => {
+            const left = (inflight.get(id) ?? 1) - 1
+            if (left > 0) inflight.set(id, left)
+            else inflight.delete(id)
+          }),
+      )
+    const info = (row: Row) => toInfo(row, inflight.has(row.id))
 
     /**
      * The agent a run's child Session starts with, if `owner` could start it with the subagent tool: not hidden, not
@@ -389,8 +406,12 @@ const layer = Layer.effect(
     const existing = (sessionID: SessionSchema.ID) =>
       sessions.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
 
-    /** Advance a successful run's cursor or timer. A slow timer skips slots it missed while running. */
-    const advance = (row: Row, ended: number, done = false, event?: AutomationEvent.Message) => {
+    /**
+     * Advance a successful run's cursor or timer. A slow timer skips slots it missed while running. A manual run
+     * leaves the schedule alone.
+     */
+    const advance = (row: Row, ended: number, done = false, event?: AutomationEvent.Message, manual = false) => {
+      if (manual) return done ? { status: "done" as const, next_due_at: null } : {}
       if (event && row.event_position)
         return {
           ...(done ? { status: "done" as const } : {}),
@@ -440,6 +461,7 @@ const layer = Layer.effect(
       now: number,
       outcome: Extract<AutomationCode.Outcome, { ok: false }>,
       event?: AutomationEvent.Message,
+      manual = false,
     ) {
       const ended = yield* Clock.currentTimeMillis
       // Preserve the diagnostic even when logs alone would fill the budget.
@@ -449,7 +471,7 @@ const layer = Layer.effect(
         last_outcome: "failed",
         last_output: AutomationCode.boundedOutput(reason),
         retry_at: null,
-        ...advance(row, ended, false, event),
+        ...advance(row, ended, false, event, manual),
         time_updated: ended,
       })
     })
@@ -459,6 +481,7 @@ const layer = Layer.effect(
       action: Extract<Action, { type: "shell" }>,
       now: number,
       event?: AutomationEvent.Message,
+      manual = false,
     ) {
       const run = row.run_count + 1
       const owner = row.session_id === null ? undefined : yield* existing(row.session_id)
@@ -481,7 +504,7 @@ const layer = Layer.effect(
             run_count: run,
             last_run_at: now,
             retry_at: null,
-            ...advance(row, now, false, event),
+            ...advance(row, now, false, event, manual),
             time_updated: now,
           },
           { evenIfPaused: true },
@@ -513,6 +536,7 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
       }).pipe(
         Effect.asVoid,
+        (effect) => running(row.id, effect),
         inDirectory(row.directory),
         Effect.onExit((exit) => Deferred.done(admitted, exit)),
         Effect.forkIn(scope),
@@ -523,11 +547,11 @@ const layer = Layer.effect(
     })
 
     const runAction = Effect.fnUntraced(
-      function* (row: Row, now: number, event?: AutomationEvent.Message) {
+      function* (row: Row, now: number, event?: AutomationEvent.Message, manual = false) {
         const action = row.action
-        if (action.type === "shell") return yield* runShell(row, action, now, event)
+        if (action.type === "shell") return yield* runShell(row, action, now, event, manual)
         const run = row.run_count + 1
-        const dueAt = row.next_due_at ?? now
+        const dueAt = manual ? now : (row.next_due_at ?? now)
         const late = now - dueAt >= LATE_AFTER
         const id = `msg_${row.id}_${run}`
         // Commit the action result and advance the cursor or timer together, only after any handoff is durable.
@@ -544,7 +568,7 @@ const layer = Layer.effect(
               last_run_at: now,
               last_outcome: late ? "late" : "fired",
               retry_at: null,
-              ...advance(row, ended, done, event),
+              ...advance(row, ended, done, event, manual),
               time_updated: action.type === "code" ? ended : now,
             },
             { evenIfPaused: true },
@@ -580,7 +604,7 @@ const layer = Layer.effect(
                 last_outcome: "skipped",
                 last_output: "Event prompt exceeds 32 KiB",
                 retry_at: null,
-                ...advance(row, now, false, event),
+                ...advance(row, now, false, event, manual),
                 time_updated: now,
               })
             const target = yield* promptTarget(row, action.to)
@@ -590,7 +614,7 @@ const layer = Layer.effect(
               return yield* settle(row, {
                 last_outcome: "skipped",
                 retry_at: null,
-                ...advance(row, yield* Clock.currentTimeMillis),
+                ...advance(row, yield* Clock.currentTimeMillis, false, undefined, manual),
                 time_updated: now,
               })
             }
@@ -615,23 +639,26 @@ const layer = Layer.effect(
                 now,
                 "The session that authorized this automation's tools runs in a workspace environment",
               )
-            const outcome = yield* AutomationCode.run(owner, action, {
-              automationID: row.id,
-              messageID: SessionMessage.ID.make(id),
-              state: row.state,
-              now,
-              runs: row.run_count,
-              ...(event && { event: AutomationEvent.input(event) }),
-            }).pipe(inDirectory(row.directory))
+            const outcome = yield* running(
+              row.id,
+              AutomationCode.run(owner, action, {
+                automationID: row.id,
+                messageID: SessionMessage.ID.make(id),
+                state: row.state,
+                now,
+                runs: row.run_count,
+                ...(event && { event: AutomationEvent.input(event) }),
+              }).pipe(inDirectory(row.directory)),
+            )
             if (!outcome.ok && outcome.unavailable)
               return yield* settle(row, {
                 last_outcome: "skipped",
                 last_output: `skipped: ${outcome.error}`,
                 retry_at: null,
-                ...advance(row, yield* Clock.currentTimeMillis, false, event),
+                ...advance(row, yield* Clock.currentTimeMillis, false, event, manual),
                 time_updated: now,
               })
-            if (!outcome.ok) return yield* codeFailed(row, now, outcome, event)
+            if (!outcome.ok) return yield* codeFailed(row, now, outcome, event, manual)
 
             const values = {
               ...(outcome.state !== undefined && { state: outcome.state }),
@@ -661,7 +688,7 @@ const layer = Layer.effect(
               const error = sent.failure
               if (error instanceof InvalidError || error instanceof FileSystem.DirectoryNotFoundError)
                 return yield* error
-              return yield* codeFailed(row, now, { ok: false, output: outcome.output, error: error.message }, event)
+              return yield* codeFailed(row, now, { ok: false, output: outcome.output, error: error.message }, event, manual)
             }
             return
           }
@@ -669,7 +696,7 @@ const layer = Layer.effect(
             return absurd<void>(action)
         }
       },
-      (effect, row, now, _event?: AutomationEvent.Message) =>
+      (effect, row, now, _event?: AutomationEvent.Message, _manual?: boolean) =>
         effect.pipe(Effect.catchTag("Automation.InvalidError", (error) => pauseWith(row, now, error.reason))),
     )
 
@@ -1024,7 +1051,18 @@ const layer = Layer.effect(
       if (wait > 0) yield* doorbell.await.pipe(Effect.timeoutOption(wait))
     })
 
-    const run = Effect.forever(loop).pipe(Effect.ensuring(releaseLeader))
+    // A storage failure (a full disk, a lock held past busy_timeout) dies inside the loop's own queries. Log it and try
+    // again after MAX_SLEEP instead of ending the scheduler for the life of the process. A failure that races shutdown
+    // carries an interrupt too, and still stops the loop.
+    const run = Effect.forever(
+      loop.pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterrupts(cause),
+          (cause) =>
+            Effect.logError("automation scheduler failed", { cause }).pipe(Effect.andThen(Effect.sleep(MAX_SLEEP))),
+        ),
+      ),
+    ).pipe(Effect.ensuring(releaseLeader))
 
     const resolveZone = (tz: string | undefined) => {
       if (tz === undefined) return Effect.succeed(DateTime.zoneMakeLocal())
@@ -1211,7 +1249,7 @@ const layer = Layer.effect(
           .get()
           .pipe(Effect.orDie)
         yield* doorbell.open
-        return toInfo(row)
+        return info(row)
       }),
       list: Effect.fn("Automation.list")(function* (input) {
         if (input?.sessionID !== undefined) {
@@ -1246,14 +1284,14 @@ const layer = Layer.effect(
         const shown = new Set(
           yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item)),
         )
-        return matching.filter((row) => shown.has(row.directory)).map(toInfo)
+        return matching.filter((row) => shown.has(row.directory)).map(info)
       }),
       get: Effect.fn("Automation.get")(function* (id, options) {
-        return toInfo(yield* findVisible(id, options?.projectID))
+        return info(yield* findVisible(id, options?.projectID))
       }),
       pause: Effect.fn("Automation.pause")(function* (id) {
         const row = yield* findVisible(id)
-        if (row.status !== "active") return toInfo(row)
+        if (row.status !== "active") return info(row)
         yield* db
           .update(AutomationTable)
           .set({ status: "paused", time_updated: yield* Clock.currentTimeMillis })
@@ -1261,11 +1299,11 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
         if (row.trigger.type === "event") yield* FiberMap.remove(watches, id)
-        return toInfo(yield* find(id))
+        return info(yield* find(id))
       }),
       resume: Effect.fn("Automation.resume")(function* (id) {
         const row = yield* findVisible(id)
-        if (row.status !== "paused") return toInfo(row)
+        if (row.status !== "paused") return info(row)
         const now = yield* Clock.currentTimeMillis
         // An `at` that fell due while paused runs once, late, unless it has expired; a repeating automation resumes at
         // its next slot.
@@ -1285,7 +1323,30 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
         yield* doorbell.open
-        return toInfo(yield* find(id))
+        return info(yield* find(id))
+      }),
+      runNow: Effect.fn("Automation.runNow")(function* (id) {
+        const row = yield* findVisible(id)
+        if (row.status !== "active")
+          return yield* new InvalidError({ reason: "Resume the automation before running it" })
+        // An event watch's action expects the event that triggered it.
+        if (row.trigger.type === "event")
+          return yield* new InvalidError({ reason: "An event automation runs only when its event arrives" })
+        const now = yield* Clock.currentTimeMillis
+        yield* runAction(row, now, undefined, true).pipe(
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+            const error = Cause.squash(cause)
+            if (error instanceof FileSystem.DirectoryNotFoundError)
+              return pauseWith(row, now, `Directory no longer exists: ${error.directory}`)
+            return settle(row, {
+              last_outcome: "failed",
+              last_output: AutomationCode.boundedOutput(error instanceof Error ? error.message : String(error)),
+              time_updated: now,
+            })
+          }),
+        )
+        return info(yield* find(id))
       }),
       remove: Effect.fn("Automation.remove")(function* (id) {
         yield* findVisible(id)

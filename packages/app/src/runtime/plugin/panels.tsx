@@ -361,6 +361,8 @@ export function createRegion(input: {
   // The host's New tab views (`new-tab-machine.ts`). The side region reports whether it is open on screen.
   const [newTabsState, setNewTabsState] = createSignal(createNewTabsState())
   const [sideOpen, setSideOpen] = createSignal(false)
+  const [addMenuRequest, setAddMenuRequest] = createSignal<{ readonly pane: SessionPane; readonly seq: number }>()
+  let addMenuSeq = 0
 
   const dispatchNewTabs = (event: NewTabsEvent) => {
     const next = transitionNewTabs(untrack(newTabsState), event)
@@ -440,6 +442,13 @@ export function createRegion(input: {
     newTab: (pane: SessionPane) => shownNewTab(pane) !== undefined,
     selectNewTab(pane: SessionPane, id: string) {
       dispatchNewTabs({ type: "select.new", pane, id })
+    },
+    /** Latest request to open a pane's "+" menu (or run its sole/primary item) from the keyboard. */
+    addMenuRequest,
+    /** Opens a pane's "+" launcher menu, defaulting to the pane holding the selected tab. */
+    openAddMenu(pane: SessionPane = activePane()) {
+      addMenuSeq += 1
+      setAddMenuRequest({ pane, seq: addMenuSeq })
     },
     /** Adds a new tab view in a pane, by default the one holding the selected tab, and shows it. */
     openNewTab(pane: SessionPane = activePane()) {

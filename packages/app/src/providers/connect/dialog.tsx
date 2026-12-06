@@ -138,7 +138,6 @@ export const DialogConnectProvider: Component<{
             providerName={providerName()}
             server={remoteServer()}
             groups={controller.connectionGroups()}
-            workspace={controller.managedProviders()}
             onSelect={(model) =>
               controller.dispatch({
                 type: "model.confirmed",
@@ -1391,20 +1390,12 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
             <Icon name="circle-check" />
             {language.t("provider.connect.console.connected")}
           </p>
-          <p>
-            {language.t(
-              input.body.catalogPending
-                ? "provider.connect.console.modelsLoading"
-                : "provider.connect.console.noModels",
-            )}
-          </p>
+          <p>{language.t("provider.connect.console.noModels")}</p>
         </div>
         <StepActions>
-          <Show when={!input.body.catalogPending}>
-            <Button variant="ghost" onClick={() => platform.openExternal(CONSOLE_URL)}>
-              {language.t("provider.connect.console.openAgain")}
-            </Button>
-          </Show>
+          <Button variant="ghost" onClick={() => platform.openExternal(CONSOLE_URL)}>
+            {language.t("provider.connect.console.openAgain")}
+          </Button>
           <Button
             variant="submit"
             disabled={input.body.refreshing}

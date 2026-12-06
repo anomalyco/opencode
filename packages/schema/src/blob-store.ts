@@ -63,6 +63,7 @@ export type Info = typeof Info.Type
 
 const ListAnchor = Schema.Struct({
   sessionID: Schema.optional(SessionID),
+  mime: Schema.optional(Schema.String),
   time: Schema.Finite,
   id: ID,
   direction: Schema.Literals(["previous", "next"]),

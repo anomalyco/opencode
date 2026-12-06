@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { AI, ai, Media } from "../../src/effect.js"
-import { Alibaba } from "../../src/providers.js"
+import { Alibaba } from "../../src/providers/alibaba.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 
@@ -15,16 +15,16 @@ describe("Alibaba Images", () => {
   it.effect("generates through the Model Studio multimodal generation API", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: Alibaba.configure({
+        model: Alibaba.alibaba({
           region: "cn-beijing",
           workspaceID: "llm-fixture",
           apiKey: "test",
-          http: { headers: { "x-default": "yes" } },
-        }).image("wan2.7-image-pro"),
+          headers: { "x-default": "yes" },
+        }).image("wan2.7-image-pro", { api: "alibaba-images" }),
         prompt: "Put the clock from image 1 into image 2",
         images: [Media.url("https://example.test/clock.png"), Media.bytes(new Uint8Array([1, 2, 3]), "image/png")],
         n: 2,
-        providerOptions: {
+        native: {
           size: "1024*768",
           seed: 7,
           negativePrompt: "blurry",
@@ -39,7 +39,7 @@ describe("Alibaba Images", () => {
         { type: "url", url: "https://oss.example/first.png", expiresAt: 24 * 60 * 60 * 1000 },
         { type: "url", url: "https://oss.example/second.png", expiresAt: 24 * 60 * 60 * 1000 },
       ])
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         alibaba: { requestID: "request-1", usage: { image_count: 2, size: "1024*768" } },
       })
     }).pipe(
@@ -120,7 +120,7 @@ describe("Alibaba Images", () => {
       ])
         yield* ai.image
           .generate({
-            model: Alibaba.configure({ ...config, apiKey: "test" }).image("qwen-image-2.0"),
+            model: Alibaba.alibaba({ ...config, apiKey: "test" }).image("qwen-image-2.0", { api: "alibaba-images" }),
             prompt: "test",
           })
           .pipe(Effect.provide(layer))
@@ -135,7 +135,9 @@ describe("Alibaba Images", () => {
 
   it.effect("rejects provider refs and unsupported common fields before sending", () =>
     Effect.gen(function* () {
-      const model = Alibaba.configure({ region: "ap-southeast-1", apiKey: "test" }).image("qwen-image-2.0")
+      const model = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).image("qwen-image-2.0", {
+        api: "alibaba-images",
+      })
       const layer = AI.layer.pipe(Layer.provide(fixedResponse(result, json)))
       const ref = yield* ai.image
         .generate({ model, prompt: "test", images: [Media.ref("alibaba", "file-1")] })
@@ -149,14 +151,16 @@ describe("Alibaba Images", () => {
         _tag: "UnsupportedOperation",
         operation: "media.resolution",
         message:
-          "Alibaba Images can't render 1:1 at 4K; the closest size it takes is 2048x2048 (1:1). Change aspect or resolution, or set the size in providerOptions",
+          "Alibaba Images can't render 1:1 at 4K; the closest size it takes is 2048x2048 (1:1). Change aspect or resolution, or set the size in native",
       })
     }),
   )
 
   it.effect("rejects invalid response structures", () =>
     Effect.gen(function* () {
-      const model = Alibaba.configure({ region: "ap-southeast-1", apiKey: "test" }).image("qwen-image-2.0")
+      const model = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).image("qwen-image-2.0", {
+        api: "alibaba-images",
+      })
       const payloads = [
         {},
         { output: { choices: [] } },
@@ -178,7 +182,9 @@ describe("Alibaba Images", () => {
     Effect.gen(function* () {
       const error = yield* ai.image
         .generate({
-          model: Alibaba.configure({ region: "ap-southeast-1", apiKey: "test" }).image("qwen-image-2.0"),
+          model: Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).image("qwen-image-2.0", {
+            api: "alibaba-images",
+          }),
           prompt: "test",
         })
         .pipe(

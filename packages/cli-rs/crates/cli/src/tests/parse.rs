@@ -53,6 +53,12 @@ fn no_plugins_is_a_root_flag_of_its_own() {
 }
 
 #[test]
+fn prompt_has_a_short_flag() {
+    assert_eq!(parse(&["-p", "hi"]).unwrap().cli.root.prompt.as_deref(), Some("hi"));
+    assert_eq!(command!(&["mini", "-p", "hi"], Command::Mini(args) => args.prompt), Some("hi".to_string()));
+}
+
+#[test]
 fn boolean_takes_a_literal() {
     let run = |line: &[&str]| command!(line, Command::Run(args) => (args.permissions.auto, args.message));
     assert_eq!(run(&["run", "--auto", "false", "hi"]), (false, vec!["hi".to_string()]));

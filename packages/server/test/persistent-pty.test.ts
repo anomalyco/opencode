@@ -519,13 +519,19 @@ smoke(
         })).data,
       )
       expect(yield* waitForText(base, first.id, "before-restart")).toContain("before-restart")
-      yield* Effect.acquireRelease(
-        Effect.promise(() => openTerminalSocket(base, first.id, "before-restart")),
-        (connection) => Effect.sync(() => connection.socket.close()),
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.acquireRelease(
+            Effect.promise(() => openTerminalSocket(base, first.id, "before-restart")),
+            (connection) => Effect.sync(() => connection.socket.close()),
+          )
+          expect(
+            (yield* request(base, "GET", `/api/experimental/session/${sessionID}/terminal/read`)).data,
+          ).toMatchObject({
+            ptyID: first.id,
+          })
+        }),
       )
-      expect((yield* request(base, "GET", `/api/experimental/session/${sessionID}/terminal/read`)).data).toMatchObject({
-        ptyID: first.id,
-      })
 
       const independent = yield* ServerProcess.start<never, never>(options)
       const otherBase = HttpServer.formatAddress(independent.address)

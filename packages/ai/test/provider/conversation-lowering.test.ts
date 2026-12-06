@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Message } from "../../src/effect.js"
-import { OpenAI } from "../../src/providers.js"
+import { OpenAI } from "../../src/providers/openai.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { it } from "../lib/effect.js"
 
@@ -9,12 +9,12 @@ it.effect("conversation lowering excludes generation settings and tool definitio
   Effect.gen(function* () {
     const body = yield* OpenResponses.lowerConversation(
       ai.request({
-        model: OpenAI.configure({ apiKey: "test" }).responses("fixture"),
+        model: OpenAI.openai({ apiKey: "test" }).model("fixture"),
         system: "Keep the context",
         messages: [Message.user("hello"), Message.assistant("hi")],
         maxTokens: 100,
         temperature: 0.5,
-        providerOptions: { store: false },
+        native: { store: false },
         tools: [{ name: "unsupported", description: "Generation only", inputSchema: {}, native: { unsupported: {} } }],
       }),
       { id: "open-responses", name: "Open Responses" },

@@ -8,17 +8,19 @@ use std::time::Duration;
 
 use opencode_api::client::Client;
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
+use opencode_local::cli_config::Info;
 use opencode_local::model_pref::Model;
 use opencode_local::storage::Storage;
 use opencode_parity::fixtures_dir;
 use opencode_store::{Data, Options as StoreOptions};
 use opencode_tui::dialogs::go_upsell::{self, Offer};
 use opencode_tui::dialogs::model;
-use opencode_tui::dialogs::{agent, speed, usage, usage_model, variant};
+use opencode_tui::dialogs::{agent, usage, usage_model, variant};
 use opencode_tui::local::{Files, Local};
 use opencode_tui::{Deps, Route};
 use opencode_ui::dialog::{DialogKeymap, Dialogs, route_keys};
 use opencode_ui::keymap::{Keybinds, Options};
+use opencode_ui::select;
 use opencode_ui::theme::{Catalog, Theme, ThemeMode};
 use opencode_ui::toast::Toasts;
 use opentui::prelude::*;
@@ -214,14 +216,6 @@ fn agent_and_variant_dialogs_match_typescript() {
     variant::show(&kit.local);
     kit.wait_for("high");
     support::wait_fixture(&kit.app, "E.16/variant");
-}
-
-#[test]
-fn speed_dialog_matches_typescript() {
-    let kit = kit(90, 34);
-    speed::show(&kit.local);
-    kit.wait_for("Standard");
-    support::wait_fixture(&kit.app, "E.16/speed");
 }
 
 #[test]
@@ -533,92 +527,6 @@ fn a_reload_that_read_the_file_before_a_pending_write_keeps_the_change() {
 }
 
 #[test]
-fn a_speed_switches_the_model_and_shows_beside_its_name() {
-    let h = mount();
-    let local = h.tui.local.clone();
-    let sonnet = |id: &str| Some(Model::new("anthropic", id));
-    assert_eq!(local.speed(), None);
-    let slash = h.tui.keymap.commands().into_iter().find(|command| command.id == "speed.list").and_then(|c| c.slash);
-    assert_eq!(slash.map(|slash| (slash.name, slash.aliases)), Some(("speed".to_owned(), vec!["fast".to_owned()])));
-
-    h.tui.keymap.dispatch("speed.list", None);
-    h.wait_for("Select speed");
-    h.app.press("down");
-    h.app.press("return");
-    // The speed is a model of its own; the name shown stays the model's, with its variant.
-    assert_eq!(local.current(), sonnet("claude-sonnet-fast"));
-    assert_eq!(local.speed().as_deref(), Some("fast"));
-    assert_eq!(local.standard(), sonnet("claude-sonnet"));
-    assert_eq!(local.variant().as_deref(), Some("high"));
-    h.wait_for("Claude Sonnet Anthropic · high · fast");
-    h.wait_file(|file| file["speed"]["anthropic/claude-sonnet"] == "fast");
-
-    // Slowest, standard, fastest, around.
-    h.tui.keymap.dispatch("speed.cycle", None);
-    assert_eq!(local.current(), sonnet("claude-sonnet-flex"));
-    h.tui.keymap.dispatch("speed.cycle", None);
-    assert_eq!(local.current(), sonnet("claude-sonnet"));
-    h.wait_file(|file| file["speed"].as_object().is_some_and(|speed| speed.is_empty()));
-
-    // A model without speeds has no speed commands.
-    local.set(&Model::new("openai", "gpt-5"), false);
-    assert!(h.tui.keymap.commands().iter().all(|command| !command.id.starts_with("speed.")));
-    assert_no_writes(&h.fixture);
-}
-
-#[test]
-fn a_model_runs_at_its_last_speed_and_lists_name_it_once() {
-    let home = opencode_util::temp::tempdir().unwrap();
-    let paths = support::home_paths(home.path());
-    std::fs::create_dir_all(&paths.state).unwrap();
-    let fast = model_ref("anthropic", "claude-sonnet-fast");
-    let preferences = json!({
-        "recent": [model_ref("anthropic", "claude-sonnet-flex"), model_ref("anthropic", "claude-sonnet")],
-        "favorite": [fast, model_ref("anthropic", "claude-sonnet")],
-        "variant": {},
-        "speed": { "anthropic/claude-sonnet": "fast", "openai/gpt-5": "fast" },
-    });
-    std::fs::write(paths.state.join("model.json"), preferences.to_string()).unwrap();
-    let deps = Deps { roots: support::roots(paths, "test"), route: Route::Home, ..support::deps(Server::new()) };
-    let h = support::mount(100, 34, deps);
-    let local = h.tui.local.clone();
-    assert!(h.app.wait_until(WAIT, || local.ready() && local.catalog_ready() && !local.agents().is_empty()));
-    assert_eq!(local.current(), Some(Model::new("anthropic", "claude-sonnet-fast")));
-    assert_eq!(local.recent(), [Model::new("anthropic", "claude-sonnet")]);
-    assert_eq!(local.favorite(), [Model::new("anthropic", "claude-sonnet")]);
-    // A speed the model does not have is its standard speed.
-    local.set(&Model::new("openai", "gpt-5"), false);
-    assert_eq!(local.current(), Some(Model::new("openai", "gpt-5")));
-    // Removing the favorite removes the entry saved at another speed too.
-    local.toggle_favorite(&Model::new("anthropic", "claude-sonnet"));
-    assert!(local.favorite().is_empty());
-}
-
-#[test]
-fn a_speed_switch_uses_the_targets_legacy_variant_instead_of_its_siblings() {
-    let home = opencode_util::temp::tempdir().unwrap();
-    let paths = support::home_paths(home.path());
-    std::fs::create_dir_all(&paths.state).unwrap();
-    // Saved before speeds shared their model's variant.
-    let preferences = json!({
-        "recent": [],
-        "favorite": [],
-        "variant": { "anthropic/claude-sonnet-flex": "low", "anthropic/claude-sonnet-fast": "high" },
-        "speed": {},
-    });
-    std::fs::write(paths.state.join("model.json"), preferences.to_string()).unwrap();
-    let deps = Deps { roots: support::roots(paths, "test"), route: Route::Home, ..support::deps(Server::new()) };
-    let h = support::mount(100, 34, deps);
-    let local = h.tui.local.clone();
-    assert!(h.app.wait_until(WAIT, || local.ready() && local.catalog_ready() && !local.agents().is_empty()));
-    assert_eq!(local.current(), Some(Model::new("anthropic", "claude-sonnet")));
-    assert_eq!(local.variant().as_deref(), Some("low"));
-    local.set_speed(Some("fast"));
-    assert_eq!(local.current(), Some(Model::new("anthropic", "claude-sonnet-fast")));
-    assert_eq!(local.variant().as_deref(), Some("high"));
-}
-
-#[test]
 fn a_session_switched_to_a_hidden_agent_reports_it_as_current_without_listing_it() {
     use opencode_api::memory::{Memory, Route as MemoryRoute};
     let dir = "/project";
@@ -708,7 +616,6 @@ fn model_json_is_shared_with_the_typescript_client() {
             "recent": [model_ref("anthropic", "claude-haiku")],
             "favorite": [model_ref("anthropic", "claude-haiku"), model_ref("openai", "gpt-5")],
             "variant": { "anthropic/claude-sonnet": "default" },
-            "speed": {},
         })
     );
     // An independent writer uses the same lock; the TUI should pick up its update through the watcher.
@@ -867,6 +774,280 @@ fn lists_models_of_a_provider_declared_only_in_config() {
     assert!(!screen.contains("Free models"), "{screen}");
 }
 
+#[test]
+fn search_ties_keep_the_servers_newest_first_order() {
+    // Every row matches `openai` only through its provider name, so all three score the same; fuzzysort's heap
+    // returns such ties permuted, and the picker keeps the server's order (newest first) instead.
+    let provider = json!({ "id": "openai", "name": "OpenAI", "activation": "enabled", "package": "openai" });
+    let (h, _home) = picker(
+        provider,
+        json!([
+            support::model("openai", "gpt-6.2-sol", "GPT-6.2 Sol"),
+            support::model("openai", "gpt-6.1-terra", "GPT-6.1 Terra"),
+            support::model("openai", "gpt-5.6-luna", "GPT-5.6 Luna"),
+        ]),
+    );
+    h.app.type_text("openai");
+    // The provider shows inline only on search rows.
+    let screen = h.wait_for("Luna OpenAI");
+    let at = |name: &str| screen.find(name).unwrap_or_else(|| panic!("no {name}:\n{screen}"));
+    assert!(at("GPT-6.2 Sol") < at("GPT-6.1 Terra") && at("GPT-6.1 Terra") < at("GPT-5.6 Luna"), "{screen}");
+    assert!(fixtures_dir().join("../deviations/E16-model-search-ties.md").exists());
+}
+
+#[test]
+fn free_model_search_ties_keep_the_servers_order() {
+    let provider = json!({ "id": "opencode", "name": "OpenCode", "activation": "auto", "package": "opencode" });
+    let free = json!({ "cost": [{ "input": 0, "output": 0, "cache": { "read": 0, "write": 0 } }] });
+    let models = ["Pickle 3", "Pickle 2", "Pickle 1", "Grok"]
+        .map(|name| support::merge(support::model("opencode", name, name), free.clone()));
+    let (h, _home) = picker(provider, json!(models));
+    h.wait_for("Free models");
+    h.app.type_text("pickle");
+    h.wait_gone("Grok");
+    let screen = h.app.text();
+    let at = |name: &str| screen.find(name).unwrap_or_else(|| panic!("no {name}:\n{screen}"));
+    assert!(at("Pickle 3") < at("Pickle 2") && at("Pickle 2") < at("Pickle 1"), "{screen}");
+}
+
+/// The model picker's measure: with the `model-picker` experiment, each query a person types for a model lists that
+/// model on row 1.
+#[test]
+fn model_picker_corpus() {
+    const CORPUS: &[(&str, &str, &str)] = &[
+        ("openai", "openai", "gpt-6.2-sol"),
+        ("sol", "openai", "gpt-6.2-sol"),
+        ("6.2", "openai", "gpt-6.2-sol"),
+        ("luna", "openai", "gpt-6-luna"),
+        ("opus", "anthropic", "claude-opus-5-5"),
+        ("claude", "anthropic", "claude-fable-5-2"),
+        ("gpt-6.2-sol", "openai", "gpt-6.2-sol"),
+        ("gpt-6.1-terra", "openai", "gpt-6.1-terra"),
+        ("openai/gpt", "openai", "gpt-6.2-sol"),
+        ("openai/6.2", "openai", "gpt-6.2-sol"),
+        ("astra high", "openai", "gpt-6-astra"),
+        ("x-ai/grok", "openrouter", "x-ai/grok-4.7"),
+    ];
+    let (providers, models) = corpus_catalog();
+    let (h, _home) = serve(providers, models, support::decode(PICKER));
+    for &(query, provider, id) in CORPUS {
+        let first = model::options(&h.tui.local, query).into_iter().next().map(|row| row.value);
+        assert_eq!(first, Some(Model::new(provider, id)), "{query}");
+    }
+    assert!(fixtures_dir().join("../deviations/E16-model-picker.md").exists());
+}
+
+#[test]
+fn the_detail_line_lists_the_facts_of_each_model() {
+    let (providers, models) = corpus_catalog();
+    let (h, _home) = serve(providers, models.clone(), support::decode(PICKER));
+    let listed = model::options(&h.tui.local, "");
+    for info in models.as_array().unwrap() {
+        let value = Model::new(info["providerID"].as_str().unwrap(), info["id"].as_str().unwrap());
+        let date = opencode_util::time::Date::from_days(info["time"]["released"].as_i64().unwrap() / 86_400_000);
+        let month = format!("{} {}", opencode_util::time::MONTHS[date.month as usize - 1], date.year);
+        // The catalog's models have a 1K context, no price unless free, and no status tag.
+        let free = (value.provider_id == "opencode").then_some("Free");
+        let facts = ["1K context"].into_iter().chain(free).chain([month.as_str()]).collect::<Vec<_>>().join(" · ");
+        let row = listed.iter().find(|row| row.value == value).unwrap();
+        assert!(matches!(&row.detail, Some(select::Detail::Text(text)) if *text == facts), "{value:?}");
+    }
+}
+
+#[test]
+fn recent_and_favorite_models_stay_in_their_group_and_the_current_one_is_marked_once() {
+    let (providers, models) = corpus_catalog();
+    let all = models_of(&models);
+    let (h, _home) = serve(providers, models, support::decode(PICKER));
+    let local = h.tui.local.clone();
+    let mut rng = support::model::Rng::new(1);
+    for _ in 0..12 {
+        pin(&local, &mut rng, &all);
+        let grouped: Vec<Model> = grouped(&local).into_iter().map(|row| row.value).collect();
+        assert!(all.iter().all(|model| grouped.contains(model)), "{grouped:?}");
+    }
+    h.app.resize(100, 200);
+    local.set(&all[0], true);
+    model::show(&local, None);
+    assert_eq!(h.wait_for("Search models").matches('▪').count(), 1);
+}
+
+#[test]
+fn a_title_word_and_a_variant_select_the_model_with_that_variant() {
+    let (providers, models) = corpus_catalog();
+    let (h, _home) = serve(providers, models.clone(), support::decode(PICKER));
+    let local = h.tui.local.clone();
+    for info in
+        models.as_array().unwrap().iter().filter(|info| info["variants"].as_array().is_some_and(|v| !v.is_empty()))
+    {
+        let model = Model::new(info["providerID"].as_str().unwrap(), info["id"].as_str().unwrap());
+        for variant in info["variants"].as_array().unwrap().iter().map(|variant| variant["id"].as_str().unwrap()) {
+            for word in info["name"].as_str().unwrap().split_whitespace() {
+                h.tui.dialogs.clear();
+                model::show(&local, None);
+                h.wait_for("esc");
+                h.app.type_text(&format!("{word} {variant}"));
+                h.app.press("return");
+                assert_eq!(
+                    (local.current(), local.variant().as_deref()),
+                    (Some(model.clone()), Some(variant)),
+                    "{word}"
+                );
+            }
+        }
+    }
+}
+
+/// The config that turns both picker experiments on.
+const COLLAPSE: &str = r#"{ "experimental": { "model-picker": true, "model-picker-collapse": true } }"#;
+
+#[test]
+fn folding_keeps_every_model_and_never_folds_the_current_favorite_or_recent_ones() {
+    let (providers, models) = corpus_catalog();
+    let all = models_of(&models);
+    let (h, _home) = serve(providers, models, support::decode(COLLAPSE));
+    let local = h.tui.local.clone();
+    // The models the groups show, and how many their `+N more` rows fold.
+    let listed = || {
+        let (more, shown): (Vec<_>, Vec<_>) =
+            grouped(&local).into_iter().partition(|row| row.value.model_id.is_empty());
+        let folded: usize = more.iter().filter_map(|row| row.title[1..].split(' ').next()?.parse::<usize>().ok()).sum();
+        (shown.into_iter().map(|row| row.value).collect::<Vec<_>>(), folded)
+    };
+    assert!(listed().1 > 0);
+    let mut rng = support::model::Rng::new(2);
+    for _ in 0..12 {
+        pin(&local, &mut rng, &all);
+        let (shown, folded) = listed();
+        assert_eq!(shown.len() + folded, all.len());
+        for model in local.recent().into_iter().chain(local.favorite()).chain(local.current()) {
+            assert!(shown.contains(&model), "{model:?} folded");
+        }
+    }
+    // Enter on a `+N more` row lists the folded versions in place of it.
+    h.app.resize(100, 200);
+    let rows = model::options(&local, "");
+    let from = rows.iter().position(|row| Some(&row.value) == local.current().as_ref()).unwrap();
+    let to = rows.iter().position(|row| row.value.model_id.is_empty()).unwrap();
+    model::show(&local, None);
+    let more = h.wait_for(" more").matches(" more").count();
+    (0..from.abs_diff(to)).for_each(|_| h.app.press(if to > from { "down" } else { "up" }));
+    h.app.press("return");
+    h.wait("the group to expand", || h.app.text().matches(" more").count() == more - 1);
+}
+
+/// Makes a random one of `all` the model used last, or toggles it as a favorite.
+fn pin(local: &Local, rng: &mut support::model::Rng, all: &[Model]) {
+    let model = rng.pick(all);
+    if rng.below(2) == 0 {
+        local.set(model, true);
+    } else {
+        local.toggle_favorite(model);
+    }
+}
+
+/// The rows of the list without a search, outside Favorites and Recent.
+fn grouped(local: &Local) -> Vec<select::SelectOption<Model>> {
+    let rows = model::options(local, "").into_iter();
+    rows.filter(|row| !matches!(row.category.as_deref(), Some("Favorites" | "Recent"))).collect()
+}
+
+fn models_of(models: &Value) -> Vec<Model> {
+    let models = models.as_array().unwrap().iter();
+    models.map(|m| Model::new(m["providerID"].as_str().unwrap(), m["id"].as_str().unwrap())).collect()
+}
+
+/// The corpus catalog, cut from models.dev (`packages/core/src/models-dev/snapshot.txt`) with its release dates: the
+/// providers, in the picker's provider order, and the models in server order (newest first). Each provider is one
+/// family, so a model's versions are those whose titles differ only in their version numbers.
+fn corpus_catalog() -> (Value, Value) {
+    const PROVIDERS: &[(&str, &str)] = &[
+        ("opencode", "OpenCode"),
+        ("openai", "OpenAI"),
+        ("anthropic", "Anthropic"),
+        ("github-copilot", "GitHub Copilot"),
+        ("openrouter", "OpenRouter"),
+        ("digitalocean", "DigitalOcean"),
+    ];
+    const MODELS: &[(&str, &str, &str, &str)] = &[
+        ("opencode", "big-pickle", "Big Pickle", "2025-10-17"),
+        ("openai", "gpt-6.2-sol", "GPT-6.2 Sol", "2026-11-17"),
+        ("openai", "gpt-6.2-astra", "GPT-6.2 Astra", "2026-11-17"),
+        ("openai", "gpt-6.1-terra", "GPT-6.1 Terra", "2026-10-26"),
+        ("openai", "gpt-6.1-sol", "GPT-6.1 Sol", "2026-09-29"),
+        ("openai", "gpt-6-sol", "GPT-6 Sol", "2026-09-22"),
+        ("openai", "gpt-6-luna", "GPT-6 Luna", "2026-09-22"),
+        ("openai", "gpt-6-astra", "GPT-6 Astra", "2026-09-04"),
+        ("openai", "gpt-5.6-luna", "GPT-5.6 Luna", "2026-07-09"),
+        ("anthropic", "claude-fable-5-2", "Claude Fable 5.2", "2026-11-09"),
+        ("anthropic", "claude-haiku-5-5", "Claude Haiku 5.5", "2026-10-07"),
+        ("anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5", "2026-09-28"),
+        ("anthropic", "claude-opus-5-5", "Claude Opus 5.5", "2026-09-22"),
+        ("github-copilot", "gpt-6.2-sol", "GPT-6.2 Sol", "2026-11-17"),
+        ("github-copilot", "claude-opus-5.5", "Claude Opus 5.5", "2026-09-22"),
+        ("openrouter", "openai/gpt-6.2-sol", "GPT-6.2 Sol", "2026-11-17"),
+        ("openrouter", "x-ai/grok-4.7", "Grok 4.7", "2026-09-21"),
+        ("digitalocean", "openai-gpt-6.2-sol", "OpenAI GPT-6.2 Sol", "2026-11-17"),
+        ("digitalocean", "openai-gpt-5", "OpenAI GPT-5", "2025-08-07"),
+    ];
+    let mut models = MODELS.to_vec();
+    models.sort_by(|a, b| b.3.cmp(a.3));
+    let models: Vec<Value> = models
+        .iter()
+        .map(|&(provider, id, name, date)| {
+            let released = opencode_util::time::Date::parse(date).unwrap().days() * 86_400_000;
+            let mut extra = json!({ "time": { "released": released }, "family": provider });
+            if provider == "opencode" {
+                extra["cost"] = json!([{ "input": 0, "output": 0, "cache": { "read": 0, "write": 0 } }]);
+            }
+            if id == "gpt-6-astra" {
+                extra["variants"] = json!([{ "id": "low" }, { "id": "medium" }, { "id": "high" }]);
+            }
+            support::merge(support::model(provider, id, name), extra)
+        })
+        .collect();
+    let providers: Vec<Value> = PROVIDERS
+        .iter()
+        .map(|(id, name)| json!({ "id": id, "name": name, "activation": "enabled", "package": "@ai-sdk/test" }))
+        .collect();
+    (json!(providers), json!(models))
+}
+/// Opens the model picker on a server with one provider and `models` in server order. The directory is the home.
+fn picker(provider: Value, models: Value) -> (support::Harness, opencode_util::temp::TempDir) {
+    let (h, home) = serve(json!([provider]), models, support::decode("{}"));
+    model::show(&h.tui.local, None);
+    h.wait_for("esc");
+    (h, home)
+}
+
+/// The config that turns the `model-picker` experiment on.
+const PICKER: &str = r#"{ "experimental": { "model-picker": true } }"#;
+
+/// Mounts the TUI with `config` on a server with `providers` and `models` in server order. The directory is the home.
+fn serve(providers: Value, models: Value, config: Info) -> (support::Harness, opencode_util::temp::TempDir) {
+    let dir = "/tmp/opencode/app";
+    let fake = support::Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
+        ("GET", "/api/location") => (200, support::location(dir)),
+        ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
+        ("GET", "/api/provider") => (200, support::list(dir, providers.clone())),
+        ("GET", "/api/model") => (200, support::list(dir, models.clone())),
+        _ => support::base(seen, dir),
+    });
+    let home = opencode_util::temp::tempdir().unwrap();
+    let deps = Deps {
+        directory: dir.into(),
+        roots: support::roots(support::home_paths(home.path()), "test"),
+        route: Route::Home,
+        config: support::config(config),
+        ..support::deps(Arc::new(fake))
+    };
+    let h = support::mount(100, 34, deps);
+    let local = h.tui.local.clone();
+    assert!(h.app.wait_until(WAIT, || {
+        local.ready() && local.catalog_ready() && !local.providers(|providers| providers.is_empty())
+    }));
+    (h, home)
+}
 #[test]
 fn opens_the_free_models_list_without_a_connection_or_a_configured_provider() {
     let dir = "/tmp/opencode/app";

@@ -49,7 +49,8 @@ export type Options = {
 
 const DESCRIPTION_LIMIT = 2_000
 const CHARACTERS_PER_TOKEN = 4
-const INLINE_BUDGET = 2_000
+// Unpinned tools are found with `search` unless a caller passes a budget for inline listings.
+const INLINE_BUDGET = 0
 
 // Keep every namespace visible, then select full listings one per namespace per round, in path order, skipping
 // candidates that exceed the remaining inline budget until the budget is exhausted or no candidates remain.

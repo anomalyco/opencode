@@ -39,6 +39,7 @@ export const goModels: GoModel[] = [
   { id: "hy4-flash", name: "Hy4 flash", requests: 60700, allowance: 100, featured: true, fresh: true },
   { id: "hy4-preview", name: "Hy4 preview", requests: 1350, allowance: 30 },
   { id: "gpt-5.6-luna", name: "GPT 5.6 Luna", requests: 2050, allowance: 15 },
+  { id: "minimax-m4", name: "MiniMax M4", requests: 790, allowance: 15, featured: true, fresh: true },
   { id: "minimax-m3", name: "MiniMax M3", requests: 3200, allowance: 60 },
   { id: "mimo-v2.6-pro", name: "MiMo-V2.6-Pro", requests: 3250, allowance: 15 },
   { id: "minimax-m3.1-flash", name: "MiniMax M3.1 Flash", requests: 3880, allowance: 20 },
@@ -92,6 +93,15 @@ export const goModels: GoModel[] = [
     allowance: Infinity,
     limitedTime: true,
   },
+  {
+    id: "subq-savant-1.4-free",
+    name: "SubQ Savant 1.4 Free",
+    requests: Infinity,
+    allowance: Infinity,
+    featured: true,
+    fresh: true,
+    limitedTime: true,
+  },
 ].sort((a, b) => a.requests - b.requests)
 
 // Go Plus and Go Teams limits are published per model in the Console (packages/shared/src/domain/go-published-limits.ts).
@@ -111,6 +121,7 @@ const plusLimits: Record<string, [number, number]> = {
   "hy4-flash": [121000, 200],
   "hy4-preview": [5400, 120],
   "gpt-5.6-luna": [8200, 60],
+  "minimax-m4": [3160, 60],
   "minimax-m3": [9600, 180],
   "mimo-v2.6-pro": [13000, 60],
   "minimax-m3.1-flash": [15500, 80],
@@ -127,6 +138,7 @@ const plusLimits: Record<string, [number, number]> = {
   "muse-spark-1.2-contributor": [90600, 120],
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
+  "subq-savant-1.4-free": [Infinity, Infinity],
 }
 
 const teamsLimits: Record<string, [number, number]> = {
@@ -145,6 +157,7 @@ const teamsLimits: Record<string, [number, number]> = {
   "hy4-flash": [63700, 105],
   "hy4-preview": [1575, 35],
   "gpt-5.6-luna": [2733, 20],
+  "minimax-m4": [1053, 20],
   "minimax-m3": [3467, 65],
   "mimo-v2.6-pro": [4333, 20],
   "minimax-m3.1-flash": [4850, 25],
@@ -161,6 +174,7 @@ const teamsLimits: Record<string, [number, number]> = {
   "muse-spark-1.2-contributor": [49075, 65],
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
+  "subq-savant-1.4-free": [Infinity, Infinity],
 }
 
 // A bonus multiplies a model's usual allowance, which is shown crossed out beside the current limits.
