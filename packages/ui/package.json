@@ -41,6 +41,8 @@
     "./button": "./src/actions/button/button.tsx",
     "./button.css": "./src/actions/button/button.css",
     "./checkbox": "./src/forms/checkbox/checkbox.tsx",
+    "./combobox": "./src/forms/combobox/combobox.tsx",
+    "./combobox.css": "./src/forms/combobox/combobox.css",
     "./dialog": "./src/overlays/dialog/dialog.tsx",
     "./diff-changes": "./src/data-display/diff-changes/diff-changes.tsx",
     "./divider": "./src/layout/divider/divider.tsx",
