@@ -75,11 +75,17 @@ const it = testEffect(
           Effect.sync(() => {
             fixture.decisions.push(input)
             return {
-              answers: input.questions.map((question) => ({
-                type: "predicate" as const,
-                name: question.name,
-                probability: 0.9,
-              })),
+              answers: input.questions.map((question) =>
+                question.type === "choice"
+                  ? {
+                      type: "choice" as const,
+                      name: question.name,
+                      choice: question.choices[0].value,
+                      probabilities: [{ value: question.choices[0].value, probability: 1 }],
+                      confidence: 1,
+                    }
+                  : { type: "predicate" as const, name: question.name, probability: 0.9 },
+              ),
             }
           }),
         video: {
@@ -414,6 +420,35 @@ describe("classify", () => {
           input: [{ type: "text", text: "Sorry about that, refunding you now." }],
         },
       ])
+
+      // Loose input: one object becomes a JSON part, and numeric choices round-trip as numbers.
+      const call = (input: Record<string, unknown>) =>
+        Tool.Service.use((registry) =>
+          executeTool(registry, {
+            sessionID: session.id,
+            ...toolIdentity,
+            call: { type: "tool-call", id: `call-${JSON.stringify(input)}`, name: ClassifyTool.name, input },
+          }),
+        )
+      const rating = yield* call({
+        input: { stars: 5, text: "Great" },
+        questions: [
+          { type: "choice", name: "rating", instructions: "The rating.", choices: [{ value: 5 }, { value: 1 }] },
+        ],
+      })
+      expect(rating.output).toEqual({
+        rating: { type: "choice", choice: 5, probabilities: [{ value: 5, probability: 1 }], confidence: 1 },
+      })
+      expect(fixture.decisions[1]).toMatchObject({
+        input: [{ type: "json", value: { stars: 5, text: "Great" } }],
+        questions: [{ choices: [{ value: "5" }, { value: "1" }] }],
+      })
+      expect(yield* call({ input: "x", questions: ["Is it a bug?"] })).toMatchObject({
+        status: "error",
+        error: {
+          message: expect.stringContaining('questions[0]: Expected a question object, e.g. { type: "predicate"'),
+        },
+      })
     }),
   )
 })

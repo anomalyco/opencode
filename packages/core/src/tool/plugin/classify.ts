@@ -4,16 +4,19 @@ import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import {
   ChoiceAnswer,
+  ChoiceQuestion,
+  ChoiceValue,
   DecisionAnswer,
   DecisionJsonPart,
-  DecisionQuestion,
   DecisionTextPart,
   ErrorAnswer,
   PredicateAnswer,
+  PredicateQuestion,
   ScoreAnswer,
+  ScoreQuestion,
 } from "@opencode/schema/generate"
 import { Model } from "@opencode/schema/model"
-import { Effect, Schema, Stream, Struct } from "effect"
+import { Effect, Schema, SchemaGetter, Stream, Struct } from "effect"
 import { toolFailure, withoutDescriptions } from "../runtime.js"
 import { SessionSchema } from "../../session/schema.js"
 
@@ -27,12 +30,48 @@ export const description = [
   "Ask every question about one input in one call; run inputs in parallel.",
 ].join("\n")
 
+const Part = Schema.Union([DecisionTextPart, DecisionJsonPart]).annotate({
+  message:
+    'Expected { type: "text", text } or { type: "json", value }. To classify one object, pass it as input itself.',
+})
+const Parts = Schema.Array(Part).check(Schema.isMinLength(1))
+const isPart = Schema.is(Part)
+
+// A number choice is sent as a string and returned as the caller's number.
+const Choice = Schema.Union([ChoiceValue, Schema.Finite])
+
 export const Input = Schema.Struct({
-  input: Schema.Union([
-    Schema.String,
-    Schema.Array(Schema.Union([DecisionTextPart, DecisionJsonPart])).check(Schema.isMinLength(1)),
-  ]).annotate({ description: "The content to classify." }),
-  questions: Schema.Array(withoutDescriptions(DecisionQuestion))
+  // An array is always parts; any other object is one part if it is one, else one JSON part.
+  input: Schema.Union([Schema.String, Parts, Schema.Record(Schema.String, Schema.Json)])
+    .annotate({ description: "The content to classify: text, parts, or one JSON object." })
+    .pipe(
+      Schema.decodeTo(Parts, {
+        decode: SchemaGetter.transform((input) => {
+          if (typeof input === "string") return [{ type: "text" as const, text: input }]
+          if (Array.isArray(input)) return input
+          return [isPart(input) ? input : { type: "json" as const, value: input }]
+        }),
+        encode: SchemaGetter.passthrough({ strict: false }),
+      }),
+    ),
+  questions: Schema.Array(
+    withoutDescriptions(
+      Schema.Union([
+        PredicateQuestion,
+        ChoiceQuestion.mapFields(
+          Struct.assign({
+            choices: Schema.Array(
+              ChoiceQuestion.fields.choices.value.mapFields(Struct.assign({ value: Choice })),
+            ).check(Schema.isMinLength(1)),
+          }),
+        ),
+        ScoreQuestion,
+      ]),
+    ).annotate({
+      message:
+        'Expected a question object, e.g. { type: "predicate", name: "bug", instructions: "The text is a bug report." }',
+    }),
+  )
     .check(Schema.isMinLength(1))
     .annotate({ description: "Unique names; answers are keyed by name." }),
   model: Schema.optionalKey(Schema.String).annotate({
@@ -46,13 +85,19 @@ export const Output = Schema.Record(
   withoutDescriptions(
     Schema.Union([
       PredicateAnswer.mapFields(Struct.omit(["name"])),
-      ChoiceAnswer.mapFields(Struct.omit(["name"])),
+      ChoiceAnswer.mapFields(Struct.omit(["name"])).mapFields(
+        Struct.assign({
+          choice: Choice,
+          probabilities: Schema.Array(
+            ChoiceAnswer.fields.probabilities.value.mapFields(Struct.assign({ value: Choice })),
+          ),
+        }),
+      ),
       ScoreAnswer.mapFields(Struct.omit(["name"])),
       ErrorAnswer.mapFields(Struct.omit(["name"])),
     ]),
   ),
 )
-
 export const Plugin = {
   id: "opencode.tool.classify",
   effect: Effect.fn("ClassifyTool.Plugin")(function* (ctx: Context) {
@@ -116,11 +161,46 @@ export const Plugin = {
               const ref = `${model.providerID}/${model.id}`
               const result = yield* ctx.experimental.generate.decisions({
                 model: Model.Ref.make({ providerID: model.providerID, id: model.id }),
-                input: typeof input.input === "string" ? [{ type: "text", text: input.input }] : input.input,
-                questions: input.questions,
+                input: input.input,
+                questions: input.questions.map((question) =>
+                  question.type === "choice"
+                    ? {
+                        ...question,
+                        choices: question.choices.map((choice) => ({ ...choice, value: sent(choice.value) })),
+                      }
+                    : question,
+                ),
               })
+              // Numeric choices go to the model as strings and come back as the numbers the caller passed.
+              const numbers = new Map<string, number>(
+                input.questions.flatMap((question) =>
+                  question.type === "choice"
+                    ? question.choices.flatMap((choice) =>
+                        typeof choice.value === "number"
+                          ? [[`${question.name}\0${choice.value}`, choice.value] as const]
+                          : [],
+                      )
+                    : [],
+                ),
+              )
+              const returned = (name: string, value: ChoiceValue) =>
+                typeof value === "string" ? (numbers.get(`${name}\0${value}`) ?? value) : value
               return {
-                output: Object.fromEntries(result.answers.map(({ name, ...answer }) => [name, answer])),
+                output: Object.fromEntries(
+                  result.answers.map(({ name, ...answer }) => [
+                    name,
+                    answer.type === "choice"
+                      ? {
+                          ...answer,
+                          choice: returned(name, answer.choice),
+                          probabilities: answer.probabilities.map((option) => ({
+                            ...option,
+                            value: returned(name, option.value),
+                          })),
+                        }
+                      : answer,
+                  ]),
+                ),
                 // Code Mode scripts get the structured output; a direct call shows the model this text instead.
                 content: result.answers.map(line).join("\n"),
                 metadata: {
@@ -160,3 +240,5 @@ function line(answer: DecisionAnswer) {
     .map((option) => `${option.label} ${p(option.probability)}`)
   return `${answer.name}: ${top.label} ${p(top.probability)}${close.length > 0 ? ` (${close.join(", ")})` : ""}`
 }
+
+const sent = (value: ChoiceValue | number) => (typeof value === "number" ? String(value) : value)
