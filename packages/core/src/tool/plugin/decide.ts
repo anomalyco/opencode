@@ -3,11 +3,10 @@ export * as DecideTool from "./decide.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { DecisionAnswer, DecisionJsonPart, DecisionQuestion, DecisionTextPart } from "@opencode/schema/generate"
+import { Model } from "@opencode/schema/model"
 import { Money } from "@opencode/schema/money"
 import { Effect, Schema, Stream } from "effect"
 import { toolFailure } from "../runtime.js"
-import { Generate } from "../../generate.js"
-import { Model } from "../../model.js"
 import { SessionSchema } from "../../session/schema.js"
 
 export const name = "decide"
@@ -47,17 +46,16 @@ export const Output = Schema.Struct({
 export const Plugin = {
   id: "opencode.tool.decide",
   effect: Effect.fn("DecideTool.Plugin")(function* (ctx: Context) {
-    const generate = yield* Generate.Service
-    const models = yield* Model.Service
+    const available = ctx.model.list({ types: ["decision"] }).pipe(Effect.map((response) => response.data))
 
     const resolveModel = Effect.fn("DecideTool.resolveModel")(function* (
       input: string | undefined,
       sessionID: SessionSchema.ID,
     ) {
-      const available = yield* models.available(["decision"])
+      const models = yield* available
       if (!input) {
         const providerID = (yield* ctx.session.get({ sessionID })).model?.providerID
-        const model = available.find((model) => model.providerID === providerID) ?? available[0]
+        const model = models.find((model) => model.providerID === providerID) ?? models[0]
         if (!model) return yield* new ToolFailure({ message: "No decision model is available." })
         return model
       }
@@ -65,7 +63,7 @@ export const Plugin = {
         try: () => Model.Ref.parse(input),
         catch: () => new ToolFailure({ message: `Invalid model "${input}". Use "providerID/modelID".` }),
       })
-      const model = available.find((model) => model.providerID === ref.providerID && model.id === ref.id)
+      const model = models.find((model) => model.providerID === ref.providerID && model.id === ref.id)
       if (model === undefined)
         return yield* new ToolFailure({
           message: `Model "${ref.providerID}/${ref.id}" is not an available decision model. Use the models tool with type: "decision" to see what is available.`,
@@ -75,7 +73,10 @@ export const Plugin = {
 
     // Registered only while a decision model is available, re-evaluated whenever the catalog changes.
     // Subscribing before the first read keeps a change in between from being missed.
-    const wanted = models.available(["decision"]).pipe(Effect.map((available) => available.length > 0))
+    const wanted = available.pipe(
+      Effect.map((models) => models.length > 0),
+      Effect.orDie,
+    )
     let enabled = false
     const refresh = wanted.pipe(
       Effect.flatMap((next) => {
@@ -103,7 +104,7 @@ export const Plugin = {
             Effect.gen(function* () {
               const model = yield* resolveModel(input.model, context.sessionID)
               const ref = `${model.providerID}/${model.id}`
-              const result = yield* generate.decisions({
+              const result = yield* ctx.experimental.generate.decisions({
                 model: Model.Ref.make({ providerID: model.providerID, id: model.id }),
                 input: typeof input.input === "string" ? [{ type: "text", text: input.input }] : input.input,
                 questions: input.questions,
