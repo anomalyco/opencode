@@ -355,14 +355,13 @@ const cancelWork = (input: {
 }): Effect.Effect<void> => {
   const durable = input.durable
   if (durable === undefined) return Effect.void
+  const phases = nestedPhases(durable, { ...input.context, codemode: true })
   return Effect.forEach(
     Object.values(input.state.durable),
     (call) => {
       const tool = input.tools.get(call.name)
       if (call.data === undefined || tool === undefined) return Effect.void
-      return durable
-        .cancel(call.name, tool, call.data, { ...input.context, codemode: true })
-        .pipe(Effect.provideService(Parent, input.context.id), Effect.ignoreCause)
+      return phases.cancel(call.name, tool, call.data).pipe(Effect.ignoreCause)
     },
     { discard: true },
   )
@@ -578,6 +577,16 @@ const nestedCall = <A, E>(parentID: CallID, effect: Effect.Effect<A, E>) =>
     Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
   )
 
+// A durable tool's phases as nested calls of the execute call `context` runs under (already marked `codemode`).
+const nestedPhases = (durable: Durable, context: ToolContext) => ({
+  start: (name: string, tool: Info, input: unknown) =>
+    nestedCall(context.id, durable.start(name, tool, input, context)),
+  wait: (name: string, tool: Info, data: Schema.Json) =>
+    nestedCall(context.id, durable.wait(name, tool, data, context)),
+  cancel: (name: string, tool: Info, data: Schema.Json) =>
+    durable.cancel(name, tool, data, context).pipe(Effect.provideService(Parent, context.id)),
+})
+
 export const create = (
   inventory: Inventory,
   mode: Mode,
@@ -654,7 +663,7 @@ export const create = (
       )
       // Durable phases run as nested calls of the execute call. The registry's runner sets their ID, progress and
       // cancel itself, so only the execute call's context is passed on.
-      const durableContext = { ...context, codemode: true }
+      const phases = durable === undefined ? undefined : nestedPhases(durable, { ...context, codemode: true })
       const collect = (index: number, executed: Result) => {
         const outputFileParts = outputFiles(resultContent(executed))
         return outputFileParts.length > 0
@@ -719,7 +728,7 @@ export const create = (
                 return resultValue(executed)
               }),
             durable:
-              durable === undefined
+              phases === undefined
                 ? undefined
                 : {
                     // The call's output-file index, input and name are taken when it starts, and the data its start
@@ -729,24 +738,20 @@ export const create = (
                         const index = yield* Ref.getAndUpdate(callIndex, (index) => index + 1)
                         const call = { index, input: jsonClone(input), name }
                         durableCalls.set(key, call)
-                        return yield* nestedCall(
-                          context.id,
-                          durable.start(name, tool, input, durableContext).pipe(
-                            Effect.tap((data) => Effect.sync(() => durableCalls.set(key, { ...call, data }))),
-                            Effect.tapError(() => Effect.sync(() => durableCalls.delete(key))),
-                          ),
+                        return yield* phases.start(name, tool, input).pipe(
+                          Effect.tap((data) => Effect.sync(() => durableCalls.set(key, { ...call, data }))),
+                          Effect.tapError(() => Effect.sync(() => durableCalls.delete(key))),
                         )
                       }),
                     wait: (name, tool, data, key) =>
                       Effect.gen(function* () {
                         const started = durableCalls.get(key)
                         const index = started?.index ?? (yield* Ref.getAndUpdate(callIndex, (index) => index + 1))
-                        const waited = yield* nestedCall(context.id, durable.wait(name, tool, data, durableContext))
+                        const waited = yield* phases.wait(name, tool, data)
                         settledCalls.set(key, { name, input: started?.input, index, result: waited })
                         return resultValue(waited)
                       }),
-                    cancel: (name, tool, data) =>
-                      durable.cancel(name, tool, data, durableContext).pipe(Effect.provideService(Parent, context.id)),
+                    cancel: phases.cancel,
                   },
             hooks: durableHooks(progressHooks(record, keys), (call, result) =>
               Effect.gen(function* () {
@@ -1125,16 +1130,12 @@ export const check = (
   if (!program.ok) return Effect.succeed<CodeMode.Result>({ ok: false, error: program.error, toolCalls: [] })
   // Durable phases run as nested calls of the execute call, failing as a direct call would.
   const context = { ...input.context, codemode: true }
-  const phases: DurablePhases | undefined =
-    durable === undefined
-      ? undefined
-      : {
-          start: (name, tool, input) => nestedCall(context.id, durable.start(name, tool, input, context)),
-          wait: (name, tool, data) =>
-            nestedCall(context.id, durable.wait(name, tool, data, context)).pipe(Effect.map(resultValue)),
-          cancel: (name, tool, data) =>
-            durable.cancel(name, tool, data, context).pipe(Effect.provideService(Parent, context.id)),
-        }
+  const nested = durable === undefined ? undefined : nestedPhases(durable, context)
+  const phases: DurablePhases | undefined = nested && {
+    start: nested.start,
+    wait: (name, tool, data) => nested.wait(name, tool, data).pipe(Effect.map(resultValue)),
+    cancel: nested.cancel,
+  }
   return CodeMode.make({
     tools: inventoryTools(inventory),
     extensions,
