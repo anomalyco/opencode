@@ -914,19 +914,25 @@ describe("Code Mode scripts across a graceful restart", () => {
       yield* sessions.prompt({ sessionID: session.id, text: "run it" })
       const slow = scripts.filter((script) => script.code.includes("tools.fake_slow"))
       yield* until(() => tool.waits.length === slow.length)
-      // A script that does not wait settles before the handoff, leaving only the waiting calls running.
+      const runningCalls = (parts: Effect.Success<ReturnType<typeof toolParts>>) =>
+        parts.flatMap((part) => {
+          if (part.name !== "execute" || part.state.status !== "running") return []
+          const data = part.state.data as { runID?: string } | undefined
+          return typeof data?.runID === "string" ? [{ callID: part.id, runID: data.runID }] : []
+        })
+      // A script that does not wait settles before the handoff, and waiting calls persist runID via
+      // SessionEvent.Tool.Durable concurrently with the launched script reaching tools.fake_slow.
       yield* waitFor(() =>
-        Effect.map(toolParts(sessions, session.id), (parts) =>
-          scripts
-            .filter((script) => !script.code.includes("tools.fake_slow"))
-            .every((script) => parts.some((part) => part.id === script.callID && part.state.status === "completed")),
+        Effect.map(
+          toolParts(sessions, session.id),
+          (parts) =>
+            scripts
+              .filter((script) => !script.code.includes("tools.fake_slow"))
+              .every((script) => parts.some((part) => part.id === script.callID && part.state.status === "completed")) &&
+            runningCalls(parts).length === slow.length,
         ),
       )
-      const calls = (yield* toolParts(sessions, session.id)).flatMap((part) => {
-        if (part.name !== "execute" || part.state.status !== "running") return []
-        const data = part.state.data as { runID?: string } | undefined
-        return typeof data?.runID === "string" ? [{ callID: part.id, runID: data.runID }] : []
-      })
+      const calls = runningCalls(yield* toolParts(sessions, session.id))
       expect(calls).toHaveLength(slow.length)
       // With full Code Mode the run is the job, so its snapshot is found again by the job's ID.
       for (const call of calls) expect(call.runID).toStartWith("cm_")

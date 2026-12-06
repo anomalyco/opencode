@@ -2908,6 +2908,281 @@ describe("SessionProjector", () => {
         if (row.type === "assistant") expect(row.data).toMatchObject({ content: [] })
     }),
   )
+
+  it.effect("does not poison splitCache when a transaction splitting an inline assistant row rolls back", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const assistantMessageID = SessionMessage.ID.make("msg_rollback_inline")
+      yield* db
+        .insert(SessionMessageTable)
+        .values(hybridRow(assistantMessageID, [{ type: "text", text: "legacy inline" }]))
+        .run()
+        .pipe(Effect.orDie)
+
+      // Commit hook failure rolls back the split after prepareAssistantParts succeeded.
+      const error = yield* bus
+        .publish(
+          SessionEvent.Text.Started,
+          { sessionID, assistantMessageID, ordinal: 1 },
+          { commit: () => Effect.fail("abort-split" as const) },
+        )
+        .pipe(Effect.flip)
+      expect(error).toBe("abort-split")
+
+      // A subsequent envelope update must keep the still-inline content instead of overwriting with [].
+      yield* bus.publish(SessionEvent.Step.Ended, {
+        sessionID,
+        assistantMessageID,
+        finish: "stop",
+        cost: Money.USD.make(0),
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      })
+      const afterEnd = yield* store.message(assistantMessageID)
+      expect(afterEnd?.message).toMatchObject({
+        type: "assistant",
+        content: [{ type: "text", text: "legacy inline" }],
+      })
+
+      // A later part append must still migrate the legacy inline part to session_part first.
+      yield* bus.publish(SessionEvent.Text.Started, { sessionID, assistantMessageID, ordinal: 1 })
+      yield* bus.publish(SessionEvent.Text.Ended, { sessionID, assistantMessageID, ordinal: 1, text: "appended" })
+      const afterAppend = yield* store.message(assistantMessageID)
+      expect(afterAppend?.message).toMatchObject({
+        type: "assistant",
+        content: [
+          { type: "text", text: "legacy inline" },
+          { type: "text", text: "appended" },
+        ],
+      })
+    }).pipe(Effect.provide(partRows)),
+  )
+
+  it.effect("does not poison splitCache when Step.Started rolls back via commit hook, batch, or outer tx", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+
+      const viaCommit = SessionMessage.ID.make("msg_rollback_commit")
+      yield* bus
+        .publish(
+          SessionEvent.Step.Started,
+          { sessionID, assistantMessageID: viaCommit, agent: build, model, started: 1 },
+          { commit: () => Effect.fail("abort-commit" as const) },
+        )
+        .pipe(Effect.ignore)
+
+      const viaBatch = SessionMessage.ID.make("msg_rollback_batch")
+      yield* bus
+        .publishAll([
+          [SessionEvent.Step.Started, { sessionID, assistantMessageID: viaBatch, agent: build, model, started: 2 }],
+          [
+            SessionEvent.Text.Started,
+            { sessionID, assistantMessageID: viaBatch, ordinal: 0 },
+            { commit: () => Effect.fail("abort-batch" as const) },
+          ],
+        ])
+        .pipe(Effect.ignore)
+
+      const viaOuter = SessionMessage.ID.make("msg_rollback_outer")
+      yield* db
+        .transaction(() =>
+          Effect.gen(function* () {
+            yield* bus.publish(SessionEvent.Step.Started, {
+              sessionID,
+              assistantMessageID: viaOuter,
+              agent: build,
+              model,
+              started: 3,
+            })
+            return yield* Effect.fail("abort-outer" as const)
+          }),
+        )
+        .pipe(Effect.ignore)
+
+      for (const assistantMessageID of [viaCommit, viaBatch, viaOuter]) {
+        // Without rollback-safe caching, inserting a part for the rolled-back message would die on FK violation.
+        yield* bus.publish(SessionEvent.Text.Started, { sessionID, assistantMessageID, ordinal: 0 })
+        expect(yield* store.message(assistantMessageID)).toBeUndefined()
+      }
+    }).pipe(Effect.provide(partRows)),
+  )
+
+  durableIt.effect("does not poison splitCache on rollback with native-transaction storage", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const assistantMessageID = SessionMessage.ID.make("msg_do_rollback_inline")
+      yield* db
+        .insert(SessionMessageTable)
+        .values(hybridRow(assistantMessageID, [{ type: "text", text: "durable inline" }]))
+        .run()
+        .pipe(Effect.orDie)
+
+      yield* bus
+        .publish(
+          SessionEvent.Text.Started,
+          { sessionID, assistantMessageID, ordinal: 1 },
+          { commit: () => Effect.fail("abort-do" as const) },
+        )
+        .pipe(Effect.ignore)
+
+      yield* bus.publish(SessionEvent.Step.Ended, {
+        sessionID,
+        assistantMessageID,
+        finish: "stop",
+        cost: Money.USD.make(0),
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      })
+      expect((yield* store.message(assistantMessageID))?.message).toMatchObject({
+        type: "assistant",
+        content: [{ type: "text", text: "durable inline" }],
+      })
+    }).pipe(Effect.provide(partRows)),
+  )
+
+  it.effect("keeps splitCache invalidated when rememberSplit and forgetSplit commit in the same transaction", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const assistantMessageID = SessionMessage.ID.make("msg_same_tx_invalidate")
+
+      yield* db.transaction(() =>
+        Effect.gen(function* () {
+          yield* bus
+            .publish(SessionEvent.Step.Started, {
+              sessionID,
+              assistantMessageID,
+              agent: build,
+              model,
+              started: 1,
+            })
+            .pipe(Effect.provide(partRows))
+          yield* bus
+            .publish(SessionEvent.Text.Started, { sessionID, assistantMessageID, ordinal: 0 })
+            .pipe(Effect.provide(partRowsOff))
+          yield* bus
+            .publish(SessionEvent.Text.Ended, { sessionID, assistantMessageID, ordinal: 0, text: "kept inline" })
+            .pipe(Effect.provide(partRowsOff))
+        }),
+      )
+
+      yield* bus
+        .publish(SessionEvent.Step.Ended, {
+          sessionID,
+          assistantMessageID,
+          finish: "stop",
+          cost: Money.USD.make(0),
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        })
+        .pipe(Effect.provide(partRows))
+
+      expect((yield* store.message(assistantMessageID))?.message).toMatchObject({
+        type: "assistant",
+        content: [{ type: "text", text: "kept inline" }],
+      })
+    }),
+  )
+
+  it.effect("recovers cleanly after project deletion cascade removes a cached split message", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const assistantMessageID = SessionMessage.ID.make("msg_project_cascade")
+
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID,
+        agent: build,
+        model,
+        started: 1,
+      })
+
+      // Cascade delete bypasses SessionEvent.Deleted.
+      yield* db.delete(ProjectTable).where(eq(ProjectTable.id, Project.ID.global)).run().pipe(Effect.orDie)
+
+      yield* bus.publish(SessionEvent.Text.Started, { sessionID, assistantMessageID, ordinal: 0 })
+      yield* bus.publish(SessionEvent.Text.Ended, { sessionID, assistantMessageID, ordinal: 0, text: "ignored" })
+      yield* bus.publish(SessionEvent.MessageContentUpdated, {
+        sessionID,
+        messageID: assistantMessageID,
+        content: [{ type: "text", text: "ignored" }],
+      })
+
+      const parts = yield* db
+        .select()
+        .from(SessionPartTable)
+        .where(eq(SessionPartTable.message_id, assistantMessageID))
+        .all()
+        .pipe(Effect.orDie)
+      expect(parts).toEqual([])
+    }).pipe(Effect.provide(partRows)),
+  )
+
+  it.effect("preserves and reconciles external inline writes on a cached split assistant message", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const assistantMessageID = SessionMessage.ID.make("msg_external_inline")
+
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID,
+        agent: build,
+        model,
+        started: 1,
+      })
+
+      // Simulate an external writer storing inline content on the already-cached assistant row.
+      yield* db.run(
+        sql`update session_message set data = json_set(data, '$.content', json('[{"type":"text","text":"external"}]')) where id = ${assistantMessageID}`,
+      )
+
+      // Envelope update must not wipe out the externally written inline content.
+      yield* bus.publish(SessionEvent.Step.FirstToken, { sessionID, assistantMessageID })
+      expect((yield* store.message(assistantMessageID))?.message).toMatchObject({
+        type: "assistant",
+        content: [{ type: "text", text: "external" }],
+      })
+
+      // Re-cache, write inline content again, and verify Text.Ended migrates and updates it on part miss.
+      const secondID = SessionMessage.ID.make("msg_external_inline_update")
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID: secondID,
+        agent: build,
+        model,
+        started: 2,
+      })
+      yield* db.run(
+        sql`update session_message set data = json_set(data, '$.content', json('[{"type":"text","text":"draft"}]')) where id = ${secondID}`,
+      )
+      yield* bus.publish(SessionEvent.Text.Ended, { sessionID, assistantMessageID: secondID, ordinal: 0, text: "final" })
+      expect((yield* store.message(secondID))?.message).toMatchObject({
+        type: "assistant",
+        content: [{ type: "text", text: "final" }],
+      })
+
+      // Re-cache, write inline content again, and verify MessageContentUpdated clears it instead of leaving duplicates.
+      yield* db.run(
+        sql`update session_message set data = json_set(data, '$.content', json('[{"type":"text","text":"stale"}]')) where id = ${secondID}`,
+      )
+      yield* bus.publish(SessionEvent.MessageContentUpdated, {
+        sessionID,
+        messageID: secondID,
+        content: [{ type: "text", text: "replaced" }],
+      })
+      expect((yield* store.message(secondID))?.message).toMatchObject({
+        type: "assistant",
+        content: [{ type: "text", text: "replaced" }],
+      })
+    }).pipe(Effect.provide(partRows)),
+  )
 })
 
 /**
