@@ -5,6 +5,7 @@ import { PromptInput } from "@opencode/schema/prompt-input"
 import { SessionInbox } from "@opencode/schema/session-inbox"
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
+import { bytesToBase64 } from "@opencode/util/base64"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Effect, Option, Schema } from "effect"
 import path from "path"
@@ -39,18 +40,26 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
   const fs = yield* FSUtil.Service
   yield* Plugin.awaitActivation
   const hooks = yield* PluginHooks.Service
-  const event = yield* hooks.trigger("session", "prompt", {
-    sessionID: request.session.id,
-    messageID: request.messageID,
-    prompt: structuredClone({
-      text: request.input.text,
-      files: request.input.files?.slice(),
-      agents: request.input.agents?.slice(),
-      skills: request.input.skills?.slice(),
-    }),
-    metadata: structuredClone(request.input.metadata),
-    delivery: request.input.delivery ?? "steer",
-  })
+  const delivery = request.input.delivery ?? "steer"
+  const hasPromptHook = yield* hooks.has("session", "prompt")
+  const event = hasPromptHook
+    ? yield* hooks.trigger("session", "prompt", {
+        sessionID: request.session.id,
+        messageID: request.messageID,
+        prompt: structuredClone({
+          text: request.input.text,
+          files: request.input.files?.slice(),
+          agents: request.input.agents?.slice(),
+          skills: request.input.skills?.slice(),
+        }),
+        metadata: structuredClone(request.input.metadata),
+        delivery,
+      })
+    : {
+        prompt: request.input,
+        metadata: request.input.metadata,
+        delivery,
+      }
   const input = event.prompt
   const files = input.files
     ? yield* Effect.forEach(input.files, materializeAttachment, { concurrency: 8 })
@@ -100,7 +109,7 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
   if (Option.isSome(ref)) {
     const blob = yield* readBlobAttachment(ref.value)
     return FileAttachment.create({
-      data: Base64.make(Buffer.from(blob.data).toString("base64")),
+      data: Base64.make(bytesToBase64(blob.data)),
       mime: blob.mime,
       source: input.source ?? { type: "inline" },
       name: input.name,
@@ -111,15 +120,14 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
   const label = attachmentLabel(input)
   const resolved = input.uri.startsWith("data:")
     ? {
-        bytes: yield* decodeDataURL(input.uri, label),
+        ...(yield* decodeDataURL(input.uri, label)),
         source: input.source ?? { type: "inline" as const },
         start: undefined,
         end: undefined,
         name: undefined,
         mime: undefined,
-        declared: input.uri.slice(5, input.uri.indexOf(",")).split(";")[0].trim().toLowerCase(),
       }
-    : yield* readFileAttachment(input.uri)
+    : { ...(yield* readFileAttachment(input.uri)), base64: undefined }
   if (resolved.bytes.byteLength > MAX_ATTACHMENT_BYTES)
     return yield* new AttachmentError({
       uri: label,
@@ -132,17 +140,19 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
     detected === "application/octet-stream"
       ? fallbackMime(resolved.declared, fileName ? FSUtil.mimeType(fileName) : undefined)
       : detected
-  const content =
+  const base64 =
     mime === "text/plain" && resolved.start !== undefined
-      ? Buffer.from(
-          Buffer.from(resolved.bytes)
-            .toString("utf8")
-            .split("\n")
-            .slice(resolved.start - 1, resolved.end)
-            .join("\n"),
+      ? bytesToBase64(
+          Buffer.from(
+            Buffer.from(resolved.bytes.buffer, resolved.bytes.byteOffset, resolved.bytes.byteLength)
+              .toString("utf8")
+              .split("\n")
+              .slice(resolved.start - 1, resolved.end)
+              .join("\n"),
+          ),
         )
-      : resolved.bytes
-  const normalized = yield* normalizeImageAttachment(input, Buffer.from(content).toString("base64"), mime)
+      : (resolved.base64 ?? bytesToBase64(resolved.bytes))
+  const normalized = yield* normalizeImageAttachment(input, base64, mime)
   return FileAttachment.create({
     data: normalized.data,
     mime: normalized.mime,
@@ -245,18 +255,23 @@ function attachmentLabel(input: PromptInput.FileAttachment) {
   return input.name ?? (input.uri.startsWith("data:") ? "inline attachment" : input.uri)
 }
 
+const ASCII_WHITESPACE = /[ \t\n\r\f]/
+
 function decodeDataURL(uri: string, label: string) {
   return Effect.try({
     try: () => {
       const comma = uri.indexOf(",")
       if (comma === -1) throw new Error("Invalid data URL")
       const metadata = uri.slice(5, comma)
+      const parts = metadata.split(";")
+      const declared = parts[0].trim().toLowerCase()
       const payload = uri.slice(comma + 1)
-      if (!metadata.split(";").some((part) => part.toLowerCase() === "base64"))
-        return Buffer.from(decodeURIComponent(payload))
-      const bytes = Buffer.from(payload, "base64")
-      if (bytes.toString("base64") !== payload) throw new Error("Non-canonical base64")
-      return bytes
+      if (!parts.some((part) => part.toLowerCase() === "base64"))
+        return { bytes: Buffer.from(decodeURIComponent(payload)), base64: undefined, declared }
+      // Uint8Array.fromBase64 skips ASCII whitespace per spec; reject it so only canonical base64 passes.
+      if (payload.length % 4 !== 0 || ASCII_WHITESPACE.test(payload)) throw new Error("Non-canonical base64")
+      const bytes = Uint8Array.fromBase64(payload, { lastChunkHandling: "strict" })
+      return { bytes, base64: payload, declared }
     },
     catch: () => new AttachmentError({ uri: label, message: `Invalid attachment data URL: ${label}` }),
   })
