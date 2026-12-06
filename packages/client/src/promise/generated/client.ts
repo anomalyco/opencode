@@ -113,6 +113,8 @@ import type {
   ExperimentalGenerateTextOutput,
   ExperimentalGenerateImageInput,
   ExperimentalGenerateImageOutput,
+  ExperimentalGenerateTranscriptionInput,
+  ExperimentalGenerateTranscriptionOutput,
   ExperimentalGenerateVideoCreateInput,
   ExperimentalGenerateVideoCreateOutput,
   ExperimentalGenerateVideoGetInput,
@@ -1262,6 +1264,23 @@ export function make(options: ClientOptions) {
                 n: input["n"],
                 aspect: input["aspect"],
                 resolution: input["resolution"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422, 502, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        transcription: (input: ExperimentalGenerateTranscriptionInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalGenerateTranscriptionOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/generate/transcription`,
+              body: {
+                model: input["model"],
+                audio: input["audio"],
+                language: input["language"],
+                prompt: input["prompt"],
               },
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 422, 502, 503],

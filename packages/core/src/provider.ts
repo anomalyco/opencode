@@ -145,6 +145,10 @@ const builtins = new Map<string, () => Promise<unknown>>([
     () => import("@opencode/ai/providers/openai-compatible/embeddings"),
   ],
   [
+    "@opencode/ai/providers/openai-compatible/transcriptions",
+    () => import("@opencode/ai/providers/openai-compatible/transcriptions"),
+  ],
+  [
     "@opencode/ai/providers/openai-compatible-responses",
     () => import("@opencode/ai/providers/openai-compatible-responses"),
   ],

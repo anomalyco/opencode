@@ -8,6 +8,7 @@ import {
   ProviderConfigurationError,
   type DecisionModel,
   type ImageModel,
+  type TranscriptionModel,
   type VideoModel,
 } from "@opencode/ai/effect"
 import { Api, mergeTransport, ProviderShared, type ProviderPackage } from "@opencode/ai/internal"
@@ -155,6 +156,8 @@ export interface Interface {
   readonly resolveVideo: (ref: Ref) => Effect.Effect<VideoModel | undefined, MediaError>
   /** An enabled decision model by ref, or undefined when no decision model has that ref. */
   readonly resolveDecision: (ref: Ref) => Effect.Effect<DecisionModel | undefined, MediaError>
+  /** An enabled transcription model by ref, or undefined when no transcription model has that ref. */
+  readonly resolveTranscription: (ref: Ref) => Effect.Effect<TranscriptionModel | undefined, MediaError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ModelResolver") {}
@@ -349,11 +352,18 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
   return { resolved, configured, module, settings }
 })
 
-type MediaModel = ImageModel | VideoModel | DecisionModel
+type MediaModel = ImageModel | VideoModel | DecisionModel | TranscriptionModel
+
+// models.dev and Console name a transcription model's wire protocol instead of a provider package. The generic entrypoint
+// serves that protocol on any host at the model's base URL.
+const transcriptionEntrypoints: ReadonlyMap<string, string> = new Map([
+  ["@opencode/ai/protocols/openai-transcription", "@opencode/ai/providers/openai-compatible/transcriptions"],
+])
 
 /**
- * Builds an image, video or decision model from its catalog package. The entrypoint (`providers/<P>/images`) exports
- * the same `model(modelID, settings)` as chat; a package that returns another kind of model cannot serve this type.
+ * Builds an image, video, decision or transcription model from its catalog package. The entrypoint
+ * (`providers/<P>/images`) exports the same `model(modelID, settings)` as chat; a package that returns another kind of
+ * model cannot serve this type.
  */
 const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <Runtime extends MediaModel>(
   model: RuntimeInfo,
@@ -569,10 +579,14 @@ export const layer = Layer.effect(
       }
     })
     const loadMedia = Effect.fnUntraced(function* <K extends MediaModel["kind"]>(ref: Ref, kind: K) {
-      const info = (yield* models.available([kind])).find(
+      const found = (yield* models.available([kind])).find(
         (model) => model.providerID === ref.providerID && model.id === ref.id,
       )
-      if (!info) return undefined
+      if (!found) return undefined
+      const entrypoint = kind === "transcription" ? transcriptionEntrypoints.get(found.package ?? "") : undefined
+      const info = entrypoint ? { ...found, package: entrypoint } : found
+      // `@opencode/ai` exports no protocol modules, so a protocol without an entrypoint can't be loaded.
+      if (info.package?.startsWith("@opencode/ai/protocols/")) return yield* unsupported(info)
       const { provider, credential, runtimeInfo } = yield* prepare(info, ref.variant)
       // Same no-key rule as chat in `load`.
       const keyless =
@@ -608,6 +622,9 @@ export const layer = Layer.effect(
       }),
       resolveDecision: Effect.fn("ModelResolver.resolveDecision")(function* (ref) {
         return yield* loadMedia(ref, "decision")
+      }),
+      resolveTranscription: Effect.fn("ModelResolver.resolveTranscription")(function* (ref) {
+        return yield* loadMedia(ref, "transcription")
       }),
     })
   }),
@@ -647,6 +664,7 @@ const API_KEY_AUTH_PACKAGES: ReadonlySet<string> = new Set([
   "@opencode/ai/providers/fireworks",
   "@opencode/ai/providers/openai-compatible",
   "@opencode/ai/providers/openai-compatible/decisions",
+  "@opencode/ai/providers/openai-compatible/transcriptions",
   "@opencode/ai/providers/google",
   "@opencode/ai/providers/google/interactions",
   "@opencode/ai/providers/groq",

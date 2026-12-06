@@ -69,6 +69,7 @@ const it = testEffect(
         text: () => Effect.succeed(""),
         image: () => Effect.die("unused"),
         decisions: () => Effect.die("unused"),
+        transcription: () => Effect.die("unused"),
         video: {
           start: (input) =>
             Effect.suspend(() => {
