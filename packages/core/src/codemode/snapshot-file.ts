@@ -13,9 +13,9 @@ export const VERSION = 1
 /** The most a snapshot file may hold, header included. */
 export const MAX_BYTES = 64 * 1024 * 1024
 export const DIRECTORY = "codemode"
-export const RETENTION = Duration.days(7)
+const RETENTION = Duration.days(7)
 /** A file younger than this may belong to a write in progress, so a sweep leaves it alone even when not kept. */
-export const GRACE = Duration.hours(1)
+const GRACE = Duration.hours(1)
 
 const EXTENSION = ".snapshot"
 const TEMPORARY = ".tmp"
