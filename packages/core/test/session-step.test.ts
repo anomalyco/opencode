@@ -11,6 +11,7 @@ import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
@@ -24,7 +25,7 @@ import { ToolOutput } from "@opencode/core/tool-output"
 import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { asc, eq } from "drizzle-orm"
-import { Cause, Deferred, Duration, Effect, Exit, Fiber, Layer, Option } from "effect"
+import { Cause, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Stream } from "effect"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(
@@ -292,6 +293,12 @@ const stopTwoTools = (how: {
     )
     const stopped: Effect.Effect<never, Permission.DeclinedError | Tool.Error> =
       how.stopped ?? Effect.fail(new Tool.Error({ message: "partial output", metadata: { interrupted: true } }))
+    const bus = yield* Bus.Service
+    const streamed = yield* bus.subscribe(SessionEvent.Step.Streamed).pipe(
+      Stream.filter((event) => event.data.sessionID === sessionID),
+      Stream.runHead,
+      Effect.forkChild({ startImmediately: true }),
+    )
     const listening = yield* Deferred.make<void>()
     const stuck = yield* Deferred.make<void>()
     let interrupted = false
@@ -332,6 +339,8 @@ const stopTwoTools = (how: {
       .pipe(Effect.forkChild({ startImmediately: true }))
     yield* Deferred.await(listening)
     yield* Deferred.await(stuck)
+    // Wait until the provider stream completes so the stop arrives while the step waits for its tools.
+    yield* Fiber.join(streamed)
     yield* Fiber.interrupt(attempt)
     const exit = yield* Fiber.await(attempt)
     const [message] = yield* SessionHistory.withParts(
