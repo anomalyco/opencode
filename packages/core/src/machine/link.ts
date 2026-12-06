@@ -56,6 +56,13 @@ const THIRD = KEY + TAG + (KEY + SIGNATURE + 1 + KEY) + TAG
 const DEADLINE = "10 seconds"
 /** Each direction rekeys after this many transport messages: 2^20 frames of at most 64 KiB is 64 GiB per AES-GCM key. */
 const REKEY_INTERVAL = 2 ** 20
+/** Large file writes yield the outbound lane to control, interactive, and metadata traffic. */
+const BULK_WRITE_THRESHOLD = 16 * 1024
+
+const prioritizeToWorker = (message: ToWorker) =>
+  message.type !== "fs" ||
+  (message.call !== "write" && message.call !== "append") ||
+  message.bytes.byteLength <= BULK_WRITE_THRESHOLD
 
 /** A CipherState as JSON: its key in base64url and its nonce in decimal, so a nonce past 2^53 keeps every digit. */
 const CipherStateSnapshot = Schema.Struct({ key: Schema.Uint8ArrayFromBase64Url, nonce: Schema.BigIntFromString })
@@ -303,7 +310,7 @@ const open = Effect.fnUntraced(function* (
         },
       }
     : link.ciphers
-  const frames = yield* Frames.open(carrier, ciphers, workerCodec)
+  const frames = yield* Frames.open(carrier, ciphers, workerCodec, { prioritize: prioritizeToWorker })
   return {
     machine: link.machine,
     connection: {

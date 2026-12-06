@@ -1143,7 +1143,7 @@ export type MachineInvite = {
   name: string
   join: string
   expires: number
-  reach: Array<MachineReach | { type: "iroh" }>
+  reach: Array<MachineReach | { type: "iroh"; relays?: Array<string> }>
 }
 
 export type MachineUpdateResult = {
@@ -2886,6 +2886,7 @@ export type ConfigEntry =
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
           subagent_depth?: number
           location_idle_timeout?: string | false
+          machine_relays?: Array<string> | false
           policies?: Array<{
             action:
               | "provider.use"

@@ -20528,6 +20528,20 @@
                   }
                 ]
               },
+              "machine_relays": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  {
+                    "type": "boolean",
+                    "enum": [false]
+                  }
+                ]
+              },
               "policies": {
                 "type": "array",
                 "items": {
@@ -24322,6 +24336,12 @@
                     "type": {
                       "type": "string",
                       "enum": ["iroh"]
+                    },
+                    "relays": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": ["type"],
