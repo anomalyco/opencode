@@ -86,6 +86,15 @@ export function firstString(record: Record<string, unknown> | undefined, ...keys
   return undefined
 }
 
+export function firstDefinedString(record: Record<string, unknown> | undefined, ...keys: string[]) {
+  if (!record) return undefined
+  for (const key of keys) {
+    const value = record[key]
+    if (typeof value === "string") return value
+  }
+  return undefined
+}
+
 function fallbackToolName(update: ToolCallUpdate) {
   const raw = (update.name ?? kindNames[update.kind ?? ""] ?? update.kind ?? "agent_tool").replace(
     /[^a-zA-Z0-9_-]/g,

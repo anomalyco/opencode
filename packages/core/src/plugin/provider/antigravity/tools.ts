@@ -5,6 +5,7 @@ import { fileDiff } from "../../../tool/plugin/file-diff.js"
 import { TodoTool } from "../../../tool/plugin/todo.js"
 import {
   extractText,
+  firstDefinedString,
   firstString,
   isRecord,
   parseTodos,
@@ -146,7 +147,7 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
   ) {
     const path = firstString(raw, "Path", "TargetFile", "path", "filePath", "file_path") ?? locationPath
     if (path) {
-      const content = firstString(raw, "Content", "CodeContent", "content")
+      const content = firstDefinedString(raw, "Content", "CodeContent", "content")
       return {
         name: "write",
         input: { path, ...(content !== undefined ? { content } : {}) },
@@ -163,8 +164,8 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
   ) {
     const path = firstString(raw, "Path", "TargetFile", "path", "filePath", "file_path") ?? locationPath
     if (path) {
-      const oldString = firstString(raw, "Target", "TargetContent", "oldString", "old_string")
-      const newString = firstString(raw, "Replacement", "ReplacementContent", "newString", "new_string")
+      const oldString = firstDefinedString(raw, "Target", "TargetContent", "oldString", "old_string")
+      const newString = firstDefinedString(raw, "Replacement", "ReplacementContent", "newString", "new_string")
       return {
         name: "edit",
         input: {
@@ -309,7 +310,7 @@ function formatResult(
     const todos = parseTodos(input.todos)
     if (todos) return { text: TodoTool.summarize(todos), metadata: { todos } }
   }
-  const files = extractDiffs(update.content, cwd)
+  const files = update.status === "failed" ? [] : extractDiffs(update.content, cwd)
   if (files.length > 0) {
     const names = files.map((file) => file.file).join(", ")
     const text =
@@ -339,6 +340,7 @@ function formatResult(
     }
   }
   if (
+    update.status !== "failed" &&
     name === "edit" &&
     typeof input.path === "string" &&
     typeof input.oldString === "string" &&
@@ -352,12 +354,12 @@ function formatResult(
   }
   const passthrough = passthroughTools.has(name)
   const contentText = extractText(update.content)
-  const blankContent = passthrough && contentText !== undefined && !contentText.trim()
+  const blankContent = contentText !== undefined && !contentText.trim()
   const readable = (blankContent ? undefined : contentText) ?? extractRawText(update.rawOutput)
-  if (readable !== undefined && (!passthrough || readable.trim())) {
+  if (readable !== undefined && readable.trim()) {
     return { text: readable }
   }
-  if ((name === "edit" || name === "write") && typeof input.path === "string") {
+  if (update.status !== "failed" && (name === "edit" || name === "write") && typeof input.path === "string") {
     const file = relativeFile(input.path, cwd)
     return { text: name === "write" ? `Wrote file successfully: ${file}` : `Edited ${file}` }
   }

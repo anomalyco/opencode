@@ -1,7 +1,19 @@
-import type { RequestPermissionRequest, SessionUpdate, ToolCallUpdate } from "@agentclientprotocol/sdk"
+import type {
+  RequestPermissionRequest,
+  RequestPermissionResponse,
+  SessionUpdate,
+  ToolCallUpdate,
+} from "@agentclientprotocol/sdk"
 import { StreamEvent, ToolResultValue } from "@opencode/ai/effect"
 import { isDeepStrictEqual } from "node:util"
-import { parseTodos, type NormalizedTool, type ToolAdapter, type ToolPermission, type ToolResult } from "./tool.js"
+import {
+  isRecord,
+  parseTodos,
+  type NormalizedTool,
+  type ToolAdapter,
+  type ToolPermission,
+  type ToolResult,
+} from "./tool.js"
 import { TodoTool } from "../../tool/plugin/todo.js"
 
 /** Called only for an operation that maps to a concrete OpenCode permission. */
@@ -11,13 +23,36 @@ type Complete = (id: string, name: string, result: ToolResult) => void
 export const cancelled = () => ({ outcome: { outcome: "cancelled" as const } })
 
 function mergeUpdate(current: ToolCallUpdate, next: ToolCallUpdate): ToolCallUpdate {
-  return {
-    ...current,
-    ...next,
-    ...(next.content === undefined && current.content !== undefined ? { content: current.content } : {}),
-    ...(next.rawOutput === undefined && current.rawOutput !== undefined ? { rawOutput: current.rawOutput } : {}),
+  const merged: Record<string, unknown> = { ...current }
+  for (const [key, value] of Object.entries(next)) {
+    if (value !== undefined && value !== null) merged[key] = value
   }
+  return merged as ToolCallUpdate
 }
+
+function fillsMissingTarget(current: ToolCallUpdate, next: ToolCallUpdate) {
+  const unchanged = (before: unknown, after: unknown) =>
+    before == null || after == null || isDeepStrictEqual(before, after)
+  const incoming = next.rawInput
+  const inputMatches =
+    isRecord(current.rawInput) && isRecord(incoming)
+      ? Object.entries(current.rawInput).every(
+          ([key, value]) => key in incoming && isDeepStrictEqual(value, incoming[key]),
+        )
+      : unchanged(current.rawInput, incoming)
+  const previousDiffs = current.content?.filter((item) => item.type === "diff")
+  const diffs = next.content?.filter((item) => item.type === "diff")
+  return (
+    unchanged(current.kind, next.kind) &&
+    unchanged(current.name, next.name) &&
+    unchanged(current.locations, next.locations) &&
+    inputMatches &&
+    (!previousDiffs?.length || unchanged(previousDiffs, diffs))
+  )
+}
+
+const permissionKinds = new Set(["read", "edit", "execute", "fetch"])
+const permissionNames = new Set(["read", "edit", "write", "shell", "webfetch"])
 
 function samePermissionTarget(expected: ToolPermission, actual: ToolPermission | undefined) {
   if (!actual || expected.action !== actual.action) return false
@@ -39,7 +74,14 @@ export function output(
   signal: AbortSignal,
   options?: { cwd?: string; complete?: Complete; fail?: Complete },
 ) {
-  const tools = new Map<string, NormalizedTool & { id: string; settled: boolean; update: ToolCallUpdate }>()
+  type Entry = NormalizedTool & {
+    id: string
+    settled: boolean
+    published: boolean
+    conflicting: boolean
+    update: ToolCallUpdate
+  }
+  const tools = new Map<string, Entry>()
   const unsupported = new Set<string>()
   let active: { type: "text" | "reasoning"; id: string } | undefined
   const end = () => {
@@ -47,30 +89,36 @@ export function output(
     emit(active.type === "text" ? StreamEvent.textEnd({ id: active.id }) : StreamEvent.reasoningEnd({ id: active.id }))
     active = undefined
   }
-  const tool = (update: ToolCallUpdate) => {
+  const tool = (update: ToolCallUpdate, request = false) => {
     end()
     let entry = tools.get(update.toolCallId)
     if (!entry) {
-      const translated = adapter.normalize(update, options?.cwd)
       entry = {
         id: crypto.randomUUID(),
-        ...translated,
+        ...adapter.normalize(update, options?.cwd),
         update,
         settled: false,
+        published: false,
+        conflicting: false,
       }
       tools.set(update.toolCallId, entry)
-      emit(
-        StreamEvent.toolCall({
-          id: entry.id,
-          name: entry.name,
-          providerExecuted: true,
-          input: translated.input,
-        }),
-      )
     }
     if (entry.settled) return entry
+    if (!entry.published && !fillsMissingTarget(entry.update, update)) entry.conflicting = true
     entry.update = mergeUpdate(entry.update, update)
-    if (entry.update.status !== "completed" && entry.update.status !== "failed") {
+    const terminal = entry.update.status === "completed" || entry.update.status === "failed"
+    if (!entry.published) {
+      const translated = adapter.normalize(entry.update, options?.cwd)
+      const incomplete =
+        !translated.permission &&
+        (permissionKinds.has(entry.update.kind ?? "") ||
+          permissionNames.has(translated.name) ||
+          (entry.update.kind == null && entry.update.name == null && entry.update.rawInput == null))
+      if (!terminal && !request && incomplete) return entry
+      Object.assign(entry, translated, { published: true })
+      emit(StreamEvent.toolCall({ id: entry.id, name: entry.name, providerExecuted: true, input: entry.input }))
+    }
+    if (!terminal) {
       progress(entry.id, entry.update)
       return entry
     }
@@ -136,32 +184,34 @@ export function output(
       const delta = { id: active.id, text: update.content.text }
       emit(type === "text" ? StreamEvent.textDelta(delta) : StreamEvent.reasoningDelta(delta))
     },
-    async permission(request: RequestPermissionRequest) {
+    async permission(request: RequestPermissionRequest): Promise<RequestPermissionResponse> {
       if (signal.aborted) return cancelled()
       const choices = request.options
       // OpenCode owns persistent permission rules; never hand "always" decisions back to the agent.
       const allow = choices.find((option) => option.kind === "allow_once")
       const reject = choices.find((option) => option.kind === "reject_once")
       const existing = tools.get(request.toolCall.toolCallId)
-      const entry = existing ?? tool(request.toolCall)
-      if (entry.settled) return cancelled()
-      const candidate = existing ? mergeUpdate(entry.update, request.toolCall) : entry.update
+      if (existing?.settled) return cancelled()
+      const candidate = existing ? mergeUpdate(existing.update, request.toolCall) : request.toolCall
       const translated = adapter.normalize(candidate, options?.cwd)
-      const sameKind =
-        entry.update.kind === undefined ||
-        request.toolCall.kind === undefined ||
-        request.toolCall.kind === entry.update.kind
-      // A published tool call is immutable. Never approve a different operation, target, or diff under its ID.
       const matches =
-        translated.name === entry.name &&
-        isDeepStrictEqual(translated.input, entry.input) &&
-        (entry.permission === undefined ? sameKind : samePermissionTarget(entry.permission, translated.permission))
+        !existing ||
+        (existing.published
+          ? !existing.conflicting &&
+            translated.name === existing.name &&
+            isDeepStrictEqual(translated.input, existing.input) &&
+            (existing.permission
+              ? samePermissionTarget(existing.permission, translated.permission)
+              : fillsMissingTarget(existing.update, request.toolCall))
+          : !existing.conflicting && fillsMissingTarget(existing.update, request.toolCall))
       if (!matches || !translated.permission) {
+        const entry = existing ?? tool(request.toolCall, true)
         unsupported.add(entry.id)
-        return reject ? { outcome: { outcome: "selected" as const, optionId: reject.optionId } } : cancelled()
+        return reject ? { outcome: { outcome: "selected", optionId: reject.optionId } } : cancelled()
       }
-      if (existing) tool(request.toolCall)
+      const entry = tool(request.toolCall, true)
       if (entry.settled) return cancelled()
+      entry.permission = translated.permission
       if (!allow) return cancelled()
       const approved = {
         name: translated.name,

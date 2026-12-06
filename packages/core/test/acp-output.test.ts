@@ -827,4 +827,234 @@ describe("ACP output translation", () => {
       }),
     ).toBeUndefined()
   })
+
+  test("ignores null ACP update fields during permission checks and preserves diffs", async () => {
+    let resolveAsk: ((allowed: boolean) => void) | undefined
+    const completed: Array<{ name: string; result: { text: string; metadata?: Record<string, unknown> } }> = []
+    const turn = output(
+      antigravityTools,
+      () => {},
+      async () =>
+        await new Promise<boolean>((resolve) => {
+          resolveAsk = resolve
+        }),
+      () => {},
+      new AbortController().signal,
+      {
+        cwd: "/project",
+        complete: (_id, name, result) => completed.push({ name, result }),
+      },
+    )
+    const options = [
+      { kind: "allow_once" as const, optionId: "yes", name: "Allow" },
+      { kind: "reject_once" as const, optionId: "no", name: "Reject" },
+    ]
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "e-null",
+      kind: "edit",
+      title: "Edit a.ts",
+      name: "edit_file",
+      locations: [{ path: "/project/a.ts" }],
+      rawInput: { Path: "/project/a.ts", Target: "a\n", Replacement: "b\n" },
+      content: [{ type: "diff", path: "/project/a.ts", oldText: "a\n", newText: "b\n" }],
+    })
+    const pending = turn.permission({
+      sessionId: "s",
+      options,
+      toolCall: {
+        toolCallId: "e-null",
+        kind: null,
+        locations: null,
+        rawInput: null,
+        content: null,
+      },
+    })
+    // Progress update with null fields while waiting for approval must not invalidate the approved target.
+    turn.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "e-null",
+      status: "in_progress",
+      kind: null,
+      locations: null,
+      rawInput: null,
+      content: null,
+    })
+    resolveAsk?.(true)
+    expect((await pending).outcome).toEqual({ outcome: "selected", optionId: "yes" })
+
+    // Terminal update with content: null must retain the established diff.
+    turn.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "e-null",
+      status: "completed",
+      content: null,
+    })
+    expect(completed).toEqual([
+      {
+        name: "edit",
+        result: {
+          text: "Edited a.ts",
+          metadata: { files: [expect.objectContaining({ file: "a.ts", status: "modified" })] },
+        },
+      },
+    ])
+  })
+
+  test("allows filling missing tool fields before approval and locks the target once approved", async () => {
+    const asked: string[] = []
+    const events: StreamEvent[] = []
+    const turn = output(
+      antigravityTools,
+      (event) => events.push(event),
+      async (permission) => {
+        asked.push(permission.action)
+        return true
+      },
+      () => {},
+      new AbortController().signal,
+      { cwd: "/project" },
+    )
+    const options = [
+      { kind: "allow_once" as const, optionId: "yes", name: "Allow" },
+      { kind: "reject_once" as const, optionId: "no", name: "Reject" },
+    ]
+    // Initial frame omits locations/rawInput.
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "progressive-read",
+      kind: "read",
+      title: "Read file",
+    })
+    const first = await turn.permission({
+      sessionId: "s",
+      options,
+      toolCall: {
+        toolCallId: "progressive-read",
+        locations: [{ path: "/project/a.ts" }],
+      },
+    })
+    expect(first.outcome).toEqual({ outcome: "selected", optionId: "yes" })
+    expect(asked).toEqual(["read"])
+    expect(events).toEqual([
+      expect.objectContaining({ type: "tool-call", name: "read", input: { path: "/project/a.ts" } }),
+    ])
+
+    // Once locked, a different target under the same toolCallId is still rejected.
+    const second = await turn.permission({
+      sessionId: "s",
+      options,
+      toolCall: {
+        toolCallId: "progressive-read",
+        locations: [{ path: "/project/secret.env" }],
+      },
+    })
+    expect(second.outcome).toEqual({ outcome: "selected", optionId: "no" })
+
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "partial",
+      name: "read_file",
+      rawInput: { Path: "/project/a.ts" },
+      title: "Read file",
+    })
+    const retargeted = await turn.permission({
+      sessionId: "s",
+      options,
+      toolCall: { toolCallId: "partial", kind: "read", rawInput: { Path: "/project/b.ts" } },
+    })
+    expect(retargeted.outcome).toEqual({ outcome: "selected", optionId: "no" })
+    expect(asked).toEqual(["read"])
+  })
+
+  test("locks an edit preview supplied for the first approval", async () => {
+    const turn = output(antigravityTools, () => {}, async () => true, () => {}, new AbortController().signal, {
+      cwd: "/project",
+    })
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "edit-preview",
+      kind: "edit",
+      title: "Edit a.ts",
+      locations: [{ path: "/project/a.ts" }],
+    })
+    const options = [
+      { kind: "allow_once" as const, optionId: "yes", name: "Allow" },
+      { kind: "reject_once" as const, optionId: "no", name: "Reject" },
+    ]
+    const request = (newText: string) =>
+      turn.permission({
+        sessionId: "s",
+        options,
+        toolCall: {
+          toolCallId: "edit-preview",
+          content: [{ type: "diff", path: "/project/a.ts", oldText: "before", newText }],
+        },
+      })
+    expect((await request("reviewed")).outcome).toEqual({ outcome: "selected", optionId: "yes" })
+    expect((await request("changed")).outcome).toEqual({ outcome: "selected", optionId: "no" })
+  })
+
+  test("preserves empty strings for write/edit, formats failed edits as errors, and falls back from blank content", () => {
+    const deleteEdit: ToolCallUpdate = {
+      toolCallId: "del-1",
+      kind: "edit",
+      name: "edit_file",
+      locations: [{ path: "/project/a.ts" }],
+      rawInput: { Path: "/project/a.ts", Target: "remove me\n", Replacement: "" },
+      status: "completed",
+    }
+    const normalizedDelete = antigravityTools.normalize(deleteEdit, "/project")
+    expect(normalizedDelete.input).toEqual({ path: "/project/a.ts", oldString: "remove me\n", newString: "" })
+    expect(normalizedDelete.permission).toMatchObject({
+      action: "edit",
+      files: [expect.objectContaining({ file: "a.ts", deletions: 1, additions: 0 })],
+    })
+    expect(
+      antigravityTools.format(normalizedDelete.name, deleteEdit, normalizedDelete.input, "/project"),
+    ).toMatchObject({
+      text: "Edited a.ts",
+      metadata: { files: [expect.objectContaining({ file: "a.ts", deletions: 1 })] },
+    })
+
+    const emptyWrite: ToolCallUpdate = {
+      toolCallId: "empty-w",
+      kind: "edit",
+      name: "write_file",
+      locations: [{ path: "/project/empty.txt" }],
+      rawInput: { Path: "/project/empty.txt", Content: "" },
+      status: "completed",
+    }
+    expect(antigravityTools.normalize(emptyWrite, "/project").input).toEqual({
+      path: "/project/empty.txt",
+      content: "",
+    })
+
+    const failedEdit: ToolCallUpdate = {
+      toolCallId: "fail-edit",
+      kind: "edit",
+      name: "edit_file",
+      locations: [{ path: "/project/a.ts" }],
+      rawInput: { Path: "/project/a.ts", Target: "missing", Replacement: "new" },
+      status: "failed",
+      rawOutput: { error: "Target text not found" },
+    }
+    const normalizedFail = antigravityTools.normalize(failedEdit, "/project")
+    expect(antigravityTools.format(normalizedFail.name, failedEdit, normalizedFail.input, "/project")).toEqual({
+      text: "Target text not found",
+    })
+
+    const blankGrep: ToolCallUpdate = {
+      toolCallId: "blank-grep",
+      name: "grep_search",
+      rawInput: { Query: "foo" },
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: "   " } }],
+      rawOutput: { output: "src/index.ts:1: foo" },
+    }
+    const normalizedGrep = antigravityTools.normalize(blankGrep, "/project")
+    expect(antigravityTools.format(normalizedGrep.name, blankGrep, normalizedGrep.input, "/project")).toEqual({
+      text: "src/index.ts:1: foo",
+    })
+  })
 })
