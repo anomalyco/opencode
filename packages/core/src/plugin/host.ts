@@ -55,6 +55,33 @@ const isRpcType = (type: string): type is RpcEvent["type"] => type.startsWith("r
 const isRpcEvent = (event: Event.Payload): event is RpcEvent => isRpcType(event.type)
 const isPublicEvent = (event: Event.Payload): event is EventManifest.ServerEvent | RpcEvent =>
   EventManifest.isServer(event) || isRpcEvent(event)
+const emptyOptions: Plugin.Context["options"] = Object.freeze({})
+
+function freezeNamespaces(value: object) {
+  Object.freeze(value)
+  Object.values(value).forEach((entry) => {
+    if (entry && typeof entry === "object" && Object.getPrototypeOf(entry) === Object.prototype) {
+      freezeNamespaces(entry)
+    }
+  })
+}
+
+function subscribeEvents(bus: Bus.Interface, pluginID: string, input?: { readonly types?: ReadonlyArray<string> }) {
+  if (!input?.types?.length) return bus.subscribe().pipe(Stream.filter(isPublicEvent))
+  const unknown = new Array<string>()
+  const [first, ...rest] = input.types.flatMap((type) => {
+    if (isRpcType(type)) return [Rpc.eventDefinition(type)]
+    const definition = EventManifest.Server.get(type)
+    if (!definition) unknown.push(type)
+    return definition ? [definition] : []
+  })
+  const events = first ? bus.subscribe([first, ...rest]) : Stream.never
+  if (unknown.length === 0) return events
+  return Stream.unwrap(
+    Effect.logWarning("ignoring unknown event types", { pluginID, types: unknown }).pipe(Effect.as(events)),
+  )
+}
+
 export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin: Pick<Interface, "list">) {
   const app = yield* App.Service
   const agents = yield* Agent.Service
@@ -90,12 +117,13 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
   const worktrees = yield* Worktree.Service
   const worktreeStrategies = yield* WorktreeStrategies.Service
   const currentWorktreeStrategies = environment.local ? worktreeStrategies : undefined
-  const locationInfo = (current: Location.Interface = location) =>
+  const locationInfo = (current: Location.Interface) =>
     new Location.Info({
       directory: current.directory,
       workspaceID: current.workspaceID,
       project: current.project,
     })
+  const currentLocation = Object.freeze(locationInfo(location))
   const locationRef = (input?: { readonly location?: { readonly directory?: string; readonly workspace?: string } }) =>
     input?.location === undefined
       ? undefined
@@ -107,10 +135,11 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
   const isCurrentLocation = (ref: Location.Ref) =>
     ref.directory === location.directory && ref.workspaceID === location.workspaceID
   const response = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(Effect.map((data) => ({ location: locationInfo(), data })))
+    effect.pipe(Effect.map((data) => ({ location: currentLocation, data })))
   const atLocation = <A, E, R>(ref: Location.Ref, effect: Effect.Effect<A, E, R>) =>
     Effect.gen(function* () {
-      return { location: locationInfo(yield* Location.Service), data: yield* effect }
+      const current = yield* Location.Service
+      return { location: locationInfo(current), data: yield* effect }
     }).pipe(Effect.provide(locations.get(ref)))
 
   const sessionPermission = (input: Parameters<Plugin.Context["permission"]["get"]>[0]) =>
@@ -153,12 +182,19 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
     ).pipe(Effect.orDie),
   )
 
+  const rpcDomain: Plugin.Context["rpc"] = Object.freeze(
+    Object.assign(
+      ((definition: Parameters<Rpc.Interface["client"]>[0]) => rpc.client(definition)) as Rpc.Interface["client"],
+      { register: rpc.register },
+    ),
+  )
+
   // Keep the instance graph's inferred types independent of Session handles.
   const baseContext: Omit<Plugin.Context, "event" | "storage"> = {
     app,
-    location: locationInfo(),
-    options: {},
-    rpc: Object.assign(rpc.client, { register: rpc.register }),
+    location: currentLocation,
+    options: emptyOptions,
+    rpc: rpcDomain,
     agent: {
       get: (input) => {
         const ref = locationRef(input)
@@ -711,26 +747,20 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       },
     },
   }
+  Object.entries(baseContext).forEach(([key, entry]) => {
+    if (key === "app") return
+    if (entry && typeof entry === "object" && Object.getPrototypeOf(entry) === Object.prototype) {
+      freezeNamespaces(entry)
+    }
+  })
+
   return (pluginID: string): Plugin.Context => ({
     ...baseContext,
-    event: {
+    event: Object.freeze({
       // The bus only delivers the requested types, which TypeScript cannot follow through the generic signature.
-      subscribe: ((input?: { readonly types?: ReadonlyArray<string> }) => {
-        if (!input?.types?.length) return bus.subscribe().pipe(Stream.filter(isPublicEvent))
-        const unknown = new Array<string>()
-        const [first, ...rest] = input.types.flatMap((type) => {
-          if (isRpcType(type)) return [Rpc.eventDefinition(type)]
-          const definition = EventManifest.Server.get(type)
-          if (!definition) unknown.push(type)
-          return definition ? [definition] : []
-        })
-        const events = first ? bus.subscribe([first, ...rest]) : Stream.never
-        if (unknown.length === 0) return events
-        return Stream.unwrap(
-          Effect.logWarning("ignoring unknown event types", { pluginID, types: unknown }).pipe(Effect.as(events)),
-        )
-      }) as Plugin.Context["event"]["subscribe"],
-    },
+      subscribe: ((input?: { readonly types?: ReadonlyArray<string> }) =>
+        subscribeEvents(bus, pluginID, input)) as Plugin.Context["event"]["subscribe"],
+    }),
     storage: storage(kv, pluginID),
   })
 })
