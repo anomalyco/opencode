@@ -1,3 +1,4 @@
+import { internal } from "./api-internal.js"
 import { Effect } from "effect"
 import type {
   DecisionAnswer,
@@ -24,8 +25,8 @@ export interface Interface {
 
 export const make = (execute: Execute): Interface => ({
   generate: Effect.fnUntraced(function* (request) {
-    const route = jsonRouteOf<DecisionRequest, DecisionResponse>(request.model, request.model.api)
-    const input = request.model.api.protocol.inlineMedia
+    const route = jsonRouteOf<DecisionRequest, DecisionResponse>(request.model, internal(request.model.api))
+    const input = internal(request.model.api).protocol.inlineMedia
       ? yield* Effect.forEach(request.input, (part) =>
           materialize(
             part,

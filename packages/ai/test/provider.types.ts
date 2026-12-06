@@ -55,6 +55,8 @@ const name: "chat-completions" = local().apis.language.name
 // @ts-expect-error
 local().apis.language.protocol
 // @ts-expect-error
+chat.api.transport
+// @ts-expect-error
 ChatCompletions.path
 ChatCompletions.with({ baseURL: "https://example.test", auth: Provider.apiKey("EXAMPLE_API_KEY") })
 // @ts-expect-error cache marker placement is internal.

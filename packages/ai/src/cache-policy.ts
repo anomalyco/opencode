@@ -1,3 +1,4 @@
+import { internal } from "./api-internal.js"
 // Apply an `LLMRequest.cache` policy by injecting `CacheHint`s onto the parts
 // the policy designates. Runs once at compile time, before the per-protocol
 // body builder, so the existing inline-hint lowering path handles the rest.
@@ -213,7 +214,7 @@ export const placesMarkers = (request: LLMRequest) => {
 // set no policy, so the whole pass is skipped for them.
 const selectPolicy = (request: LLMRequest): CachePolicyObject => {
   const format = request.model.compatibility?.cacheFormat
-  const placement = request.model.api.cachePolicy
+  const placement = internal(request.model.api).cachePolicy
   if (format === "alibaba") return { ...resolve(QWEN, request.cache), tools: false }
   if (format === "anthropic") return resolve(AUTO, request.cache)
   if (placement === undefined || placement === "none") return NONE

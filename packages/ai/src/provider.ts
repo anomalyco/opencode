@@ -1,5 +1,6 @@
 import { Effect, type Config, type Redacted } from "effect"
 import { Api } from "./api.js"
+import { internal, view } from "./api-internal.js"
 import { DecisionModelCompatibility } from "./decision.js"
 import type { Model } from "./model.js"
 import type { ProviderPackage } from "./provider-package.js"
@@ -293,8 +294,7 @@ const list = <T>(value: T | ReadonlyArray<T> | undefined): ReadonlyArray<T> => A
 
 // Every accessor picks from its own kind's APIs only, so a model is never built on an API of another kind.
 const select = <K extends Api.Kind>(input: Input<Apis>, kind: K, name: string | undefined): Api.KindMap[K]["api"] => {
-  // Every API is built by `Api.http` or `Api.make`; `@opencode/ai/apis` only shows each one's name, kind and `with`.
-  const apis = list(input.apis[kind] as Api.KindMap[K]["api"] | ReadonlyArray<Api.KindMap[K]["api"]> | undefined)
+  const apis = list(input.apis[kind])
   const selected = name === undefined ? apis[0] : apis.find((api) => api.name === name)
   // A name outside the kind's APIs is a type error; only untyped callers reach this.
   if (selected === undefined)
@@ -303,7 +303,7 @@ const select = <K extends Api.Kind>(input: Input<Apis>, kind: K, name: string | 
       kind,
       `${input.name ?? input.id} serves no ${kind} API${name === undefined ? "" : ` named ${name}`}`,
     )
-  return selected
+  return internal<K>(selected)
 }
 
 const unsupported = (provider: string, operation: string, message: string) =>
@@ -364,17 +364,17 @@ const bind = <A extends Apis, K extends Api.Kind>(
         cost: definition?.cost,
         modalities: definition?.modalities,
       }),
-    image: (api) => ({ ...deployment, kind: "image", api: api.with(connection) }),
-    speech: (api) => ({ ...deployment, kind: "speech", api: api.with(connection) }),
-    transcription: (api) => ({ ...deployment, kind: "transcription", api: api.with(connection) }),
-    video: (api) => ({ ...deployment, kind: "video", api: api.with(connection) }),
+    image: (api) => ({ ...deployment, kind: "image", api: view(api.with(connection), modelID) }),
+    speech: (api) => ({ ...deployment, kind: "speech", api: view(api.with(connection), modelID) }),
+    transcription: (api) => ({ ...deployment, kind: "transcription", api: view(api.with(connection), modelID) }),
+    video: (api) => ({ ...deployment, kind: "video", api: view(api.with(connection), modelID) }),
     decision: (api) => ({
       ...deployment,
       kind: "decision",
-      api: api.with(connection),
+      api: view(api.with(connection), modelID),
       compatibility: api.compatibility === undefined ? undefined : DecisionModelCompatibility.make(api.compatibility),
     }),
-    embedding: (api) => ({ ...deployment, kind: "embedding", api: api.with(connection) }),
+    embedding: (api) => ({ ...deployment, kind: "embedding", api: view(api.with(connection), modelID) }),
   })
 }
 

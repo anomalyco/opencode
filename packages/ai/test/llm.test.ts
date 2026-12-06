@@ -1,3 +1,4 @@
+import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import {
@@ -176,7 +177,7 @@ describe("llm constructors", () => {
 
     expect(updated.kind).toBe("language")
     expect(String(updated.id)).toBe("fake-model")
-    expect(updated.api).toBe(responsesApi)
+    expect(internal(updated.api)).toBe(responsesApi)
     expect(updated.options?.maxTokens).toBe(20)
     expect(updated.compatibility).toEqual({ sanitizer: "gemini", requireFinishReason: false })
     expect(updatedInput.options).toBe(updated.options)

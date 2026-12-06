@@ -196,6 +196,7 @@ export type {
 } from "./transcription.js"
 export { Media } from "./media.js"
 export type { Model } from "./model.js"
+export type { CompactionCapability } from "./api.js"
 export type { Reason as GenerationReason, Status as GenerationStatus } from "./generation.js"
 export type {
   ExecutableTool,

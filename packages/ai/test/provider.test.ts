@@ -1,14 +1,8 @@
+import { internal } from "../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { ConfigProvider, Effect, Layer, Stream } from "effect"
 import { Api } from "../src/api.js"
-import {
-  AI,
-  ai,
-  AIError,
-  LanguageModel,
-  ProviderConfigurationError,
-  UnsupportedOperationError,
-} from "../src/effect.js"
+import { AI, ai, AIError, LanguageModel, ProviderConfigurationError, UnsupportedOperationError } from "../src/effect.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAIImages } from "../src/protocols/openai-images.js"
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
@@ -140,9 +134,9 @@ describe("Provider.make", () => {
 
   it.effect("carries an API's compaction operations into its models", () =>
     Effect.sync(() => {
-      expect(OpenAI.openai().model("gpt-5.4").api.compact).toBe(OpenAIResponses.api.compact)
-      expect(XAI.xai().model("grok-4.3").api.compact?.endpoint).toBe(XAIResponses.compact)
-      expect(local().model("m").api.compact).toBeUndefined()
+      expect(internal(OpenAI.openai().model("gpt-5.4").api).compact).toBe(OpenAIResponses.api.compact)
+      expect(internal(XAI.xai().model("grok-4.3").api).compact?.endpoint).toBe(XAIResponses.compact)
+      expect(internal(local().model("m").api).compact).toBeUndefined()
     }),
   )
 

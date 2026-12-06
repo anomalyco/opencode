@@ -2,6 +2,7 @@ import { Effect, Schema, Stream } from "effect"
 import type { HttpClientRequest, HttpClientResponse } from "effect/http"
 import type { DecisionModelCompatibility, DecisionOptions, DecisionRequest } from "./decision.js"
 import type { EmbeddingOptions, EmbeddingRequest } from "./embedding.js"
+import { internal } from "./api-internal.js"
 import type { Model } from "./model.js"
 import type { Auth } from "./route/auth.js"
 import type { CompactionOperations } from "./route/client.js"
@@ -100,10 +101,30 @@ export interface Ref<Name extends string = string, K extends Kind = Kind> {
   readonly kind: K
 }
 
+/** The host facts a model's API shows: read-only, and set once known. */
+export interface Host {
+  /** Where requests go; unset while it depends on settings or the environment read when a request is sent. */
+  readonly baseURL?: string
+  /** `native` namespace this API's models emit and read. */
+  readonly metadataKey?: string
+}
+
+/** The compaction a language API's models support, as plain data. */
+export interface CompactionCapability {
+  readonly endpoint?: true
+  readonly trigger?: true
+}
+
+/** The capability a set of compaction operations gives. */
+export type CapabilityOf<Compact extends CompactionOperations | undefined> = Compact extends CompactionOperations
+  ? (Compact extends { readonly endpoint: object } ? { readonly endpoint: true } : {}) &
+      (Compact extends { readonly trigger: object } ? { readonly trigger: true } : {})
+  : undefined
+
 export interface LanguageApi<
   Name extends string = string,
   Options extends NativeOptions = NativeOptions,
-  Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
+  Compact extends CompactionCapability | undefined = CompactionCapability | undefined,
 > extends Ref<Name, "language"> {
   /** A copy with `settings` applied; the type argument names the provider options its models take. */
   readonly with: <Next extends NativeOptions = Options>(settings: LanguageSettings) => LanguageApi<Name, Next, Compact>
@@ -202,7 +223,7 @@ export interface Http<
   Body = unknown,
   Options extends NativeOptions = NativeOptions,
 > extends LanguagePatch,
-    LanguageApi<Name, Options, Compact> {
+    LanguageApi<Name, Options, CapabilityOf<Compact>> {
   readonly name: Name
   readonly kind: "language"
   /** Body encoding (`protocol.body`) and stream decoding (`protocol.stream`). */
@@ -514,7 +535,7 @@ const customTransport = (
  * model ahead of its requests can fail a misconfigured one before any request.
  */
 export const resolveBaseURL = (model: LanguageModel) => {
-  const api = model.api
+  const api = internal(model.api)
   return Endpoint.baseURL(baseURL(api.baseURL, model.id)).pipe(
     Effect.flatMap((url) =>
       url === undefined

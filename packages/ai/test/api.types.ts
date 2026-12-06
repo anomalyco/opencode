@@ -9,6 +9,7 @@ import { OpenAIEmbeddings } from "../src/protocols/openai-embeddings.js"
 import { OpenAIImages, type OpenAIImageOptions } from "../src/protocols/openai-images.js"
 import { ModelID, ProviderID, type LanguageModel } from "../src/schema/index.js"
 import { Provider } from "../src/provider.js"
+import { OpenAIImages as OpenAIImagesApi } from "../src/apis.js"
 
 const kind: Api.Kind = OpenAIChat.api.kind
 const language: "language" = OpenAIChat.api.kind
@@ -40,7 +41,7 @@ const image: ImageModel<OpenAIImageOptions> = {
   kind: "image",
   id: ModelID.make("gpt-image-1"),
   provider: ProviderID.make("p"),
-  api: OpenAIImages.api,
+  api: OpenAIImagesApi,
 }
 // @ts-expect-error a model's kind is its API's
 const misfiled: ImageModel = { ...image, kind: "video" }

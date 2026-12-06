@@ -2,6 +2,7 @@ export * as ModelResolver from "./model-resolver.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
+  ai,
   DecisionModelCompatibility,
   LanguageModel,
   ProviderConfigurationError,
@@ -210,8 +211,11 @@ export const fromCatalogModel = (
     Effect.flatMap((resolved) => validateProviderVariables(model, resolved)),
     Effect.flatMap((resolved) => {
       // Reject provider compaction policies up front so the misconfiguration surfaces before any step runs.
-      const compact = resolved.api.compact
-      if (model.settings?.compaction?.type !== "native" || compact?.trigger || compact?.endpoint)
+      if (
+        model.settings?.compaction?.type !== "native" ||
+        ai.canCompact(resolved, { mechanism: "trigger" }) ||
+        ai.canCompact(resolved)
+      )
         return Effect.succeed(resolved)
       return Effect.fail(
         new UnsupportedCompactionError({ providerID: model.providerID, modelID: model.id, route: resolved.api.name }),

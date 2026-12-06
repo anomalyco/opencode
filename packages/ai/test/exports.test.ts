@@ -1,14 +1,7 @@
+import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
-import {
-  ai,
-  AI,
-  AIError,
-  LanguageModel,
-  StreamEvent,
-  Media,
-  RawEvent,
-} from "@opencode/ai/effect"
+import { ai, AI, AIError, LanguageModel, StreamEvent, Media, RawEvent } from "@opencode/ai/effect"
 import { Api, RequestExecutor, WebSocketTransport } from "@opencode/ai/internal"
 import {
   alibaba,
@@ -209,11 +202,15 @@ describe("public exports", () => {
     const gpt = openai({ apiKey: "fixture" })
     expect(gpt.image("gpt-image-2", { api: "openai-images" }).api.name).toBe("openai-images")
     expect(gpt.speech("gpt-4o-mini-tts", { api: "openai-speech" }).api.name).toBe("openai-speech")
-    expect(gpt.transcription("gpt-transcribe", { api: "openai-transcription" }).api.protocol.kind).toBe("stream")
+    expect(internal(gpt.transcription("gpt-transcribe", { api: "openai-transcription" }).api).protocol.kind).toBe(
+      "stream",
+    )
     const gemini = google({ apiKey: "fixture" })
     expect(gemini.image("imagen-4.0-generate-001", { api: "google-images" }).api.name).toBe("google-images")
     expect(gemini.speech("gemini-2.5-flash-preview-tts", { api: "google-speech" }).api.name).toBe("google-speech")
-    expect(gemini.transcription("gemini-3.5-transcribe", { api: "google-transcription" }).api.protocol.kind).toBe("stream")
+    expect(
+      internal(gemini.transcription("gemini-3.5-transcribe", { api: "google-transcription" }).api).protocol.kind,
+    ).toBe("stream")
     expect(meta({ apiKey: "fixture" }).image("muse-image", { api: "meta-images" }).api.name).toBe("meta-images")
     expect(zai({ apiKey: "fixture" }).image("glm-image", { api: "zai-images" }).api.name).toBe("zai-images")
     expect(minimax({ apiKey: "fixture" }).image("image-01", { api: "minimax-images" }).api.name).toBe("minimax-images")
@@ -232,12 +229,16 @@ describe("public exports", () => {
     ).toBe("cloudflare-workers-ai-images")
     const eleven = elevenlabs({ apiKey: "fixture" })
     expect(eleven.speech("eleven_flash_v2_5").api.name).toBe("elevenlabs-speech")
-    expect(eleven.transcription("scribe_v2", { api: "elevenlabs-transcription" }).api.protocol.kind).toBe("inline")
+    expect(internal(eleven.transcription("scribe_v2", { api: "elevenlabs-transcription" }).api).protocol.kind).toBe(
+      "inline",
+    )
     expect(cartesia({ apiKey: "fixture" }).speech("sonic-3").api.name).toBe("cartesia-speech")
     const aura = deepgram({ apiKey: "fixture" })
     expect(aura.speech("aura-2-thalia-en").api.name).toBe("deepgram-speech")
-    expect(aura.transcription("nova-3", { api: "deepgram-transcription" }).api.protocol.kind).toBe("inline")
-    expect(assemblyai({ apiKey: "fixture" }).transcription("universal-3-5-pro").api.protocol.kind).toBe("queued")
+    expect(internal(aura.transcription("nova-3", { api: "deepgram-transcription" }).api).protocol.kind).toBe("inline")
+    expect(internal(assemblyai({ apiKey: "fixture" }).transcription("universal-3-5-pro").api).protocol.kind).toBe(
+      "queued",
+    )
   })
 
   test("provider kind accessors build each kind's model on its first API unless one is named", () => {

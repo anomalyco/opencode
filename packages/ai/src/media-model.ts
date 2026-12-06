@@ -1,3 +1,4 @@
+import { internal } from "./api-internal.js"
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "./api.js"
@@ -16,7 +17,7 @@ export const routeOf = <Request extends MediaRoute.MediaRequest, Event, Response
   model: Model<Api.MediaKind>,
   collect: (events: ReadonlyArray<Event>) => Effect.Effect<Response, AIError>,
 ): MediaRoute.AnyRoute<Request, Event, Response> => {
-  const api = model.api
+  const api = internal(model.api)
   const composition = {
     endpoint: Endpoint.path(api.path, { baseURL: Api.baseURL(api.baseURL, model.id) }),
     auth: Auth.fromAuthentication(api.auth),

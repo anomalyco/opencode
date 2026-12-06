@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
@@ -33,9 +34,9 @@ describe("Open Responses-compatible route", () => {
         api: {
           name: "responses",
           baseURL: "https://responses.example.test/v1",
-          path: "/responses",
         },
       })
+      expect(internal(prepared.model.api).path).toBe("/responses")
       expect(prepared.body).toEqual({
         model: "example-model",
         input: [

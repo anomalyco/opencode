@@ -1,3 +1,4 @@
+import { internal } from "./api-internal.js"
 import { Effect } from "effect"
 import { EmbeddingResponse, type EmbeddingModel, type EmbeddingOptions, type EmbeddingRequest } from "./embedding.js"
 import { addUsage } from "./loop.js"
@@ -16,8 +17,8 @@ export interface Interface {
 
 export const make = (execute: Execute): Interface => ({
   generate: Effect.fnUntraced(function* (request) {
-    const route = jsonRouteOf<EmbeddingRequest, EmbeddingResponse>(request.model, request.model.api)
-    const response = yield* split(Api.maxValues(request.model.api.maxValues, request.model.id), (part) =>
+    const route = jsonRouteOf<EmbeddingRequest, EmbeddingResponse>(request.model, internal(request.model.api))
+    const response = yield* split(Api.maxValues(internal(request.model.api).maxValues, request.model.id), (part) =>
       route.generate(part, execute),
     )(request)
     if (response.embeddings.length === request.values.length) return response

@@ -1,6 +1,5 @@
 import type { Api } from "./api.js"
 import type { DecisionModelCompatibility } from "./decision.js"
-import type { CompactionOperations } from "./route/client.js"
 import type {
   Capabilities,
   Cost,
@@ -21,7 +20,7 @@ import type {
 export type Model<
   K extends Api.Kind = Api.Kind,
   Options extends NativeOptions = NativeOptions,
-  Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
+  Compact extends Api.CompactionCapability | undefined = Api.CompactionCapability | undefined,
 > = K extends Api.Kind
   ? {
       readonly kind: K
@@ -33,11 +32,10 @@ export type Model<
   : never
 
 /** What a model of each kind carries beside its kind and IDs. */
-export interface Fields<Compact extends CompactionOperations | undefined> {
+export interface Fields<Compact extends Api.CompactionCapability | undefined> {
   readonly language: {
-    // The body type is internal to the API's codec.
-    // oxlint-disable-next-line typescript-eslint/no-explicit-any
-    readonly api: Api.Http<string, Compact, any, any>
+    /** The API the model is reached through: its name, kind and host facts. */
+    readonly api: Api.LanguageApi<string, NativeOptions, Compact> & Api.Host
     readonly options?: RequestOptions
     readonly capabilities?: Capabilities
     readonly compatibility?: LanguageModelCompatibility
@@ -58,7 +56,8 @@ export interface Fields<Compact extends CompactionOperations | undefined> {
 
 /** What a media, decision or embedding model carries: its API and deployment defaults. */
 export interface Deployment<K extends Exclude<Api.Kind, "language">> {
-  readonly api: Api.KindMap[K]["api"]
+  /** The API the model is reached through: its name, kind and host facts. */
+  readonly api: Api.KindMap[K]["view"] & Api.Host
   /** Deployment `http` settings, below each request's own. */
   readonly transport?: TransportOptions
   /** Defaults under each request's `native`, such as options a provider package reads from its settings. */

@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { ai, LanguageModel } from "../../src/effect.js"
 import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Auth } from "../../src/route/auth.js"
@@ -18,7 +19,9 @@ ai.request({
   native: { store: "yes" },
 })
 
-LanguageModel.update(selected, { api: selected.api.with({ auth: Auth.bearer("token") }) })
+LanguageModel.update(selected, { api: internal(selected.api).with({ auth: Auth.bearer("token") }) })
+// @ts-expect-error Public API settings take API key data, not auth definitions.
+selected.api.with({ auth: Auth.bearer("token") })
 GoogleVertex.googleVertex({ apiKey: "key" })
 // @ts-expect-error API keys and OAuth credentials are mutually exclusive.
 GoogleVertex.googleVertex({ apiKey: "key", accessToken: "token" })

@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
@@ -26,7 +27,7 @@ describe("Mistral Chat", () => {
     expect(model.provider).toBe("mistral")
     expect(model.api.name).toBe("mistral-chat")
     expect(model.api.metadataKey).toBe("mistral")
-    expect(model.api.protocol.id).toBe("mistral-chat")
+    expect(internal(model.api).protocol.id).toBe("mistral-chat")
     expect(model.api.baseURL).toBe("https://api.mistral.ai/v1")
     expect(entrypoint.model).toBeFunction()
   })
