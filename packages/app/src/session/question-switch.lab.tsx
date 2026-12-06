@@ -19,7 +19,7 @@ export default {
     docs: {
       description: {
         component:
-          "The question dock in its classic form and in the New question UI experiment, which answers from the composer.",
+          "The question dock: the New question UI, which answers from the composer and is on by default, and the classic dock, which Settings › Experimental › New question UI switches back to.",
       },
     },
   },
@@ -103,7 +103,7 @@ export const ComposerAnswer = {
     docs: {
       description: {
         page:
-          "Focus stays in the composer: ↑ and ↓ highlight an answer, Space or its number marks it, and typing writes a custom answer. Answering or dismissing restores the chat draft. Use Reset to try again.",
+          "Focus stays in the composer: ↑ and ↓ highlight an answer, Space or its number marks it, and typing writes a custom answer. Clicking the question's header, or its chevron, folds the question to its header. Answering or dismissing restores the chat draft. Use Reset to try again.",
       },
     },
   },
@@ -224,6 +224,15 @@ Which layout should I implement?`,
 // pending and still blocks a new prompt.
 export const ComposerFold = {
   name: "New question UI, fold",
+  globals: { theme: "dark" },
+  parameters: {
+    docs: {
+      description: {
+        page:
+          "Click the question's header to fold it to the header, and again to unfold it. Hovering the header tints it and shows a chevron in place of the progress dashes; Tab reaches the chevron as a button. The dashes and × keep their own clicks. Folded, the whole dash area unfolds the question, and the question still blocks a new prompt.",
+      },
+    },
+  },
   args: { question: "short", series: true },
   argTypes: {
     series: { name: "Several questions", control: "boolean", table: { category: "Question" } },
