@@ -647,7 +647,7 @@ export type CompiledSnapshot = {
     readonly base: readonly DateCost[]
     readonly speeds: readonly DateCost[]
   }
-  /** SHA-256 hex digest of the source snapshot text this was compiled from. */
+  /** SHA-256 hex digest of the normalized payload (independent of unused raw fields and gzip headers). */
   readonly digest?: string
 }
 
@@ -760,6 +760,7 @@ const CacheMeta = Schema.Struct({
   updatedAt: Schema.Number,
   digest: Schema.optional(Schema.String),
   etag: Schema.optional(Schema.String),
+  version: Schema.optional(Schema.String),
 })
 const CompiledDateCost = Schema.Struct({
   providerID: Schema.String,
@@ -780,7 +781,11 @@ const CompiledSnapshotSchema = Schema.Struct({
   }),
   digest: Schema.optional(Schema.String),
 })
-const CompiledCache = Schema.Struct({ ...CacheMeta.fields, compiled: CompiledSnapshotSchema })
+const CompiledCache = Schema.Struct({
+  ...CacheMeta.fields,
+  version: Schema.String,
+  compiled: CompiledSnapshotSchema,
+})
 const LegacyCache = Schema.Struct({ ...CacheMeta.fields, body: CatalogJson })
 const defaultSource = "https://models.opencode.ai"
 
@@ -801,8 +806,8 @@ export const decodeSnapshotForCompile = (text: string, speeds = false) =>
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
-async function gzipJson(value: unknown): Promise<string> {
-  const bytes = textEncoder.encode(JSON.stringify(value))
+async function gzipString(json: string): Promise<string> {
+  const bytes = textEncoder.encode(json)
   if (typeof Bun !== "undefined") return bytesToBase64(Bun.gzipSync(bytes))
   const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))
   return bytesToBase64(new Uint8Array(await new Response(stream).arrayBuffer()))
@@ -815,13 +820,19 @@ async function gunzipJson(input: string): Promise<unknown> {
   return new Response(stream).json()
 }
 
-type CompiledResult = {
-  readonly compiled: CompiledSnapshot
+export const compiledDigest = (baseJson: string, speedsJson: string, dateCosts: CompiledSnapshot["dateCosts"]) =>
+  Hash.sha256(`${baseJson}\n${speedsJson}\n${JSON.stringify(dateCosts)}`)
+
+type NormalizedResult = {
   readonly base: readonly Snapshot[]
   readonly withSpeeds: readonly Snapshot[]
+  readonly baseJson: string
+  readonly speedsJson: string
+  readonly dateCosts: CompiledSnapshot["dateCosts"]
+  readonly digest: string
 }
 
-const compileCatalog = Effect.fnUntraced(function* (catalog: Record<string, unknown>, digest?: string) {
+const normalizeForCompile = Effect.fnUntraced(function* (catalog: Record<string, unknown>) {
   const baseDateCosts: DateCost[] = []
   const speedsDateCosts: DateCost[] = []
   const [baseSnapshots, withSpeedsSnapshots] = yield* Effect.all([
@@ -832,24 +843,21 @@ const compileCatalog = Effect.fnUntraced(function* (catalog: Record<string, unkn
   const speedDiff = withSpeedsSnapshots.filter(
     (snapshot) => baseByID.get(snapshot.info.id) !== JSON.stringify(snapshot),
   )
-  const [base, speeds] = yield* Effect.promise(() =>
-    Promise.all([gzipJson(baseSnapshots), speedDiff.length > 0 ? gzipJson(speedDiff) : Promise.resolve("")]),
-  )
-  const compiled: CompiledSnapshot = {
-    base,
-    speeds,
-    dateCosts: { base: baseDateCosts, speeds: speedsDateCosts },
-    ...(digest ? { digest } : {}),
-  }
-  return { compiled, base: baseSnapshots, withSpeeds: withSpeedsSnapshots } satisfies CompiledResult
+  const baseJson = JSON.stringify(baseSnapshots)
+  const speedsJson = speedDiff.length > 0 ? JSON.stringify(speedDiff) : ""
+  const dateCosts = { base: baseDateCosts, speeds: speedsDateCosts }
+  return {
+    base: baseSnapshots,
+    withSpeeds: withSpeedsSnapshots,
+    baseJson,
+    speedsJson,
+    dateCosts,
+    digest: compiledDigest(baseJson, speedsJson, dateCosts),
+  } satisfies NormalizedResult
 })
 
-function snapshotsFromCompiled(result: CompiledResult, speeds: boolean, today = utcDay()) {
-  return applyDateCosts(
-    speeds ? result.withSpeeds : result.base,
-    result.compiled.dateCosts[speeds ? "speeds" : "base"],
-    today,
-  )
+function snapshotsFromNormalized(result: NormalizedResult, speeds: boolean, today = utcDay()) {
+  return applyDateCosts(speeds ? result.withSpeeds : result.base, result.dateCosts[speeds ? "speeds" : "base"], today)
 }
 
 function applyDateCosts(snapshots: readonly Snapshot[], overrides: readonly DateCost[], today: string) {
@@ -902,14 +910,32 @@ export const decodeCompiledSnapshot = (compiled: CompiledSnapshot, speeds = fals
 // snapshot directly. Cached once per flag value per isolate (invalidated on UTC
 // day rollover for date-scoped promo prices) because one isolate can host many
 // runtimes (Cloudflare colocates Durable Object instances).
-const bundledCache: { day?: string; digest?: string; readonly values: Map<boolean, readonly Snapshot[]> } = {
+const bundledCache: {
+  day?: string
+  rawDigest?: string
+  compiledDigest?: string
+  readonly values: Map<boolean, readonly Snapshot[]>
+} = {
   values: new Map(),
 }
-const bundledDigest = () => {
-  if (typeof bundled !== "string") return bundled.digest
-  bundledCache.digest ??= bodyDigest(bundled)
-  return bundledCache.digest
+const bundledRawDigest = () => {
+  if (typeof bundled !== "string") return undefined
+  bundledCache.rawDigest ??= bodyDigest(bundled)
+  return bundledCache.rawDigest
 }
+const bundledCompiledDigest = () =>
+  Effect.suspend(() => {
+    if (typeof bundled !== "string") return Effect.succeed(bundled.digest)
+    if (bundledCache.compiledDigest) return Effect.succeed(bundledCache.compiledDigest)
+    return decodeCatalog(bundled).pipe(
+      Effect.flatMap(normalizeForCompile),
+      Effect.map((result) => {
+        bundledCache.compiledDigest = result.digest
+        return result.digest
+      }),
+      Effect.orElseSucceed(() => undefined),
+    )
+  })
 const bundledSnapshot = (speeds: boolean) =>
   Effect.suspend(() => {
     const day = utcDay()
@@ -931,10 +957,11 @@ const cacheKey = (source: string) =>
 
 export const bodyDigest = (text: string) => Hash.sha256(text)
 
-const metaEntry = (updatedAt: number, digest?: string, etag?: string): typeof CacheMeta.Type => ({
+const metaEntry = (updatedAt: number, digest?: string, etag?: string, version?: string): typeof CacheMeta.Type => ({
   updatedAt,
   ...(digest ? { digest } : {}),
   ...(etag ? { etag } : {}),
+  ...(version ? { version } : {}),
 })
 
 export const layer = (options?: Options) =>
@@ -974,7 +1001,7 @@ export const layer = (options?: Options) =>
       // `populated` resets each refresh so retired flag slots don't retain `pending`.
       const populated = new Set<boolean>()
       const memory: {
-        pending?: { compiled: CompiledResult; remaining: Set<boolean> }
+        pending?: { normalized: NormalizedResult; remaining: Set<boolean> }
         meta?: typeof CacheMeta.Type
       } = {}
 
@@ -984,6 +1011,11 @@ export const layer = (options?: Options) =>
         if (value === undefined) return
         const compiled = Schema.decodeUnknownOption(CompiledCache)(value)
         if (Option.isSome(compiled)) {
+          if (compiled.value.version !== app.version) {
+            yield* kv.remove(key)
+            yield* kv.remove(metaKey)
+            return
+          }
           const decoded = yield* decodeCompiledSnapshot(compiled.value.compiled as CompiledSnapshot, speeds).pipe(
             Effect.catchCauseIf(
               (cause) => !Cause.hasInterruptsOnly(cause),
@@ -1044,20 +1076,43 @@ export const layer = (options?: Options) =>
         etag: string | undefined,
         digest = bodyDigest(text),
       ) {
-        const entry = metaEntry(yield* Clock.currentTimeMillis, digest, etag)
-        if (options?.snapshot !== false && digest === bundledDigest()) {
-          const ok = yield* tryKV(
+        const entry = metaEntry(yield* Clock.currentTimeMillis, digest, etag, app.version)
+        const skipBundled = () =>
+          tryKV(
             "Failed to cache models.dev metadata",
             kv.remove(key).pipe(Effect.andThen(kv.set(metaKey, entry))),
+          ).pipe(
+            Effect.tap((ok) =>
+              Effect.sync(() => {
+                memory.meta = ok ? undefined : entry
+              }),
+            ),
           )
-          memory.meta = ok ? undefined : entry
+        if (options?.snapshot !== false && digest === bundledRawDigest()) {
+          yield* skipBundled()
           return undefined
         }
-        const result = yield* compileCatalog(catalog, digest)
+        const result = yield* normalizeForCompile(catalog)
+        if (options?.snapshot !== false && result.digest === (yield* bundledCompiledDigest())) {
+          yield* skipBundled()
+          return result
+        }
+        const [base, speeds] = yield* Effect.promise(() =>
+          Promise.all([
+            gzipString(result.baseJson),
+            result.speedsJson ? gzipString(result.speedsJson) : Promise.resolve(""),
+          ]),
+        )
+        const compiled: CompiledSnapshot = {
+          base,
+          speeds,
+          dateCosts: result.dateCosts,
+          digest: result.digest,
+        }
         const ok = yield* tryKV(
           "Failed to cache models.dev catalog",
           kv
-            .set(key, { updatedAt: entry.updatedAt, digest, compiled: result.compiled })
+            .set(key, { updatedAt: entry.updatedAt, digest, version: app.version, compiled })
             .pipe(Effect.andThen(kv.set(metaKey, entry))),
         )
         memory.meta = ok ? undefined : entry
@@ -1077,7 +1132,7 @@ export const layer = (options?: Options) =>
           const pending = memory.pending
           pending.remaining.delete(speeds)
           if (pending.remaining.size === 0) memory.pending = undefined
-          return snapshotsFromCompiled(pending.compiled, speeds)
+          return snapshotsFromNormalized(pending.normalized, speeds)
         }
         const cached = yield* loadFromCache(speeds)
         if (cached) return cached
@@ -1086,15 +1141,15 @@ export const layer = (options?: Options) =>
         if (!fetch) return []
         return yield* lock.withPermit(
           Effect.gen(function* () {
-            if (useKV && memory.pending) return snapshotsFromCompiled(memory.pending.compiled, speeds)
+            if (useKV && memory.pending) return snapshotsFromNormalized(memory.pending.normalized, speeds)
             const stored = yield* loadFromCache(speeds)
             if (stored) return stored
             const response = yield* fetchApi()
             if (!response) return []
             const decoded = yield* decodeCatalog(response.text)
             if (Object.keys(decoded).length === 0) return []
-            const compiled = yield* writeCache(decoded, response.text, response.etag)
-            if (compiled) return snapshotsFromCompiled(compiled, speeds)
+            const normalized = yield* writeCache(decoded, response.text, response.etag)
+            if (normalized) return snapshotsFromNormalized(normalized, speeds)
             return yield* normalize(decoded, speeds)
           }),
         )
@@ -1109,11 +1164,16 @@ export const layer = (options?: Options) =>
         yield* lock
           .withPermit(
             Effect.gen(function* () {
-              const stored =
+              const rawStored =
                 memory.meta ??
                 Option.getOrUndefined(
                   Schema.decodeUnknownOption(CacheMeta)((yield* kv.get(metaKey)) ?? (yield* kv.get(key))),
                 )
+              // A compiled cache entry stamped by a different app version must be re-fetched and re-normalized.
+              const stored =
+                rawStored && (rawStored.version === undefined || rawStored.version === app.version)
+                  ? rawStored
+                  : undefined
               if (!force && stored && (yield* Clock.currentTimeMillis) - stored.updatedAt < Duration.toMillis(ttl))
                 return
               // Only revalidate with ETag when a digest backs the cached body, so a 304 can't preserve an empty cache.
@@ -1122,7 +1182,12 @@ export const layer = (options?: Options) =>
               // Skip invalidation and Refreshed for a byte-identical or 304 response.
               if (!force && stored && (!response || stored.digest === digest)) {
                 memory.pending = undefined
-                const entry = metaEntry(yield* Clock.currentTimeMillis, stored.digest, response?.etag ?? stored.etag)
+                const entry = metaEntry(
+                  yield* Clock.currentTimeMillis,
+                  stored.digest,
+                  response?.etag ?? stored.etag,
+                  stored.version,
+                )
                 if (memory.meta) {
                   memory.meta = entry
                   return
@@ -1136,8 +1201,8 @@ export const layer = (options?: Options) =>
                 yield* Effect.logWarning("Ignored empty models.dev catalog")
                 return
               }
-              const compiled = yield* writeCache(catalog, response.text, response.etag, digest)
-              memory.pending = compiled ? { compiled, remaining: new Set(populated) } : undefined
+              const normalized = yield* writeCache(catalog, response.text, response.etag, digest)
+              memory.pending = normalized ? { normalized, remaining: new Set(populated) } : undefined
               populated.clear()
               yield* Effect.forEach(caches, ([, invalidate]) => invalidate, { discard: true })
               yield* bus.publish(ModelsDev.Event.Refreshed, {}, { global: true })

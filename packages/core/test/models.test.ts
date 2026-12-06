@@ -1665,6 +1665,7 @@ describe("ModelsDev Service", () => {
       cache.values.set(cacheKey, {
         updatedAt: Date.now(),
         digest: "bad",
+        version: "unknown",
         compiled: { base: "not-valid-gzip!!!", speeds: "", dateCosts: { base: [], speeds: [] } },
       })
       const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
@@ -1676,14 +1677,24 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.live("skips writing KV catalog when refreshed digest matches the bundled snapshot", () =>
+  it.live("skips writing KV catalog when normalized snapshot matches bundled (even with untrimmed raw fields)", () =>
     Effect.gen(function* () {
       const snapshotText = yield* Effect.promise(() =>
         Bun.file(new URL("../src/models-dev/snapshot.txt", import.meta.url)).text(),
       )
+      // Simulate a live API response that still includes fields trimmed from snapshot.txt.
+      const parsed = JSON.parse(snapshotText) as Record<string, { models: Record<string, Record<string, unknown>> }>
+      const firstProvider = Object.values(parsed)[0]!
+      const firstModel = Object.values(firstProvider.models)[0]!
+      firstModel.description = "Untrimmed live description"
+      firstModel.last_updated = "2026-12-06"
+      firstModel.metadata = { source: "live" }
+      const untrimmedText = JSON.stringify(parsed)
+      expect(bodyDigest(untrimmedText)).not.toBe(bodyDigest(snapshotText))
+
       const cache = makeCache()
       writeCache(cache, fixture, 0)
-      const state = yield* Ref.make<MockState>({ ...initialState, body: snapshotText, etag: 'W/"bundled"' })
+      const state = yield* Ref.make<MockState>({ ...initialState, body: untrimmedText, etag: 'W/"bundled"' })
       yield* provided(
         state,
         cache,
@@ -1691,9 +1702,39 @@ describe("ModelsDev Service", () => {
       )
       expect(cache.values.has(cacheKey)).toBe(false)
       expect(cache.values.get(metaKey)).toMatchObject({
-        digest: bodyDigest(snapshotText),
+        digest: bodyDigest(untrimmedText),
         etag: 'W/"bundled"',
       })
+    }),
+  )
+
+  it.live("ignores compiled KV entries stamped with an older app version and refetches without ETag", () =>
+    Effect.gen(function* () {
+      const compiled = yield* Effect.promise(() => compileModelsSnapshot(JSON.stringify(fixture)))
+      const cache = makeCache()
+      const digest = bodyDigest(JSON.stringify(fixture))
+      cache.values.set(cacheKey, { updatedAt: Date.now(), digest, version: "0.0.1-old", compiled })
+      cache.values.set(metaKey, { updatedAt: Date.now(), digest, etag: 'W/"old"', version: "0.0.1-old" })
+
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: 'W/"new"' })
+      const result = yield* provided(
+        state,
+        cache,
+        Effect.gen(function* () {
+          const svc = yield* ModelsDev.Service
+          // Cold boot drops the version-mismatched entry instead of serving stale normalized output.
+          const boot = yield* svc.get()
+          expect(cache.values.has(cacheKey)).toBe(false)
+          // Seed stale meta again and verify refresh(false) ignores its fresh TTL and ETag.
+          cache.values.set(metaKey, { updatedAt: Date.now(), digest, etag: 'W/"old"', version: "0.0.1-old" })
+          yield* svc.refresh(false)
+          return { boot, refreshed: yield* svc.get() }
+        }),
+      )
+      expect(result.boot.length).toBeGreaterThan(1)
+      expect(result.refreshed).toEqual(fixture2Snapshot)
+      expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined])
+      expect(cache.values.get(cacheKey)).toMatchObject({ version: "unknown" })
     }),
   )
 })

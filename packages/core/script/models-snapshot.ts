@@ -74,14 +74,17 @@ async function compile(text: string) {
   const speedDiff = withSpeeds.snapshots.filter(
     (snapshot) => baseByID.get(snapshot.info.id) !== JSON.stringify(snapshot),
   )
+  const baseJson = JSON.stringify(base.snapshots)
+  const speedsJson = speedDiff.length > 0 ? JSON.stringify(speedDiff) : ""
+  const dateCosts = {
+    base: base.dateCosts,
+    speeds: withSpeeds.dateCosts,
+  }
   const compiled: ModelsDev.CompiledSnapshot = {
-    base: gzipSync(JSON.stringify(base.snapshots), { level: 9 }).toString("base64"),
-    speeds: speedDiff.length > 0 ? gzipSync(JSON.stringify(speedDiff), { level: 9 }).toString("base64") : "",
-    dateCosts: {
-      base: base.dateCosts,
-      speeds: withSpeeds.dateCosts,
-    },
-    digest: ModelsDev.bodyDigest(text),
+    base: gzipSync(baseJson, { level: 9 }).toString("base64"),
+    speeds: speedsJson ? gzipSync(speedsJson, { level: 9 }).toString("base64") : "",
+    dateCosts,
+    digest: ModelsDev.compiledDigest(baseJson, speedsJson, dateCosts),
   }
   return { compiled, providers: base.snapshots.length }
 }
