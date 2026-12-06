@@ -1,0 +1,45 @@
+name: check-cli-rs-drift
+
+# Runs only check:drift from check-cli-rs.yml, on pull requests that change what its generators read. check-cli-rs.yml
+# runs on pull requests only when they change packages/cli-rs, to keep its slow cargo job off other teams' changes, so
+# a server API or config schema change otherwise passes its own checks and turns dev's Rust check red. This job builds
+# nothing: Bun, node_modules and rustfmt are all the generators need. The paths are the generators' own sources: the API
+# (protocol, schema, the generated client), the TUI's keybinds and themes, and the CLI's commands. Changes that reach
+# them only through imports, or that only the parity oracles read, still show on the dev push run of check-cli-rs.yml.
+on:
+  pull_request:
+    paths:
+      - packages/protocol/**
+      - packages/schema/**
+      - packages/client/**
+      - packages/tui/src/config/**
+      - packages/tui/src/theme/**
+      - packages/theme/**
+      - packages/cli/src/commands/**
+      - .github/workflows/check-cli-rs-drift.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  drift:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: packages/cli-rs
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: ./.github/actions/setup-bun
+      # rustup reads rust-toolchain.toml; script/gen/api.ts formats its output with that toolchain's rustfmt.
+      - run: rustup toolchain install
+      - name: check:drift
+        run: |
+          bun run check:drift || {
+            echo "::error::Generated Rust client files no longer match TypeScript: run \`bun run check:drift\` in packages/cli-rs and commit the files it rewrites."
+            exit 1
+          }
