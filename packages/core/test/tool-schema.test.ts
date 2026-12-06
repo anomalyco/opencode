@@ -307,7 +307,7 @@ test("Zod schemas validate, transform, and describe typed tools", async () => {
   expect(await Effect.runPromise(Effect.flip(execute(tool, { count: 41 }, context)))).toEqual(
     new Tool.Error({
       message:
-        'Invalid arguments for tool "zod":\n- count: Invalid input: expected string, received number\n\nArguments provided:\n{\n  "count": 41\n}\n\nUpdate the arguments and call the tool again.',
+        'Invalid arguments for tool "zod":\n- count: Invalid input: expected string, received number (got 41)\n\nUpdate the arguments and call the tool again.',
     }),
   )
 })
@@ -347,7 +347,7 @@ test("portable schema failures become tool failures", async () => {
   expect(error).toEqual(
     new Tool.Error({
       message:
-        'Invalid arguments for tool "invalid":\n- value: expected a string\n- nested.count: expected a positive integer\n\nArguments provided:\n1\n\nUpdate the arguments and call the tool again.',
+        'Invalid arguments for tool "invalid":\n- value: expected a string\n- nested.count: expected a positive integer\n\nUpdate the arguments and call the tool again.',
     }),
   )
 })
@@ -366,7 +366,26 @@ test("Effect schema failures use normalized input issues", async () => {
   expect(await Effect.runPromise(Effect.flip(execute(tool, { value: 1, nested: { count: 0 } }, context)))).toEqual(
     new Tool.Error({
       message:
-        'Invalid arguments for tool "effect":\n- value: Expected string\n- nested.count: Expected a value greater than or equal to 1\n\nArguments provided:\n{\n  "value": 1,\n  "nested": {\n    "count": 0\n  }\n}\n\nUpdate the arguments and call the tool again.',
+        'Invalid arguments for tool "effect":\n- value: Expected string (got 1)\n- nested.count: Expected a value greater than or equal to 1 (got 0)\n\nUpdate the arguments and call the tool again.',
+    }),
+  )
+})
+
+test("input error prompts show the failing values instead of the whole input", async () => {
+  const tool: Info = {
+    name: "detail",
+    description: "Detail",
+    input: Schema.Struct({
+      title: Schema.String.check(Schema.isMaxLength(60)),
+      steps: Schema.Array(Schema.Struct({ title: Schema.String })),
+    }),
+    execute: () => Effect.succeed({ content: "unused" }),
+  }
+
+  const long = "x".repeat(250)
+  expect(await Effect.runPromise(Effect.flip(execute(tool, { title: long, steps: [{ name: "kept" }] }, context)))).toEqual(
+    new Tool.Error({
+      message: `Invalid arguments for tool "detail":\n- title: Expected a value with a length of at most 60 (got ${JSON.stringify(long.slice(0, 200) + "…")}, 250 characters)\n- steps[0].title: Missing key (the input has name)\n\nUpdate the arguments and call the tool again.`,
     }),
   )
 })
@@ -395,7 +414,7 @@ test("input error prompts limit normalized issues", async () => {
   expect(await Effect.runPromise(Effect.flip(execute(tool, {}, context)))).toEqual(
     new Tool.Error({
       message:
-        'Invalid arguments for tool "limited":\n- root: issue 1\n- root: issue 2\n- root: issue 3\n- root: issue 4\n- root: issue 5\n- ...and 1 more issue\n\nArguments provided:\n{}\n\nUpdate the arguments and call the tool again.',
+        'Invalid arguments for tool "limited":\n- root: issue 1 (got {})\n- root: issue 2 (got {})\n- root: issue 3 (got {})\n- root: issue 4 (got {})\n- root: issue 5 (got {})\n- ...and 1 more issue\n\nUpdate the arguments and call the tool again.',
     }),
   )
 })
@@ -435,25 +454,25 @@ test("raw JSON schemas validate and decode tool input", async () => {
   expect(await Effect.runPromise(Effect.flip(execute(tool, { value: 1 }, context)))).toEqual(
     new Tool.Error({
       message:
-        'Invalid arguments for tool "raw":\n- value: Expected string\n\nArguments provided:\n{\n  "value": 1\n}\n\nUpdate the arguments and call the tool again.',
+        'Invalid arguments for tool "raw":\n- value: Expected string (got 1)\n\nUpdate the arguments and call the tool again.',
     }),
   )
   expect(await Effect.runPromise(Effect.flip(execute(tool, {}, context)))).toEqual(
     new Tool.Error({
       message:
-        'Invalid arguments for tool "raw":\n- value: Missing key\n\nArguments provided:\n{}\n\nUpdate the arguments and call the tool again.',
+        'Invalid arguments for tool "raw":\n- value: Missing key (the input has no keys)\n\nUpdate the arguments and call the tool again.',
     }),
   )
   expect(await Effect.runPromise(Effect.flip(execute(tool, { value: "ok", nested: { count: 0 } }, context)))).toEqual(
     new Tool.Error({
       message:
-        'Invalid arguments for tool "raw":\n- nested.count: Expected a value greater than or equal to 1\n\nArguments provided:\n{\n  "value": "ok",\n  "nested": {\n    "count": 0\n  }\n}\n\nUpdate the arguments and call the tool again.',
+        'Invalid arguments for tool "raw":\n- nested.count: Expected a value greater than or equal to 1 (got 0)\n\nUpdate the arguments and call the tool again.',
     }),
   )
   expect(await Effect.runPromise(Effect.flip(execute(tool, { value: 1, nested: { count: 0 } }, context)))).toEqual(
     new Tool.Error({
       message:
-        'Invalid arguments for tool "raw":\n- value: Expected string\n- nested.count: Expected a value greater than or equal to 1\n\nArguments provided:\n{\n  "value": 1,\n  "nested": {\n    "count": 0\n  }\n}\n\nUpdate the arguments and call the tool again.',
+        'Invalid arguments for tool "raw":\n- value: Expected string (got 1)\n- nested.count: Expected a value greater than or equal to 1 (got 0)\n\nUpdate the arguments and call the tool again.',
     }),
   )
 })
@@ -477,7 +496,7 @@ test("raw JSON schemas resolve draft-07 definitions", async () => {
   expect(await Effect.runPromise(Effect.flip(execute(tool, { value: 1 }, context)))).toEqual(
     new Tool.Error({
       message:
-        'Invalid arguments for tool "draft-07":\n- value: Expected value\n\nArguments provided:\n{\n  "value": 1\n}\n\nUpdate the arguments and call the tool again.',
+        'Invalid arguments for tool "draft-07":\n- value: Expected value (got 1)\n\nUpdate the arguments and call the tool again.',
     }),
   )
 })
