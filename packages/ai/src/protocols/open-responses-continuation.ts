@@ -99,7 +99,14 @@ const comparable = (value: unknown) => {
 }
 
 const invariant = (request: Readonly<Record<string, unknown>>) => {
-  const { type: _type, input: _input, previous_response_id: _previousResponseID, ...rest } = request
+  // `max_output_tokens` only bounds the next response and shrinks as the context grows, so it is not chain state.
+  const {
+    type: _type,
+    input: _input,
+    previous_response_id: _previousResponseID,
+    max_output_tokens: _maxOutputTokens,
+    ...rest
+  } = request
   return rest
 }
 

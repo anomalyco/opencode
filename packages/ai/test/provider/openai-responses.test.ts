@@ -862,6 +862,39 @@ describe("OpenAI Responses route", () => {
     }),
   )
 
+  it.effect("stays incremental when only max_output_tokens changes", () =>
+    Effect.gen(function* () {
+      const request = {
+        type: "response.create",
+        model: "gpt-5.2",
+        max_output_tokens: 256_000,
+        input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "First" }] }],
+      }
+      const first = continuationDriver(request)
+      const create = yield* first.create(undefined)
+      const saved = checkpoint(
+        yield* first.observe(
+          create,
+          ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_1" } }),
+        ),
+      )
+      const added = { type: "message", role: "user", content: [{ type: "input_text", text: "Second" }] }
+
+      const continued = yield* continuationDriver({
+        ...request,
+        max_output_tokens: 255_999,
+        input: [...request.input, added],
+      }).create(saved)
+
+      expect(continued.mode).toBe("incremental")
+      expect(ProviderShared.decodeJson(continued.message)).toMatchObject({
+        previous_response_id: "resp_1",
+        max_output_tokens: 255_999,
+        input: [added],
+      })
+    }),
+  )
+
   it.effect("uses a full request when any non-input invariant changes", () =>
     Effect.gen(function* () {
       const request = {
