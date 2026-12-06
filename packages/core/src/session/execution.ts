@@ -38,7 +38,7 @@ export interface Interface {
     options?: { readonly locked?: boolean },
   ) => Effect.Effect<void>
   /** Internal: caller already holds the Session operation lock. */
-  readonly wakeIfIdle?: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
+  readonly wakeIfIdle: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
   /**
    * Interrupt active work owned by this process. Idle interruption is a no-op. Resolves once
    * the interruption is accepted; cleanup settles asynchronously in the execution fiber.
