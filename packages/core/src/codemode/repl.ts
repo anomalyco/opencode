@@ -162,8 +162,12 @@ function makeStore(db: DB | undefined, committedRefs: Set<string> | undefined): 
             .get()
             .pipe(Effect.orDie),
         ).then((row) => {
-          if (row === undefined) throw new Error(`Missing REPL blob ${hash}.`)
-          return decompress(row.data)
+          if (row === undefined) throw new CodeMode.SnapshotError(`Missing REPL blob ${hash}.`)
+          try {
+            return decompress(row.data)
+          } catch {
+            throw new CodeMode.SnapshotError(`Unreadable REPL blob ${hash}.`)
+          }
         })
       },
     },
@@ -587,14 +591,36 @@ export function program<R>(input: {
 
               const entry = yield* acquire
               const typedSession = entry.session as unknown as CodeMode.Session<R>
-              const rawResult = yield* typedSession.eval(input.code, input.bindings, { runId: input.runID })
+              let blobFailed = false
+              const rawResult: CodeMode.Result = yield* typedSession.eval(input.code, input.bindings, { runId: input.runID }).pipe(
+                Effect.catch((error) =>
+                  Effect.gen(function* () {
+                    blobFailed = true
+                    if (lock.epoch === startEpoch) {
+                      const lost = entry.session.bindings().map((item) => item.name)
+                      warm.delete(input.sessionID)
+                      if (input.db !== undefined) {
+                        yield* deletePersisted(input.db, input.sessionID)
+                        if (lost.length > 0) {
+                          yield* writeResetTombstone(input.db, input.sessionID, "saved state unreadable", lost, 0)
+                        }
+                      }
+                    }
+                    return {
+                      ok: false as const,
+                      error: { kind: "ExecutionFailure" as const, message: error.message },
+                      toolCalls: [],
+                    }
+                  }),
+                ),
+              )
               const result: CodeMode.Result =
                 !rawResult.ok && input.onParseError !== undefined
                   ? { ...rawResult, error: input.onParseError(rawResult.error) }
                   : rawResult
 
-              // Only commit if the session wasn't forgotten/reverted/deleted while the cell ran.
-              if (lock.epoch === startEpoch) {
+              // Only commit if the session wasn't reset, forgotten, reverted, or deleted while the cell ran.
+              if (!blobFailed && lock.epoch === startEpoch) {
                 yield* unloadCold(entry)
                 const snapshot = yield* entry.session.save().pipe(Effect.option)
                 if (snapshot._tag === "Some") {
