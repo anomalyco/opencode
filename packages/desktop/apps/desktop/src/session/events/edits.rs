@@ -12,6 +12,7 @@ use crate::App;
 
 const RING_CAP: usize = 16;
 const MAP_RING_CAP: usize = 32;
+const STAMP_CACHE_KEPT: usize = 16;
 const LOCAL_BITS: u32 = 26;
 const LOCAL_MASK: u64 = (1 << LOCAL_BITS) - 1;
 const EPOCH_MASK: u64 = (1 << (64 - LOCAL_BITS)) - 1;
@@ -120,16 +121,35 @@ struct LastStampMemo {
     sessions: CellStamp,
     running: CellStamp,
     out: (u32, u64, u64),
+    last_used: u64,
+}
+
+struct FamilyEntry {
+    shown: String,
+    keys_epoch: u64,
+    sessions: CellStamp,
+    kids: Vec<String>,
+    last_used: u64,
 }
 
 #[derive(Default)]
 struct ChildStampCache {
-    /// Cached confirmed loaded descendant IDs for `(shown, keys_epoch, sessions_stamp)`.
-    family: Option<(String, u64, CellStamp, Vec<String>)>,
+    tick: u64,
+    /// Bounded LRU of confirmed loaded descendant IDs keyed by `shown`, valid while
+    /// `(keys_epoch, sessions_stamp)` matches.
+    family: Vec<FamilyEntry>,
     /// Per-child `(own_version, is_running, summary_hash)`.
     per_child: HashMap<String, (u64, bool, u64)>,
-    /// Fast whole-call memo when `(shown, transcripts_stamp, sessions_stamp, running_stamp)` is unchanged.
-    last: Option<LastStampMemo>,
+    /// Bounded LRU whole-call memo keyed by `shown`, valid while
+    /// `(transcripts_stamp, sessions_stamp, running_stamp)` matches.
+    last: Vec<LastStampMemo>,
+}
+
+impl ChildStampCache {
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
 }
 
 /// Per-session edit ledger over `App::transcripts`. Unaccounted writes (stories, local echoes,
@@ -302,6 +322,25 @@ impl TranscriptEdits {
         pack_version(if present { base_ep } else { abs_ep }, 0)
     }
 
+    /// Advances the ledger version across a pure-reactivity `Tracked::touch` on `transcripts`
+    /// (such as `ServerData::touch_tracked` on permanent server switch) without minting a fresh
+    /// epoch. Only advances when `before` matches the last accounted version (or already-observed
+    /// `unaccounted` snapshot), so any prior unaccounted write stays mismatched and forces fresh
+    /// epochs on the next read or write.
+    pub(crate) fn note_reactive_touch(&mut self, cell: u32, before: u64, after: u64) {
+        if after <= before {
+            return;
+        }
+        if self.base_epoch != 0 && self.cell == cell && self.accounted_to == before {
+            self.accounted_to = after;
+        } else {
+            let (uc, uv, ubase, uabs) = self.unaccounted.get();
+            if uc == cell && uv == before && ubase != 0 && uabs != 0 {
+                self.unaccounted.set((cell, after, ubase, uabs));
+            }
+        }
+    }
+
     pub(crate) fn own_version(&self, cell: u32, now: u64, session: &str, present: bool) -> u64 {
         if self.base_epoch != 0 && cell == self.cell && now == self.accounted_to {
             if !present {
@@ -432,65 +471,116 @@ impl App {
         let s_stamp = (rune::Tracked::id(&self.sessions), rune::Tracked::version(&self.sessions));
         let r_stamp = (rune::Tracked::id(&self.running), rune::Tracked::version(&self.running));
         let mut cache = self.transcript_edits.stamp_cache.borrow_mut();
-        if let Some(ref m) = cache.last
-            && m.shown == shown
-            && m.transcripts == t_stamp
-            && m.sessions == s_stamp
-            && m.running == r_stamp
-        {
-            return m.out;
+        let tick = cache.next_tick();
+        let last_pos = cache.last.iter().position(|m| m.shown == shown);
+        if let Some(idx) = last_pos {
+            let m = &mut cache.last[idx];
+            if m.transcripts == t_stamp && m.sessions == s_stamp && m.running == r_stamp {
+                m.last_used = tick;
+                return m.out;
+            }
         }
         let transcripts = rune::Tracked::untracked(&self.transcripts);
         let own = self.transcript_edits.own_version(t_stamp.0, t_stamp.1, shown, transcripts.contains_key(shown));
         let keys_ep = self.transcript_edits.keys_epoch(t_stamp.0, t_stamp.1);
-        let family_hit = cache
-            .family
-            .as_ref()
-            .is_some_and(|(sh, ke, ss, _)| sh == shown && *ke == keys_ep && *ss == s_stamp);
-        if !family_hit {
-            let mut kids: Vec<String> = transcripts
-                .keys()
-                .filter(|cid| {
-                    cid.as_str() != shown
-                        && self.session(cid).is_some_and(|info| {
-                            info.parent.as_deref() == Some(shown) || self.descends(cid, shown)
-                        })
-                })
-                .cloned()
-                .collect();
-            kids.sort_unstable();
-            if cache.per_child.len() > transcripts.len().saturating_mul(2).saturating_add(16) {
-                cache.per_child.retain(|k, _| transcripts.contains_key(k));
+        let fam_pos = cache.family.iter().position(|f| f.shown == shown);
+        let fam_idx = match fam_pos {
+            Some(idx) if cache.family[idx].keys_epoch == keys_ep && cache.family[idx].sessions == s_stamp => {
+                cache.family[idx].last_used = tick;
+                idx
             }
-            cache.family = Some((shown.to_owned(), keys_ep, s_stamp, kids));
-        }
+            existing => {
+                let mut kids: Vec<String> = transcripts
+                    .keys()
+                    .filter(|cid| {
+                        cid.as_str() != shown
+                            && self.session(cid).is_some_and(|info| {
+                                info.parent.as_deref() == Some(shown) || self.descends(cid, shown)
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                kids.sort_unstable();
+                if cache.per_child.len() > transcripts.len().saturating_mul(2).saturating_add(16) {
+                    cache.per_child.retain(|k, _| transcripts.contains_key(k));
+                }
+                if let Some(idx) = existing {
+                    let f = &mut cache.family[idx];
+                    f.keys_epoch = keys_ep;
+                    f.sessions = s_stamp;
+                    f.kids = kids;
+                    f.last_used = tick;
+                    idx
+                } else {
+                    let entry = FamilyEntry {
+                        shown: shown.to_owned(),
+                        keys_epoch: keys_ep,
+                        sessions: s_stamp,
+                        kids,
+                        last_used: tick,
+                    };
+                    if cache.family.len() >= STAMP_CACHE_KEPT {
+                        let victim = cache
+                            .family
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, f)| f.last_used)
+                            .map_or(0, |(i, _)| i);
+                        cache.family[victim] = entry;
+                        victim
+                    } else {
+                        cache.family.push(entry);
+                        cache.family.len() - 1
+                    }
+                }
+            }
+        };
         let running = rune::Tracked::untracked(&self.running);
         let ChildStampCache { ref family, ref mut per_child, .. } = *cache;
         let mut child_acc: u64 = 0;
-        if let Some((_, _, _, kids)) = family {
-            for cid in kids {
-                let Some(ct) = transcripts.get(cid) else { continue };
-                let c_own = self.transcript_edits.own_version(t_stamp.0, t_stamp.1, cid, true);
-                let is_running = running.contains(cid);
-                let hash = match per_child.get(cid) {
-                    Some(&(pv, pr, ph)) if pv == c_own && pr == is_running => ph,
-                    _ => {
-                        let h = hash_child_transcript(cid, ct, is_running);
-                        per_child.insert(cid.clone(), (c_own, is_running, h));
-                        h
-                    }
-                };
-                child_acc = child_acc.wrapping_add(hash);
-            }
+        for cid in &family[fam_idx].kids {
+            let Some(ct) = transcripts.get(cid) else { continue };
+            let c_own = self.transcript_edits.own_version(t_stamp.0, t_stamp.1, cid, true);
+            let is_running = running.contains(cid);
+            let hash = match per_child.get(cid) {
+                Some(&(pv, pr, ph)) if pv == c_own && pr == is_running => ph,
+                _ => {
+                    let h = hash_child_transcript(cid, ct, is_running);
+                    per_child.insert(cid.clone(), (c_own, is_running, h));
+                    h
+                }
+            };
+            child_acc = child_acc.wrapping_add(hash);
         }
         let out = (t_stamp.0, own, child_acc);
-        cache.last = Some(LastStampMemo {
-            shown: shown.to_owned(),
-            transcripts: t_stamp,
-            sessions: s_stamp,
-            running: r_stamp,
-            out,
-        });
+        if let Some(idx) = last_pos {
+            let m = &mut cache.last[idx];
+            m.transcripts = t_stamp;
+            m.sessions = s_stamp;
+            m.running = r_stamp;
+            m.out = out;
+            m.last_used = tick;
+        } else {
+            let memo = LastStampMemo {
+                shown: shown.to_owned(),
+                transcripts: t_stamp,
+                sessions: s_stamp,
+                running: r_stamp,
+                out,
+                last_used: tick,
+            };
+            if cache.last.len() >= STAMP_CACHE_KEPT {
+                let victim = cache
+                    .last
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, m)| m.last_used)
+                    .map_or(0, |(i, _)| i);
+                cache.last[victim] = memo;
+            } else {
+                cache.last.push(memo);
+            }
+        }
         out
     }
 }

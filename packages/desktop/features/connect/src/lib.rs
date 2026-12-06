@@ -10,6 +10,7 @@
 pub mod catalog;
 pub mod dialog;
 pub mod form;
+mod list_intern;
 pub mod machine;
 pub mod picker_reads;
 pub mod run;
@@ -363,6 +364,21 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     fn load_models(&mut self, list: &Value);
     /// Updates the host's picker agents list from `/api/agent`.
     fn load_agents(&mut self, list: &Value);
+    /// Applies `list`'s payload keyed by its globally unique non-zero `content_id`, letting hosts
+    /// swap pre-parsed slices from an LRU cache without re-parsing JSON.
+    fn apply_picker_list(&mut self, list: PickerList, content_id: u64, value: &Value) {
+        let _ = content_id;
+        match list {
+            PickerList::Providers => self.load_providers(value),
+            PickerList::Config => self.load_config(value),
+            PickerList::Models => self.load_models(value),
+            PickerList::Agents => self.load_agents(value),
+            PickerList::Integrations => {}
+        }
+    }
+    /// Finalizes a batch of [`Self::apply_picker_list`] calls (e.g. syncing `Model::group` once
+    /// after `Providers` and `Models` swap together).
+    fn finish_picker_batch(&mut self) {}
     /// Marks newly unlocked model keys visible in model preferences.
     fn reveal_models(&mut self, keys: &[String]);
     /// Applies the model picked on the final Models step (into `scope`, or starts a new session

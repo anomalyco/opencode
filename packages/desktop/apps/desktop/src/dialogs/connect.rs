@@ -168,6 +168,23 @@ impl ConnectHost for App {
         self.composer_ext.pickers.load_agents(list);
     }
 
+    fn apply_picker_list(&mut self, list: PickerList, content_id: u64, value: &Value) {
+        match list {
+            PickerList::Providers => self.composer_ext.pickers.apply_cached_providers(content_id, value),
+            PickerList::Config => {
+                self.composer_ext.pickers.apply_cached_config(content_id, value);
+                crate::plugin_host::services::app_meta::update_from_config(value);
+            }
+            PickerList::Models => self.composer_ext.pickers.apply_cached_models(content_id, value),
+            PickerList::Agents => self.composer_ext.pickers.apply_cached_agents(content_id, value),
+            PickerList::Integrations => {}
+        }
+    }
+
+    fn finish_picker_batch(&mut self) {
+        self.composer_ext.pickers.sync_model_groups();
+    }
+
     fn reveal_models(&mut self, keys: &[String]) {
         self.composer_ext.pickers.prefs.set_visibility(keys.iter().map(String::as_str), true);
     }

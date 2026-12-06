@@ -17,6 +17,7 @@ use rune::Tx;
 use rune::machine::{Attempt, Effects, Seq};
 use serde_json::Value;
 
+use crate::list_intern::StoredList;
 use crate::{ConnectHost, ConnectJob, ConnectReply, ConnectRequest};
 
 /// Trailing debounce window for SSE `*.updated` bursts (seconds; matches official `settleMs` in
@@ -61,16 +62,6 @@ impl PickerList {
             Self::Models => format!("/api/model{q}"),
             Self::Agents => format!("/api/agent{q}"),
             Self::Integrations => format!("/api/integration{q}"),
-        }
-    }
-
-    fn apply_list(self, host: &mut dyn ConnectHost, list: &Value) {
-        match self {
-            Self::Providers => host.load_providers(list),
-            Self::Config => host.load_config(list),
-            Self::Models => host.load_models(list),
-            Self::Agents => host.load_agents(list),
-            Self::Integrations => {}
         }
     }
 }
@@ -137,19 +128,19 @@ enum CatalogSlot {
     Idle,
     /// Waiting for an SSE `*.updated` burst to settle before sending a GET; preserves the
     /// last known list so the picker does not flicker empty while waiting.
-    Debouncing { due: f64, list: Option<Arc<Value>>, rev: u64 },
+    Debouncing { due: f64, list: Option<StoredList>, rev: u64 },
     /// A GET is in flight for this location; preserves the last known list while reloading.
-    Loading { attempt: Attempt, list: Option<Arc<Value>>, rev: u64 },
+    Loading { attempt: Attempt, list: Option<StoredList>, rev: u64 },
     /// Loaded and fresh for this location.
-    Loaded { list: Arc<Value>, rev: u64 },
+    Loaded { list: StoredList, rev: u64 },
     /// Retries exhausted (or 4xx); retries on invalidation, reconnect, or opening the picker.
-    Failed { list: Option<Arc<Value>>, rev: u64 },
+    Failed { list: Option<StoredList>, rev: u64 },
 }
 
 impl CatalogSlot {
     fn is_debouncing(&self) -> bool { matches!(self, Self::Debouncing { .. }) }
 
-    fn list(&self) -> Option<(&Arc<Value>, u64)> {
+    fn list(&self) -> Option<(&StoredList, u64)> {
         match self {
             Self::Idle => None,
             Self::Debouncing { list, rev, .. } | Self::Loading { list, rev, .. } | Self::Failed { list, rev } => {
@@ -159,7 +150,7 @@ impl CatalogSlot {
         }
     }
 
-    fn take_list(self) -> (Option<Arc<Value>>, u64) {
+    fn take_list(self) -> (Option<StoredList>, u64) {
         match self {
             Self::Idle => (None, 0),
             Self::Debouncing { list, rev, .. } | Self::Loading { list, rev, .. } | Self::Failed { list, rev } => {
@@ -168,12 +159,6 @@ impl CatalogSlot {
             Self::Loaded { list, rev } => (Some(list), rev),
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ProjectedCatalog {
-    source: String,
-    rev: u64,
 }
 
 /// Server-scoped per-location catalog cache and fetch state machine.
@@ -187,8 +172,8 @@ struct LocationCatalog {
     debouncing_count: usize,
     /// Last SSE-triggered send timestamp per directory, for `MIN_GAP_SECS` throttling.
     last_sent: HashMap<String, f64>,
-    /// Which slot/revision is currently projected onto the host's picker state.
-    projected: Option<ProjectedCatalog>,
+    /// Content-addressed payload currently projected onto the host's picker state.
+    projected: Option<StoredList>,
 }
 
 enum CatalogEvent<'a> {
@@ -277,15 +262,20 @@ impl LocationCatalog {
         }
     }
 
+    fn stored_entries(&self) -> impl Iterator<Item = &StoredList> {
+        self.slots.values().filter_map(|s| s.list().map(|(v, _)| v)).chain(self.projected.iter())
+    }
+
     fn store_loaded(&mut self, dir: &str, list: Arc<Value>, canon: Option<&str>) {
+        let stored = StoredList::intern_owned(list, self.stored_entries());
         self.evict_if_full(dir);
         let rev = self.next_rev();
-        self.set_slot(dir.to_owned(), CatalogSlot::Loaded { list: Arc::clone(&list), rev });
+        self.set_slot(dir.to_owned(), CatalogSlot::Loaded { list: stored.clone(), rev });
         if let Some(canon) = canon.filter(|c| !c.is_empty() && *c != dir)
             && !matches!(self.slots.get(canon), Some(CatalogSlot::Loading { .. } | CatalogSlot::Debouncing { .. }))
         {
             self.evict_if_full(canon);
-            self.set_slot(canon.to_owned(), CatalogSlot::Loaded { list, rev });
+            self.set_slot(canon.to_owned(), CatalogSlot::Loaded { list: stored, rev });
         }
     }
 
@@ -305,15 +295,12 @@ impl LocationCatalog {
         CatalogEffect::Fetch { dir: dir_opt(dir), attempt, read }
     }
 
-    fn effective_list(&self, dir: &str) -> Option<(&str, &Arc<Value>, u64)> {
+    fn effective_list(&self, dir: &str) -> Option<&StoredList> {
         self.slots
-            .get_key_value(dir)
-            .and_then(|(k, slot)| slot.list().map(|(v, rev)| (k.as_str(), v, rev)))
-            .or_else(|| {
-                (!dir.is_empty())
-                    .then(|| self.slots.get("").and_then(CatalogSlot::list).map(|(v, rev)| ("", v, rev)))
-                    .flatten()
-            })
+            .get(dir)
+            .and_then(CatalogSlot::list)
+            .map(|(v, _)| v)
+            .or_else(|| (!dir.is_empty()).then(|| self.slots.get("").and_then(CatalogSlot::list).map(|(v, _)| v)).flatten())
     }
 
     fn needs_ensure(&self, dir: &str, force_retry: bool) -> bool {
@@ -325,10 +312,10 @@ impl LocationCatalog {
     }
 
     fn needs_project(&self, dir: &str) -> bool {
-        let Some((source, _, rev)) = self.effective_list(dir) else {
+        let Some(stored) = self.effective_list(dir) else {
             return false;
         };
-        !self.projected.as_ref().is_some_and(|p| p.source == source && p.rev == rev)
+        !self.projected.as_ref().is_some_and(|p| p.content_id == stored.content_id)
     }
 }
 
@@ -428,26 +415,27 @@ fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects
             }
         }
         CatalogEvent::Seed { dir, reply } => {
-            let Some(list) = extract_list(Some(reply)).cloned().map(Arc::new) else {
+            let Some(raw) = extract_list(Some(reply)) else {
                 return effects;
             };
             let canon = canonical_dir(Some(reply)).map(str::to_owned);
+            let stored = StoredList::intern_ref(raw, state.stored_entries());
             let rev = state.next_rev();
             match state.slots.get_mut(dir) {
                 Some(CatalogSlot::Debouncing { list: cur, rev: cur_rev, .. }) => {
-                    *cur = Some(Arc::clone(&list));
+                    *cur = Some(stored.clone());
                     *cur_rev = rev;
                 }
                 _ => {
                     state.evict_if_full(dir);
-                    state.set_slot(dir.to_owned(), CatalogSlot::Loaded { list: Arc::clone(&list), rev });
+                    state.set_slot(dir.to_owned(), CatalogSlot::Loaded { list: stored.clone(), rev });
                 }
             }
             if let Some(canon) = canon.as_deref().filter(|c| !c.is_empty() && *c != dir)
                 && !matches!(state.slots.get(canon), Some(CatalogSlot::Loading { .. } | CatalogSlot::Debouncing { .. }))
             {
                 state.evict_if_full(canon);
-                state.set_slot(canon.to_owned(), CatalogSlot::Loaded { list, rev });
+                state.set_slot(canon.to_owned(), CatalogSlot::Loaded { list: stored, rev });
             }
             effects.push(CatalogEffect::Changed);
         }
@@ -504,25 +492,25 @@ impl PickerRead {
 }
 
 /// Projects the active directory's resolved list for `list` (falling back to server default `""`)
-/// onto the host's picker state when it differs from what was last projected.
+/// onto the host's picker state when its `content_id` differs from what was last projected.
+/// Callers must follow any `true` return with `host.finish_picker_batch()`.
 fn project_list(host: &mut dyn ConnectHost, list: PickerList) -> bool {
     if list == PickerList::Integrations {
         return false;
     }
     let dir = host.agent_directory().unwrap_or_default();
-    let next = {
+    let stored = {
         let cat = host.picker_reads().catalog(list);
-        let Some((source, value, rev)) = cat.effective_list(&dir) else {
+        let Some(stored) = cat.effective_list(&dir) else {
             return false;
         };
-        if cat.projected.as_ref().is_some_and(|p| p.source == source && p.rev == rev) {
+        if cat.projected.as_ref().is_some_and(|p| p.content_id == stored.content_id) {
             return false;
         }
-        (source.to_owned(), rev, Arc::clone(value))
+        stored.clone()
     };
-    let (source, rev, value) = next;
-    list.apply_list(host, &value);
-    host.picker_reads_mut().catalog_mut(list).projected = Some(ProjectedCatalog { source, rev });
+    host.apply_picker_list(list, stored.content_id, &stored.value);
+    host.picker_reads_mut().catalog_mut(list).projected = Some(stored);
     true
 }
 
@@ -543,9 +531,12 @@ fn run_effects(host: &mut dyn ConnectHost, list: PickerList, effects: Effects<Ca
             }
         }
     }
-    if changed && let Some(tx) = tx {
-        tx.instant();
-        host.on_models_changed(tx);
+    if changed {
+        host.finish_picker_batch();
+        if let Some(tx) = tx {
+            tx.instant();
+            host.on_models_changed(tx);
+        }
     }
     changed
 }
@@ -606,7 +597,9 @@ pub fn on_updated(
             }
             CatalogEffect::Fetch { dir, attempt, read } => request(host, attempt, list, dir, read),
             CatalogEffect::Changed => {
-                let _ = project_list(host, list);
+                if project_list(host, list) {
+                    host.finish_picker_batch();
+                }
             }
         }
     }
@@ -673,6 +666,7 @@ pub fn ensure_active(host: &mut dyn ConnectHost, lists: &[PickerList], force_ret
         changed |= project_list(host, list);
     }
     if changed {
+        host.finish_picker_batch();
         tx.instant();
         host.on_models_changed(tx);
     }

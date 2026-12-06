@@ -86,16 +86,19 @@ impl ServerData {
         swap_with_app!(self, s);
     }
 
-    /// Bumps all 10 whole `Tracked` cells in `self` on a permanent switch away from a server.
-    fn touch_tracked(&self) {
+    /// Bumps all 10 whole `Tracked` cells in `self` on a permanent switch away from a server,
+    /// preserving `transcript_edits`'s epoch across the pure-reactivity touch on `transcripts`.
+    fn touch_tracked(&mut self) {
         let ServerData {
-            recent_page, recent_reload: _, projects, sessions, transcripts, transcript_edits: _,
+            recent_page, recent_reload: _, projects, sessions, transcripts, transcript_edits,
             running, stops, requests, pending, inboxes, unsent, session_search: _,
         } = self;
         Tracked::touch(recent_page);
         Tracked::touch(projects);
         Tracked::touch(sessions);
+        let (cell, before) = (Tracked::id(transcripts), Tracked::version(transcripts));
         Tracked::touch(transcripts);
+        transcript_edits.note_reactive_touch(cell, before, Tracked::version(transcripts));
         Tracked::touch(running);
         Tracked::touch(stops);
         Tracked::touch(requests);
@@ -330,13 +333,13 @@ impl Link {
     pub(crate) fn touch_server_data(&self) {
         match &self.peer {
             Some(peer) => {
-                let vault = peer.vault.borrow();
+                let mut vault = peer.vault.borrow_mut();
                 debug_assert!(vault.at == At::Home, "touch_server_data called while peer vault is checked out");
                 if vault.at == At::Home {
                     vault.data.touch_tracked();
                 }
             }
-            None => self.local.borrow().touch_tracked(),
+            None => self.local.borrow_mut().touch_tracked(),
         }
     }
 }
