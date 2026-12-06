@@ -395,6 +395,229 @@ describe("SessionStats", () => {
         cache: { read: 120 * 4, write: 120 },
       })
       expect(stats.cost).toBe(Money.USD.make(120 * 1.5 + 1))
+
+      // Also verify rowid-paged session_part scan works under Durable Object storage.
+      yield* db
+        .insert(SessionPartTable)
+        .values({
+          message_id: SessionMessage.ID.make("msg_stats_0"),
+          session_id: ids[0]!,
+          ordinal: 0,
+          type: "tool",
+          call_id: "call_do",
+          time_created: created,
+          time_updated: created,
+          data: SessionHistory.encodePart(
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "call_do",
+              name: "read",
+              state: SessionMessage.ToolStateCompleted.make({
+                status: "completed",
+                input: {},
+                content: [{ type: "text", text: "ok" }],
+              }),
+              time: { created: DateTime.makeUnsafe(created), completed: DateTime.makeUnsafe(created + 400) },
+            }),
+          ),
+        })
+        .run()
+        .pipe(Effect.orDie)
+
+      const withTools = yield* SessionStats.get({
+        from: Date.UTC(2026, 0, 1),
+        to: Date.UTC(2026, 1, 1),
+        projectID,
+        timezone: "UTC",
+        tools: "detail",
+      })
+      expect(withTools.tools).toEqual({
+        mode: "detail",
+        totals: { calls: 1, succeeded: 1, failed: 0, unfinished: 0 },
+        usage: [{ name: "read", calls: 1, succeeded: 1, failed: 0, unfinished: 0, durationP50: 400 }],
+      })
+    }),
+  )
+
+  it.effect("handles narrow ranges, fork cutoffs on split parts, compaction-only ranges, half-hour timezones, and tool JSON edge cases", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const db = database.db
+      const bus = yield* Bus.Service
+      yield* db
+        .insert(ProjectTable)
+        .values([
+          { id: projectID, worktree: AbsolutePath.make("/stats"), name: "stats", sandboxes: [] },
+          { id: otherProjectID, worktree: AbsolutePath.make("/other"), name: "other", sandboxes: [] },
+        ])
+        .run()
+        .pipe(Effect.orDie)
+
+      // 6 sessions total so 1 active session triggers the narrow (<25%) indexed session_part path.
+      const extraSessions = Array.from({ length: 4 }, (_, i) => ({
+        id: Session.ID.make(`ses_stats_inactive_${i}`),
+        project_id: otherProjectID,
+        slug: `inactive-${i}`,
+        directory: "/other",
+        version: "test",
+      }))
+      const forkCutoff = Date.UTC(2026, 2, 10, 12)
+      yield* db
+        .insert(SessionTable)
+        .values([
+          { id: sessionID, project_id: projectID, slug: "root", directory: "/stats", version: "test" },
+          {
+            id: forkID,
+            project_id: projectID,
+            fork_session_id: sessionID,
+            slug: "fork",
+            directory: "/stats",
+            version: "test",
+            time_created: forkCutoff,
+          },
+          ...extraSessions,
+        ])
+        .run()
+        .pipe(Effect.orDie)
+
+      // Asia/Kolkata is UTC+05:30: 18:20 UTC is 23:50 local (Mar 10), 18:40 UTC is 00:10 local (Mar 11) in the same UTC hour!
+      const beforeIstMidnight = Date.UTC(2026, 2, 10, 18, 20)
+      const afterIstMidnight = Date.UTC(2026, 2, 10, 18, 40)
+      const beforeFork = Date.UTC(2026, 2, 10, 10)
+      yield* db
+        .insert(SessionMessageTable)
+        .values([
+          messageRow(sessionID, 1, assistant("msg_ist_1", beforeIstMidnight, [])),
+          messageRow(sessionID, 2, assistant("msg_ist_2", afterIstMidnight, [])),
+          messageRow(forkID, 1, assistant("msg_fork_old_part", beforeFork, [])),
+        ])
+        .run()
+        .pipe(Effect.orDie)
+
+      // Include a decoy status string in tool output and an escaped quote in tool name (fallback to JSON.parse).
+      yield* db
+        .insert(SessionPartTable)
+        .values([
+          {
+            message_id: SessionMessage.ID.make("msg_ist_1"),
+            session_id: sessionID,
+            ordinal: 0,
+            type: "tool",
+            call_id: "call_decoy",
+            time_created: beforeIstMidnight,
+            time_updated: beforeIstMidnight,
+            data: SessionHistory.encodePart(
+              SessionMessage.AssistantTool.make({
+                type: "tool",
+                id: "call_decoy",
+                name: "read",
+                state: SessionMessage.ToolStateCompleted.make({
+                  status: "completed",
+                  input: { raw: '"state":{"status":"error"}' },
+                  content: [{ type: "text", text: '"status":"error"' }],
+                }),
+                time: {
+                  created: DateTime.makeUnsafe(beforeIstMidnight),
+                  completed: DateTime.makeUnsafe(beforeIstMidnight + 100),
+                },
+              }),
+            ),
+          },
+          {
+            message_id: SessionMessage.ID.make("msg_ist_2"),
+            session_id: sessionID,
+            ordinal: 0,
+            type: "tool",
+            call_id: "call_escaped",
+            time_created: afterIstMidnight,
+            time_updated: afterIstMidnight,
+            data: SessionHistory.encodePart(
+              SessionMessage.AssistantTool.make({
+                type: "tool",
+                id: 'call_"escaped',
+                name: 'tool"quote',
+                state: SessionMessage.ToolStateError.make({
+                  status: "error",
+                  input: {},
+                  error: { type: "tool", message: "boom" },
+                }),
+                time: {
+                  created: DateTime.makeUnsafe(afterIstMidnight),
+                  completed: DateTime.makeUnsafe(afterIstMidnight + 300),
+                },
+              }),
+            ),
+          },
+          {
+            message_id: SessionMessage.ID.make("msg_fork_old_part"),
+            session_id: forkID,
+            ordinal: 0,
+            type: "tool",
+            call_id: "call_fork_excluded",
+            time_created: beforeFork,
+            time_updated: beforeFork,
+            data: SessionHistory.encodePart(
+              SessionMessage.AssistantTool.make({
+                type: "tool",
+                id: "call_fork_excluded",
+                name: "excluded",
+                state: SessionMessage.ToolStateCompleted.make({
+                  status: "completed",
+                  input: {},
+                  content: [{ type: "text", text: "nope" }],
+                }),
+                time: {
+                  created: DateTime.makeUnsafe(beforeFork),
+                  completed: DateTime.makeUnsafe(beforeFork + 50),
+                },
+              }),
+            ),
+          },
+        ])
+        .run()
+        .pipe(Effect.orDie)
+
+      const narrow = yield* SessionStats.get({
+        from: Date.UTC(2026, 2, 10, 0),
+        to: Date.UTC(2026, 2, 11, 0),
+        timezone: "Asia/Kolkata",
+        tools: "summary",
+      })
+      expect(narrow.sessions).toBe(1)
+      expect(narrow.steps).toBe(2)
+      expect(narrow.activity).toEqual([
+        { date: "2026-03-10", steps: 1 },
+        { date: "2026-03-11", steps: 1 },
+      ])
+      expect(narrow.streak).toBe(2)
+      expect(narrow.tools).toEqual({
+        mode: "summary",
+        totals: { calls: 2, succeeded: 1, failed: 1, unfinished: 0 },
+      })
+
+      // Compaction-only range with zero messages still includes compaction usage.
+      yield* TestClock.setTime(Date.UTC(2026, 4, 5, 12))
+      yield* bus.publish(SessionEvent.UsageRecorded, {
+        sessionID,
+        source: "compaction",
+        cost: Money.USD.make(0.5),
+        tokens: { input: 7, output: 3, reasoning: 1, cache: { read: 2, write: 1 } },
+      })
+      const compactionOnly = yield* SessionStats.get({
+        from: Date.UTC(2026, 4, 1),
+        to: Date.UTC(2026, 4, 10),
+        projectID,
+        timezone: "UTC",
+        tools: "summary",
+      })
+      expect(compactionOnly.sessions).toBe(0)
+      expect(compactionOnly.steps).toBe(0)
+      expect(compactionOnly.tokens).toEqual({ input: 7, output: 3, reasoning: 1, cache: { read: 2, write: 1 } })
+      expect(compactionOnly.cost).toBe(Money.USD.make(0.5))
+      expect(compactionOnly.tools).toEqual({
+        mode: "summary",
+        totals: { calls: 0, succeeded: 0, failed: 0, unfinished: 0 },
+      })
     }),
   )
 })
