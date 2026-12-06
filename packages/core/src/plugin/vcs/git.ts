@@ -822,36 +822,52 @@ const files = Effect.fnUntraced(function* (
   )
 
   const missingPatchIndices = resolvedPatches.flatMap((entry, index) => (entry === undefined ? [index] : []))
-  if (missingPatchIndices.length > 0) {
+  const patches = new Array<string | undefined>(sorted.length)
+  let total = 0
+  let capped = false
+  let cursor = 0
+  const settle = () => {
+    while (cursor < sorted.length) {
+      const entry = resolvedPatches[cursor]
+      const item = sorted[cursor]
+      if (entry === undefined || item === undefined) break
+      const fits = !capped && total + entry.bytes <= MAX_TOTAL_PATCH_BYTES
+      patches[cursor] = fits ? entry.text : emptyPatch(item.file)
+      if (fits) total += entry.bytes
+      capped = !fits || total >= MAX_TOTAL_PATCH_BYTES
+      resolvedPatches[cursor] = undefined
+      cursor += 1
+    }
+  }
+
+  // Fetch missing fallbacks in sorted chunks so hitting MAX_TOTAL_PATCH_BYTES skips remaining git calls.
+  for (let offset = 0; offset < missingPatchIndices.length; offset += FALLBACK_CONCURRENCY) {
+    settle()
+    if (capped) break
+    const chunk = missingPatchIndices.slice(offset, offset + FALLBACK_CONCURRENCY)
     const fetched = yield* Effect.forEach(
-      missingPatchIndices,
+      chunk,
       (index) =>
         nativePatch(ctx, ref, sorted[index]!, options).pipe(
           Effect.map((text) => ({ text, bytes: Buffer.byteLength(text) })),
         ),
       { concurrency: FALLBACK_CONCURRENCY },
     )
-    missingPatchIndices.forEach((index, offset) => {
-      resolvedPatches[index] = fetched[offset]!
+    chunk.forEach((index, chunkOffset) => {
+      resolvedPatches[index] = fetched[chunkOffset]
     })
   }
+  settle()
 
-  let total = 0
-  let capped = false
   return sorted.map((item, index) => {
     const stat =
       map.get(item.file) ??
       (!options?.target && item.status === "added"
         ? (untracked.stats.get(item.file) ?? fallbackStats.get(item.file))
         : undefined)
-    const entry = resolvedPatches[index]!
-    const fits = !capped && total + entry.bytes <= MAX_TOTAL_PATCH_BYTES
-    const patch = fits ? entry.text : emptyPatch(item.file)
-    if (fits) total += entry.bytes
-    capped = !fits || total >= MAX_TOTAL_PATCH_BYTES
     return {
       file: item.file,
-      patch,
+      patch: patches[index] ?? emptyPatch(item.file),
       additions: stat?.additions ?? 0,
       deletions: stat?.deletions ?? 0,
       status: item.status,
