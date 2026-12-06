@@ -335,7 +335,7 @@ async function renderMenu(integrationID?: string) {
         </ConfigProvider>
       </TestTuiContexts>
     ),
-    { width: 100, height: 30, kittyKeyboard: true },
+    { width: 100, height: 30, kittyKeyboard: true, targetFps: 60 },
   )
   app.renderer.start()
 
@@ -486,7 +486,7 @@ async function renderIntegration(activeLocation?: LocationRef, form?: FormFields
         </ConfigProvider>
       </TestTuiContexts>
     ),
-    { width: 100, height: 30, kittyKeyboard: true },
+    { width: 100, height: 30, kittyKeyboard: true, targetFps: 60 },
   )
 
   app.renderer.start()
@@ -597,7 +597,7 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
         </ConfigProvider>
       </TestTuiContexts>
     ),
-    { width: 100, height: 30, kittyKeyboard: true },
+    { width: 100, height: 30, kittyKeyboard: true, targetFps: 60 },
   )
   app.renderer.start()
 

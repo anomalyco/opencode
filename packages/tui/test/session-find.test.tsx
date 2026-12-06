@@ -12,6 +12,7 @@ import {
 } from "../src/routes/session/find"
 import type { SessionRow } from "../src/routes/session/rows"
 import { createAppFixture } from "./fixture/app"
+import { waitForHighlightedFrame } from "./fixture/frame"
 import { directory, json } from "./fixture/tui-client"
 
 const chunk = (text: string): TextChunk => ({ __isChunk: true, text })
@@ -328,7 +329,7 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
     type: "session.text.delta",
     data: { sessionID, assistantMessageID: "message-01a", ordinal: 0, delta: "\n\n```sh\necho typescript\n```" },
   })
-  await app.waitForFrame((frame) => frame.includes("Find · 1 of 2"))
+  await waitForHighlightedFrame(app, (frame) => frame.includes("Find · 1 of 2"))
   await app.waitFor(() => painted("typescript").length === 2)
   app.mockInput.pressEscape()
   await app.waitForFrame((frame) => frame.includes("Demo Model"))

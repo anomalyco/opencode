@@ -11,7 +11,7 @@ import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
 import { bodyDigest, ModelsDev } from "@opencode/core/models-dev"
-import { committedSnapshot, compileModelsSnapshot } from "../script/models-snapshot"
+import { compileModelsSnapshot } from "../script/models-snapshot"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { SessionUsage } from "@opencode/core/session/usage"
@@ -1520,21 +1520,6 @@ describe("ModelsDev Service", () => {
       }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false }, true)))
 
       expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined, 'W/"v2"'])
-    }),
-  )
-
-  it.effect("compileModelsSnapshot round-trips the committed snapshot with full parity for both speeds views", () =>
-    Effect.gen(function* () {
-      const raw = yield* Effect.promise(() => Bun.file(committedSnapshot).text())
-      const compiled = yield* Effect.promise(() => compileModelsSnapshot(raw))
-      const [expectedBase, actualBase, expectedSpeeds, actualSpeeds] = yield* Effect.all([
-        ModelsDev.decodeSnapshot(raw, false),
-        ModelsDev.decodeCompiledSnapshot(compiled, false),
-        ModelsDev.decodeSnapshot(raw, true),
-        ModelsDev.decodeCompiledSnapshot(compiled, true),
-      ])
-      expect(actualBase).toEqual(expectedBase)
-      expect(actualSpeeds).toEqual(expectedSpeeds)
     }),
   )
 

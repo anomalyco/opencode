@@ -125,7 +125,7 @@ async function initialize(tui: Awaited<ReturnType<typeof start>>) {
 
 async function start(enabled: boolean) {
   const state = await tmpdir()
-  const setup = await createTestRenderer({ width: 120, height: 36, kittyKeyboard: true })
+  const setup = await createTestRenderer({ width: 120, height: 36, kittyKeyboard: true, targetFps: 60 })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
   const created: string[] = []

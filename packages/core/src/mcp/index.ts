@@ -11,6 +11,7 @@ import {
   Cause,
   Clock,
   Context,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -337,6 +338,7 @@ export const Options = Schema.Struct({
       version: Schema.String,
     }),
   ),
+  reopen: Schema.optional(Schema.DurationFromString),
 })
 export type Options = typeof Options.Type
 
@@ -349,6 +351,7 @@ export const followEvents = (
   input: Parameters<Interface["follow"]>[1],
   open: Effect.Effect<McpClient.Events, Error>,
   wake?: Effect.Effect<void>,
+  reopenSchedule: Schedule.Schedule<Duration.Duration> = reopen,
 ) =>
   Stream.callback<EventUpdate, Error>((queue) =>
     Effect.gen(function* () {
@@ -359,7 +362,7 @@ export const followEvents = (
         position = next
         return moved ? Queue.offer(queue, { type: "position", position }) : Effect.void
       }
-      let step = yield* Schedule.toStep(reopen)
+      let step = yield* Schedule.toStep(reopenSchedule)
       while (true) {
         let activated = false
         const exit = yield* Stream.unwrap(
@@ -410,7 +413,7 @@ export const followEvents = (
         if (!(error instanceof Error) || isEnded(error)) return yield* Effect.failCause(exit.cause)
         yield* Queue.offer(queue, { type: "pending" })
         // Only a confirmed open resets the backoff delay, not a failed attempt.
-        if (activated) step = yield* Schedule.toStep(reopen)
+        if (activated) step = yield* Schedule.toStep(reopenSchedule)
         const [, delay] = yield* step(yield* Clock.currentTimeMillis, undefined).pipe(Effect.orDie)
         const sleep = Effect.sleep(delay)
         yield* wake ? Effect.raceFirst(sleep, wake) : sleep
@@ -423,6 +426,10 @@ export const layer = (options?: Options) =>
     Service,
     Effect.gen(function* () {
       const location = yield* Location.Service
+      const reopenSchedule =
+        options?.reopen === undefined
+          ? undefined
+          : Schedule.min([Schedule.exponential(options.reopen), Schedule.spaced("30 seconds")]).pipe(Schedule.jittered)
       const environment = yield* Environment.Service
       const skills = yield* Flag.enabled("mcp_skills")
       const bus = yield* Bus.Service
@@ -492,6 +499,7 @@ export const layer = (options?: Options) =>
                   Stream.runHead,
                   Effect.asVoid,
                 ),
+                reopenSchedule,
               ),
             ),
           ),
