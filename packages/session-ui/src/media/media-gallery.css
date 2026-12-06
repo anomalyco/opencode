@@ -1,0 +1,63 @@
+/* The media a reply names: images and video in a bento sized by script, audio players under that */
+[data-markdown-gallery] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin: 0.75rem 0 1.25rem;
+  unicode-bidi: normal;
+  user-select: none;
+
+  [data-slot="markdown-gallery-bento"] {
+    position: relative;
+    width: 100%;
+  }
+
+  [data-slot="markdown-gallery-bento"] > :is(img, video) {
+    position: absolute;
+    max-width: none;
+    margin: 0;
+    border-radius: 4px;
+    background: var(--v2-background-bg-layer-01, var(--background-stronger));
+  }
+
+  [data-slot="markdown-gallery-bento"] > img {
+    cursor: zoom-in;
+  }
+
+  /* How many more files a cut gallery has, over its last tile */
+  [data-slot="markdown-gallery-more"] {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    background: rgb(0 0 0 / 0.55);
+    color: #fff;
+    font-size: 1.5rem;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+
+  /* A file waits out of sight until its shape is known, or while it is past the limit. */
+  [data-slot="markdown-gallery-bento"] > :is(img, video):not([data-placed]) {
+    visibility: hidden;
+    width: 0;
+    height: 0;
+  }
+
+  audio {
+    display: block;
+    width: 36rem;
+    max-width: 100%;
+  }
+}
+
+/* The gallery of a whole turn, between its last reply and the footer */
+[data-component="turn-media"]:not(:empty) {
+  margin-block: 0.25rem 0.75rem;
+}
+
+[data-component="turn-media"] > [data-markdown-gallery] {
+  margin: 0;
+}
