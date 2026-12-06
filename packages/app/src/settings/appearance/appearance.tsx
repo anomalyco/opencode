@@ -2,6 +2,7 @@ import { Component, Show } from "solid-js"
 import { Select } from "@opencode/ui/select"
 import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
+import { usePlatform } from "@/runtime/platform/platform"
 import { ExternalLink } from "@/runtime/platform/external-link"
 import { SettingsList } from "@/settings/list"
 import { SettingsRow } from "@/settings/row"
@@ -46,25 +47,46 @@ const FontSetting: Component<{
   fonts: AppearanceSettingsController["fonts"]
 }> = (props) => {
   const language = useLanguage()
+  const platform = usePlatform()
   const config = () => fontSettings[props.kind]
 
   return (
     <SettingsRow title={language.t(config().title)} description={language.t(config().description)}>
       <div class="w-full sm:w-[220px]">
-        <TextInput
-          data-action={config().action}
-          type="text"
-          appearance="base"
-          value={props.fonts[config().font]().value}
-          onInput={(event) => props.fonts[config().input](event.currentTarget.value)}
-          placeholder={props.fonts[config().font]().placeholder}
-          spellcheck={false}
-          autocorrect="off"
-          autocomplete="off"
-          autocapitalize="off"
-          aria-label={language.t(config().title)}
-          style={{ "font-family": props.fonts[config().font]().family }}
-        />
+        <Show
+          when={platform.platform === "desktop"}
+          fallback={
+            <TextInput
+              data-action={config().action}
+              type="text"
+              appearance="base"
+              value={props.fonts[config().font]().value}
+              onInput={(event) => props.fonts[config().input](event.currentTarget.value)}
+              placeholder={props.fonts[config().font]().placeholder}
+              spellcheck={false}
+              autocorrect="off"
+              autocomplete="off"
+              autocapitalize="off"
+              aria-label={language.t(config().title)}
+              style={{ "font-family": props.fonts[config().font]().family }}
+            />
+          }
+        >
+          <Select
+            data-action={config().action}
+            options={props.fonts[config().font]().options}
+            current={props.fonts[config().font]().current}
+            value={props.fonts[config().font]().key}
+            label={props.fonts[config().font]().label}
+            placement="bottom-end"
+            gutter={6}
+            appearance="base"
+            aria-label={language.t(config().title)}
+            onSelect={(option) =>
+              option && props.fonts[config().input](option.kind === "default" ? "" : option.name)
+            }
+          />
+        </Show>
       </div>
     </SettingsRow>
   )
