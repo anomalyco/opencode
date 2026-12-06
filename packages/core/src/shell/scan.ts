@@ -75,6 +75,11 @@ const ZSH_ARITHMETIC_BUILTINS = new Set([
   "bye",
   "logout",
 ])
+const BASH_CLAUSE_KEYWORDS = new Set(["then", "elif", "else", "fi", "do", "done", "esac"])
+const BASH_LOOP_STRUCTURES = new Set(["for", "while", "until", "repeat"])
+const BASH_DO_PHASES = new Set(["condition", "do"])
+const BASH_HEADER_KEYWORDS = new Set(["for", "select", "case", "repeat"])
+const BASH_PATTERN_OPERATORS = new Set(["=", "==", "!=", "=~"])
 const BASH_NON_FUNCTION_KEYWORDS = new Set([
   "if",
   "for",
@@ -125,6 +130,7 @@ const ZSH_SUBSCRIPT_RE = /\$(?:[\^=+~#]|\\\n)*(?:[A-Za-z_](?:[A-Za-z0-9_]|\\\n)*
 const LINE_CONTINUATION_RE = /(?:\\\n)*/y
 const PARAMETER_PREFIX_RE = /(?:\\\n)*(?:\([^)]*\))?(?:[!#^=+~]|\\\n)*/y
 const PARAMETER_NAME_RE = /(?:[A-Za-z_](?:[A-Za-z0-9_]|\\\n)*|\d(?:\d|\\\n)*|[@*#?$!-])(?:\\\n)*/y
+const PARAMETER_INDIRECT_RE = /(?:\\\n)*!/y
 const PARAMETER_PROMPT_RE = /@(?:\\\n)*[EP](?:\\\n)*\}/y
 const BASH_ANSI_ESCAPES: Record<string, string> = {
   a: "\x07",
@@ -737,8 +743,9 @@ function scanBashOperatorOrSeparator(
       const delimiter = bashHeredocDelimiter(input, index + redirect.length, redirect === "<<-", context.dialect)
       if (!delimiter) return { kind: "opaque", reason: "invalid-redirect" }
       state.hasFileRedirect = true
-      state.redirectPrefixEnd ??=
-        " \t".includes(input[index + redirect.length] ?? "") ? index + redirect.length : delimiter.end + 1
+      state.redirectPrefixEnd ??= " \t".includes(input[index + redirect.length] ?? "")
+        ? index + redirect.length
+        : delimiter.end + 1
       state.heredocs.push(delimiter)
       state.wordEnd = delimiter.end + 1
       state.redirectTarget = false
@@ -869,7 +876,8 @@ function scanBashCommandStart(
   const keywordStep = scanBashKeyword(state, index, depth, context)
   if (keywordStep !== undefined) return keywordStep
   if (structure?.kind === "for" && structure.phase === "do" && char !== "\n" && char !== "#" && char !== ";") {
-    if (char !== "{" || !testAt(SPACE_CONTINUATION_AHEAD_RE, input, index + 1)) return { kind: "opaque", reason: "compound-command" }
+    if (char !== "{" || !testAt(SPACE_CONTINUATION_AHEAD_RE, input, index + 1))
+      return { kind: "opaque", reason: "compound-command" }
     state.structures.pop()
   }
   const atStart = atCommandStart(state)
@@ -909,11 +917,7 @@ function scanBashCommandStart(
     if (end) return end
     if (forHeader) return { kind: "opaque", reason: "invalid-structure" }
   }
-  if (
-    atStart &&
-    (char === "(" ||
-      (char === "{" && testAt(SPACE_CONTINUATION_AHEAD_RE, input, index + 1)))
-  ) {
+  if (atStart && (char === "(" || (char === "{" && testAt(SPACE_CONTINUATION_AHEAD_RE, input, index + 1)))) {
     const group = scanBash(input, index + 1, depth + 1, context, char === "{" ? "}" : ")", state.heredocs)
     if (group.kind === "opaque") return group
     if (!input.slice(index + 1, group.end).trim()) return { kind: "opaque", reason: "invalid-structure" }
@@ -922,11 +926,7 @@ function scanBashCommandStart(
     state.compoundEnd = true
     return group.end
   }
-  if (
-    atStart &&
-    compoundOpen === "[[" &&
-    testAt(SPACE_CONTINUATION_AHEAD_RE, input, index + 2)
-  ) {
+  if (atStart && compoundOpen === "[[" && testAt(SPACE_CONTINUATION_AHEAD_RE, input, index + 2)) {
     const end = scanBashConditional(input, index + 2, depth, context, state.commands)
     if (typeof end === "object") return end
     if (bashCrossesHeredoc(state, index, end)) return { kind: "opaque", reason: "heredoc" }
@@ -989,7 +989,7 @@ function scanBashKeyword(
   const inHeader = bashInHeader(state)
   if (
     token &&
-    ["then", "elif", "else", "fi", "do", "done", "esac"].includes(token) &&
+    BASH_CLAUSE_KEYWORDS.has(token) &&
     !state.words.length &&
     !state.redirectTarget &&
     (!inHeader || (token === "do" && structure?.phase === "do"))
@@ -1014,8 +1014,8 @@ function scanBashKeyword(
     }
     if (token === "do") {
       if (
-        !["for", "while", "until", "repeat"].includes(structure.kind) ||
-        !["condition", "do"].includes(structure.phase) ||
+        !BASH_LOOP_STRUCTURES.has(structure.kind) ||
+        !BASH_DO_PHASES.has(structure.phase) ||
         (structure.kind !== "for" && structure.kind !== "repeat" && !structure.count)
       )
         return { kind: "opaque", reason: "compound-command" }
@@ -1026,9 +1026,7 @@ function scanBashKeyword(
     if (
       (token === "fi" && (structure.kind !== "if" || structure.phase !== "body" || !structure.count)) ||
       (token === "done" &&
-        (!["for", "while", "until", "repeat"].includes(structure.kind) ||
-          structure.phase !== "body" ||
-          !structure.count)) ||
+        (!BASH_LOOP_STRUCTURES.has(structure.kind) || structure.phase !== "body" || !structure.count)) ||
       (token === "esac" && (structure.kind !== "case" || structure.phase === "header"))
     )
       return { kind: "opaque", reason: "compound-command" }
@@ -1052,7 +1050,7 @@ function scanBashKeyword(
     if (depth + state.structures.length >= MAX_SUBSTITUTION_DEPTH) return { kind: "opaque", reason: "compound-command" }
     state.structures.push({
       kind: token === "select" ? "for" : token,
-      phase: ["for", "select", "case", "repeat"].includes(token) ? "header" : "condition",
+      phase: BASH_HEADER_KEYWORDS.has(token) ? "header" : "condition",
       count: 0,
     })
     // The compound command itself satisfies a preceding list operator.
@@ -1360,11 +1358,14 @@ function scanBashDollarOrBacktick(
     const end = scanBashParameter(input, start + 2, depth + 1, context, commands, quoted, parameter)
     // ${!name} and Zsh ${(P)name} evaluate the subscript in the referenced name.
     const indirect =
-      /^(?:\\\n)*!/.test(input.slice(start + 2)) ||
+      testAt(PARAMETER_INDIRECT_RE, input, start + 2) ||
       (context.dialect !== "bash" &&
         input[start + 2] === "(" &&
         testAt(ZSH_SAFE_FLAGS_RE, input, start) &&
-        input.slice(start + 3, ZSH_SAFE_FLAGS_RE.lastIndex - 1).replace(ZSH_QUOTED_FLAG_ARG_RE, "").includes("P"))
+        input
+          .slice(start + 3, ZSH_SAFE_FLAGS_RE.lastIndex - 1)
+          .replace(ZSH_QUOTED_FLAG_ARG_RE, "")
+          .includes("P"))
     if (indirect) {
       context.variableSink = true
       if (bashEvaluatesExpansion(parameter, "binding", context)) return { kind: "opaque", reason: "dynamic-execution" }
@@ -1581,8 +1582,7 @@ function scanBashConditional(
     if (char === ";") return { kind: "opaque", reason: "invalid-structure" }
     if (char === "(" || char === ")") {
       if (char === ")" && parenDepth === 0) return { kind: "opaque", reason: "invalid-structure" }
-      const inPattern =
-        patternParenDepth > 0 || (char === "(" && ["=", "==", "!=", "=~"].includes(words.at(-1)?.word ?? ""))
+      const inPattern = patternParenDepth > 0 || (char === "(" && BASH_PATTERN_OPERATORS.has(words.at(-1)?.word ?? ""))
       parenDepth += char === "(" ? 1 : -1
       if (inPattern) {
         patternParenDepth += char === "(" ? 1 : -1
@@ -1825,7 +1825,7 @@ function bashHeredoc(
     if (delimiter.dashDelimiter !== undefined && line === delimiter.dashDelimiter) return
     if (line === delimiter.delimiter) {
       // Dash does not join backslash-continued delimiter lines; fail closed if a physical delimiter follows.
-      if (start > lineStart && input.slice(index + 1).includes(delimiter.delimiter)) return
+      if (start > lineStart && input.indexOf(delimiter.delimiter, index + 1) !== -1) return
       return { source: input.slice(bodyStart, lineStart), end: index }
     }
     line = ""
@@ -1981,25 +1981,13 @@ function scanPowerShellList(
           finishWord(index + 1)
           indexable = "closed"
         }
-      } else if (quote === '"' && char === "`") {
-        const escape = powerShellEscape(input, index, false, skipped)
-        if (!escape) return { kind: "opaque", reason: "unterminated-escape" }
-        word += escape.value
-        index = escape.end
-      } else if (quote === '"' && char === "$" && input[index + 1] === "{") {
-        const end = powerShellBracedVariable(input, index, skipped)
-        if (end === undefined) return { kind: "opaque", reason: "invalid-structure" }
-        word += input.slice(index, end + 1)
-        index = end
-      } else if (quote === '"' && char === "$" && input[index + 1] === "(") {
-        const sub = powerShellSubExpression(input, index + 2, false, budget, skipped)
-        if (!sub) return { kind: "opaque", reason: "invalid-structure" }
-        const result = scanPowerShellList(input, index + 2, depth + 1, budget, ")", false, sub.skipped)
-        if (result.kind === "opaque") return result
-        nestedCommands.push(...result.commands)
-        const end = sub.rawEnd !== undefined && sub.rawEnd > result.end ? sub.rawEnd : result.end
-        word += input.slice(index, end + 1)
-        index = end
+      } else if (quote === '"' && (char === "`" || char === "$")) {
+        const unit = scanPowerShellDoubleQuotedUnit(input, index, depth, budget, nestedCommands, false, skipped)
+        if (unit && "kind" in unit) return unit
+        if (unit) {
+          word += unit.value ?? ""
+          index = unit.end
+        } else word += char
       } else word += char
       continue
     }
@@ -2064,8 +2052,9 @@ function scanPowerShellList(
       if ((clause && clause !== "member") || prev.endsWith(",") || memberOperator) finishWord(index)
       else if (words.length || started || invocation) finishCommand(index)
       statementHead = !dangling
-      const endings = [input.indexOf("\n", index), input.indexOf("\r", index)].filter((ending) => ending >= 0)
-      const newline = endings.length > 0 ? Math.min(...endings) : -1
+      const lf = input.indexOf("\n", index)
+      const cr = input.indexOf("\r", index)
+      const newline = lf < 0 ? cr : cr < 0 ? lf : Math.min(lf, cr)
       if (newline === -1) {
         index = input.length
         break
@@ -2118,27 +2107,17 @@ function scanPowerShellList(
             (keyword === "until" && after === "do") ||
             ((keyword === "else" || keyword === "elseif") && after === "if") ||
             ((keyword === "catch" || keyword === "finally") && after === "try") ||
-            /^(?:if|for|while|do|switch|function|filter|workflow|parallel|sequence|configuration|try|begin|process|end|clean|trap|class|enum|data|dynamicparam|using|break|continue)$/.test(
-              keyword,
-            ))
+            POWERSHELL_CLAUSES.has(keyword))
       ) {
-        expression = /^(?:class|enum|break|continue)$/.test(keyword)
+        expression = POWERSHELL_EXPRESSION_KEYWORDS.has(keyword)
         clause =
-          keyword === "using" || keyword === "break" || keyword === "continue"
-            ? "member"
-            : keyword === "param" || keyword === "until" || (keyword === "while" && after === "do")
-              ? "paren"
-              : keyword === "do"
-                ? "do"
-                : keyword === "if" || keyword === "elseif"
-                  ? "if"
-                  : keyword === "try" || keyword === "catch"
-                    ? "try"
-                    : keyword === "switch"
-                      ? "switch"
-                      : keyword === "class" || keyword === "enum"
-                        ? "clause"
-                        : "block"
+          keyword === "param" || keyword === "until" || (keyword === "while" && after === "do")
+            ? "paren"
+            : keyword === "elseif"
+              ? "if"
+              : keyword === "catch"
+                ? "try"
+                : (POWERSHELL_CLAUSES.get(keyword) ?? "block")
         after = undefined
         index += keyword.length - 1
         continue
@@ -2333,8 +2312,8 @@ function scanPowerShellList(
           continue
         }
       }
-      finishCommand(index, dangling || ![";", "\n", "\r", "\r\n"].includes(separator))
-      dangling = ![";", "&", "\n", "\r", "\r\n"].includes(separator)
+      finishCommand(index, dangling || !POWERSHELL_STATEMENT_SEPARATORS.has(separator))
+      dangling = !POWERSHELL_NON_DANGLING_SEPARATORS.has(separator)
       statementHead = !dangling
       index += separator.length - 1
       continue
@@ -2401,6 +2380,35 @@ function scanPowerShellList(
   return { kind: "scanned", commands, end: index }
 }
 
+const POWERSHELL_STATEMENT_SEPARATORS = new Set([";", "\n", "\r", "\r\n"])
+const POWERSHELL_NON_DANGLING_SEPARATORS = new Set([";", "&", "\n", "\r", "\r\n"])
+const POWERSHELL_EXPRESSION_KEYWORDS = new Set(["class", "enum", "break", "continue"])
+const POWERSHELL_CLAUSES = new Map<string, Exclude<PowerShellClause, undefined>>([
+  ["if", "if"],
+  ["for", "block"],
+  ["while", "block"],
+  ["do", "do"],
+  ["switch", "switch"],
+  ["function", "block"],
+  ["filter", "block"],
+  ["workflow", "block"],
+  ["parallel", "block"],
+  ["sequence", "block"],
+  ["configuration", "block"],
+  ["try", "try"],
+  ["begin", "block"],
+  ["process", "block"],
+  ["end", "block"],
+  ["clean", "block"],
+  ["trap", "block"],
+  ["class", "clause"],
+  ["enum", "clause"],
+  ["data", "block"],
+  ["dynamicparam", "block"],
+  ["using", "member"],
+  ["break", "member"],
+  ["continue", "member"],
+])
 const POWERSHELL_STOP_PARSING_RE = /--%(?=$|[\s;|&(){}])/y
 const POWERSHELL_PARAMETER_COLON_RE = /^-[\p{L}\p{Nl}_?][\p{L}\p{Nl}\d_?-]*:$/u
 const POWERSHELL_MERGE_REDIRECT_RE = /\d>&/y
@@ -2538,28 +2546,11 @@ function powerShellHereString(
             : index
       return { kind: "scanned", commands, source: input.slice(body, end), end: index + 1 }
     }
-    if (quote === '"') {
-      if (input[index] === "`") {
-        const escape = powerShellEscape(input, index, false, skipped)
-        if (!escape) return { kind: "opaque", reason: "unterminated-escape" }
-        index = escape.end
-        lineStart = false
-        continue
-      }
-      if (input[index] === "$" && input[index + 1] === "{") {
-        const end = powerShellBracedVariable(input, index, skipped)
-        if (end === undefined) return { kind: "opaque", reason: "invalid-structure" }
-        index = end
-        lineStart = false
-        continue
-      }
-      if (input[index] === "$" && input[index + 1] === "(") {
-        const sub = powerShellSubExpression(input, index + 2, true, budget, skipped)
-        if (!sub) return { kind: "opaque", reason: "invalid-structure" }
-        const result = scanPowerShellList(input, index + 2, depth + 1, budget, ")", false, sub.skipped)
-        if (result.kind === "opaque") return result
-        commands.push(...result.commands)
-        index = sub.rawEnd !== undefined && sub.rawEnd > result.end ? sub.rawEnd : result.end
+    if (quote === '"' && (input[index] === "`" || input[index] === "$")) {
+      const unit = scanPowerShellDoubleQuotedUnit(input, index, depth, budget, commands, true, skipped)
+      if (unit && "kind" in unit) return unit
+      if (unit) {
+        index = unit.end
         lineStart = false
         continue
       }
@@ -2567,6 +2558,38 @@ function powerShellHereString(
     lineStart = input[index] === "\r" || input[index] === "\n"
   }
   return { kind: "opaque", reason: "unterminated-quote" }
+}
+
+function scanPowerShellDoubleQuotedUnit(
+  input: string,
+  index: number,
+  depth: number,
+  budget: { remaining: number },
+  commands: Command[],
+  hereString: boolean,
+  skipped?: ReadonlySet<number>,
+): { end: number; value?: string } | Opaque | undefined {
+  const char = input[index]
+  if (char === "`") {
+    const escape = powerShellEscape(input, index, false, skipped)
+    if (!escape) return { kind: "opaque", reason: "unterminated-escape" }
+    return { end: escape.end, value: escape.value }
+  }
+  if (char === "$" && input[index + 1] === "{") {
+    const end = powerShellBracedVariable(input, index, skipped)
+    if (end === undefined) return { kind: "opaque", reason: "invalid-structure" }
+    return { end, value: hereString ? undefined : input.slice(index, end + 1) }
+  }
+  if (char === "$" && input[index + 1] === "(") {
+    const sub = powerShellSubExpression(input, index + 2, hereString, budget, skipped)
+    if (!sub) return { kind: "opaque", reason: "invalid-structure" }
+    const result = scanPowerShellList(input, index + 2, depth + 1, budget, ")", false, sub.skipped)
+    if (result.kind === "opaque") return result
+    commands.push(...result.commands)
+    const end = sub.rawEnd !== undefined && sub.rawEnd > result.end ? sub.rawEnd : result.end
+    return { end, value: hereString ? undefined : input.slice(index, end + 1) }
+  }
+  return undefined
 }
 
 function powerShellRedirect(input: string, index: number) {

@@ -20,7 +20,6 @@ import {
   Stream,
 } from "effect"
 import { ChildProcess } from "effect/process"
-import { produce } from "immer"
 import { Shell } from "@opencode/schema/shell"
 import { AppProcess } from "@opencode/util/process"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
@@ -366,12 +365,13 @@ const makeRunPool = <E, Extra = {}>(options: {
   ) {
     const id = run.info.id
     if (runs.get(id) !== run) return
-    run.info = produce(run.info, (draft) => {
-      draft.status = outcome.status
-      if (outcome.exit !== undefined) draft.exit = outcome.exit
-      if (outcome.signal !== undefined) draft.signal = outcome.signal
-      draft.time.completed = outcome.completed
-    })
+    run.info = {
+      ...run.info,
+      status: outcome.status,
+      ...(outcome.exit !== undefined ? { exit: outcome.exit } : {}),
+      ...(outcome.signal !== undefined ? { signal: outcome.signal } : {}),
+      time: { ...run.info.time, completed: outcome.completed },
+    }
     if (run.timeoutFiber) yield* Fiber.interrupt(run.timeoutFiber)
     run.timeoutFiber = undefined
     // Resolve waiters before retention eviction so an evicted command still reports its terminal Info.
@@ -482,10 +482,11 @@ const makeRunPool = <E, Extra = {}>(options: {
         )
         const run: Run = {
           ...pending,
-          info: produce(input.info, (draft) => {
-            if (created.pid !== undefined) draft.pid = created.pid
-            draft.time.started = created.startedAt
-          }),
+          info: {
+            ...input.info,
+            ...(created.pid !== undefined ? { pid: created.pid } : {}),
+            time: { ...input.info.time, started: created.startedAt },
+          },
           process: created,
         }
         runs.set(run.info.id, run)
@@ -765,21 +766,13 @@ const layer = () =>
         const limit = input?.limit ?? 65536
         const running = run.info.status === "running"
         const known = run.process.output.knownSize?.()
-        if (known !== undefined && cursor >= known) return { output: "", cursor: known, size: known, truncated: false }
+        if (known !== undefined && cursor >= known) return emptyOutput(known)
         const start = Math.max(0, cursor)
         if (limit <= 0) {
-          if (known !== undefined) return { output: "", cursor: start, size: known, truncated: false }
+          if (known !== undefined) return emptyOutput(start, known)
           const sliced = yield* run.process.output.slice(0, 0)
-          if (sliced.unreadable) {
-            const end = start >= Number.MAX_SAFE_INTEGER ? sliced.size : start
-            return { output: "", cursor: end, size: end, truncated: false }
-          }
-          return {
-            output: "",
-            cursor: cursor >= sliced.size ? sliced.size : start,
-            size: sliced.size,
-            truncated: false,
-          }
+          if (sliced.unreadable) return emptyOutput(start >= Number.MAX_SAFE_INTEGER ? sliced.size : start)
+          return emptyOutput(cursor >= sliced.size ? sliced.size : start, sliced.size)
         }
         // A UTF-8 character can straddle either edge by up to three bytes.
         const offset = Math.max(0, start - 3)
@@ -789,12 +782,12 @@ const layer = () =>
           known === undefined ? want : Math.min(want, known - offset),
         )
         if (sliced.unreadable) {
-          const end =
-            known !== undefined ? Math.min(start, known) : start >= Number.MAX_SAFE_INTEGER ? sliced.size : start
-          return { output: "", cursor: end, size: end, truncated: false }
+          return emptyOutput(
+            known !== undefined ? Math.min(start, known) : start >= Number.MAX_SAFE_INTEGER ? sliced.size : start,
+          )
         }
         const size = sliced.size
-        if (cursor >= size) return { output: "", cursor: size, size, truncated: false }
+        if (cursor >= size) return emptyOutput(size)
         const bytes = sliced.bytes
         const from = start - offset
         const to = Math.min(bytes.length, from + limit)
@@ -1176,6 +1169,12 @@ const countNewlines = Effect.fnUntraced(function* (store: ShellCapture.OutputSto
   return count
 })
 
+const UTF8_DECODER = new TextDecoder()
+
+function emptyOutput(cursor: number, size = cursor) {
+  return { output: "", cursor, size, truncated: false }
+}
+
 // Find a character crossing this byte offset. A valid prefix at a live EOF has no end yet.
 function splitCharacter(bytes: Buffer, cut: number, running: boolean) {
   for (let start = cut - 1; start >= Math.max(0, cut - 3); start--) {
@@ -1186,7 +1185,10 @@ function splitCharacter(bytes: Buffer, cut: number, running: boolean) {
     if (end <= cut) return
     const char = bytes.subarray(start, end)
     if (end <= bytes.length) return isUtf8(char) ? { start, end } : undefined
-    if (running && new TextDecoder().decode(char, { stream: true }) === "") return { start, end: undefined }
+    if (!running) return
+    const decoded = UTF8_DECODER.decode(char, { stream: true })
+    UTF8_DECODER.decode()
+    if (decoded === "") return { start, end: undefined }
     return
   }
 }
