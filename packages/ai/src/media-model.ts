@@ -47,6 +47,7 @@ export const jsonRouteOf = <Request extends MediaRoute.MediaRequest, Response>(
     readonly headers?: Record<string, string>
     readonly protocol: {
       readonly name: string
+      readonly nativeKeys?: ReadonlyArray<string>
       readonly body: { readonly from: (request: Request) => Effect.Effect<Record<string, unknown>, AIError> }
       readonly response: {
         readonly decode: (
@@ -62,6 +63,7 @@ export const jsonRouteOf = <Request extends MediaRoute.MediaRequest, Response>(
     protocol: MediaProtocol.inline<Request, Response>(
       MediaProtocol.identity({ id: api.name, name: api.protocol.name, provider: model.provider }),
       {
+        nativeKeys: api.protocol.nativeKeys,
         body: {
           from: (request) => api.protocol.body.from(request).pipe(Effect.map((body) => MediaProtocol.json(body))),
         },

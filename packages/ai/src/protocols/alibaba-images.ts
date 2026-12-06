@@ -3,7 +3,7 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, Usage } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords, Usage } from "../schema/index.js"
 import { JsonObject, ProviderShared, lenient } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
 
@@ -116,6 +116,9 @@ const decodeResponse = Effect.fn("AlibabaImages.decodeResponse")(function* (
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.inline<Request, ImageResponse>(route, {
+  nativeKeys: optionKeys<AlibabaImageOptions>()(
+    "size seed negativePrompt promptExtend watermark thinkingMode enableSequential",
+  ),
   body: { from: fromRequest },
   response: { decode: decodeResponse },
 })

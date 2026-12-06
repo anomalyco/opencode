@@ -375,6 +375,7 @@ export const protocol = Protocol.make({
   supportsEffortUpdates,
   toolUpdates,
   namespaces: true,
+  nativeKeys: [...OpenResponsesOptions.keys, ...Object.keys(ReasoningOptions.fields), "contextManagement"],
 })
 
 export const httpTransport = HttpTransport.sseJson.with<OpenAIResponsesBody>()

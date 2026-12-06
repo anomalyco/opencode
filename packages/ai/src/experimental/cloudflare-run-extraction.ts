@@ -43,6 +43,7 @@ const decodeEnvelope = route.decodeJson(
 
 /** Posts Clairic's `{ model, state, fields }` body to Cloudflare's `/ai/run/{model}`. */
 export const protocol = MediaProtocol.inline<ExtractionRequest, ExtractionResponse>(route, {
+  nativeKeys: [],
   body: {
     from: (request) =>
       Effect.succeed(

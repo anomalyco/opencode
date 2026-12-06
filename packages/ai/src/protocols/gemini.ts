@@ -851,6 +851,7 @@ export const protocol = Protocol.make({
   body: {
     from: fromRequest,
   },
+  nativeKeys: Object.keys(Options.fields),
   // Gemini's schema rules are this API's default, including for tuned endpoints whose IDs do not name Gemini.
   sanitizer: "gemini",
   stream: {

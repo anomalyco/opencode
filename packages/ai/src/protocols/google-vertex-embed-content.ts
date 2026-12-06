@@ -3,7 +3,7 @@ import { Api } from "../api.js"
 import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
 import { EmbeddingRoute } from "../route/embedding.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords } from "../schema/index.js"
 import type { OptionsInput } from "./google-embed-content.js"
 import { GeminiEmbedContent } from "./utils/gemini-embed-content.js"
 
@@ -27,6 +27,7 @@ const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "g
 
 /** Vertex `embedContent`: one content per request, with options under `embedContentConfig`. */
 export const protocol = EmbeddingRoute.protocol({
+  nativeKeys: optionKeys<VertexOptionsInput>()("taskType title autoTruncate documentOcr audioTrackExtraction"),
   id: ID,
   name: NAME,
   body: {

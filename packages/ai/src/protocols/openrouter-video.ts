@@ -3,7 +3,7 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, Usage } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords, Usage } from "../schema/index.js"
 import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
@@ -201,6 +201,7 @@ const jobPath = (token: Token) => `${PATH}/${encodeURIComponent(token)}`
 
 // OpenRouter has no cancel endpoint; `cancelled` only appears when it stops a job itself.
 export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(route, {
+  nativeKeys: optionKeys<OpenRouterVideoOptions>()("provider previous_job_id seed size callback_url user session_id"),
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
   status: { path: jobPath, decode: decodeStatus },

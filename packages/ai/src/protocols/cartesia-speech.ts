@@ -3,7 +3,7 @@ import { Api } from "../api.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { optionKeys, AIError, mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { type SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 import { SpeechStream } from "./utils/speech-stream.js"
@@ -157,6 +157,9 @@ const finish = Effect.fnUntraced(function* (state: State, context: MediaProtocol
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.stream<Request, SpeechEvent, string | Uint8Array, State>(route, {
+  nativeKeys: optionKeys<CartesiaSpeechOptions>()(
+    "sampleRate bitRate encoding generation_config pronunciation_dict_id",
+  ),
   unsupported: ["instructions"],
   body: { from: fromRequest },
   frames: (bytes, context) => (usesSse(context.request) ? Framing.sse.frame(bytes) : bytes),

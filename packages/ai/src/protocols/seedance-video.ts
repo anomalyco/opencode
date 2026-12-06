@@ -3,7 +3,7 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, ProviderID, Usage } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords, ProviderID, Usage } from "../schema/index.js"
 import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
@@ -276,6 +276,9 @@ const taskPath = (token: Token) => `${PATH}/${encodeURIComponent(token)}`
 
 // DELETE cancels a queued task. Ark refuses it for a running task, and deletes the record of a finished one.
 export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(route, {
+  nativeKeys: optionKeys<SeedanceVideoOptions>()(
+    "draft_task draft frames seed camera_fixed watermark return_last_frame omni_reference_task_type output_format service_tier callback_url execution_expires_after priority safety_identifier",
+  ),
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
   status: { path: taskPath, decode: decodeStatus },

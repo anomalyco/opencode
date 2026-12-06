@@ -3,7 +3,7 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
 import { type TranscriptionModel, TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 import { MediaInput } from "./utils/media-input.js"
@@ -190,6 +190,9 @@ const decodeResult = Effect.fn("AssemblyAITranscription.decodeResult")(function*
 const transcriptPath = (token: Token) => `${PATH}/${token}`
 
 export const protocol = MediaProtocol.queued<Request, TranscriptionResponse, Token>(route, {
+  nativeKeys: optionKeys<AssemblyAITranscriptionOptions>()(
+    "keyterms_prompt punctuate format_text disfluencies filter_profanity temperature speaker_options language_detection_options speech_models",
+  ),
   token: Token,
   start: { prepare, body: { from: fromRequest }, decode: decodeStart },
   status: { path: transcriptPath, decode: decodeStatus },

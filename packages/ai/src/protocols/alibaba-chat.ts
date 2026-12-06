@@ -77,6 +77,7 @@ export const protocol = Protocol.make({
       }
     }),
   },
+  nativeKeys: [...(OpenAIChat.protocol.nativeKeys ?? []), ...Object.keys(Options.fields)],
   stream: OpenAIChat.protocol.stream,
 })
 

@@ -57,6 +57,7 @@ export const protocol = Protocol.make({
       }
     }),
   },
+  nativeKeys: [...(OpenResponses.protocol.nativeKeys ?? []), ...Object.keys(Options.fields)],
   stream: ResponsesHostedTools.stream(adapter, tools, (state, event) => {
     if (event.type !== "response.output_item.done" || event.item?.type !== "web_extractor_call") return undefined
     return Schema.decodeUnknownEffect(WebExtractorItem)(event.item).pipe(

@@ -3,7 +3,7 @@ import { Api } from "../api.js"
 import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
 import { EmbeddingRoute } from "../route/embedding.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { GeminiEmbedContent } from "./utils/gemini-embed-content.js"
 
 const ID = "google-embed-content"
@@ -42,6 +42,7 @@ const decodeBatch = MediaProtocol.identity({ id: ID, name: NAME, provider: "goog
 
 /** Gemini API `batchEmbedContents`: one request per value, so every value gets its own vector. */
 export const protocol = EmbeddingRoute.protocol({
+  nativeKeys: optionKeys<OptionsInput>()("taskType title"),
   id: ID,
   name: NAME,
   body: {

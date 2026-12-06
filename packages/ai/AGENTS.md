@@ -3,6 +3,7 @@
 ## Principles
 
 - **Forward compatibility.** Providers ship new models, options, and values constantly. Accept unknown pass-through values (`Known | (string & {})` for string options); use closed literals only when OpenCode branches on the value.
+- **Send what callers pass.** A field the SDK doesn't know yet, such as a new sampling parameter in `native`, is sent as written by default, not stripped or rejected. Strict parsing is only for closed types we own. Protocols list the `native` keys they map in `nativeKeys`; callers can drop or reject the rest with `unknownOptions` (`AI.UnknownOptions`).
 - **Tolerate unknowns.** Unknown provider events, statuses, and enum values must not fail a request; ignore them or pass them through. Fail only on errors in the provider's documented shape, malformed known types, or a missing terminal event.
 - **One canonical model.** The Schema classes in `src/schema/` are the data model. Do not add a parallel shape or a second construction path.
 - **Independent of Session.** Auth, permissions, plugins, and orchestration belong in Core. `ai.stream`/`ai.generate` run exactly one model call.

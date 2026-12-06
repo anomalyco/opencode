@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
 import { type TranscriptionModel, TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
 import { ProviderShared } from "./shared.js"
 import { MediaInput } from "./utils/media-input.js"
@@ -165,6 +165,9 @@ const decodeResponse = Effect.fn("DeepgramTranscription.decodeResponse")(functio
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.inline<Request, TranscriptionResponse>(route, {
+  nativeKeys: optionKeys<DeepgramTranscriptionOptions>()(
+    "smart_format punctuate paragraphs utterances detect_language keyterm diarize_model filler_words numerals mip_opt_out tag",
+  ),
   unsupported: ["prompt", "speakers"],
   body: { from: fromRequest },
   response: { decode: decodeResponse },

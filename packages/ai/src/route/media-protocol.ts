@@ -69,6 +69,8 @@ export interface Inline<Request, Response> {
   readonly provider: ProviderID
   /** Common request fields this protocol cannot lower; the route rejects them before `body.from` runs. */
   readonly unsupported?: ReadonlyArray<keyof Request & string>
+  /** The `native` keys this protocol maps; `UnknownOptions` decides what happens to the rest. Unset reads `native` itself. */
+  readonly nativeKeys?: ReadonlyArray<string>
   readonly body: { readonly from: (request: Request) => Effect.Effect<Body, AIError> }
   readonly response: {
     readonly decode: (
@@ -115,6 +117,8 @@ export interface Queued<Request, Response, Token> {
   readonly provider: ProviderID
   /** Common request fields this protocol cannot lower; the route rejects them before `start.body.from` runs. */
   readonly unsupported?: ReadonlyArray<keyof Request & string>
+  /** The `native` keys this protocol maps; `UnknownOptions` decides what happens to the rest. Unset reads `native` itself. */
+  readonly nativeKeys?: ReadonlyArray<string>
   /** The job's token, encoded as the job ID callers persist and pass back to `status`, `result` and `cancel`. */
   readonly token: Schema.Codec<Token, string>
   readonly start: {
@@ -168,6 +172,8 @@ export interface Streamed<Request, Event, Frame, State> {
   readonly provider: ProviderID
   /** Common request fields this protocol cannot lower; the route rejects them before `body.from` runs. */
   readonly unsupported?: ReadonlyArray<keyof Request & string>
+  /** The `native` keys this protocol maps; `UnknownOptions` decides what happens to the rest. Unset reads `native` itself. */
+  readonly nativeKeys?: ReadonlyArray<string>
   readonly body: { readonly from: (request: Addressed<Request>) => Effect.Effect<Body, AIError> }
   readonly frames: (
     bytes: Stream.Stream<Uint8Array, AIError>,

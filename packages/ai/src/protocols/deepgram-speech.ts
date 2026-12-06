@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { type SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { MediaInput } from "./utils/media-input.js"
 import { SpeechStream } from "./utils/speech-stream.js"
@@ -124,6 +124,7 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.stream<Request, SpeechEvent, Uint8Array, State>(route, {
+  nativeKeys: optionKeys<DeepgramSpeechOptions>()("encoding container sampleRate bitRate mip_opt_out tag"),
   unsupported: ["voice", "language", "instructions"],
   body: { from: fromRequest },
   frames: (bytes) => bytes,

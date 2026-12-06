@@ -12,7 +12,7 @@ import { Media } from "../media.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, mergeJsonRecords, ProviderID, Usage, type OpenString } from "../schema/index.js"
+import { optionKeys, AIError, mergeJsonRecords, ProviderID, Usage, type OpenString } from "../schema/index.js"
 import { lenient, optionalNull, ProviderShared } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
 import { MediaInput } from "./utils/media-input.js"
@@ -407,6 +407,9 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
 
 const makeProtocol = (options: Options) =>
   MediaProtocol.stream<Request, ImageEvent, Frame, State>(route, {
+    nativeKeys: optionKeys<OpenAIImageOptions>()(
+      "size outputFormat mask quality background moderation outputCompression partialImages response_format",
+    ),
     body: { from: (request) => fromRequest(request, options) },
     frames: (bytes, context) =>
       context.request.mode === "stream"

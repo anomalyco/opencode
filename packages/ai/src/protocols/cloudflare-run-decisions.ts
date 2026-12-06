@@ -22,6 +22,7 @@ const decodeEnvelope = MediaProtocol.identity({ id: ID, name: NAME, provider: "c
 
 /** Posts `{ model, input }` to Cloudflare's `/ai/run` with the System One body as `input`; media defaults to Clef's top-level lists. */
 export const protocol = DecisionRoute.protocol({
+  nativeKeys: SystemOne.protocol.nativeKeys,
   id: ID,
   name: NAME,
   inlineMedia: true,

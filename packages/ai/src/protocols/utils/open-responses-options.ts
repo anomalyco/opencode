@@ -59,6 +59,7 @@ export const Options = Schema.Struct({
   parallelToolCalls: lenient(Schema.Boolean),
 })
 export type Options = typeof Options.Type
+export const keys = Object.keys(Options.fields)
 
 export type Resolved = Omit<Options, "allowedTools"> & {
   readonly allowedTools?: AllowedTools & { readonly mode: NonNullable<AllowedTools["mode"]> }

@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { type SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 import { SpeechStream } from "./utils/speech-stream.js"
@@ -184,6 +184,7 @@ const finish = Effect.fnUntraced(function* (state: State, context: MediaProtocol
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.stream<Request, SpeechEvent, string | Uint8Array, State>(route, {
+  nativeKeys: optionKeys<ElevenLabsSpeechOptions>()("outputFormat voice_settings seed apply_text_normalization"),
   unsupported: ["instructions"],
   body: { from: fromRequest },
   frames: (bytes, context) => {

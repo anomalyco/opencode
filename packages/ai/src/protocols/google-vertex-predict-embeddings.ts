@@ -3,7 +3,7 @@ import { Api } from "../api.js"
 import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
 import { EmbeddingRoute } from "../route/embedding.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords } from "../schema/index.js"
+import { optionKeys, AIError, UnsupportedOperationError, Usage, mergeJsonRecords } from "../schema/index.js"
 import type { TaskType } from "./google-embed-content.js"
 
 const ID = "google-vertex-predict-embeddings"
@@ -76,6 +76,7 @@ const fromRequest = Effect.fn("GoogleVertexPredictEmbeddings.fromRequest")(funct
 const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "google-vertex" }).decodeJson(Response)
 
 export const protocol = EmbeddingRoute.protocol({
+  nativeKeys: optionKeys<OptionsInput>()("taskType title autoTruncate"),
   id: ID,
   name: NAME,
   body: { from: fromRequest },

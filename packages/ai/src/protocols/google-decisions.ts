@@ -141,6 +141,7 @@ const mediaPart = (request: DecisionRequest, asset: Media.Asset, resolution: str
 const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "google" }).decodeJson(Response)
 
 export const protocol = DecisionRoute.protocol({
+  nativeKeys: Object.keys(Options.fields),
   id: ID,
   name: NAME,
   body: { from: fromRequest },

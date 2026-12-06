@@ -296,6 +296,7 @@ const toAnswer = (question: DecisionQuestion, answer: typeof Answer.Type): Decis
 const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "typesafe-ai" }).decodeJson(Response)
 
 export const protocol = DecisionRoute.protocol({
+  nativeKeys: [],
   id: ID,
   name: NAME,
   inlineMedia: true,

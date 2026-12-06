@@ -1,4 +1,4 @@
-import { Effect, ManagedRuntime, Schema, Stream } from "effect"
+import { Effect, Layer, ManagedRuntime, Schema, Stream } from "effect"
 import { layerWith, type Services } from "./ai.js"
 import { Decision, type DecisionModel, type DecisionQuestions, type DecisionRequestInput } from "./decision.js"
 import { Embedding, type EmbeddingModel, type EmbeddingRequestInput } from "./embedding.js"
@@ -18,6 +18,7 @@ import {
   AIError,
   InvalidRequestError,
   LanguageModel,
+  UnknownOptions,
   type TextResponse,
   type CompactionCheckpointResponse,
   type CompactionResponse,
@@ -67,6 +68,8 @@ export interface ClientOptions {
   readonly fetch?: typeof globalThis.fetch
   /** Runs on every request the client makes, outside any per-call `middleware`. */
   readonly middleware?: FetchMiddleware
+  /** What every call does with `native` keys its protocol doesn't map: send (`"passthrough"`, the default), drop or fail. */
+  readonly unknownOptions?: UnknownOptions
 }
 
 export interface RunOptions {
@@ -111,7 +114,9 @@ const abortEffect = (signal: AbortSignal | undefined) =>
       })
 
 const make = (options: ClientOptions = {}) => {
-  const runtime = ManagedRuntime.make(layerWith(executor(options)))
+  const runtime = ManagedRuntime.make(
+    Layer.merge(layerWith(executor(options)), Layer.succeed(UnknownOptions, options.unknownOptions ?? "passthrough")),
+  )
 
   const run = <A, E>(effect: Effect.Effect<A, E, Services>, options?: RunOptions) =>
     runtime.runPromise(Effect.raceFirst(scoped(effect, options?.middleware), abortEffect(options?.signal)))

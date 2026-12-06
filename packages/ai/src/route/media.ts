@@ -5,6 +5,7 @@ import { Endpoint } from "./endpoint.js"
 import type { Interface } from "./executor-service.js"
 import { RequestExecutor } from "./executor.js"
 import { MediaProtocol } from "./media-protocol.js"
+import { nativeOptions } from "./protocol.js"
 import type { Route as GenerationRoute, Started } from "../generation.js"
 import {
   AIError,
@@ -119,7 +120,11 @@ export const inline = <Request extends MediaRequest, Response>(
     generate: Effect.fn(`MediaRoute.generate`)(function* (request: Request, execute: Execute) {
       const submitted = yield* transport.submit(
         request,
-        { unsupported: input.protocol.unsupported, from: input.protocol.body.from },
+        {
+          unsupported: input.protocol.unsupported,
+          nativeKeys: input.protocol.nativeKeys,
+          from: input.protocol.body.from,
+        },
         execute,
       )
       return yield* input.protocol.response.decode(submitted.response, submitted.context)
@@ -216,7 +221,12 @@ export const queued = <Request extends MediaRequest, Response, Token>(
   const start = Effect.fn("MediaRoute.start")(function* (request: Request, execute: Execute) {
     const submitted = yield* transport.submit(
       request,
-      { unsupported: protocol.unsupported, prepare: protocol.start.prepare, from: protocol.start.body.from },
+      {
+        unsupported: protocol.unsupported,
+        nativeKeys: protocol.nativeKeys,
+        prepare: protocol.start.prepare,
+        from: protocol.start.body.from,
+      },
       execute,
     )
     const started = yield* protocol.start.decode(submitted.response, submitted.context)
@@ -252,7 +262,7 @@ export const stream = <Request extends MediaRequest, Event, Response, Frame, Sta
       Effect.gen(function* () {
         const submitted = yield* transport.submit(
           { ...request, mode },
-          { unsupported: protocol.unsupported, from: protocol.body.from },
+          { unsupported: protocol.unsupported, nativeKeys: protocol.nativeKeys, from: protocol.body.from },
           execute,
         )
         const http = RequestExecutor.responseHttp(submitted.response)
@@ -350,6 +360,7 @@ const makeTransport = <Request extends MediaRequest>(
       request: Request,
       protocol: {
         readonly unsupported?: ReadonlyArray<keyof Request & string>
+        readonly nativeKeys?: ReadonlyArray<string>
         readonly prepare?: MediaProtocol.Prepare<Request>
         readonly from: (request: Request) => Effect.Effect<MediaProtocol.Body, AIError>
       },
@@ -359,7 +370,10 @@ const makeTransport = <Request extends MediaRequest>(
       const http = mergeTransport({ http: { headers: input.headers, query: input.query } }, request.model.transport, request).http
       const timeout = http?.timeout
       const exchange = { http: { ...http, fetch: request.http?.fetch } }
-      const native = mergeNativeOptions(request.model.native, request.native)
+      const native = (yield* nativeOptions(
+        protocol.nativeKeys,
+        mergeNativeOptions(request.model.native, request.native),
+      )).native
       const headers = Headers.fromInput(http?.headers)
       const prepared =
         protocol.prepare === undefined

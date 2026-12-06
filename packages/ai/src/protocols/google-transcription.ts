@@ -1,7 +1,7 @@
 import { Effect, Schema, SchemaGetter } from "effect"
 import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords, type OpenString } from "../schema/index.js"
 import {
   TranscriptionFinishEvent,
   type TranscriptionModel,
@@ -182,6 +182,7 @@ const finish = (state: State) => {
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.stream<Request, TranscriptionEvent, string, State>(route, {
+  nativeKeys: optionKeys<GoogleTranscriptionOptions>()("audioTranscriptionConfig"),
   unsupported: ["prompt", "speakers"],
   body: { from: fromRequest },
   frames: (bytes, context) => GeminiGenerateContent.frames(bytes, context.request.mode),

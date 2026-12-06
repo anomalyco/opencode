@@ -1491,6 +1491,7 @@ export const protocol = Protocol.make({
   body: {
     from: fromRequest,
   },
+  nativeKeys: Object.keys(Options.fields),
   stream: {
     event: Protocol.jsonEvent(AnthropicEvent),
     initial: (request) => ({

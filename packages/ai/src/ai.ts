@@ -87,4 +87,6 @@ export const fetchLayer = layerWith(RequestExecutor.fetchLayer)
 
 export type Services = Layer.Success<typeof fetchLayer>
 
+export { UnknownOptions } from "./schema/options.js"
+
 export * as AI from "./ai.js"

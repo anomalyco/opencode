@@ -3,7 +3,7 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords } from "../schema/index.js"
 import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { JsonObject, ProviderShared, lenient, optionalNull } from "./shared.js"
 
@@ -202,6 +202,7 @@ const decodeResult = Effect.fn("XAIVideo.decodeResult")(function* (
 const statusPath = (token: Token) => `${STATUS_PATH}/${encodeURIComponent(token)}`
 
 export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(route, {
+  nativeKeys: optionKeys<XAIVideoOptions>()("mode video reference_audios"),
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
   status: { path: statusPath, decode: decodeStatus },

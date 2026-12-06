@@ -41,6 +41,7 @@ export const protocol = Protocol.make({
       }
     }),
   },
+  nativeKeys: [...(AnthropicMessages.protocol.nativeKeys ?? []), ...Object.keys(Options.fields)],
   stream: AnthropicMessages.protocol.stream,
   supportsEffortUpdates: AnthropicMessages.protocol.supportsEffortUpdates,
   toolUpdates: AnthropicMessages.protocol.toolUpdates,

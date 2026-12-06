@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
 import { type TranscriptionModel, TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
 import { mediaTypeExtension } from "../utils/media-type.js"
 import { ProviderShared, optionalNull } from "./shared.js"
@@ -194,6 +194,9 @@ const decodeResponse = Effect.fn("ElevenLabsTranscription.decodeResponse")(funct
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.inline<Request, TranscriptionResponse>(route, {
+  nativeKeys: optionKeys<ElevenLabsTranscriptionOptions>()(
+    "tag_audio_events timestamps_granularity diarization_threshold file_format temperature seed keyterms no_verbatim detect_speaker_roles use_speaker_library entity_detection entity_redaction entity_redaction_mode",
+  ),
   unsupported: ["prompt"],
   body: { from: fromRequest },
   response: { decode: decodeResponse },

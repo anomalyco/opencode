@@ -199,6 +199,25 @@ answer, without another model call. The hidden call then stays in `message` with
 in the history has a result. A decode failure is an `AIError` whose `partial` holds the response; in that case the
 step's other tools don't run.
 
+### Unknown native options
+
+`native` keys a protocol doesn't map, such as a sampling parameter newer than the SDK, are sent as written by default.
+`unknownOptions` changes that for a client: `"ignore"` drops them and `"error"` fails the call with an invalid-request
+`AIError` that names them. It applies to every model kind. OpenRouter Chat is the exception: it has always sent every
+option as written, and does so in every mode.
+
+```ts
+const strict = AI.make({ unknownOptions: "error" })
+```
+
+With Effect, provide `AI.UnknownOptions`, read when each request is built:
+
+```ts
+program.pipe(Effect.provideService(AI.UnknownOptions, "ignore"))
+```
+
+For a raw field at a specific place in the body, use `http.body`, which is deep-merged over the built body.
+
 ### Errors
 
 Every failure is an `AIError`. `error.details` says what went wrong as plain data: narrow on `details.kind` to read the

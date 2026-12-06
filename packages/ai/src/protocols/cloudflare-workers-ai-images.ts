@@ -4,7 +4,7 @@ import { Api } from "../api.js"
 import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords } from "../schema/index.js"
 import { ProviderShared } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
 import { MediaInput } from "./utils/media-input.js"
@@ -108,6 +108,9 @@ const decodeResponse = Effect.fn("CloudflareWorkersAIImages.decodeResponse")(fun
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.inline<Request, ImageResponse>(route, {
+  nativeKeys: optionKeys<CloudflareWorkersAIImageOptions>()(
+    "width height seed steps num_steps guidance negative_prompt",
+  ),
   body: { from: fromRequest },
   response: { decode: decodeResponse },
 })

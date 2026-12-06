@@ -3,7 +3,7 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, QuotaExceededError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { optionKeys, AIError, QuotaExceededError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, lenient, optionalNull } from "./shared.js"
 
@@ -248,6 +248,7 @@ const toUsage = (usage: NonNullable<Schema.Schema.Type<typeof Task>["usage"]>) =
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(route, {
+  nativeKeys: optionKeys<MiniMaxVideoOptions>()("extra response_format callback_url"),
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
   status: { path: (token) => `${STATUS_PATH}/${encodeURIComponent(token)}`, decode: decodeStatus },

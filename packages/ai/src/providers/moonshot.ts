@@ -42,6 +42,7 @@ const chatProtocol = Protocol.make({
       return { ...(yield* OpenAIChat.protocol.body.from(request)), thinking: options.thinking }
     }),
   },
+  nativeKeys: [...(OpenAIChat.protocol.nativeKeys ?? []), ...Object.keys(ChatOptions.fields)],
   stream: OpenAIChat.protocol.stream,
 })
 

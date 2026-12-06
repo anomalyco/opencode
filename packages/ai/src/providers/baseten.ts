@@ -5,6 +5,7 @@ import { SystemOne } from "../protocols/system-one.js"
 import { Provider } from "../provider.js"
 import { DecisionRoute } from "../route/decision.js"
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
+import { optionKeys } from "../schema/index.js"
 
 export interface BasetenDecisionOptions {
   readonly [key: string]: unknown
@@ -16,6 +17,7 @@ export interface BasetenDecisionOptions {
 const decisionProtocol = DecisionRoute.protocol({
   ...SystemOne.protocol,
   id: "baseten-system-one",
+  nativeKeys: optionKeys<BasetenDecisionOptions>()("max_len"),
   body: {
     from: (request) =>
       SystemOne.encodeBody(request, "state.messages").pipe(

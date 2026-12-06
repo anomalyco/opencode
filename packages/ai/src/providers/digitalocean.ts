@@ -14,6 +14,7 @@ const protocol = Protocol.make({
   body: {
     from: (request) => OpenAIChat.fromRequest(request, { cacheControl: cacheControl() }),
   },
+  nativeKeys: OpenAIChat.protocol.nativeKeys,
   stream: OpenAIChat.protocol.stream,
 })
 

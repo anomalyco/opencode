@@ -1319,6 +1319,7 @@ export const protocol = Protocol.make({
   body: {
     from: fromRequest,
   },
+  nativeKeys: OpenResponsesOptions.keys,
   stream: {
     event: OpenAIChatStreamEvent,
     initial: (request) => ({

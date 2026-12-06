@@ -3,7 +3,7 @@ import { Api } from "../api.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, mergeJsonRecords, Usage } from "../schema/index.js"
+import { optionKeys, AIError, mergeJsonRecords, Usage } from "../schema/index.js"
 import {
   TranscriptionFinishEvent,
   type TranscriptionModel,
@@ -274,6 +274,9 @@ const finish = (state: State) => {
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.stream<Request, TranscriptionEvent, Frame, State>(route, {
+  nativeKeys: optionKeys<OpenAITranscriptionOptions>()(
+    "chunking_strategy include keywords known_speaker_names known_speaker_references temperature",
+  ),
   unsupported: ["speakers"],
   body: { from: fromRequest },
   frames: (bytes, context) =>

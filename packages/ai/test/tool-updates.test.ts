@@ -339,6 +339,7 @@ describe("protocol wrappers", () => {
   test("forward the tool update encoding", () => {
     const wrapped = gatewayProtocol(AnthropicMessages.protocol, {
       id: "gateway-anthropic",
+      nativeKeys: [],
       prepare: (request) => Effect.succeed({ request, body: {} }),
     })
     expect(wrapped.toolUpdates).toBe(AnthropicMessages.protocol.toolUpdates)

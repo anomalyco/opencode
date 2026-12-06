@@ -2,7 +2,7 @@ import { Effect, Schema, SchemaGetter } from "effect"
 import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, Usage } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords, Usage } from "../schema/index.js"
 import { type SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { ProviderShared } from "./shared.js"
 import { SpeechStream } from "./utils/speech-stream.js"
@@ -146,6 +146,7 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.stream<Request, SpeechEvent, string | Uint8Array, State>(route, {
+  nativeKeys: optionKeys<OpenAISpeechOptions>()("stream_format"),
   unsupported: ["language"],
   body: { from: fromRequest },
   frames: (bytes, context) => (isSse(context.body) ? Framing.sse.frame(bytes) : bytes),

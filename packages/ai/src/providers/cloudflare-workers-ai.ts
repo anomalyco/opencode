@@ -17,9 +17,13 @@ const auth = Provider.apiKey(CloudflareShared.workersAIAuthEnvVars)
 export const cloudflareWorkersAI = ({
   accountId,
   baseURL,
+  gatewayId: _gatewayId,
   ...settings
 }: Provider.Settings<OpenAINativeOptionsInput> &
-  AtLeastOne<{ readonly accountId: string; readonly baseURL: string }>) => {
+  AtLeastOne<{ readonly accountId: string; readonly baseURL: string }> & {
+    /** An AI Gateway connection setting, shared with `cloudflareAIGateway`; never sent in a request body. */
+    readonly gatewayId?: string
+  }) => {
   const location = { accountId, baseURL }
   const run = CloudflareShared.runBaseURL(location, ID, "CloudflareWorkersAI")
   return Provider.make({

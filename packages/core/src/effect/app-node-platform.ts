@@ -1,6 +1,6 @@
 import { AI } from "@opencode/ai/effect"
 import { RequestExecutor } from "@opencode/ai/internal"
-import { Effect, Layer, Option } from "effect"
+import { Effect, Layer, Option, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientError } from "effect/http"
 import { Socket } from "effect/socket"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -61,7 +61,25 @@ export const requestExecutor = makeGlobalNode({
   deps: [httpClient],
 })
 
-export const aiClient = makeGlobalNode({ service: AI.Service, layer: AI.layer, deps: [requestExecutor] })
+// opencode's text requests have always dropped `native` keys a protocol doesn't map, while media requests have always sent
+// them, so text runs with `ignore` and media keeps the default `passthrough`.
+const aiLayer = Layer.effect(
+  AI.Service,
+  Effect.gen(function* () {
+    const ai = yield* AI.Service
+    const ignore = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.provideService(effect, AI.UnknownOptions, "ignore")
+    const compact = (...args: Parameters<AI.Interface["compact"]>) => ignore(ai.compact(...args))
+    return AI.Service.of({
+      ...ai,
+      stream: (request, options) => Stream.provideService(ai.stream(request, options), AI.UnknownOptions, "ignore"),
+      generate: (request, options) => ignore(ai.generate(request, options)),
+      compact: compact as AI.Interface["compact"],
+    })
+  }),
+).pipe(Layer.provide(AI.layer))
+
+export const aiClient = makeGlobalNode({ service: AI.Service, layer: aiLayer, deps: [requestExecutor] })
 
 export const webSocketConstructor = makeGlobalNode({
   service: Socket.WebSocketConstructor,

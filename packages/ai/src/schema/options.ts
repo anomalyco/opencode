@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Context, Schema } from "effect"
 import { ModelID, ProviderID } from "./ids.js"
 import type { Api } from "../api.js"
 import { internal, view } from "../api-internal.js"
@@ -47,6 +47,26 @@ export const NativeMetadata = Schema.Record(Schema.String, Schema.Record(Schema.
   identifier: "AI.NativeMetadata",
 })
 export type NativeMetadata = Schema.Schema.Type<typeof NativeMetadata>
+
+/**
+ * What a request does with the `native` keys its protocol doesn't map, like Schema's `onExcessProperty`:
+ * `passthrough` sends them as written, `ignore` drops them and `error` fails the request before it is sent.
+ */
+export type UnknownOptions = "passthrough" | "ignore" | "error"
+export const UnknownOptions = Context.Reference<UnknownOptions>("@opencode/ai/UnknownOptions", {
+  defaultValue: () => "passthrough",
+})
+
+type DeclaredKey<T> = keyof { [K in keyof T as string extends K ? never : number extends K ? never : K]: unknown } &
+  string
+
+type Words<S extends string> = S extends `${infer Head} ${infer Tail}` ? Head | Words<Tail> : S
+
+/** The `native` keys an options type declares, space-separated; leaving one out is a type error. */
+export const optionKeys =
+  <T>() =>
+  <const S extends string>(keys: S & ([DeclaredKey<T>] extends [Words<S>] ? unknown : never)) =>
+    keys.split(" ")
 
 export const mergeNativeOptions = (...items: ReadonlyArray<NativeOptions | undefined>): NativeOptions | undefined =>
   mergeJsonRecords(...items)

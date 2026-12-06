@@ -193,6 +193,7 @@ const responsesProtocol = Protocol.make({
         Effect.map((body) => ({ ...body, ...sharedOptions(decodeOptions(request.native ?? {})) })),
       ),
   },
+  nativeKeys: [...(OpenResponses.protocol.nativeKeys ?? []), ...Object.keys(SharedOptions.fields)],
   stream: OpenResponses.protocol.stream,
   supportsEffortUpdates: OpenResponses.protocol.supportsEffortUpdates,
 })

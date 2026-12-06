@@ -116,6 +116,7 @@ const gemini = {
         return { ...body, labels }
       }),
     },
+    nativeKeys: [...(Gemini.protocol.nativeKeys ?? []), "labels"],
   },
   path: ({ request }: { readonly request: LLMRequest }) => {
     const model = request.model.id
@@ -141,6 +142,7 @@ const messages = {
           .from(request)
           .pipe(Effect.map((body) => ({ ...Struct.omit(body, ["model"]), anthropic_version: VERSION }))),
     },
+    nativeKeys: AnthropicMessages.protocol.nativeKeys,
     stream: AnthropicMessages.protocol.stream,
     supportsEffortUpdates: AnthropicMessages.protocol.supportsEffortUpdates,
     toolUpdates: AnthropicMessages.protocol.toolUpdates,
@@ -161,6 +163,7 @@ const mistral = {
       from: (request) =>
         MistralChat.protocol.body.from(request).pipe(Effect.map((body) => Struct.omit(body, ["prompt_cache_key"]))),
     },
+    nativeKeys: MistralChat.protocol.nativeKeys,
     stream: MistralChat.protocol.stream,
   }),
   path: ({ request }: { readonly request: LLMRequest }) => `/${request.model.id}:streamRawPredict`,

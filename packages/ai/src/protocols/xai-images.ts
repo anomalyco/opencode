@@ -4,7 +4,7 @@ import { Api } from "../api.js"
 import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { JsonObject, ProviderShared, lenient, optionalNull } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
 import { MediaInput } from "./utils/media-input.js"
@@ -121,6 +121,7 @@ const decodeResponse = Effect.fn("XAIImages.decodeResponse")(function* (
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.inline<Request, ImageResponse>(route, {
+  nativeKeys: optionKeys<XAIImageOptions>()("responseFormat response_format"),
   body: { from: fromRequest },
   response: { decode: decodeResponse },
 })

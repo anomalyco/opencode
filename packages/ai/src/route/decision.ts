@@ -7,6 +7,8 @@ import type { AIError } from "../schema/index.js"
 export interface Protocol {
   readonly id: string
   readonly name: string
+  /** The `native` keys `body.from` maps; `UnknownOptions` decides what happens to the rest. Unset reads `native` itself. */
+  readonly nativeKeys?: ReadonlyArray<string>
   /** The host only takes inline data, so URL media is downloaded before `body.from`. */
   readonly inlineMedia?: boolean
   readonly body: { readonly from: (request: DecisionRequest) => Effect.Effect<Record<string, unknown>, AIError> }

@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords } from "../schema/index.js"
 import { type SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { GeminiGenerateContent } from "./utils/gemini-generate-content.js"
 import { SpeechStream } from "./utils/speech-stream.js"
@@ -132,6 +132,7 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.stream<Request, SpeechEvent, string, State>(route, {
+  nativeKeys: optionKeys<GoogleSpeechOptions>()("temperature seed speechConfig"),
   unsupported: ["instructions", "speed"],
   body: { from: fromRequest },
   frames: (bytes, context) => GeminiGenerateContent.frames(bytes, context.request.mode),

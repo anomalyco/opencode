@@ -7,6 +7,8 @@ import type { AIError } from "../schema/index.js"
 export interface Protocol {
   readonly id: string
   readonly name: string
+  /** The `native` keys `body.from` maps; `UnknownOptions` decides what happens to the rest. Unset reads `native` itself. */
+  readonly nativeKeys?: ReadonlyArray<string>
   readonly body: { readonly from: (request: EmbeddingRequest) => Effect.Effect<Record<string, unknown>, AIError> }
   readonly response: {
     readonly decode: (

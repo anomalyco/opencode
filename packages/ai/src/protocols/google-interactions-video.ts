@@ -3,7 +3,7 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
+import { optionKeys, mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
 import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { GoogleInteractions } from "./google-interactions.js"
 import { lenient, optionalNull, ProviderShared } from "./shared.js"
@@ -268,6 +268,9 @@ const toUsage = (usage: Schema.Schema.Type<typeof NativeUsage>) => {
 const interactionPath = (token: Token) => `${PATH}/${encodeURIComponent(token)}`
 
 export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(route, {
+  nativeKeys: optionKeys<GoogleVideoOptions>()(
+    "previous_interaction_id generation_config response_format service_tier webhook_config",
+  ),
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
   status: { path: interactionPath, decode: decodeStatus },

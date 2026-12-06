@@ -4,7 +4,14 @@ import { Api } from "../api.js"
 import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
 import { EmbeddingRoute } from "../route/embedding.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
+import {
+  optionKeys,
+  AIError,
+  UnsupportedOperationError,
+  Usage,
+  mergeJsonRecords,
+  type OpenString,
+} from "../schema/index.js"
 
 const ID = "openai-embeddings"
 const NAME = "OpenAI Embeddings"
@@ -58,6 +65,7 @@ const fromRequest = Effect.fn("OpenAIEmbeddings.fromRequest")(function* (request
 const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "openai" }).decodeJson(Response)
 
 export const protocol = EmbeddingRoute.protocol({
+  nativeKeys: optionKeys<OptionsInput>()("user encoding_format"),
   id: ID,
   name: NAME,
   body: { from: fromRequest },

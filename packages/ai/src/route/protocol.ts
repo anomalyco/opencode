@@ -1,12 +1,16 @@
-import { Schema, type Effect } from "effect"
-import type {
-  AIError,
-  LanguageModelSanitizerCompatibility,
-  StreamEvent,
-  LLMRequest,
-  ProtocolID,
+import { Effect, Schema } from "effect"
+import {
+  UnknownOptions,
+  mergeJsonRecords,
+  type AIError,
+  type LanguageModelSanitizerCompatibility,
+  type NativeOptions,
+  type StreamEvent,
+  type LLMRequest,
+  type ProtocolID,
 } from "../schema/index.js"
-import { flattenRequest } from "../protocols/shared.js"
+import { flattenRequest, invalidRequest } from "../protocols/shared.js"
+import { isRecord } from "../utils/record.js"
 import type { ToolUpdateEncoding } from "../tool-updates.js"
 
 /**
@@ -55,6 +59,10 @@ export interface Protocol<Body, Frame, Event, State> {
   readonly namespaces?: boolean
   /** Tool schema sanitizer for every model on this protocol unless the model's compatibility sets one; wrappers around another `body.from` must forward it. */
   readonly sanitizer?: LanguageModelSanitizerCompatibility
+  /** The `native` keys `body.from` maps; `UnknownOptions` decides what happens to the rest. Unset reads `native` itself. Wrappers add their own keys to the ones they wrap. */
+  readonly nativeKeys?: ReadonlyArray<string>
+  /** The body field the wire format takes extra model parameters in, for the `native` keys `body.from` doesn't map; the top level when unset. */
+  readonly nativeField?: string
 }
 
 export interface ProtocolBody<Body> {
@@ -92,6 +100,50 @@ export const make = <Body, Frame, Event, State>(
   input.namespaces
     ? input
     : { ...input, body: { ...input.body, from: (request) => input.body.from(flattenRequest(request)) } }
+
+/**
+ * Splits `native` by the keys a protocol maps and applies `UnknownOptions` to the rest: `passthrough` returns them as
+ * `unknown`, `ignore` drops them from `native` and `error` fails. A protocol without `known` keys reads `native` itself.
+ */
+export const nativeOptions = Effect.fnUntraced(function* (
+  known: ReadonlyArray<string> | undefined,
+  native: NativeOptions | undefined,
+) {
+  const unknown = Object.fromEntries(
+    Object.entries(native ?? {}).filter(
+      ([key, value]) => value !== undefined && known !== undefined && !known.includes(key),
+    ),
+  )
+  const keys = Object.keys(unknown)
+  if (keys.length === 0) return { native, unknown }
+  const mode = yield* UnknownOptions
+  if (mode === "error")
+    return yield* invalidRequest(
+      `Unknown native options: ${keys.join(", ")}. Set unknownOptions to "passthrough" or "ignore" to send or drop them.`,
+    )
+  if (mode === "ignore")
+    return {
+      native: Object.fromEntries(Object.entries(native ?? {}).filter(([key]) => !keys.includes(key))),
+      unknown: {},
+    }
+  return { native, unknown }
+})
+
+/** `body` with `unknown` native keys merged under it, so a mapped field wins over a raw key it collides with. */
+export const withNative = <Body>(
+  protocol: Pick<Protocol<Body, unknown, unknown, unknown>, "nativeField">,
+  unknown: Record<string, unknown>,
+  body: Body,
+): Body => {
+  if (Object.keys(unknown).length === 0 || !isRecord(body)) return body
+  const field = protocol.nativeField
+  // The extra keys are unknown to the body schema by definition, so the result keeps the protocol's body type.
+  return (
+    field === undefined
+      ? mergeJsonRecords(unknown, body)
+      : { ...body, [field]: mergeJsonRecords(unknown, isRecord(body[field]) ? body[field] : undefined) }
+  ) as Body
+}
 
 export const jsonEvent = <const S extends Schema.Top>(schema: S) => Schema.fromJsonString(schema)
 

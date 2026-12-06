@@ -98,7 +98,8 @@ export const make = <Body>(body: ProtocolBody<Body>): TriggerCompactOperation =>
       },
     })
     const api = { ...source, protocol }
-    const native = yield* body.from(request)
+    const unknown = (yield* Protocol.nativeOptions(source.protocol.nativeKeys, request.native)).unknown
+    const native = Protocol.withNative(source.protocol, unknown, yield* body.from(request))
     const prepared = yield* prepareTransport(api, native, request, options)
     yield* streamPrepared(api, prepared, request, { http: executor }, options).pipe(Stream.runDrain)
     if (!result) return yield* ProviderShared.eventError(source.name, "Compaction response ended without a checkpoint")

@@ -113,6 +113,7 @@ const isObject = (value: unknown) => typeof value === "object" && value !== null
 const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "openai" }).decodeJson(Response)
 
 export const protocol = DecisionRoute.protocol({
+  nativeKeys: Object.keys(Options.fields),
   id: ID,
   name: NAME,
   body: { from: fromRequest },
