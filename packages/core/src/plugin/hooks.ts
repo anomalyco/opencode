@@ -38,6 +38,21 @@ const MESSAGE_HOOKS = new Set<PropertyKey>(["context", "compaction", "generate",
 type Callback<Event, Error> = (event: Event) => Effect.Effect<void, Error>
 type Entry = { readonly callback: Function; readonly options?: ModelHookOptions }
 
+const normalizeHookMessages = (messages: Array<SessionRequestMessage>) => {
+  let next: Array<SessionRequestMessage> | undefined
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i]!
+    const converted = SessionHookMessage.toHook(message)
+    if (converted !== message) {
+      if (next === undefined) next = messages.slice(0, i)
+      next.push(converted)
+      continue
+    }
+    if (next !== undefined) next.push(message)
+  }
+  return next ?? messages
+}
+
 const eventProviderID = (event: unknown) => {
   if (typeof event !== "object" || event === null || !("model" in event)) return undefined
   const model = event.model
@@ -92,15 +107,20 @@ const layer = Layer.effect(
     )
 
     const trigger: Interface["trigger"] = Effect.fnUntraced(function* (domain, name, event) {
-      for (const entry of callbacks.get(key(domain, name)) ?? []) {
+      const entries = callbacks.get(key(domain, name))
+      if (entries === undefined || entries.length === 0) return event
+      const isMessageHook = domain === "session" && MESSAGE_HOOKS.has(name)
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i]!
         if (entry.options?.providerID !== undefined && entry.options.providerID !== eventProviderID(event)) continue
         const result: Effect.Effect<void, Failures[typeof domain][typeof name]> = entry.callback(event)
         yield* result
         // The next plugin sees `providerMetadata` too, even if this one rebuilt messages with `@opencode/ai` constructors.
         // Only objects carrying `native` change; the rest keep their identity.
-        if (domain === "session" && MESSAGE_HOOKS.has(name)) {
+        if (isMessageHook) {
           const hooked = event as { messages: Array<SessionRequestMessage> }
-          hooked.messages = hooked.messages.map(SessionHookMessage.toHook)
+          const next = normalizeHookMessages(hooked.messages)
+          if (next !== hooked.messages) hooked.messages = next
         }
       }
       return event
