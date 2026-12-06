@@ -505,24 +505,31 @@ const walk = (
     while (frontier.length > 0 && remaining > 0) {
       const next: Array<{ readonly full: string; readonly prefix: string }> = []
       const descend = remaining > 1
-      yield* Effect.forEach(
+      const batches = yield* Effect.forEach(
         frontier,
         (dir) =>
           Effect.map(environment.files.list(dir.full), (entries) => {
+            const files: Array<string> = []
+            const dirs: Array<{ readonly full: string; readonly prefix: string }> = []
             const base = !isWin ? (dir.full.endsWith("/") ? dir.full : `${dir.full}/`) : ""
             for (const entry of entries) {
               const rel = dir.prefix === "" ? entry.name : `${dir.prefix}/${entry.name}`
-              if (!options.onlyFiles || entry.type === "file") out.push(rel)
+              if (!options.onlyFiles || entry.type === "file") files.push(rel)
               if (descend && entry.type === "directory" && (options.hidden || !entry.name.startsWith("."))) {
-                next.push({
+                dirs.push({
                   full: isWin ? environment.path.join(dir.full, entry.name) : `${base}${entry.name}`,
                   prefix: rel,
                 })
               }
             }
+            return { files, dirs }
           }),
-        { concurrency: WALK_CONCURRENCY, discard: true },
+        { concurrency: WALK_CONCURRENCY },
       )
+      for (const batch of batches) {
+        for (const file of batch.files) out.push(file)
+        for (const dir of batch.dirs) next.push(dir)
+      }
       frontier = next
       remaining -= 1
     }
