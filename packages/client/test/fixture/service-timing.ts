@@ -3,6 +3,7 @@ import { type EnsureTiming, withEnsureTiming } from "../../src/service-timing"
 const timing: Partial<EnsureTiming> = {
   pollInterval: 20,
   requestTimeout: 100,
+  unresponsiveAfter: 300,
   spawnDelay: 200,
   maxSpawnDelay: 1_200,
   stopPollInterval: 5,
