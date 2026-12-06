@@ -311,6 +311,28 @@ it.effect("serves a worker as the machine it paired as, whatever its hello says"
   ),
 )
 
+it.effect("refuses a served link whose proved key its machine replaced before the home served it", () =>
+  home(
+    Effect.gen(function* () {
+      const gpu = yield* enrol("gpu")
+      const carrier = yield* wires()
+      const serving = yield* Effect.forkChild(Link.serve(carrier.home), { startImmediately: true })
+      const dialing = yield* raw(carrier, { home: gpu.home, identity: gpu.worker })
+      yield* dialing.message(HELLO)
+      const link = yield* Fiber.join(serving)
+      // The handshake is through with the old key, and the machine is paired again before the home serves it.
+      const printed = Option.getOrThrow(Join.decode(yield* gpu.machines.invite(gpu.id, { reach: [], replace: true })))
+      yield* gpu.machines.join({ secret: printed.secret, key: newWorker().publicKey })
+      expect(yield* gpu.machines.connect(link.machine, link.connection).pipe(Effect.flip)).toBeInstanceOf(
+        Machines.UnknownKey,
+      )
+      expect((yield* gpu.machines.list()).find((machine) => machine.id === gpu.id)?.status).toEqual({
+        type: "offline",
+      })
+    }),
+  ),
+)
+
 it.effect("carries messages of many frames intact both ways, one whole message after another", () =>
   home(
     Effect.gen(function* () {
@@ -773,7 +795,7 @@ for (const protocol of [2, 4]) {
         expect((yield* paired.machines.list()).map((machine) => machine.status)).toEqual([
           { type: "incompatible", reason: { type: "protocol-mismatch", worker: protocol, server: 3 } },
         ])
-        const offline = yield* paired.machines.home(paired.id).pipe(Effect.flip)
+        const offline = yield* paired.machines.ready(paired.id).pipe(Effect.flip)
         expect(offline.message).toBe(
           `version-test is offline, command not sent: worker speaks protocol ${protocol}, this server needs 3; ${update}`,
         )

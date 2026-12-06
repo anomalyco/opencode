@@ -1,17 +1,21 @@
-//! `machine add`, `machine list` and `machine remove`: remote machines through the experimental API of `--server`
-//! or the background service. Every failure prints one line to stderr and exits 1, as TS's `reportMachineError`.
-//! `machine update` runs in the TypeScript CLI.
+//! `machine add`, `machine list`, `machine remove` and `machine update`: remote machines through the experimental API
+//! of `--server` or the background service. Every failure prints one line to stderr and exits 1, as TS's
+//! `reportMachineError`.
 
+use std::collections::HashMap;
 use std::io::IsTerminal;
+use std::time::Duration;
 
+use futures_util::stream::{self, StreamExt};
+use indexmap::IndexMap;
 use opencode_api::client::Client;
 use opencode_api::error::Error as ApiError;
 use opencode_api::generated::{
-    ConflictError, ExperimentalMachineAddInput, ExperimentalMachineRemoveInput, ForbiddenError, InvalidRequestError,
-    MachineInfo, MachineInvite, MachineInviteReachItem, MachineNotFoundError, MachineReach, MachineRefusal,
-    MachineStatus, MachineTransport, tag,
+    ConflictError, ExperimentalMachineAddInput, ExperimentalMachineRemoveInput, ExperimentalMachineUpdateInput,
+    ForbiddenError, InvalidRequestError, MachineInfo, MachineInvite, MachineInviteReachItem, MachineNotFoundError,
+    MachineReach, MachineRefusal, MachineStatus, MachineTransport, MachineUpdateMode, MachineUpdateResult,
+    MachineUpdateState, ServiceUnavailableError, tag,
 };
-use opencode_service::delegate;
 use opencode_util::time::{Zone, now_ms};
 use opencode_util::{bail, error};
 use serde::Deserialize;
@@ -21,11 +25,18 @@ use super::client::{Connected, block_on, connect};
 use super::pair::{is_loopback, server_urls};
 use super::service::Local;
 use super::stats::js_round;
-use crate::args::{MachineArgs, MachineCommand};
+use crate::args::{MachineArgs, MachineCommand, MachineUpdateArgs};
 use crate::output::{Exit, print};
 
 /// `MACHINE_LINK_PATH`.
 const LINK_PATH: &str = "/api/experimental/machine/link";
+
+/// How many machines `machine update --all` asks at once.
+const UPDATE_CONCURRENCY: usize = 4;
+
+/// How `machine update --wait` polls the machine list: every two seconds, for at most 90.
+const WAIT_INTERVAL: Duration = Duration::from_secs(2);
+const WAIT_ATTEMPTS: usize = 45;
 
 /// The `machine.add` reply as a server from before `Machine.Invite`'s `reach` also sends it.
 #[derive(Deserialize)]
@@ -43,16 +54,16 @@ struct AddedInvite {
 
 pub fn run(context: &Context, args: &MachineArgs) -> error::Result<()> {
     let Some(command) = &args.command else { return crate::help::print(&["machine"]) };
-    if matches!(command, MachineCommand::Update) {
-        crate::telemetry::flush();
-        return Err(delegate::forward().into());
-    }
     let name = match command {
         MachineCommand::Add(add) => Some(add.name.as_str()),
         MachineCommand::Remove(remove) => Some(remove.name.as_str()),
-        MachineCommand::List | MachineCommand::Update => None,
+        MachineCommand::Update(update) => update.name.as_deref(),
+        MachineCommand::List => None,
     };
     let Err(error) = block_on(machine(context, command)).and_then(|result| result) else { return Ok(()) };
+    if error.is::<Exit>() {
+        return Err(error);
+    }
     eprintln!("{}", message(&error, name));
     Err(Exit(1).into())
 }
@@ -83,8 +94,137 @@ async fn machine(context: &Context, command: &MachineCommand) -> error::Result<(
             client.experimental_machine_remove(&ExperimentalMachineRemoveInput { name: args.name.clone() }).await?;
             print(&format!("Removed machine {}.\n", args.name))
         }
-        MachineCommand::Update => unreachable!("machine update runs in the TypeScript CLI"),
+        MachineCommand::Update(args) => {
+            if update(client, args).await? {
+                return Err(Exit(1).into());
+            }
+            Ok(())
+        }
     }
+}
+
+/// `runMachineUpdate`: asks each targeted machine's worker to update, prints each answer, and with `--wait` polls
+/// the machine list until every machine that is not already up to date is online on its new version. Returns whether
+/// any of them failed.
+async fn update(client: &Client, args: &MachineUpdateArgs) -> error::Result<bool> {
+    let targets = select_targets(client, args).await?;
+    let total = targets.len();
+    let results: Vec<Option<MachineUpdateResult>> = stream::iter(targets)
+        .map(|name| async move {
+            let input = ExperimentalMachineUpdateInput {
+                name: name.clone(),
+                version: args.to.clone(),
+                mode: Some(if args.force { MachineUpdateMode::Force } else { MachineUpdateMode::Drain }),
+            };
+            match client.experimental_machine_update(&input).await {
+                Ok(result) => {
+                    let _ = print(&format!("{}\n", update_text(&result)));
+                    Some(result)
+                }
+                Err(error) => {
+                    eprintln!("{}", update_message(&error, Some(&name)));
+                    None
+                }
+            }
+        })
+        .buffered(UPDATE_CONCURRENCY)
+        .collect()
+        .await;
+    let updated: Vec<MachineUpdateResult> = results.into_iter().flatten().collect();
+    let failed = updated.len() < total;
+    if !args.wait {
+        return Ok(failed);
+    }
+    let pending: IndexMap<String, String> = updated
+        .into_iter()
+        .filter(|result| result.state != MachineUpdateState::UpToDate)
+        .map(|result| (result.machine, result.version.0))
+        .collect();
+    Ok(reconnect(client, pending).await? || failed)
+}
+
+/// The machines to update: the one named, or with `--all` every online one, noting each one left out and why.
+async fn select_targets(client: &Client, args: &MachineUpdateArgs) -> error::Result<Vec<String>> {
+    if args.name.is_some() && args.all {
+        bail!("Pass a machine name or --all, not both.");
+    }
+    if let Some(name) = &args.name {
+        return Ok(vec![name.clone()]);
+    }
+    if !args.all {
+        bail!("Pass a machine name, or --all to update every online machine.");
+    }
+    let mut online = Vec::new();
+    for machine in client.experimental_machine_list().await? {
+        if matches!(machine.status, MachineStatus::Online(_)) {
+            online.push(machine.id);
+        } else {
+            let _ = print(&format!("Skipping {}: {}.\n", machine.id, skip_reason(&machine.status)));
+        }
+    }
+    if online.is_empty() {
+        let _ = print("No online machines to update.\n");
+    }
+    Ok(online)
+}
+
+fn skip_reason(status: &MachineStatus) -> String {
+    match status {
+        MachineStatus::Incompatible(_) => match details(status) {
+            Some(detail) => format!("incompatible, {detail}"),
+            None => "incompatible".into(),
+        },
+        _ => status.tag().into(),
+    }
+}
+
+/// Polls until each pending machine is online on its version, or came back incompatible. Returns whether any machine
+/// came back incompatible or did not come back within the attempts.
+async fn reconnect(client: &Client, mut pending: IndexMap<String, String>) -> error::Result<bool> {
+    let mut refused = false;
+    let mut last: HashMap<String, MachineStatus> = HashMap::new();
+    for attempt in 0..WAIT_ATTEMPTS {
+        if pending.is_empty() {
+            break;
+        }
+        if attempt > 0 {
+            tokio::time::sleep(WAIT_INTERVAL).await;
+        }
+        for machine in client.experimental_machine_list().await? {
+            let Some(version) = pending.get(&machine.id).cloned() else { continue };
+            match &machine.status {
+                MachineStatus::Online(online) if online.version.as_deref() == Some(version.as_str()) => {
+                    let _ = print(&format!("{} is online on worker {version}.\n", machine.id));
+                    pending.shift_remove(&machine.id);
+                }
+                MachineStatus::Incompatible(_) => {
+                    let detail = details(&machine.status).map(|detail| format!(": {detail}")).unwrap_or_default();
+                    eprintln!("{} came back incompatible{detail}.", machine.id);
+                    refused = true;
+                    pending.shift_remove(&machine.id);
+                }
+                _ => {}
+            }
+            last.insert(machine.id, machine.status);
+        }
+    }
+    let seconds = js_round(WAIT_INTERVAL.as_secs_f64() * WAIT_ATTEMPTS as f64) as i64;
+    for (name, version) in &pending {
+        eprintln!("{}", timeout_line(name, version, seconds, last.get(name)));
+    }
+    Ok(refused || !pending.is_empty())
+}
+
+fn timeout_line(name: &str, version: &str, seconds: i64, status: Option<&MachineStatus>) -> String {
+    let now = match status {
+        None => String::new(),
+        Some(MachineStatus::Online(online)) => match online.version.as_deref().filter(|version| !version.is_empty()) {
+            Some(version) => format!("; it runs {version}"),
+            None => "; it is online".into(),
+        },
+        Some(status) => format!("; it is {}", status.tag()),
+    };
+    format!("Timed out after {seconds}s waiting for {name} to come back on worker {version}{now}.")
 }
 
 /// `ensureMachineClient`: the `--server` given, else the background service, started if needed.
@@ -232,9 +372,44 @@ fn details(status: &MachineStatus) -> Option<String> {
     }
 }
 
+/// `formatMachineUpdate`.
+fn update_text(result: &MachineUpdateResult) -> String {
+    let (machine, version) = (&result.machine, result.version.as_str());
+    match &result.state {
+        MachineUpdateState::UpToDate => format!("{machine} already runs worker {version}."),
+        MachineUpdateState::Downloading => format!("{machine} is downloading worker {version}."),
+        MachineUpdateState::Draining => format!(
+            "{machine} has worker {version} ready and restarts once {} and {} finish.",
+            plural(result.running_processes.unwrap_or(0), "running command"),
+            plural(result.active_forwards.unwrap_or(0), "port forward"),
+        ),
+        MachineUpdateState::Restarting => format!("{machine} is restarting on worker {version}."),
+        MachineUpdateState::Unknown(state) => format!("{machine} is {state} worker {version}."),
+    }
+}
+
+fn plural(count: i64, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+/// `formatMachineUpdateError`: the server words refusals, offline machines and invalid versions itself; the rest read
+/// as any machine error.
+fn update_message(api: &ApiError, name: Option<&str>) -> String {
+    if let Some(declared) = api.declared()
+        && (declared.is::<ConflictError>() || declared.is::<ServiceUnavailableError>())
+    {
+        return api.error_message();
+    }
+    api_message(api, name)
+}
+
 /// `formatMachineError`: the server's refusals with what to do about them, else the error's message.
 fn message(error: &error::Error, name: Option<&str>) -> String {
     let Some(api) = error.downcast_ref::<ApiError>() else { return error.to_string() };
+    api_message(api, name)
+}
+
+fn api_message(api: &ApiError, name: Option<&str>) -> String {
     let Some(declared) = api.declared() else { return api.error_message() };
     let quote = |text: &str| serde_json::to_string(text).unwrap_or_default();
     if declared.is::<ForbiddenError>() {
@@ -457,5 +632,15 @@ mod tests {
         let missing = declared(404, json!({ "_tag": "MachineNotFoundError", "machine": "x", "message": "missing" }));
         assert_eq!(message(&missing, Some("x")), "No machine named \"x\".");
         assert_eq!(message(&opencode_util::err!("plain failure"), None), "plain failure");
+        for (status, suffix) in [
+            (None, ""),
+            (Some(json!({ "type": "online", "os": "linux", "arch": "x64", "version": "0.2.0" })), "; it runs 0.2.0"),
+            (Some(json!({ "type": "online", "os": "linux", "arch": "x64" })), "; it is online"),
+            (Some(json!({ "type": "offline" })), "; it is offline"),
+        ] {
+            let status = status.map(|value| serde_json::from_value(value).unwrap());
+            let want = format!("Timed out after 90s waiting for gpu to come back on worker 0.3.0{suffix}.");
+            assert_eq!(timeout_line("gpu", "0.3.0", 90, status.as_ref()), want);
+        }
     }
 }

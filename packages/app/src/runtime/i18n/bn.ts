@@ -962,7 +962,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode সংযুক্ত",
   "provider.connect.console.noModels":
     "আপনার অ্যাকাউন্ট সংযুক্ত হয়েছে, কিন্তু এই Console ওয়ার্কস্পেসে কোনো মডেল উপলব্ধ নেই। Console-এ এর সেটআপ পরীক্ষা করুন, তারপর রিফ্রেশ করুন।",
-  "provider.connect.console.modelsLoading": "আপনার মডেল এখনও লোড হচ্ছে। আবার পরীক্ষা করতে রিফ্রেশ করুন।",
   "provider.connect.console.refresh": "মডেল রিফ্রেশ করুন",
   "provider.connect.console.openingBrowser": "ব্রাউজার খোলা হচ্ছে",
   "provider.connect.remote.label": "{{server}}-এ",
@@ -1377,8 +1376,6 @@ export const dict = {
   "settings.providers.account.switched.description": "এখন {{account}} ব্যবহার করা হচ্ছে।",
   "settings.providers.account.removed.title": "{{account}} সরানো হয়েছে",
   "settings.providers.account.removed.description": "{{provider}} আর এই অ্যাকাউন্ট ব্যবহার করবে না।",
-  "settings.providers.console.available.one": "{{count}}টি প্রদানকারী উপলব্ধ",
-  "settings.providers.console.available.other": "{{count}}টি প্রদানকারী উপলব্ধ",
   "settings.providers.tag.account": "অ্যাকাউন্ট",
   "settings.models.enableAll": "সব মডেল সক্রিয় করুন",
   "settings.models.disableAll": "সব মডেল নিষ্ক্রিয় করুন",

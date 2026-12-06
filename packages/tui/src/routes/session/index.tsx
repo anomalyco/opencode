@@ -20,6 +20,7 @@ import { createStore, reconcile } from "solid-js/store"
 import { useData } from "../../context/data"
 import { SplitBorder } from "../../ui/border"
 import { useSessionLinks } from "../../ui/session-link"
+import { useInlineMath } from "../../ui/inline-math"
 import { useTuiPaths, useTuiTerminalEnvironment } from "../../context/runtime"
 import { Spinner, SPINNER_FRAMES } from "../../component/spinner"
 import { PatchDiff } from "../../component/patch-diff"
@@ -80,7 +81,7 @@ import { useToast } from "../../ui/toast"
 import stripAnsi from "strip-ansi"
 import { usePromptRef } from "../../context/prompt"
 import { usePromptRestore } from "../../prompt/restore"
-import { appendToSessionPrompt } from "../../component/prompt/draft-stash"
+import { appendToSessionPrompt, clearRestoredSessionPrompt } from "../../component/prompt/draft-stash"
 import type { ProjectedPrompt } from "../../prompt/codec"
 import { deduplicateVisibleImages } from "../../prompt/attachment"
 import { useEpilogue } from "../../context/epilogue"
@@ -801,7 +802,7 @@ export function Session(props: {
     runPendingAction(inboxID, async () => {
       const restored = await restorePrompt(message)
       if (!(await requestPending("cancel", inboxID, failureLabel))) return
-      return { composer: appendToSessionPrompt(sessionID, restored, renderer.widthMethod) }
+      return { composer: appendToSessionPrompt(sessionID, restored, renderer.widthMethod, { redoable: false }) }
     })
   const openQueuedPrompts = () =>
     dialog.replace(() => (
@@ -1286,11 +1287,12 @@ export function Session(props: {
       slash: { name: "redo" },
       run: () => {
         void (async () => {
-          const error = await client.api.session.revert.clear({ sessionID: route.sessionID }).then(
+          const error = await client.api.session.revert.clear({ sessionID }).then(
             () => undefined,
             (error) => error,
           )
           if (error) toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
+          if (!error) clearRestoredSessionPrompt(sessionID, renderer.widthMethod)
           dialog.clear()
         })()
       },
@@ -2355,6 +2357,7 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
     props.message.status === "failed" ? (cancelled() ? "" : props.message.error.message) : props.message.summary
   const content = createMemo(() => text().trim())
   const links = useSessionLinks()
+  const math = useInlineMath()
   const find = useFindHighlight(() => ({ messageID: props.message.id, partID: "message", text: content() }))
   const color = () => (status() === "failed" && !cancelled() ? theme.text.feedback.error.base : theme.text.muted)
   // Usage of the compaction request itself; the resulting context size only shows on the next assistant step.
@@ -2400,6 +2403,7 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
           <markdown
             ref={(renderable) => {
               links(renderable)
+              math(renderable)
               find(renderable)
             }}
             syntaxStyle={syntax()}
@@ -2460,6 +2464,7 @@ function RevertMessage(props: {
             (error) => error,
           )
           if (error) toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
+          if (!error) clearRestoredSessionPrompt(route.sessionID, renderer.widthMethod)
         })()
       }}
       flexShrink={0}

@@ -60,7 +60,12 @@ export const { use: usePins, provider: PinsProvider } = createSimpleContext({
     const tabs = useTabs()
     const language = useLanguage()
 
-    const [state, setState, , ready] = persisted(Persist.global("navigation.pins"), PinsStateSchema, EMPTY_PINS)
+    const [state, setState, , ready] = persisted(
+      { ...Persist.global("navigation.pins"), sync: true },
+      PinsStateSchema,
+      EMPTY_PINS,
+    )
+
     const [local, setLocal] = createStore<{ unread: Record<string, boolean> }>({ unread: {} })
 
     const apply = (next: (current: PinsState) => PinsState) => {

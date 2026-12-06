@@ -14,6 +14,7 @@ import { useCommand } from "@/shell/commands/command"
 import { useSettingsServers } from "./servers/inventory"
 import { canIndexServerSettings } from "./servers/machine"
 import { useSettingsSurface } from "./surface"
+import { useSettings } from "./model"
 import { rankSettings, type SettingsSearchResult } from "./search-results"
 import { settingsSearchIndex } from "./search-index"
 import { SettingsSearchEmpty } from "./search-empty"
@@ -254,6 +255,7 @@ export function createSettingsSearchCatalog() {
   const global = useGlobal()
   const servers = useSettingsServers()
   const surface = useSettingsSurface()
+  const settings = useSettings()
   const mobile = createMediaQuery("(max-width: 767px)")
 
   const inventory = createMemo(() =>
@@ -277,6 +279,7 @@ export function createSettingsSearchCatalog() {
       linux: platform.platform === "desktop" && platform.os === "linux",
       browser: platform.platform === "desktop",
       mobile: mobile(),
+      classicQuestions: !settings.general.questionComposer(),
       translate: language.t,
       plugins: surface.plugins.items(),
     }),

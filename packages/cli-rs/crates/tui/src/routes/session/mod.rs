@@ -22,6 +22,8 @@ use super::RouteView;
 use crate::prelude::*;
 
 pub struct Session {
+    /// Keeps the column's bottom row in step with `quiet-chrome`.
+    _quiet: Disposer,
     id: SessionID,
     frame: crate::frame::SessionFrame,
     sidebar: sidebar::Sidebar,
@@ -117,12 +119,19 @@ impl Session {
             .min_width(0)
             .padding_edge(Edge::Left, 2)
             .padding_edge(Edge::Right, 2)
-            .padding_edge(Edge::Bottom, 1)
+            // Quiet, the footer is the last row; nothing draws in the row below it.
+            .padding_edge(Edge::Bottom, if tui.settings.experiment("quiet-chrome") { 0 } else { 1 })
             .child(transcript.root())
             .child(queued.root())
             .child(&composer_top)
             .child(composer.root())
             .child(&rest);
+        let quiet = tui.settings.subscribe({
+            let column = column.clone();
+            move |tui| {
+                column.padding_edge(Edge::Bottom, if tui.settings.experiment("quiet-chrome") { 0 } else { 1 });
+            }
+        });
         let frame = crate::frame::SessionFrame::new(tui, &id, &column);
         let sidebar = sidebar::mount(tui, &frame.root(), &id);
         let synced = (tui.data.session_sync(&id, true), tui.data.message_sync(&id));
@@ -167,6 +176,7 @@ impl Session {
             prompt,
             blocked_by_request,
             prewarm: Cell::new(true),
+            _quiet: quiet,
         }
     }
 }

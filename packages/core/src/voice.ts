@@ -9,7 +9,7 @@ import {
   type RealtimeTransportInput,
   type RealtimeTransportType,
 } from "@opencode/ai/experimental"
-import { RequestExecutor } from "@opencode/ai/route"
+import { RequestExecutor } from "@opencode/ai/internal"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer, Option, Redacted, Schema } from "effect"
 import { Credential } from "./credential.js"

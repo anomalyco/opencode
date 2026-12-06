@@ -6,14 +6,13 @@ import {
   AIError,
   type ContentPart,
   InvalidProviderOutputError,
-  isContextOverflow,
   type LLMRequest,
   Message,
   type ToolEntry,
   UnknownProviderError,
   type Usage,
 } from "@opencode/ai/effect"
-import type { StreamOptions } from "@opencode/ai/route"
+import type { StreamOptions } from "@opencode/ai/internal"
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
 import type { SessionError } from "@opencode/schema/session-error"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -625,7 +624,7 @@ export const layer = Layer.effect(
             .compact(request, { mechanism: "endpoint", http: prepared.options.http })
             .pipe(Effect.flatMap((response) => toResult(response.replacement, response.usage)))
         }
-        return unsupported(`Native compaction is not supported for ${request.model.provider}/${request.model.route.id}`)
+        return unsupported(`Native compaction is not supported for ${request.model.provider}/${request.model.api.name}`)
       }
 
       return yield* deliver(trigger, prepared, budget, send)
@@ -702,14 +701,14 @@ export const layer = Layer.effect(
         const cause = attempt.failure
         if (!(cause instanceof AIError)) return yield* Effect.fail(cause)
         const error = toSessionError(cause)
-        const tooLarge = cause.reason._tag === "InvalidRequest" && cause.reason.classification === "payload-too-large"
+        const tooLarge = cause.details.kind === "payload-too-large"
 
         if (tooLarge && (request === prepared.request || request === shrink.history)) {
           asText = true
           continue
         }
 
-        if (tooLarge || isContextOverflow(cause)) {
+        if (tooLarge || cause.details.kind === "context-overflow") {
           const step = SHRINK_STEPS[rejections]
           if (step === undefined) return yield* Effect.fail<Failure>({ error })
           rejected ??= size ? total(size) : estimateRequest(request)
@@ -728,7 +727,7 @@ export const layer = Layer.effect(
           agent: context.agent.id,
           model: context.model.ref,
           hook: prepared.retry,
-          retry: SessionRunnerRetry.isRetryable(cause),
+          retry: cause.isRetryable,
         })
         if (!decision.retry) return yield* Effect.fail<Failure>({ error })
         yield* Effect.sleep(decision.delay)
@@ -1155,14 +1154,19 @@ const clip = (value: string) => {
 /** The newest whole, real user messages within `keep` tokens: no synthetic guidance, no half of an attachment. */
 export const recentUserMessages = (
   messages: ReadonlyArray<SessionMessage.Info>,
-  model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities">,
+  model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
   keep: number,
 ) => {
   const users = messages
     .filter((message) => message.type === "user")
     .map((message) => ({ ...message, skills: undefined }))
-  const sendable = SessionModelRequest.boundImages(
-    SessionModelRequest.unsupportedParts(toLLMMessages(users, model.ref), model.capabilities),
+  const sendable = SessionModelRequest.boundMedia(
+    SessionModelRequest.unsupportedParts(
+      toLLMMessages(users, model.ref),
+      model.capabilities,
+      model.model.provider,
+      model.model.api.name,
+    ),
   )
   return sendable.slice(oldestToDrop(sendable, estimateMessage, keep))
 }
@@ -1179,8 +1183,13 @@ export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
   // TODO: Pass compaction history the runner has already shaped. This and `recentUserMessages` repeat the
   // runner's unsupported-media and image-budget passes; here the image budget only sees images since the anchor,
   // so image-heavy sessions can estimate high.
-  const sent = SessionModelRequest.boundImages(
-    SessionModelRequest.unsupportedParts(base.messages, context.model.capabilities),
+  const sent = SessionModelRequest.boundMedia(
+    SessionModelRequest.unsupportedParts(
+      base.messages,
+      context.model.capabilities,
+      context.model.model.provider,
+      context.model.model.api.name,
+    ),
   )
   // The anchor's usage covers its own output, but not its local tool results, which the provider never saw.
   const unmeasured = sent.filter((message) => message.role !== "assistant" || message.id !== anchor?.id)

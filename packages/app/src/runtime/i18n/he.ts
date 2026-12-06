@@ -947,7 +947,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode מחובר",
   "provider.connect.console.noModels":
     "החשבון שלך מחובר, אך אין מודלים זמינים בסביבת העבודה הזו ב-Console. בדוק את ההגדרה שלה ב-Console ואז רענן.",
-  "provider.connect.console.modelsLoading": "המודלים שלך עדיין נטענים. רענן כדי לבדוק שוב.",
   "provider.connect.console.refresh": "רענן מודלים",
   "provider.connect.console.openingBrowser": "פותח את הדפדפן",
   "provider.connect.remote.label": "ב-{{server}}",
@@ -1355,9 +1354,6 @@ export const dict = {
   "settings.providers.account.switched.description": "כעת בשימוש: {{account}}.",
   "settings.providers.account.removed.title": "{{account}} הוסר",
   "settings.providers.account.removed.description": "{{provider}} לא ישתמש עוד בחשבון זה.",
-  "settings.providers.console.available.one": "{{count}} ספק זמין",
-  "settings.providers.console.available.two": "{{count}} ספקים זמינים",
-  "settings.providers.console.available.other": "{{count}} ספקים זמינים",
   "settings.providers.tag.account": "חשבון",
   "settings.models.enableAll": "הפעל את כל המודלים",
   "settings.models.disableAll": "השבת את כל המודלים",

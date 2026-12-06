@@ -11,6 +11,7 @@ mod animations;
 mod app;
 mod attach;
 mod attention;
+mod automations;
 mod click_focus;
 mod cold_catalogs;
 mod complete;

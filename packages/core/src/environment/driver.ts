@@ -1,9 +1,10 @@
 export * as EnvironmentDriver from "./driver.js"
 
 import { Duration, Effect, PlatformError, Scope } from "effect"
+import path from "node:path"
 import { type ChildProcess, ChildProcessSpawner } from "effect/process"
 import type { Options } from "./index.js"
-import { makeFiles } from "./exec-defaults.js"
+import { execSpawnToFile, makeFiles } from "./exec-defaults.js"
 import { Failed, type Files, type FilesImpl } from "./files.js"
 
 export type DriverOptions = Omit<Options, "local" | "available">
@@ -20,7 +21,8 @@ export interface SpawnToFileInput {
 export interface SpawnedFileExit {
   readonly code: number | null
   readonly signal?: string
-  readonly bytes: number
+  /** Exact bytes written, when the backend reports them; stores otherwise read the size from the file. */
+  readonly bytes?: number
   readonly lines?: number
   readonly outputError?: string
 }
@@ -35,8 +37,8 @@ export interface SpawnedFileProcess {
  * Execution and file primitives supplied by an environment backend.
  *
  * `spawner` runs processes in the target environment. `spawnToFile` optionally runs a command whose merged output is
- * written directly to `outputFile` in the target environment without streaming output frames over the link (returning
- * `undefined` when the connected backend does not support it). `overrides` lets backends with a native file channel
+ * written directly to `outputFile` in the target environment without streaming output frames over the link; a backend
+ * without it falls back to `execSpawnToFile` over its `spawner`. `overrides` lets backends with a native file channel
  * (such as the local host or a connected worker) handle file operations directly instead of shelling out through
  * `spawner`. `options` lets the driver declare target defaults such as `path`, `shell`, `home`, or `rg`.
  */
@@ -44,7 +46,7 @@ export interface Driver {
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]
   readonly spawnToFile?: (
     input: SpawnToFileInput,
-  ) => Effect.Effect<SpawnedFileProcess | undefined, PlatformError.PlatformError, Scope.Scope>
+  ) => Effect.Effect<SpawnedFileProcess, PlatformError.PlatformError, Scope.Scope>
   readonly overrides?: Partial<Files>
   readonly options?: DriverOptions
 }
@@ -76,13 +78,21 @@ export const lazy = (acquire: Effect.Effect<Driver, unknown, Scope.Scope>, confi
     Effect.flatMap(acquireForSpawn, (driver) => driver.spawner.spawn(command)),
   )
   const spawnToFile: NonNullable<Driver["spawnToFile"]> = (input) =>
-    Effect.flatMap(acquireForSpawn, (driver) =>
-      driver.spawnToFile ? driver.spawnToFile(input) : Effect.succeed(undefined),
-    )
+    Effect.flatMap(acquireForSpawn, (driver) => {
+      const paths = driver.options?.path ?? config.options?.path ?? path.posix
+      return (driver.spawnToFile ?? execSpawnToFile(driver.spawner, paths))(input)
+    })
   const withFiles = <A, E>(path: string, use: (files: Files) => Effect.Effect<A, E>): Effect.Effect<A, E | Failed> =>
     Effect.scoped(
       acquire.pipe(
-        Effect.mapError((cause) => new Failed({ path, cause })),
+        Effect.mapError(
+          (cause) =>
+            new Failed({
+              path,
+              cause,
+              ...(isTransientAcquireCause(cause) ? { transient: true } : {}),
+            }),
+        ),
         Effect.flatMap((driver) => use(makeFiles(driver))),
       ),
     )
@@ -98,3 +108,6 @@ export const lazy = (acquire: Effect.Effect<Driver, unknown, Scope.Scope>, confi
   }
   return { spawner, spawnToFile, overrides, options: config.options }
 }
+
+const isTransientAcquireCause = (cause: unknown) =>
+  cause !== null && typeof cause === "object" && "_tag" in cause && cause._tag === "Link.Closed"

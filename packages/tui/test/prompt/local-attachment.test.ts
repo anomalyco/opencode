@@ -3,6 +3,7 @@ import path from "node:path"
 import { pathToFileURL } from "node:url"
 import {
   MAX_LOCAL_ATTACHMENT_BYTES,
+  normalizePastedFilepath,
   parsePastedFilepaths,
   promptFilesForServer,
   readLocalAttachmentWith,
@@ -50,6 +51,14 @@ describe("prompt local attachments", () => {
       "/tmp/O'Brien.png",
       "/tmp/two.webp",
     ])
+  })
+
+  test("maps pasted Windows drive paths to their WSL mount outside Windows", () => {
+    expect(normalizePastedFilepath("C:\\Users\\me\\ScreenClip\\{GUID}.png", "linux")).toBe(
+      "/mnt/c/Users/me/ScreenClip/{GUID}.png",
+    )
+    expect(normalizePastedFilepath('"D:/shots/one image.png"', "linux")).toBe("/mnt/d/shots/one image.png")
+    expect(normalizePastedFilepath("C:\\Users\\me\\a.png", "win32")).toBe("C:\\Users\\me\\a.png")
   })
 
   test("rejects unbounded and malformed multi-file drops", () => {
@@ -131,6 +140,7 @@ describe("prompt local attachments", () => {
       "",
       "plain\r\ntext",
       "https://example.com/image.png",
+      "C:\\missing\\image.png",
       text,
       `${image} ${text}`,
       `${image} ${path.join(tmp.path, "missing.png")}`,

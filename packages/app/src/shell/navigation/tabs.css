@@ -1,5 +1,5 @@
 /* New navigation top tabs: a group's chip leads its tabs, and a line in the group's color runs under them, like browser
-   tab groups. Side tabs use the production group block from tab-groups.css. */
+   tab groups. Side tabs use the group block from tab-groups.css. */
 [data-component="navigation-tabs"] [data-tab-group][data-orientation="horizontal"] {
   position: relative;
   display: flex;

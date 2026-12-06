@@ -8,6 +8,17 @@ export * as Machine from "./machine.js"
 import { Schema } from "effect"
 import { optional } from "./schema.js"
 
+/**
+ * A machine's name, as a path will use it: `gpu:/work`. Two characters or more, so a Windows drive such as `C:` is
+ * never a machine, and never `local`, which is the server's own machine. At most 63, like a DNS label, so the link's
+ * welcome, which carries the name, always fits in one Noise message.
+ */
+export const Name = Schema.String.check(
+  Schema.isPattern(/^[a-z][a-z0-9-]{1,62}$/),
+  Schema.makeFilter((name) => name !== "local", { expected: "a name other than local" }),
+).annotate({ identifier: "Machine.Name" })
+export type Name = typeof Name.Type
+
 /** A worker version: `major.minor.patch` in ASCII digits with no leading zeros, as the worker's `parse_version` reads it. */
 export const Version = Schema.String.check(
   Schema.isPattern(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/),

@@ -1,16 +1,17 @@
 export * as Environment from "./index.js"
 
+import { ID, localID, Place } from "@opencode/schema/environment"
 import type { Workspace } from "@opencode/schema/workspace"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import path from "node:path"
 import { Location } from "../location.js"
-import { AbsolutePath } from "../schema.js"
+import type { AbsolutePath } from "../schema.js"
 import { type Driver, EnvironmentDriver, type SpawnedFileExit } from "./driver.js"
-import { execDefaults, makeFiles } from "./exec-defaults.js"
+import { execDefaults, execSpawnToFile, makeFiles } from "./exec-defaults.js"
 import {
   type DirEntry,
   exists,
@@ -20,12 +21,13 @@ import {
   type FilesImpl,
   type FileType,
   NotFound,
+  readAhead,
   stream,
   typeFollowing,
   WrongKind,
 } from "./files.js"
 import { EnvironmentHost } from "./host.js"
-import { makeLocalDriver } from "./local.js"
+import { localFiles, makeLocalDriver } from "./local.js"
 import { makeMemoryDriver, type MemoryDriver } from "./memory.js"
 import { WorkspaceConnector } from "./workspace-connector.js"
 
@@ -34,39 +36,27 @@ export {
   type Driver,
   EnvironmentDriver,
   execDefaults,
+  execSpawnToFile,
   exists,
   Failed,
   type FileInfo,
   type Files,
   type FilesImpl,
   type FileType,
+  localFiles,
   makeFiles,
   makeLocalDriver,
   makeMemoryDriver,
   type MemoryDriver,
   NotFound,
   type SpawnedFileExit,
+  readAhead,
   stream,
   typeFollowing,
   WrongKind,
 }
 
-// An environment's name: what a path will later use to say where it lives.
-export const ID = Schema.String.pipe(Schema.brand("Environment.ID"))
-export type ID = typeof ID.Type
-
-/**
- * The server's own Location/environment name. Unlike `environment.local`, this still matches on runtimes without a
- * local host OS (such as workerd) so bare server Locations remain distinct from sandboxed workspace Locations.
- */
-export const localID = ID.make("local")
-
-/** Where a file or a directory is: an absolute path in an environment. */
-export const Place = Schema.Struct({
-  absolute: AbsolutePath,
-  environment: Schema.Struct({ id: ID }),
-})
-export type Place = typeof Place.Type
+export { ID, localID, Place }
 
 /** Target properties supplied by whoever constructs an Environment. */
 export interface Options {
@@ -80,6 +70,8 @@ export interface Options {
   readonly available?: boolean
   /** The path rules of its files, when they are not the server's. */
   readonly path?: path.PlatformPath
+  /** Whether file paths in this environment ignore case by default (macOS and Windows). */
+  readonly caseInsensitive?: boolean
   /** The shell every command there runs under, when it is not the configured one. */
   readonly shell?: string
   /** Resolves `~` in this environment when available (host homedir locally, `hello.home` on paired machines). */
@@ -101,23 +93,26 @@ export interface Interface extends Options {
   readonly path: path.PlatformPath
   readonly files: Files
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]
-  readonly spawnToFile?: Driver["spawnToFile"]
+  readonly spawnToFile: NonNullable<Driver["spawnToFile"]>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Environment") {}
 
-export const make = (id: ID, driver: Driver, options?: Options): Interface => ({
-  ...driver.options,
-  ...options,
-  id,
-  // `local` and `available` are owned exclusively by the explicit `options` argument so a remote driver can never claim host privileges.
-  local: options?.local === true,
-  available: options?.available !== false,
-  path: options?.path ?? driver.options?.path ?? path,
-  files: makeFiles(driver),
-  spawner: driver.spawner,
-  ...(driver.spawnToFile ? { spawnToFile: driver.spawnToFile } : {}),
-})
+export const make = (id: ID, driver: Driver, options?: Options): Interface => {
+  const paths = options?.path ?? driver.options?.path ?? path
+  return {
+    ...driver.options,
+    ...options,
+    id,
+    // `local` and `available` are owned exclusively by the explicit `options` argument so a remote driver can never claim host privileges.
+    local: options?.local === true,
+    available: options?.available !== false,
+    path: paths,
+    files: makeFiles(driver),
+    spawner: driver.spawner,
+    spawnToFile: driver.spawnToFile ?? execSpawnToFile(driver.spawner, paths),
+  }
+}
 
 /** Bare server Location handle for hosts without a local execution plane (such as workerd). */
 export const bare = (
@@ -128,6 +123,7 @@ export const bare = (
 export const local = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
   make(localID, makeLocalDriver(spawner), {
     local: true,
+    caseInsensitive: process.platform === "darwin" || process.platform === "win32",
     home: Effect.sync(() => Global.Path.home),
     rg: Effect.succeed("rg"),
   })

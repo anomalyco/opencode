@@ -6,8 +6,12 @@ import { extension } from "mime-types"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { CodeModeAgents } from "./agents.js"
+import { CodeModeRepl } from "./repl.js"
+import { CodeModeTool } from "./tool.js"
 import { BackgroundResult } from "../session/background-result.js"
 import type { Session } from "../session.js"
+import { SessionMessage } from "../session/message.js"
+import type { SessionSchema } from "../session/schema.js"
 import type { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
 
@@ -21,7 +25,24 @@ export function notice(job: Pick<Job.Info, "id" | "status" | "output" | "error">
   }
 }
 
+/** What a script that moved to the background reports on its call, before its result arrives as a notice. */
+export const backgrounded = (id: string) => `Script ${id} is still running; its result will arrive in this session.`
+
+/**
+ * The notice ID for a run that no restart can resume: the run's own ascending ID behind `msg_`, so it sorts with the
+ * session's messages and a later boot reuses it. A job's run ID is `cm_` or `cmr_` + `Identifier.ascending()`.
+ */
+export const noticeID = (runID: string) => SessionMessage.ID.make(`msg_${runID.replace(/^cmr?_/, "")}`)
+
 const BLOCK_TIMEOUT = "2 minutes"
+
+// How long a call waited before its script moved to the background, as its receipt says it.
+const waited = (timeout: number | undefined) =>
+  timeout === undefined
+    ? BLOCK_TIMEOUT
+    : timeout % 60_000 === 0
+      ? `${timeout / 60_000} minute${timeout === 60_000 ? "" : "s"}`
+      : `${timeout / 1000} seconds`
 
 type Execute = (context: Tool.Context) => Effect.Effect<Tool.NormalizedResult, Tool.Error>
 /** The execute call's own `timeout` and `background` inputs, which only exist with `full_codemode`. */
@@ -30,6 +51,197 @@ type Run = (context: Tool.Context, execute: Execute, options?: Options) => Retur
 
 /** Only a session drain can hand off work and report its result. */
 export const Current = Context.Reference<Run | undefined>("@opencode/CodeModeJob", { defaultValue: () => undefined })
+
+/**
+ * The run a Code Mode job owns. Its script uses this instead of a fresh `cmr_` ID, so a handoff's snapshot is found
+ * again by the job's ID. Only the job provides it: other blocking work (such as a subagent) must not name a script.
+ */
+export const RunID = Context.Reference<string | undefined>("@opencode/CodeModeJob/RunID", {
+  defaultValue: () => undefined,
+})
+
+const truncate = Effect.fnUntraced(function* (output: ToolOutput.Interface, text: string) {
+  const bounded = yield* output.truncate({ content: [{ type: "text", text }] })
+  return bounded.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+})
+
+// Runs an execute call and turns its exit into the job's output, bounding what the step itself would.
+const finish = (
+  id: string,
+  execute: Effect.Effect<Tool.NormalizedResult, Tool.Error>,
+  output: ToolOutput.Interface,
+  result: Deferred.Deferred<Tool.NormalizedResult, Tool.Error>,
+) =>
+  // Uninterruptible so closing the job's scope always settles `result`: a blocked call must never wait on a value its
+  // interrupted run can no longer report. Only the step itself is interruptible.
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const exit = yield* restore(execute).pipe(
+        Effect.provideService(Job.BlockingParent, id),
+        Effect.provideService(RunID, id),
+        Effect.interruptible,
+        Effect.exit,
+      )
+      // With one text part, bounding the result gives the same text as bounding the body, so the full output
+      // is saved once and the step's own truncation keeps the bounded result.
+      const single =
+        Exit.isSuccess(exit) &&
+        exit.value.metadata?.truncated === undefined &&
+        exit.value.content.filter((part) => part.type === "text").length === 1
+      const bounded = single ? Exit.succeed(yield* output.truncate(exit.value)) : exit
+      yield* Deferred.done(result, bounded)
+      if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+        // A handoff that saved this script leaves it to the next server, which resumes it and reports how it ended.
+        // Settling the job here would publish it as cancelled while this server is still up. Parking only returns when
+        // a failed handoff released the job, since a stop of this server's own interrupts the parking fiber; no next
+        // server will report this script, so settle it as failed rather than leaving its notice to a restart.
+        yield* restore(CodeModeTool.parkSaved(id))
+        return yield* Effect.fail(new Error("Interrupted by server restart."))
+      }
+      const text = Exit.isFailure(bounded)
+        ? Cause.pretty(bounded.cause)
+        : bounded.value.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+      const body = single ? text : yield* truncate(output, text)
+      if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(body))
+      return body
+    }),
+  )
+
+/** The deliveries a session's settled jobs are writing, so a wait sees a notice without polling the job table. */
+const deliveries = new Map<SessionSchema.ID, Set<Deferred.Deferred<void>>>()
+
+/**
+ * Waits for a script's notice to be admitted, and says whether the session had a delivery to wait for. A job settles
+ * before its delivery runs, so the outbox row alone cannot tell an `agent()` wait that the script's result reached
+ * the child.
+ */
+export const waitBackground = (sessionID: SessionSchema.ID): Effect.Effect<boolean> =>
+  Effect.suspend(() => {
+    const active = deliveries.get(sessionID)
+    if (!active || active.size === 0) return Effect.succeed(false)
+    return Effect.forEach([...active], (done) => Deferred.await(done), {
+      concurrency: "unbounded",
+      discard: true,
+    }).pipe(Effect.as(true))
+  })
+
+// Waits for a background job to settle and tells the session how its script ended.
+const deliver = (input: {
+  readonly id: string
+  readonly jobs: Job.Interface
+  readonly synthetic: Session.Interface["synthetic"]
+  readonly output: ToolOutput.Interface
+  readonly sessionID: SessionSchema.ID
+  readonly notificationID: SessionMessage.ID
+  readonly worker: boolean
+  /**
+   * For a resumed job: whether its session was durably marked closed. No worker is open yet at boot, so the in-process
+   * handle set cannot tell a torn-down worker from one waiting for this notice.
+   */
+  readonly closed?: Effect.Effect<boolean>
+  readonly result: Deferred.Deferred<Tool.NormalizedResult, Tool.Error>
+  readonly scope: Scope.Scope
+}) => {
+  // Registered before the fork: a job that already settled, or was cancelled, completes synchronously inside
+  // forkIn, so an entry added after it would leave a dead one that waitBackground waits on forever.
+  const done = Deferred.makeUnsafe<void>()
+  const active = deliveries.get(input.sessionID) ?? new Set<Deferred.Deferred<void>>()
+  active.add(done)
+  deliveries.set(input.sessionID, active)
+  return Effect.gen(function* () {
+    const { info } = yield* input.jobs.wait({ id: input.id })
+    // Session removal or worker teardown cancels the job and removes its outbox row. A quiet cancel maps its info to
+    // none; a caller cancel is reported here like any other outcome, while a teardown cancel stays silent so it does
+    // not wake the session it interrupted.
+    if (!info || (info.status === "cancelled" && !(yield* input.jobs.isCancelled(input.id)))) return
+    const closed =
+      input.closed === undefined ? input.worker && !CodeModeAgents.isOpenWorker(input.sessionID) : yield* input.closed
+    if (CodeModeAgents.isStopping(input.sessionID) || closed) {
+      yield* input.jobs.completeBackground(input.notificationID)
+      return
+    }
+    // Synthetic messages carry text. Keep the script's file results accessible without putting base64 in its inbox.
+    const exit = yield* Deferred.await(input.result).pipe(Effect.exit)
+    const files = Exit.isSuccess(exit) ? exit.value.content.filter((part) => part.type === "file") : []
+    const paths = yield* Effect.forEach(files, (file) => {
+      const prefix = `data:${file.mime};base64,`
+      if (!file.uri.startsWith(prefix)) return Effect.succeed(file.uri)
+      const ext = extension(file.mime)
+      return input.output
+        .save(Buffer.from(file.uri.slice(prefix.length), "base64"), ext ? `.${ext}` : "")
+        .pipe(Effect.catchDefect(() => Effect.succeed(`Could not save ${file.mime} attachment.`)))
+    })
+    const message = notice(
+      paths.length
+        ? { ...info, output: yield* truncate(input.output, [info.output ?? info.error, ...paths].join("\n")) }
+        : info,
+    )
+    yield* input
+      .synthetic({
+        id: input.notificationID,
+        sessionID: input.sessionID,
+        ...message,
+        ...(input.worker ? { resume: false } : {}),
+      })
+      .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+    yield* input.jobs.completeBackground(input.notificationID)
+  }).pipe(
+    Effect.interruptible,
+    Effect.ensuring(
+      Effect.sync(() => {
+        active.delete(done)
+        if (active.size === 0 && deliveries.get(input.sessionID) === active) deliveries.delete(input.sessionID)
+        Deferred.doneUnsafe(done, Exit.void)
+      }),
+    ),
+    Effect.forkIn(input.scope, { startImmediately: true }),
+    Effect.asVoid,
+  )
+}
+
+/**
+ * Resumes a suspended execute call after a restart as the job that was running it. The job keeps its ID and outbox row,
+ * so its result arrives as the script's normal background notice. `started` marks the call as moved to the background
+ * before any result can be delivered. `worker` comes from the session's persisted marker, since no worker is open yet
+ * at boot.
+ */
+export const resume = Effect.fnUntraced(function* (input: {
+  readonly jobs: Job.Interface
+  readonly notices: Pick<Session.Interface, "synthetic">
+  readonly output: ToolOutput.Interface
+  readonly scope: Scope.Scope
+  readonly background: Job.Background
+  readonly sessionID: SessionSchema.ID
+  readonly worker: boolean
+  /** Whether the session's persisted marker says its worker was torn down; see `deliver`. */
+  readonly closed: Effect.Effect<boolean>
+  readonly execute: Effect.Effect<Tool.NormalizedResult, Tool.Error>
+  readonly started: Effect.Effect<void>
+}) {
+  const result = yield* Deferred.make<Tool.NormalizedResult, Tool.Error>()
+  yield* input.jobs.start({
+    id: input.background.id,
+    type: "codemode",
+    title: "Code Mode script",
+    recovery: input.background.recovery,
+    notificationID: input.background.notificationID,
+    background: true,
+    run: finish(input.background.id, input.execute, input.output, result),
+  })
+  yield* input.started
+  yield* deliver({
+    id: input.background.id,
+    jobs: input.jobs,
+    synthetic: input.notices.synthetic,
+    output: input.output,
+    sessionID: input.sessionID,
+    notificationID: input.background.notificationID,
+    worker: input.worker,
+    closed: input.closed,
+    result,
+    scope: input.scope,
+  })
+})
 
 export const make = Effect.fnUntraced(function* (
   jobs: Job.Interface,
@@ -43,10 +255,6 @@ export const make = Effect.fnUntraced(function* (
   })
   if (Option.isNone(services)) return
   const { flags, output } = services.value
-  const truncate = Effect.fnUntraced(function* (text: string) {
-    const bounded = yield* output.truncate({ content: [{ type: "text", text }] })
-    return bounded.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
-  })
 
   return Effect.fn("CodeModeJob.execute")(function* (context: Tool.Context, execute: Execute, options?: Options) {
     if (!(yield* flags.enabled("full_codemode"))) return yield* execute(context)
@@ -64,8 +272,9 @@ export const make = Effect.fnUntraced(function* (
           type: "codemode",
           title: "Code Mode script",
           recovery: { kind: "codemode", sessionID, jobID: id },
-          run: Effect.gen(function* () {
-            const exit = yield* execute({
+          run: finish(
+            id,
+            execute({
               ...context,
               progress: (update) =>
                 progress.withPermit(
@@ -74,23 +283,10 @@ export const make = Effect.fnUntraced(function* (
                     Effect.flatMap((done) => (done ? Effect.void : context.progress({ ...update, background: true }))),
                   ),
                 ),
-            }).pipe(Effect.provideService(Job.BlockingParent, id), Effect.interruptible, Effect.exit)
-            // With one text part, bounding the result gives the same text as bounding the body, so the full output
-            // is saved once and the step's own truncation keeps the bounded result.
-            const single =
-              Exit.isSuccess(exit) &&
-              exit.value.metadata?.truncated === undefined &&
-              exit.value.content.filter((part) => part.type === "text").length === 1
-            const bounded = single ? Exit.succeed(yield* output.truncate(exit.value)) : exit
-            yield* Deferred.done(result, bounded)
-            if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause)
-            const text = Exit.isFailure(bounded)
-              ? Cause.pretty(bounded.cause)
-              : bounded.value.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
-            const body = single ? text : yield* truncate(text)
-            if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(body))
-            return body
-          }),
+            }),
+            output,
+            result,
+          ),
         })
         const blocked = options?.background
           ? Option.none()
@@ -102,43 +298,34 @@ export const make = Effect.fnUntraced(function* (
                     options?.timeout === undefined ? BLOCK_TIMEOUT : Duration.millis(options.timeout),
                   ),
                 ),
-            ).pipe(Effect.onInterrupt(() => jobs.cancel(id)))
-        if (Option.isSome(blocked) && blocked.value?.type === "finished") return yield* Deferred.await(result)
+            ).pipe(
+              // A saved script's job belongs to the next server; only an unsaved one is cancelled with this step.
+              Effect.onInterrupt(() => (CodeModeTool.savedRun(id) ? Effect.void : jobs.cancel(id))),
+            )
+        if (Option.isSome(blocked) && blocked.value?.type === "finished") {
+          // A cancelled job's run ends interrupted, so waiting on its result would return work this stop cancelled.
+          if (blocked.value.info.status === "cancelled") return yield* Effect.interrupt
+          return yield* restore(Deferred.await(result))
+        }
         const job = yield* jobs.background(id)
         if (!job?.notificationID) return yield* Effect.interrupt
-        const notificationID = job.notificationID
+        CodeModeRepl.markBackground(sessionID, id)
         // Drain the last progress publication before the tool row becomes terminal.
         yield* progress.withPermit(Deferred.succeed(detached, undefined))
-        yield* Effect.gen(function* () {
-          const { info } = yield* jobs.wait({ id })
-          // Session removal or worker teardown cancels the job and removes its outbox row.
-          if (!info || info.status === "cancelled") return
-          if (CodeModeAgents.isStopping(sessionID) || (worker && !CodeModeAgents.isOpenWorker(sessionID))) {
-            yield* jobs.completeBackground(notificationID)
-            return
-          }
-          // Synthetic messages carry text. Keep the script's file results accessible without putting base64 in its inbox.
-          const exit = yield* Deferred.await(result).pipe(Effect.exit)
-          const files = Exit.isSuccess(exit) ? exit.value.content.filter((part) => part.type === "file") : []
-          const paths = yield* Effect.forEach(files, (file) => {
-            const prefix = `data:${file.mime};base64,`
-            if (!file.uri.startsWith(prefix)) return Effect.succeed(file.uri)
-            const ext = extension(file.mime)
-            return output
-              .save(Buffer.from(file.uri.slice(prefix.length), "base64"), ext ? `.${ext}` : "")
-              .pipe(Effect.catchDefect(() => Effect.succeed(`Could not save ${file.mime} attachment.`)))
-          })
-          const message = notice(
-            paths.length
-              ? { ...info, output: yield* truncate([info.output ?? info.error, ...paths].join("\n")) }
-              : info,
-          )
-          yield* synthetic({ id: notificationID, sessionID, ...message, ...(worker ? { resume: false } : {}) }).pipe(
-            Effect.catchTag("Session.NotFoundError", () => Effect.void),
-          )
-          yield* jobs.completeBackground(notificationID)
-        }).pipe(Effect.interruptible, Effect.forkIn(scope))
-        const text = `Script ${id} is still running; its result will arrive in this session.`
+        yield* deliver({
+          id,
+          jobs,
+          synthetic,
+          output,
+          sessionID,
+          notificationID: job.notificationID,
+          worker,
+          result,
+          scope,
+        })
+        const text = options?.background
+          ? `Script ${id} started in the background. Its result will arrive as a <background-result> message, even after you end your turn.`
+          : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`
         return {
           content: [{ type: "text" as const, text }],
           output: { output: text, toolCalls: [], files: [] },

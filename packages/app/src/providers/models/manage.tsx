@@ -4,7 +4,7 @@ import { Icon } from "@opencode/ui/icon"
 import { Switch } from "@opencode/ui/switch"
 import { TextInput } from "@opencode/ui/text-input"
 import { useFilteredList } from "@opencode/ui/hooks"
-import { createMemo, For, Show, type Component } from "solid-js"
+import { For, Show, type Component } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLocal } from "@/providers/models/selection"
 import { isFreeModel } from "@/providers/models/models"
@@ -13,7 +13,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { DialogConnectProvider } from "@/providers/connect/dialog"
 import { decode64 } from "@/runtime/persistence/base64"
-import { consoleModelGroup, ProviderModelSections } from "@/providers/models/provider-group"
+import { ProviderModelSections } from "@/providers/models/provider-group"
 import { createModelPaint, modelPaintKey } from "./paint"
 import "@/settings/settings.css"
 import "@/shell/search-list.css"
@@ -67,7 +67,6 @@ export const DialogManageModels: Component = () => {
     },
   })
 
-  const managed = createMemo(() => consoleModelGroup(local.model.list()))
   const searching = () => list.filter().length > 0
   const expanded = (key: string) => searching() || !store.collapsed[key]
 
@@ -169,7 +168,6 @@ export const DialogManageModels: Component = () => {
               >
                 <ProviderModelSections
                   groups={list.grouped.latest}
-                  managed={managed()}
                   expanded={expanded}
                   disabled={searching()}
                   onExpandedChange={(key, value) => setStore("collapsed", key, !value)}

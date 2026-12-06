@@ -205,7 +205,7 @@ fn decode_and_resolve_match_typescript() {
         {"diffs": {"source": "turn", "wrap": "word", "tree": true, "single": false, "fullscreen": true, "view": "split"}},
         {"diffs": {"source": "head"}},
         {"terminal": {"title": false, "copy": "select", "copy_on_select": true}},
-        {"prompt": {"editor": true, "paste": "full", "image_preview": false}},
+        {"prompt": {"editor": true, "paste": "full", "image_preview": false, "hints": false}},
         {"session": {"sidebar": "hide", "scrollbar": true, "submit_scroll": "keep", "thinking": "show", "grouping": "none", "verbosity": "high", "image_preview": true, "tps": false, "markdown": "rendered", "new_location": "inherit", "permissions": "autoaccept"}},
         {"session": {"verbosity": "max"}},
         {"tabs": {"mode": "off", "enabled": true, "scope": "global", "layout": "vertical", "indicators": "numbers"}},

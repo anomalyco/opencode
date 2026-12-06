@@ -509,6 +509,7 @@ function placedShareChart<T>(
     kind: "ranked",
     rows: places.map((place) => ({ ...row(ranked[place]!), rank: String(place + 1).padStart(2, "0") })),
     pinned: index < 0 ? undefined : places.indexOf(index),
+    compact: true,
   }
 }
 

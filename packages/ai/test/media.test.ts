@@ -4,7 +4,7 @@ import { Effect, Ref, Schema } from "effect"
 import { FileSystem } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { ai, AIError, Media, Message, ToolCallPart, MediaPart } from "../src/effect.js"
-import { OpenAI } from "../src/providers.js"
+import { OpenAI } from "../src/providers/openai.js"
 import { compileRequest } from "../src/route/client.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, scriptedResponses } from "./lib/http.js"
@@ -42,7 +42,7 @@ describe("Media", () => {
 
   it.effect("rejects local file references as request errors without breaking construction or decoding", () =>
     Effect.gen(function* () {
-      const model = OpenAI.configure({ apiKey: "test" }).responses("video-model")
+      const model = OpenAI.openai({ apiKey: "test" }).model("video-model")
       const restored = yield* Schema.decodeUnknownEffect(Media.AssetSchema)({
         source: { type: "url", url: " FILE:/C:/clips/video.mp4", mediaType: "video/mp4" },
       })
@@ -110,6 +110,18 @@ describe("Media", () => {
       expect(Media.detectMediaType(new TextEncoder().encode("RIFF\0\0\0\0WAVEfmt "))).toBe("audio/wav")
       expect(Media.detectMediaType(new TextEncoder().encode("OggS\0\x02"))).toBe("audio/ogg")
       expect(Media.detectMediaType(new TextEncoder().encode("fLaC\0\0\0\x22"))).toBe("audio/flac")
+      expect(Media.detectMediaType(new TextEncoder().encode("FORM\0\0\0\0AIFFCOMM"))).toBe("audio/aiff")
+      expect(Media.detectMediaType(new TextEncoder().encode("RIFF\0\0\0\0AVI LIST"))).toBe("video/x-msvideo")
+      expect(
+        Media.detectMediaType(Buffer.from("1a45dfa39f4286810142f7810142f2810442f381084282847765626d", "hex")),
+      ).toBe("video/webm")
+      expect(
+        Media.detectMediaType(Buffer.from("1a45dfa3a34286810142f7810142f2810442f381084282886d6174726f736b61", "hex")),
+      ).toBe("video/x-matroska")
+      expect(Media.detectMediaType(Buffer.from(`OggS\0\x02${"\0".repeat(20)}\x01\x2a\x80theora`, "latin1"))).toBe(
+        "video/ogg",
+      )
+      expect(Media.detectMediaType(Uint8Array.from([0xff, 0xfe, 0x61, 0x00]))).toBeUndefined()
       expect(Media.bytes(PNG).mediaType).toBe("image/png")
       expect(Media.bytes(Uint8Array.from([1, 2, 3])).mediaType).toBe("application/octet-stream")
       expect(Media.bytes(Uint8Array.from([1, 2, 3]), "image/x-custom").mediaType).toBe("image/x-custom")
@@ -147,7 +159,7 @@ describe("Media", () => {
       const asset = Media.url("https://cdn.example.test/generated", {
         expiresAt: 42,
         headers: { authorization: "Bearer media" },
-        providerMetadata: { example: { id: "gen_1" } },
+        native: { example: { id: "gen_1" } },
       })
       const program = Effect.gen(function* () {
         const first = yield* asset.bytes()
@@ -164,7 +176,7 @@ describe("Media", () => {
         expect(owned.mediaType).toBe("image/png")
         expect(owned.kind).toBe("image")
         expect(owned.expiresAt).toBeUndefined()
-        expect(owned.providerMetadata).toEqual({ example: { id: "gen_1" } })
+        expect(owned.native).toEqual({ example: { id: "gen_1" } })
         expect(yield* owned.materialize()).toBe(owned)
 
         const seen = yield* Ref.get(requests)

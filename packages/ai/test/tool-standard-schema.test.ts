@@ -3,7 +3,7 @@ import { toStandardJsonSchema } from "@valibot/to-json-schema"
 import { Effect, Schema } from "effect"
 import * as v from "valibot"
 import { z } from "zod"
-import { AI } from "../src/index.js"
+import { PromiseAPI } from "./lib/promise-api.js"
 import { compiled, tool } from "../src/tool.js"
 import { ToolRuntime } from "../src/tool-runtime.js"
 
@@ -124,14 +124,14 @@ describe("Standard Schema tools", () => {
   })
 
   test("runs Valibot schemas that implement Standard JSON Schema", async () => {
-    const weather = AI.tool({
+    const weather = PromiseAPI.tool({
       name: "weather",
       description: "Get weather.",
       input: toStandardJsonSchema(v.object({ city: v.string() })),
       output: toStandardJsonSchema(v.object({ temperature: v.number() })),
       execute: async (input) => ({ temperature: input.city.length }),
     })
-    const broken = AI.tool({
+    const broken = PromiseAPI.tool({
       name: "broken",
       description: "Return the wrong shape.",
       input: toStandardJsonSchema(v.object({})),

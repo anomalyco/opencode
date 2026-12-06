@@ -444,7 +444,12 @@ anchors, a key layer, an overlay menu and host dialogs. It also uses:
 
 - **Settings.** `Read::setting` and `Host::set_setting` read and save the host's named settings (`abi::SETTINGS`: the
   `diffs.*` keys of the TUI config). A value the setting does not take is not saved. Over the ABI: `setting` and
-  `set-setting`.
+  `set-setting`. `Read::setting` also answers `experimental.<id>` (whether the host's experiment `id` is on) and
+  `session.footer_cost` (whether the quiet footer shows the session's cost); `set_setting` refuses both. For the
+  built-in footer it also answers `session.context_ring` (how this terminal can draw the context ring) and
+  `session.context_ring.image.<percent>.<#rrggbbaa>` (the id of a ring image it has sent to the terminal, answered to
+  the built-in footer only; reading it sends the image, a stopgap until an image node can ask the host for a one-cell
+  placeholder).
 - **Bytes.** With `Fetch::bytes` the reply is the body's bytes in base64 (`abi::base64`).
 - **Image sizes.** `Read::image_size(bytes)` is the size the host's decoder gets, bounds included, or none where an
   image node would show nothing. `abi::image_size` reads only the header. Over the ABI: `image-size`, with base64.
@@ -664,7 +669,7 @@ read/effect tables and the typed client.
 - **One run per activation (`vm.rs`).** Because psychoscript has no host-to-JS call, the entry module runs `setup`
   and then awaits an inbox host function in a loop; `Activation::call` pushes one call and polls until the VM parks
   on the inbox again.
-- **Handlers cross as integer IDs (`prelude.ts`).** `opencode:plugin` stores plugin closures in a table, registers
+- **Handlers cross as integer IDs (`prelude.js`).** `opencode:plugin` stores plugin closures in a table, registers
   their IDs with the host, and returns results via a sync host function. Sync-only callbacks (renders, views, fences,
   `onDispose`) fail if they return a pending promise.
 - **Waits are module promises.** `host.fetch` / `foreground` / timers return a promise keyed by request ID and settled
@@ -674,9 +679,9 @@ read/effect tables and the typed client.
 - **Direct serde crossing (`value.rs`).** Contract types convert directly to/from VM values under
   [Limits](plugins.md#limits) (`None` → `undefined`, JSON `null` → `null`, unpaired UTF-16 surrogates → U+FFFD).
   `Changed` crosses as flags and fetches its ID lists lazily on property read.
-- **`view.memo` replay.** Because host functions cannot call back into JS, `prelude.ts` checks `View::memo_same`,
+- **`view.memo` replay.** Because host functions cannot call back into JS, `prelude.js` checks `View::memo_same`,
   builds on a miss, and emits a placeholder that the carrier replays through `View::memo`.
-- **Compile-time linking and limits.** A `script-compile` thread links all `.ts`/`.js` sources; the entry and
+- **Compile-time linking and limits.** A `script-compile` thread links all `.js` sources; the entry and
   `opencode:plugin` are marked host frames (hidden from tracebacks) and are the only importers of `opencode:host`.
   CPU slice (`Limits::overrun`), heap cap and crossing bounds are enforced per run
   ([What stops a script plugin](plugins.md#what-stops-a-script-plugin), [`script-gates.md`](script-gates.md)); an ended

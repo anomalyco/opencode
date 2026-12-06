@@ -44,7 +44,7 @@ if (mode === "delayed" || mode === "delayed-failed" || mode === "coordinated" ||
 
 let requests = 0
 let version = "test"
-if (mode === "old" || mode === "handoff") version = "old"
+if (mode === "old" || mode === "handoff" || mode === "slow-handoff") version = "old"
 if (mode === "incompatible") version = "1.9.0"
 if (mode === "compatible" || mode === "delayed-compatible") version = "2.1.0-next.1"
 const id = crypto.randomUUID()
@@ -62,9 +62,11 @@ const server = Bun.serve({
       await writeFile(registration + ".handoff-request", "")
       return Response.json({ handoff: null })
     }
-    if (pathname === "/api/experimental/persistent-pty/handoff" && mode === "handoff") {
+    if (pathname === "/api/experimental/persistent-pty/handoff" && (mode === "handoff" || mode === "slow-handoff")) {
       if (request.method !== "POST" || request.headers.get("authorization") !== "Basic " + btoa("opencode:private"))
         return new Response(null, { status: 401 })
+      // A handoff suspends running Code Mode scripts before answering, past the old 2-second request timeout.
+      if (mode === "slow-handoff") await Bun.sleep(2_200)
       await writeFile(registration + ".prepared", JSON.stringify(handoff))
       return Response.json({ handoff })
     }

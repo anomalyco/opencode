@@ -1,15 +1,24 @@
 export * as EnvironmentPath from "./path.js"
 
+import { Machine } from "@opencode/schema/machine"
+import { Workspace } from "@opencode/schema/workspace"
 import { Effect, Schema } from "effect"
 import type { PlatformPath } from "node:path"
-import { Machines } from "../machine/machines.js"
-import { Workspace } from "../workspace.js"
 import { Environment } from "./index.js"
 
 export interface Parsed {
   readonly environment: Environment.ID
   /** The rest as written, `/...`, `~...`, or a drive or backslash path: locating a path owner checks and normalizes it. */
   readonly path: string
+}
+
+/** No paired machine has this name; re-exported as `Machines.NotFound`. */
+export class NotFound extends Schema.TaggedError<NotFound>()("Machines.NotFound", {
+  machine: Environment.ID,
+}) {
+  override get message() {
+    return `No machine named ${JSON.stringify(this.machine)}.`
+  }
 }
 
 export class NotAbsolute extends Schema.TaggedError<NotAbsolute>()("Machine.NotAbsolute", {
@@ -23,9 +32,12 @@ export class NotAbsolute extends Schema.TaggedError<NotAbsolute>()("Machine.NotA
   }
 }
 
-const isReservedPrefix = (name: string) => name === Environment.localID || Workspace.isID(name)
+const isWorkspaceID = Schema.is(Workspace.ID)
+const isMachineName = Schema.is(Machine.Name)
 
-const isEnvironmentPrefix = (name: string) => isReservedPrefix(name) || Schema.is(Machines.Name)(name)
+const isReservedPrefix = (name: string) => name === Environment.localID || isWorkspaceID(name)
+
+const isEnvironmentPrefix = (name: string) => isReservedPrefix(name) || isMachineName(name)
 
 // Machine-like prefixes (2+ chars, no path separators, including uppercase or underscore typos like `GPU:/work/x`)
 // paired with a clearly rooted rest (excluding URLs `//...`) are refused by `typed` so typos never silently fall back
@@ -46,7 +58,7 @@ const splitColon = (text: string) => {
 const rooted = (named: Parsed) =>
   named.path.startsWith("/") ||
   named.path.startsWith("~") ||
-  (Schema.is(Machines.Name)(named.environment) && /^(?:[A-Za-z]:[\\/]|\\)/.test(named.path)) ||
+  (isMachineName(named.environment) && /^(?:[A-Za-z]:[\\/]|\\)/.test(named.path)) ||
   (named.environment === Environment.localID &&
     process.platform === "win32" &&
     /^(?:[A-Za-z]:[\\/]|\\\\)/.test(named.path))
@@ -88,7 +100,7 @@ export const typed = Effect.fnUntraced(function* (text: string, has: (id: Enviro
     return
   }
   if (MACHINE_LIKE_PREFIX.test(parts.prefix) && ROOTED_REST.test(parts.path))
-    return yield* new Machines.NotFound({ machine: Environment.ID.make(parts.prefix) })
+    return yield* new NotFound({ machine: Environment.ID.make(parts.prefix) })
 })
 
 /** An environment path's text: what `parse` reads back. */

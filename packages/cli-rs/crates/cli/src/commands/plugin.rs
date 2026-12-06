@@ -78,7 +78,8 @@ fn types(dir: Option<&str>) -> error::Result<()> {
     crate::output::print(&format!("wrote {}\nwrote {}\n", stub.display(), globals.display()))
 }
 
-/// Validates a script plugin directory's manifest and sources, type-checks its entry with `tsc`, and compiles it.
+/// Validates a script plugin directory's manifest and sources, type-checks its JavaScript entry with `tsc`, and
+/// compiles it.
 #[cfg(script)]
 fn check(dir: &Path) -> error::Result<()> {
     if !dir.is_dir() {
@@ -89,11 +90,13 @@ fn check(dir: &Path) -> error::Result<()> {
     }
     let sources = opencode_plugin::script::read(dir).map_err(error::Error::msg)?;
     let manifest = opencode_plugin::script::parse_manifest(&sources).map_err(error::Error::msg)?;
-    let _ = sources.text(&manifest.entry).map_err(error::Error::msg)?;
+    sources.text(&manifest.entry).map_err(error::Error::msg)?;
+    // The build first: its refusals (a .ts import) are the loader's, worded the same, where tsc would report them its
+    // own way.
+    opencode_plugin::script::Built::new(&sources).map_err(error::Error::msg)?;
 
     let root = std::fs::canonicalize(dir)?;
     typecheck(&root, &root.join(&manifest.entry))?;
-    opencode_plugin::script::Built::new(&sources).map_err(error::Error::msg)?;
 
     let count = sources.files().filter(|(path, _)| *path != opencode_plugin::source::MANIFEST).count();
     crate::output::print(&format!("ok: {} ({count} file(s))\n", manifest.id))
@@ -120,10 +123,7 @@ fn typecheck(root: &Path, entry: &Path) -> error::Result<()> {
             "target": "es2023",
             "types": [],
             "module": "preserve",
-            "moduleResolution": "bundler",
-            "allowImportingTsExtensions": true,
-            "erasableSyntaxOnly": true,
-            "verbatimModuleSyntax": true
+            "moduleResolution": "bundler"
         },
         "files": [globals, stub, entry]
     });

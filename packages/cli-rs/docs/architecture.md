@@ -199,7 +199,8 @@ plugin overlays (absolute), dialogs (absolute, above them)
 ```
 
 Tabs show when they are enabled, at least one is open, the route is not a plugin's, and no panel is full screen. The
-rail is used when there is room for it and the session; otherwise the strip.
+`tabs.layout` setting alone picks the rail or the strip; the rail leaves the session 64 columns, down to its 5-column
+compact width ([`E12-vertical-tabs-stay-vertical.md`](../parity/deviations/E12-vertical-tabs-stay-vertical.md)).
 
 ```text
 session frame (row)                              frame::SessionFrame, routes/session/

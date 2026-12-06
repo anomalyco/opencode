@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import path from "path"
 import { sql } from "drizzle-orm"
 import { AI, LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -28,6 +28,7 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { SubagentJob } from "@opencode/core/session/subagent-job"
+import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
 import { Shell } from "@opencode/core/shell"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
@@ -75,6 +76,7 @@ const pluginSupervisor = makeLocationNode({
     PluginHooks.node,
     Session.node,
     Shell.node,
+    RipgrepBinary.node,
     ShellSelect.node,
     Bus.node,
     SubagentJob.node,
@@ -101,7 +103,11 @@ const modelLayer = Layer.succeed(
     resolve: (_session, _available, request) =>
       Effect.succeed(
         SessionRunnerModel.resolved(
-          LanguageModel.make({ id: request.agent, provider: "test", route: OpenAIChat.route }),
+          LanguageModel.make({
+            id: request.agent,
+            provider: "test",
+            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
             cost: [],
@@ -136,6 +142,35 @@ const crashInbox = (crashed: Deferred.Deferred<void>) =>
                 yield* Ref.set(fired, true)
                 yield* Deferred.succeed(crashed, undefined)
                 return yield* Effect.die(new Error("simulated crash before subagent report delivery"))
+              }
+              return yield* original(request)
+            })
+          return Object.assign(inner, { admit })
+        }),
+      ),
+    ),
+    deps: [Database.node, Bus.node],
+  })
+
+/** Holds the first subagent report admission until released, keeping its child in the settlement window. */
+const holdInbox = (reached: Deferred.Deferred<void>, release: Deferred.Deferred<void>) =>
+  makeGlobalNode({
+    service: SessionInbox.Service,
+    layer: Layer.effect(
+      SessionInbox.Service,
+      (SessionInbox.make() as unknown as Effect.Effect<SessionInbox.Interface>).pipe(
+        Effect.map((inner) => {
+          const original = inner.admit
+          const held = Ref.makeUnsafe(false)
+          const admit = (request: {
+            readonly id: SessionMessage.ID
+            readonly sessionID: Session.ID
+            readonly item: SessionInbox.Item
+          }) =>
+            Effect.gen(function* () {
+              if (request.item.type === "synthetic" && !(yield* Ref.getAndSet(held, true))) {
+                yield* Deferred.succeed(reached, undefined)
+                yield* Deferred.await(release)
               }
               return yield* original(request)
             })
@@ -405,7 +440,10 @@ describe("Code Mode session jobs", () => {
         state: {
           status: "completed",
           content: [
-            { type: "text", text: `Script ${job.id} is still running; its result will arrive in this session.` },
+            {
+              type: "text",
+              text: `Script ${job.id} is still running after 2 minutes and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`,
+            },
           ],
         },
       })
@@ -563,6 +601,45 @@ describe("subagent idle reports end to end", () => {
         yield* waitForReports(h, h.parent.id, 3)
         expect((yield* deliveredReports(h, h.parent.id))[2]!.text).toContain("third answer")
         expect(yield* h.jobs.pendingBackground).toEqual([])
+      }),
+    30_000,
+  )
+
+  e2e.live(
+    "a follow-up sent while the child settles reports once and leaves no outbox row",
+    () =>
+      Effect.gen(function* () {
+        const reached = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const h = yield* harness({ inbox: holdInbox(reached, release) })
+        yield* h.llm.serve(
+          script({
+            reviewer: [TestLLM.text("first answer", "turn-1"), TestLLM.text("second answer", "turn-2")],
+            build: [TestLLM.text("parent ack", "parent-1"), TestLLM.text("parent ack", "parent-2")],
+          }),
+        )
+        const launched = yield* h.call("call-launch")
+        const childID = outputSessionID(launched.metadata)
+        // The child's turn ended and its report is being delivered: it still owns its execution.
+        yield* Deferred.await(reached)
+        expect(yield* h.execution.isActive(childID)).toBe(true)
+
+        const followUp = yield* h.call("call-follow-up", { sessionID: childID })
+        expect(followUp).toMatchObject({ metadata: { sessionID: childID, status: "running" } })
+        yield* Deferred.succeed(release, undefined)
+
+        yield* waitForReports(h, h.parent.id, 2)
+        yield* h.sessions.wait(childID)
+        yield* h.jobs.wait({ id: childID })
+        yield* h.sessions.wait(h.parent.id)
+        const reports = yield* deliveredReports(h, h.parent.id)
+        expect(reports.map((report) => report.text.includes("second answer"))).toEqual([false, true])
+        expect(yield* h.jobs.pendingBackground).toEqual([])
+
+        // Nothing is left for a restart to replay as another report.
+        yield* h.restart.resumeSuspendedSessions
+        yield* h.sessions.wait(h.parent.id)
+        expect(yield* deliveredReports(h, h.parent.id)).toHaveLength(2)
       }),
     30_000,
   )
