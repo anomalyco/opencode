@@ -96,12 +96,14 @@ pub enum Panel {
 }
 
 /// The machine: the panel, the counter its attempts come from, and the Stops in flight by row
-/// key (a shell's id, a subagent's session) with their attempts.
+/// key (a shell's id, a subagent's session) with their attempts. `armed`: the row whose Stop
+/// was pressed once and waits for a second press to confirm, with when (the panel's clock, ms).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
     pub panel: Panel,
     issued: u64,
     pub stopping: BTreeMap<String, u64>,
+    pub armed: Option<(String, i64)>,
 }
 
 /// What runs in the background now (`ShellPanelWork`): row keys.
@@ -313,7 +315,7 @@ fn to_ending(state: Activity) -> (Activity, Vec<Effect>) {
 /// the menu is shut. Stops in flight carry on.
 fn close(state: Activity) -> (Activity, Vec<Effect>) {
     let effects = leave(&state);
-    (Activity { panel: Panel::Closed, issued: state.issued + 1, ..state }, effects)
+    (Activity { panel: Panel::Closed, issued: state.issued + 1, armed: None, ..state }, effects)
 }
 
 /// Leaving a view drops the shown shell's end lookup.

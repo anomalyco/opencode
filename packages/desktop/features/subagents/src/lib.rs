@@ -26,7 +26,7 @@ use session_view::inline::InlineSwap;
 use session_view::odometer::odometer;
 use session_view::palette::{Elevate as _, Pal};
 use session_view::roll::SLIDE;
-use session_view::style::{INSTANT, UI, UI_MED, activity_ring_sized};
+use session_view::style::{INSTANT, UI, activity_ring_sized};
 
 pub use session_view::knobs::CAPSULE_RADIUS;
 pub use session_view::subagent_card::{elapsed, run_time};
@@ -438,13 +438,15 @@ pub fn chip_with_knobs(knobs: &Knobs, p: &Pal, key: &str, label: String, open: b
 }
 
 /// The capsule's list (`session-activity-panel`): a floating menu above the capsule, start
-/// edges aligned, one 28pt row per running subagent with the spinner, the agent in medium, its
-/// task in muted text and the run time in 11pt at the end, then one per background shell with
-/// the console mark and its command across the agent and task columns. Agents and run times
-/// line up in columns; the task takes the rest and fades out where it's cut once the menu
-/// reaches 360pt. Hovering a row swaps its run time for a stop button. Past 270pt the rows
-/// scroll inside the menu, fading only where rows hide under its edge, and nothing draws
-/// outside it. A shell's row opens its own panel in place (`shells_view::panel`).
+/// edges aligned, one 28pt row per running subagent with the spinner, a named agent's badge
+/// (none for the default `general`), its task in muted text and its own run time in 11pt right
+/// after it, then one per background shell with the console mark and its command. The task
+/// fades out where it's cut once the menu reaches [`PANEL_W`], the width a shell's panel opens
+/// at, so a list with shells in it opens at that width and drilling in doesn't jump. Hovering a
+/// row swaps its run time for a Stop pill that asks once more before it stops anything
+/// (`shells_view::end`). Past 270pt the rows scroll inside the menu, fading only where rows hide
+/// under its edge, and nothing draws outside it. Its corners are concentric with the rows'
+/// (`PANEL_PAD` + `ROW_RADIUS`), the lit row on `row_active` as every popover's is.
 pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<El> {
     if !host.shells().activity.is_open() {
         return None;
@@ -460,9 +462,9 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
         let (visible, hover, stop_key) = (child.clone(), child.clone(), child.clone());
         let name = subagent_name(it);
         let ms = (it.started > 0).then(|| clock - it.started);
-        let end_el = shells_view::end(host, p, &it.session, activity::Kind::Subagent, ms, layout.time_w);
+        let end_el = shells_view::end(host, p, &it.session, activity::Kind::Subagent, ms);
         list = list.child(
-            build_subagent_row_shell(p, it, name, layout.agent_w, end_el)
+            build_subagent_row_shell(p, it, name, end_el)
                 .on_visible(move |s: &mut H, on, tx: &mut Tx| prefetch_on_visible(s, &visible, on, tx))
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| prefetch_on_hover(s, &hover, inside, tx))
                 .on_press_tx(move |s: &mut H, tx: &mut Tx| open_child_instant(s, &parent, &child, &title, &agent, tx))
@@ -470,27 +472,24 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
         );
     }
     for sc in &layout.scripts {
-        list = list.child(shells_view::script_row(host, p, sc, layout.span, layout.time_w));
+        list = list.child(shells_view::script_row(host, p, sc));
     }
     for sh in &layout.shell_items {
-        list = list.child(shells_view::row_of(host, p, sh, layout.span, layout.time_w));
+        list = list.child(shells_view::row_of(host, p, sh));
     }
     // `MenuScroll` (`activity-chips.tsx:214`). What it holds comes in with the list, not on fades
     // of its own.
     let rows = session_view::scroller::scroller("activity-scroll")
         .bar(session_view::scroller::Bar::MenuScroll)
         .build::<H>(p, col().w_full().h(layout.h).scroll_edge_fade(12.0).scroll_margin(PANEL_PAD).instant_changes(), list);
-    Some(build_panel_frame(host.knobs(), p, layout.natural, layout.label, rows).on_press(|_: &mut H| {}))
+    Some(build_panel_frame(host.knobs(), p, layout.width, layout.label, rows).on_press(|_: &mut H| {}))
 }
 
 struct PanelLayout {
     items: Vec<Running>,
     scripts: Vec<jobs::Script>,
     shell_items: Vec<Shell>,
-    agent_w: f32,
-    time_w: f32,
-    span: f32,
-    natural: f32,
+    width: f32,
     h: f32,
     label: String,
 }
@@ -503,27 +502,30 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
         return None;
     }
     let clock = panel_clock(host);
-    let time_at = |started: i64| if started > 0 { elapsed(clock - started) } else { String::new() };
     // Parley shapes an empty string as a synthetic space for caret metrics (`full_width()` > 0),
-    // so an unguarded `measure("")` leaves `agent_w` > 0 and mounts a ghost column plus extra gap.
+    // so an unguarded `measure("")` would count a ghost badge and gap.
     let width = |t: &str, style| if t.is_empty() { 0.0 } else { rune::text::measure(t, &[], style, None).0 };
-    let agent_w = items.iter().map(|it| width(&subagent_name(it), UI_MED)).fold(0.0, f32::max);
-    let times = items.iter().map(|it| it.started).chain(scripts.iter().map(|sc| sc.started)).chain(shell_items.iter().map(|sh| sh.started));
-    let time_w = time_column(times.map(time_at), &width);
-    let label_w = items.iter().map(|it| width(&it.label, UI)).fold(0.0, f32::max);
-    // A script's or shell's command spans the agent and task columns and the gap between them.
+    // A named agent's badge and its gap, then the task: each row's own, with no shared column.
+    let task_w = |it: &Running| {
+        let name = subagent_name(it);
+        let badge = if name.is_empty() { 0.0 } else { shells_view::badge_w(&name) + 6.0 };
+        badge + width(&it.label, UI)
+    };
+    let label_w = items.iter().map(task_w).fold(0.0, f32::max);
     let commands = scripts.iter().map(|sc| sc.label.as_str()).chain(shell_items.iter().map(|sh| sh.command.as_str()));
     let command_w = commands.map(|c| width(&shells_view::one_line(c), shells_view::COMMAND)).fold(0.0, f32::max);
-    // With no named agent the column and its gap go.
-    let agent_col = if agent_w > 0.0 { agent_w + 6.0 } else { 0.0 };
-    let span = (agent_col + label_w).max(command_w);
-    // Panel inset 4 + hairline 0.5, row inset 4, then the mark, agent and task (or command) and
-    // time, 6 apart, with 8 more before the time (`activity-chips.css:9-64`).
-    let natural = 2.0 * (PANEL_PAD + 0.5 + 4.0) + 16.0 + 6.0 + span + 14.0 + time_w + if session_view::style::hover_none() { 46.0 } else { 0.0 };
+    let span = label_w.max(command_w);
+    let starts = items.iter().map(|it| it.started).chain(scripts.iter().map(|sc| sc.started)).chain(shell_items.iter().map(|sh| sh.started));
+    let end_w = starts.map(|started| shells_view::end_w((started > 0).then(|| clock - started))).fold(0.0, f32::max);
+    // Panel inset 4 + hairline 0.5, row inset 4, then the mark, the task (or command) and the
+    // row's end, 6 apart.
+    let natural = 2.0 * (PANEL_PAD + 0.5 + 4.0) + 16.0 + 6.0 + span + 6.0 + end_w + if session_view::style::hover_none() { 46.0 } else { 0.0 };
+    // A list with shells opens as wide as a shell's panel, so drilling into one doesn't jump.
+    let width = if shell_items.is_empty() { natural.clamp(PANEL_MIN_W, PANEL_W).ceil() } else { PANEL_W };
     let n = items.len() + scripts.len() + shell_items.len();
     let h = (n as f32 * panel_row() + 2.0 * PANEL_PAD).min(PANEL_MAX_H);
     let label = activity::summary(items.len(), scripts.len(), shell_items.len()).label;
-    Some(PanelLayout { items, scripts, shell_items, agent_w, time_w, span, natural, h, label })
+    Some(PanelLayout { items, scripts, shell_items, width, h, label })
 }
 
 /// The agent's name in its column: none for the default `general` agent (`events::agent_name`).
@@ -531,7 +533,7 @@ fn subagent_name(it: &Running) -> String {
     session_view::activity::events::agent_name(Some(&it.agent)).unwrap_or_default()
 }
 
-fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, agent_w: f32, end_el: El) -> El {
+fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, end_el: El) -> El {
     row()
         .key(format!("sub-{}", it.session))
         .role("menuitem")
@@ -541,27 +543,27 @@ fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, agent_w: f32, e
         .px(4.0)
         .gap(6.0)
         .center_y()
-        .radius(4.0)
+        .radius(ROW_RADIUS)
         .focus_default(p)
-        .hover(p.hover)
+        .hover(p.row_active)
         .hover_motion(INSTANT, INSTANT)
         .hover_group_focus()
         .child(activity_ring_sized(p, 16.0))
-        // A `general` row keeps the column empty so the tasks line up; with no named agent at all
-        // the column and its gap go.
-        .children((agent_w > 0.0).then(|| text(name).font(UI_MED).color(p.text).w(agent_w)))
-        .child(text(it.label.clone()).key("label").dir(rune::Direction::Auto).font(UI).color(p.muted).truncate_fade().grow(1.0).shrink().min_w(0.0))
+        // A `general` row's task sits right after the spinner; a named agent's compact badge comes
+        // before its task.
+        .children((!name.is_empty()).then(|| session_view::popover::badge(p, &name).key("agent")))
+        .child(text(it.label.clone()).key("label").dir(rune::Direction::Auto).font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0))
         .child(end_el)
 }
 
-fn build_panel_frame(knobs: &Knobs, p: &Pal, natural: f32, label: String, rows: El) -> El {
+fn build_panel_frame(knobs: &Knobs, p: &Pal, width: f32, label: String, rows: El) -> El {
     col()
         .key("activity-panel")
         .role("menu")
         .label(label)
         .above("activity-chip", 8.0)
-        .w(natural.clamp(240.0, 360.0).ceil())
-        .radius(10.0)
+        .w(width)
+        .radius(PANEL_RADIUS)
         .fill(p.layer1)
         .elevate(p.floating)
         .clip_soft(0.0)
@@ -590,15 +592,14 @@ fn open_child_instant(host: &mut dyn SubagentsHost, parent: &str, child: &str, t
     open_child(host, parent, child, title, agent, tx);
 }
 
-/// The run-time column's width: the longest time shown, its figures tabular so ticking moves
-/// nothing until a time gains a unit, as Desktop's grid column is as wide as its longest run
-/// time (`activity-chips.css:77-91`); at least the stop button that swaps in for it.
-fn time_column(times: impl Iterator<Item = String>, width: &impl Fn(&str, rune::TextStyle) -> f32) -> f32 {
-    let widest = |t: &str| width(&t.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect::<String>(), ELAPSED);
-    times.map(|t| widest(&t)).fold(20.0, f32::max)
-}
-
 pub(crate) const PANEL_PAD: f32 = 4.0;
+/// A row's corners inside the list's 4 pt inset.
+pub(crate) const ROW_RADIUS: f32 = 4.0;
+/// The list's corners: concentric with its rows' (`popover::Look::radius`).
+pub(crate) const PANEL_RADIUS: f32 = PANEL_PAD + ROW_RADIUS;
+/// The list's width bounds; a shell's panel opens at the widest, so drilling in never jumps.
+const PANEL_MIN_W: f32 = 240.0;
+pub(crate) const PANEL_W: f32 = 480.0;
 pub(crate) fn panel_row() -> f32 {
     if session_view::style::hover_none() { 44.0 } else { 28.0 }
 }

@@ -9,6 +9,7 @@ use crate::popup::{self, Item, Menu, MenuButton as _};
 use crate::session_menu::{Spot, Target, preferences};
 use crate::tabs::pins::{self, HiddenMark, PinColor, PinGroup, PinItem, PinRef};
 use opencode_i18n::t;
+use session_view::style::{DOT, DOT_BADGE, Dot, dot_color, status_dot};
 
 /// `sessions-stack` (`packages/ui/src/icons/catalog.ts:393`): Home's glyph in every layout
 /// (`packages/app/src/shell/titlebar/titlebar.tsx:427,438`, `opencode#66594`).
@@ -57,17 +58,13 @@ fn group_square(c: PinColor, dark: bool) -> El {
 }
 
 fn hidden_dot(p: &Pal, mark: HiddenMark, vertical: bool) -> El {
-    let color = match mark {
-        HiddenMark::Attention => p.warning,
-        HiddenMark::Unread => p.accent,
+    let dot = match mark {
+        HiddenMark::Attention => Dot::Attention,
+        HiddenMark::Failed => Dot::Failed,
+        HiddenMark::Unread => Dot::Unread,
     };
     let end = if vertical { 0.0 } else { -3.0 };
-    el().key("group-mark")
-        .pin(None, Some(-3.0), Some(end), None)
-        .size(6.0, 6.0)
-        .radius(3.0)
-        .fill(color)
-        .a11y_hidden()
+    el().key("group-mark").pin(None, Some(-3.0), Some(end), None).child(status_dot(p, dot, DOT_BADGE))
 }
 
 /// Consolidated side tabs: pinned area above, divider, then unpinned open tabs, in their groups
@@ -212,8 +209,9 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], show_hin
     let mark = match d.status {
         Some(TabItemStatus::Busy) => Some(session_view::style::tab_busy_glyph(crate::palette::kit(p), 14.0)),
         _ if d.muted => Some(super::pins::muted_mark(p)),
-        Some(TabItemStatus::Attention) => Some(el().key("attention").size(7.0, 7.0).radius(3.5).fill(p.warning).a11y_hidden()),
-        Some(TabItemStatus::Unread | TabItemStatus::Failed) if !d.active => Some(el().key("unread").size(7.0, 7.0).radius(3.5).fill(p.accent).a11y_hidden()),
+        Some(TabItemStatus::Attention) => Some(status_dot(p, Dot::Attention, DOT)),
+        Some(TabItemStatus::Unread) if !d.active => Some(status_dot(p, Dot::Unread, DOT)),
+        Some(TabItemStatus::Failed) if !d.active => Some(status_dot(p, Dot::Failed, DOT)),
         _ => None,
     };
     let ink = if d.active || d.status.is_some() { p.text } else { p.muted };
@@ -266,13 +264,14 @@ fn horizontal_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], show_h
         crate::icons::tab_badge(s, p, d.project, &d.title, d.shortcut, show_hints)
     };
     let dot = match d.status {
-        Some(TabItemStatus::Attention) => Some(p.warning),
-        Some(TabItemStatus::Unread | TabItemStatus::Failed) if !d.active && !d.muted => Some(p.accent),
+        Some(TabItemStatus::Attention) => Some(Dot::Attention),
+        Some(TabItemStatus::Unread) if !d.active && !d.muted => Some(Dot::Unread),
+        Some(TabItemStatus::Failed) if !d.active && !d.muted => Some(Dot::Failed),
         _ => None,
     };
     let mut lead = el().size(16.0, 16.0).center().child(avatar);
-    if let Some(color) = dot {
-        lead = lead.child(el().key("dot").pin(None, Some(-2.0), Some(-2.0), None).size(6.0, 6.0).radius(3.0).fill(color).a11y_hidden());
+    if let Some(dot) = dot {
+        lead = lead.child(el().key("dot").pin(None, Some(-2.0), Some(-2.0), None).size(DOT_BADGE, DOT_BADGE).radius(DOT_BADGE / 2.0).fill(dot_color(p, dot)).a11y_hidden());
     }
     let pin_click = r.clone();
     let pin_ctx = r.clone();

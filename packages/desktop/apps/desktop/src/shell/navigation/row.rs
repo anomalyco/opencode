@@ -103,13 +103,15 @@ fn render_draft_row(p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
         )
 }
 
+/// The sidebar's status dots (`status_dot`), so switching layouts keeps them.
 fn status_mark(p: &Pal, st: Status) -> Option<El> {
+    use session_view::style::{DOT, Dot, status_dot};
     match st {
         // `ActivityRing`'s 14 (`navigation/row.tsx`).
         Status::Working => Some(session_view::style::activity_ring_sized(p, 14.0)),
-        Status::Approval | Status::Question => Some(el().size(7.0, 7.0).radius(3.5).fill(p.v1_icon_warning)),
-        Status::Failed => Some(el().size(7.0, 7.0).radius(3.5).fill(p.danger)),
-        Status::Unread => Some(el().size(7.0, 7.0).radius(3.5).fill(p.bg_accent)),
+        Status::Approval | Status::Question => Some(status_dot(p, Dot::Attention, DOT)),
+        Status::Failed => Some(status_dot(p, Dot::Failed, DOT)),
+        Status::Unread => Some(status_dot(p, Dot::Unread, DOT)),
         Status::Idle => None,
     }
 }

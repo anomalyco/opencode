@@ -5,6 +5,7 @@
 use super::*;
 use crate::session_menu::{Spot, Target};
 use opencode_i18n::t;
+use session_view::style::{DOT, Dot, status_dot};
 
 /// A collapsible section's title (`text-[12px] font-medium`) and a group's (`text-[13px]`, 440).
 const SECTION: TextStyle = TextStyle::new(12.0, 530.0).lh(16.0);
@@ -31,14 +32,15 @@ pub(super) struct SessionRow<'a> {
 }
 
 /// `ProjectSessionRow`: 28 tall, 32 in (14 more per step), its title in the text colour while
-/// current and faint otherwise, a ring while it works or a dot while unread; its menu on a
-/// right-click. A press opens it.
+/// current and faint otherwise, a ring while it works or a status dot while unread or failed;
+/// its menu on a right-click. A press opens it.
 pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
     let id = r.session.id.clone();
     let mark = match s.tab_status(&id) {
         Some(crate::TabStatus::Busy) => Some(activity_ring(p).key("ring")),
         _ if crate::session_menu::preferences::muted(r.server, &id) => Some(super::pins::muted_mark(p)),
-        Some(crate::TabStatus::Unread | crate::TabStatus::Failed) if !r.active => Some(el().key("unread").size(6.0, 6.0).radius(3.0).fill(p.text)),
+        Some(crate::TabStatus::Unread) if !r.active => Some(status_dot(p, Dot::Unread, DOT)),
+        Some(crate::TabStatus::Failed) if !r.active => Some(status_dot(p, Dot::Failed, DOT)),
         _ => None,
     };
     let start = 32.0 + 14.0 * r.depth as f32;
@@ -304,12 +306,7 @@ pub(super) fn recent_tab_row(
         r = r.child(lead).child(title_el);
     }
     if !editing && let Some(st) = row_data.mark {
-        let glyph = match st {
-            TabItemStatus::Busy => session_view::style::tab_busy_glyph(crate::palette::kit(p), 14.0),
-            TabItemStatus::Attention => el().size(7.0, 7.0).radius(3.5).fill(p.warning),
-            TabItemStatus::Failed => el().size(7.0, 7.0).radius(3.5).fill(p.danger),
-            TabItemStatus::Unread => el().size(7.0, 7.0).radius(3.5).fill(p.bg_accent),
-        };
+        let glyph = super::sections::status_mark(p, st);
         r = r.child(row().key("status").pin(None, Some((h - 20.0) * 0.5), Some(4.0), None).size(20.0, 20.0).center().a11y_hidden().child(glyph));
     }
     if !editing {

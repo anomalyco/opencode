@@ -537,15 +537,18 @@ pub fn new_group(s: &mut App, r: PinRef) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HiddenMark {
     Attention,
+    Failed,
     Unread,
 }
 
-/// What a collapsed pin group's hidden sessions need (`hiddenMark`, `pinned-area.tsx`).
+/// What a collapsed pin group's hidden sessions need (`hiddenMark`, `pinned-area.tsx`): the most
+/// urgent of them, Attention over Failed over Unread. The current session and muted ones' unread
+/// or failed runs don't count.
 pub fn hidden_mark(s: &App, group: &PinGroup) -> Option<HiddenMark> {
     if !state(s).doc.collapsed.get(&group.id).copied().unwrap_or(false) {
         return None;
     }
-    let mut unread = false;
+    let (mut failed, mut unread) = (false, false);
     for r in &group.sessions {
         if is_current(s, r) {
             continue;
@@ -554,11 +557,16 @@ pub fn hidden_mark(s: &App, group: &PinGroup) -> Option<HiddenMark> {
         let status = status_of(s, r);
         match status {
             Some(crate::TabStatus::Attention) => return Some(HiddenMark::Attention),
-            Some(crate::TabStatus::Unread | crate::TabStatus::Failed) if !muted => unread = true,
+            Some(crate::TabStatus::Failed) if !muted => failed = true,
+            Some(crate::TabStatus::Unread) if !muted => unread = true,
             _ => {}
         }
     }
-    unread.then_some(HiddenMark::Unread)
+    if failed {
+        Some(HiddenMark::Failed)
+    } else {
+        unread.then_some(HiddenMark::Unread)
+    }
 }
 
 pub fn status_of(s: &App, r: &PinRef) -> Option<crate::TabStatus> {

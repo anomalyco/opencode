@@ -401,8 +401,8 @@ fn group_header(s: &App, p: &Pal, group_key: &str, g: &GroupHeader) -> El {
             btn = btn.child(text(n.to_string()).font(UI_SMALL).color(p.faint));
         }
         if let Some(m) = mark {
-            let dot_color = if m == RecentStatus::Attention { p.warning } else { p.accent };
-            btn = btn.child(el().key("group-dot").size(6.0, 6.0).radius(3.0).fill(dot_color).a11y_hidden());
+            let dot = if m == RecentStatus::Attention { session_view::style::Dot::Attention } else { session_view::style::Dot::Unread };
+            btn = btn.child(el().key("group-dot").child(session_view::style::status_dot(p, dot, session_view::style::DOT)));
         }
         // Under Consolidated the chevron shows with the pointer over the header or the keyboard's
         // focus on the header's button, on a 150 ms fade (`recent-sessions.tsx:1222-1225`,

@@ -492,12 +492,13 @@ fn card(s: &App, p: &Pal, e: &Entry<'_>, in_shelf: bool, group: Group, card_epoc
         InboxStatus::Ready => {}
         InboxStatus::Working => end = end.child(activity_ring(p)),
         status => {
-            let fill = match status {
-                InboxStatus::Approval | InboxStatus::Input => p.warning,
-                InboxStatus::Failed => p.danger,
-                _ => p.bg_accent,
+            use session_view::style::{DOT, Dot, status_dot};
+            let dot = match status {
+                InboxStatus::Approval | InboxStatus::Input => Dot::Attention,
+                InboxStatus::Failed => Dot::Failed,
+                _ => Dot::Unread,
             };
-            end = end.child(el().key("dot").size(7.0, 7.0).radius(3.5).fill(fill));
+            end = end.child(el().key("dot").child(status_dot(p, dot, DOT)));
         }
     }
     let key = e.key();
