@@ -225,17 +225,19 @@ const layer = Layer.effect(
       ]
     })
 
+    const hookEvent = (name: string, info: Tool.Info | undefined, input: unknown, context: Call) => ({
+      tool: name,
+      ...(info === undefined ? {} : { info }),
+      codemode: context.codemode === true,
+      sessionID: context.sessionID,
+      agent: context.agent,
+      messageID: context.messageID,
+      id: context.id,
+      input,
+    })
+
     const beforeExecute = (name: string, info: Tool.Info | undefined, input: unknown, context: Call) =>
-      hooks.trigger("tool", "execute.before", {
-        tool: name,
-        ...(info === undefined ? {} : { info }),
-        codemode: context.codemode === true,
-        sessionID: context.sessionID,
-        agent: context.agent,
-        messageID: context.messageID,
-        id: context.id,
-        input,
-      })
+      hooks.trigger("tool", "execute.before", hookEvent(name, info, input, context))
 
     // Reports a failed call through the plugin after hook, giving it the same normalized error a direct call gets.
     const fail = Effect.fnUntraced(function* (
@@ -246,14 +248,7 @@ const layer = Layer.effect(
       failure: Tool.Error,
     ): Effect.fn.Return<never, Tool.Error> {
       const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
-        tool: name,
-        info: tool,
-        codemode: context.codemode === true,
-        sessionID: context.sessionID,
-        agent: context.agent,
-        messageID: context.messageID,
-        id: context.id,
-        input,
+        ...hookEvent(name, tool, input, context),
         status: "error",
         error: failure,
       }
@@ -270,19 +265,9 @@ const layer = Layer.effect(
       context: Call,
       execution: Result.Result<NormalizedResult, Tool.Error>,
     ) {
-      const base = {
-        tool: name,
-        info: tool,
-        codemode: context.codemode === true,
-        sessionID: context.sessionID,
-        agent: context.agent,
-        messageID: context.messageID,
-        id: context.id,
-        input,
-      }
       if (Result.isFailure(execution)) return yield* fail(tool, name, input, context, execution.failure)
       const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
-        ...base,
+        ...hookEvent(name, tool, input, context),
         status: "completed",
         result: {
           ...(execution.success.output === undefined ? {} : { output: execution.success.output }),
