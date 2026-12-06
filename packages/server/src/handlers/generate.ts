@@ -11,7 +11,13 @@ import {
   ServiceUnavailableError,
   UnsupportedModelError,
 } from "@opencode/protocol/errors"
-import type { DecisionRequest, VideoID, ImageRequest, VideoRequest } from "@opencode/schema/generate"
+import type {
+  DecisionRequest,
+  VideoID,
+  ImageRequest,
+  TranscriptionRequest,
+  VideoRequest,
+} from "@opencode/schema/generate"
 import { Global } from "@opencode/util/global"
 import { Model } from "@opencode/schema/model"
 import { Effect } from "effect"
@@ -55,6 +61,14 @@ export const GenerateHandler = HttpApiBuilder.group(Api, "server.generate", (han
       Effect.provide(services),
       locationErrors,
     )
+    const transcription = Effect.fn("server.generate.transcription")(
+      function* (request: { readonly payload: TranscriptionRequest }) {
+        const generate = yield* Generate.Service
+        return { data: yield* generate.transcription(request.payload).pipe(Effect.mapError(generateError)) }
+      },
+      Effect.provide(services),
+      locationErrors,
+    )
     const videoCreate = Effect.fn("server.generate.video.create")(
       function* (request: { readonly payload: VideoRequest }) {
         return {
@@ -79,6 +93,7 @@ export const GenerateHandler = HttpApiBuilder.group(Api, "server.generate", (han
       .handle("generate.textLegacy", text)
       .handle("generate.image", image)
       .handle("generate.decisions", decisions)
+      .handle("generate.transcription", transcription)
       .handle("generate.video.create", videoCreate)
       .handle("generate.video.get", videoGet)
   }),

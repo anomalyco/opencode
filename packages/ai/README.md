@@ -1445,7 +1445,8 @@ Deepgram and ElevenLabs answer inline, and AssemblyAI is queued. `ai.transcripti
 work on all of them, polling queued routes like images and video. `ai.transcription.start`, `status`, `result` and `cancel`
 address a queued job by the provider's job ID, like video, and fail with `UnsupportedOperation` elsewhere; `cancel`
 also fails with it on AssemblyAI, which has no cancel endpoint. Models come from the transcription APIs of the `OpenAI`, `Google`,
-`Deepgram`, `ElevenLabs`, and `AssemblyAI` facades. Common fields (`language`, `prompt`,
+`Deepgram`, `ElevenLabs`, and `AssemblyAI` facades, and `openaiCompatible({ baseURL }).transcription(...)` (package path
+`@opencode/ai/providers/openai-compatible/transcriptions`) for any other host of OpenAI's `/audio/transcriptions` API. Common fields (`language`, `prompt`,
 `timestamps: "none" | "segment" | "word"`, `diarize`, `speakers`) lower natively or fail with a typed `AIError` before
 any network call; a route may return more than asked.
 
