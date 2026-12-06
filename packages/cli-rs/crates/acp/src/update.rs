@@ -42,6 +42,7 @@ pub enum Kind<'a> {
         compaction_id: String,
         content: Content<'a>,
     },
+    SubagentUpdate(SubagentUpdate),
     /// A replayed update built as JSON, with its own `sessionUpdate`.
     #[serde(untagged)]
     Json(Value),
@@ -172,4 +173,25 @@ pub struct Diff {
     pub path: String,
     pub old_text: Option<String>,
     pub new_text: String,
+}
+
+/// A `subagent_update` (the "Subagent Sessions" RFD): a child session announced on its immediate parent's stream.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentUpdate {
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub state: SubagentState,
+}
+
+/// The child's state snapshot: `running`, or `idle` with the stop reason of its ended work.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentState {
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Value>,
 }

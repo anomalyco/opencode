@@ -2,8 +2,8 @@ use opencode_acp::translate::{self, Event, Output, StartKind, Terminal, TurnCont
 use serde_json::{Value, json};
 
 use crate::wire::{
-    assert_matches, background_shell, child_created, delivered, durable_event, failed, shell_notice, step_ended,
-    succeeded, text_delta, tool_called, tool_failed, tool_progress, tool_started, tool_succeeded, usage,
+    assert_matches, background_shell, child_created, delivered, durable_event, failed, interrupted, shell_notice,
+    step_ended, succeeded, text_delta, tool_called, tool_failed, tool_progress, tool_started, tool_succeeded, usage,
 };
 
 const ROOT: &str = "ses_root";
@@ -14,6 +14,7 @@ fn ctx(child_updates: bool) -> TurnContext {
         cwd: "/workspace".to_owned(),
         start: Some(TurnStart { kind: StartKind::Input, id: "msg_input".to_owned() }),
         child_updates,
+        subagents: false,
         compaction: false,
     }
 }
@@ -28,11 +29,18 @@ struct Run {
     state: TurnState,
     updates: Vec<Value>,
     children: Vec<Value>,
+    subagents: Vec<Value>,
     terminal: Option<Terminal>,
 }
 
 fn run(events: &[Value], ctx: &TurnContext) -> Run {
-    let mut result = Run { state: TurnState::default(), updates: Vec::new(), children: Vec::new(), terminal: None };
+    let mut result = Run {
+        state: TurnState::default(),
+        updates: Vec::new(),
+        children: Vec::new(),
+        subagents: Vec::new(),
+        terminal: None,
+    };
     for (index, event) in events.iter().enumerate() {
         let mut event = event.clone();
         event["id"] = json!(format!("evt_{}", index + 1));
@@ -41,6 +49,9 @@ fn run(events: &[Value], ctx: &TurnContext) -> Run {
         for output in folded.outputs {
             match output {
                 Output::SessionUpdate { update, .. } => result.updates.push(json!(update)),
+                Output::SubagentUpdate { session, update } => {
+                    result.subagents.push(json!({ "sessionId": session, "update": update }));
+                }
                 Output::ChildUpdate { update, .. } => result.children.push(json!(update)),
                 _ => {}
             }
@@ -732,6 +743,7 @@ fn replay_rows() {
     for (name, compaction, messages, expected) in rows {
         let capabilities = opencode_acp::capabilities::Capabilities {
             child_session_updates: false,
+            subagents: false,
             form_elicitation: false,
             compaction,
         };
@@ -744,4 +756,76 @@ fn replay_rows() {
         );
         assert!(crate::wire::matches(&actual, &expected), "{name}\n  actual:   {actual}\n  expected: {expected}");
     }
+}
+
+// #67598: the standard `subagents` capability maps each child lifecycle status onto a `subagent_update` for its
+// immediate parent, with the terminal statuses carrying the RFD's idle stop reasons.
+#[test]
+fn reports_child_lifecycle_as_standard_subagent_updates() {
+    let mut standard = ctx(false);
+    standard.subagents = true;
+
+    let announce = run(
+        &live(vec![
+            child_created("ses_child", ROOT, "Explore"),
+            durable_event("session.execution.started", json!({ "sessionID": "ses_child" })),
+        ]),
+        &standard,
+    );
+    assert_matches(
+        &json!(announce.subagents),
+        &json!([
+            { "sessionId": ROOT, "update": { "sessionUpdate": "subagent_update", "sessionId": "ses_child", "title": "Explore", "state": { "state": "running" } } },
+            { "sessionId": ROOT, "update": { "sessionUpdate": "subagent_update", "sessionId": "ses_child", "title": "Explore", "state": { "state": "running" } } },
+        ]),
+    );
+
+    let interrupted_run =
+        run(&live(vec![child_created("ses_child", ROOT, "Explore"), interrupted("ses_child")]), &standard);
+    assert_matches(
+        &json!(interrupted_run.subagents),
+        &json!([
+            { "sessionId": ROOT, "update": { "sessionUpdate": "subagent_update", "sessionId": "ses_child", "title": "Explore", "state": { "state": "running" } } },
+            { "sessionId": ROOT, "update": { "sessionUpdate": "subagent_update", "sessionId": "ses_child", "title": "Explore", "state": { "state": "idle", "stopReason": "cancelled" } } },
+        ]),
+    );
+
+    let failed_run = run(
+        &live(vec![
+            child_created("ses_child", ROOT, "Explore"),
+            failed("ses_child", json!({ "type": "tool.error", "message": "boom" })),
+        ]),
+        &standard,
+    );
+    assert_matches(
+        &json!(failed_run.subagents),
+        &json!([
+            { "sessionId": ROOT, "update": { "sessionUpdate": "subagent_update", "sessionId": "ses_child", "title": "Explore", "state": { "state": "running" } } },
+            { "sessionId": ROOT, "update": { "sessionUpdate": "subagent_update", "sessionId": "ses_child", "title": "Explore", "state": { "state": "idle", "stopReason": "error", "error": { "type": "tool.error", "message": "boom" } } } },
+        ]),
+    );
+
+    // A child without a title announces without one, and a grandchild announces on its intermediate parent.
+    let nested = run(
+        &live(vec![child_created("ses_child", ROOT, ""), child_created("ses_grandchild", "ses_child", "Deeper")]),
+        &standard,
+    );
+    assert!(nested.subagents[0]["update"].get("title").is_none());
+    assert_matches(
+        &json!(nested.subagents[1]),
+        &json!({ "sessionId": "ses_child", "update": { "sessionUpdate": "subagent_update", "sessionId": "ses_grandchild", "title": "Deeper", "state": { "state": "running" } } }),
+    );
+
+    // Without either capability nothing is reported; with both, a client receives both forms of the same status.
+    let plain = run(&live(vec![child_created("ses_child", ROOT, "Explore")]), &ctx(false));
+    assert!(plain.subagents.is_empty());
+    assert!(plain.children.is_empty());
+    let mut both = ctx(true);
+    both.subagents = true;
+    let both_run = run(&live(vec![child_created("ses_child", ROOT, "Explore")]), &both);
+    assert_eq!(both_run.subagents.len(), 1);
+    assert_matches(
+        &json!(both_run.children),
+        &json!([{ "childSessionId": "ses_child", "depth": 1, "type": "status", "status": "created" }]),
+    );
 }
