@@ -952,6 +952,7 @@ export const protocol = Protocol.make({
   id: ADAPTER,
   sanitizer: "gemini",
   body: { from: fromRequest },
+  nativeKeys: Object.keys(Options.fields),
   toolUpdates,
   stream: {
     event: Schema.Union([Schema.instanceOf(NextRequest), Schema.toType(Event), WireEvent]),

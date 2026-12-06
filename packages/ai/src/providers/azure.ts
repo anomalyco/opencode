@@ -10,7 +10,7 @@ import { Auth } from "../route/auth.js"
 import { Endpoint } from "../route/endpoint.js"
 import { mergeRequestOptions, ProviderConfigurationError, ProviderID } from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
-import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
+import { openAIChatDefaultOptions, openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
 const RESPONSES_WEBSOCKET_ROTATE_AFTER_MS = 55 * 60 * 1000
 
@@ -102,7 +102,7 @@ export const azure = ({
         }),
         OpenAIChat.api.with<OpenAINativeOptionsInput>({
           ...openai,
-          options,
+          options: (modelID) => ({ native: openAIChatDefaultOptions(modelID) }),
           capabilities: { cache: { affinity: true } },
         }),
         AnthropicMessages.api.with<AnthropicMessages.NativeOptionsInput>({

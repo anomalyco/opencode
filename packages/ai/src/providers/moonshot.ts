@@ -36,6 +36,7 @@ export type ChatOptionsInput = typeof ChatOptions.Encoded
 
 const chatProtocol = Protocol.make({
   id: "moonshot-chat",
+  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(ChatOptions.fields)],
   body: {
     from: Effect.fn("Moonshot.chatFromRequest")(function* (request: LLMRequest) {
       const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})

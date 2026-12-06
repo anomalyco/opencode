@@ -103,6 +103,7 @@ const gemini = {
   ...Gemini.api,
   protocol: {
     ...Gemini.protocol,
+    nativeKeys: [...Gemini.nativeKeys, "labels"],
     body: {
       ...Gemini.protocol.body,
       from: Effect.fn("GoogleVertex.fromRequest")(function* (request: LLMRequest) {
@@ -135,6 +136,7 @@ const messages = {
   ...AnthropicMessages.api,
   protocol: Protocol.make({
     id: AnthropicMessages.protocol.id,
+    nativeKeys: AnthropicMessages.nativeKeys,
     body: {
       from: (request) =>
         AnthropicMessages.protocol.body
@@ -157,6 +159,7 @@ const mistral = {
   ...MistralChat.api,
   protocol: Protocol.make({
     id: MistralChat.protocol.id,
+    nativeKeys: MistralChat.nativeKeys,
     body: {
       from: (request) =>
         MistralChat.protocol.body.from(request).pipe(Effect.map((body) => Struct.omit(body, ["prompt_cache_key"]))),

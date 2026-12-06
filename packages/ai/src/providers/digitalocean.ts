@@ -11,6 +11,7 @@ import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open
 
 const protocol = Protocol.make({
   id: "digitalocean-chat",
+  nativeKeys: OpenAIChat.nativeKeys,
   body: {
     from: (request) => OpenAIChat.fromRequest(request, { cacheControl: cacheControl() }),
   },

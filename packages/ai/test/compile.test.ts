@@ -225,6 +225,39 @@ describe("request option precedence", () => {
     ),
   )
 
+  it.effect("sends unknown native options as written, and a mapped field wins a collision", () =>
+    Effect.forEach(
+      [
+        [AnthropicMessages, { future: 1 }, { future: 1 }],
+        [BedrockConverse, { future: 1 }, { additionalModelRequestFields: { future: 1 } }],
+        [CohereChat, { future: 1 }, { future: 1 }],
+        [Gemini, { future: 1 }, { future: 1 }],
+        [GoogleInteractions, { future: 1 }, { future: 1 }],
+        [MistralChat, { future: 1 }, { future: 1 }],
+        [OpenAIChat, { future: 1 }, { future: 1 }],
+        [OpenResponses, { future: 1 }, { future: 1 }],
+        [OpenAIResponses, { future: 1 }, { future: 1 }],
+        [OpenAIChat, { reasoningEffort: "high", reasoning_effort: "low" }, { reasoning_effort: "high" }],
+      ] as const,
+      ([protocol, native, expected]) =>
+        Effect.gen(function* () {
+          const prepared = yield* compileRequest(
+            ai.request({
+              model: LanguageModel.make({
+                id: "test-model",
+                provider: "custom",
+                api: protocol.api.with({ baseURL: "https://example.invalid/v1", auth: Auth.bearer("unused") }),
+              }),
+              prompt: "Hi",
+              native,
+            }),
+          )
+          expect(prepared.body).toMatchObject(expected)
+        }),
+      { discard: true },
+    ),
+  )
+
   it.effect("flattens a forced choice only when it names a namespaced tool", () =>
     Effect.gen(function* () {
       const choose = (name: string) =>

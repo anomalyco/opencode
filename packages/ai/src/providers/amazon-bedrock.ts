@@ -8,7 +8,7 @@ import { claudeVersion } from "../protocols/utils/claude-model.js"
 import { Provider } from "../provider.js"
 import { ProviderConfigurationError, ProviderID, mergeRequestOptions, type RequestOptions } from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
-import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
+import { openAIChatDefaultOptions, openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
 export type { Credentials as BedrockCredentials } from "../protocols/utils/bedrock-auth.js"
 export type OpenAIOptionsInput = OpenAINativeOptionsInput
@@ -109,7 +109,7 @@ export const amazonBedrock = (
           baseURL: mantleURL("/v1"),
           auth: mantle,
           metadataKey: "mantle",
-          options: openai,
+          options: (modelID) => mergeRequestOptions(sampling, { native: openAIChatDefaultOptions(modelID) }),
         }),
         mantleMessages.with<AnthropicMessages.NativeOptionsInput>({
           baseURL: mantleURL("/anthropic/v1"),

@@ -54,3 +54,9 @@ export const gpt5DefaultOptions = (modelID: string): NativeOptions | undefined =
 
 export const openAIDefaultOptions = (modelID: string): NativeOptions | undefined =>
   mergeNativeOptions(openAINativeOptions({ store: false }), gpt5DefaultOptions(modelID))
+
+/** The defaults Chat Completions maps: it has no reasoning summary or include, which would be sent as written. */
+export const openAIChatDefaultOptions = (modelID: string): NativeOptions => {
+  const { reasoningSummary: _, include: __, ...native } = openAIDefaultOptions(modelID) ?? {}
+  return native
+}
