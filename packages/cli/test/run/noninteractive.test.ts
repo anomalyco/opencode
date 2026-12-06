@@ -270,6 +270,9 @@ async function run(input: {
   active?: () => SessionActiveOutput
   terminalDelay?: number
   signal?: AbortSignal
+  model?: { providerID: string; id: string }
+  modelList?: (signal?: AbortSignal) => Promise<{ data: Array<{ providerID: string; id: string; modelID?: string }> }>
+  modelWait?: { timeoutMs?: number; pollMs?: number }
 }) {
   const sdk = OpenCode.make({ baseUrl: "https://opencode.test" })
   const values: V2Event[] = [{ id: "evt_connected", type: "server.connected", data: {} }]
@@ -324,6 +327,10 @@ async function run(input: {
       cursor: {},
     }),
   )
+  spyOn(sdk.session, "switchModel").mockImplementation(() => ok(undefined) as never)
+  if (input.modelList) {
+    spyOn(sdk.model, "list").mockImplementation((_, options) => input.modelList!(options?.signal) as never)
+  }
   spyOn(sdk.session, "prompt").mockImplementation((request) => {
     const messageID = request.id ?? "msg_prompt"
     promptID = messageID
@@ -343,6 +350,8 @@ async function run(input: {
     auto: input.auto ?? false,
     standalone: input.standalone ?? false,
     signal: input.signal ?? new AbortController().signal,
+    model: input.model,
+    modelWait: input.modelWait,
     renderTool: input.renderTool ?? (() => Promise.resolve()),
     renderToolError: input.renderToolError ?? (() => Promise.resolve()),
   })
@@ -933,5 +942,46 @@ describe("runNonInteractivePrompt", () => {
     expect(sdk.permission.reply).toHaveBeenCalledWith(
       expect.objectContaining({ sessionID: "ses_1", requestID: "per_req", decision: "reject" }),
     )
+  })
+
+  test("waits for an explicitly requested model to appear before switching and prompting", async () => {
+    let calls = 0
+    const order: string[] = []
+    const sdk = await run({
+      model: { providerID: "antigravity", id: "gemini-high" },
+      modelWait: { timeoutMs: 500, pollMs: 5 },
+      modelList: async () => {
+        calls++
+        order.push(`list:${calls}`)
+        if (calls === 1) throw new Error("catalog temporarily unavailable")
+        return { data: [{ providerID: "antigravity", id: "gemini", modelID: "gemini-high" }] }
+      },
+      turn: (id) => {
+        order.push("prompt")
+        return [prompted(id), settled()]
+      },
+    })
+    expect(calls).toBe(2)
+    expect(sdk.session.switchModel).toHaveBeenCalledWith({
+      sessionID: "ses_1",
+      model: { providerID: "antigravity", id: "gemini-high" },
+    })
+    expect(order).toEqual(["list:1", "list:2", "prompt"])
+  })
+
+  test("bounds a stalled model catalog request without prompting", async () => {
+    let promptCount = 0
+    const waiting = run({
+      model: { providerID: "antigravity", id: "gemini" },
+      modelWait: { timeoutMs: 10 },
+      modelList: (signal) =>
+        new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true })),
+      turn: () => {
+        promptCount++
+        return []
+      },
+    })
+    await expect(waiting).rejects.toThrow("Model antigravity/gemini is unavailable")
+    expect(promptCount).toBe(0)
   })
 })
