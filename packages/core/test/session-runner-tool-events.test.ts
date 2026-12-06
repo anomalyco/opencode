@@ -693,3 +693,17 @@ test("content-filter failure explains the refusal when the provider gives a reas
     },
   })
 })
+
+test("isOutputStarted and isProviderFailed track step flags without snapshotting record", async () => {
+  const { publisher } = capture()
+  expect(publisher.isOutputStarted()).toBe(false)
+  expect(publisher.isProviderFailed()).toBe(false)
+
+  await Effect.runPromise(publisher.publish(StreamEvent.textStart({ id: "text" })))
+  expect(publisher.isOutputStarted()).toBe(true)
+  expect(publisher.isProviderFailed()).toBe(false)
+
+  await Effect.runPromise(publisher.publish(StreamEvent.finish({ reason: "content-filter" })))
+  expect(publisher.isOutputStarted()).toBe(true)
+  expect(publisher.isProviderFailed()).toBe(true)
+})
