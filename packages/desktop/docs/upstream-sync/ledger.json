@@ -2,25 +2,25 @@
   "generated_at": "2026-12-06",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "0535cca77f1484015a36bbec9f8b95e362c36bbc",
+  "upstream_head": "7afed493a932f476bf2553974c077aa152fe594a",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "d454b92496",
-  "post_1114_commit_count": 1393,
-  "post_1114_in_ledger": 471,
-  "post_1114_skipped": 922,
+  "rune_desktop_head": "3abddc3145",
+  "post_1114_commit_count": 1398,
+  "post_1114_in_ledger": 472,
+  "post_1114_skipped": 926,
   "post_1114_skipped_breakdown": {
     "test-only": 64,
     "ci-bench-deps": 47,
-    "docs-site-data": 135,
+    "docs-site-data": 136,
     "tui-only": 48,
-    "cli-acp-only": 60,
-    "server-core-ai-codemode-internal": 568
+    "cli-acp-only": 61,
+    "server-core-ai-codemode-internal": 570
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 492,
+  "total_ledger_rows": 493,
   "status_counts": {
-    "have it": 365,
+    "have it": 366,
     "not applicable": 125,
     "differs on purpose": 1,
     "partly": 1,
@@ -12896,6 +12896,44 @@
         "apps/desktop/src/surfaces/automations/detail.rs"
       ],
       "status_evidence": "PR #2520 (dev d454b92496) parses running on AutomationInfo, adds source::is_running + 1s open fast-polling when any row is running, swaps list row icon/dot and inspector header/Run now button to Loader spinners + ButtonVariant::Loading, and adds automations.{action,status}.running to official/en.json.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-472",
+      "window": "post-1120",
+      "pr": 68593,
+      "sha": "7afed493a9",
+      "title": "feat(app): contextual + dropdown and clean 4-card empty side panel",
+      "merged": "2026-12-06",
+      "packages": [
+        "app",
+        "gui-plugins"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/plugin/new-tab-machine.ts",
+        "packages/app/src/runtime/plugin/panels.tsx",
+        "packages/app/src/runtime/plugin/side-region.tsx",
+        "packages/app/src/session/commands/use-session-commands.tsx",
+        "packages/gui-plugins/src/browser/renderer.tsx"
+      ],
+      "summary": "Replaces the auto-opened New tab page with a contextual + dropdown menu (also triggered via Mod+T) and a clean 4-card empty side panel, moves Browser to a session.panel launcher at order 15, and keeps Mod+T inside browser tabs opening a new browser tab.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "features/panels/src/state/mod.rs",
+        "features/panels/src/state/actions.rs",
+        "features/panels/src/menus.rs",
+        "features/panels/src/keys.rs",
+        "features/panels/src/view/pane.rs",
+        "features/panels/src/view/strip.rs",
+        "plugins/browser/init.js",
+        "apps/desktop/src/plugin_host/bridge/commands.rs",
+        "apps/desktop/src/shell/panels.rs",
+        "apps/desktop/src/stories/shell/side.rs"
+      ],
+      "status_evidence": "PR #2540 (dev 2089da6605) ports the contextual + dropdown menu with keyboard nav and Mod+T trigger, clean 4-card empty side panel without synthetic New tab auto-open, Browser session.panel launcher, and browser-scoped Mod+T.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
