@@ -2,6 +2,7 @@ export * as McpTarget from "./target.js"
 
 import type { Mcp } from "@opencode/schema/mcp"
 import { Result } from "effect"
+import { FileAccess } from "../file-access.js"
 import { McpError } from "./errors.js"
 
 export interface Local {
@@ -48,6 +49,14 @@ export const remote = (
 }
 
 const invalid = (server: string, message: string) => Result.fail(new McpError.InvalidConfigError({ server, message }))
+
+/**
+ * Resolves a local server's configured `cwd` against the workspace directory, expanding `~` to the
+ * opencode host's home. Environments do not expose their own home, so a workspace-backed location
+ * gets the host's home too.
+ */
+export const resolveCwd = (directory: string, cwd: string | undefined) =>
+  cwd ? FileAccess.resolvePath(directory, cwd) : directory
 
 /** Keeps each variant's config paired with its type. */
 export const withProtocol = (target: Target, protocol: Mcp.Protocol): Target =>
