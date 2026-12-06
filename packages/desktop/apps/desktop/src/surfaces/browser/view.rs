@@ -156,10 +156,10 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
                 .min_h(0.0)
                 .w_full()
                 .on_layout_tx(|app: &mut App, [_, _, w, h], tx| {
-                    app.workspace_panes.browser.overlay.set_pane_size(w, h);
-                    app.workspace_panes.browser.host.set_pane_size(w, h);
-                    if matches!(app.workspace_panes.browser.overlay.state, super::comment::Overlay::Idle)
-                        && app.workspace_panes.browser.host.popup_tab_id().is_none()
+                    set_browser_pane_size(app, w, h);
+                    let browser = rune::Tracked::untracked(&app.workspace_panes.browser);
+                    if matches!(browser.overlay.state, super::comment::Overlay::Idle)
+                        && browser.host.popup_tab_id().is_none()
                     {
                         tx.live_only();
                     }
@@ -178,6 +178,38 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
                 .child(page_stack)
         }
     })
+}
+
+/// Updates `overlay` via `Tracked::untracked` (`Cell`) and skips `DerefMut` on `Tracked<BrowserPane>`
+/// when the finite positive pane size is unchanged for this `(Tracked::id, host_ptr)`.
+fn set_browser_pane_size(app: &mut App, w: f32, h: f32) {
+    const CAP: usize = 32;
+    thread_local! {
+        static LAST: std::cell::RefCell<Vec<((u64, usize), (u32, u32))>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let key = {
+        let b = rune::Tracked::untracked(&app.workspace_panes.browser);
+        b.overlay.set_pane_size(w, h);
+        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        (u64::from(rune::Tracked::id(&app.workspace_panes.browser)), std::ptr::from_ref(&b.host) as usize)
+    };
+    let bits = (w.to_bits(), h.to_bits());
+    if LAST.with_borrow(|entries| entries.iter().any(|(k, v)| *k == key && *v == bits)) {
+        return;
+    }
+    app.workspace_panes.browser.host.set_pane_size(w, h);
+    LAST.with_borrow_mut(|entries| {
+        if let Some((_, v)) = entries.iter_mut().find(|(k, _)| *k == key) {
+            *v = bits;
+        } else {
+            if entries.len() >= CAP {
+                entries.remove(0);
+            }
+            entries.push((key, bits));
+        }
+    });
 }
 
 /// What failed, why, and what to do, in the app's language.

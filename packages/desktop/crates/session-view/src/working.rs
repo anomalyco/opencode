@@ -84,6 +84,18 @@ pub struct Working {
     /// Monotonic counter incremented whenever the active session's `Working` state transitions
     /// (`sync`, `relabel`, `on_growth_settled`).
     transitions: u64,
+    /// Non-invalidating cache of the active turn's `(run_key, reply_id)`, keyed by
+    /// `(transcript_source_id, session, transcript_version, revert)`.
+    turn_cache: std::cell::RefCell<Option<TurnInfoCache>>,
+}
+
+type TurnInfo = (String, Option<String>);
+struct TurnInfoCache {
+    source_id: u64,
+    session: String,
+    version: u64,
+    revert: Option<String>,
+    info: Option<TurnInfo>,
 }
 
 /// How long "Waiting for shell" or Thinking holds once the run drops back to plain Working:
@@ -110,21 +122,26 @@ struct HoldSeen<'a> {
     now: f64,
 }
 
+enum HoldNext<'a> { Keep, Steady, Start(&'a str, &'static str, f64) }
+
 /// The hold after `seen`, and the words the line shows: a drop from Waiting for shell back to
 /// Working holds the old words for [`HOLD`], so shells back to back read as one steady state
 /// rather than flashing Working between them. Thinking has its own live row, so it never holds
 /// in the status lane.
-fn hold_step(hold: &Hold, seen: HoldSeen) -> (Hold, Option<&'static str>) {
+fn hold_step<'a>(hold: &Hold, seen: HoldSeen<'a>) -> (HoldNext<'a>, Option<&'static str>) {
+    let Some((id, now)) = seen.raw else {
+        return (if matches!(hold, Hold::Steady) { HoldNext::Keep } else { HoldNext::Steady }, None);
+    };
     let working = opencode_i18n::t!("session.timeline.status.working");
     let held = [opencode_i18n::t!("session.timeline.status.waitingShell")];
-    match (hold, seen.raw) {
-        (_, None) => (Hold::Steady, None),
-        (Hold::Holding { session, words, until }, Some((id, now))) if session == id && now == working && seen.now < *until => (hold.clone(), Some(*words)),
-        (Hold::Steady, Some((id, now))) if now == working && seen.shown.is_some_and(|(at, was)| at == id && held.contains(&was)) => {
+    match hold {
+        Hold::Holding { session, words, until } if session == id && now == working && seen.now < *until => (HoldNext::Keep, Some(*words)),
+        Hold::Steady if now == working && seen.shown.is_some_and(|(at, was)| at == id && held.contains(&was)) => {
             let words = seen.shown.map_or(working, |(_, was)| was);
-            (Hold::Holding { session: id.to_owned(), words, until: seen.now + HOLD }, Some(words))
+            (HoldNext::Start(id, words, seen.now + HOLD), Some(words))
         }
-        (_, Some((_, now))) => (Hold::Steady, Some(now)),
+        Hold::Steady => (HoldNext::Keep, Some(now)),
+        Hold::Holding { .. } => (HoldNext::Steady, Some(now)),
     }
 }
 
@@ -294,8 +311,8 @@ pub fn on_growth_settled<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) {
     }
 }
 
-/// Active turn's `(run_key, reply_id, has_prose)` for synchronizing `Handoff` in `working::sync`.
-fn active_turn_info<S: TimelineHost>(s: &S, session: &str) -> Option<(String, Option<String>, bool)> {
+/// Active turn's `(run_key, reply_id)` for synchronizing `Handoff` in `working::sync`.
+fn active_turn_info<S: TimelineHost>(s: &S, session: &str) -> Option<TurnInfo> {
     let revert = s.session_revert(session);
     s.with_transcript(session, |t| {
         let vis = &t.messages[..t.visible_len(revert)];
@@ -314,10 +331,121 @@ fn active_turn_info<S: TimelineHost>(s: &S, session: &str) -> Option<(String, Op
             }
             _ => None,
         });
-        let has_prose = reply_id.is_some();
-        Some((run_key, reply_id, has_prose))
+        Some((run_key, reply_id))
     })
     .flatten()
+}
+
+/// Reads `active_turn_info` from `Working::turn_cache` when `(source_id, session, version, revert)`
+/// matches, avoiding per-frame O(turn) scans and `String` clones. Unversioned hosts scan directly.
+fn read_turn_info<S: TimelineHost, R>(s: &S, session: &str, f: impl FnOnce(Option<(&str, Option<&str>)>) -> R) -> R {
+    let (source_id, revert) = (s.transcript_source_id(), s.session_revert(session));
+    if let Some(version) = s.transcript_version(session) {
+        let cache = &s.working_state().turn_cache;
+        let hit = cache.borrow().as_ref().is_some_and(|c| {
+            c.source_id == source_id && c.version == version && c.session == session && c.revert.as_deref() == revert
+        });
+        if !hit {
+            let info = active_turn_info(s, session);
+            *cache.borrow_mut() = Some(TurnInfoCache { source_id, session: session.to_owned(), version, revert: revert.map(str::to_owned), info });
+        }
+        let guard = cache.borrow();
+        return f(guard.as_ref().and_then(|c| c.info.as_ref()).map(|(rk, r)| (rk.as_str(), r.as_deref())));
+    }
+    let info = active_turn_info(s, session);
+    f(info.as_ref().map(|(rk, r)| (rk.as_str(), r.as_deref())))
+}
+
+enum HandoffNext<'a> { Keep, Idle, Active(&'a str, &'a str, bool), Settling(&'a str, &'a str, f64), Settled(&'a str, &'a str) }
+
+struct SyncUpdate {
+    active_sid: Option<String>,
+    active_has_prose: bool,
+    hold: Option<Hold>,
+    handoff: Option<Handoff>,
+    shown: Option<Option<(String, &'static str)>>,
+    relabel: Option<Relabel>,
+    live_activity: Option<LiveActivity>,
+}
+
+fn eval_sync<S: TimelineHost>(
+    s: &S,
+    clock: f64,
+    active_sid: Option<&str>,
+    active_live: bool,
+    turn_info: Option<(&str, Option<&str>)>,
+) -> Option<SyncUpdate> {
+    let w = s.working_state();
+    let active_draining = active_sid.zip(turn_info.and_then(|(_, r)| r)).is_some_and(|(id, mid)| s.line_hold().is_draining(id, mid));
+    let active_has_prose = turn_info.is_some_and(|(_, r)| r.is_some());
+    let active_run = active_sid.filter(|_| active_live).map(|id| (id, s.run_state(id)));
+    let raw = active_run.and_then(|(id, run)| {
+        let separate = s.timeline_detail().placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
+        // Where Thinking stands apart, `Block::Thought { live: true }` stands in for the status lane.
+        (!(separate && run.activity() == Some(LiveActivity::Thinking))).then(|| (id, words_of(s, run)))
+    });
+    let (mut hold_next, mut held) = hold_step(&w.hold, HoldSeen { raw, shown: w.shown.as_ref().map(|(id, x)| (id.as_str(), *x)), now: clock });
+    // Clear "Waiting for shell" hold immediately once prose streams or the run stops.
+    let holding = matches!(hold_next, HoldNext::Start(..)) || (matches!(hold_next, HoldNext::Keep) && matches!(w.hold, Hold::Holding { .. }));
+    if active_has_prose && holding && raw.is_some_and(|(_, x)| x == opencode_i18n::t!("session.timeline.status.working")) {
+        hold_next = if matches!(w.hold, Hold::Steady) { HoldNext::Keep } else { HoldNext::Steady };
+        held = raw.map(|(_, x)| x);
+    }
+    let handoff_next = match (&w.handoff, active_sid, turn_info) {
+        (cur, Some(sid), Some((rk, r))) if active_live || active_draining => {
+            if matches!(cur, Handoff::Active { session, run_key, saw_reply } if session == sid && run_key == rk && *saw_reply == r.is_some()) {
+                HandoffNext::Keep
+            } else { HandoffNext::Active(sid, rk, r.is_some()) }
+        }
+        (Handoff::Active { session, run_key, saw_reply }, Some(sid), Some((rk, r))) if session == sid && run_key == rk => {
+            if (*saw_reply || r.is_some()) && s.ends().at_end(sid) && !s.is_session_stopped(sid) && !s.reduced_motion() {
+                HandoffNext::Settling(sid, rk, clock + SETTLE_CAP)
+            } else { HandoffNext::Settled(sid, rk) }
+        }
+        (Handoff::Settling { session, run_key, deadline }, Some(sid), Some((rk, _))) if session == sid && run_key == rk => {
+            if clock >= *deadline || !s.ends().at_end(sid) || s.is_session_stopped(sid) || s.reduced_motion() {
+                HandoffNext::Settled(sid, rk)
+            } else { HandoffNext::Keep }
+        }
+        (Handoff::Settled { session, run_key }, Some(sid), Some((rk, _))) if session == sid && run_key == rk => HandoffNext::Keep,
+        (Handoff::Idle, _, _) => HandoffNext::Keep,
+        _ => HandoffNext::Idle,
+    };
+    let words = raw.zip(held).map(|((id, _), words)| (id, words));
+    let same_words = w.shown.as_ref().map(|(a, x)| (a.as_str(), *x)) == words;
+    let mut quiet = same_words && matches!(hold_next, HoldNext::Keep) && matches!(handoff_next, HandoffNext::Keep)
+        && !w.fades.due(clock) && pass_end(s, w).is_none_or(|end| clock < end) && w.since.keys().all(|id| s.is_session_live(id));
+    if quiet {
+        s.for_each_tracked_session(|id| if quiet { quiet = w.since.contains_key(id) || !s.is_session_live(id); });
+    }
+    if quiet { return None; }
+    // New words on the same run: the pass under way carries on from where it was rather than
+    // the sweep starting afresh (`Relabel::Finishing`), so its light never jumps.
+    let relabel = match (&w.shown, words) {
+        (Some((a, old)), Some((b, new))) if a == b && old != &new => Some(relabeled(s, w, b, old, new, clock)),
+        _ => None,
+    };
+    let hold = match hold_next {
+        HoldNext::Keep => None,
+        HoldNext::Steady => Some(Hold::Steady),
+        HoldNext::Start(session, words, until) => Some(Hold::Holding { session: session.to_owned(), words, until }),
+    };
+    let handoff = match handoff_next {
+        HandoffNext::Keep => None,
+        HandoffNext::Idle => Some(Handoff::Idle),
+        HandoffNext::Active(session, run_key, saw_reply) => Some(Handoff::Active { session: session.to_owned(), run_key: run_key.to_owned(), saw_reply }),
+        HandoffNext::Settling(session, run_key, deadline) => Some(Handoff::Settling { session: session.to_owned(), run_key: run_key.to_owned(), deadline }),
+        HandoffNext::Settled(session, run_key) => Some(Handoff::Settled { session: session.to_owned(), run_key: run_key.to_owned() }),
+    };
+    Some(SyncUpdate {
+        active_sid: active_sid.map(str::to_owned),
+        active_has_prose,
+        hold,
+        handoff,
+        shown: (!same_words).then(|| words.map(|(id, words)| (id.to_owned(), words))),
+        relabel,
+        live_activity: active_run.and_then(|(_, run)| run.activity()),
+    })
 }
 
 /// After the frame's events: starts the clock of each run that began and drops those that
@@ -328,99 +456,39 @@ pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
     // Every poll comes here: with every live session counted, none ended, the active one's
     // words as they were, no finishing pass over and no fade out, nothing below changes, so
     // the state isn't written (a write marks it changed for every view that reads it).
-    let clock = s.clock();
-    s.working_state().poll_clock.set(clock);
-    let active_sid = s.active_session_id().map(str::to_owned);
-    let turn_info = active_sid.as_deref().and_then(|id| active_turn_info(s, id));
-    let active_live = active_sid.as_deref().is_some_and(|id| s.is_session_live(id));
-    let active_draining = active_sid.as_deref().zip(turn_info.as_ref().and_then(|(_, r, _)| r.as_deref()))
-        .is_some_and(|(id, mid)| s.line_hold().is_draining(id, mid));
-    let active_has_prose = turn_info.as_ref().is_some_and(|(_, _, p)| *p);
-    let separate_thinking = s.timeline_detail().placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
-    let raw = s.active_session_id().filter(|id| s.is_session_live(id)).and_then(|id| {
-        let run = s.run_state(id);
-        // Where Thinking stands apart, `Block::Thought { live: true }` stands in for the status lane.
-        (!(separate_thinking && run.activity() == Some(LiveActivity::Thinking))).then(|| (id, words_of(s, run)))
-    });
-    let w = s.working_state();
-    let (mut hold, mut held) = hold_step(&w.hold, HoldSeen { raw, shown: w.shown.as_ref().map(|(id, x)| (id.as_str(), *x)), now: clock });
-    // Clear "Waiting for shell" hold immediately once prose streams or the run stops.
-    if active_has_prose && matches!(hold, Hold::Holding { .. }) && raw.is_some_and(|(_, w)| w == opencode_i18n::t!("session.timeline.status.working")) {
-        hold = Hold::Steady;
-        held = raw.map(|(_, w)| w);
-    }
-    let next_handoff = match (&w.handoff, active_sid.as_deref(), turn_info.as_ref()) {
-        (_, Some(sid), Some((rk, _, has_prose))) if active_live || active_draining => {
-            Handoff::Active { session: sid.to_owned(), run_key: rk.clone(), saw_reply: *has_prose }
-        }
-        (Handoff::Active { session, run_key, saw_reply }, Some(sid), Some((rk, _, has_prose)))
-            if session == sid && run_key == rk =>
-        {
-            let pinned = s.ends().at_end(sid);
-            let stopped = s.is_session_stopped(sid);
-            let reduced = s.reduced_motion();
-            if (*saw_reply || *has_prose) && pinned && !stopped && !reduced {
-                Handoff::Settling { session: sid.to_owned(), run_key: rk.clone(), deadline: clock + SETTLE_CAP }
-            } else {
-                Handoff::Settled { session: sid.to_owned(), run_key: rk.clone() }
-            }
-        }
-        (Handoff::Settling { session, run_key, deadline }, Some(sid), Some((rk, _, _)))
-            if session == sid && run_key == rk =>
-        {
-            if clock >= *deadline || !s.ends().at_end(sid) || s.is_session_stopped(sid) || s.reduced_motion() {
-                Handoff::Settled { session: sid.to_owned(), run_key: rk.clone() }
-            } else {
-                w.handoff.clone()
-            }
-        }
-        (Handoff::Settled { session, run_key }, Some(sid), Some((rk, _, _)))
-            if session == sid && run_key == rk =>
-        {
-            w.handoff.clone()
-        }
-        _ => Handoff::Idle,
+    let sr: &S = s;
+    let clock = sr.clock();
+    sr.working_state().poll_clock.set(clock);
+    let active_sid = sr.active_session_id();
+    let active_live = active_sid.is_some_and(|id| sr.is_session_live(id));
+    let need_turn_info = active_sid.is_some()
+        && (active_live || !sr.line_hold().is_empty() || !matches!(sr.working_state().handoff, Handoff::Idle));
+    let update = match active_sid.filter(|_| need_turn_info) {
+        Some(sid) => read_turn_info(sr, sid, |info| eval_sync(sr, clock, active_sid, active_live, info)),
+        None => eval_sync(sr, clock, active_sid, active_live, None),
     };
-    let words = raw.zip(held).map(|((id, _), words)| (id, words));
-    let same_words = w.shown.as_ref().map(|(a, x)| (a.as_str(), *x)) == words;
-    let mut quiet = same_words
-        && hold == w.hold
-        && next_handoff == w.handoff
-        && !w.fades.due(clock)
-        && pass_end(s, w).is_none_or(|end| clock < end)
-        && w.since.keys().all(|id| s.is_session_live(id));
-    if quiet {
-        s.for_each_tracked_session(|id| quiet &= w.since.contains_key(id) || !s.is_session_live(id));
-    }
-    if quiet {
+    let Some(update) = update else {
         arm(s, clock, tx);
         return false;
-    }
-    // New words on the same run: the pass under way carries on from where it was rather than
-    // the sweep starting afresh (`Relabel::Finishing`), so its light never jumps.
-    let relabel = match (&w.shown, words) {
-        (Some((a, old)), Some((b, new))) if a == b && old != &new => Some(relabeled(s, w, b, old, new, clock)),
-        _ => None,
     };
-    let shown = words.map(|(id, words)| (id.to_owned(), words));
-    let live_activity = active_sid.as_deref().filter(|id| s.is_session_live(id)).and_then(|id| s.run_state(id).activity());
+    let active_sid = update.active_sid;
     let mut working = std::mem::take(s.working_state_mut());
-    let handoff_changed = working.handoff != next_handoff;
-    let hold_changed = working.hold != hold;
-    let words_changed = working.shown != shown;
+    let handoff_changed = update.handoff.is_some();
+    let hold_changed = update.hold.is_some();
+    let words_changed = update.shown.is_some();
     let fades_settled = working.fades.settle(clock);
-    let next_activity = match (active_sid.as_deref(), live_activity) {
+    if let Some(hold) = update.hold { working.hold = hold; }
+    if let Some(handoff) = update.handoff { working.handoff = handoff; }
+    if let Some(shown) = update.shown { working.shown = shown; }
+    let next_activity = match (active_sid.as_deref(), update.live_activity) {
         (Some(sid), Some(act)) => Some((sid.to_owned(), act)),
-        _ if matches!(next_handoff, Handoff::Idle | Handoff::Settled { .. }) => None,
+        _ if matches!(working.handoff, Handoff::Idle | Handoff::Settled { .. }) => None,
         _ => working.last_activity.clone(),
     };
     let activity_changed = working.last_activity != next_activity;
     let mut active_changed = words_changed || hold_changed || handoff_changed || fades_settled || activity_changed;
     let mut changed = words_changed || hold_changed || handoff_changed || fades_settled;
     working.last_activity = next_activity;
-    working.shown = shown;
-    working.hold = hold;
-    working.handoff = next_handoff;
     // Advance fades in background when a turn settles while scrolled offscreen so scrolling back
     // never replays a stale Working -> Copy transition.
     if handoff_changed
@@ -429,9 +497,9 @@ pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
     {
         let tk = format!("{session}\u{0}{run_key}");
         working.fades.working.show(&tk, false, clock, true);
-        working.fades.footer.show(&tk, active_has_prose, clock, true);
+        working.fades.footer.show(&tk, update.active_has_prose, clock, true);
     }
-    if let Some(next) = relabel {
+    if let Some(next) = update.relabel {
         active_changed |= working.relabeled != next;
         working.relabeled = next;
     }

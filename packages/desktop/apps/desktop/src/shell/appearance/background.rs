@@ -81,8 +81,8 @@ impl Hint {
 /// What a poll saw: the open session (`active`) and its latest blocking call, with when it
 /// started when a read said, at `now`. The wake [`step`] asks for comes back as the next
 /// poll's `Seen`.
-enum HintEvent {
-    Seen { active: Option<String>, latest: Option<(String, String, Option<i64>)>, now: i64 },
+enum HintEvent<'a> {
+    Seen { active: Option<&'a str>, latest: Option<(&'a str, &'a str, Option<i64>)>, now: i64 },
 }
 
 #[derive(Default)]
@@ -93,28 +93,33 @@ struct HintEffects {
     opacity: Option<(f32, bool)>,
 }
 
-fn step(state: &mut Hint, event: HintEvent) -> HintEffects {
+fn step(state: &Hint, event: HintEvent<'_>) -> (Option<Hint>, HintEffects) {
     let HintEvent::Seen { active, latest, now } = event;
-    let next = match (&*state, latest) {
-        (Hint::Hidden, None) => return HintEffects::default(),
+    let next = match (state, latest) {
+        (Hint::Hidden, None) => return (None, HintEffects::default()),
         // A call that ended before its hint showed, or a hint another session left: nothing
         // shows to fade out.
         (Hint::Waiting { .. }, None) => Hint::Hidden,
-        (hint, None) if hint.session() != active.as_deref() => Hint::Hidden,
-        (Hint::Fading { until, .. }, None) if now < *until => return HintEffects { wake_ms: Some(until - now), ..HintEffects::default() },
+        (hint, None) if hint.session() != active => Hint::Hidden,
+        (Hint::Fading { until, .. }, None) if now < *until => {
+            return (None, HintEffects { wake_ms: Some(until - now), ..HintEffects::default() });
+        }
         (Hint::Fading { .. }, None) => Hint::Hidden,
         (Hint::Shown { session, .. }, None) => {
             Hint::Fading { session: session.clone(), until: now + (f64::from(FADE_OUT) * 1000.0).ceil() as i64 }
         }
-        (Hint::Shown { session, part }, Some((s, p, _))) if *session == s && *part == p => return HintEffects::default(),
-        (Hint::Waiting { session, part, until }, Some((s, p, _))) if *session == s && *part == p => {
+        (Hint::Shown { session, part }, Some((s, p, _))) if session == s && part == p => {
+            return (None, HintEffects::default());
+        }
+        (Hint::Waiting { session, part, until }, Some((s, p, _))) if session == s && part == p => {
             if now < *until {
-                return HintEffects { wake_ms: Some(until - now), ..HintEffects::default() };
+                return (None, HintEffects { wake_ms: Some(until - now), ..HintEffects::default() });
             }
-            Hint::Shown { session: s, part: p }
+            Hint::Shown { session: s.to_owned(), part: p.to_owned() }
         }
         (_, Some((session, part, started))) => {
             let until = started.unwrap_or(now) + HINT_DELAY_MS;
+            let (session, part) = (session.to_owned(), part.to_owned());
             if now < until { Hint::Waiting { session, part, until } } else { Hint::Shown { session, part } }
         }
     };
@@ -125,20 +130,18 @@ fn step(state: &mut Hint, event: HintEvent) -> HintEffects {
     let snap = next.session() != state.session();
     let opacity = (snap || next.opacity() != state.opacity()).then_some((next.opacity(), snap));
     let changed = next != *state;
-    *state = next;
-    HintEffects { changed, wake_ms, opacity }
+    (changed.then_some(next), HintEffects { changed, wake_ms, opacity })
 }
 
 /// After the frame's events: moves the hint's machine on for the open session. True when the
 /// hint's visibility changed.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let active = match &*s.route {
-        Route::Session { id, .. } => Some(id.clone()),
+        Route::Session { id, .. } => Some(id.as_str()),
         _ => None,
     };
-    let latest = active.as_ref().and_then(|id| last_blocking(s, id).map(|(part, started)| (id.clone(), part.to_owned(), started)));
-    let mut hint = s.appearance_state.background.hint.clone();
-    let fx = step(&mut hint, HintEvent::Seen { active, latest, now: *s.now_ms });
+    let latest = active.and_then(|id| last_blocking(s, id).map(|(part, started)| (id, part, started)));
+    let (next, fx) = step(&s.appearance_state.background.hint, HintEvent::Seen { active, latest, now: *s.now_ms });
     if let Some(ms) = fx.wake_ms {
         tx.wake_after(std::time::Duration::from_millis(ms.max(0) as u64));
     }
@@ -146,7 +149,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let opacity = &s.appearance_state.background.opacity;
         let _ = if other || *s.appearance_state.reduced_motion { opacity.snap(to) } else { opacity.set(to) };
     }
-    if fx.changed {
+    if let Some(hint) = next {
         s.appearance_state.background.hint = hint;
     }
     fx.changed

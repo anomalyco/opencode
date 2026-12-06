@@ -117,14 +117,18 @@ fn queue<S: DockHost>(s: &S) -> Vec<Pending> {
     let Some(id) = s.active_session_id() else {
         return Vec::new();
     };
+    let pending = s.dock_pending(id);
+    if pending.is_empty() {
+        return pending;
+    }
     let auto_accept = s.dock_auto_accept();
-    let child = s.dock_parent(id).is_some();
+    let mut child = None;
     // `model.ts:154-156` (`opencode#67687`): requests with `metadata.required === true` bypass auto-accept.
-    s.dock_pending(id)
+    pending
         .into_iter()
         .filter(|p| {
             matches!(p, Pending::Permission { required, .. } if !auto_accept || *required)
-                && (!child || under(s, p.session(), id))
+                && (!*child.get_or_insert_with(|| s.dock_parent(id).is_some()) || under(s, p.session(), id))
         })
         .collect()
 }
@@ -132,13 +136,51 @@ fn queue<S: DockHost>(s: &S) -> Vec<Pending> {
 /// Reconciles the pinned permission request with the active session's FIFO queue. Only writes to
 /// `Dock` when the state actually changes so idle frames never dirty the tracked dock slot.
 pub fn sync<S: DockHost>(s: &mut S) -> bool {
-    let session = s.active_session_id().map(str::to_owned);
-    let asks = queue(s);
-    let ids: Vec<&str> = asks.iter().map(Pending::id).collect();
-    let mut next = s.dock().permission.clone();
-    if !step(&mut next, QueueEvent::Sync { session: session.as_deref(), queue: &ids }) {
-        return false;
+    let Some(session) = s.active_session_id() else {
+        if matches!(s.dock().permission, QueueState::Empty) {
+            return false;
+        }
+        s.dock_mut().permission = QueueState::Empty;
+        return true;
+    };
+    let pending = s.dock_pending(session);
+    if pending.is_empty() {
+        if matches!(s.dock().permission, QueueState::Empty) {
+            return false;
+        }
+        s.dock_mut().permission = QueueState::Empty;
+        return true;
     }
+    let auto_accept = s.dock_auto_accept();
+    let mut child = None;
+    let pinned = match &s.dock().permission {
+        QueueState::Showing { session: cur, request_id } if cur == session => Some(request_id.as_str()),
+        _ => None,
+    };
+    let mut first: Option<&str> = None;
+    for p in &pending {
+        if !matches!(p, Pending::Permission { required, .. } if !auto_accept || *required) {
+            continue;
+        }
+        if *child.get_or_insert_with(|| s.dock_parent(session).is_some()) && !under(s, p.session(), session) {
+            continue;
+        }
+        if pinned == Some(p.id()) {
+            return false;
+        }
+        if first.is_none() {
+            first = Some(p.id());
+        }
+    }
+    let next = match first {
+        Some(request_id) => QueueState::Showing { session: session.to_owned(), request_id: request_id.to_owned() },
+        None => {
+            if matches!(s.dock().permission, QueueState::Empty) {
+                return false;
+            }
+            QueueState::Empty
+        }
+    };
     s.dock_mut().permission = next;
     true
 }

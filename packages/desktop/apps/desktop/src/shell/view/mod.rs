@@ -195,7 +195,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         // A resize across the breakpoint reaches the drawers in the frame it lands.
         .on_layout_tx(|s: &mut App, rect, tx: &mut Tx| {
             #[cfg(not(target_arch = "wasm32"))]
-            let closed_popup = s.workspace_panes.browser.host.observe_window_size(rect[2], rect[3]);
+            let closed_popup = observe_browser_window_size(s, rect[2], rect[3]);
             #[cfg(target_arch = "wasm32")]
             let closed_popup = false;
             let flipped = s.observe_app_link_window_rect(rect, tx);
@@ -216,6 +216,39 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         // Stays outside `OverlayDispatcher` and `glitch::wrap(zoomed(inner))`: the developer knobs
         // panel must draw above the paused glitch scrubber and outside the zoomed shell subtree.
         .child(crate::knobs::layer(s))
+}
+
+/// Skips `DerefMut` on `Tracked<BrowserPane>` when the root window size is invalid or unchanged.
+/// Keyed by `(Tracked::id, host_ptr)` so concurrent windows on the same thread and replaced panes never collide.
+#[cfg(not(target_arch = "wasm32"))]
+fn observe_browser_window_size(s: &mut App, w: f32, h: f32) -> bool {
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return false;
+    }
+    const CAP: usize = 32;
+    thread_local! {
+        static LAST: std::cell::RefCell<Vec<((u64, usize), (u32, u32))>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let key = {
+        let b = rune::Tracked::untracked(&s.workspace_panes.browser);
+        (u64::from(rune::Tracked::id(&s.workspace_panes.browser)), std::ptr::from_ref(&b.host) as usize)
+    };
+    let bits = (w.to_bits(), h.to_bits());
+    if LAST.with_borrow(|entries| entries.iter().any(|(k, v)| *k == key && *v == bits)) {
+        return false;
+    }
+    let closed = s.workspace_panes.browser.host.observe_window_size(w, h);
+    LAST.with_borrow_mut(|entries| {
+        if let Some((_, v)) = entries.iter_mut().find(|(k, _)| *k == key) {
+            *v = bits;
+        } else {
+            if entries.len() >= CAP {
+                entries.remove(0);
+            }
+            entries.push((key, bits));
+        }
+    });
+    closed
 }
 
 fn shell(s: &App, cx: &mut Cx<App>) -> El {

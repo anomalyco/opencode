@@ -184,35 +184,42 @@ impl Hold {
         self.drip.get(session).and_then(|s| s.get(message))
             .is_some_and(|parts| parts.values().any(|d| d.shown < d.last_len))
     }
+
+    /// True when no streaming text parts are currently tracked by Adaptive Drip.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.drip.is_empty()
+    }
 }
 
-/// Advances Adaptive Drip for the active session's live turn with zero string clones.
+/// Advances Adaptive Drip for the active session's live turn with zero string clones on steady polls.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     if !crate::experiments::drip(s.knobs()) {
-        s.line_hold().wake_due.set(None);
-        s.line_hold_mut().poll = Poll::Unversioned;
-        s.line_hold_mut().pending.clear();
-        if s.line_hold().drip.is_empty() {
-            return false;
+        let hold = s.line_hold();
+        hold.wake_due.set(None);
+        let had_drip = !hold.drip.is_empty();
+        if hold.poll != Poll::Unversioned || !hold.pending.is_empty() || had_drip {
+            let hold = s.line_hold_mut();
+            hold.poll = Poll::Unversioned;
+            hold.pending.clear();
+            hold.drip.clear();
         }
-        s.line_hold_mut().drip.clear();
-        return true;
+        return had_drip;
     }
-    let Some(sid) = s.active_session_id().map(str::to_owned) else {
+    let Some(sid) = s.active_session_id() else {
         s.line_hold().wake_due.set(None);
         return false;
     };
-    let live = s.is_session_live(&sid);
+    let live = s.is_session_live(sid);
     if !live && s.line_hold().drip.is_empty() {
         s.line_hold().wake_due.set(None);
         return false;
     }
     let reduced = s.reduced_motion();
-    let stopped = s.is_session_stopped(&sid);
+    let stopped = s.is_session_stopped(sid);
     let instant = reduced || (!live && stopped);
-    let version = s.transcript_version(&sid);
+    let version = s.transcript_version(sid);
     let prior = match &s.line_hold().poll {
-        Poll::Current { session, version, live: l, instant: i, len } if session == &sid && *l == live && *i == instant => Some((*version, *len)),
+        Poll::Current { session, version, live: l, instant: i, len } if session == sid && *l == live && *i == instant => Some((*version, *len)),
         _ => None,
     };
     if prior.is_some_and(|(v, _)| Some(v) == version) && s.line_hold().pending.is_empty() {
@@ -221,8 +228,9 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let from = prior.map_or(0, |(v, _)| {
-        if Some(v) == version { usize::MAX } else { s.transcript_changed_from(&sid, v).unwrap_or(0) }
+        if Some(v) == version { usize::MAX } else { s.transcript_changed_from(sid, v).unwrap_or(0) }
     });
+    let sid = sid.to_owned();
     let step_dt = drip_step(s.display_hz());
     let mut hold = std::mem::take(s.line_hold_mut());
     let mut changed = false;
