@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createRenderEffect, createSignal, onCleanup, type Accessor, type JSX } from "solid-js"
+import { For, Show, createEffect, createMemo, createRenderEffect, createSignal, on, onCleanup, type Accessor, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { createEventListener } from "@solid-primitives/event-listener"
@@ -207,9 +207,34 @@ export function PaneTabs(props: {
   const primary = createMemo(() => menu().find((entry) => entry.item.primary))
   const launchers = createMemo(() => menu().filter((entry) => !entry.item.primary && !entry.item.opened))
   const addItems = createMemo(() => (launchers().length > 0 ? launchers() : menu()))
+  const solo = createMemo(() => primary() ?? (menu().length === 1 ? menu()[0] : undefined))
 
   // The next tab of the chosen entry's plugin lands in this pane. Menu entries and tabs are both keyed `${plugin}:…`.
   const target = (key: string) => tabs().target(props.pane.id, key.slice(0, key.indexOf(":")))
+
+  let addTrigger: HTMLButtonElement | undefined
+
+  createEffect(
+    on(
+      () => props.region.addMenuRequest(),
+      (request) => {
+        if (!request || request.pane !== props.pane.id) return
+
+        const single = solo()
+
+        if (single) {
+          target(single.key)
+          single.item.run()
+
+          return
+        }
+
+        // Kobalte opens Menu.Trigger on keydown (ArrowDown focuses the first menu item), not synthetic click().
+        addTrigger?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }))
+      },
+      { defer: true },
+    ),
+  )
 
   // The tab a right click opened the tab menu on, and where. One menu serves the strip: a menu around each trigger
   // would register the tab in the menu's item collection instead of the strip's.
@@ -332,10 +357,16 @@ export function PaneTabs(props: {
           </For>
           <div class="h-full shrink-0 sticky end-0 z-10 flex items-center justify-center bg-v2-background-bg-base">
             <Show
-              when={primary() ?? (addItems().length === 1 ? addItems()[0] : undefined)}
+              when={solo()}
               fallback={
-                <Show when={addItems().length > 1}>
-                  <AddMenu pane={props.pane.id} items={addItems()} onChoose={target} />
+                <Show when={addItems().length > 0}>
+                  <AddMenu
+                    items={addItems()}
+                    onChoose={target}
+                    triggerRef={(el) => {
+                      addTrigger = el
+                    }}
+                  />
                 </Show>
               }
             >
@@ -477,9 +508,9 @@ function AddButton(props: { item: SessionPanelMenuItem; onChoose: () => void }):
 }
 
 function AddMenu(props: {
-  pane: string
   items: readonly SessionPanelMenuEntry[]
   onChoose: (key: string) => void
+  triggerRef: (el: HTMLButtonElement | undefined) => void
 }): JSX.Element {
   const language = useLanguage()
   const command = useCommand()
@@ -495,6 +526,8 @@ function AddMenu(props: {
 
   const open = () => selectDeferredMenuOpen(menu.state())
 
+  onCleanup(() => props.triggerRef(undefined))
+
   return (
     <Tooltip
       value={language.t("session.tab.add")}
@@ -509,11 +542,13 @@ function AddMenu(props: {
         placement="bottom-start"
         gutter={4}
         open={open()}
-        onOpenChange={(next) => menu.dispatch({ type: "open.change", open: next, available: true, defaultIntent: "menu" })}
+        onOpenChange={(next) =>
+          menu.dispatch({ type: "open.change", open: next, available: true, defaultIntent: "menu" })
+        }
       >
         <Menu.Trigger
           as={IconButton}
-          data-pane-add={props.pane}
+          ref={(el: HTMLButtonElement) => props.triggerRef(el)}
           icon={<Icon name="plus" />}
           variant="ghost-muted"
           size="large"
@@ -527,7 +562,21 @@ function AddMenu(props: {
           }}
         />
         <Menu.Portal>
-          <Menu.Content onCloseAutoFocus={() => menu.dispatch({ type: "close.autofocus" })}>
+          <Menu.Content
+            onCloseAutoFocus={() => menu.dispatch({ type: "close.autofocus" })}
+            onKeyDown={(event: KeyboardEvent) => {
+              if (
+                (event.metaKey || event.ctrlKey) &&
+                !event.altKey &&
+                !event.shiftKey &&
+                event.key.toLowerCase() === "t"
+              ) {
+                event.preventDefault()
+                event.stopPropagation()
+                menu.dispatch({ type: "open.change", open: false, available: true, defaultIntent: "menu" })
+              }
+            }}
+          >
             <For each={keys()}>
               {(key) => (
                 <Show when={byKey().get(key)}>

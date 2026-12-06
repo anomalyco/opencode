@@ -588,16 +588,15 @@ test("keeps blank browser tabs when adding tabs and selecting another panel", as
   const tabs = root.getByRole("tab", { name: "New tab", exact: true })
   await expect(tabs).toHaveAttribute("aria-selected", "true")
 
-  // The side panel's New tab opens over the blank browser tab and leaves it in the strip.
   await address.press(`${mac ? "Meta" : "Control"}+t`)
-  await expect(root.getByTestId("side-new-tabs")).toHaveText("1")
-  await expect(tabs).toHaveCount(1)
+  await expect(tabs).toHaveCount(2)
+  await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true")
   await expect(root.getByTestId("browser-closes")).toHaveText("[]")
 
   // Selecting a different panel must not treat blank browser tabs as disposable placeholders.
   await address.press(`${mac ? "Meta" : "Control"}+1`)
   await expect(root.getByRole("tab", { name: "beta.ts", exact: true })).toHaveAttribute("aria-selected", "true")
-  await expect(tabs).toHaveCount(1)
+  await expect(tabs).toHaveCount(2)
   await expect(root.getByTestId("browser-closes")).toHaveText("[]")
 })
 

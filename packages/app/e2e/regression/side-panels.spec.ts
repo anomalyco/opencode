@@ -78,6 +78,16 @@ test("clicking + opens the contextual launcher dropdown in the targeted pane wit
   await page.getByRole("menuitem", { name: /^Open file/ }).click()
   await expect(split.getByRole("tab", { name: "Open file", exact: true })).toHaveAttribute("aria-selected", "true")
   await expect(split.getByRole("tab", { name: "New tab", exact: true })).toHaveCount(0)
+
+  // Mod+T inside the side panel (including on the region root when no pane child holds focus) opens the "+" dropdown.
+  const mod = (await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform))) ? "Meta" : "Control"
+  await page.locator("#review-panel").focus()
+  await page.keyboard.press(`${mod}+t`)
+  await expect(page.getByRole("menuitem", { name: /^Open file/ })).toBeVisible()
+  await expect(side.getByRole("tab", { name: "New tab", exact: true })).toHaveCount(0)
+  await expect(split.getByRole("tab", { name: "New tab", exact: true })).toHaveCount(0)
+  await page.keyboard.press("Escape")
+  await expect(page.getByRole("menuitem", { name: /^Open file/ })).toHaveCount(0)
 })
 
 test("empty 0-tab side region shows flat launcher cards without a New tab pill and closes on Mod+W", async ({
