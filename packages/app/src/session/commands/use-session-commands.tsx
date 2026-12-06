@@ -449,6 +449,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
       return
     }
+
     actions.region.openNewTab(pane)
   }
 
