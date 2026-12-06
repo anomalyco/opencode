@@ -1,16 +1,8 @@
+import { internal } from "../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { ConfigProvider, Effect, Layer, Stream } from "effect"
 import { Api } from "../src/api.js"
-import {
-  AI,
-  ai,
-  AIError,
-  DecisionModel,
-  ImageModel,
-  LanguageModel,
-  ProviderConfigurationError,
-  UnsupportedOperationError,
-} from "../src/effect.js"
+import { AI, ai, AIError, LanguageModel, ProviderConfigurationError, UnsupportedOperationError } from "../src/effect.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAIImages } from "../src/protocols/openai-images.js"
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
@@ -62,15 +54,15 @@ describe("Provider.make", () => {
       const provider = local()
       expect(String(provider.id)).toBe("local")
       const chat = provider.model("m")
-      expect(chat).toBeInstanceOf(LanguageModel)
+      expect(chat.kind).toBe("language")
       expect(chat.api.name).toBe("chat-completions")
       expect(chat.api.baseURL).toBe("https://local.test/v1")
       expect(chat.api.metadataKey).toBe("local")
       const responses = provider.model("m", { api: "responses" })
       expect(responses.api.baseURL).toBe("https://responses.test/v1")
       expect(responses.api.metadataKey).toBe("open")
-      expect(provider.image("m", { api: "openai-images" })).toBeInstanceOf(ImageModel)
-      expect(provider.decision("m", { api: "system-one" })).toBeInstanceOf(DecisionModel)
+      expect(provider.image("m", { api: "openai-images" }).kind).toBe("image")
+      expect(provider.decision("m", { api: "system-one" }).kind).toBe("decision")
     }),
   )
 
@@ -142,9 +134,9 @@ describe("Provider.make", () => {
 
   it.effect("carries an API's compaction operations into its models", () =>
     Effect.sync(() => {
-      expect(OpenAI.openai().model("gpt-5.4").api.compact).toBe(OpenAIResponses.api.compact)
-      expect(XAI.xai().model("grok-4.3").api.compact?.endpoint).toBe(XAIResponses.compact)
-      expect(local().model("m").api.compact).toBeUndefined()
+      expect(internal(OpenAI.openai().model("gpt-5.4").api).compact).toBe(OpenAIResponses.api.compact)
+      expect(internal(XAI.xai().model("grok-4.3").api).compact?.endpoint).toBe(XAIResponses.compact)
+      expect(internal(local().model("m").api).compact).toBeUndefined()
     }),
   )
 

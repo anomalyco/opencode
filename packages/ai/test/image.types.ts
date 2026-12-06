@@ -2,7 +2,7 @@ import { Effect } from "effect"
 import {
   ai,
   AI,
-  ImageModel,
+  type ImageModel,
   type ImageJob,
   type ImageModelOptions,
   type ImageOptions,

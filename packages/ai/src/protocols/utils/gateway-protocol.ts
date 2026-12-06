@@ -54,7 +54,6 @@ export function gatewayProtocol<Body, Event, State>(
   return Protocol.make({
     id: input.id,
     body: {
-      schema: JsonObject,
       from: Effect.fnUntraced(function* (request: LLMRequest) {
         const prepared = yield* input.prepare(request)
         const body = yield* protocol.body.from(prepared.request)

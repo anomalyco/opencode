@@ -1,6 +1,6 @@
+import { internal } from "./api-internal.js"
 // Changing the top-level reasoning effort invalidates the provider prompt cache. Protocols with a native
 // per-message update keep it frozen and lower `Message.effort(...)` markers instead; other routes strip them.
-import { Api } from "./api.js"
 import { type LLMRequest, type EffortPart, type Message } from "./schema/messages.js"
 
 export const effortUpdate = (message: Message): EffortPart | undefined => {
@@ -15,7 +15,7 @@ export const stripEffortUpdates = (request: LLMRequest) => {
 }
 
 export const applyEffortUpdates = (request: LLMRequest): LLMRequest =>
-  Api.record(request.model.api).protocol.supportsEffortUpdates?.(request) ? request : stripEffortUpdates(request)
+  internal(request.model.api).protocol.supportsEffortUpdates?.(request) ? request : stripEffortUpdates(request)
 
 // Reverted or forked history can leave the last marker disagreeing with the requested effort.
 export const resolveEffortUpdates = (request: LLMRequest, current: string | undefined) => {

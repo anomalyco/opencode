@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
@@ -117,7 +118,7 @@ describe("OpenAI-compatible Chat route", () => {
         provider: "deepseek",
         api: { name: "chat-completions" },
       })
-      expect(prepared.model.api).toMatchObject({
+      expect(internal(prepared.model.api)).toMatchObject({
         baseURL: "https://api.deepseek.test/v1/",
         query: { "api-version": "2026-01-01" },
       })

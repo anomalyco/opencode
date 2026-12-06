@@ -1,15 +1,19 @@
-import { Effect, type Config, type Redacted } from "effect"
+import { Config, Effect, Redacted } from "effect"
 import { Api } from "./api.js"
-import type { DecisionModel } from "./decision.js"
-import type { EmbeddingModel } from "./embedding.js"
+import { internal, view } from "./api-internal.js"
+import { DecisionModelCompatibility } from "./decision.js"
+import { custom, sourceOf, type AuthSource } from "./auth-source.js"
+import type { Model } from "./model.js"
 import type { ProviderPackage } from "./provider-package.js"
 import { Auth } from "./route/auth.js"
+import { Secret } from "./secret.js"
 import {
   AIError,
   type Capabilities,
   type Cost,
   LanguageModel,
   type LanguageModelCompatibility,
+  ModelID,
   type Limits,
   mergeCapabilities,
   mergeRequestOptions,
@@ -147,9 +151,9 @@ export type ModelOf<T, Options extends NativeOptions = OptionsOf<T>> =
     : T extends Api.MediaApi<string, Api.MediaKind, infer Request>
       ? Request["model"]
       : T extends Api.DecisionApi<string, infer DecisionOptions>
-        ? DecisionModel<DecisionOptions>
+        ? Model<"decision", DecisionOptions>
         : T extends Api.EmbeddingApi<string, infer EmbeddingOptions>
-          ? EmbeddingModel<EmbeddingOptions>
+          ? Model<"embedding", EmbeddingOptions>
           : never
 
 /** The APIs a provider shows: each one's name, kind and `with`. */
@@ -234,10 +238,12 @@ type Without<T, K> = { [P in keyof T as P extends K ? never : P]: T[P] }
 export const make =
   <const A extends Apis, const C extends Catalog = {}>(input: Input<A, C>) =>
   (settings?: Settings<OptionsOf<DefaultApi<A>>>): Provider<A, BundleOf<C>> => {
+    const auth = credential(input, settings ?? {})
     const model = (kind: Api.Kind) => (modelID: string, definition?: Definition) => {
       const resolved =
         kind === "language" && definition === undefined ? bundled(input.catalog ?? {}, modelID) : definition
-      return bind(input, settings ?? {}, kind, select(input, kind, resolved?.api), modelID, resolved)
+      const api = select(input, kind, resolved?.api)
+      return bind(input, settings ?? {}, kind, api, auth(api.auth ?? input.auth), modelID, resolved)
     }
     const provider: Provider = {
       ...Object.fromEntries(
@@ -250,6 +256,36 @@ export const make =
     // Each accessor's types narrow `api` to its kind's names and the model to its API's; the runtime is one `bind`.
     return provider as Provider<A, BundleOf<C>>
   }
+
+/**
+ * The credential each API's models get from one provider call: the `authToken` or `apiKey` setting, one value shared by
+ * every model, else the API's environment variables. An API whose auth is a definition (signing, OAuth) keeps it.
+ */
+const credential = <A extends Apis>(input: Input<A>, settings: Settings & ProviderPackage.Settings) => {
+  const token = input.auth?.authToken === true ? settings.authToken : undefined
+  const bearer = token === undefined ? undefined : custom(Auth.bearer(token as string))
+  const key = keySource(settings.apiKey)
+  const env = new Map<ReadonlyArray<string>, AuthSource>()
+  return (auth: Auth.Authentication | undefined): AuthSource => {
+    if (bearer !== undefined) return bearer
+    if (auth === undefined || !Auth.isApiKey(auth)) return sourceOf(auth)
+    if (settings.apiKey === false) return NONE
+    if (key !== undefined) return key
+    // A key from Effect `Config` is read when a request is sent, like the environment.
+    if (Config.isConfig(settings.apiKey)) return custom(Auth.fromAuthentication(auth, settings.apiKey))
+    const vars = env.get(auth.env) ?? sourceOf(auth)
+    env.set(auth.env, vars)
+    return vars
+  }
+}
+
+const NONE: AuthSource = { type: "none" }
+
+// An empty key reads the environment instead, as no key does.
+const keySource = (apiKey: Settings["apiKey"]): AuthSource | undefined => {
+  const value = typeof apiKey === "string" ? apiKey : Redacted.isRedacted(apiKey) ? Redacted.value(apiKey) : ""
+  return value === "" ? undefined : { type: "key", key: Secret.make(value) }
+}
 
 // Generated data, so it is trusted as a definition without decoding.
 const bundled = (catalog: Catalog, modelID: string): Definition | undefined => {
@@ -291,7 +327,7 @@ const listed = (apis: Apis): ReadonlyArray<Api.AnyApi> => Object.values(apis).fl
 const list = <T>(value: T | ReadonlyArray<T> | undefined): ReadonlyArray<T> => Array<T>().concat(value ?? [])
 
 // Every accessor picks from its own kind's APIs only, so a model is never built on an API of another kind.
-const select = <K extends Api.Kind>(input: Input<Apis>, kind: K, name: string | undefined): Api.KindMap[K]["view"] => {
+const select = <K extends Api.Kind>(input: Input<Apis>, kind: K, name: string | undefined): Api.KindMap[K]["api"] => {
   const apis = list(input.apis[kind])
   const selected = name === undefined ? apis[0] : apis.find((api) => api.name === name)
   // A name outside the kind's APIs is a type error; only untyped callers reach this.
@@ -301,7 +337,7 @@ const select = <K extends Api.Kind>(input: Input<Apis>, kind: K, name: string | 
       kind,
       `${input.name ?? input.id} serves no ${kind} API${name === undefined ? "" : ` named ${name}`}`,
     )
-  return selected
+  return internal<K>(selected)
 }
 
 const unsupported = (provider: string, operation: string, message: string) =>
@@ -314,11 +350,11 @@ const bind = <A extends Apis, K extends Api.Kind>(
   input: Input<A>,
   settings: Settings & ProviderPackage.Settings,
   kind: K,
-  shown: Api.KindMap[K]["view"],
+  api: Api.KindMap[K]["api"],
+  auth: AuthSource,
   modelID: string,
   definition: Definition | undefined,
-): Api.KindMap[K]["model"] => {
-  const api = Api.record<K>(shown)
+): Model<K> => {
   // `providerOptions` is the earlier name for `native`; config files may still set it, so it spreads the same way.
   const { apiKey, baseURL, headers, body, native: named, providerOptions: earlier, ...flat } = settings
   // Only a provider that takes an `authToken` reads it; anywhere else it is a provider option like any other key.
@@ -333,21 +369,27 @@ const bind = <A extends Apis, K extends Api.Kind>(
         : input.requireBaseURL
           ? baseURL || invalid(input, "providers require a baseURL")
           : (baseURL ?? Api.baseURL(api.baseURL, modelID) ?? input.baseURL),
-    auth: token === undefined ? Auth.fromAuthentication(api.auth ?? input.auth, apiKey) : Auth.bearer(token as string),
+    // How the API sends a key; the key itself is the model's `auth`.
+    auth: api.auth ?? input.auth,
     metadataKey: api.metadataKey ?? input.metadataKey ?? input.id,
   }
   // Empty overlays send nothing, so they are left off the model like absent ones.
   const http = isEmpty(headers) && isEmpty(body) ? undefined : { headers: nonEmpty(headers), body: nonEmpty(body) }
   const options = Object.keys(native).length === 0 ? undefined : native
-  const model = { id: modelID, transport: http === undefined ? undefined : { http }, native: options }
-  const media = <M extends Api.MediaKind>(api: Api.KindMap[M]["api"]) =>
-    Api.bind(api.with(connection), input.id).model(model)
-  return Api.matchKind<K, { readonly [P in Api.Kind]: Api.KindMap[P]["model"] }>(kind, api, {
+  const deployment = {
+    id: ModelID.make(modelID),
+    provider: ProviderID.make(input.id),
+    auth,
+    transport: http === undefined ? undefined : { http },
+    native: options,
+  }
+  return Api.matchKind<K, { readonly [P in Api.Kind]: Model<P> }>(kind, api, {
     language: (api) =>
       LanguageModel.make({
         id: modelID,
         provider: input.id,
         api: api.with(connection),
+        auth,
         options: mergeRequestOptions({ http, native: options }),
         // A definition's facts go over what the API sets for every model on this host.
         capabilities: definition?.capabilities
@@ -360,12 +402,17 @@ const bind = <A extends Apis, K extends Api.Kind>(
         cost: definition?.cost,
         modalities: definition?.modalities,
       }),
-    image: media,
-    speech: media,
-    transcription: media,
-    video: media,
-    decision: (api) => Api.bind(api.with(connection), input.id).model(model),
-    embedding: (api) => Api.bind(api.with(connection), input.id).model(model),
+    image: (api) => ({ ...deployment, kind: "image", api: view(api.with(connection), modelID) }),
+    speech: (api) => ({ ...deployment, kind: "speech", api: view(api.with(connection), modelID) }),
+    transcription: (api) => ({ ...deployment, kind: "transcription", api: view(api.with(connection), modelID) }),
+    video: (api) => ({ ...deployment, kind: "video", api: view(api.with(connection), modelID) }),
+    decision: (api) => ({
+      ...deployment,
+      kind: "decision",
+      api: view(api.with(connection), modelID),
+      compatibility: api.compatibility === undefined ? undefined : DecisionModelCompatibility.make(api.compatibility),
+    }),
+    embedding: (api) => ({ ...deployment, kind: "embedding", api: view(api.with(connection), modelID) }),
   })
 }
 

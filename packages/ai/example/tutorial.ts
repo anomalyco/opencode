@@ -166,18 +166,13 @@ const generateDynamicObject = ai.generate({
 // A protocol is the provider-native API shape: common request -> body, response
 // frames -> common events. This fake one turns text prompts into a JSON body
 // and treats every SSE frame as output text.
-const FakeBody = Schema.Struct({
-  model: Schema.String,
-  input: Schema.String,
-})
-type FakeBody = Schema.Schema.Type<typeof FakeBody>
+type FakeBody = { readonly model: string; readonly input: string }
 
 const FakeProtocol = Protocol.make<FakeBody, string, string, void>({
   // Protocol ids are open strings, so external packages can define their own
   // protocols without changing this package.
   id: "fake-echo",
   body: {
-    schema: FakeBody,
     from: (request) =>
       Effect.succeed({
         model: request.model.id,

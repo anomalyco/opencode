@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import {
   Media,
-  VideoModel,
+  type VideoModel,
   VideoResponse,
   ai,
   AI,

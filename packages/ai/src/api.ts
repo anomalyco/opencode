@@ -1,13 +1,13 @@
 import { Effect, Schema, Stream } from "effect"
 import type { HttpClientRequest, HttpClientResponse } from "effect/http"
-import type { DecisionModel, DecisionModelCompatibility, DecisionOptions, DecisionRequest } from "./decision.js"
-import type { EmbeddingModel, EmbeddingOptions, EmbeddingRequest } from "./embedding.js"
-import { ImageModel } from "./image.js"
-import type { MediaModel } from "./media-model.js"
-import { Auth } from "./route/auth.js"
+import type { DecisionModelCompatibility, DecisionOptions, DecisionRequest } from "./decision.js"
+import type { EmbeddingOptions, EmbeddingRequest } from "./embedding.js"
+import { internal } from "./api-internal.js"
+import type { Model } from "./model.js"
+import type { Auth } from "./route/auth.js"
 import type { CompactionOperations } from "./route/client.js"
-import { DecisionRoute } from "./route/decision.js"
-import { EmbeddingRoute } from "./route/embedding.js"
+import type { DecisionRoute } from "./route/decision.js"
+import type { EmbeddingRoute } from "./route/embedding.js"
 import { Endpoint, type BaseURL, type EndpointPart } from "./route/endpoint.js"
 import { RequestExecutor } from "./route/executor.js"
 import type { Framing } from "./route/framing.js"
@@ -19,9 +19,7 @@ import type { HttpMiddleware, Transport } from "./route/transport/index.js"
 import {
   mergeCapabilities,
   mergeRequestOptions,
-  mergeTransport,
   ProviderConfigurationError,
-  ProviderID,
   type AIError,
   type Capabilities,
   type LanguageModel,
@@ -30,44 +28,35 @@ import {
   type NativeOptions,
   type RequestOptions,
   type StreamEvent,
-  type TransportOptions,
 } from "./schema/index.js"
-import { SpeechModel } from "./speech.js"
-import { TranscriptionModel } from "./transcription.js"
-import { VideoModel } from "./video.js"
 
 export type { BaseURL } from "./route/endpoint.js"
 
 /**
- * By what a model does with an API: the accessor providers build its models with, the API's record, the view models and
- * providers show of it, and the model it builds (options erased). Kind-indexed types and dispatch all derive from it.
+ * By what a model does with an API: the accessor providers build its models with, the API's record and the view
+ * providers show of it. Kind-indexed types and dispatch, `Model<K>` among them, all derive from it.
  */
 export interface KindMap {
   // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly language: Entry<"model", Language, LanguageApi<string, any, any>, LanguageModel<any, any>>
+  readonly language: Entry<"model", Language, LanguageApi<string, any, any>>
+  readonly image: MediaEntry<"image">
+  readonly speech: MediaEntry<"speech">
+  readonly transcription: MediaEntry<"transcription">
+  readonly video: MediaEntry<"video">
   // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly image: MediaEntry<"image", ImageModel<any>>
+  readonly decision: Entry<"decision", Decision<string, any>, DecisionApi<string, any>>
   // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly speech: MediaEntry<"speech", SpeechModel<any>>
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly transcription: MediaEntry<"transcription", TranscriptionModel<any>>
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly video: MediaEntry<"video", VideoModel<any>>
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly decision: Entry<"decision", Decision<string, any>, DecisionApi<string, any>, DecisionModel<any>>
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly embedding: Entry<"embedding", Embedding<string, any>, EmbeddingApi<string, any>, EmbeddingModel<any>>
+  readonly embedding: Entry<"embedding", Embedding<string, any>, EmbeddingApi<string, any>>
 }
 
-interface Entry<Accessor, Record, View, Model> {
+interface Entry<Accessor, Record, View> {
   readonly accessor: Accessor
   readonly api: Record
   readonly view: View
-  readonly model: Model
 }
 
 // oxlint-disable-next-line typescript-eslint/no-explicit-any
-type MediaEntry<K extends MediaKind, Model> = Entry<K, Media<string, K, any>, MediaApi<string, K, any>, Model>
+type MediaEntry<K extends MediaKind> = Entry<K, Media<string, K, any>, MediaApi<string, K, any>>
 
 /** What a model does with an API. Each verb binds a model to an API of its kind. */
 export type Kind = keyof KindMap
@@ -112,10 +101,30 @@ export interface Ref<Name extends string = string, K extends Kind = Kind> {
   readonly kind: K
 }
 
+/** The host facts a model's API shows: read-only, and set once known. */
+export interface Host {
+  /** Where requests go; unset while it depends on settings or the environment read when a request is sent. */
+  readonly baseURL?: string
+  /** `native` namespace this API's models emit and read. */
+  readonly metadataKey?: string
+}
+
+/** The compaction a language API's models support, as plain data. */
+export interface CompactionCapability {
+  readonly endpoint?: true
+  readonly trigger?: true
+}
+
+/** The capability a set of compaction operations gives. */
+export type CapabilityOf<Compact extends CompactionOperations | undefined> = Compact extends CompactionOperations
+  ? (Compact extends { readonly endpoint: object } ? { readonly endpoint: true } : {}) &
+      (Compact extends { readonly trigger: object } ? { readonly trigger: true } : {})
+  : undefined
+
 export interface LanguageApi<
   Name extends string = string,
   Options extends NativeOptions = NativeOptions,
-  Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
+  Compact extends CompactionCapability | undefined = CompactionCapability | undefined,
 > extends Ref<Name, "language"> {
   /** A copy with `settings` applied; the type argument names the provider options its models take. */
   readonly with: <Next extends NativeOptions = Options>(settings: LanguageSettings) => LanguageApi<Name, Next, Compact>
@@ -214,7 +223,7 @@ export interface Http<
   Body = unknown,
   Options extends NativeOptions = NativeOptions,
 > extends LanguagePatch,
-    LanguageApi<Name, Options, Compact> {
+    LanguageApi<Name, Options, CapabilityOf<Compact>> {
   readonly name: Name
   readonly kind: "language"
   /** Body encoding (`protocol.body`) and stream decoding (`protocol.stream`). */
@@ -233,18 +242,12 @@ export interface Http<
 
 export type MediaKind = "image" | "speech" | "transcription" | "video"
 
-/** The model each media kind binds to; a media API's requests carry one. */
-export type MediaModels = { readonly [K in MediaKind]: KindMap[K]["model"] }
-
 /** What `with` sets on a media, decision or embedding API. Headers merge over the API's. */
 export interface MediaPatch extends Connection {
   readonly headers?: Record<string, string>
 }
 
-/**
- * A built-in media API: one inline, streamed or queued media protocol and the path it starts at. `bind` composes it
- * with its connection into a media model, so the media clients run unchanged.
- */
+/** A built-in media API: one inline, streamed or queued media protocol and the path it starts at. */
 export interface Media<
   Name extends string = string,
   K extends MediaKind = MediaKind,
@@ -332,36 +335,6 @@ export type Language = Http<string, any, any, any>
 // oxlint-disable-next-line typescript-eslint/no-explicit-any
 export type Any = Http<string, any, any, any> | Media | Decision<string, any> | Embedding<string, any>
 
-/** The full record behind an API a model or provider shows, for internal callers that read its codec and host. */
-export function record<
-  Name extends string,
-  Options extends NativeOptions,
-  Compact extends CompactionOperations | undefined,
->(
-  api: LanguageApi<Name, Options, Compact>,
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-): Http<Name, Compact, any, Options>
-export function record(api: AnyApi): Any
-export function record<K extends Kind>(api: KindMap[K]["view"]): KindMap[K]["api"]
-export function record(api: AnyApi): Any {
-  // Every API is built by `http` or `make`, so the view is the record itself.
-  return api as Any
-}
-
-/** A media, decision or embedding API's models: the provider they report and the models it builds. */
-export interface MediaBinding<Model> {
-  readonly provider: ProviderID
-  readonly model: (input: {
-    readonly id: string
-    /** Deployment `http` settings, below each request's own. */
-    readonly transport?: TransportOptions
-    /** Defaults under each request's `native`. */
-    readonly native?: NativeOptions
-  }) => Model
-}
-
-export type JsonBinding<Model> = MediaBinding<Model>
-
 export type HttpInput<Name extends string, Compact, Body, Frame, Event, State> = {
   readonly name: Name
   readonly kind: "language"
@@ -388,7 +361,8 @@ type DecisionInput<Name> = Omit<Decision<Name & string>, "with" | "~options">
 type EmbeddingInput<Name> = Omit<Embedding<Name & string>, "with" | "~options">
 
 /** The request a media API of this kind must accept: one whose model is the kind's model. */
-type MediaRequestOf<K extends MediaKind> = MediaRoute.MediaRequest & { readonly model: MediaModels[K] }
+// oxlint-disable-next-line typescript-eslint/no-explicit-any
+type MediaRequestOf<K extends MediaKind> = MediaRoute.MediaRequest & { readonly model: Model<K, any> }
 
 /** A built-in HTTP API. */
 export function http<
@@ -528,7 +502,6 @@ const customProtocol = (name: string) =>
     namespaces: true,
     sanitizer: "none",
     body: {
-      schema: Schema.Unknown,
       from: (request: LLMRequest) => Effect.succeed<unknown>(request),
     },
     stream: {
@@ -557,90 +530,12 @@ const customTransport = (
     }),
 })
 
-/** The model a media, decision or embedding API builds for `provider` over its connection. */
-export function bind<Request extends MediaRoute.MediaRequest>(
-  api: Media<string, MediaKind, Request>,
-  provider: string,
-): MediaBinding<Request["model"]>
-export function bind(api: Decision, provider: string): JsonBinding<DecisionModel>
-export function bind(api: Embedding, provider: string): JsonBinding<EmbeddingModel>
-export function bind(api: Media | Decision | Embedding, provider: string): MediaBinding<KindMap[Kind]["model"]> {
-  if (api.kind === "decision") return decision(api, provider)
-  if (api.kind === "embedding") return embedding(api, provider)
-  return media(api, provider)
-}
-
-// Each model's `fromRoute` composes by the protocol's kind at runtime, so the protocol is erased here.
-// oxlint-disable-next-line typescript-eslint/no-explicit-any
-type ErasedRoute = MediaModel.RouteInput<any, any>
-
-const MODELS: {
-  readonly [K in MediaKind]: (route: ErasedRoute, input: MediaRoute.ModelInput) => MediaModels[K]
-} = {
-  image: (route, input) => ImageModel.fromRoute(route, input),
-  speech: (route, input) => SpeechModel.fromRoute(route, input),
-  transcription: (route, input) => TranscriptionModel.fromRoute(route, input),
-  video: (route, input) => VideoModel.fromRoute(route, input),
-}
-
-// The API's name and the provider replace the protocol's, so errors and models name this host.
-const media = (api: Media, provider: string): MediaBinding<MediaModels[MediaKind]> => {
-  const id = ProviderID.make(provider)
-  const route = { protocol: { ...api.protocol, id: api.name, provider: id }, path: api.path, headers: api.headers }
-  return {
-    provider: id,
-    model: (input) =>
-      MODELS[api.kind](route, {
-        id: input.id,
-        auth: Auth.fromAuthentication(api.auth),
-        baseURL: baseURL(api.baseURL, input.id),
-        // Media endpoints take no query of their own; the API's goes under every request's `http.query`.
-        transport:
-          api.query === undefined ? input.transport : mergeTransport({ http: { query: api.query } }, input.transport),
-        native: input.native,
-      }),
-  }
-}
-
-const json = <Request>(
-  api: Connection & { readonly name: string; readonly path: EndpointPart<MediaProtocol.Body, Request> },
-  provider: string,
-  modelID: string,
-) => ({
-  id: api.name,
-  provider,
-  metadataKey: api.metadataKey,
-  auth: Auth.fromAuthentication(api.auth),
-  endpoint: Endpoint.path(api.path, { baseURL: baseURL(api.baseURL, modelID), query: api.query }),
-})
-
-const decision = (api: Decision, provider: string): JsonBinding<DecisionModel> => ({
-  provider: ProviderID.make(provider),
-  model: (input) =>
-    DecisionRoute.make({
-      ...json(api, provider, input.id),
-      protocol: api.protocol,
-      ...mergeTransport({ http: { headers: api.headers } }, input.transport),
-    }).model({ id: input.id, compatibility: api.compatibility, native: input.native }),
-})
-
-const embedding = (api: Embedding, provider: string): JsonBinding<EmbeddingModel> => ({
-  provider: ProviderID.make(provider),
-  model: (input) =>
-    EmbeddingRoute.make({
-      ...json(api, provider, input.id),
-      protocol: api.protocol,
-      maxValues: maxValues(api.maxValues, input.id),
-      ...mergeTransport({ http: { headers: api.headers } }, input.transport),
-    }).model({ id: input.id, native: input.native }),
-})
-
 /**
  * The model's API with its base URL read: settings are checked and the environment read now, so a caller that builds a
  * model ahead of its requests can fail a misconfigured one before any request.
  */
 export const resolveBaseURL = (model: LanguageModel) => {
-  const api = record(model.api)
+  const api = internal(model.api)
   return Endpoint.baseURL(baseURL(api.baseURL, model.id)).pipe(
     Effect.flatMap((url) =>
       url === undefined
