@@ -2001,21 +2001,20 @@ test("⌘W in the side panel closes its last New tab with the panel, and only th
 
   const panel = page.locator("#review-panel")
   const toggle = page.getByRole("button", { name: "Toggle review", exact: true })
-  const newTab = panel.getByRole("tab", { name: "New tab", exact: true })
   const composer = page.getByRole("textbox", { name: "Prompt", exact: true })
   const alphaTab = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(alpha.id)}"])`)
 
   await composer.click()
   await page.keyboard.press("ControlOrMeta+Shift+R")
-  await expect(newTab).toHaveAttribute("aria-selected", "true")
+  await expect(panel.getByRole("tab")).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: /^Open file/ })).toBeVisible()
   await expect.poll(() => panel.evaluate((element) => element.contains(document.activeElement))).toBe(true)
-  // A launcher row in the New tab view holds focus as ⌘W removes it.
+  // A launcher row in the empty side panel holds focus as ⌘W closes the panel.
   await panel.getByRole("button", { name: /^Open file/ }).focus()
 
-  // The New tab was the panel's last tab, so closing it closes the panel too, and focus goes back.
+  // With zero tabs, ⌘W closes the empty panel and returns focus to the composer.
   await holdClock(page)
   await page.keyboard.press("ControlOrMeta+w")
-  await expect(newTab).toHaveCount(0)
   await expect(toggle).toHaveAttribute("aria-expanded", "false")
   await expect(composer).toBeFocused()
 
@@ -2313,7 +2312,8 @@ test("with the side panel open, ⌘W closes its tabs from anywhere, ⌥⌘W the 
   // ⌥⌘W closes Beta's session tab although its side panel holds a tab that ⌘W would close.
   await sessionTab(beta.id).locator("a").click()
   await expectPath(page, sessionHref(beta.id))
-  await expect(panel.getByRole("tab", { name: "New tab", exact: true })).toHaveAttribute("aria-selected", "true")
+  await expect(panel.getByRole("tab")).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: /^Open file/ })).toBeVisible()
   await composer.click()
   await page.keyboard.press("ControlOrMeta+Alt+w")
   await expect(sessionTab(beta.id)).toHaveCount(0)

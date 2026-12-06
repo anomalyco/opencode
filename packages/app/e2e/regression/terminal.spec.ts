@@ -133,12 +133,13 @@ test("a terminal another client creates joins the strip without taking it over",
   const { persistentPty } = await openSession(page, { name: "Terminals", persistentPty: {} })
 
   await openSide(page)
-  await expect(side(page).getByRole("tab", { name: "New tab", exact: true })).toHaveAttribute("aria-selected", "true")
+  await side(page).getByRole("button", { name: /^Open file/ }).click()
+  await expect(side(page).getByRole("tab", { name: "Open file", exact: true })).toHaveAttribute("aria-selected", "true")
   persistentPty.add({ id: "pty_remote", sessionID: SESSION, title: "Remote shell", output: "from-elsewhere\r\n" })
 
   const tab = side(page).getByRole("tab", { name: "Remote shell", exact: true })
   await expect(tab).toHaveAttribute("aria-selected", "false")
-  await expect(side(page).getByRole("tab", { name: "New tab", exact: true })).toHaveAttribute("aria-selected", "true")
+  await expect(side(page).getByRole("tab", { name: "Open file", exact: true })).toHaveAttribute("aria-selected", "true")
   expect(persistentPty.sockets).toHaveLength(0)
 
   await tab.click()
@@ -414,6 +415,7 @@ test("after a server restart, showing the terminal again restores it from a new 
 
   // Showing the tab again takes a new snapshot and reconnects.
   await side(page).getByRole("button", { name: "Add tab", exact: true }).click()
+  await page.getByRole("menuitem", { name: /^Open file/ }).click()
   await expect(side(page).getByRole("tab", { name: "Build", exact: true })).toHaveAttribute("aria-selected", "false")
   await side(page).getByRole("tab", { name: "Build", exact: true }).click()
   await expect.poll(() => terminalText(page, screen)).toBe("before-restart\nafter-restart")
@@ -459,7 +461,7 @@ test("a server without persistent terminals offers no terminal commands", async 
   const { editor } = await openSession(page, { name: "Terminals", persistentPty: { capability: false } })
 
   await openSide(page)
-  const launchers = side(page).getByRole("tabpanel", { name: "New tab", exact: true })
+  const launchers = side(page)
   await expect(launchers.getByRole("button", { name: /^Open file/ })).toBeVisible()
   await expect(launchers.getByRole("button", { name: /^Terminal/ })).toHaveCount(0)
 
