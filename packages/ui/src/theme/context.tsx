@@ -109,6 +109,7 @@ const names = new Map(
     "osaka-jade": "Osaka Jade",
     oxocarbon: "Oxocarbon",
     palenight: "Palenight",
+    phosphor: "Phosphor",
     poimandres: "Poimandres",
     rosepine: "Rose Pine",
     sakura: "Sakura",
