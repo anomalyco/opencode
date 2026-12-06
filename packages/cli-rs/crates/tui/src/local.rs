@@ -8,8 +8,8 @@ use std::sync::{Arc, mpsc};
 
 use opencode_api::client::Client;
 use opencode_api::generated::{
-    AgentInfo, AgentInfoMode, IntegrationInfo, LocationQueryInput, ModelInfo, ModelInfoStatus, ModelRef, ModelSpeed,
-    ProviderInfo, SessionInfo, UsageLimitsInfo,
+    AgentInfo, AgentInfoMode, IntegrationInfo, LocationQueryInput, ModelInfo, ModelInfoStatus, ModelRef, ProviderInfo,
+    SessionInfo, UsageLimitsInfo,
 };
 use opencode_local::model_pref::{self, Model, ModelPreferences, Preference};
 use opencode_local::storage::Storage;
@@ -31,15 +31,6 @@ impl Selection {
     fn key(&self) -> String {
         format!("{}:{}", self.model.key(), model_pref::normalize_variant(self.variant.as_deref()).unwrap_or("default"))
     }
-}
-
-/// One of the current model's other speeds (`local.model.speed.list()`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Speed {
-    pub id: String,
-    pub faster: bool,
-    /// Its input price against the standard speed's, when the model has prices.
-    pub price: Option<f64>,
 }
 
 /// The session route on screen. Its session's agent and model are read from the store where they are needed.
@@ -481,57 +472,16 @@ impl Local {
         })
     }
 
-    /// The recent models, each once: an entry saved at another speed stands for the model.
     pub fn recent(&self) -> Vec<Model> {
-        let recent = self.state.borrow().preference.recent.clone();
-        self.unique(recent)
+        self.state.borrow().preference.recent.clone()
     }
 
-    /// The favorite models, each once, as [`Self::recent`].
     pub fn favorite(&self) -> Vec<Model> {
-        let favorite = self.state.borrow().preference.favorite.clone();
-        self.unique(favorite)
+        self.state.borrow().preference.favorite.clone()
     }
 
-    /// Whether `model` is currently favorited (matching any speed of the same standard model).
     pub fn is_favorite(&self, model: &Model) -> bool {
-        let index = self.model_index();
-        let standard = |item: &Model| index.as_ref().map_or_else(|| item.clone(), |index| index.standard(item));
-        let target = standard(model);
-        self.state.borrow().preference.favorite.iter().any(|item| standard(item) == target)
-    }
-
-    fn unique(&self, list: Vec<Model>) -> Vec<Model> {
-        let mut seen = HashSet::new();
-        let index = self.model_index();
-        list.iter()
-            .map(|item| index.as_ref().map_or_else(|| item.clone(), |index| index.standard(item)))
-            .filter(|item| seen.insert(item.key()))
-            .collect()
-    }
-
-    /// `standardModel`: the model whose entry stands for `model` in a list of models.
-    pub fn standard_model(&self, model: &Model) -> Model {
-        self.model_index().map_or_else(|| model.clone(), |index| index.standard(model))
-    }
-
-    /// The current model at its standard speed.
-    pub fn standard(&self) -> Option<Model> {
-        self.current().map(|model| self.standard_model(&model))
-    }
-
-    /// The listed models that are `standard` served faster or slower.
-    fn speeds_of(&self, standard: &Model) -> Vec<ModelInfo> {
-        self.models(|models| {
-            models
-                .iter()
-                .filter(|item| {
-                    item.provider_id.0 == standard.provider_id
-                        && speed_info(item).is_some_and(|speed| speed.base == standard.model_id)
-                })
-                .cloned()
-                .collect()
-        })
+        self.state.borrow().preference.favorite.iter().any(|item| item == model)
     }
 
     fn is_valid(&self, model: &Model) -> bool {
@@ -650,25 +600,9 @@ impl Local {
     }
 
     fn preferred(&self, model: &Model) -> Selection {
-        // A model runs at the speed last used with it.
-        let speed = self.state.borrow().preference.speed.get(&model.key()).cloned();
-        let remembered = speed.and_then(|speed| {
-            self.speeds_of(model).into_iter().find(|item| speed_info(item).is_some_and(|item| item.id == speed))
-        });
-        let target =
-            remembered.map_or_else(|| model.clone(), |remembered| Model::new(&model.provider_id, remembered.id));
         let configured = self.agent().and_then(|agent| agent.model);
         let fallback = self.configured();
-        // A model's speeds share its variant. Preferences saved before then may name one of its speeds instead.
-        let standard = self.standard_model(model);
-        let candidates: Vec<Model> = [standard.clone(), target.clone()]
-            .into_iter()
-            .chain(self.speeds_of(&standard).into_iter().map(|item| Model::new(&item.provider_id.0, item.id)))
-            .collect();
-        let preferred = {
-            let state = self.state.borrow();
-            candidates.iter().find_map(|item| state.preference.variant.get(&item.key()).cloned())
-        };
+        let preferred = self.state.borrow().preference.variant.get(&model.key()).cloned();
         let variant = preferred
             .or_else(|| {
                 configured
@@ -677,9 +611,9 @@ impl Local {
             })
             .or_else(|| fallback.filter(|f| f.model == *model).and_then(|f| f.variant));
         let variant = model_pref::normalize_variant(variant.as_deref()).map(str::to_owned);
-        let info = self.model_info(&target);
+        let info = self.model_info(model);
         Selection {
-            model: target,
+            model: model.clone(),
             variant: variant
                 .filter(|variant| info.is_some_and(|info| info.variants.iter().any(|item| item.id == *variant))),
         }
@@ -731,11 +665,9 @@ impl Local {
         let provider = self
             .provider(&selection.model.provider_id)
             .map_or(selection.model.provider_id.clone(), |provider| provider.name);
-        let reasoning = self.model_info(&selection.model).is_some_and(|info| !info.variants.is_empty());
-        // The speed shows beside the name, so the name is the model's own.
-        let model = self
-            .model_info(&self.standard_model(&selection.model))
-            .map_or_else(|| format!("{} (unavailable)", selection.model.model_id), |info| info.name);
+        let info = self.model_info(&selection.model);
+        let reasoning = info.as_ref().is_some_and(|info| !info.variants.is_empty());
+        let model = info.map_or_else(|| format!("{} (unavailable)", selection.model.model_id), |info| info.name);
         (provider, model, reasoning)
     }
 
@@ -877,19 +809,14 @@ impl Local {
         if !self.is_valid(model) {
             return;
         }
-        // An entry saved for the model at another speed is the same favorite.
-        let standard = self.standard_model(model);
-        let same: HashSet<String> =
-            self.speeds_of(&standard).iter().map(|item| format!("{}/{}", item.provider_id.0, item.id)).collect();
-        let same = move |item: &Model| item.key() == standard.key() || same.contains(&item.key());
         let enabled = {
             let mut state = self.state.borrow_mut();
-            let enabled = !state.preference.favorite.iter().any(&same);
-            state.preference.favorite = model_pref::favorite_models(model, &state.preference.favorite, enabled, &same);
+            let enabled = !state.preference.favorite.iter().any(|item| item == model);
+            state.preference.favorite = model_pref::favorite_models(model, &state.preference.favorite, enabled);
             enabled
         };
         let model = model.clone();
-        self.write(move |file| file.set_favorite(&model, enabled, same));
+        self.write(move |file| file.set_favorite(&model, enabled));
         self.notify();
     }
 
@@ -897,8 +824,7 @@ impl Local {
         let Some(current) = self.selection() else { return };
         let recent: Vec<Model> = self.recent().into_iter().filter(|item| self.is_valid(item)).collect();
         let len = recent.len() as i64;
-        let standard = self.standard_model(&current.model);
-        let next = match recent.iter().position(|item| *item == standard) {
+        let next = match recent.iter().position(|item| *item == current.model) {
             None if direction == 1 => 0,
             None => len - 1,
             Some(index) => index as i64 + direction,
@@ -925,10 +851,7 @@ impl Local {
             return;
         }
         let len = favorites.len() as i64;
-        let index = self.selection().and_then(|current| {
-            let standard = self.standard_model(&current.model);
-            favorites.iter().position(|item| *item == standard)
-        });
+        let index = self.selection().and_then(|current| favorites.iter().position(|item| *item == current.model));
         let index = match index {
             None if direction == 1 => 0,
             None => len - 1,
@@ -970,8 +893,7 @@ impl Local {
                 Selection { variant: model_pref::normalize_variant(value).map(str::to_owned), ..current.clone() },
             );
         }
-        // A model's speeds share its variant.
-        let model = self.standard_model(&current.model);
+        let model = current.model;
         self.state.borrow_mut().preference.variant.insert(model.key(), value.unwrap_or("default").to_owned());
         let value = value.map(str::to_owned);
         self.write(move |file| file.save_variant(&model, value.as_deref()));
@@ -986,72 +908,6 @@ impl Local {
         let names: Vec<&str> = variants.iter().map(String::as_str).collect();
         let next = model_pref::cycle_variant(self.variant().as_deref(), &names);
         self.set_variant(next.as_deref());
-    }
-
-    /// The current model's speed, `None` at its standard speed.
-    pub fn speed(&self) -> Option<String> {
-        let current = self.current()?;
-        self.models(|models| speed_of(models, &current))
-    }
-
-    /// The current model's other speeds.
-    pub fn speeds(&self) -> Vec<Speed> {
-        let Some(current) = self.current() else { return Vec::new() };
-        let standard = self.standard_model(&current);
-        // Catalogs from older servers may list a model without prices.
-        let price = self.model_info(&standard).and_then(|info| info.cost.first().map(|cost| cost.input));
-        let price = price.filter(|price| *price != 0.0);
-        self.speeds_of(&standard)
-            .into_iter()
-            .filter_map(|item| {
-                let speed = speed_info(&item)?;
-                let input = item.cost.first().map(|cost| cost.input);
-                Some(Speed {
-                    id: speed.id,
-                    faster: speed.faster,
-                    price: price.zip(input).map(|(price, input)| input / price),
-                })
-            })
-            .collect()
-    }
-
-    /// Switches the current model to its speed `value`, or to its standard speed, and remembers it for the model.
-    pub fn set_speed(&self, value: Option<&str>) {
-        let Some(current) = self.selection() else { return };
-        let standard = self.standard_model(&current.model);
-        let target = match value {
-            Some(value) => self
-                .speeds_of(&standard)
-                .into_iter()
-                .find(|item| speed_info(item).is_some_and(|speed| speed.id == value))
-                .map(|item| item.id),
-            None => Some(standard.model_id.clone()),
-        };
-        let Some(target) = target else { return };
-        match value {
-            Some(value) => self.state.borrow_mut().preference.speed.insert(standard.key(), value.to_owned()),
-            None => self.state.borrow_mut().preference.speed.shift_remove(&standard.key()),
-        };
-        let (saved, value) = (standard.clone(), value.map(str::to_owned));
-        self.write(move |file| file.save_speed(&saved, value.as_deref()));
-        if let Some(routed) = self.route() {
-            let model = Model::new(&standard.provider_id, target);
-            self.set_session_draft(&routed, Selection { model, ..current });
-        } else if let Some(agent) = self.agent() {
-            // A new session starts on the model, which runs at the speed just saved for it.
-            let key = self.location_agent_key(&agent.id.0);
-            self.state.borrow_mut().new_session.insert(key, standard);
-        }
-        self.notify();
-    }
-
-    pub fn cycle_speed(&self) {
-        let speeds = self.speeds();
-        if speeds.is_empty() {
-            return;
-        }
-        let order: Vec<(&str, bool)> = speeds.iter().map(|speed| (speed.id.as_str(), speed.faster)).collect();
-        self.set_speed(model_pref::cycle_speed(self.speed().as_deref(), &order).as_deref());
     }
 }
 
@@ -1083,46 +939,6 @@ impl ModelIndex {
     pub(crate) fn contains(&self, provider_id: &str, model_id: &str) -> bool {
         self.by_provider.get(provider_id).is_some_and(|models| models.contains_key(model_id))
     }
-
-    pub(crate) fn is_speed(&self, info: &ModelInfo) -> bool {
-        speed_info(info).is_some_and(|speed| self.contains(&info.provider_id.0, &speed.base))
-    }
-
-    pub(crate) fn standard(&self, model: &Model) -> Model {
-        let base = self.get(&model.provider_id, &model.model_id).and_then(speed_info).map(|speed| speed.base);
-        match base {
-            Some(base) if self.contains(&model.provider_id, &base) => Model::new(&model.provider_id, base),
-            _ => model.clone(),
-        }
-    }
-}
-
-fn speed_info(info: &ModelInfo) -> Option<ModelSpeed> {
-    info.experimental.as_ref()?.speed.clone()
-}
-
-/// `standardModel`: a model that is another listed model served faster or slower ("gpt-5.5-fast") is offered as a
-/// speed of that model instead of as an entry of its own. This is the model whose entry stands for it.
-pub(crate) fn standard_of(models: &[ModelInfo], model: &Model) -> Model {
-    let base = models.iter().find(|item| is(item, model)).and_then(speed_info).map(|speed| speed.base);
-    match base.map(|base| Model::new(&model.provider_id, base)) {
-        Some(standard) if models.iter().any(|item| is(item, &standard)) => standard,
-        _ => model.clone(),
-    }
-}
-
-/// The speed `model` runs at among `models`, `None` at its standard speed.
-pub(crate) fn speed_of(models: &[ModelInfo], model: &Model) -> Option<String> {
-    if standard_of(models, model) == *model {
-        return None;
-    }
-    models.iter().find(|item| is(item, model)).and_then(speed_info).map(|speed| speed.id)
-}
-
-/// Whether `info` is a speed of another listed model, which lists choose with the speed selector instead.
-pub(crate) fn is_speed_in(models: &[ModelInfo], info: &ModelInfo) -> bool {
-    speed_info(info)
-        .is_some_and(|speed| models.iter().any(|item| item.provider_id == info.provider_id && item.id == speed.base))
 }
 
 /// Primary agents, including hidden ones that a command can switch a session to.
@@ -1134,10 +950,6 @@ fn primary(data: Option<&LocationData>) -> impl Iterator<Item = &AgentInfo> + Cl
 /// The agents a user picks from: neither subagents nor hidden.
 fn listed(data: Option<&LocationData>) -> impl Iterator<Item = &AgentInfo> + Clone {
     primary(data).filter(|agent| !agent.hidden)
-}
-
-pub(crate) fn is(info: &ModelInfo, model: &Model) -> bool {
-    info.provider_id.0 == model.provider_id && info.id == model.model_id
 }
 
 /// Any stored or detected connection, or a listed provider with models beyond the keyless OpenCode catalog, such as

@@ -551,7 +551,7 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("prices a speed from its tier's own prices when the tier has no multiplier", () =>
+  it.effect("prices a mode from its tier's own prices when the tier has no multiplier", () =>
     Effect.gen(function* () {
       const flex = { service_tier: { equals: "flex" } }
       const [acme] = yield* ModelsDev.decodeSnapshot(
@@ -560,7 +560,6 @@ describe("ModelsDev Service", () => {
             ...fixture.acme,
             models: {
               "acme-1": sourceModel("acme-1", {
-                capabilities: { tools: { supported: true }, reasoning: { supported: false }, service_tier: ["flex"] },
                 cost: {
                   text: {
                     input: {
@@ -582,11 +581,11 @@ describe("ModelsDev Service", () => {
                     },
                   },
                 },
+                experimental: { modes: { flex: { body: { service_tier: "flex" } } } },
               }),
             },
           },
         }),
-        true,
       )
       const price = Money.USDPerMillionTokens.make
       const cost = acme?.models.find((item) => item.id === "acme-1-flex")?.cost ?? []
@@ -606,7 +605,7 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("does not price a speed from its tier's prices when the text prices are not per token", () =>
+  it.effect("does not price a mode from its tier's prices when the text prices are not per token", () =>
     Effect.gen(function* () {
       const [acme] = yield* ModelsDev.decodeSnapshot(
         JSON.stringify({
@@ -614,7 +613,6 @@ describe("ModelsDev Service", () => {
             ...fixture.acme,
             models: {
               "acme-1": sourceModel("acme-1", {
-                capabilities: { tools: { supported: true }, reasoning: { supported: false }, service_tier: ["flex"] },
                 cost: {
                   text: {
                     input: {
@@ -625,126 +623,15 @@ describe("ModelsDev Service", () => {
                     output: { unit: "character", price: 10 },
                   },
                 },
+                experimental: { modes: { flex: { body: { service_tier: "flex" } } } },
               }),
             },
           },
         }),
-        true,
       )
       const model = (id: string) => acme?.models.find((item) => item.id === id)
       expect(model("acme-1")?.cost).toEqual(zeroCost)
       expect(model("acme-1-flex")?.cost).toEqual(zeroCost)
-    }),
-  )
-
-  it.effect("lists each service tier as a model of its own, marked as a speed of the model", () =>
-    Effect.gen(function* () {
-      const api = (protocol: string, opencodeai: string) => ({
-        [protocol]: { base_url: "https://api.acme.test/v1", sdk: { opencodeai } },
-      })
-      const tiers = (input: Record<string, unknown>) => ({
-        capabilities: { tools: { supported: true }, reasoning: { supported: false }, ...input },
-      })
-      const catalog = JSON.stringify({
-        acme: {
-          ...fixture.acme,
-          models: {
-            "acme-1": sourceModel("acme-1", {
-              name: "Acme One",
-              ...tiers({ service_tier: ["ultrafast", "priority", "flex"] }),
-              cost: {
-                text: { input: { price: 2 }, output: { price: 10 } },
-                multipliers: [
-                  { when: { service_tier: { equals: "priority" } }, factor: 2 },
-                  // Only the multiplier whose dates hold today applies.
-                  { when: { service_tier: { equals: "ultrafast" }, date: { lt: "2020-01-01" } }, factor: 3 },
-                  { when: { service_tier: { equals: "ultrafast" }, date: { gte: "2020-01-01" } }, factor: 6 },
-                ],
-              },
-              experimental: {
-                modes: {
-                  // Kept in the catalog for versions that don't read the tiers; the tier takes its place.
-                  fast: { service_tier: "priority", body: { service_tier: "priority" }, headers: { "x-old": "1" } },
-                  pro: { body: { reasoning: { mode: "pro" } } },
-                },
-              },
-            }),
-            // A real model already has the ID the tier would take.
-            "acme-2": sourceModel("acme-2", tiers({ service_tier: ["flex"] })),
-            "acme-2-flex": sourceModel("acme-2-flex"),
-            claude: sourceModel("claude", {
-              ...tiers({ service_tier: ["fast"] }),
-              api: api("messages", "@opencode/ai/providers/anthropic"),
-            }),
-            nova: sourceModel("nova", {
-              ...tiers({ service_tier: ["priority", "ultrafast"] }),
-              api: api("converse", "@opencode/ai/providers/amazon-bedrock"),
-            }),
-            // No tier list: its mode still says how to ask for the speed.
-            kimi: sourceModel("kimi", {
-              experimental: { modes: { priority: { body: { service_tier: "priority" } } } },
-            }),
-          },
-        },
-      })
-      const [acme] = yield* ModelsDev.decodeSnapshot(catalog, true)
-      const model = (id: string) => acme?.models.find((item) => item.id === id)
-      const speed = (base: string, id: string, faster = true) => ({ speed: { base: Model.ID.make(base), id, faster } })
-
-      // Slowest first, whatever order the catalog lists them in. "priority" is the tier known as fast.
-      expect(acme?.models.map((item) => [item.id, item.name, item.experimental?.speed?.id])).toEqual([
-        ["acme-1", "Acme One", undefined],
-        ["acme-1-flex", "Acme One Flex", "flex"],
-        ["acme-1-fast", "Acme One Fast", "fast"],
-        ["acme-1-ultrafast", "Acme One Ultrafast", "ultrafast"],
-        ["acme-1-pro", "Acme One Pro", undefined],
-        ["acme-2", "acme-2", undefined],
-        ["acme-2-flex", "acme-2-flex", undefined],
-        ["claude", "claude", undefined],
-        ["claude-fast", "claude Fast", "fast"],
-        ["nova", "nova", undefined],
-        ["nova-fast", "nova Fast", "fast"],
-        ["nova-ultrafast", "nova Ultrafast", "ultrafast"],
-        ["kimi", "kimi", undefined],
-        ["kimi-priority", "kimi Priority", "priority"],
-      ])
-      expect(model("acme-1-flex")).toMatchObject({
-        modelID: "acme-1",
-        experimental: speed("acme-1", "flex", false),
-        settings: { serviceTier: "flex" },
-        // A tier without a multiplier keeps the base prices.
-        cost: [{ input: 2, output: 10 }],
-      })
-      expect(model("acme-1-fast")).toMatchObject({
-        experimental: speed("acme-1", "fast"),
-        settings: { serviceTier: "priority" },
-        cost: [{ input: 4, output: 20 }],
-      })
-      expect(model("acme-1-fast")?.body).toBeUndefined()
-      expect(model("acme-1-fast")?.headers).toBeUndefined()
-      expect(model("acme-1-ultrafast")?.cost[0]?.input).toBe(Money.USDPerMillionTokens.make(12))
-      expect(model("acme-1-pro")).toMatchObject({ body: { reasoning: { mode: "pro" } } })
-      // The Messages API calls its fast tier a speed, and Converse only names Bedrock's own tiers.
-      expect(model("claude-fast")?.settings).toMatchObject({ speed: "fast" })
-      expect(model("nova-fast")?.settings).toMatchObject({ serviceTier: "priority" })
-      expect(model("nova-ultrafast")?.body).toEqual({ additionalModelRequestFields: { service_tier: "ultrafast" } })
-      expect(model("kimi-priority")).toMatchObject({
-        experimental: speed("kimi", "priority"),
-        body: { service_tier: "priority" },
-      })
-
-      // Without speeds only the modes are models, as before, and nothing is marked.
-      const [plain] = yield* ModelsDev.decodeSnapshot(catalog)
-      expect(plain?.models.map((item) => item.id)).toEqual(
-        ["acme-1", "acme-1-fast", "acme-1-pro", "acme-2", "acme-2-flex", "claude", "nova", "kimi", "kimi-priority"].map(
-          (id) => Model.ID.make(id),
-        ),
-      )
-      expect(plain?.models.some((item) => item.experimental)).toBe(false)
-      expect(plain?.models.find((item) => item.id === "acme-1-fast")).toMatchObject({
-        body: { service_tier: "priority" },
-        headers: { "x-old": "1" },
-      })
     }),
   )
 
@@ -1463,26 +1350,21 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("refresh() hands its parsed catalog to get() without rereading KV and drops retired slots", () =>
+  it.effect("refresh() hands its parsed catalog to get() without rereading KV", () =>
     Effect.gen(function* () {
       const cache = makeCache()
       const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture), etag: 'W/"v1"' })
       yield* Effect.gen(function* () {
         const svc = yield* ModelsDev.Service
-        yield* svc.get(false)
-        yield* svc.get(true)
-        // First refresh keeps only speeds=true active; speeds=false retires.
+        yield* svc.get()
         yield* svc.refresh(true)
-        yield* svc.get(true)
+        yield* svc.get()
 
         yield* Ref.update(state, (s) => ({ ...s, body: JSON.stringify(fixture2), etag: 'W/"v2"' }))
         yield* svc.refresh(true)
         cache.reads.length = 0
-        expect(yield* svc.get(true)).toEqual(fixture2Snapshot)
+        expect(yield* svc.get()).toEqual(fixture2Snapshot)
         expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(0)
-        // Pending was released, so a cold read of the retired slot falls through to KV.
-        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
-        expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(1)
 
         // An unchanged 304 poll also clears any unconsumed pending catalog.
         yield* Ref.update(state, (s) => ({ ...s, body: JSON.stringify(fixture), etag: 'W/"v3"' }))
@@ -1491,7 +1373,7 @@ describe("ModelsDev Service", () => {
         yield* Ref.update(state, (s) => ({ ...s, status: 304 }))
         yield* svc.refresh(false)
         cache.reads.length = 0
-        expect(yield* svc.get(true)).toEqual(fixtureSnapshot)
+        expect(yield* svc.get()).toEqual(fixtureSnapshot)
         expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(1)
       }).pipe(Effect.provide(buildLayer(state, cache)))
     }),
@@ -1503,11 +1385,9 @@ describe("ModelsDev Service", () => {
       const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: 'W/"v2"' })
       yield* Effect.gen(function* () {
         const svc = yield* ModelsDev.Service
-        yield* svc.get(false)
-        yield* svc.get(true)
+        yield* svc.get()
         yield* svc.refresh(true)
-        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
-        expect(yield* svc.get(true)).toEqual(fixture2Snapshot)
+        expect(yield* svc.get()).toEqual(fixture2Snapshot)
         expect(cache.values.size).toBe(0)
 
         yield* svc.refresh(false)
@@ -1516,7 +1396,7 @@ describe("ModelsDev Service", () => {
         yield* TestClock.adjust("6 minutes")
         yield* Ref.update(state, (s) => ({ ...s, status: 304 }))
         yield* svc.refresh(false)
-        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
+        expect(yield* svc.get()).toEqual(fixture2Snapshot)
       }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false }, true)))
 
       expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined, 'W/"v2"'])
@@ -1534,7 +1414,6 @@ describe("ModelsDev Service", () => {
                 tools: { supported: true },
                 reasoning: { supported: false },
                 temperature: true,
-                service_tier: ["priority", "ultrafast"],
               },
               cost: {
                 text: { input: { price: 2 }, output: { price: 10 } },
@@ -1555,14 +1434,12 @@ describe("ModelsDev Service", () => {
       const priceFor = (snapshots: readonly ModelsDev.Snapshot[]) =>
         snapshots[0]?.models.find((model) => model.id === "acme-1-ultrafast")?.cost[0]?.input
 
-      for (const speeds of [false, true]) {
-        const promo = yield* ModelsDev.decodeCompiledSnapshot(compiled, speeds, "2027-02-28")
-        const standard = yield* ModelsDev.decodeCompiledSnapshot(compiled, speeds, "2027-03-01")
-        const fallback = yield* ModelsDev.decodeCompiledSnapshot(compiled, speeds, "2027-06-01")
-        expect(priceFor(promo)).toBe(Money.USDPerMillionTokens.make(6))
-        expect(priceFor(standard)).toBe(Money.USDPerMillionTokens.make(12))
-        expect(priceFor(fallback)).toBe(Money.USDPerMillionTokens.make(2))
-      }
+      const promo = yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-02-28")
+      const standard = yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-03-01")
+      const fallback = yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-06-01")
+      expect(priceFor(promo)).toBe(Money.USDPerMillionTokens.make(6))
+      expect(priceFor(standard)).toBe(Money.USDPerMillionTokens.make(12))
+      expect(priceFor(fallback)).toBe(Money.USDPerMillionTokens.make(2))
     }),
   )
 
