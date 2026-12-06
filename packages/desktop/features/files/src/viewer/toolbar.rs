@@ -1,10 +1,12 @@
 //! File viewer toolbars, picture metadata badges, Open-in split button, and the artifact `...` menu.
 
+use opencode_ui::focus::FocusExt;
+use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::{Item, Menu, MenuButton as _, PopupHost};
+use opencode_ui::style::{UI_MED, UI_SMALL};
 use rune::{Align, Anim, Color, El, Icon, Shadow, TextStyle, Tx, el, icon, row, text};
 use rune_kit::Loader;
 use rune_theme_opencode::icons as ic;
-use opencode_ui::palette::{Pal, kit};
 
 use crate::{FilesHost, markdown, view};
 
@@ -15,16 +17,18 @@ pub(super) const META_MIN_W: f32 = 600.0;
 
 fn tool_shell(p: &Pal, key: &'static str, glyph: &'static Icon, on: bool, label: &'static str, help: &str) -> El {
     el().key(key)
-        .size(25.0, 25.0)
-        .radius(5.0)
+        .size(28.0, 28.0)
+        .radius(6.0)
         .center()
+        .focus_default(p)
         .fill(if on { p.row_active } else { Color::TRANSPARENT })
-        .hover(p.hover)
+        .hover(if on { p.row_active } else { p.hover })
+        .press(p.pressed)
         .hover_motion(INSTANT, INSTANT)
         .role("button")
         .label(label)
         .help(help.to_owned())
-        .child(icon(glyph, 13.0).color(if on { p.icon } else { p.icon_muted }))
+        .child(icon(glyph, 16.0).color(if on { p.icon } else { p.icon_muted }))
 }
 
 /// A toolbar button: `glyph`, filled while `on`, saying `help` on hover.
@@ -40,19 +44,17 @@ pub(super) fn tool<H: 'static>(
     tool_shell(p, key, glyph, on, label, help).on_press_tx(press)
 }
 
-/// A picture's details in the toolbar (`artifact-metadata`): 13 px `text-faint` tabular figures,
-/// 6 apart with a `·` between, 12 before the actions; shown while the pointer is on the toolbar
-/// or focus is in it, and not at all in a view `META_MIN_W` wide or narrower.
+/// A picture's details in the toolbar (`artifact-metadata`): 12 pt `text-faint` tabular figures,
+/// 6 apart with a `·` between, legible at rest whenever the view is wider than `META_MIN_W`.
 pub(super) fn picture_meta(p: &Pal, items: Vec<String>) -> El {
-    const META: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).features("'tnum' 1");
+    const META: TextStyle = UI_SMALL.features("'tnum' 1");
     let mut out = row()
         .key("files-meta")
         .gap(6.0)
         .mr(6.0)
         .center_y()
         .shrink()
-        .min_w(0.0)
-        .group_opacity(0.0, 1.0);
+        .min_w(0.0);
     for (i, item) in items.into_iter().enumerate() {
         if i > 0 {
             out = out.child(text("·").font(META).color(p.faint));
@@ -264,7 +266,7 @@ pub(super) fn artifact_toolbar<H: FilesHost + PopupHost + 'static>(
     menu_open: bool,
     meta: Option<Vec<String>>,
 ) -> El {
-    const NAME: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0);
+    const NAME: TextStyle = UI_MED;
     let name = opencode_kit::path::basename(path).to_owned();
     let dir = artifact_directory(root, path).map(str::to_owned);
     let mode_label = if rendered {
@@ -426,6 +428,7 @@ fn action_face(p: &Pal, key: &'static str, glyph: &'static Icon, label: &'static
         .size(28.0, 28.0)
         .radius(6.0)
         .center()
+        .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
         .hover_motion(INSTANT, INSTANT)

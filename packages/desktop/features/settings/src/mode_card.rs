@@ -2,6 +2,7 @@
 //! `ModeSketch` and `ModeCheck`, `interface-mode.css`; one style for both since opencode#65800):
 //! a 120 pt card whose window shows only its navigation and fades into the card's name.
 
+use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
 use rune::{Color, Direction, El, col, el, row, text};
 
@@ -79,7 +80,7 @@ pub(crate) fn card(p: &Pal, key: &'static str, label: &'static str, sketch: Sket
         .focusable(true)
         .focus_selected(checked)
         // `:has(input:focus-visible)`: a 2pt `border-focus` outline 2pt out.
-        .focus_ring(2.0, 2.0, c.border_focus)
+        .focus_default(p)
         .w(120.0)
         .shrink()
         .min_w(0.0)

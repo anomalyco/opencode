@@ -1,21 +1,20 @@
-//! The find bar over a file or a diff: Pierre's `FileSearchBar`
-//! (`session-ui/src/components/file-search.tsx`), a 32 tall panel floating at the viewer's top
-//! right (`file-find.ts` `positionBar`: 4 over the scroll view's top, 8 in from its right).
+//! The find bar over a file or a diff (`240 × 28 pt`, `r6` surface, `13 pt` UI input, `11 pt`
+//! tabular count hidden while empty, and `20 × 20 r4` step/close buttons), unified with the
+//! session timeline and terminal Find bars.
 
-use rune::{El, Shadow, TextEdit, TextStyle, Transition, Tx, col, icon, row, text};
-use rune_theme_opencode::icons as ic;
+use opencode_ui::focus::FocusExt;
+use opencode_ui::keymap::Bind;
 use opencode_ui::palette::{Elevate, Pal};
-use opencode_ui::style::INSTANT;
+use opencode_ui::style::{INSTANT, UI};
+use rune::{El, Key, Shadow, TextEdit, TextStyle, Transition, Tx, col, icon, row, text};
+use rune_theme_opencode::icons as ic;
 
-/// `text-14-regular`.
-const FIELD: TextStyle = TextStyle::new(14.0, 440.0).lh(25.2);
-/// `text-12-regular tabular-nums`.
-const COUNT: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).features("\"tnum\"");
+const COUNT: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0).features("\"tnum\"");
 
 /// What the bar does to the view it searches.
 pub struct FindBar<S: 'static> {
     pub key: &'static str,
-    /// Where its top sits in the view: 4 over the scroll view's top, under a sticky header's.
+    /// Where its top sits in the view: 8 pt inside a plain scroll view, or under a sticky header.
     pub top: f32,
     pub edit: for<'a, 'b> fn(&'a mut S, &'b str) -> &'a mut TextEdit,
     /// The field's text changed: find it now, in the keystroke's own frame.
@@ -26,38 +25,59 @@ pub struct FindBar<S: 'static> {
     pub target: String,
 }
 
-/// `--shadow-md`.
-fn shadow_md(dark: bool) -> [Shadow; 4] {
-    let black = |light: f32, dark_a: f32| rune::Color::BLACK.alpha(if dark { dark_a } else { light });
-    [
-        Shadow { y: 6.0, blur: 12.0, spread: -2.0, color: black(0.075, 0.1), ..Shadow::default() },
-        Shadow { y: 4.0, blur: 8.0, spread: -2.0, color: black(0.075, 0.15), ..Shadow::default() },
-        Shadow { y: 1.0, blur: 2.0, color: black(0.1, 0.15), ..Shadow::default() },
-        Shadow::default(),
-    ]
-}
-
-fn find_button_shell(p: &Pal, key: &'static str, label: &'static str, glyph: El, enabled: bool) -> El {
-    // `size-6 grid place-items-center rounded`, `disabled:opacity-40`.
-    let b = row().key(key).size(24.0, 24.0).center().radius(4.0).role("button").label_static(label).child(glyph);
-    if enabled {
-        b.hover(p.hover).hover_motion(INSTANT, INSTANT)
+fn step_button_shell(p: &Pal, up: bool, enabled: bool) -> El {
+    let (key, label, bind) = if up {
+        ("find-prev", opencode_i18n::t!("ui.fileSearch.previousMatch"), Bind::FindPrev)
     } else {
-        b.opacity(0.4).disabled(true)
+        ("find-next", opencode_i18n::t!("ui.fileSearch.nextMatch"), Bind::FindNext)
+    };
+    let glyph = icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted);
+    let glyph = if up { glyph.rotate(std::f32::consts::PI) } else { glyph };
+    let b = row()
+        .key(key)
+        .role("button")
+        .label_static(label)
+        .help(label)
+        .help_keys(bind.keycaps())
+        .size(20.0, 20.0)
+        .center()
+        .radius(4.0)
+        .preserve_focus_on_press(true)
+        .child(glyph);
+    if enabled {
+        b.focus_inset(p).hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
+    } else {
+        b.opacity(0.4).disabled(true).focusable(false)
     }
 }
 
-fn find_chevron(p: &Pal, up: bool) -> El {
-    let i = icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted);
-    if up { i.rotate(std::f32::consts::PI) } else { i }
+fn close_button_shell(p: &Pal) -> El {
+    let close_label = opencode_i18n::t!("ui.common.close");
+    row()
+        .key("find-close")
+        .role("button")
+        .label_static(close_label)
+        .help(close_label)
+        .help_keys([opencode_i18n::t!("common.key.esc")])
+        .size(20.0, 20.0)
+        .center()
+        .radius(4.0)
+        .focus_inset(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .hover_motion(INSTANT, INSTANT)
+        .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_muted))
 }
 
 fn find_input_base(p: &Pal, input: &TextEdit, spellcheck: bool) -> El {
-    opencode_ui::style::field(input, FIELD)
+    opencode_ui::style::field(input, UI.lh(20.0))
         .key("find-input")
         .single_line()
+        .truncate_fade()
         .spellcheck(spellcheck)
-        .w(160.0)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
         .color(p.text)
         .placeholder(opencode_i18n::t!("ui.fileSearch.placeholder"), p.faint)
         .caret(p.text, p.selection)
@@ -66,54 +86,96 @@ fn find_input_base(p: &Pal, input: &TextEdit, spellcheck: bool) -> El {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn find_bar_chrome(p: &Pal, key: &'static str, top: f32, count: usize, index: usize, field: El, prev: El, next: El, close: El) -> El {
-    let shown = if count > 0 { format!("{}/{count}", index + 1) } else { "0/0".to_owned() };
-    row()
-        .key(key)
-        .pin(None, Some(top), Some(8.0), None)
-        .h(32.0)
-        // px-3 inside the 1 pt border, which takes no room of its own here.
-        .px(13.0)
+fn find_bar_chrome(
+    p: &Pal,
+    key: &'static str,
+    top: f32,
+    focused: bool,
+    has_query: bool,
+    count: usize,
+    index: usize,
+    field: El,
+    prev: El,
+    next: El,
+    close: El,
+) -> El {
+    let count_el = has_query.then(|| {
+        let shown = if count > 0 { index + 1 } else { 0 };
+        text(format!("{shown}/{count}")).key("find-count").font(COUNT).color(p.muted)
+    });
+    let top_inset = if top < 0.0 { 8.0 } else { top };
+    let bar = row().key(key);
+    let bar = match opencode_ui::palette::kit(p).forced {
+        Some(highlight) => {
+            let bar = bar.box_shadow(Shadow { spread: 1.0, color: p.text, ..Shadow::default() });
+            if focused { bar.outline(2.0, 2.0, highlight) } else { bar }
+        }
+        None if focused => bar
+            .elevate(p.floating)
+            .box_shadow(Shadow { spread: 1.0, color: p.v2.border_focus, ..Shadow::default() }),
+        None => bar.elevate(p.floating),
+    };
+    bar.transition(Transition::none())
+        .pin(None, Some(top_inset), Some(8.0), None)
+        .h(28.0)
+        .w(240.0)
+        .pl(8.0)
+        .pr(4.0)
         .gap(8.0)
         .center_y()
         .radius(6.0)
-        .border(1.0, p.border)
-        // bg-background-base: v1's --background-base (theme.css), which the v2 palette lacks.
-        .fill(rune::color::hex(if p.dark { "#121212" } else { "#f8f8f8" }).unwrap_or(p.bg_base))
-        .elevate(shadow_md(p.dark))
-        .transition(Transition::none())
-        .child(icon(&ic::MAGNIFYING_GLASS, 14.0).color(p.icon_muted))
-        .child(field)
-        // `width: 10ch`, right-aligned.
-        .child(row().key("find-count").w(82.77).justify_end().child(text(shown).font(COUNT).color(p.faint)))
-        .child(row().key("find-steps").child(prev).child(next))
-        .child(close)
+        .fill(p.bg_base)
+        .child(
+            row()
+                .key("find-value")
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(6.0)
+                .center_y()
+                .child(icon(&ic::MAGNIFYING_GLASS, 16.0).color(p.icon_muted))
+                .child(field),
+        )
+        .children(count_el)
+        .child(row().key("find-actions").center_y().child(prev).child(next).child(close))
 }
 
 /// The bar, pinned in the view it searches: `count` matches with `index` lit.
 pub fn find_bar<S: 'static>(p: &Pal, input: &TextEdit, count: usize, index: usize, spellcheck: bool, bar: FindBar<S>) -> El {
-    type PressFn<S> = Box<dyn Fn(&mut S, &mut Tx)>;
     let FindBar { key, top, edit, changed, step, close, target } = bar;
-    let button = |key: &'static str, label: &'static str, glyph: El, enabled: bool, press: PressFn<S>| {
-        let b = find_button_shell(p, key, label, glyph, enabled);
-        if enabled {
-            b.on_press_tx(move |s: &mut S, tx: &mut Tx| press(s, tx))
-        } else {
-            b
-        }
-    };
-    let (t_edit, t_prev, t_next, t_close, t_submit, t_changed) = (target.clone(), target.clone(), target.clone(), target.clone(), target.clone(), target);
+    let enabled = count > 0;
+    let focused = input.focused;
+    let has_query = !input.text.is_empty();
+    let (t_edit, t_prev, t_next, t_close, t_submit, t_changed) = (
+        target.clone(),
+        target.clone(),
+        target.clone(),
+        target.clone(),
+        target.clone(),
+        target,
+    );
     let t_key = t_close.clone();
     let field = find_input_base(p, input, spellcheck)
         .on_edit(move |s: &mut S| edit(s, &t_edit))
         .on_input_change(move |s: &mut S, tx: &mut Tx| changed(s, &t_changed, tx))
-        // The editor receives Escape before a pane shortcut. Unless an IME is using
-        // it, dismiss the owning bar instead of merely blurring its inner field.
+        // The editor receives Escape and ⌘G/⇧⌘G before a pane shortcut. Unless an IME is using
+        // it, dismiss or step the owning bar directly.
         .on_input_key(move |s: &mut S, ev, tx| {
-            if !matches!(ev.key, rune::Key::Enter | rune::Key::Escape) || edit(s, &t_key).is_composing() {
+            if edit(s, &t_key).is_composing() {
                 return false;
             }
-            if ev.key == rune::Key::Escape {
+            if Bind::FindNext.matches_tx(ev, tx) {
+                step(s, &t_key, true, tx);
+                return true;
+            }
+            if Bind::FindPrev.matches_tx(ev, tx) {
+                step(s, &t_key, false, tx);
+                return true;
+            }
+            if !matches!(ev.key, Key::Enter | Key::Escape) {
+                return false;
+            }
+            if ev.key == Key::Escape {
                 close(s, &t_key, tx);
             } else {
                 step(s, &t_key, !ev.mods.shift, tx);
@@ -121,10 +183,32 @@ pub fn find_bar<S: 'static>(p: &Pal, input: &TextEdit, count: usize, index: usiz
             true
         })
         .on_submit(move |s: &mut S, tx: &mut Tx| step(s, &t_submit, true, tx));
-    let prev = button("find-prev", opencode_i18n::t!("ui.fileSearch.previousMatch"), find_chevron(p, true), count > 0, Box::new(move |s, tx| step(s, &t_prev, false, tx)));
-    let next = button("find-next", opencode_i18n::t!("ui.fileSearch.nextMatch"), find_chevron(p, false), count > 0, Box::new(move |s, tx| step(s, &t_next, true, tx)));
-    let close_btn = button("find-close", opencode_i18n::t!("ui.fileSearch.close"), icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted), true, Box::new(move |s, tx| close(s, &t_close, tx)));
-    find_bar_chrome(p, key, top, count, index, field, prev, next, close_btn)
+    let prev = {
+        let b = step_button_shell(p, true, enabled);
+        if enabled {
+            b.on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                edit(s, &t_prev).focused = true;
+                tx.focus("find-input", false);
+                step(s, &t_prev, false, tx);
+            })
+        } else {
+            b
+        }
+    };
+    let next = {
+        let b = step_button_shell(p, false, enabled);
+        if enabled {
+            b.on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                edit(s, &t_next).focused = true;
+                tx.focus("find-input", false);
+                step(s, &t_next, true, tx);
+            })
+        } else {
+            b
+        }
+    };
+    let close_btn = close_button_shell(p).on_press_tx(move |s: &mut S, tx: &mut Tx| close(s, &t_close, tx));
+    find_bar_chrome(p, key, top, focused, has_query, count, index, field, prev, next, close_btn)
 }
 
 /// `content` with the find bar over its top right.

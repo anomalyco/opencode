@@ -16,6 +16,7 @@
 
 use std::rc::Rc;
 
+use opencode_ui::focus::{self, FocusExt};
 use opencode_ui::popup::{Item, Menu, PopupHost, menu_button as ui_menu_button, open as ui_popup_open};
 use rune::{Color, Cursor, Drag, El, Icon, KeyEvent, Phase, TextEdit, TextStyle, Tx, col, el, icon, row, text};
 use session_view::dock::{Variant, button};
@@ -323,6 +324,7 @@ fn card_v2_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComm
         .radius(6.0)
         .fill(p.layer1)
         .elevate(p.raised)
+        .focus_default(p)
         .hover(p.hover)
         .hover_motion(INSTANT, INSTANT)
         .child(
@@ -364,6 +366,7 @@ fn menu_button(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineCommen
     let trigger = b
         .role("button")
         .label(label)
+        .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
         .hover_motion(INSTANT, INSTANT);
@@ -395,12 +398,17 @@ fn card_v1_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComm
     );
     col()
         .key(format!("line-comment-{}", c.id))
+        .role("button")
+        .label(c.comment.clone())
         .w_full()
         .padding(12.0)
         .gap(6.0)
         .radius(8.0)
         .fill(face)
         .box_shadow(Pal::ring_out(ring))
+        .focus_default(p)
+        .hover(p.hover)
+        .hover_motion(INSTANT, INSTANT)
         .child(
             row()
                 .key("head")
@@ -436,7 +444,16 @@ fn v1_action_shell(p: &Pal, border: Color, key: &str, label: &str, primary: bool
         .fill(fill)
         .box_shadow(Pal::ring_in(edge))
         .child(text(label.to_owned()).font(V1_ACTION).color(fg));
-    if live { b } else { b.opacity(0.5) }
+    if live {
+        let (hover_fill, press_fill) = if primary {
+            (p.v2.contrast_hover, p.v2.contrast_pressed)
+        } else {
+            (p.hover, p.pressed)
+        };
+        b.focus_default(p).hover(hover_fill).press(press_fill).hover_motion(INSTANT, INSTANT)
+    } else {
+        b.opacity(0.5).disabled(true).focusable(false)
+    }
 }
 
 /// The inline `LineCommentEditor`: a bordered field on `surface-base`, ringed in the focus blue
@@ -469,13 +486,15 @@ fn editor_v1<H: LineCommentsHost + 'static>(
         .padding(8.0)
         .radius(6.0)
         .fill(field_bg)
-        // Focused, the border turns `border-focus` with a 1 px outline of it just outside: an
-        // outline, not a shadow, still marks focus in a contrast theme (opencode#65100).
-        .box_shadow(rune::Shadow { spread: 1.0, color: if focused { p.v2.border_focus } else { border }, inset: true, ..rune::Shadow::default() })
+        // Focused, the border turns `focus::color(p)` with a forced-color-aware outer focus ring.
+        .box_shadow(rune::Shadow { spread: 1.0, color: if focused { focus::color(p) } else { border }, inset: true, ..rune::Shadow::default() })
         .child(scroll)
         .child(grip::<H>(p, spot, height));
     if focused {
-        input = input.outline(1.0, 0.0, p.v2.border_focus);
+        input = match opencode_ui::palette::kit(p).forced {
+            Some(highlight) => input.outline(focus::WIDTH, focus::OFFSET, highlight),
+            None => input.box_shadow(Pal::ring_out(focus::color(p))),
+        };
     }
     let can = !draft.text.text.trim().is_empty();
     let alt = draft.field.alternate;

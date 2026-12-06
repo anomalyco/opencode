@@ -11,23 +11,39 @@
 //! by line as it arrives; Ghostty's own `clipboard-paste-protection` asks in the same cases.
 
 use opencode_i18n::t;
-use opencode_ui::widgets::{BODY, DialogSize, Fit, button, dialog_window, sized};
-use rune::{Cx, El, Family, TextStyle, Tx, col, el, row, spacer, text};
-use rune_kit::ButtonVariant;
+use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
+use opencode_ui::style::{UI, UI_SMALL};
+use opencode_ui::widgets::{DialogSize, Fit, button, dialog_window, sized};
+use rune::{Cx, El, Spring, SpringPair, TextStyle, Transition, Tx, col, el, row, spacer, text};
+use rune_kit::ButtonVariant;
 
 use crate::{FocusClaimEvent, TerminalSurfaceHost, ops};
 
 pub const PASTE_OVERLAY_ID: &str = "dialog.terminal.paste";
 
-/// `dialog-title`: 15 on 20 at 530, as the session delete confirmation's.
+/// `dialog-title`: 15 on 20 at 530, matching confirmation dialog titles.
 const TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
+const BODY: TextStyle = UI.lh(18.0);
 /// The pasted lines, in the code font.
-const CODE: TextStyle = TextStyle::new(12.0, 400.0).lh(18.0).family(Family::Mono);
+const CODE: TextStyle = UI_SMALL.mono().lh(18.0);
 /// Lines of a paste the question shows.
 const SHOWN_LINES: usize = 8;
 /// Characters of each shown line.
 const SHOWN_CHARS: usize = 120;
+
+fn modal_springs() -> SpringPair {
+    SpringPair::new(Spring::new(0.15, 0.0), Spring::new(0.12, 0.0))
+}
+
+fn modal_transition(reduced: bool) -> Transition {
+    let springs = modal_springs();
+    if reduced {
+        Transition::opacity().springs(springs)
+    } else {
+        Transition::scale(0.96).combined(Transition::opacity()).springs(springs)
+    }
+}
 
 /// What a paste does: goes to the program as this text, or waits for the user.
 #[derive(Debug, PartialEq, Eq)]
@@ -82,7 +98,7 @@ fn shown(text: &str) -> (Vec<String>, usize) {
 }
 
 /// Pastes `text` into terminal `tab`, or asks first ([`judge`]).
-pub fn paste_into_terminal(host: &mut dyn TerminalSurfaceHost, ws: &str, tab: &str, text: String, tx: &mut Tx) {
+pub fn paste_into_terminal(host: &mut dyn TerminalSurfaceHost, ws: &str, tab: &str, text: String, _tx: &mut Tx) {
     let now = host.clock();
     let Some(bracketed) = ops::terminal_tab_mut(host, ws, tab).map(|t| t.session.snapshot().bracketed_paste) else {
         return;
@@ -98,7 +114,6 @@ pub fn paste_into_terminal(host: &mut dyn TerminalSurfaceHost, ws: &str, tab: &s
             host.terminal_mut().reset_blink(now);
         }
         Paste::Ask => {
-            tx.instant();
             host.terminal_mut().pending_paste = Some(Pending { ws: ws.to_owned(), tab: tab.to_owned(), text });
             host.on_overlay_opened(PASTE_OVERLAY_ID, None);
         }
@@ -107,8 +122,8 @@ pub fn paste_into_terminal(host: &mut dyn TerminalSurfaceHost, ws: &str, tab: &s
 
 /// The answer to the paste question: send it (without its last line break) or drop it.
 pub fn answer_paste(host: &mut dyn TerminalSurfaceHost, send: bool, tx: &mut Tx) {
-    tx.instant();
     let Some(p) = host.terminal_mut().pending_paste.take() else { return };
+    tx.animated();
     host.on_overlay_closed(PASTE_OVERLAY_ID);
     if send && let Some(t) = ops::terminal_tab_mut(host, &p.ws, &p.tab) {
         t.session.paste(without_last_break(&p.text).to_owned());
@@ -116,31 +131,47 @@ pub fn answer_paste(host: &mut dyn TerminalSurfaceHost, send: bool, tx: &mut Tx)
     drop(host.terminal_mut().focus_claim.step(FocusClaimEvent::Request));
 }
 
-/// The question a paste that would run commands asks, over the window (the session delete
-/// confirmation's dialog: the normal size, title, description, footer with Cancel focused).
+/// The question a paste that would run commands asks, over the window (`DialogSize::Normal`,
+/// `Fit::Content`, `12 pt` confirmation surface with smooth scrim/scale transition).
 pub fn dialog<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     let Some(pending) = &s.terminal().pending_paste else { return Vec::new() };
     let win = dialog_window(cx, s.zoom());
-    dialog_for::<H>(pending, p, win)
+    let reduced = s.reduced_motion() || cx.system_reduced_motion();
+    dialog_for::<H>(pending, p, win, reduced)
 }
 
-fn dialog_for<H: TerminalSurfaceHost + 'static>(pending: &Pending, p: &Pal, win: [f32; 2]) -> Vec<El> {
+fn dialog_for<H: TerminalSurfaceHost + 'static>(pending: &Pending, p: &Pal, win: [f32; 2], reduced: bool) -> Vec<El> {
     let k = kit(p);
     let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)
         .on_press_tx(|s: &mut H, tx: &mut Tx| answer_paste(s, false, tx))
         .build(k)
         .key("terminal-paste-cancel")
+        .focus_default(p)
         .autofocus();
     let paste = button(t!("rune.terminal.paste.confirm"), ButtonVariant::Contrast)
         .on_press_tx(|s: &mut H, tx: &mut Tx| answer_paste(s, true, tx))
         .build(k)
-        .key("terminal-paste-confirm");
+        .key("terminal-paste-confirm")
+        .focus_default(p);
     let card = build_card_shell(pending, p, cancel, paste)
+        .transition(Transition::none())
         .modal_tx(true, |s: &mut H, tx: &mut Tx| answer_paste(s, false, tx));
     let card = sized(card, DialogSize::Normal, Fit::Content, win);
     vec![
-        el().key("terminal-paste-scrim").absolute(0.0, 0.0).w_full().h_full().fill(p.scrim),
-        el().key("terminal-paste-modal").absolute(0.0, 0.0).w_full().h_full().center().child(card).raise(),
+        el().key("terminal-paste-scrim")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .fill(p.scrim)
+            .transition(Transition::opacity().springs(modal_springs())),
+        el().key("terminal-paste-modal")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .center()
+            .transition(modal_transition(reduced))
+            .child(card)
+            .raise(),
     ]
 }
 
@@ -154,9 +185,10 @@ fn build_card_shell(pending: &Pending, p: &Pal, cancel: El, paste: El) -> El {
     let mut preview = col()
         .key("terminal-paste-preview")
         .w_full()
-        .padding(8.0)
-        .radius(4.0)
+        .padding(10.0)
+        .radius(6.0)
         .fill(p.layer2)
+        .box_shadow(Pal::ring_in(p.border_muted))
         .clip_soft(0.0);
     for (i, line) in lines.iter().enumerate() {
         preview = preview.child(text(line.clone()).key(format!("terminal-paste-line-{i}")).font(CODE).color(p.text).truncate());
@@ -172,19 +204,15 @@ fn build_card_shell(pending: &Pending, p: &Pal, cancel: El, paste: El) -> El {
         .key("terminal-paste-card")
         .role("alertdialog")
         .label(title.clone())
-        .radius(6.0)
+        .w_full()
+        .padding(20.0)
+        .gap(12.0)
+        .radius(12.0)
         .fill(p.layer1)
         .elevate(p.overlay)
         .clip_soft(0.0)
-        .child(
-            col()
-                .key("terminal-paste-header")
-                .w_full()
-                .padding(16.0)
-                .gap(8.0)
-                .child(text(title).font(TITLE).color(p.text))
-                .child(text(t!("rune.terminal.paste.description")).font(BODY).color(p.muted).wrap().w_full())
-                .child(preview),
-        )
-        .child(row().key("terminal-paste-footer").w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel).child(paste))
+        .child(text(title).font(TITLE).color(p.text))
+        .child(text(t!("rune.terminal.paste.description")).font(BODY).color(p.muted).wrap().w_full())
+        .child(preview)
+        .child(row().key("terminal-paste-footer").w_full().gap(8.0).pt(4.0).child(spacer()).child(cancel).child(paste))
 }

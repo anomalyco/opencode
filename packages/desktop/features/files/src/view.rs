@@ -21,9 +21,8 @@ use crate::{FilesHost, SessionFiles, ops};
 const INSTANT: Anim = Anim::INSTANT;
 const TREE_ROW_H: f32 = chrome::ROW_H;
 const LIST_ROW_H: f32 = 28.0;
-// `.text-12-medium` (`utilities.css:30-37` + `theme.css:8,16`): `--font-size-small: 13px`,
-// `--font-weight-medium: 500`, `--line-height-large: 150%` (19.5px).
-const LIST_LABEL: rune::TextStyle = rune::TextStyle::new(13.0, 500.0).lh(19.5);
+// Calibrated Inter 530 medium on an even 20 pt line height.
+const LIST_LABEL: rune::TextStyle = UI_MED.lh(20.0);
 
 /// A hash of `tree`'s visible row ids in order (only `rows` of them, when given), as a virtual
 /// list's version (`El::virtual_rows_version`): it changes whenever a row's key can, as folders

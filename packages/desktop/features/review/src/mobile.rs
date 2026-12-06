@@ -12,8 +12,9 @@ use rune::{Color, Direction, El, Icon, ScrollSpec, Shadow, TextStyle, Tx, col, e
 use rune_kit::ScrollBar;
 use rune_kit::diff::{FileDiff, FileStatus};
 use rune_theme_opencode::icons as ic;
+use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
-use opencode_ui::style::{HOVER_FADE, INSTANT, UI};
+use opencode_ui::style::{HOVER_FADE, INSTANT, UI, UI_MED, UI_SMALL};
 
 use crate::data::{ReviewFileMeta, prepare_narrow_paths};
 use crate::{ReviewHost, SessionReview};
@@ -117,8 +118,7 @@ impl NarrowReview {
 }
 
 /// Expands all changed files or collapses all open files in session `sid`'s narrow view.
-pub fn toggle_all(host: &mut dyn ReviewHost, sid: &str, tx: &mut Tx) {
-    tx.instant();
+pub fn toggle_all(host: &mut dyn ReviewHost, sid: &str, _tx: &mut Tx) {
     let wrap = host.wrap_lines();
     let changed = if let Some(sr) = host.review_mut().sessions.get_mut(sid) {
         sr.narrow.toggle_all(sr.diffs.files(), &sr.meta);
@@ -133,8 +133,7 @@ pub fn toggle_all(host: &mut dyn ReviewHost, sid: &str, tx: &mut Tx) {
 }
 
 /// Expands or collapses file `path` in session `sid`'s narrow Changes accordion.
-pub fn toggle_file(host: &mut dyn ReviewHost, sid: &str, path: &str, tx: &mut Tx) {
-    tx.instant();
+pub fn toggle_file(host: &mut dyn ReviewHost, sid: &str, path: &str, _tx: &mut Tx) {
     let wrap = host.wrap_lines();
     let changed = if let Some(sr) = host.review_mut().sessions.get_mut(sid) {
         sr.narrow.toggle(sr.diffs.files(), path);
@@ -157,9 +156,9 @@ pub fn open_file(host: &mut dyn ReviewHost, path: &str, tx: &mut Tx) {
 /// `DiffChanges` standard: the mono face at 14 / 21, regular.
 const COUNT: TextStyle = TextStyle::new(14.0, 440.0).mono().lh(21.0);
 /// `button-v2` small: 13 / 20 at 530.
-const BUTTON: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0);
+const BUTTON: TextStyle = UI_MED.lh(20.0);
 /// An accordion trigger: `font-size-small` at 440 on `line-height-large`.
-const ROW: TextStyle = TextStyle::new(13.0, 440.0).lh(19.5);
+const ROW: TextStyle = UI.lh(20.0);
 
 /// `chevron-grabber-vertical`.
 static GRABBER: Icon = Icon {
@@ -217,6 +216,10 @@ fn toggle_all_button_shell(p: &Pal, empty_open: bool) -> El {
         .radius(4.0)
         .fill(p.q.neutral)
         .elevate(neutral_ring(p))
+        .focus_default(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .hover_motion(INSTANT, INSTANT)
         .child(icon(&GRABBER, 16.0).color(p.icon))
         .child(text(label).font(BUTTON).color(p.text).truncate().shrink().min_w(0.0))
 }
@@ -326,8 +329,6 @@ fn trigger_shell(p: &Pal, m: &ReviewFileMeta, open: bool, last: bool) -> El {
         // (`accordion.css`'s `transition: background-color 0.15s ease`). Desktop's selected file
         // (`session-review.css:53-57`) never fills: Kobalte's item overwrites the
         // `session-review-accordion-item` slot that rule needs.
-        .hover(p.hover)
-        .hover_motion(HOVER_FADE, HOVER_FADE)
         .child(
             row()
                 .key("file")
@@ -349,11 +350,15 @@ fn trigger_shell(p: &Pal, m: &ReviewFileMeta, open: bool, last: bool) -> El {
                 ),
         );
     if !can {
-        return r;
+        return r.disabled(true).focusable(false);
     }
     // `session-review-diff-chevron`: chevron-down at small (14) in icon-weaker, turned
-    // -90deg while shut (`session-review.css:163-172`); the press lands at once.
-    r.child(
+    // -90deg while shut (`session-review.css:163-172`).
+    r.focus_inset(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .hover_motion(HOVER_FADE, HOVER_FADE)
+        .child(
         icon(&ic::CHEVRON_DOWN, 14.0)
             .key("chevron")
             .color(p.icon_faint)
@@ -382,14 +387,16 @@ fn open_file_button_shell(p: &Pal) -> El {
         .gap(6.0)
         .center_y()
         .radius(4.0)
+        .focus_default(p)
         .hover(p.hover)
+        .press(p.pressed)
         .hover_motion(INSTANT, INSTANT)
         .child(icon(&ic::OPEN_FILE, 16.0).color(p.icon))
         .child(text(t!("ui.sessionReview.openFile")).font(BUTTON).color(p.text))
 }
 
 fn summary_shell(p: &Pal, m: &ReviewFileMeta, open: El) -> El {
-    const CHANGE: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
+    const CHANGE: TextStyle = UI_SMALL;
     let lead = match m.status {
         FileStatus::Added => row().gap(12.0).center_y().child(text(t!("ui.sessionReview.change.added")).font(CHANGE).color(p.success)).child(counts(p, m.additions, m.deletions)),
         FileStatus::Deleted => row().gap(12.0).center_y().child(text(t!("ui.sessionReview.change.removed")).font(CHANGE).color(p.danger)).child(counts(p, m.additions, m.deletions)),

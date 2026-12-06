@@ -16,8 +16,8 @@ use crate::pages::{self, Page};
 use crate::search;
 
 /// `tabs-v2-trigger`: 13 on 16 at 440, -0.04 tracking.
-const TAB: rune::TextStyle = rune::TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
-const BACK: rune::TextStyle = rune::TextStyle::new(13.0, 440.0).lh(16.0);
+const TAB: rune::TextStyle = opencode_ui::style::UI;
+const BACK: rune::TextStyle = opencode_ui::style::UI;
 /// A page row's hover (`settings-nav-groups` `tabs-v2-trigger-wrapper`: 120 ms ease-in-out).
 const NAV_FADE: rune::Anim = rune::Anim::new(rune::Curve::tween(0.12, rune::Easing::EASE_IN_OUT));
 
@@ -101,13 +101,15 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, (width, heigh
             // keyboard focus while a layout switch or zoom moves the screen across 800.
             .child(screen(row().w_full().px(inset).child(row().w_full().child(col().key("settings-content").w_full().min_w(0.0).child(content)))));
     }
-    // `settings.css` (opencode#65998): Settings lines up with Home. The layout is Home's 1056 box
-    // centred with 24 of padding each side: the sidebar is Home's 256 projects column, and the
-    // content starts 28 past it and runs 4 into the end gutter, so its panels' 4 of shadow room
-    // sits in Home's 32 column gap and the cards span Home's 720 sessions column. From 800 to
-    // 1007 the sidebar is 240 and the content has no margins.
-    let wide = width <= 0.0 || width >= 1008.0;
-    let (rail_w, pad_start, pad_end, margin) = if wide { (256.0, 0.0, 12.0, (28.0, -4.0)) } else { (240.0, 16.0, 24.0, (0.0, 0.0)) };
+    // `settings.css` (opencode#65998): at 1008+ Settings lines up with Home's 1056 box centred
+    // with 24 of padding each side (256 rail, content 28 past it and -4 into the end gutter so
+    // cards span Home's 720 sessions column). Across 800..1008 interpolate smoothly so resizing
+    // never snaps by 28 pt.
+    let t = if width <= 0.0 { 1.0 } else { ((width - 800.0) / (1008.0 - 800.0)).clamp(0.0, 1.0) };
+    let rail_w = 240.0 + 16.0 * t;
+    let pad_start = 0.0;
+    let pad_end = 12.0;
+    let margin = (12.0 + 16.0 * t, -4.0 * t);
     let rail = col()
         .key("settings-sidebar")
         .w(rail_w)
@@ -220,6 +222,7 @@ fn nav_item<H: SettingsHost + 'static>(s: &H, p: &Pal, page: &Page) -> El {
         .gap(8.0)
         .center_y()
         .radius(6.0)
+        .focus_inset(p)
         .fill(if on { p.layer3 } else { Color::TRANSPARENT })
         // Under the pointer a row that isn't the open page takes `bg-layer-01` and the base ink,
         // over 120 ms (`transition: background-color, color 120ms ease-in-out`).
@@ -321,7 +324,9 @@ fn narrow_bar<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, inset: f32)
         .radius(6.0)
         .fill(p.bg_base)
         .box_shadow(Pal::ring_out(p.ring))
+        .focus_default(p)
         .hover(p.hover)
+        .press(p.pressed)
         .menu_button("settings-mobile-menu", |s: &mut H, tx: &mut Tx| {
             let menu = build_narrow_menu(s);
             popup::open(s, menu, "settings-mobile-menu", tx, |s: &mut H, picked, tx| pick_narrow_page(s, picked, tx));

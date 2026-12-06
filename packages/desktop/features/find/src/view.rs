@@ -5,7 +5,7 @@
 
 use opencode_ui::focus::FocusExt;
 use opencode_ui::keymap::Bind;
-use rune::{El, MenuItem, TextStyle, Transition, Tx, icon, row, text};
+use rune::{El, MenuItem, Shadow, TextStyle, Transition, Tx, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use session_view::palette::Pal;
 use session_view::style::{INSTANT, UI};
@@ -30,11 +30,13 @@ fn input_shell(s: &dyn FindHost, p: &Pal) -> El {
 }
 
 fn close_button_shell(p: &Pal) -> El {
+    let close_label = opencode_i18n::t!("ui.common.close");
     row()
         .key("find-close")
         .role("button")
-        // Desktop names it after the field and gives it no tooltip (`search-bar.tsx`).
-        .label_static(opencode_i18n::t!("session.search.placeholder"))
+        .label_static(close_label)
+        .help(close_label)
+        .help_keys([opencode_i18n::t!("common.key.esc")])
         .size(20.0, 20.0)
         .center()
         .radius(4.0)
@@ -49,10 +51,10 @@ fn close_button_shell(p: &Pal) -> El {
 /// Close, its chevron rotated 180 deg for Previous, at 40% and disabled while nothing matches,
 /// keeping focus in the search field when clicked (`onMouseDown -> preventDefault`).
 fn step_button_shell(p: &Pal, up: bool, enabled: bool) -> El {
-    let (key, label) = if up {
-        ("find-prev", opencode_i18n::t!("ui.fileSearch.previousMatch"))
+    let (key, label, bind) = if up {
+        ("find-prev", opencode_i18n::t!("ui.fileSearch.previousMatch"), Bind::FindPrev)
     } else {
-        ("find-next", opencode_i18n::t!("ui.fileSearch.nextMatch"))
+        ("find-next", opencode_i18n::t!("ui.fileSearch.nextMatch"), Bind::FindNext)
     };
     let glyph = icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted);
     let glyph = if up { glyph.rotate(std::f32::consts::PI) } else { glyph };
@@ -60,13 +62,15 @@ fn step_button_shell(p: &Pal, up: bool, enabled: bool) -> El {
         .key(key)
         .role("button")
         .label_static(label)
+        .help(label)
+        .help_keys(bind.keycaps())
         .size(20.0, 20.0)
         .center()
         .radius(4.0)
         .preserve_focus_on_press(true)
         .child(glyph);
     if enabled {
-        b.hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
+        b.focus_inset(p).hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
     } else {
         b.opacity(0.4).disabled(true).focusable(false)
     }
@@ -82,16 +86,18 @@ fn build_bar(s: &dyn FindHost, p: &Pal, input: El, steps: [El; 2], close_btn: El
         let total = if find.counting() { "…".to_owned() } else { total.to_string() };
         text(format!("{shown}/{total}")).key("find-count").font(COUNT).color(p.muted)
     });
-    // `text-input-v2`: its input elevation at rest, the focus outline (and no shadow) while focused.
+    // `text-input-v2`: outer box-shadow ring at rest and when focused so inner layout never shifts.
     let bar = row().key("find-bar");
     let bar = match opencode_ui::palette::kit(p).forced {
         // A contrast theme draws the edge in its text colour and focus as the field's own ring
         // (`search-bar.css`, opencode#65100).
         Some(highlight) => {
-            let bar = bar.border(1.0, p.text);
+            let bar = bar.box_shadow(Shadow { spread: 1.0, color: p.text, ..Shadow::default() });
             if find.input.focused { bar.outline(2.0, 2.0, highlight) } else { bar }
         }
-        None if find.input.focused => bar.border(1.0, p.v2.border_focus),
+        None if find.input.focused => {
+            bar.box_shadow(Shadow { spread: 1.0, color: p.v2.border_focus, ..Shadow::default() })
+        }
         None => bar.box_shadow(Pal::ring_out(p.border)),
     };
     bar.transition(Transition::none())

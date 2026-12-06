@@ -29,7 +29,8 @@ use crate::jobs::{SettingsJob, SettingsRequest};
 use crate::{list, setting};
 use inventory::{Kind, Server};
 
-const META: rune::TextStyle = rune::TextStyle::new(11.0, 440.0).lh(11.0);
+const META: rune::TextStyle = rune::TextStyle::new(11.0, 440.0).lh(14.0);
+const HIDDEN_BADGE: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(14.0);
 
 /// What the page read: each server's shells and its global config's choice.
 #[derive(Default)]
@@ -190,7 +191,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             let row = connection_row(s, p, server, ready);
             let row = if ready {
                 let target = if server.key == *selected { "settings-shell".to_owned() } else { format!("settings-shell:{}", server.key) };
-                super::revealable(s, p, &target, 16.0, row)
+                super::revealable(s, p, &target, 20.0, row)
             } else {
                 row
             };
@@ -242,21 +243,21 @@ fn select_for<H: SettingsHost + PopupHost + 'static>(
 fn card(p: &Pal, rows: Vec<El>) -> El {
     let n = rows.len();
     rows.into_iter().enumerate().fold(
-        col().key("settings-server-list").w_full().px(16.0).radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)),
+        col().key("settings-server-list").w_full().px(20.0).radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)),
         |l, (at, r)| if at + 1 < n { l.child(r.pb(16.0)).child(rule(0.5, p.border)).child(el().h(16.0)) } else { l.child(r) },
     )
 }
 
 fn hidden_badge(p: &Pal) -> El {
-    // `packages/app/src/settings/servers/servers.tsx:140-143` (`opencode#67520`):
-    // `rounded-[3px] border border-v2-border-border-base px-1 py-0.5 text-[9px] leading-none text-v2-text-text-muted`.
     row()
         .key("settings-server-hidden-badge")
-        .px(4.0)
-        .py(2.0)
-        .radius(3.0)
-        .border(1.0, p.border)
-        .child(text(t!("settings.servers.hidden")).font(rune::TextStyle::new(9.0, 440.0).lh(9.0)).color(p.muted))
+        .h(18.0)
+        .px(5.0)
+        .center()
+        .radius(4.0)
+        .fill(p.layer2)
+        .box_shadow(Pal::ring_in(p.border))
+        .child(text(t!("settings.servers.hidden")).font(HIDDEN_BADGE).color(p.muted))
 }
 
 fn connection_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, shell_menu: bool) -> El {

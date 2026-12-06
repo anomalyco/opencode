@@ -6,6 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use opencode_i18n::t;
+use opencode_ui::focus::FocusExt;
+use opencode_ui::popover::MENU;
 use opencode_ui::widgets::{DialogSize, Fit, button, dialog_window, sized_modal};
 use rune::{Color, Cx, Direction, El, TextStyle, Tx, col, icon, row, text};
 use rune_kit::{ButtonVariant, TextInput};
@@ -79,7 +81,8 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
                 .help(full)
                 .on_press_tx(move |s: &mut H, tx: &mut Tx| super::navigate(s, to.clone(), tx))
                 .build(k)
-                .key(format!("recent-{}", proj.id));
+                .key(format!("recent-{}", proj.id))
+                .focus_default(p);
             chips = chips.child(chip);
         }
         if o.recent.len() > 3 {
@@ -91,7 +94,8 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
                     .build(k)
                     .key("directory-picker-more-projects")
                     .label_static(t!("dialog.directory.moreProjects"))
-                    .expanded(expanded),
+                    .expanded(expanded)
+                    .focus_default(p),
             );
         }
         body = body.child(chips);
@@ -100,10 +104,10 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
                 .key("directory-picker-more-menu")
                 .role("menu")
                 .label_static(t!("dialog.directory.moreProjects"))
-                .padding(4.0)
-                .radius(8.0)
-                .fill(p.bg_base)
-                .elevate(p.overlay);
+                .padding(MENU.inset)
+                .radius(MENU.radius())
+                .fill(p.layer1)
+                .elevate(p.floating);
             for (i, project) in o.recent.iter().skip(3).enumerate() {
                 let dir = project.directory.clone();
                 let lit = i == active;
@@ -115,14 +119,14 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
                         .help(dir.clone())
                         .focusable(true)
                         .w_full()
-                        .h(28.0)
+                        .h(MENU.row_h)
                         .px(8.0)
                         .center_y()
-                        .radius(4.0)
-                        .fill(if lit { p.hover } else { Color::TRANSPARENT })
-                        .hover(p.hover)
+                        .radius(MENU.row_radius)
+                        .fill(if lit { p.row_active } else { Color::TRANSPARENT })
+                        .hover(p.row_active)
                         .press(p.pressed)
-                        .focus_ring(2.0, -2.0, p.v2.border_focus)
+                        .focus_inset(p)
                         .on_press_tx(move |s: &mut H, tx: &mut Tx| super::navigate(s, dir.clone(), tx))
                         .child(text(project.name.clone()).font(UI).color(p.text).truncate()),
                 );
@@ -142,7 +146,8 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
                 button(label, ButtonVariant::Ghost)
                     .help(path.clone())
                     .on_press_tx(move |s: &mut H, tx: &mut Tx| super::navigate(s, path.clone(), tx))
-                    .build(k),
+                    .build(k)
+                    .focus_default(p),
             );
         }
         body = body.child(nav);
@@ -153,12 +158,17 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     let cancel = button(t!("common.cancel"), ButtonVariant::Neutral)
         .on_press_tx(|s: &mut H, tx: &mut Tx| super::close(s, tx))
         .build(k)
-        .key("directory-picker-cancel");
-    let select = opencode_ui::widgets::not_allowed(button(t!("dialog.directory.action.selectFolder"), ButtonVariant::Contrast)
-        .disabled(!picked)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| super::resolve_pick(s, tx))
-        .build(k)
-        .key("directory-picker-select"), !picked);
+        .key("directory-picker-cancel")
+        .focus_default(p);
+    let select = opencode_ui::widgets::not_allowed(
+        button(t!("dialog.directory.action.selectFolder"), ButtonVariant::Contrast)
+            .disabled(!picked)
+            .on_press_tx(|s: &mut H, tx: &mut Tx| super::resolve_pick(s, tx))
+            .build(k)
+            .key("directory-picker-select")
+            .focus_default(p),
+        !picked,
+    );
     let footer = row()
         .key("directory-picker-footer")
         .w_full()
@@ -214,16 +224,21 @@ fn header_titles(o: &Open, p: &Pal) -> El {
 }
 
 fn close_button_shell(p: &Pal) -> El {
+    let close_label = t!("common.close");
     row()
         .key("directory-picker-close")
         .role("button")
-        .label_static(t!("common.close"))
+        .label_static(close_label)
+        .help(close_label)
+        .help_keys([t!("common.key.esc")])
         .size(20.0, 20.0)
         .mt(-2.0)
         .mr(-2.0)
         .radius(4.0)
         .center()
+        .focus_default(p)
         .hover(p.hover)
+        .press(p.pressed)
         .child(icon(&ic::CLOSE, 20.0).color(p.icon_muted))
 }
 
@@ -232,11 +247,10 @@ fn suggestions_shell(p: &Pal) -> El {
         .key("directory-picker-suggestions")
         .role("listbox")
         .pin(Some(0.0), Some(34.0), Some(0.0), None)
-        .padding(4.0)
-        .radius(6.0)
-        .fill(p.layer2)
-        .box_shadow(Pal::ring_in(p.border))
-        .elevate(p.overlay)
+        .padding(MENU.inset)
+        .radius(MENU.radius())
+        .fill(p.layer1)
+        .elevate(p.floating)
 }
 
 fn suggestion_row_shell(p: &Pal, i: usize, item: &str, home: &str, lit: bool) -> El {
@@ -246,9 +260,10 @@ fn suggestion_row_shell(p: &Pal, i: usize, item: &str, home: &str, lit: bool) ->
         .w_full()
         .px(8.0)
         .py(6.0)
-        .radius(4.0)
-        .fill(if lit { p.hover } else { Color::TRANSPARENT })
-        .hover(p.hover)
+        .radius(MENU.row_radius)
+        .fill(if lit { p.row_active } else { Color::TRANSPARENT })
+        .hover(p.row_active)
+        .focus_inset(p)
         .child(
             text(format!("{}/", super::display(item, home)))
                 .font(UI)
@@ -366,6 +381,7 @@ fn tree_row_shell(p: &Pal, d: &Dir, depth: usize, open: bool, lit: bool, failed:
         .gap(6.0)
         .center_y()
         .radius(4.0)
+        .focus_inset(p)
         .hover(p.hover)
         .child(
             icon(&ic::CHEVRON_DOWN, 14.0)
