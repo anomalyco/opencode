@@ -23,7 +23,7 @@ import {
   Error as ToolError,
   isIdempotent,
 } from "@opencode/schema/tool"
-import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Semaphore } from "effect"
+import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Option, Schema, Scope, Semaphore } from "effect"
 import { App } from "../app.js"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
@@ -618,11 +618,10 @@ export const create = (
     restored?: RunState,
   ) =>
     Effect.gen(function* () {
-      const callIndex = yield* Ref.make(restored?.callIndex ?? 0)
-      const files = yield* Ref.make<Array<CollectedFiles>>(
-        restored?.files.map((item) => ({ index: item.index, files: item.files.slice() })) ?? [],
-      )
-      // Changed only under the lock; each publish and the result take a copy.
+      let callIndex = restored?.callIndex ?? 0
+      const files: Array<CollectedFiles> =
+        restored?.files.map((item) => ({ index: item.index, files: item.files.slice() })) ?? []
+      // Changed only under the lock; snapshotCalls reuses the last copy across diff-only flushes and settle.
       const calls: Array<ExecuteCall> = restored?.toolCalls.slice() ?? []
       const keys = new Map(Object.entries(restored?.rows ?? {}))
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
@@ -635,42 +634,49 @@ export const create = (
       // Each update replaces the last, so send at most one per 100 ms; a trailing one carries the latest rows.
       // A success drops a pending one when the scope closes, since the result carries the final rows.
       const scope = yield* Scope.make()
-      const publishedAt = yield* Ref.make(Number.NEGATIVE_INFINITY)
-      const trailing = yield* Ref.make(false)
+      let publishedAt = Number.NEGATIVE_INFINITY
+      let trailing = false
+      let callsDirty = false
+      let callsSnapshot: Array<ExecuteCall> = calls.slice()
+      const snapshotCalls = () => {
+        if (callsDirty) {
+          callsSnapshot = calls.slice()
+          callsDirty = false
+        }
+        return callsSnapshot
+      }
       const publish = Effect.gen(function* () {
-        yield* Ref.set(trailing, false)
-        yield* Ref.set(publishedAt, yield* Clock.currentTimeMillis)
+        trailing = false
+        publishedAt = yield* Clock.currentTimeMillis
         const changed = diffs.files()
         yield* context.progress({
-          toolCalls: calls.slice(),
+          toolCalls: snapshotCalls(),
           ...(changed.length > 0 ? { files: changed } : {}),
         })
       })
-      const record = (update: (items: Array<ExecuteCall>) => void) =>
+      const record = (update?: (items: Array<ExecuteCall>) => void) =>
         lock.withPermit(
           Effect.gen(function* () {
-            update(calls)
-            if (yield* Ref.get(trailing)) return
-            const wait = (yield* Ref.get(publishedAt)) + 100 - (yield* Clock.currentTimeMillis)
+            if (update !== undefined) {
+              update(calls)
+              callsDirty = true
+            }
+            if (trailing) return
+            const wait = publishedAt + 100 - (yield* Clock.currentTimeMillis)
             if (wait <= 0) return yield* publish
-            yield* Ref.set(trailing, true)
+            trailing = true
             yield* Effect.sleep(wait).pipe(Effect.andThen(lock.withPermit(publish)), Effect.forkIn(scope))
           }),
         )
       // The files the program changes, shown under the call as it runs and when it ends in the foreground. A failed
       // or stopped one keeps them too, since they really changed.
-      const diffs = CodeModeDiffs.make(
-        record(() => {}),
-        restored?.diffs,
-      )
+      const diffs = CodeModeDiffs.make(record(), restored?.diffs)
       // Durable phases run as nested calls of the execute call. The registry's runner sets their ID, progress and
       // cancel itself, so only the execute call's context is passed on.
       const durableContext = { ...context, codemode: true }
       const collect = (index: number, executed: Result) => {
         const outputFileParts = outputFiles(resultContent(executed))
-        return outputFileParts.length > 0
-          ? Ref.update(files, (items) => [...items, { index, files: outputFileParts }])
-          : Effect.void
+        if (outputFileParts.length > 0) files.push({ index, files: outputFileParts })
       }
       const settled = Effect.gen(function* () {
         const executed = yield* run.run().pipe(
@@ -686,7 +692,7 @@ export const create = (
           Effect.provideService(Run, {
             executeTool: (name, tool, input, callContext) =>
               Effect.gen(function* () {
-                const index = yield* Ref.getAndUpdate(callIndex, (index) => index + 1)
+                const index = callIndex++
                 const key = callContext.key
                 // A call run again after a suspend reuses its ID and the input its before hook produced.
                 const recorded = callContext.again === true ? beforeCalls.get(key) : undefined
@@ -706,13 +712,21 @@ export const create = (
                     cancel: undefined,
                     before: {
                       ...(recorded === undefined ? {} : { recorded: { tool: recorded.tool, input: recorded.input } }),
-                      record: (tool, input) => {
+                      record: (tool, nextInput) => {
                         // Only an idempotent call runs again after a suspend, so only its outcome is worth keeping.
                         if (callContext.idempotent !== true) return
-                        const value = jsonValue(input)
+                        const value = jsonValue(nextInput)
+                        // Immutable primitives need no cloning or deep equality; objects must be snapshotted via
+                        // jsonValue so in-place mutation by the executor cannot corrupt replay state.
+                        if (typeof nextInput !== "object" || nextInput === null) {
+                          if (value !== undefined && Object.is(value, nextInput)) {
+                            beforeCalls.set(key, { callID: id, tool, input: value })
+                          }
+                          return
+                        }
                         // A re-run can't restore a value JSON cannot hold, or one the round trip changes such as a
                         // Date, so it fires the hook again instead.
-                        if (value === undefined || !isDeepStrictEqual(value, input)) return
+                        if (value === undefined || !isDeepStrictEqual(value, nextInput)) return
                         beforeCalls.set(key, { callID: id, tool, input: value })
                       },
                     },
@@ -726,7 +740,7 @@ export const create = (
                     return Effect.void
                   }),
                 )
-                yield* collect(index, executed)
+                collect(index, executed)
                 return resultValue(executed)
               }),
             durable:
@@ -737,7 +751,7 @@ export const create = (
                     // returned is added once it does, so a run that can't be resumed can cancel the work.
                     start: (name, tool, input, key) =>
                       Effect.gen(function* () {
-                        const index = yield* Ref.getAndUpdate(callIndex, (index) => index + 1)
+                        const index = callIndex++
                         const call = { index, input: jsonClone(input), name }
                         durableCalls.set(key, call)
                         return yield* nestedCall(
@@ -751,7 +765,7 @@ export const create = (
                     wait: (name, tool, data, key) =>
                       Effect.gen(function* () {
                         const started = durableCalls.get(key)
-                        const index = started?.index ?? (yield* Ref.getAndUpdate(callIndex, (index) => index + 1))
+                        const index = started?.index ?? callIndex++
                         const waited = yield* nestedCall(context.id, durable.wait(name, tool, data, durableContext))
                         settledCalls.set(key, { name, input: started?.input, index, result: waited })
                         return resultValue(waited)
@@ -768,21 +782,19 @@ export const create = (
                 if (settled === undefined || result.status !== "success") return
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
                 yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
-                yield* collect(settled.index, settled.result)
+                collect(settled.index, settled.result)
               }),
             ),
           }),
           // A failed or interrupted call keeps its last progress, so send pending rows before it settles.
-          Effect.onError(() =>
-            lock.withPermit(Ref.get(trailing).pipe(Effect.flatMap((pending) => (pending ? publish : Effect.void)))),
-          ),
+          Effect.onError(() => lock.withPermit(Effect.suspend(() => (trailing ? publish : Effect.void)))),
           // Readers outlive the fetch call that returned them, up to the end of this program's scope.
           Effect.provide(yield* executionServices(context, permission, mode, services, api, agents, runID)),
           Effect.provideService(CodeModeDiffs.Service, diffs),
         )
         if (executed.ok === "suspended") return undefined
-        const toolCalls = calls.slice()
-        const collected = (yield* Ref.get(files))
+        const toolCalls = snapshotCalls()
+        const collected = files
           .toSorted((left, right) => left.index - right.index)
           .flatMap((item) => item.files)
         const value: typeof ExecuteOutput.Type = {
@@ -809,10 +821,10 @@ export const create = (
         return { output: value, content, metadata }
       }).pipe(Scope.provide(scope), Effect.ensuring(Scope.close(scope, Exit.void)))
       const state = () => ({
-        toolCalls: calls.slice(),
+        toolCalls: snapshotCalls(),
         rows: Object.fromEntries(keys),
-        files: Ref.getUnsafe(files),
-        callIndex: Ref.getUnsafe(callIndex),
+        files: files.slice(),
+        callIndex,
         durable: Object.fromEntries(durableCalls),
         before: Object.fromEntries(beforeCalls),
         diffs: diffs.state(),
@@ -1015,6 +1027,9 @@ export const create = (
 
 /** A value as JSON, or undefined when JSON cannot hold it. */
 export function jsonValue(value: unknown): Schema.Json | undefined {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value
+  if (typeof value === "number") return Number.isFinite(value) ? (value === 0 ? 0 : value) : null
+  if (value === undefined || typeof value === "function" || typeof value === "symbol") return undefined
   try {
     const text = JSON.stringify(value)
     return text === undefined ? undefined : JSON.parse(text)
