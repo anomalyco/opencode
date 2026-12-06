@@ -126,4 +126,32 @@ body`)
     expect(parsed.content).toBe("just body")
     expect(parsed.data).toEqual({})
   })
+
+  test("recovers hyphenated and dotted frontmatter keys during repair", () => {
+    const parsed = ConfigMarkdown.parse(`---
+name: git-review
+argument-hint: [file:line] target
+allowed-tools: Bash(git status:*), Read
+tools.read: allow: workspace
+disable-model-invocation: true
+---
+body`)
+    expect(parsed.data.name).toBe("git-review")
+    expect(parsed.data["argument-hint"]).toBe("[file:line] target")
+    expect(parsed.data["allowed-tools"]).toBe("Bash(git status:*), Read")
+    expect(parsed.data["tools.read"]).toBe("allow: workspace")
+    expect(parsed.data["disable-model-invocation"]).toBe(true)
+    expect(parsed.content.trim()).toBe("body")
+  })
+
+  test("preserves valid flow sequences on hyphenated keys while repairing other fields", () => {
+    const parsed = ConfigMarkdown.parse(`---
+argument-hint: [file:line] target
+allowed-tools: [read, edit]
+---
+body`)
+    expect(parsed.data["argument-hint"]).toBe("[file:line] target")
+    expect(parsed.data["allowed-tools"]).toEqual(["read", "edit"])
+    expect(parsed.content.trim()).toBe("body")
+  })
 })
