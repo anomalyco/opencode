@@ -372,4 +372,30 @@ describe("SessionSearch", () => {
     }),
   )
 
+  it.effect("skips corrupt rows in a batched read window without dropping valid neighbors", () =>
+    Effect.gen(function* () {
+      const { db, search, addSession, addMessages, addParts } = yield* setup
+      yield* addSession({ id: "corrupt", title: "Corrupt window" })
+      yield* addMessages("corrupt", [user("c1", "first valid", NOW - 2_000)], 1)
+      yield* db
+        .insert(SessionMessageTable)
+        .values({
+          id: msg("c2"),
+          session_id: ses("corrupt"),
+          type: "user",
+          seq: 2,
+          time_created: NOW - 1_000,
+          time_updated: NOW - 1_000,
+          data: { bad: true } as unknown as typeof SessionMessageTable.$inferInsert["data"],
+        })
+        .run()
+        .pipe(Effect.orDie)
+      yield* addMessages("corrupt", [assistant("c3", [], NOW)], 3)
+      yield* addParts("corrupt", "c3", [textPart("third valid from part")])
+
+      const page = yield* search.read({ sessionID: ses("corrupt"), limit: 10 })
+      expect(page.messages.map((m) => m.messageID)).toEqual([msg("c1"), msg("c3")])
+      expect(page.messages[1]?.text).toBe("third valid from part")
+    }),
+  )
 })
