@@ -102,9 +102,10 @@ pub fn is_stop_shortcut_tx(ev: &KeyEvent, tx: &Tx) -> bool {
     crate::keymap::Bind::Stop.matches_tx(ev, tx)
 }
 
-/// Ghost toolbar button shared by Desktop's agent/model/effort pickers.
+/// Ghost toolbar button shared by Desktop's agent/model/effort pickers (`button-v2` 13/20,
+/// `packages/ui/src/actions/button/button.css:17-18`, so `truncate_fade` keeps descenders clear).
 pub fn ghost(p: &Pal, key: &str, label: &str, chevron: bool, color: Color) -> El {
-    ghost_with(p, key, text(label.to_owned()).font(UI).color(color).truncate_fade(), chevron, false)
+    ghost_with(p, key, text(label.to_owned()).font(UI.lh(20.0)).color(color).truncate_fade(), chevron, false)
 }
 
 /// [`ghost`] around any label: `button-v2` ghost-muted at size normal (`button.css:41-44,
@@ -137,7 +138,7 @@ pub fn slash(p: &Pal, gap: f32) -> El {
     text("/").font(SLASH).color(p.icon_faint).ml((gap - 0.5).max(0.0) - 0.25).mr((gap - 0.5).max(0.0) - 0.34)
 }
 
-const SLASH: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
+const SLASH: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
 /// Default `+` attach button at the start of the toolbar (`⌘U`). The pickers start 4 after it
 /// (`ms-1`), the toolbar's 2 pt gap and its own 2.

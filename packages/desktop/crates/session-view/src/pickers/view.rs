@@ -33,9 +33,13 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     }
 }
 
-/// A toolbar button's words: `button-v2` sets figures at one width (`button.css:21`), which in
-/// Inter moves some letters too (`Simulated Model` 102.375 against 102.469).
-const BUTTON: rune::TextStyle = UI.features("\"tnum\"");
+/// A toolbar button's words: `button-v2` uses 13/20 (`packages/ui/src/actions/button/button.css:17-18`,
+/// `packages/app/src/composer/editor/editor.tsx:1060` `leading-5`) with tabular figures
+/// (`button.css:21`), which in Inter moves some letters too (`Simulated Model` 102.375 against
+/// 102.469). The 20 pt line box keeps 13 pt Inter descenders (`g/y/p/q/j`, 15.73 pt natural height)
+/// clear of `truncate_fade`'s vertical clip at fractional scales (`1.1×`, `1.25×`) while staying
+/// centred inside the 28 pt button.
+const BUTTON: rune::TextStyle = UI.lh(20.0).features("\"tnum\"");
 /// Badge inside the model trigger (`packages/ui/src/data-display/badge/badge.css`, `opencode#66845`).
 pub const TRIGGER_BADGE: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(11.0).tracking(0.05).features("\"tnum\"");
 
