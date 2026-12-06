@@ -180,7 +180,7 @@ describe("CodeModeInstructions", () => {
           "description",
           "namespace-description",
         ])
-        if (change === "namespace" && namespace !== undefined && true) world.delete(name)
+        if (change === "namespace" && namespace !== undefined) world.delete(name)
         if (change === "namespace" && namespace === undefined)
           world.set(name, { tools: new Map([[tool, { version: 0, pinned: next() < 0.3, description: tool }]]) })
         if (change === "add" && namespace !== undefined && state === undefined)
