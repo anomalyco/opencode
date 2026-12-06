@@ -857,6 +857,72 @@ test.each(["ts", "tsx"])("%s wildcard package barrels retain live exports", asyn
   expect(loaded).toMatchObject({ count: 1 })
 })
 
+test("separate instances share unchanged local evaluations, watch independently, reload on edit, and evict on full disposal", async () => {
+  await using dir = await tmpdir()
+  const base = pathToFileURL(dir.path + path.sep)
+  const entry = new URL("shared.ts", base)
+  const helper = new URL("helper.ts", base)
+  const log = new URL("evals.log", base)
+  await Bun.write(helper, 'export const label = "v1"')
+  await Bun.write(
+    entry,
+    `import { appendFileSync } from "node:fs"
+    import { label } from "./helper"
+    appendFileSync(${JSON.stringify(fileURLToPath(log))}, label + "\\n")
+    export default { label }`,
+  )
+
+  const watchedA: string[] = []
+  const watchedB: string[] = []
+  const a = createPluginSources(async (file) => {
+    watchedA.push(file)
+  })
+  const b = createPluginSources(async (file) => {
+    watchedB.push(file)
+  })
+  try {
+    // Concurrent reads across two instances evaluate once and notify both watchers.
+    const [firstA, firstB] = await Promise.all([a.read(entry.href), b.read(entry.href)])
+    expect(firstB).toBe(firstA)
+    expect(firstA.module).toMatchObject({ default: { label: "v1" } })
+    expect(watchedA).toContain(fileURLToPath(helper))
+    expect(watchedB).toContain(fileURLToPath(helper))
+    expect(await Bun.file(log).text()).toBe("v1\n")
+
+    // Disposing one instance retains the shared entry for the remaining live instance.
+    a.dispose()
+    expect(await b.read(entry.href)).toBe(firstA)
+    expect(await Bun.file(log).text()).toBe("v1\n")
+
+    // Editing a transitive helper reloads once and shares the new generation with new instances.
+    const c = createPluginSources(async () => {})
+    try {
+      await Bun.write(helper, 'export const label = "v2"')
+      const secondB = await b.read(entry.href)
+      const secondC = await c.read(entry.href)
+      expect(secondB).not.toBe(firstA)
+      expect(secondC).toBe(secondB)
+      expect(secondB.module).toMatchObject({ default: { label: "v2" } })
+      expect(await Bun.file(log).text()).toBe("v1\nv2\n")
+    } finally {
+      c.dispose()
+    }
+  } finally {
+    a.dispose()
+    b.dispose()
+  }
+
+  // Once every owner disposes, the entry is evicted so a later instance loads freshly.
+  const d = createPluginSources(async () => {})
+  try {
+    const fresh = await d.read(entry.href)
+    expect(fresh.module).toMatchObject({ default: { label: "v2" } })
+    expect(await Bun.file(log).text()).toBe("v1\nv2\nv2\n")
+  } finally {
+    d.dispose()
+  }
+})
+
 async function fixture(watch: (file: string) => Promise<void> = async () => {}) {
   const dir = await tmpdir()
   const sources = createPluginSources(watch)
