@@ -13,7 +13,9 @@ import {
   Cron,
   DateTime,
   Deferred,
+  Duration,
   Effect,
+  Exit,
   FiberMap,
   Latch,
   Layer,
@@ -27,6 +29,7 @@ import {
 import { Node, makeGlobalNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
+import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import {
   Action,
   ActionInput,
@@ -132,6 +135,20 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Au
 
 type Row = typeof AutomationTable.$inferSelect
 
+/** What a directory's config said, or that reading it did not answer in time. */
+type Visibility =
+  | { readonly kind: "enabled" }
+  | { readonly kind: "disabled" }
+  | { readonly kind: "unknown" }
+
+/** A directory read shared by everyone asking until it answers or times out. */
+interface Inflight<A> {
+  readonly result: Deferred.Deferred<A>
+  timedOut: boolean
+}
+
+const UNKNOWN: Visibility = { kind: "unknown" }
+
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const MIN_PROMPT_INTERVAL = MINUTE
@@ -147,6 +164,8 @@ const DISABLED_RETRY = HOUR
 /** How long an automation whose prompt failed waits before trying again. */
 const FAILED_RETRY = 5 * MINUTE
 const TICK_CONCURRENCY = 4
+/** How long a directory's config may take to load before management calls treat it as visible. */
+const VISIBILITY_TIMEOUT = Duration.seconds(2)
 
 const duration = (value: string) =>
   Option.match(durationMillis(value), {
@@ -334,12 +353,107 @@ const layer = Layer.effect(
         }
       }).pipe(inDirectory(directory))
 
-    // An automation whose folder is gone stays manageable, so it can be inspected and deleted.
-    const visible = (directory: string) =>
+    // One in-flight read per directory. A wedged mount blocks it forever without leaking another blocked thread on
+    // every poll, and a directory that never answers once stays visible without waiting again.
+    const probes = new Map<string, Inflight<Visibility>>()
+    const owners = new Map<string, Inflight<ProjectID | undefined>>()
+    // Directories whose config read failed, so the failure is logged once rather than on every poll.
+    const warned = new Set<string>()
+
+    const canonicalDirectory = (directory: string) =>
+      LocationServiceMap.canonical({ directory: AbsolutePath.make(directory) }).directory
+
+    const share = <A>(
+      inflight: Map<string, Inflight<A>>,
+      key: string,
+      read: Effect.Effect<A>,
+      fallback: A,
+      onTimeout: Effect.Effect<void> = Effect.void,
+    ) =>
+      Effect.gen(function* () {
+        // One step, so two callers cannot both start a read for the same directory.
+        const started = yield* Effect.sync(() => {
+          const existing = inflight.get(key)
+          if (existing) return { entry: existing, fresh: false as const }
+          const entry: Inflight<A> = { result: Deferred.makeUnsafe<A>(), timedOut: false }
+          inflight.set(key, entry)
+          return { entry, fresh: true as const }
+        })
+        const entry = started.entry
+        if (started.fresh)
+          yield* withoutParentSpan(
+            read.pipe(
+              // Drop the entry only if it is still this one, so a newer read is never removed by an older one.
+              Effect.onExit((exit) =>
+                Effect.suspend(() => {
+                  if (inflight.get(key) === entry) inflight.delete(key)
+                  return Deferred.succeed(entry.result, Exit.isSuccess(exit) ? exit.value : fallback)
+                }),
+              ),
+            ),
+          ).pipe(Effect.forkIn(scope, { startImmediately: true }))
+        // The mount never answered, so do not wait again or start another blocked read.
+        if (entry.timedOut) return Option.none<A>()
+        const value = yield* Deferred.await(entry.result).pipe(Effect.timeoutOption(VISIBILITY_TIMEOUT))
+        if (Option.isSome(value)) return value
+        if (!entry.timedOut) {
+          entry.timedOut = true
+          yield* onTimeout
+        }
+        return Option.none<A>()
+      })
+
+    const readVisibility = (directory: string, key: string): Effect.Effect<Visibility> =>
       settings(directory).pipe(
-        Effect.map((value) => value.enabled),
-        Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
+        Effect.map((value): Visibility => ({ kind: value.enabled ? "enabled" : "disabled" })),
+        // An automation whose folder is gone stays manageable, so it can be inspected and deleted.
+        Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed<Visibility>({ kind: "enabled" })),
+        Effect.tap(() => Effect.sync(() => warned.delete(key))),
+        // Anything else means the directory did not answer. A failure is logged once per directory until a read
+        // succeeds again, not on every poll.
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.suspend(() => {
+                if (warned.has(key)) return Effect.succeed(UNKNOWN)
+                return Effect.sync(() => warned.add(key)).pipe(
+                  Effect.andThen(Effect.logWarning("automation directory visibility failed", { directory, cause })),
+                  Effect.as(UNKNOWN),
+                )
+              }),
+        ),
       )
+
+    const visibility = (directory: string) => {
+      const key = canonicalDirectory(directory)
+      return share(
+        probes,
+        key,
+        readVisibility(directory, key),
+        UNKNOWN,
+        Effect.logWarning("automation directory visibility timed out", { directory }),
+      ).pipe(Effect.map(Option.getOrElse(() => UNKNOWN)))
+    }
+
+    /**
+     * Whether automations are on in `directory`. The read is shared and bounded: a wedged mount answers "unknown"
+     * rather than hanging, which keeps the automation visible to `list`, `get`, `pause` and `remove`. Calls that may
+     * run an action require "enabled".
+     */
+    const visible = (directory: string) =>
+      visibility(directory).pipe(Effect.map((value) => value.kind !== "disabled"))
+
+    /** The owner of `directory`. A mount that does not answer leaves it undefined; rows still match by directory. */
+    const resolveOwner = (directory: string) =>
+      share(
+        owners,
+        canonicalDirectory(directory),
+        // Reading ownership must not record a Project for a folder that was only asked about.
+        projects
+          .resolve(AbsolutePath.make(directory), { persist: false })
+          .pipe(Effect.map((project): ProjectID | undefined => project.id)),
+        undefined,
+      ).pipe(Effect.map(Option.getOrElse((): ProjectID | undefined => undefined)))
 
     /**
      * The row of an automation callers may manage: it exists, is in `projectID` when given, and its directory has
@@ -351,6 +465,17 @@ const layer = Layer.effect(
         if (projectID !== undefined && row.project_id !== projectID)
           return yield* new NotFoundError({ automationID: id })
         if (!(yield* visible(row.directory))) return yield* new DisabledError()
+        return row
+      })
+
+    /**
+     * The row of an automation callers may run: a directory whose config could not be read is refused instead of
+     * assumed enabled. Waiting for a slow boot here matches what running the action does anyway.
+     */
+    const findRunnable = (id: ID) =>
+      Effect.gen(function* () {
+        const row = yield* find(id)
+        if ((yield* visibility(row.directory)).kind !== "enabled") return yield* new DisabledError()
         return row
       })
 
@@ -1259,12 +1384,11 @@ const layer = Layer.effect(
         const directory = input?.directory
         if (directory !== undefined && !path.isAbsolute(directory))
           return yield* new InvalidError({ reason: `Directory must be an absolute path: ${directory}` })
-        if (directory !== undefined && !(yield* visible(directory))) return yield* new DisabledError()
-        // Reading ownership must not record a Project for a folder that was only asked about.
-        const owner =
-          directory === undefined
-            ? undefined
-            : (yield* projects.resolve(AbsolutePath.make(directory), { persist: false })).id
+        const state = directory === undefined ? undefined : yield* visibility(directory)
+        if (state?.kind === "disabled") return yield* new DisabledError()
+        // Ownership needs a directory that answered. Resolving one that did not would block on the same filesystem,
+        // and rows still match by their directory.
+        const owner = directory !== undefined && state?.kind === "enabled" ? yield* resolveOwner(directory) : undefined
         const rows = yield* db
           .select()
           .from(AutomationTable)
@@ -1281,8 +1405,12 @@ const layer = Layer.effect(
         const matching = rows.filter(
           (row) => directory === undefined || row.project_id === owner || row.directory === directory,
         )
+        // Directories are independent, so one wedged mount must not delay the others past its own timeout. Bounded
+        // so a cold server does not boot every directory at once.
         const shown = new Set(
-          yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item)),
+          yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item), {
+            concurrency: 8,
+          }),
         )
         return matching.filter((row) => shown.has(row.directory)).map(info)
       }),
@@ -1302,7 +1430,7 @@ const layer = Layer.effect(
         return info(yield* find(id))
       }),
       resume: Effect.fn("Automation.resume")(function* (id) {
-        const row = yield* findVisible(id)
+        const row = yield* findRunnable(id)
         if (row.status !== "paused") return info(row)
         const now = yield* Clock.currentTimeMillis
         // An `at` that fell due while paused runs once, late, unless it has expired; a repeating automation resumes at
@@ -1326,7 +1454,7 @@ const layer = Layer.effect(
         return info(yield* find(id))
       }),
       runNow: Effect.fn("Automation.runNow")(function* (id) {
-        const row = yield* findVisible(id)
+        const row = yield* findRunnable(id)
         if (row.status !== "active")
           return yield* new InvalidError({ reason: "Resume the automation before running it" })
         // An event watch's action expects the event that triggered it.

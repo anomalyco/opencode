@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { FileSystem } from "@opencode/core/filesystem"
-import { Clock, DateTime, Effect, Fiber, Latch, Layer, Queue, Schema, Stream } from "effect"
+import { Clock, DateTime, Deferred, Effect, Fiber, Latch, Layer, Queue, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { eq } from "drizzle-orm"
 import { Agent } from "@opencode/core/agent"
@@ -55,6 +55,41 @@ const enabledDirectory = "/enabled"
 const disabledDirectory = "/disabled"
 const toggleDirectory = "/toggle"
 const missingDirectory = "/missing"
+/** Locations whose build never starts until the test unblocks their gate, like `fs.realPath` on a wedged mount. */
+const hangingDirectories = ["/hanging-one", "/hanging-two"]
+/** A gated location whose config, once it boots, says automations are on. */
+const hangingEnabledDirectory = "/hanging-enabled"
+const gatedDirectories = [...hangingDirectories, hangingEnabledDirectory]
+const failingDirectory = "/failing"
+const gates = new Map<string, Deferred.Deferred<void>>()
+const boots = new Map<string, number>()
+const unblock = (directory: string) =>
+  Effect.suspend(() => {
+    const gate = gates.get(directory)
+    return gate === undefined ? Effect.void : Deferred.succeed(gate, undefined)
+  })
+/** `projects.resolve` calls held per directory, like a location that answers but whose mount does not. */
+const resolveGates = new Map<string, Deferred.Deferred<void>>()
+const resolveCalls = new Map<string, number>()
+const gatedProject = Project.node.mapLayer((layer) =>
+  Layer.effect(
+    Project.Service,
+    Effect.gen(function* () {
+      const service = yield* Project.Service
+      return Project.Service.of({
+        ...service,
+        resolve: (input, options) =>
+          Effect.gen(function* () {
+            const gate = resolveGates.get(input)
+            if (gate === undefined) return yield* service.resolve(input, options)
+            resolveCalls.set(input, (resolveCalls.get(input) ?? 0) + 1)
+            yield* Deferred.await(gate)
+            return yield* service.resolve(input, options)
+          }),
+      })
+    }),
+  ).pipe(Layer.provide(layer)),
+)
 
 const wakes: Session.ID[] = []
 /** Runs inside the next wake, which happens while an automation is running. */
@@ -210,10 +245,19 @@ const locations = makeGlobalNode({
       // Resolve our virtual directories before the scheduler starts: real filesystem I/O during a TestClock step
       // can outlive the step while a tick is still acquiring the Location.
       const places = new Map(
-        yield* Effect.forEach([enabledDirectory, disabledDirectory, toggleDirectory, missingDirectory], (dir) =>
-          projects
-            .resolve(AbsolutePath.make(dir), { persist: false })
-            .pipe(Effect.map((project) => [dir, project] as const)),
+        yield* Effect.forEach(
+          [
+            enabledDirectory,
+            disabledDirectory,
+            toggleDirectory,
+            missingDirectory,
+            failingDirectory,
+            ...gatedDirectories,
+          ],
+          (dir) =>
+            projects
+              .resolve(AbsolutePath.make(dir), { persist: false })
+              .pipe(Effect.map((project) => [dir, project] as const)),
         ),
       )
       return yield* makeLocationServiceMap(
@@ -227,8 +271,13 @@ const locations = makeGlobalNode({
               ),
             ) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>
           }
+          if (ref.directory === failingDirectory) {
+            return Layer.effectDiscard(
+              Effect.die(new Error("location failed")),
+            ) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>
+          }
           // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
-          return Layer.mergeAll(
+          const location = Layer.mergeAll(
             configureAgent.pipe(
               Layer.provideMerge(
                 LayerNode.compile(
@@ -248,7 +297,9 @@ const locations = makeGlobalNode({
                       App.node.replace(Layer.succeed(App.Service, app)),
                       Bus.node.replace(Layer.succeed(Bus.Service, bus)),
                       Config.node.replace(
-                        ref.directory === enabledDirectory || ref.directory === missingDirectory
+                        ref.directory === enabledDirectory ||
+                          ref.directory === missingDirectory ||
+                          ref.directory === hangingEnabledDirectory
                           ? enabled
                           : ref.directory === toggleDirectory
                             ? toggled
@@ -283,6 +334,12 @@ const locations = makeGlobalNode({
               awaitActivation: Effect.suspend(() => activationGate),
             }),
           ).pipe(Layer.fresh) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>
+          const gate = gates.get(ref.directory)
+          if (gate === undefined) return location
+          boots.set(ref.directory, (boots.get(ref.directory) ?? 0) + 1)
+          return Layer.unwrap(
+            Deferred.await(gate).pipe(Effect.as(location)),
+          ) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>
         },
       )
     }),
@@ -305,6 +362,7 @@ const automationLayer = AppNodeBuilder.build(
     Bus.node.replace(Bus.configured({ persist: true })),
     SessionExecution.node.replace(execution),
     LocationServiceMap.node.replace(locations),
+    Project.node.replace(gatedProject),
   ],
 )
 const it = testEffect(automationLayer)
@@ -341,10 +399,43 @@ const setup = (directory = enabledDirectory) =>
     activationGate = Effect.void
     helperGone = false
     threadGone = false
+    gates.clear()
+    boots.clear()
+    resolveGates.clear()
+    resolveCalls.clear()
+    for (const hanging of gatedDirectories) gates.set(hanging, yield* Deferred.make<void>())
     return yield* Automation.Service
   })
 
+/** Inserts an automation row as another process might, without booting the directory's Location. */
+const insertAutomation = (directory: string, name: string) =>
+  Effect.gen(function* () {
+    const { db } = yield* Database.Service
+    const now = yield* Clock.currentTimeMillis
+    const id = Automation.ID.create()
+    yield* db
+      .insert(AutomationTable)
+      .values({
+        id,
+        project_id: (yield* creator).projectID,
+        session_id: sessionID,
+        directory,
+        name,
+        trigger: { type: "at", at: new Date(now + 60_000).toISOString() },
+        tz: "UTC",
+        action: { type: "prompt", prompt: "wedged", to: { session: sessionID } },
+        next_due_at: now + 60_000,
+        time_created: now,
+        time_updated: now,
+      })
+      .run()
+      .pipe(Effect.orDie)
+    return id
+  })
+
 const setTime = (iso: string) => TestClock.setTime(Date.parse(iso))
+/** Lets forked probes start, then advances past the visibility timeout. */
+const passVisibilityTimeout = TestClock.adjust("1 millis").pipe(Effect.andThen(TestClock.adjust("2 seconds")))
 const failures = (id: Automation.ID) =>
   Database.Service.use(({ db }) =>
     db
@@ -1037,6 +1128,137 @@ describe("Automation", () => {
       toggle.on = true
       yield* automations.remove(id)
       expect(yield* automations.list()).toEqual([])
+    }),
+  )
+
+  it.effect("lists automations when a directory's location never answers, without booting it again", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const healthy = yield* insertAutomation(enabledDirectory, "healthy")
+      const hanging = yield* Effect.forEach(hangingDirectories, (directory) => insertAutomation(directory, directory))
+      const listing = yield* Effect.forkChild(automations.list())
+      yield* passVisibilityTimeout
+
+      // Both wedged directories time out in the same window, not one after the other.
+      const ids = (yield* Fiber.join(listing)).map((item) => item.id)
+      expect(ids.toSorted()).toEqual([healthy, ...hanging].toSorted())
+      expect(hangingDirectories.map((directory) => boots.get(directory))).toEqual([1, 1])
+
+      // A second poll returns at once and never starts another blocked read.
+      const again = yield* Fiber.join(yield* Effect.forkChild(automations.list()))
+      expect(again.map((item) => item.id).toSorted()).toEqual([healthy, ...hanging].toSorted())
+      expect(hangingDirectories.map((directory) => boots.get(directory))).toEqual([1, 1])
+    }),
+  )
+
+  it.effect("shares one location boot between concurrent listings", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const id = yield* insertAutomation(hangingDirectories[0], "wedged")
+      const first = yield* Effect.forkChild(automations.list())
+      const second = yield* Effect.forkChild(automations.list())
+      yield* passVisibilityTimeout
+      expect((yield* Fiber.join(first)).map((item) => item.id)).toEqual([id])
+      expect((yield* Fiber.join(second)).map((item) => item.id)).toEqual([id])
+      expect(boots.get(hangingDirectories[0])).toBe(1)
+    }),
+  )
+
+  it.effect("uses the real config once a wedged directory answers, hiding its automations", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const id = yield* insertAutomation(hangingDirectories[0], "late")
+      const listing = yield* Effect.forkChild(automations.list())
+      yield* passVisibilityTimeout
+      expect((yield* Fiber.join(listing)).map((item) => item.id)).toEqual([id])
+
+      // The mount answers and its location says automations are off, which a later poll sees.
+      yield* unblock(hangingDirectories[0])
+      yield* Effect.yieldNow.pipe(
+        Effect.andThen(automations.list()),
+        Effect.repeat({ until: (items) => items.length === 0, times: 100 }),
+      )
+      expect(yield* automations.list()).toEqual([])
+    }),
+  )
+
+  it.effect("keeps a directory's read after the waiting call is interrupted", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const id = yield* insertAutomation(hangingEnabledDirectory, "wedged")
+      const first = yield* Effect.forkChild(automations.list({ directory: hangingEnabledDirectory }))
+      yield* TestClock.adjust("1 millis")
+      yield* Fiber.interrupt(first)
+      yield* unblock(hangingEnabledDirectory)
+      // The read outlived the caller, so the next one answers without waiting out another timeout.
+      const items = yield* Fiber.join(
+        yield* Effect.forkChild(automations.list({ directory: hangingEnabledDirectory })),
+      )
+      expect(items.map((item) => item.id)).toEqual([id])
+    }),
+  )
+
+  it.effect("refuses to run or resume while a directory's config cannot be read", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const id = yield* insertAutomation(hangingDirectories[0], "wedged")
+      const running = yield* Effect.forkChild(automations.runNow(id))
+      yield* passVisibilityTimeout
+      expect(yield* Effect.flip(Fiber.join(running))).toMatchObject({ _tag: "Automation.DisabledError" })
+      expect(wakes).toEqual([])
+      expect(yield* pendingIDs).toEqual([])
+      expect(yield* Effect.flip(automations.resume(id))).toMatchObject({ _tag: "Automation.DisabledError" })
+
+      // It stays manageable: the admin can still see and delete it.
+      expect((yield* automations.list()).map((item) => item.id)).toEqual([id])
+      yield* unblock(hangingDirectories[0])
+    }),
+  )
+
+  it.effect("resolves a directory's owner once and gives up when the mount does not answer", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const id = yield* insertAutomation(enabledDirectory, "healthy")
+      // Boot the location first, as a server that ran before the mount wedged.
+      yield* automations.list()
+      const gate = yield* Deferred.make<void>()
+      resolveGates.set(enabledDirectory, gate)
+      const first = yield* Effect.forkChild(automations.list({ directory: enabledDirectory }))
+      const second = yield* Effect.forkChild(automations.list({ directory: enabledDirectory }))
+      yield* passVisibilityTimeout
+      expect((yield* Fiber.join(first)).map((item) => item.id)).toEqual([id])
+      expect((yield* Fiber.join(second)).map((item) => item.id)).toEqual([id])
+      expect(resolveCalls.get(enabledDirectory)).toBe(1)
+      yield* Deferred.succeed(gate, undefined)
+    }),
+  )
+
+  it.effect("keeps automations visible and manageable when their directory's location fails", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const id = yield* insertAutomation(failingDirectory, "broken")
+      expect((yield* automations.list()).map((item) => item.id)).toEqual([id])
+      expect(yield* automations.pause(id)).toMatchObject({ status: "paused" })
+      yield* automations.remove(id)
+      expect(yield* automations.list()).toEqual([])
+    }),
+  )
+
+  it.effect("pauses, deletes and filters automations in a wedged directory without waiting again", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const id = yield* insertAutomation(hangingDirectories[0], "wedged")
+      const listing = yield* Effect.forkChild(automations.list({ directory: hangingDirectories[0] }))
+      yield* passVisibilityTimeout
+      expect((yield* Fiber.join(listing)).map((item) => item.id)).toEqual([id])
+
+      expect((yield* automations.pause(id)).status).toBe("paused")
+      const again = yield* Fiber.join(yield* Effect.forkChild(automations.list({ directory: hangingDirectories[0] })))
+      expect(again.map((item) => item.id)).toEqual([id])
+
+      yield* automations.remove(id)
+      expect(yield* automations.list({ directory: hangingDirectories[0] })).toEqual([])
+      expect(boots.get(hangingDirectories[0])).toBe(1)
     }),
   )
 
