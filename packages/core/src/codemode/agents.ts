@@ -475,11 +475,12 @@ const requireImplementation = Effect.gen(function* () {
   return yield* Effect.fail(new Error("agent() and llm() are not available in this session."))
 })
 
+const notStarted = (kind: "agent" | "llm", stopped: string) =>
+  `${kind}() was not started: an earlier call hit a limit (${stopped}).`
+
 /** The error a call fails with once an earlier call hit a usage or rate limit. */
 const stoppedError = (run: RunState) =>
-  run.stopped === undefined
-    ? undefined
-    : new Error(`agent() was not started: an earlier call hit a limit (${run.stopped}).`)
+  run.stopped === undefined ? undefined : new Error(notStarted("agent", run.stopped))
 
 const recordLimit =
   (run: RunState) =>
@@ -499,11 +500,7 @@ const toError = <A>(effect: Effect.Effect<A, CallError>) =>
 // stops the run from starting more calls of either kind: they would fail the same way.
 const gateCall = <A>(run: RunState, kind: "agent" | "llm", retries: number, call: Effect.Effect<A, CallError>) =>
   Effect.gen(function* () {
-    if (run.stopped !== undefined)
-      return yield* new CallError({
-        message: `${kind}() was not started: an earlier call hit a limit (${run.stopped}).`,
-        limit: true,
-      })
+    if (run.stopped !== undefined) return yield* new CallError({ message: notStarted(kind, run.stopped), limit: true })
     const attempt = Effect.suspend(() =>
       run.stopped === undefined
         ? call
