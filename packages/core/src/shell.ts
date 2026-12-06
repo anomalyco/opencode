@@ -79,8 +79,8 @@ type CreateInput = Shell.CreateInput & {
   retain?: boolean
   // Where the working directory lives, and so where the command runs. The Location's own environment when unset.
   environment?: Environment.Interface
-  // Variables beneath the base environment and the hooks, so a value either sets still wins. Replaces the
-  // `TERM=xterm-256color` default, which then applies only if one of them sets it.
+  // Variables over the base environment, in place of the `TERM=xterm-256color` default. A `shell` `create.before`
+  // hook sees them and can change or delete any of them.
   defaultEnv?: Readonly<Record<string, string>>
 }
 
@@ -897,7 +897,7 @@ const layer = () =>
           timeout: input.timeout ?? 0,
           shell: target.shell ?? input.shell ?? (yield* shell.resolve({ priority: "config" })),
           env: input.defaultEnv
-            ? { ...input.defaultEnv, ...baseEnv, OPENCODE_TERMINAL: "1" }
+            ? { ...baseEnv, ...input.defaultEnv, OPENCODE_TERMINAL: "1" }
             : { ...baseEnv, TERM: "xterm-256color", OPENCODE_TERMINAL: "1" },
         }
         yield* hooks.trigger("shell", "create.before", invocation)
