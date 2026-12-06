@@ -1,7 +1,5 @@
 import type { CancelNotification, PromptRequest, PromptResponse, RequestError } from "@agentclientprotocol/sdk"
 import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client/effect"
-import type { Session } from "@opencode/schema/session"
-import { TokenUsage } from "@opencode/schema/token-usage"
 import {
   Cause,
   Context,
@@ -18,10 +16,9 @@ import {
   Stream,
 } from "effect"
 import type { Capabilities } from "./capabilities"
-import { findModel, type ACPCatalog } from "./catalog"
+import type { ACPCatalog } from "./catalog"
 import { ACPChild } from "./child"
 import { ACPClient } from "./client"
-import { currentModel } from "./config-option"
 import { ACPConnection } from "./connection"
 import { ACPElicitation } from "./elicitation"
 import { ACPError } from "./error"
@@ -57,6 +54,7 @@ type Subscription = {
 }
 
 type Turn = {
+  readonly attached: Attached
   readonly ctx: ACPTranslate.TurnContext
   readonly state: Ref.Ref<ACPTranslate.TurnState>
   readonly subscription: Subscription
@@ -115,7 +113,7 @@ export const make = Effect.fnUntraced(function* (input: {
       Effect.forever,
       Effect.forkIn(subscriptionScope),
     )
-    return { ctx, state, subscription, cancelled: yield* Deferred.make<void>() } satisfies Turn
+    return { attached, ctx, state, subscription, cancelled: yield* Deferred.make<void>() } satisfies Turn
   })
 
   const take = (subscription: Subscription) =>
@@ -162,6 +160,8 @@ export const make = Effect.fnUntraced(function* (input: {
 
   const interpret = (turn: Turn, output: ACPTranslate.Output) => {
     switch (output._tag) {
+      case "StepUsage":
+        return turn.attached.reportUsage({ phase: "step", tokens: output.tokens })
       case "SessionUpdate":
         return ACPPermission.withCompletedDiffs(output.update, output.diff, turn.ctx.cwd).pipe(
           Effect.flatMap((update) => input.connection.sessionUpdate({ sessionId: turn.ctx.sessionID, update })),
@@ -362,42 +362,12 @@ export const make = Effect.fnUntraced(function* (input: {
   ) {
     if (Exit.isFailure(exit) && !Cause.hasInterrupts(exit.cause)) return yield* Effect.failCause(exit.cause)
     const terminal = Exit.isSuccess(exit) ? exit.value : "interrupted"
+    if (current.usage) yield* attached.reportUsage({ phase: "settle", tokens: current.usage.last })
     const failure = terminal === "interrupted" ? undefined : ACPTranslate.failure(current)
     if (failure) return yield* failure
-    yield* sendUsageUpdate(attached, current)
     const cancelledWhileSettling = Exit.isFailure(yield* Effect.exit(Effect.interruptible(Effect.void)))
     return ACPTranslate.response(current, attached.id, cancelledWhileSettling ? "interrupted" : terminal)
   })
-
-  const sendUsageUpdate = Effect.fn("cli.acp.turn.usage")(
-    function* (attached: Attached, state: ACPTranslate.TurnState) {
-      const used = state.usage ? TokenUsage.total(state.usage.last) : 0
-      if (!used) return
-      const catalog = yield* input.catalog.get(attached.cwd)
-      const model = findModel(catalog.models, currentModel(catalog, yield* Ref.get(attached.selection)))
-      if (!model?.limit.context) return
-      const [info, subagents] = yield* Effect.all(
-        [
-          input.client.session.get({ sessionID: attached.id }).pipe(Effect.catch(ACPClient.classify)),
-          subagentCost(input.client, attached.id),
-        ],
-        { concurrency: "unbounded" },
-      )
-      yield* input.connection.sessionUpdate({
-        sessionId: attached.id,
-        update: {
-          sessionUpdate: "usage_update",
-          used,
-          size: model.limit.context,
-          // Subagents record their spend on their own sessions; the session's cost includes them, as the TUI's does.
-          cost: { amount: info.cost + subagents, currency: "USD" },
-        },
-      })
-    },
-    Effect.catchCause((cause) =>
-      Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logWarning("ACP usage update failed", cause),
-    ),
-  )
 
   // Forked uninterruptible: interruption lands only in `execute` and the last check in `settle`, so a response follows.
   const run = Effect.fn("cli.acp.turn.run")(function* (params: PromptRequest) {
@@ -477,23 +447,6 @@ export const make = Effect.fnUntraced(function* (input: {
     }),
   } satisfies Interface
 })
-
-function subagentCost(client: OpenCodeClient, sessionID: Session.ID): Effect.Effect<number, ACPError.Error> {
-  return Stream.paginate(undefined, (cursor: Session.ListCursor | undefined) =>
-    client.session.list(cursor ? { cursor, limit: 100 } : { parentID: sessionID, limit: 100 }).pipe(
-      Effect.catch(ACPClient.classify),
-      Effect.map((page) => [page.data, Option.fromNullishOr(page.cursor.next)] as const),
-    ),
-  ).pipe(
-    Stream.mapEffect((child) => subagentCost(client, child.id).pipe(Effect.map((cost) => child.cost + cost)), {
-      concurrency: 4,
-    }),
-    Stream.runFold(
-      () => 0,
-      (total, cost) => total + cost,
-    ),
-  )
-}
 
 function aborted(signal: AbortSignal) {
   return Effect.callback<void>((resume) => {

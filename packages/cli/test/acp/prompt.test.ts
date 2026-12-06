@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url"
 import { createTwoFilesPatch } from "diff"
 import { tmpdir } from "../fixture/tmpdir"
 import {
+  childCreated,
   delivered,
   fileDiff,
   durableEvent,
@@ -155,10 +156,57 @@ describe("acp prompt turns over the wire", () => {
       content: [{ type: "content", content: { type: "text", text: "not found" } }],
       rawOutput: { error: "not found" },
     })
-    expect(await acp.waitForUpdate((item) => item.update.sessionUpdate === "usage_update")).toEqual({
+    expect(acp.updates.findLast((item) => item.update.sessionUpdate === "usage_update")).toEqual({
       sessionId: sessionID,
       update: { sessionUpdate: "usage_update", used: 171, size: 200_000, cost: { amount: 3.5, currency: "USD" } },
     })
+  })
+
+  test("reports each root model call as it finishes and reads subagent costs only at settle (#65616)", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) => [
+        delivered(sessionID, id),
+        toolStarted(sessionID, "call_read", "read"),
+        toolCalled(sessionID, "call_read", { path: "notes.md" }),
+        stepEnded(sessionID, "msg_tools", { finish: "tool-calls", tokens: tokens(10) }),
+      ],
+    })
+    const sessionID = acp.sessionId
+    await acp.waitForUpdate((item) => item.update.sessionUpdate === "usage_update" && item.update.used === 0)
+    const before = acp.server.requests.length
+    const costReads = () =>
+      acp.server.requests
+        .slice(before)
+        .filter(
+          (request) => request.method === "GET" && ["/api/session", `/api/session/${sessionID}`].includes(request.path),
+        )
+    acp.server.sessions.set(sessionID, makeSession(sessionID, { cost: 4 }))
+    acp.server.sessions.set("ses_child", makeSession("ses_child", { cost: 100, parentID: sessionID }))
+    acp.server.sessions.set("ses_grandchild", makeSession("ses_grandchild", { cost: 0.5, parentID: "ses_child" }))
+    acp.server.sessions.set("ses_other", makeSession("ses_other", { cost: 1000 }))
+
+    const prompt = acp.prompt(sessionID, "read the notes")
+    await acp.waitForUpdate((item) => item.update.sessionUpdate === "usage_update" && item.update.used === 20)
+    acp.server.send(
+      childCreated("ses_child", sessionID, "helper"),
+      stepEnded("ses_child", "msg_child", { tokens: tokens(300) }),
+      succeeded("ses_child"),
+      toolSucceeded(sessionID, "call_read", {}, "notes"),
+      textDelta(sessionID, "msg_answer", "done"),
+      stepEnded(sessionID, "msg_answer", { tokens: tokens(15) }),
+    )
+    await acp.waitForUpdate((item) => item.update.sessionUpdate === "usage_update" && item.update.used === 30)
+    expect(costReads()).toEqual([])
+    acp.server.sessions.set("ses_grandchild", makeSession("ses_grandchild", { cost: 1, parentID: "ses_child" }))
+    acp.server.send(succeeded(sessionID))
+    expect((await prompt).usage?.totalTokens).toBe(50)
+    expect(costReads().filter((request) => request.query.parentID === sessionID)).toHaveLength(1)
+    expect(acp.updates.flatMap(({ update }) => (update.sessionUpdate === "usage_update" ? [update] : []))).toEqual([
+      { sessionUpdate: "usage_update", used: 0, size: 100_000, cost: { amount: 0, currency: "USD" } },
+      { sessionUpdate: "usage_update", used: 20, size: 100_000 },
+      { sessionUpdate: "usage_update", used: 30, size: 100_000 },
+      { sessionUpdate: "usage_update", used: 30, size: 100_000, cost: { amount: 105, currency: "USD" } },
+    ])
   })
 
   test("reports full-file diffs for a completed edit and patch", async () => {
@@ -321,22 +369,6 @@ describe("acp prompt turns over the wire", () => {
     ])
   })
 
-  test("reports the cost of a session and its subagents (#65616)", async () => {
-    await using acp = await startSession({
-      onPrompt: ({ sessionID, id }) => turn(sessionID, id, stepEnded(sessionID, "msg_assistant")),
-    })
-    acp.server.sessions.set(acp.sessionId, makeSession(acp.sessionId, { cost: 4 }))
-    acp.server.sessions.set("ses_child", makeSession("ses_child", { cost: 100, parentID: acp.sessionId }))
-    acp.server.sessions.set("ses_grandchild", makeSession("ses_grandchild", { cost: 0.5, parentID: "ses_child" }))
-    acp.server.sessions.set("ses_other", makeSession("ses_other", { cost: 1000 }))
-
-    await acp.prompt(acp.sessionId, "delegate")
-
-    expect((await acp.waitForUpdate((item) => item.update.sessionUpdate === "usage_update")).update).toMatchObject({
-      cost: { amount: 104.5, currency: "USD" },
-    })
-  })
-
   test("completes an edit whose recorded patch cannot be parsed (#54831)", async () => {
     await using dir = await tmpdir()
     await Bun.write(path.resolve(dir.path, "notes.txt"), "world\n")
@@ -483,6 +515,25 @@ describe("acp prompt turns over the wire", () => {
     })
 
     expect(await rpcError(acp.prompt(acp.sessionId, "hello"))).toMatchObject(expected)
+  })
+
+  test("reports accrued cost before returning a prompt error", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) => [
+        delivered(sessionID, id),
+        stepEnded(sessionID, "msg_tools", { finish: "tool-calls", tokens: tokens(10) }),
+        failed(sessionID, { type: "provider.rate-limit", message: "slow down" }),
+      ],
+    })
+    acp.server.sessions.set(acp.sessionId, makeSession(acp.sessionId, { cost: 1 }))
+
+    expect(await rpcError(acp.prompt(acp.sessionId, "hello"))).toMatchObject({ code: -32603 })
+    expect(acp.updates.findLast((item) => item.update.sessionUpdate === "usage_update")?.update).toEqual({
+      sessionUpdate: "usage_update",
+      used: 20,
+      size: 100_000,
+      cost: { amount: 1, currency: "USD" },
+    })
   })
 
   test("session/cancel during prompt setup or before admission returns cancelled", async () => {

@@ -846,7 +846,15 @@ function startServer(options: WireOptions, changed: () => void) {
         }),
       },
       "/api/session/:sessionID/message": {
-        GET: route((req, query) => Response.json(page(fake.messages.get(req.params.sessionID) ?? [], query, 200))),
+        GET: route((req, query) => {
+          const messages = (fake.messages.get(req.params.sessionID) ?? []).filter(
+            (message) => !query.type || message.type === query.type,
+          )
+          const [order, offset] = query.cursor?.split(":") ?? [query.order ?? "desc", "0"]
+          const result = page(order === "desc" ? messages.reverse() : messages, { ...query, cursor: offset }, 200)
+          if (result.cursor.next) result.cursor.next = `${order}:${result.cursor.next}`
+          return Response.json(result)
+        }),
       },
       "/api/session/:sessionID/prompt": {
         POST: body(PromptBody, async (req, input) => {
