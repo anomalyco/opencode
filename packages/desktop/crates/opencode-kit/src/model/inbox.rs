@@ -60,9 +60,16 @@ pub fn parse_inbox_item(v: &Value) -> Option<InboxItem> {
         set_user_comments(&s(id), comments);
     }
     let delivery = Delivery::parse(&item["delivery"])?;
-    inbox_payload_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(s(id), payload.clone());
-    Some(InboxItem { id: s(id), text, delivery, files: parse_attachments(&payload["files"]) })
+    let id = s(id);
+    {
+        let mut store = inbox_payload_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        store.insert(id.clone(), payload.clone());
+        INBOX_PAYLOAD_COUNT.store(store.len(), Ordering::Release);
+    }
+    Some(InboxItem { id, text, delivery, files: parse_attachments(&payload["files"]) })
 }
+
+static INBOX_PAYLOAD_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Undelivered prompts' payloads as the server holds them, by inbox id. `InboxItem` has no field
 /// for it, so apps that build one as a literal keep compiling; editing a queued prompt reads it.
@@ -73,13 +80,39 @@ fn inbox_payload_store() -> &'static Mutex<HashMap<String, Value>> {
 
 /// The payload of inbox item `id`, once listed or admitted.
 pub fn inbox_payload(id: &str) -> Option<Value> {
+    if INBOX_PAYLOAD_COUNT.load(Ordering::Acquire) == 0 {
+        return None;
+    }
     inbox_payload_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).cloned()
 }
 
+/// Drops the raw admission payload once a queued/steered prompt is delivered to the transcript:
+/// delivered `Message::User` reuses the inbox item's id, so `retain_user_messages` would otherwise
+/// pin its raw JSON (including inline base64 attachments) for the transcript's entire lifetime.
+pub(crate) fn forget_inbox_payload(id: &str) {
+    if INBOX_PAYLOAD_COUNT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut store = inbox_payload_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if store.remove(id).is_some() {
+        INBOX_PAYLOAD_COUNT.store(store.len(), Ordering::Release);
+        if store.capacity() > store.len().saturating_mul(2).saturating_add(64) {
+            store.shrink_to_fit();
+        }
+    }
+}
+
 pub(crate) fn retain_inbox_payloads(keep: &dyn Fn(&str) -> bool) -> bool {
+    if INBOX_PAYLOAD_COUNT.load(Ordering::Acquire) == 0 {
+        return false;
+    }
     let mut store = inbox_payload_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let before = store.len();
     store.retain(|id, _| keep(id));
+    INBOX_PAYLOAD_COUNT.store(store.len(), Ordering::Release);
+    if store.capacity() > store.len().saturating_mul(2).saturating_add(64) {
+        store.shrink_to_fit();
+    }
     store.len() != before
 }
 
@@ -255,10 +288,13 @@ impl Inbox {
             },
             "session.inbox.delivery.changed" => Delivery::parse(&d["delivery"]).is_some_and(|to| self.set_delivery(id, to)),
             "session.inbox.cancelled" => self.remove(id).is_some(),
-            "session.inbox.delivered" => match self.remove(id) {
-                Some(item) => return InboxChange::Delivered(item),
-                None => false,
-            },
+            "session.inbox.delivered" => {
+                forget_inbox_payload(id);
+                match self.remove(id) {
+                    Some(item) => return InboxChange::Delivered(item),
+                    None => false,
+                }
+            }
             _ => false,
         } || moved;
         if changed { InboxChange::Changed } else { InboxChange::None }

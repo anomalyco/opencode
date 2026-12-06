@@ -130,27 +130,18 @@ pub struct SessionReview {
     pub narrow: mobile::NarrowReview,
     /// Moves with every change a reader can see: the plugin's renders read it.
     pub stamp: u64,
+    pub(crate) last_used: u64,
 }
 
 impl Default for SessionReview {
     fn default() -> Self {
         Self {
-            mode: ChangeMode::Git,
-            diffs: DiffDocState::default(),
-            meta: Vec::new(),
-            root_count: 0,
-            generation: 0,
-            folders: HashMap::new(),
-            listed: Vec::new(),
-            tree: TreeModel::new().key("review-tree"),
-            active_path: None,
-            highlighted_filter_path: None,
-            load: Load::Loading { focus: None },
-            pending_focus: None,
-            branch_current: None,
-            branch_default: None,
-            narrow: mobile::NarrowReview::default(),
-            stamp: 0,
+            mode: ChangeMode::Git, diffs: DiffDocState::default(), meta: Vec::new(),
+            root_count: 0, generation: 0, folders: HashMap::new(), listed: Vec::new(),
+            tree: TreeModel::new().key("review-tree"), active_path: None,
+            highlighted_filter_path: None, load: Load::Loading { focus: None },
+            pending_focus: None, branch_current: None, branch_default: None,
+            narrow: mobile::NarrowReview::default(), stamp: 0, last_used: 0,
         }
     }
 }
@@ -184,6 +175,12 @@ impl SessionReview {
         }
     }
 
+    pub(crate) fn drop_heavy_off_ui(self) {
+        if !self.diffs.files().is_empty() || !self.meta.is_empty() {
+            drop_off_ui((self.diffs.into_prepared(), self.meta, self.listed, self.tree, self.folders, self.narrow.into_prepared()));
+        }
+    }
+
     /// Resets a session's diff state when switching to an uncached mode so the previous mode's
     /// rows do not linger while the new mode loads.
     pub(crate) fn clear_for_mode_switch(&mut self) {
@@ -209,29 +206,26 @@ impl SessionReview {
     pub(crate) fn apply_prepared(
         &mut self,
         mut prepared: PreparedReview,
-        target: (ChangeMode, u64, bool, bool),
+        target: (ChangeMode, u64, bool, bool, bool),
         branches: (Option<String>, Option<String>),
         view: (DiffMode, ExpandMode, bool),
     ) -> AppliedPrepared {
-        let (mode, revision, no_git, cacheable) = target;
+        let (mode, revision, no_git, cacheable, skip_unchanged_cache) = target;
         let (branch_current, branch_default) = branches;
         let (diff_mode, expand_mode, wrap) = view;
+        let within_budget = cacheable && meta_lines(&prepared.meta) <= REVIEW_CACHE_MAX_LINES;
         if self.matches_prepared(&prepared, mode, no_git, (&branch_current, &branch_default), view) {
             let load_focus = self.load.landed(mode, revision, no_git);
             let focus = self.pending_focus.take().or(load_focus);
-            let cache = cacheable.then(|| CachedReview {
+            let cache = (within_budget && !skip_unchanged_cache).then(|| CachedReview {
                 files: std::mem::take(&mut prepared.cache_files),
                 meta: std::mem::take(&mut prepared.meta),
                 listed: std::mem::take(&mut prepared.listed),
                 folders: std::mem::take(&mut prepared.folders),
-                count: prepared.count,
-                no_git,
-                branch_current,
-                branch_default,
-                seq: 0,
+                count: prepared.count, no_git, branch_current, branch_default, seq: 0,
             });
             drop_off_ui(prepared);
-            return AppliedPrepared { changed: false, reopen: Vec::new(), cache, focus };
+            return AppliedPrepared { changed: false, within_budget, reopen: Vec::new(), cache, focus };
         }
         self.branch_current = branch_current.clone();
         self.branch_default = branch_default.clone();
@@ -258,7 +252,7 @@ impl SessionReview {
         let old_narrow = std::mem::replace(&mut self.narrow, next_narrow);
         self.active_path = prepared.active_path;
         self.stamp += 1;
-        let cache = if cacheable {
+        let cache = if within_budget {
             Some(CachedReview {
                 files: prepared.cache_files,
                 meta: self.meta.clone(),
@@ -288,7 +282,7 @@ impl SessionReview {
         }
         let load_focus = self.load.landed(mode, revision, no_git);
         let focus = self.pending_focus.take().or(load_focus);
-        AppliedPrepared { changed: true, reopen, cache, focus }
+        AppliedPrepared { changed: true, within_budget, reopen, cache, focus }
     }
 
     /// Whether a freshly fetched `PreparedReview` is identical to this session's landed state
@@ -488,6 +482,7 @@ impl ReviewCacheKey {
 
 pub(crate) struct AppliedPrepared {
     pub(crate) changed: bool,
+    pub(crate) within_budget: bool,
     pub(crate) reopen: Vec<String>,
     pub(crate) cache: Option<CachedReview>,
     pub(crate) focus: Option<(String, Option<Anchor>)>,
@@ -508,7 +503,16 @@ pub struct CachedReview {
     pub seq: u64,
 }
 
-const REVIEW_CACHE_CAP: usize = 8;
+const REVIEW_CACHE_CAP: usize = 4;
+/// Total changed lines kept across `ReviewPane.cache` snapshots; oversized diffs bypass the
+/// duplicate cache so large repos never hold two full `Vec<SentFileDiff>` copies in RAM.
+const REVIEW_CACHE_MAX_LINES: usize = 20_000;
+/// Resident `SessionReview` entries kept hot; older inactive sessions drop off the UI thread.
+const REVIEW_SESSIONS_CAP: usize = 4;
+
+fn meta_lines(meta: &[ReviewFileMeta]) -> usize {
+    meta.iter().fold(0usize, |acc, m| acc.saturating_add(m.additions as usize).saturating_add(m.deletions as usize))
+}
 
 pub struct ReviewPane {
     pub sessions: HashMap<String, SessionReview>,
@@ -530,6 +534,7 @@ pub struct ReviewPane {
     pub(crate) vcs_cache: HashMap<(String, String), CachedVcs>,
     pub(crate) cache: HashMap<ReviewCacheKey, CachedReview>,
     pub(crate) cache_seq: u64,
+    pub(crate) session_seq: u64,
     /// Last armed debounce wake `(due_instant, due_clock)` so repeated polls do not re-push the
     /// same `tx.wake_after` deadline (kept in a `Cell` to avoid dirtying the `Slot`).
     pub(crate) wake_due: std::cell::Cell<Option<(Instant, f64)>>,
@@ -554,8 +559,7 @@ impl Default for ReviewPane {
             waiting: HashSet::new(),
             vcs_asked: None,
             vcs_cache: HashMap::new(),
-            cache: HashMap::new(),
-            cache_seq: 0,
+            cache: HashMap::new(), cache_seq: 0, session_seq: 0,
             wake_due: std::cell::Cell::new(None),
         }
     }
@@ -590,19 +594,35 @@ impl ReviewPane {
         self.file_fetch.set_waker(waker);
     }
 
+    pub(crate) fn touch_cache(&mut self, key: &ReviewCacheKey) {
+        if let Some(entry) = self.cache.get_mut(key) { self.cache_seq += 1; entry.seq = self.cache_seq; }
+    }
+
+    pub(crate) fn evict_inactive_sessions(&mut self, keep: &str, active: Option<&str>) {
+        while self.sessions.len() > REVIEW_SESSIONS_CAP {
+            let asked_id = self.asked.as_ref().map(|(sid, ..)| sid.as_str());
+            let oldest = self.sessions.iter()
+                .filter(|(k, _)| {
+                    let id = k.as_str();
+                    id != keep && active != Some(id) && asked_id != Some(id) && !self.waiting.contains(id)
+                })
+                .min_by_key(|(_, sr)| sr.last_used)
+                .map(|(k, _)| k.clone());
+            let Some(id) = oldest else { break };
+            if let Some(evicted) = self.sessions.remove(&id) { evicted.drop_heavy_off_ui(); }
+        }
+    }
+
     pub(crate) fn store_cache(&mut self, key: ReviewCacheKey, mut entry: CachedReview) {
+        if meta_lines(&entry.meta) > REVIEW_CACHE_MAX_LINES { drop_off_ui(entry); return; }
         self.cache_seq += 1;
         entry.seq = self.cache_seq;
-        if let Some(replaced) = self.cache.insert(key, entry) {
-            drop_off_ui(replaced);
-        }
-        while self.cache.len() > REVIEW_CACHE_CAP {
-            let Some(oldest) = self.cache.iter().min_by_key(|(_, v)| v.seq).map(|(k, _)| k.clone()) else {
-                break;
-            };
-            if let Some(evicted) = self.cache.remove(&oldest) {
-                drop_off_ui(evicted);
-            }
+        if let Some(replaced) = self.cache.insert(key, entry) { drop_off_ui(replaced); }
+        while self.cache.len() > REVIEW_CACHE_CAP
+            || self.cache.values().map(|v| meta_lines(&v.meta)).sum::<usize>() > REVIEW_CACHE_MAX_LINES
+        {
+            let Some(oldest) = self.cache.iter().min_by_key(|(_, v)| v.seq).map(|(k, _)| k.clone()) else { break };
+            if let Some(evicted) = self.cache.remove(&oldest) { drop_off_ui(evicted); }
         }
     }
 

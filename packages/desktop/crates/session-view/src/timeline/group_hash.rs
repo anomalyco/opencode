@@ -20,9 +20,9 @@ use crate::turns::codemode::hash_json;
 use crate::turns::{self, Step};
 
 /// Sessions kept in the thread-local cache (matches `projection::KEPT`).
-const KEPT: usize = 16;
+const KEPT: usize = 12;
 /// Settled tool-part detail hashes kept per session, keyed by authoritative `Assistant::part_gen`.
-const PART_KEPT: usize = 512;
+const PART_KEPT: usize = 256;
 
 struct SessionCache {
     version: u64,

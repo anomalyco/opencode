@@ -65,6 +65,49 @@ pub(super) fn keep_tool_output(metadata: &mut Value, content: &Value) {
     }
 }
 
+/// Owned variant of [`keep_tool_output`]: moves a single text item's `String` buffer out of
+/// `content` with zero copy, or joins multiple items into an exact-capacity `String`.
+pub(super) fn keep_tool_output_owned(metadata: &mut Value, content: &mut Value) {
+    let Some(items) = content.as_array_mut() else { return };
+    let mut count = 0usize;
+    let mut total_bytes = 0usize;
+    let mut single_idx = 0usize;
+    for (idx, c) in items.iter().enumerate() {
+        if c["type"] == "text" && let Some(t) = c["text"].as_str() {
+            count += 1;
+            total_bytes = total_bytes.saturating_add(t.len());
+            single_idx = idx;
+        }
+    }
+    if count == 0 {
+        return;
+    }
+    let joined = if count == 1 {
+        match items[single_idx].get_mut("text").map(Value::take) {
+            Some(Value::String(s)) => s,
+            _ => return,
+        }
+    } else {
+        let mut out = String::with_capacity(total_bytes.saturating_add(count - 1));
+        let mut first = true;
+        for c in items.iter() {
+            if c["type"] == "text" && let Some(t) = c["text"].as_str() {
+                if !first {
+                    out.push('\n');
+                }
+                first = false;
+                out.push_str(t);
+            }
+        }
+        out
+    };
+    let m = object(metadata);
+    m[TOOL_OUTPUT] = Value::String(joined);
+    if let Some(obj) = m.as_object_mut() {
+        obj.remove("output");
+    }
+}
+
 /// Where a composer shell command's call is marked in its `metadata` (see [`shell_message`]).
 const SHELL_MESSAGE: &str = "opencode-kit.shellMessage";
 
@@ -112,15 +155,25 @@ pub(super) fn shell_step(id: &str, m: &Value) -> super::Assistant {
 }
 
 /// Swaps in the server's newer `metadata`, keeping what this crate keeps there: when the call
-/// began running, and its result and error, which a late progress event mustn't wipe.
+/// began running, and its result and error, which a late progress event mustn't wipe. Moves kept
+/// values out of `metadata` instead of cloning (avoids duplicating multi-MB `TOOL_OUTPUT` strings).
 pub(super) fn replace_tool_metadata(metadata: &mut Value, new: &Value) {
-    let kept: Vec<(&str, Value)> = [TOOL_RAN, TOOL_OUTPUT, TOOL_ERROR].into_iter().map(|k| (k, metadata[k].clone())).filter(|(_, v)| !v.is_null()).collect();
+    let mut kept: [Option<(&str, Value)>; 3] = [None, None, None];
+    let mut any = false;
+    if let Some(obj) = metadata.as_object_mut() {
+        for (slot, k) in kept.iter_mut().zip([TOOL_RAN, TOOL_OUTPUT, TOOL_ERROR]) {
+            if let Some(v) = obj.remove(k) && !v.is_null() {
+                *slot = Some((k, v));
+                any = true;
+            }
+        }
+    }
     *metadata = new.clone();
-    if kept.is_empty() {
+    if !any {
         return;
     }
     let m = object(metadata);
-    for (k, v) in kept {
+    for (k, v) in kept.into_iter().flatten() {
         m[k] = v;
     }
 }

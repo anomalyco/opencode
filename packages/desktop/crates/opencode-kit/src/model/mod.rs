@@ -37,12 +37,12 @@ pub use console_extensions::{CONSOLE_URL, ConsoleMcp, ConsoleMcpLinks, ConsoleWo
 pub use inbox::{Delivery, Inbox, InboxChange, InboxItem, NoticeEffect, NoticeEvent, NoticeState, inbox_payload, parse_inbox_item, step_notice};
 pub use job::{JobInfo, JobKind, JobKindFilter, JobListQuery, JobLoadPhase, JobStatus, JobTime, JobTracker, JobTrackerEffect, JobTrackerEvent, is_job_event, merge_job_list, parse_job, parse_job_updated, parse_jobs};
 pub use notice::{Finished, Notice, NoticeKind, Outcome, Retry, StepError, is_notice_event, parse_inbox_notice};
-pub use parse::{parse_message, parse_messages, parse_messages_owned, parse_projects, parse_session, parse_sessions};
+pub use parse::{parse_message, parse_message_owned, parse_messages, parse_messages_owned, parse_projects, parse_session, parse_sessions};
 use parse::tool_title;
 pub use pending::{Field, FieldKind, FieldOption, Pending, parse_form, parse_permission};
 pub use plugin::{PluginFeatures, PluginInfo, PluginSource, PluginState, SkillInfo, parse_plugin, parse_plugins, parse_skill, parse_skills, plugin_labels};
 pub use tool::{shell_message, tool_error, tool_error_metadata, tool_output, tool_ran};
-use tool::{keep_tool_error, keep_tool_output, keep_tool_ran, replace_tool_metadata};
+use tool::{keep_tool_error, keep_tool_output, keep_tool_output_owned, keep_tool_ran, replace_tool_metadata};
 pub use transcript::{Transcript, UNSEEN};
 pub use crate::project::{LocationInfo, ProjectMeta, add_project_sandbox, parse_location, parse_managed_worktrees, parse_project, parse_worktrees, project_git, project_meta, project_sandboxes, project_sandboxes_version, set_project_sandboxes};
 pub use crate::quote::{CommentOrigin, FileComment, NoteComment, PromptComment, Quote, set_user_comments, user_comments};
@@ -295,6 +295,9 @@ pub fn retain_user_messages(keep: &dyn Fn(&str) -> bool) {
         let mut created = user_created_store().lock().unwrap_or_else(PoisonError::into_inner);
         let before = created.len();
         created.retain(|id, _| keep(id));
+        if created.capacity() > created.len().saturating_mul(2).saturating_add(64) {
+            created.shrink_to_fit();
+        }
         dropped |= created.len() != before;
     }
     crate::mention::retain_user_messages(keep);
@@ -364,7 +367,8 @@ pub struct Parts {
 }
 
 impl Parts {
-    pub fn from_vec(items: Vec<Part>) -> Self {
+    pub fn from_vec(mut items: Vec<Part>) -> Self {
+        items.shrink_to_fit();
         let gens = (0..items.len()).map(|_| next_part_gen()).collect();
         Self { items, gens }
     }

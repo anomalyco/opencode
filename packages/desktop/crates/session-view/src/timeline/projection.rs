@@ -255,7 +255,7 @@ impl Session {
 }
 
 /// The sessions whose projections are kept: the open one, and tabs/subagents visited beside it.
-const KEPT: usize = 16;
+const KEPT: usize = 12;
 
 #[derive(Clone)]
 struct OwnedSessionKey(u64, String);
@@ -685,7 +685,7 @@ fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatte
                     crate::turns::codemode::hash_json(metadata, h);
                     // A script's flattened call structure and file changes place as steps of their own.
                     if name == "execute" {
-                        crate::turns::codemode::execute_flattened_signature(id, status, metadata, files, script_diffs, execute_block).hash(h);
+                        crate::turns::codemode::hash_execute_flattened_signature(id, status, metadata, script_diffs, execute_block, h);
                     }
                     if script_diffs && detail.placement(crate::detail::Category::Edit) != crate::detail::Placement::Hidden {
                         crate::activity::rules::script_changes(name, status, metadata).count().hash(h);

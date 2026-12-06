@@ -306,13 +306,17 @@ pub fn ensure_session(host: &mut dyn ReviewHost, session_id: &str) {
     {
         return set_session_mode(host, session_id, mode);
     }
+    let active = host.active_session_id().map(str::to_owned);
     let (diff_mode, expand_mode, rev, mode, already_loaded, hydrated) = {
-        let ReviewPane { sessions, cache, vcs_cache, refresh, waiting, diff_mode, expand_mode, revision, .. } =
-            host.review_mut();
+        let review = host.review_mut();
+        review.session_seq = review.session_seq.wrapping_add(1);
+        let use_seq = review.session_seq;
+        let ReviewPane { sessions, cache, vcs_cache, refresh, waiting, diff_mode, expand_mode, revision, .. } = review;
         refresh.step(RefreshEvent::Clear);
         waiting.remove(session_id);
         let (diff_mode, expand_mode, rev) = (*diff_mode, *expand_mode, *revision);
         let sr = sessions.entry(session_id.to_owned()).or_default();
+        sr.last_used = use_seq;
         let mode = sr.mode;
         let already_loaded = sr.load.loaded_revision() == Some((mode, rev));
         let mut hydrated = false;
@@ -340,6 +344,7 @@ pub fn ensure_session(host: &mut dyn ReviewHost, session_id: &str) {
                 hydrated = true;
             }
         }
+        review.evict_inactive_sessions(session_id, active.as_deref());
         (diff_mode, expand_mode, rev, mode, already_loaded, hydrated)
     };
     if hydrated {
@@ -524,7 +529,11 @@ fn apply_fetched_diffs(host: &mut dyn ReviewHost, fetched: FetchedDiffs) -> (boo
             let offline = matches!(e.kind, WireKind::Unreachable(_) | WireKind::TimedOut);
             let why = host.format_wire_error(&what, &e);
             let changed = {
-                let sr = host.review_mut().sessions.entry(fetched.session_id.clone()).or_default();
+                let review = host.review_mut();
+                review.session_seq = review.session_seq.wrapping_add(1);
+                let use_seq = review.session_seq;
+                let sr = review.sessions.entry(fetched.session_id.clone()).or_default();
+                sr.last_used = use_seq;
                 if sr.mode == fetched.mode {
                     sr.load.failed_with(fetched.mode, fetched.revision, why, offline);
                     sr.stamp += 1;
@@ -539,6 +548,7 @@ fn apply_fetched_diffs(host: &mut dyn ReviewHost, fetched: FetchedDiffs) -> (boo
             return (changed, None);
         }
     };
+    let active = host.active_session_id().map(str::to_owned);
     let (changed, reopen, file_count, focus) = {
         let review = host.review_mut();
         let vcs = (!fetched.server_base.is_empty() && !fetched.directory.is_empty())
@@ -547,23 +557,31 @@ fn apply_fetched_diffs(host: &mut dyn ReviewHost, fetched: FetchedDiffs) -> (boo
         let branch_current = fetched.branch_current.or_else(|| vcs.as_ref().and_then(|v| v.branch_current.clone()));
         let branch_default = fetched.branch_default.or_else(|| vcs.as_ref().and_then(|v| v.branch_default.clone()));
         let no_git = fetched.no_git || (vcs.as_ref().is_some_and(|v| v.lacks_provider) && prepared.count == 0);
+        let cache_key = (!fetched.server_base.is_empty()).then(|| ReviewCacheKey::for_target(&fetched.server_base, &fetched.directory, &fetched.session_id, fetched.mode));
+        // Only skip replacing an unchanged cache entry for per-session `Turn` keys; shared `Vcs`
+        // keys always take the freshly built `cache_files` so another session's stale diff is never kept.
+        let skip_unchanged_cache = matches!(&cache_key, Some(k @ ReviewCacheKey::Turn { .. }) if review.cache.contains_key(k));
+        review.session_seq = review.session_seq.wrapping_add(1);
+        let use_seq = review.session_seq;
         let sr = review.sessions.entry(fetched.session_id.clone()).or_default();
+        sr.last_used = use_seq;
         if sr.mode != fetched.mode {
             opencode_code_view::prepared::drop_off_ui(prepared);
             return (false, None);
         }
-        let cacheable = !fetched.server_base.is_empty();
         let applied = sr.apply_prepared(
             prepared,
-            (fetched.mode, fetched.revision, no_git, cacheable),
+            (fetched.mode, fetched.revision, no_git, cache_key.is_some(), skip_unchanged_cache),
             (branch_current, branch_default),
             (diff_mode, expand_mode, wrap),
         );
         let file_count = sr.diffs.files().len();
-        if let Some(entry) = applied.cache {
-            let key = ReviewCacheKey::for_target(&fetched.server_base, &fetched.directory, &fetched.session_id, fetched.mode);
-            review.store_cache(key, entry);
+        if let Some(key) = cache_key {
+            if let Some(entry) = applied.cache { review.store_cache(key, entry); }
+            else if !applied.within_budget { if let Some(old) = review.cache.remove(&key) { opencode_code_view::prepared::drop_off_ui(old); } }
+            else if skip_unchanged_cache { review.touch_cache(&key); }
         }
+        review.evict_inactive_sessions(&fetched.session_id, active.as_deref());
         (applied.changed, applied.reopen, file_count, applied.focus)
     };
     for folder in reopen {

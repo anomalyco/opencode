@@ -18,7 +18,7 @@ use crate::detail::{Category, Detail, Placement};
 use crate::turns::Entry;
 
 const CHUNK: usize = 64;
-const KEPT: usize = 256;
+const KEPT: usize = 64;
 
 type Flags = (Detail, bool, bool, bool, u32);
 

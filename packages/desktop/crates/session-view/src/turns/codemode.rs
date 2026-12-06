@@ -88,20 +88,23 @@ pub fn normalized_tool_name(raw: &Value) -> Option<(Cow<'_, str>, ToolStatus)> {
     Some((name, status))
 }
 
-/// Step 1: normalize inner calls and collapse consecutive identical calls into a single entry with
-/// `count` (`collapseExecuteCallsFromMetadata`).
-pub fn collapse_execute_calls(metadata: &Value) -> Vec<CollapsedCall> {
-    collapse_execute_calls_capped(metadata, None).unwrap_or_default()
+struct CollapsedRef<'a> {
+    tool: Cow<'a, str>,
+    status: ToolStatus,
+    raw_item: &'a Value,
+    raw_input: Option<&'a Value>,
+    count: u64,
 }
 
-/// Like [`collapse_execute_calls`], stopping early and returning `None` once more than
-/// `max_distinct` distinct collapsed calls are seen so `> FLATTEN_THRESHOLD` fan-out scripts
-/// never normalize or clone thousands of inner calls that will not flatten.
-fn collapse_execute_calls_capped(metadata: &Value, max_distinct: Option<usize>) -> Option<Vec<CollapsedCall>> {
+/// Collapses consecutive identical inner calls purely by borrowing `metadata.toolCalls`,
+/// stopping early with `None` once more than `max_distinct` distinct calls are seen.
+/// Avoids cloning `input: Value` trees for `> FLATTEN_THRESHOLD` scripts, skipped edit/write
+/// calls, and `projection::shape` signature hashing.
+fn collapse_execute_refs_capped(metadata: &Value, max_distinct: Option<usize>) -> Option<Vec<CollapsedRef<'_>>> {
     let Some(raw) = metadata["toolCalls"].as_array() else {
         return Some(Vec::new());
     };
-    let mut result: Vec<CollapsedCall> = Vec::with_capacity(max_distinct.map_or(raw.len().min(16), |m| m.min(raw.len())));
+    let mut result: Vec<CollapsedRef<'_>> = Vec::with_capacity(max_distinct.map_or(raw.len().min(16), |m| m.min(raw.len())));
     for item in raw {
         let Some((tool, status)) = normalized_tool_name(item) else {
             continue;
@@ -109,7 +112,7 @@ fn collapse_execute_calls_capped(metadata: &Value, max_distinct: Option<usize>) 
         let raw_input = item.get("input").filter(|v| v.is_object());
         if let Some(prev) = result.last_mut()
             && prev.tool == tool.as_ref()
-            && input_matches_normalized(item, raw_input, &prev.input)
+            && raw_inputs_match(prev.raw_item, prev.raw_input, item, raw_input)
         {
             prev.count += 1;
             prev.status = if prev.status == ToolStatus::Running || status == ToolStatus::Running {
@@ -122,10 +125,24 @@ fn collapse_execute_calls_capped(metadata: &Value, max_distinct: Option<usize>) 
         if max_distinct.is_some_and(|cap| result.len() >= cap) {
             return None;
         }
-        let input = normalize_execute_input(item, raw_input);
-        result.push(CollapsedCall { tool: tool.into_owned(), status, input, count: 1 });
+        result.push(CollapsedRef { tool, status, raw_item: item, raw_input, count: 1 });
     }
     Some(result)
+}
+
+/// Step 1: normalize inner calls and collapse consecutive identical calls into a single entry with
+/// `count` (`collapseExecuteCallsFromMetadata`).
+pub fn collapse_execute_calls(metadata: &Value) -> Vec<CollapsedCall> {
+    collapse_execute_refs_capped(metadata, None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| CollapsedCall {
+            tool: c.tool.into_owned(),
+            status: c.status,
+            input: normalize_execute_input(c.raw_item, c.raw_input),
+            count: c.count,
+        })
+        .collect()
 }
 
 /// Step 2: decide whether an `execute` tool part flattens (1..=K collapsed calls) or stays a
@@ -148,23 +165,24 @@ pub fn flatten_execute_parts(
     if execute_block || *status == ToolStatus::Pending {
         return None;
     }
-    let collapsed = collapse_execute_calls_capped(metadata, Some(FLATTEN_THRESHOLD))?;
-    if !should_flatten(status, &collapsed) {
+    let collapsed = collapse_execute_refs_capped(metadata, Some(FLATTEN_THRESHOLD))?;
+    if collapsed.is_empty() || collapsed.len() > FLATTEN_THRESHOLD {
         return None;
     }
     let has_script_files = script_diffs && rules::script_changes("execute", status, metadata).next().is_some();
     let error_text = script_runtime_error(status, metadata);
+    let collapsed_len = collapsed.len();
     let last_call_failed = collapsed.last().is_some_and(|c| c.status == ToolStatus::Error);
     let images: Vec<Attachment> = files.iter().filter(|f| f.mime.starts_with("image/")).cloned().collect();
-    let mut parts: Vec<SyntheticTool> = Vec::with_capacity(collapsed.len() + 1);
-    for (index, call) in collapsed.iter().enumerate() {
+    let mut parts: Vec<SyntheticTool> = Vec::with_capacity(collapsed_len + 1);
+    for (index, call) in collapsed.into_iter().enumerate() {
         // Successful edit/write/patch calls are represented by `metadata.files` diffs.
         if has_script_files && is_edit_tool(&call.tool) && call.status != ToolStatus::Error {
             continue;
         }
         let part_id = format!("{parent_id}:call:{index}");
         let call_error = (call.status == ToolStatus::Error).then(|| {
-            if index + 1 == collapsed.len()
+            if index + 1 == collapsed_len
                 && let Some(err) = &error_text
             {
                 err.clone()
@@ -172,7 +190,8 @@ pub fn flatten_execute_parts(
                 format!("{} failed", call.tool)
             }
         });
-        parts.push(synthetic_tool(parent_id, part_id, call, call_error));
+        let input = normalize_execute_input(call.raw_item, call.raw_input);
+        parts.push(synthetic_tool(parent_id, part_id, call.tool.into_owned(), call.status, input, call.count, call_error));
     }
     // Attach any image outputs from the execute call onto the last completed flattened part.
     if !images.is_empty()
@@ -269,6 +288,45 @@ pub fn execute_flattened_signature(
     sig
 }
 
+/// Allocation-free counterpart of [`execute_flattened_signature`] for `projection::shape`:
+/// hashes the exact flattened structural signature by borrowing `metadata.toolCalls` directly,
+/// avoiding `SyntheticTool` JSON clones, `String` allocations, and `codemode::cache` churn.
+pub(crate) fn hash_execute_flattened_signature(
+    parent_id: &str,
+    status: &ToolStatus,
+    metadata: &Value,
+    script_diffs: bool,
+    execute_block: bool,
+    h: &mut impl std::hash::Hasher,
+) {
+    use std::hash::Hash;
+    if execute_block || *status == ToolStatus::Pending {
+        0u8.hash(h);
+        return;
+    }
+    let Some(collapsed) = collapse_execute_refs_capped(metadata, Some(FLATTEN_THRESHOLD)) else {
+        0u8.hash(h);
+        return;
+    };
+    if collapsed.is_empty() || collapsed.len() > FLATTEN_THRESHOLD {
+        0u8.hash(h);
+        return;
+    }
+    1u8.hash(h);
+    let has_script_files = script_diffs && rules::script_changes("execute", status, metadata).next().is_some();
+    let last_call_failed = collapsed.last().is_some_and(|c| c.status == ToolStatus::Error);
+    let has_error = !last_call_failed && script_runtime_error(status, metadata).is_some();
+    for (index, call) in collapsed.iter().enumerate() {
+        if has_script_files && is_edit_tool(&call.tool) && call.status != ToolStatus::Error {
+            continue;
+        }
+        (0u8, parent_id, index, call.tool.as_ref(), std::mem::discriminant(&call.status)).hash(h);
+    }
+    if has_error {
+        (1u8, parent_id).hash(h);
+    }
+}
+
 /// Extracts a concise script-level runtime error message if the execute call failed (not user-stopped).
 pub fn script_runtime_error(status: &ToolStatus, metadata: &Value) -> Option<String> {
     if rules::stopped(status, metadata) {
@@ -286,7 +344,15 @@ pub fn script_runtime_error(status: &ToolStatus, metadata: &Value) -> Option<Str
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn synthetic_tool(parent_id: &str, part_id: String, call: &CollapsedCall, call_error: Option<String>) -> SyntheticTool {
+fn synthetic_tool(
+    parent_id: &str,
+    part_id: String,
+    name: String,
+    status: ToolStatus,
+    input: Value,
+    count: u64,
+    call_error: Option<String>,
+) -> SyntheticTool {
     let mut metadata = match call_error {
         Some(err) => opencode_kit::model::tool_error_metadata(&err),
         None => json!({}),
@@ -294,62 +360,45 @@ fn synthetic_tool(parent_id: &str, part_id: String, call: &CollapsedCall, call_e
     if let Some(m) = metadata.as_object_mut() {
         m.insert("fromExecute".into(), Value::Bool(true));
         m.insert("sourceCallID".into(), Value::String(parent_id.to_owned()));
-        if call.count > 1 {
-            m.insert("repeatCount".into(), Value::Number(call.count.into()));
+        if count > 1 {
+            m.insert("repeatCount".into(), Value::Number(count.into()));
         }
-        if call.tool == "subagent" && call.status == ToolStatus::Completed {
+        if name == "subagent" && status == ToolStatus::Completed {
             m.insert("status".into(), Value::String("completed".into()));
         }
     }
-    SyntheticTool {
-        id: part_id,
-        name: call.tool.clone(),
-        status: call.status.clone(),
-        input: call.input.clone(),
-        metadata,
-        files: Vec::new(),
-    }
+    SyntheticTool { id: part_id, name, status, input, metadata, files: Vec::new() }
 }
 
-/// Structural equality between a raw `toolCalls` entry's normalized input and an already
-/// normalized `prev_input` (`serde_json::Map::eq` compares keys independent of insertion order,
-/// avoiding `stable_json` string allocations and `Value` clones on repeated calls).
-fn input_matches_normalized(raw: &Value, raw_input: Option<&Value>, prev_input: &Value) -> bool {
-    let tool = raw["tool"].as_str().unwrap_or("");
-    let Some(prev_obj) = prev_input.as_object() else {
-        return false;
-    };
+fn glob_pat(o: &Map<String, Value>) -> Option<&Value> {
+    o.get("pattern").or_else(|| o.get("path")).filter(|v| !v.is_null())
+}
+
+/// Zero-clone structural equality between two raw `toolCalls` entries' normalized inputs.
+fn raw_inputs_match(a_raw: &Value, a_in: Option<&Value>, b_raw: &Value, b_in: Option<&Value>) -> bool {
+    let a_tool = a_raw["tool"].as_str().unwrap_or("");
+    let b_tool = b_raw["tool"].as_str().unwrap_or("");
+    if a_tool != b_tool {
+        return normalize_execute_input(a_raw, a_in) == normalize_execute_input(b_raw, b_in);
+    }
     let empty = Map::new();
-    let in_obj = raw_input.and_then(Value::as_object).unwrap_or(&empty);
-    match tool {
-        "Bun" => match in_obj.get("method").and_then(Value::as_str) {
-            Some("file" | "write") => picked_eq(in_obj, prev_obj, &["path"]),
-            Some("Glob" | "glob") => {
-                let pat = in_obj.get("pattern").or_else(|| in_obj.get("path")).filter(|v| !v.is_null());
-                match pat {
-                    Some(p) => prev_obj.len() == 1 && prev_obj.get("pattern") == Some(p),
-                    None => prev_obj.is_empty(),
-                }
-            }
-            _ => in_obj == prev_obj,
+    let a_obj = a_in.and_then(Value::as_object).unwrap_or(&empty);
+    let b_obj = b_in.and_then(Value::as_object).unwrap_or(&empty);
+    match a_tool {
+        "Bun" => match (a_obj.get("method").and_then(Value::as_str), b_obj.get("method").and_then(Value::as_str)) {
+            (Some("file" | "write"), Some("file" | "write")) => a_obj.get("path") == b_obj.get("path"),
+            (Some("Glob" | "glob"), Some("Glob" | "glob")) => glob_pat(a_obj) == glob_pat(b_obj),
+            _ => a_obj == b_obj,
         },
-        "fetch" => picked_eq(in_obj, prev_obj, &["url", "method"]),
-        "agent" => normalize_execute_input(raw, raw_input) == *prev_input,
-        _ => in_obj == prev_obj,
-    }
-}
-
-fn picked_eq(in_obj: &Map<String, Value>, prev_obj: &Map<String, Value>, keys: &[&str]) -> bool {
-    let mut expected = 0usize;
-    for &k in keys {
-        if let Some(v) = in_obj.get(k) {
-            expected += 1;
-            if prev_obj.get(k) != Some(v) {
-                return false;
-            }
+        "fetch" => a_obj.get("url") == b_obj.get("url") && a_obj.get("method") == b_obj.get("method"),
+        "agent" => {
+            if a_obj == b_obj { return true; }
+            let non_desc_eq = a_obj.iter().filter(|(k, _)| k.as_str() != "description").all(|(k, v)| b_obj.get(k) == Some(v))
+                && b_obj.iter().filter(|(k, _)| k.as_str() != "description").all(|(k, _)| a_obj.contains_key(k));
+            non_desc_eq && normalize_execute_input(a_raw, a_in) == normalize_execute_input(b_raw, b_in)
         }
+        _ => a_obj == b_obj,
     }
-    prev_obj.len() == expected
 }
 
 fn normalize_execute_input(raw: &Value, raw_input: Option<&Value>) -> Value {

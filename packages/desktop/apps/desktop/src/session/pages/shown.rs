@@ -56,7 +56,7 @@ impl crate::App {
             }
             super::bridge::ReadOf::Before(cursor) => {
                 if self.pages.bridges.get(&id).is_some_and(|h| h.awaits(&cursor)) {
-                    self.pages.bridges.remove(&id);
+                    self.pages.remove_bridge(&id);
                     let wanted_live = !crate::reconnect::down(self) && (self.route == crate::Route::here(id.clone()) || self.transcripts.contains_key(&id));
                     if wanted_live && !self.queue.starts.has(&id) && let Some(pages) = &self.pages.pool {
                         pages.request(self.page_key(&id), true);

@@ -76,12 +76,17 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
             // Consume `value` by ownership so each message's JSON base64 strings free before the
             // next message decodes, cutting peak RAM on screenshot-heavy pages.
             let messages = if job.one {
-                model::parse_message(&value["data"]).into_iter().collect()
+                let mut value = value;
+                let item = value.get_mut("data").map(Value::take).unwrap_or(Value::Null);
+                drop(value);
+                model::parse_message_owned(item).into_iter().collect()
             } else {
                 model::parse_messages_owned(value)
             };
             let preparing = Instant::now();
-            let prepared = if job.cursor.is_none() { crate::attachments::prepare_images(&messages, images) } else { vec![] };
+            // Decode thumbnails eagerly only on explicit foreground opens, never on speculative
+            // prefetches (`WARM` / hover) whose sessions may never be mounted.
+            let prepared = if foreground && job.cursor.is_none() { crate::attachments::prepare_images(&messages, images) } else { vec![] };
             let done = Instant::now();
             (read.parse, read.images, read.messages) = (Some((parsing, preparing)), Some((preparing, done)), messages.len());
             (read.inline_images, read.inline_image_bytes) = crate::attachments::inline_images(&messages);
@@ -101,14 +106,9 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
                 if let QueueState::Running(inner) = &mut *state {
                     if job.epoch == inner.epoch
                         && !page.history
-                        && inner.ready.iter().all(|p| p.key.id != page.key.id
-                            || (p.key.updated <= page.key.updated && (page.explicit_open || !p.explicit_open)))
+                        && super::ready::should_store(&inner.ready, &page)
                     {
-                        inner.ready.retain(|p| p.key.id != page.key.id);
-                        inner.ready.push_back(page.clone());
-                        while inner.ready.len() > ENTRIES || inner.ready.iter().map(|p| p.bytes).sum::<usize>() > MEMORY_BYTES {
-                            inner.ready.pop_front();
-                        }
+                        super::ready::insert_loaded(&mut inner.ready, page.clone(), ENTRIES, MEMORY_BYTES);
                     }
                     // Clear active before waking the UI thread so an immediate re-enqueue cannot race.
                     inner.active.remove(&(job.epoch, job.key.clone(), job.cursor.clone(), job.foreground));

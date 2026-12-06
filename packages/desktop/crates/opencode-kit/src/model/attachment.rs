@@ -142,6 +142,9 @@ pub(crate) fn retain_user_files(keep: &dyn Fn(&str) -> bool) -> bool {
     let mut store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let before = store.len();
     store.retain(|id, _| keep(id));
+    if store.capacity() > store.len().saturating_mul(2).saturating_add(64) {
+        store.shrink_to_fit();
+    }
     store.len() != before
 }
 

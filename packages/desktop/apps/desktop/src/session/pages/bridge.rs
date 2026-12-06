@@ -50,6 +50,23 @@ impl Held {
     pub(super) fn awaits(&self, cursor: &str) -> bool {
         matches!(&self.bridge, Bridge::Reading { cursor: awaited, .. } if awaited == cursor)
     }
+
+    pub(super) fn user_ids(&self) -> Vec<String> {
+        self.messages.iter().filter_map(|m| match m { Message::User { id, .. } => Some(id.clone()), _ => None }).collect()
+    }
+}
+
+impl super::State {
+    pub(super) fn insert_bridge(&mut self, id: String, held: Held) {
+        let uids = held.user_ids();
+        self.bridges.insert(id.clone(), held);
+        if let Some(pool) = &self.pool { pool.set_bridge_users(id, uids); }
+    }
+    pub(super) fn remove_bridge(&mut self, id: &str) -> Option<Held> {
+        let removed = self.bridges.remove(id);
+        if removed.is_some() && let Some(pool) = &self.pool { pool.remove_bridge_users(id); }
+        removed
+    }
 }
 
 /// How many loaded messages that were still running are read again after one read.
@@ -59,6 +76,9 @@ impl App {
     /// Shows an owned `Arc<Page>`, moving `page.messages` without cloning when uniquely held
     /// (all history/single-message reads and any evicted/superseded newest page).
     pub(super) fn show_page_arc(&mut self, page: std::sync::Arc<Page>, tx: &mut rune::Tx) {
+        if let Some(pool) = &self.pages.pool {
+            pool.adopt(&page);
+        }
         match std::sync::Arc::try_unwrap(page) {
             Ok(mut p) => {
                 let msgs = std::mem::take(&mut p.messages);
@@ -81,7 +101,7 @@ impl App {
                 });
             }
             ReadOf::Before(cursor) if self.pages.bridges.get(&id).is_some_and(|h| h.awaits(cursor)) => {
-                let Some(held) = self.pages.bridges.remove(&id) else { return };
+                let Some(held) = self.pages.remove_bridge(&id) else { return };
                 let mut messages = owned.unwrap_or_else(|| page.messages.clone());
                 messages.extend(held.messages);
                 let meets = self.transcripts.get(&id).is_none_or(|t| !apart(t, &messages));
@@ -91,7 +111,7 @@ impl App {
             ReadOf::Before(_) => {}
             ReadOf::Newest => {
                 // A newer read takes the place of one still on its way to the loaded messages.
-                self.pages.bridges.remove(&id);
+                self.pages.remove_bridge(&id);
                 let cold = self.launch.cold_transcript.as_ref().is_some_and(|c| c.id == id);
                 let stale = self.page_key(&id).updated > page.key.updated;
                 let slice = owned.as_deref().unwrap_or(&page.messages);
@@ -139,7 +159,7 @@ impl App {
         }
         match (next, landed) {
             (Some(bridge), _) => {
-                self.pages.bridges.insert(id, Held { bridge, newest, messages });
+                self.pages.insert_bridge(id, Held { bridge, newest, messages });
             }
             (None, Some(replace)) => {
                 // What is newer than everything read stays (a live delta, a prompt just sent); the

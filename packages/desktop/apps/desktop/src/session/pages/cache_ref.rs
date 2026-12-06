@@ -3,9 +3,7 @@
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 
-use opencode_kit::model::Message;
-
-use super::{QueueState, State};
+use super::{QueueState, State, ready};
 
 pub(crate) struct CacheRef(Weak<(Mutex<QueueState>, Condvar)>);
 
@@ -14,14 +12,9 @@ impl CacheRef {
         let Some(shared) = self.0.upgrade() else { return Vec::new() };
         let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
         let QueueState::Running(q) = &*guard else { return Vec::new() };
-        q.ready
-            .iter()
-            .flat_map(|p| p.messages.iter())
-            .filter_map(|m| match m {
-                Message::User { id, .. } => Some(id.clone()),
-                _ => None,
-            })
-            .collect()
+        let mut ids = ready::user_message_ids(&q.ready);
+        ids.extend(q.bridge_users.values().flat_map(|v| v.iter().cloned()));
+        ids
     }
 }
 

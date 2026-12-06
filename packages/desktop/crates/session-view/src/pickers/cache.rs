@@ -14,7 +14,7 @@ use super::{
     parse_providers_parts, wall_ms,
 };
 
-const KEPT: usize = 16;
+const KEPT: usize = 8;
 
 struct Entry<V> {
     cid: u64,

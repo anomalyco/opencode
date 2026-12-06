@@ -56,6 +56,7 @@ type Parts = Option<Rc<[Rc<SyntheticTool>]>>;
 
 struct Part {
     version: u64,
+    weight: usize,
     parts: Parts,
 }
 
@@ -63,14 +64,52 @@ struct Part {
 struct Cache {
     parts: HashMap<OwnedKey, Part>,
     order: VecDeque<OwnedKey>,
+    total_bytes: usize,
 }
 
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
 }
 
-/// Retain at most this many call/flag combinations, replacing the previous revision in place.
-const KEPT: usize = 4096;
+/// Retain at most this many call/flag combinations and total estimated bytes so cloned
+/// `SyntheticTool` JSON trees and inline `Arc<[u8]>` image attachments stay strictly bounded.
+const KEPT: usize = 512;
+const MAX_BYTES: usize = 4 << 20;
+const MAX_ENTRY_BYTES: usize = 1 << 20;
+
+fn json_bytes(v: &Value) -> usize {
+    std::mem::size_of::<Value>() + match v {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+        Value::String(s) => s.capacity(),
+        Value::Array(a) => a.iter().map(json_bytes).sum::<usize>(),
+        Value::Object(m) => m.iter().map(|(k, v)| k.capacity() + 24 + json_bytes(v)).sum::<usize>(),
+    }
+}
+
+fn parts_weight(parts: &Parts) -> usize {
+    let Some(list) = parts else { return 64 };
+    list.iter().map(|t| {
+        std::mem::size_of::<SyntheticTool>()
+            + t.id.capacity()
+            + t.name.capacity()
+            + json_bytes(&t.input)
+            + json_bytes(&t.metadata)
+            // `Attachment::bytes` is an `Arc<[u8]>` owned by the transcript's `Part::Tool`;
+            // count only the handle overhead so `> 1 MiB` screenshots stay cached.
+            + t.files.iter().map(|f| f.mime.capacity() + f.name.capacity() + std::mem::size_of::<std::sync::Arc<[u8]>>()).sum::<usize>()
+    }).sum()
+}
+
+impl Cache {
+    fn evict_for(&mut self, incoming: usize, cap: usize) {
+        while self.parts.len() >= cap || self.total_bytes.saturating_add(incoming) > MAX_BYTES {
+            let Some(old) = self.order.pop_front() else { break };
+            if let Some(removed) = self.parts.remove(&old) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.weight);
+            }
+        }
+    }
+}
 
 pub(in crate::turns) fn flatten(
     id: &str, status: &ToolStatus, metadata: &Value, files: &[Attachment],
@@ -97,18 +136,34 @@ pub(in crate::turns) fn flatten(
         }
         let parts = super::flatten_execute_parts(id, status, metadata, files, script_diffs, execute_block)
             .map(|parts| parts.into_iter().map(Rc::new).collect::<Rc<[_]>>());
-        if let Some(part) = cache.parts.get_mut(&lookup as &dyn KeyRef) {
-            part.version = version;
-            part.parts = parts.clone();
-        } else {
-            if cache.parts.len() >= KEPT
-                && let Some(old) = cache.order.pop_front()
-            {
-                cache.parts.remove(&old);
+        let weight = parts_weight(&parts);
+        if weight > MAX_ENTRY_BYTES {
+            if let Some(old) = cache.parts.remove(&lookup as &dyn KeyRef) {
+                cache.total_bytes = cache.total_bytes.saturating_sub(old.weight);
+                cache.order.retain(|k| k.parts() != lookup);
             }
+            return parts;
+        }
+        if let Some(old) = cache.parts.get_mut(&lookup as &dyn KeyRef) {
+            cache.total_bytes = cache.total_bytes.saturating_sub(old.weight);
+            old.version = version;
+            old.weight = weight;
+            old.parts = parts.clone();
+            cache.total_bytes = cache.total_bytes.saturating_add(weight);
+            if let Some(pos) = cache.order.iter().position(|k| k.parts() == lookup)
+                && let Some(key) = cache.order.remove(pos)
+            {
+                cache.order.push_back(key);
+            }
+            if cache.total_bytes > MAX_BYTES {
+                cache.evict_for(0, KEPT.saturating_add(1));
+            }
+        } else {
+            cache.evict_for(weight, KEPT);
             let key = OwnedKey(id.to_owned(), script_diffs, execute_block);
             cache.order.push_back(key.clone());
-            cache.parts.insert(key, Part { version, parts: parts.clone() });
+            cache.parts.insert(key, Part { version, weight, parts: parts.clone() });
+            cache.total_bytes = cache.total_bytes.saturating_add(weight);
         }
         parts
     })
