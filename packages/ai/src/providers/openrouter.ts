@@ -107,6 +107,8 @@ const decodeOptions = Schema.decodeUnknownSync(Options)
 
 const protocol = Protocol.make({
   id: "openrouter-chat",
+  // `promptCacheKey` is never sent; OpenRouter takes `prompt_cache_key` from the request's affinity.
+  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(Options.fields), "promptCacheKey"],
   body: {
     from: (request) =>
       OpenAIChat.fromRequest(request, {
@@ -140,9 +142,6 @@ const fitReasoning = (reasoning: Record<string, unknown>, maxTokens: number | un
 
 const bodyOptions = (body: OpenAIChat.OpenAIChatBody, input: unknown, maxTokens: number | undefined) => {
   const openrouter = isRecord(input) ? input : {}
-  const options = Object.fromEntries(
-    Object.entries(openrouter).filter(([key]) => !(key in Options.fields) && key !== "promptCacheKey"),
-  )
   const known = decodeOptions(openrouter)
   const usage =
     openrouter.usage === undefined || known.usage === true
@@ -151,7 +150,6 @@ const bodyOptions = (body: OpenAIChat.OpenAIChatBody, input: unknown, maxTokens:
         ? { include: false }
         : known.usage
   return {
-    ...options,
     ...body,
     ...(usage !== undefined ? { usage } : {}),
     ...sharedOptions(known),
@@ -187,6 +185,7 @@ type OpenRouterResponsesBody = OpenResponses.OpenResponsesBody & ReturnType<type
 
 const responsesProtocol = Protocol.make({
   id: "openrouter-responses",
+  nativeKeys: [...OpenResponses.nativeKeys, ...Object.keys(SharedOptions.fields)],
   body: {
     from: (request) =>
       OpenResponses.fromRequest(request).pipe(

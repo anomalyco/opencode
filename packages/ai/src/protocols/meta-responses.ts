@@ -239,6 +239,7 @@ const step = Effect.fnUntraced(function* (state: ParserState, input: OpenRespons
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: { from: fromRequest },
+  nativeKeys: OpenResponses.nativeKeys,
   stream: {
     event: OpenResponses.protocol.stream.event,
     initial: (request): ParserState => ({ ...OpenResponses.initial(request, adapter), completedItems: new Set() }),

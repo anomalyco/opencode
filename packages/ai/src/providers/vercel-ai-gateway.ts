@@ -148,6 +148,13 @@ const prepare = (api: "messages" | "responses" | "chat") =>
     }
   })
 
+// The `native` keys each `prepare` case maps; Anthropic Messages maps `thinking` itself.
+const gatewayKeys = {
+  messages: ["gateway", "upstream", "reasoningEffort"],
+  responses: ["gateway", "upstream", "cacheTTL", "cacheAnchorItems"],
+  chat: ["gateway", "upstream", "thinking"],
+} satisfies Record<string, ReadonlyArray<keyof typeof GatewayOptionsSchema.Type>>
+
 const api = <const Name extends string, Body, Event, State>(input: {
   readonly name: Name
   readonly id: string
@@ -159,7 +166,11 @@ const api = <const Name extends string, Body, Event, State>(input: {
   Api.http({
     name: input.name,
     kind: "language",
-    protocol: gatewayProtocol(input.protocol, { id: input.id, prepare: prepare(input.api) }),
+    protocol: gatewayProtocol(input.protocol, {
+      id: input.id,
+      prepare: prepare(input.api),
+      nativeKeys: gatewayKeys[input.api],
+    }),
     path: input.path,
     framing: input.framing,
     headers: ({ request }): Record<string, string> =>

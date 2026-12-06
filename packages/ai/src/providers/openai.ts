@@ -9,7 +9,7 @@ import { Provider } from "../provider.js"
 import { mergeRequestOptions, ToolDefinition, type OpenString } from "../schema/index.js"
 import catalog from "./catalog/openai.json" with { type: "json" }
 import { statelessResponses } from "./open-responses-options.js"
-import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
+import { openAIChatDefaultOptions, openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
 export type { OpenAIOptionsInput, OpenAIResponseIncludable, OpenAIServiceTier } from "./openai-options.js"
 export type { OpenAIImageOptions } from "../protocols/openai-images.js"
@@ -83,7 +83,7 @@ export const openai = ({
         }),
         OpenAIChat.api.with<OpenAINativeOptionsInput>({
           query: queryParams,
-          options,
+          options: (modelID) => ({ native: openAIChatDefaultOptions(modelID) }),
           capabilities: { cache: { affinity: true } },
         }),
       ],
