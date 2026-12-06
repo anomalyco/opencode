@@ -149,12 +149,11 @@ export const make = Effect.gen(function* () {
       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
       Stream.runForEach((event) =>
         Effect.gen(function* () {
-          if (publisher.record().providerFailed) return
+          if (publisher.providerFailed()) return
           // Wait here, where cancellation still works, rather than inside the uninterruptible publish.
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
           yield* publisher.publish(event)
-          if (firstOutputAt === undefined && publisher.record().outputStarted)
-            firstOutputAt = yield* Clock.currentTimeMillis
+          if (firstOutputAt === undefined && publisher.outputStarted()) firstOutputAt = yield* Clock.currentTimeMillis
           if (event.type !== "tool-call" || event.providerExecuted) return
           const cancel = makeCancel()
           toolRuns.push({
@@ -201,29 +200,30 @@ export const make = Effect.gen(function* () {
         // step waiting for that sibling instead of stopping it. Watch for the first failure and stop the rest. During a
         // handoff an interrupt-only exit is not a failure: a tool that already saved its work ends that way, and
         // stopping its siblings would take them down mid-save. Outside one, it fails the step as it always has.
-        const firstFailure =
+        const joined =
           fibers.length === 0
-            ? Effect.never
-            : Effect.raceAll(
-                fibers.map((fiber) =>
-                  Fiber.await(fiber).pipe(
-                    Effect.flatMap((exit) =>
-                      Exit.isFailure(exit) && !(handingOff() && Cause.hasInterruptsOnly(exit.cause))
-                        ? Effect.void
-                        : Effect.never,
+            ? yield* restore(
+                Effect.succeed<Array<Exit.Exit<void, Permission.DeclinedError | QuestionTool.CancelledError>>>([]),
+              ).pipe(Effect.exit)
+            : yield* restore(
+                Effect.raceAll([
+                  Fiber.awaitAll(fibers),
+                  Effect.raceAll(
+                    fibers.map((fiber) =>
+                      Fiber.await(fiber).pipe(
+                        Effect.flatMap((exit) =>
+                          Exit.isFailure(exit) && !(handingOff() && Cause.hasInterruptsOnly(exit.cause))
+                            ? Effect.void
+                            : Effect.never,
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-              )
-        const joined = yield* restore(
-          Effect.raceAll([
-            Fiber.awaitAll(fibers),
-            firstFailure.pipe(Effect.andThen(stopTools), Effect.andThen(Fiber.awaitAll(fibers))),
-          ]),
-        ).pipe(Effect.exit)
-        if (!streamInterrupted && Exit.isFailure(joined)) yield* stopTools
+                  ).pipe(Effect.andThen(stopTools), Effect.andThen(Fiber.awaitAll(fibers))),
+                ]),
+              ).pipe(Effect.exit)
+        if (!streamInterrupted && Exit.isFailure(joined) && fibers.length > 0) yield* stopTools
         // Read each tool's exit once all have ended, so what they raised while stopping (a decline, a defect) counts.
-        const exits = Exit.isSuccess(joined) ? joined.value : yield* Fiber.awaitAll(fibers)
+        const exits = fibers.length === 0 ? [] : Exit.isSuccess(joined) ? joined.value : yield* Fiber.awaitAll(fibers)
         const tools = classifyToolExits(exits, toolRuns, Exit.hasInterrupts(joined))
         // A server handing its process daemon or Code Mode scripts over leaves the step as a crash would: unsettled
         // calls and no step end. The next server settles them when the Session resumes, and takes over the shell
@@ -236,8 +236,9 @@ export const make = Effect.gen(function* () {
         )
           return yield* Effect.interrupt
 
+        const recorded = publisher.record()
         if (
-          !publisher.record().outputStarted &&
+          !recorded.outputStarted &&
           streamFailure instanceof AIError &&
           streamFailure.details.kind === "context-overflow" &&
           (yield* restore(input.recoverOverflow))
@@ -251,7 +252,7 @@ export const make = Effect.gen(function* () {
         }
 
         if (
-          !publisher.record().outputStarted &&
+          !recorded.outputStarted &&
           streamFailure instanceof AIError &&
           streamFailure.details.kind === "invalid-reasoning" &&
           sendsEmptySignature(input.prepared.request, metadataKey) &&
@@ -264,8 +265,6 @@ export const make = Effect.gen(function* () {
           })
           return Outcome.RequireSignature()
         }
-
-        const recorded = publisher.record()
         const contentFiltered =
           Exit.isSuccess(stream) && recorded.finish?.finish === "content-filter" ? recorded.failure : undefined
         const unknownFinish =

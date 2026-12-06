@@ -184,11 +184,23 @@ const mediaBytes = (media: Media.Asset) => {
   return 0
 }
 
+const hasMedia = (messages: LLMRequest["messages"]) =>
+  messages.some((message) =>
+    message.content.some(
+      (part) =>
+        part.type === "media" ||
+        (part.type === "tool-result" &&
+          part.result.type === "content" &&
+          part.result.value.some((item) => item.type === "file")),
+    ),
+  )
+
 /** Replaces media with the returned text; messages without replacements are returned unchanged. */
 const replaceMedia = (
   messages: LLMRequest["messages"],
   replace: (media: { mime: string; name: string | undefined; bytes: () => number }) => string | undefined,
 ) => {
+  if (!hasMedia(messages)) return messages
   const media = (part: MediaPart) => {
     const text = replace({ mime: part.media.mediaType, name: part.filename, bytes: () => mediaBytes(part.media) })
     return text === undefined ? part : TextPart.make(text)
@@ -237,8 +249,9 @@ export const unsupportedParts = (
 ) => replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, capabilities, provider, api))
 
 /** Keeps the newest images, audio and video within their budgets and replaces older ones with a note to read them again. */
-export const boundMedia = (messages: LLMRequest["messages"]) =>
-  bound(
+export const boundMedia = (messages: LLMRequest["messages"]) => {
+  if (!hasMedia(messages)) return messages
+  return bound(
     bound(messages, isImage, { bytes: IMAGE_BYTES_TRIGGER }, { bytes: IMAGE_BYTES_TARGET }, () => IMAGE_REMOVED),
     isAudioVideo,
     AUDIO_VIDEO_TRIGGER,
@@ -246,6 +259,7 @@ export const boundMedia = (messages: LLMRequest["messages"]) =>
     (media) =>
       `[This ${media.mime.startsWith("audio/") ? "audio" : "video"} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`,
   )
+}
 
 const isImage = (mime: string) => mime.toLowerCase().startsWith("image/")
 const isAudioVideo = (mime: string) => /^(audio|video)\//i.test(mime)
@@ -315,17 +329,24 @@ export const layer = Layer.effect(
         definitions: [],
         execute: () => new Tool.Error({ message: "Tools are not available for this request" }),
       }
+      // Hooks see messages in hook shape and deep-copied tool schemas; with none to run, skip both.
+      const converted = yield* hooks.has("session", kind === "primary" ? "context" : kind, model.ref.providerID)
       // Remember which tool each definition object came from. Hooks rename a tool by moving
       // its definition to a new key, so after the hook we find the tool by object identity.
       // Definitions are shared across steps and sessions, and hooks may edit schemas in place,
-      // so each hook gets a deep copy.
+      // so each hook gets a deep copy when a hook is registered.
       const given = new Map(
         tools.definitions.map(
-          (t) => [{ description: t.description, input: JSON.parse(JSON.stringify(t.inputSchema)) }, t] as const,
+          (t) =>
+            [
+              {
+                description: t.description,
+                input: converted ? JSON.parse(JSON.stringify(t.inputSchema)) : t.inputSchema,
+              },
+              t,
+            ] as const,
         ),
       )
-      // Hooks see messages in hook shape; with none to run, the history isn't converted at all.
-      const converted = yield* hooks.has("session", kind === "primary" ? "context" : kind, model.ref.providerID)
       // Hooks see the default output limit and may change or remove it. Titles and generate keep the provider default,
       // because their reasoning is hard to budget.
       const shaped = yield* shape(
@@ -444,31 +465,47 @@ export const layer = Layer.effect(
         : undefined
       // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides
       // which transport actually carries the request, so both hook families are always offered.
-      const webSocket =
+      const wsInterceptor: SessionModelTransport.Interceptor | undefined =
         input.webSocket === "session" && model.transport === "websocket"
-          ? transport.bind(
+          ? {
+              ...((yield* hooks.has("session", "experimental.ws.handshake", model.ref.providerID))
+                ? {
+                    handshake: (connect) =>
+                      hooks
+                        .trigger("session", "experimental.ws.handshake", {
+                          ...scope,
+                          url: connect.url,
+                          headers: connect.headers,
+                        })
+                        .pipe(Effect.map((event) => ({ url: event.url, headers: event.headers }))),
+                  }
+                : {}),
+              ...((yield* hooks.has("session", "experimental.ws.send", model.ref.providerID))
+                ? {
+                    send: (frame) =>
+                      hooks
+                        .trigger("session", "experimental.ws.send", { ...scope, frame })
+                        .pipe(Effect.map((event) => event.frame)),
+                  }
+                : {}),
+              ...((yield* hooks.has("session", "experimental.ws.receive", model.ref.providerID))
+                ? {
+                    receive: (frame) =>
+                      hooks
+                        .trigger("session", "experimental.ws.receive", { ...scope, frame })
+                        .pipe(Effect.map((event) => event.frame)),
+                  }
+                : {}),
+            }
+          : undefined
+      const webSocket =
+        wsInterceptor === undefined
+          ? undefined
+          : transport.bind(
               session.id,
-              {
-                handshake: (connect) =>
-                  hooks
-                    .trigger("session", "experimental.ws.handshake", {
-                      ...scope,
-                      url: connect.url,
-                      headers: connect.headers,
-                    })
-                    .pipe(Effect.map((event) => ({ url: event.url, headers: event.headers }))),
-                send: (frame) =>
-                  hooks
-                    .trigger("session", "experimental.ws.send", { ...scope, frame })
-                    .pipe(Effect.map((event) => event.frame)),
-                receive: (frame) =>
-                  hooks
-                    .trigger("session", "experimental.ws.receive", { ...scope, frame })
-                    .pipe(Effect.map((event) => event.frame)),
-              },
+              wsInterceptor.handshake || wsInterceptor.send || wsInterceptor.receive ? wsInterceptor : undefined,
               model.chunkTimeout,
             )
-          : undefined
 
       return {
         event: shaped,
