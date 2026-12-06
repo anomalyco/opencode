@@ -583,13 +583,19 @@ pub fn poll(app: &mut App) -> bool {
 /// (`chrome.notifications`, `extension-api/notifications.ts:18-92`) via `opencode-feature-notifications`.
 fn poll_extension_notifications(app: &mut App) {
     let allowed = crate::notifications::extension_notifications_allowed(app);
-    app.workspace_panes
-        .browser
+    if rune::Tracked::untracked(&app.workspace_panes.browser)
         .host
-        .set_extension_notifications_enabled(allowed);
+        .extension_notifications_enabled()
+        != Some(allowed)
+    {
+        app.workspace_panes
+            .browser
+            .host
+            .set_extension_notifications_enabled(allowed);
+    }
     // Settings > Notifications off takes this window's extension toasts down; an engine that
     // idled out or crashed can't hear their clicks, so its toasts go too.
-    let host = &app.workspace_panes.browser.host;
+    let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
     let engine = host.engine_extensions() && matches!(host.status(), browser_pane::EngineStatus::Ready);
     if !allowed || !engine {
         let cleared = crate::notifications::clear_all_extensions(app);
@@ -599,12 +605,18 @@ fn poll_extension_notifications(app: &mut App) {
             }
         }
     }
-    let ops: Vec<_> = app
-        .workspace_panes
-        .browser
+    let ops: Vec<_> = if rune::Tracked::untracked(&app.workspace_panes.browser)
         .host
-        .drain_extension_notification_ops()
-        .collect();
+        .has_extension_notification_ops()
+    {
+        app.workspace_panes
+            .browser
+            .host
+            .drain_extension_notification_ops()
+            .collect()
+    } else {
+        Vec::new()
+    };
     for op in ops {
         match op {
             // A toast from an engine that is no longer up couldn't hear its click.
@@ -642,19 +654,34 @@ fn poll_extension_notifications(app: &mut App) {
 /// Focuses a newly opened extension popup immediately, keeps popup focus state synced with Rune's
 /// real focus target, and restores focus to the page on close.
 pub fn poll_popup_focus(app: &mut App, tx: &mut rune::Tx) -> bool {
-    if app.workspace_panes.browser.host.take_popup_needs_focus() {
+    if rune::Tracked::untracked(&app.workspace_panes.browser)
+        .host
+        .popup_needs_focus()
+        && app.workspace_panes.browser.host.take_popup_needs_focus()
+    {
         tx.focus("browser-ext-popup", false);
         app.workspace_panes.browser.host.set_popup_focused(true);
         return true;
     }
-    if app.workspace_panes.browser.host.popup_tab_id().is_some() {
-        app.workspace_panes
-            .browser
+    if rune::Tracked::untracked(&app.workspace_panes.browser)
+        .host
+        .popup_tab_id()
+        .is_some()
+    {
+        let want = tx.focused() == Some("browser-ext-popup");
+        if rune::Tracked::untracked(&app.workspace_panes.browser)
             .host
-            .set_popup_focused(tx.focused() == Some("browser-ext-popup"));
+            .popup_focused()
+            != want
+        {
+            app.workspace_panes.browser.host.set_popup_focused(want);
+        }
         return false;
     }
-    if app.workspace_panes.browser.host.take_popup_refocus_page()
+    if rune::Tracked::untracked(&app.workspace_panes.browser)
+        .host
+        .popup_refocus_page()
+        && app.workspace_panes.browser.host.take_popup_refocus_page()
         && tx.focused() == Some("browser-ext-popup")
     {
         tx.focus("browser-surface", false);

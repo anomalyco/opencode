@@ -314,14 +314,15 @@ impl App {
 
     pub(crate) fn sync_browser_openers(&mut self) -> bool {
         let mut changed = self.sync_browser_strip_tabs();
-        if let Some(sid) = self.panel_session_id().map(str::to_owned)
+        if let Some(sid) = self.panel_session_id()
             && let Some(active) = self.active_browser_tab_id()
             && rune::Tracked::untracked(&self.workspace_panes.browser)
                 .openers
                 .last_selected
-                .get(&sid)
+                .get(sid)
                 != Some(&active)
         {
+            let sid = sid.to_owned();
             let prev = self.workspace_panes.browser.openers.last_selected.insert(sid, active);
             self.workspace_panes.browser.openers.on_select(prev, active);
         }
@@ -340,9 +341,35 @@ impl App {
         if self.workspace_panes.browser.session_tabs.is_empty() {
             return false;
         }
-        let Some(sid) = self.panel_session_id().map(str::to_owned) else {
+        let Some(sid_ref) = self.panel_session_id() else {
             return false;
         };
+        {
+            let browser = rune::Tracked::untracked(&self.workspace_panes.browser);
+            let side = self.kernel.slots.get(&crate::panels::SIDE);
+            let stored = side.sessions.get(sid_ref).map(|st| &st.tab_state.tabs.all);
+            let any_missing = browser.session_tabs.iter().any(|(owner, ids)| {
+                self.panel_root(owner) == sid_ref
+                    && ids.iter().any(|&id| {
+                        !browser.closing_tabs.contains(&id)
+                            && browser.host.tab(id).is_some()
+                            && !stored.is_some_and(|all| {
+                                all.iter().any(|k| {
+                                    split_panel_key(k).is_some_and(|(p, tid)| {
+                                        p == PLUGIN
+                                            && tid.bytes().all(|b| b.is_ascii_digit())
+                                            && (tid == "0" || !tid.starts_with('0'))
+                                            && tid.parse::<u64>() == Ok(id)
+                                    })
+                                })
+                            })
+                    })
+            });
+            if !any_missing {
+                return false;
+            }
+        }
+        let sid = sid_ref.to_owned();
         let missing: Vec<(u64, Option<u64>)> = {
             let browser = &self.workspace_panes.browser;
             let side = self.kernel.slots.get(&crate::panels::SIDE);

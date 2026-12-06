@@ -71,6 +71,61 @@ pub fn workspace_removed(server: &str, directory: &str) {
     if !directory.is_empty() { services::app_meta::push_workspace_removed(server.to_owned(), directory.to_owned()); bump(); }
 }
 
+fn strip_contrib_id<'a, 'b>(rest: &'a str, ids: impl Iterator<Item = &'b str>) -> Option<&'a str> {
+    let mut best: Option<&'a str> = None;
+    for id in ids {
+        if let Some(after) = rest.strip_prefix(id).and_then(|r| r.strip_prefix(':'))
+            && best.is_none_or(|b| after.len() < b.len())
+        {
+            best = Some(after);
+        }
+    }
+    best
+}
+
+/// Extracts the non-empty owning session ID from a session-scoped plugin surface key, matching
+/// the longest registered contribution ID so `:` inside a `spec.id` or trailing instance/path
+/// (such as Windows drive letters) never mis-parses the session segment. Returns `None` for
+/// global surfaces, empty session IDs, or unrecognized keys so callers keep/hash them conservatively.
+pub(crate) fn surface_key_session<'a>(
+    key: &'a str,
+    contribs: &crate::plugin_host::plugin::Contribs,
+) -> Option<&'a str> {
+    let after = if let Some(rest) = key.strip_prefix("panel:").or_else(|| key.strip_prefix("label:")) {
+        strip_contrib_id(rest, contribs.panels.iter().map(|p| p.spec.id.as_str()))?
+    } else if let Some(rest) = key.strip_prefix("file:") {
+        strip_contrib_id(rest, contribs.file_viewers.iter().map(|f| f.spec.id.as_str()))?
+    } else if let Some(rest) = key.strip_prefix("code:") {
+        strip_contrib_id(rest, contribs.code_blocks.iter().map(|c| c.spec.id.as_str()))?
+    } else if let Some(rest) = key.strip_prefix("slot:") {
+        let (slot_name, tail) = rest.split_once(':')?;
+        if !slot_name.starts_with("session.") {
+            return None;
+        }
+        let after = strip_contrib_id(
+            tail,
+            contribs
+                .slots
+                .iter()
+                .filter(|s| s.spec.at.as_str() == slot_name)
+                .map(|s| s.spec.id.as_str()),
+        )?;
+        let sid = match slot_name {
+            "session.header" | "session.location.menu" | "session.panel.end" => after,
+            "session.panel.new"
+            | "session.panel.new.list"
+            | "session.message.footer"
+            | "session.message.menu" => after.split(':').next()?,
+            _ => return None,
+        };
+        return (!sid.is_empty()).then_some(sid);
+    } else {
+        return None;
+    };
+    let sid = after.split(':').next()?;
+    (!sid.is_empty()).then_some(sid)
+}
+
 /// Maximum memoized `panels::answer` entries retained after session and live-plugin pruning.
 const MAX_PANEL_ANSWERS: usize = 512;
 /// Maximum memoized `cx::answer` command flag entries retained after live-command pruning.
@@ -171,15 +226,8 @@ impl PluginHostFeature {
             });
             pruned |= resources.len() != res_before;
             drop(resources);
-            let keep_surface = |key: &str| {
-                if key.starts_with("slot:session.")
-                    && let Some(sid) = key.split(':').nth(3)
-                    && !sid.is_empty()
-                {
-                    return keep(sid);
-                }
-                true
-            };
+            let contribs = p.half.contribs.borrow();
+            let keep_surface = |key: &str| surface_key_session(key, &contribs).is_none_or(keep);
             let mut reads = p.half.reads.borrow_mut();
             let reads_before = reads.len();
             reads.retain(|key, _| keep_surface(key));

@@ -691,8 +691,8 @@ fn sync_stamp(host: &dyn RuneMcpHost, server: &Server) -> u64 {
 }
 
 fn sync_window(host: &mut dyn RuneMcpHost) {
-    let active_srv = mcp_active(host).cloned();
-    let stamp = active_srv.as_ref().map(|server| sync_stamp(host, server));
+    let ro: &dyn RuneMcpHost = &*host;
+    let stamp = mcp_active(ro).map(|server| sync_stamp(ro, server));
     if host.rune_mcp().registration.matches(stamp) {
         return;
     }
@@ -705,7 +705,7 @@ fn sync_window(host: &mut dyn RuneMcpHost) {
         }
         Publish::Update => (),
     }
-    let Some(server) = active_srv else { return };
+    let Some(server) = mcp_active(host).cloned() else { return };
 
     let active = host.active_server().clone();
     let mut folders: BTreeMap<String, String> = BTreeMap::new();

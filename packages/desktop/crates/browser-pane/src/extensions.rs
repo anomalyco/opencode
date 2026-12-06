@@ -475,6 +475,14 @@ impl BrowserHost {
         self.extensions.popup_focused = focused && self.popup_tab_id().is_some();
     }
 
+    pub fn popup_needs_focus(&self) -> bool {
+        self.extensions.popup_needs_focus
+    }
+
+    pub fn popup_refocus_page(&self) -> bool {
+        self.extensions.popup_refocus_page
+    }
+
     pub fn take_popup_needs_focus(&mut self) -> bool {
         std::mem::take(&mut self.extensions.popup_needs_focus) && self.popup_tab_id().is_some()
     }
@@ -601,6 +609,14 @@ impl BrowserHost {
 
     pub fn drain_extension_lifecycle_events(&mut self) -> impl Iterator<Item = ExtensionLifecycleEvent> + '_ {
         self.extensions.lifecycle_events.drain(..)
+    }
+
+    pub fn has_extension_notification_ops(&self) -> bool {
+        !self.extensions.notification_ops.is_empty()
+    }
+
+    pub fn extension_notifications_enabled(&self) -> Option<bool> {
+        self.extensions.notifications_enabled
     }
 
     pub fn drain_extension_notification_ops(&mut self) -> impl Iterator<Item = ExtensionNotificationOp> + '_ {

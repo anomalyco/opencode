@@ -153,38 +153,44 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
     }
     let active_sid = app.active_session_id();
     let shown_sid = active_sid.and_then(|id| app.displayed_session(id));
+    let panel_sid = (scope == SurfaceScope::Panels).then(|| active_sid.map(|id| app.panel_root(id))).flatten();
+    let shown_panel_sid = (scope == SurfaceScope::Panels)
+        .then(|| shown_sid.filter(|&id| Some(id) != active_sid).map(|id| app.panel_root(id)))
+        .flatten();
     let mut has_titlebar = false;
+    // Defer `SideWidth` / `Sidebar` past all borrow guards (`contribs`, `reads`, `panel_answers`):
+    // both can call `app.side_width` -> `panels::wide` -> `panels::answer` (`borrow_mut()`s `panel_answers`).
+    let (mut hash_side_width, mut hash_sidebar) = (false, false);
     for p in plugins.list.iter() {
-        let (matched, tb) = {
-            let c = p.half.contribs.borrow();
-            (plugin_in_scope(&c, scope), !c.titlebar_items.is_empty())
-        };
-        if !matched {
+        let c = p.half.contribs.borrow();
+        if !plugin_in_scope(&c, scope) {
             continue;
         }
-        has_titlebar |= tb;
+        has_titlebar |= !c.titlebar_items.is_empty();
         (p.half.id.as_ref(), p.life.listed(), p.half.surface_version(p.script())).hash(&mut h);
         for (key, deps) in p.half.reads.borrow().iter() {
             if !surface_key_in_scope(key, scope) {
                 continue;
             }
-            if let Some(rest) = key.strip_prefix("slot:session.header:")
-                && let Some(active) = active_sid
-                && let Some((_, sid)) = rest.rsplit_once(':')
+            if let Some(active) = active_sid
+                && let Some(sid) = feature::surface_key_session(key, &c)
                 && sid != active
                 && Some(sid) != shown_sid
+                && Some(sid) != panel_sid
+                && Some(sid) != shown_panel_sid
             {
                 continue;
             }
             for dep in deps {
-                surfaces::hash_dep_scoped(app, plugins, dep, &mut h);
+                match dep {
+                    cx::Dep::SideWidth => hash_side_width = true,
+                    cx::Dep::Sidebar => hash_sidebar = true,
+                    _ => surfaces::hash_dep_scoped(app, plugins, dep, &mut h),
+                }
             }
         }
     }
     if scope == SurfaceScope::Panels {
-        // Defer `SideWidth` / `Sidebar` past the borrow guard: both can call `app.side_width` ->
-        // `side_wide` -> `panels::wide` -> `panels::answer`, which `borrow_mut()`s `panel_answers`.
-        let (mut hash_side_width, mut hash_sidebar) = (false, false);
         for (_, _, deps) in plugins.panel_answers.borrow().values() {
             for dep in deps {
                 match dep {
@@ -194,12 +200,12 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
                 }
             }
         }
-        if hash_side_width {
-            surfaces::hash_dep_scoped(app, plugins, &cx::Dep::SideWidth, &mut h);
-        }
-        if hash_sidebar {
-            surfaces::hash_dep_scoped(app, plugins, &cx::Dep::Sidebar, &mut h);
-        }
+    }
+    if hash_side_width {
+        surfaces::hash_dep_scoped(app, plugins, &cx::Dep::SideWidth, &mut h);
+    }
+    if hash_sidebar {
+        surfaces::hash_dep_scoped(app, plugins, &cx::Dep::Sidebar, &mut h);
     }
     if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) && has_titlebar {
         let answers = plugins.titlebar_answers.borrow();

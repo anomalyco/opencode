@@ -746,7 +746,7 @@ pub fn code_block(app: &App, p: &Pal, language: &str, key: &str, code: &str, str
         }
     }
     let _restore_native = RestoreNative(NATIVE.replace(Some(native)));
-    let built = render_lazy(app, p, i, &format!("code:{}:{key}", spec.id), &f, ph.finish(), || {
+    let built = render_lazy(app, p, i, &format!("code:{}:{}:{key}", spec.id, sid.unwrap_or_default()), &f, ph.finish(), || {
         map([
             ("code", Data::String(code.to_owned())),
             ("language", Data::String(language.to_ascii_lowercase())),
@@ -766,7 +766,7 @@ pub fn file_viewer(app: &App, p: &Pal, session: &str, directory: &str, path: &st
     let (i, (key, spec, f)) = found.into_iter().find(|(i, _)| rune::Tracked::untracked(&app.plugins).list[*i].running())?;
     let abs = if opencode_kit::path::is_absolute(path) { path.to_owned() } else { format!("{}/{path}", directory.trim_end_matches(['/', '\\'])) };
     let props = map([("path", Data::String(abs.clone())), ("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.to_owned()))]);
-    let body = render(app, p, i, &format!("file:{}:{abs}", spec.id), &f?, props);
+    let body = render(app, p, i, &format!("file:{}:{session}:{abs}", spec.id), &f?, props);
     // `artifact-view.tsx:168`: a `flex min-h-0 flex-1 flex-col` container so the viewer owns its
     // scrollport, pinned zoom controls and centred placeholders (`office-scroll`, `office-workbook`).
     Some(col().key(format!("plugin-file-{key}")).w_full().grow(1.0).min_h(0.0).child(body))

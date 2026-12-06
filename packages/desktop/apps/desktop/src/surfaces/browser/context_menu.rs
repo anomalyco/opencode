@@ -28,7 +28,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             app.workspace_panes.browser.host.drain_diagnostics().collect();
         log_diagnostics(app, records);
     }
-    if !app.workspace_panes.browser.save_dialog_open
+    if !rune::Tracked::untracked(&app.workspace_panes.browser).save_dialog_open
+        && rune::Tracked::untracked(&app.workspace_panes.browser)
+            .host
+            .has_download_save_requests()
         && let Some(req) = app.workspace_panes.browser.host.pop_download_save_request()
     {
         open_download_save_dialog(app, req, tx);

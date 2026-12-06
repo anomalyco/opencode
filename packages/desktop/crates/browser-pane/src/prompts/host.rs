@@ -297,6 +297,20 @@ impl crate::BrowserHost {
         self.app_links.drain(..)
     }
 
+    /// Earliest prompt or deferred-cursor deadline across all tabs without taking `&mut self`.
+    pub fn next_prompt_wake(&self) -> Option<Instant> {
+        let prompt_next = self.tabs.iter().filter_map(|t| t.prompts.wake_at()).min();
+        let cursor_next = self.tabs.iter().filter_map(|t| t.scroll_cursor.wake_at()).min();
+        prompt_next.into_iter().chain(cursor_next).min()
+    }
+
+    /// Whether `tick_prompts(now)` would mutate any tab's prompt or scroll-cursor state.
+    pub fn needs_prompt_tick(&self, now: Instant) -> bool {
+        self.tabs
+            .iter()
+            .any(|t| t.prompts.wake_at().is_some_and(|at| now >= at) || t.scroll_cursor.needs_tick(now))
+    }
+
     /// Arms guarded prompt buttons and expires timed-out agent permission prompts.
     /// Returns `(changed, next_wake_at)` so idle frames wake zero times.
     pub fn tick_prompts(&mut self, now: Instant) -> (bool, Option<Instant>) {
@@ -327,10 +341,7 @@ impl crate::BrowserHost {
                 changed = true;
             }
         }
-        let prompt_next = self.tabs.iter().filter_map(|t| t.prompts.wake_at()).min();
-        let cursor_next = self.tabs.iter().filter_map(|t| t.scroll_cursor.wake_at()).min();
-        let next = prompt_next.into_iter().chain(cursor_next).min();
-        (changed, next)
+        (changed, self.next_prompt_wake())
     }
 
     /// Clears open dialogs/permissions/auth/pop-ups across tabs on engine disconnect/crash so

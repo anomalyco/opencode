@@ -95,4 +95,12 @@ impl ScrollCursor {
             Self::Idle | Self::Scrolling { .. } => None,
         }
     }
+
+    /// Whether `Tick { now }` would transition `Scrolling` or `Deferred` back to `Idle`.
+    pub(crate) fn needs_tick(&self, now: Instant) -> bool {
+        match *self {
+            Self::Scrolling { until } | Self::Deferred { until, .. } => now >= until,
+            Self::Idle => false,
+        }
+    }
 }
