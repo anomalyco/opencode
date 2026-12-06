@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test"
 import { sessionHref } from "../utils/app"
 import { openSession } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
+import { assistantMessage, textPart, userMessage } from "../utils/timeline"
 
 test.use({ viewport: { width: 1440, height: 900 } })
 
@@ -336,4 +337,47 @@ test("answers /btw in the side panel without admitting a prompt", async ({ page 
   )
   await expect(panel.getByText("exponential backoff", { exact: false })).toBeVisible()
   expect(ownerWarnings).toEqual([])
+})
+
+test("sends the attached quote and comment with /btw, not as a main prompt", async ({ page }) => {
+  const passage = "The retry loop stops after three attempts."
+  const generations: string[] = []
+  const prompts: unknown[] = []
+
+  const { editor } = await openSession(page, {
+    name: "BtwQuote",
+    pageMessages: () => ({ items: [userMessage(), assistantMessage([textPart("prt_btw_quote", passage)])] }),
+    onPrompt: (input) => prompts.push(input),
+    generate: (input) => {
+      generations.push(input.prompt)
+
+      return { text: "Side answer" }
+    },
+  })
+
+  await page.locator('[data-slot="session-timeline-scroll"] > [data-scrollable]').focus()
+  const source = page.locator('[data-slot="text-part-body"]').getByText(passage, { exact: true })
+
+  await source.evaluate((element) => {
+    const range = document.createRange()
+    range.selectNodeContents(element)
+    window.getSelection()?.removeAllRanges()
+    window.getSelection()?.addRange(range)
+  })
+
+  await page
+    .getByRole("toolbar", { name: "Quote selection" })
+    .getByRole("button", { name: "Quote", exact: true })
+    .click()
+  const comment = page.locator('[data-component="composer-quote-comment"] textarea')
+
+  await comment.fill("I mean before the last retry.")
+  await page.getByRole("button", { name: "Add comment", exact: true }).click()
+  await editor.fill("/btw Why this limit?")
+  await editor.press("Enter")
+  await expect.poll(() => generations.length).toBe(1)
+  expect(generations[0]).toContain("Why this limit?")
+  expect(generations[0]).toContain(passage)
+  expect(generations[0]).toContain("I mean before the last retry.")
+  expect(prompts).toEqual([])
 })
