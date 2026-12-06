@@ -179,12 +179,22 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
   yield* hooks.register("session", "http.request", (event) =>
     Effect.sync(() => event.request.headers.set("x-http-hook", event.kind)),
   )
-  const prompt = Effect.fnUntraced(function* (text: string, synthetic = false) {
+  const prompt = Effect.fnUntraced(function* (
+    text: string,
+    synthetic = false,
+    files?: ReadonlyArray<{
+      readonly mime: string
+      readonly data: string
+      readonly source: { readonly type: "inline" }
+    }>,
+  ) {
     const id = SessionMessage.ID.create()
     yield* inbox.admit({
       id,
       sessionID,
-      item: { type: synthetic ? "synthetic" : "user", payload: { text }, delivery: "steer" },
+      item: synthetic
+        ? { type: "synthetic", payload: { text }, delivery: "steer" }
+        : { type: "user", payload: { text, ...(files ? { files } : {}) }, delivery: "steer" },
     })
     yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: id })
   })
@@ -225,6 +235,9 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
     // An automatic compaction that skips the "is it due" check, which a context this small never passes.
     overflow: Effect.gen(function* () {
       return yield* compaction.compact({ reason: "overflow", context: yield* load })
+    }),
+    payload: Effect.gen(function* () {
+      return yield* compaction.compact({ reason: "payload", context: yield* load })
     }),
     checkpoint,
     prompt,
@@ -398,6 +411,23 @@ it.live("compaction hooks supply the summary instead of provider compaction", ()
   }),
 )
 
+it.live("payload recovery native compaction omits inline media from the request and retained users", () =>
+  Effect.gen(function* () {
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    const fixture = yield* setup()
+    yield* fixture.prompt("Inspect this screenshot", false, [
+      { mime: "image/png", data: image, source: { type: "inline" } },
+    ])
+    expect(yield* fixture.payload).toEqual({ status: "completed" })
+    expect(fixture.state.calls).toBe(1)
+    expect(JSON.stringify(fixture.bodies[0])).not.toContain(image)
+    expect(JSON.stringify(fixture.bodies[0])).toContain("[image/png omitted]")
+    const checkpoint = yield* fixture.checkpoint
+    expect(JSON.stringify(checkpoint.native.messages)).not.toContain(image)
+    expect(JSON.stringify(checkpoint.native.messages)).toContain("[image/png omitted]")
+  }),
+)
+
 test("retained user budget counts attachments and drops whole oldest messages", () => {
   const model = SessionRunnerModel.resolved(openai().model("gpt-5.4-mini"), {
     capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
@@ -419,4 +449,7 @@ test("retained user budget counts attachments and drops whole oldest messages", 
   expect(
     SessionCompaction.recentUserMessages([user("x".repeat(63_000 * 4)), { ...newest, text: "new" }], model, 64_000),
   ).toHaveLength(1)
+  const stripped = SessionCompaction.recentUserMessages([{ ...newest, text: "with image" }], model, 64_000, true)
+  expect(stripped).toHaveLength(1)
+  expect(stripped[0]?.content).toEqual([TextPart.make("with image"), TextPart.make("[image/png omitted]")])
 })

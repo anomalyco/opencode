@@ -4067,6 +4067,283 @@ describe("SessionRunnerLLM", () => {
     expect(yield* s.context).toMatchObject([{ type: "compaction" }, { type: "assistant", finish: "stop" }])
   })
 
+  for (const streamed of [false, true]) {
+    scenario(
+      `recovers a ${streamed ? "streamed" : "raw"} payload rejection without resending inline media`,
+      function* (s) {
+        const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        const prompt = yield* s.session.prompt({
+          sessionID,
+          text: "Earlier question ".repeat(700),
+          files: [{ uri: `data:image/png;base64,${image}` }],
+          resume: false,
+        })
+        yield* s.llm.push(TestLLM.text("Earlier answer", "text-earlier"))
+        yield* s.resume
+        s.currentModel = recoveryModel
+        s.requests.length = 0
+        yield* s.admit("Continue the screenshot review")
+        yield* s.llm.push(
+          streamed
+            ? TestLLM.failAfter(payloadTooLarge(), StreamEvent.stepStart({ index: 0 }))
+            : Stream.fail(payloadTooLarge()),
+          TestLLM.text("## Objective\n- Continue the screenshot review", "payload-summary"),
+          TestLLM.text("Recovered", "payload-recovered"),
+        )
+        yield* s.resume
+
+        expect(s.requests).toHaveLength(3)
+        expect(
+          s.requests[0].messages.some((message) => message.content.some((part) => part.type === "media")),
+        ).toBeTrue()
+        expect(s.requests[1].tools).toEqual([])
+        expect(
+          s.requests[1].messages.every((message) => message.content.every((part) => part.type === "text")),
+        ).toBeTrue()
+        expect(JSON.stringify(s.requests[1])).not.toContain(image)
+        expect(userTexts(s.requests[1])[0]).toContain("Earlier question ".repeat(700))
+        expect(userTexts(s.requests[1])[0]).toContain("[image/png omitted]")
+        expect(
+          s.requests[2].messages.every((message) => message.content.every((part) => part.type === "text")),
+        ).toBeTrue()
+        expect(JSON.stringify(s.requests[2])).not.toContain(image)
+        expect(userTexts(s.requests[2])[0]).toContain("Continue the screenshot review")
+        expect((yield* s.messages).find((message) => message.id === prompt.id)).toMatchObject({
+          type: "user",
+          files: [{ data: image, mime: "image/png", source: { type: "inline" } }],
+        })
+        expect(yield* recordedEventTypes(sessionID)).not.toContain("session.step.failed.1")
+        yield* replaySessionProjection(sessionID)
+        expect(yield* s.context).toContainEqual(expect.objectContaining({ type: "compaction", status: "completed" }))
+        expect((yield* s.context).at(-1)).toMatchObject({ type: "assistant", finish: "stop" })
+      },
+    )
+  }
+
+  scenario("does not re-send a current-turn inline image after payload recovery compaction", function* (s) {
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    yield* s.llm.push(TestLLM.text("Earlier answer", "current-image-earlier"))
+    yield* s.runPrompt("Earlier text")
+    s.currentModel = recoveryModel
+    s.requests.length = 0
+    const prompt = yield* s.session.prompt({
+      sessionID,
+      text: "What is in this screenshot?",
+      files: [{ uri: `data:image/png;base64,${image}` }],
+      resume: false,
+    })
+    yield* s.llm.push(
+      Stream.fail(payloadTooLarge()),
+      TestLLM.text("## Objective\n- Review the screenshot", "current-image-summary"),
+      TestLLM.text("Recovered without image", "current-image-recovered"),
+      TestLLM.text("Follow-up answer", "current-image-followup"),
+    )
+    yield* s.resume
+    yield* s.runPrompt("Follow up")
+
+    expect(s.requests).toHaveLength(4)
+    expect(s.requests[0].messages.some((message) => message.content.some((part) => part.type === "media"))).toBeTrue()
+    expect(JSON.stringify(s.requests[1])).not.toContain(image)
+    expect(s.requests[2].messages.every((message) => message.content.every((part) => part.type === "text"))).toBeTrue()
+    expect(JSON.stringify(s.requests[2])).not.toContain(image)
+    expect(userTexts(s.requests[2])[0]).toContain("What is in this screenshot?")
+    expect(userTexts(s.requests[2])[0]).toContain("[Attached image/png:")
+    expect(JSON.stringify(s.requests[3])).not.toContain(image)
+    expect((yield* s.messages).find((message) => message.id === prompt.id)).toMatchObject({
+      type: "user",
+      files: [{ data: image, mime: "image/png", source: { type: "inline" } }],
+    })
+  })
+
+  scenario("recovers when a first-turn inline image triggers a payload rejection", function* (s) {
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    s.currentModel = recoveryModel
+    const prompt = yield* s.session.prompt({
+      sessionID,
+      text: "Inspect this first-turn screenshot",
+      files: [{ uri: `data:image/png;base64,${image}` }],
+      resume: false,
+    })
+    yield* s.llm.push(
+      Stream.fail(payloadTooLarge()),
+      TestLLM.text("## Objective\n- Inspect the screenshot", "first-turn-image-summary"),
+      TestLLM.text("Recovered without image", "first-turn-image-recovered"),
+    )
+    yield* s.resume
+
+    expect(s.requests).toHaveLength(3)
+    expect(s.requests[0].messages.some((message) => message.content.some((part) => part.type === "media"))).toBeTrue()
+    expect(JSON.stringify(s.requests[1])).not.toContain(image)
+    expect(userTexts(s.requests[1])[0]).toContain("[image/png omitted]")
+    expect(s.requests[2].messages.every((message) => message.content.every((part) => part.type === "text"))).toBeTrue()
+    expect(JSON.stringify(s.requests[2])).not.toContain(image)
+    expect((yield* s.messages).find((message) => message.id === prompt.id)).toMatchObject({
+      type: "user",
+      files: [{ data: image, mime: "image/png", source: { type: "inline" } }],
+    })
+  })
+
+  scenario("recovers mid-turn when a tool result image triggers a payload rejection", function* (s) {
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    const registry = yield* Tool.Service
+    yield* transformTools(
+      registry,
+      {
+        screenshot: {
+          name: "screenshot",
+          description: "Return a PNG screenshot",
+          input: Schema.Struct({}),
+          execute: () =>
+            Effect.succeed({
+              content: [
+                { type: "text", text: "Image read successfully" },
+                { type: "file", mime: "image/png", uri: `data:image/png;base64,${image}`, name: "screen.png" },
+              ],
+            }),
+        },
+      },
+      { codemode: false },
+    )
+    s.currentModel = recoveryModel
+    yield* s.llm.push(
+      TestLLM.toolCall("call-shot", "screenshot", {}),
+      Stream.fail(payloadTooLarge()),
+      TestLLM.text("## Objective\n- Inspect screen.png", "tool-image-summary"),
+      TestLLM.text("Recovered after tool image", "tool-image-recovered"),
+    )
+    yield* s.runPrompt("Read screen.png")
+
+    expect(s.requests).toHaveLength(4)
+    expect(JSON.stringify(s.requests[1])).toContain(image)
+    expect(s.requests[2].tools).toEqual([])
+    expect(JSON.stringify(s.requests[2])).not.toContain(image)
+    expect(userTexts(s.requests[2])[0]).toContain("[Attached image/png: screen.png]")
+    expect(JSON.stringify(s.requests[3])).not.toContain(image)
+    expect(JSON.stringify(yield* s.messages)).toContain(image)
+    expect((yield* s.context).at(-1)).toMatchObject({ type: "assistant", finish: "stop" })
+  })
+
+  scenario("shrinks the text summary when a payload recovery summary overflows tokens", function* (s) {
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    const filler = "context ".repeat(1_000)
+    yield* s.session.prompt({
+      sessionID,
+      text: `Request 0: ${filler}`,
+      files: [{ uri: `data:image/png;base64,${image}` }],
+      resume: false,
+    })
+    yield* s.llm.push(...Array.from({ length: 4 }, (_, index) => TestLLM.text(`Answer ${index}`, `answer-${index}`)))
+    yield* s.resume
+    yield* Effect.forEach([1, 2, 3], (index) => s.runPrompt(`Request ${index}: ${filler}`))
+    s.currentModel = recoveryModel
+    s.requests.length = 0
+    yield* s.llm.push(
+      Stream.fail(payloadTooLarge()),
+      TestLLM.failAfter(providerRejected({ message: "prompt too long", classification: "context-overflow" })),
+      TestLLM.text("## Objective\n- Shrunk payload summary", "payload-shrink-summary"),
+      TestLLM.text("Recovered", "payload-shrink-recovered"),
+    )
+    yield* s.runPrompt("Continue")
+
+    // The first payload summary omits media without shrinking the token budget; a subsequent token overflow shrinks it.
+    expect(s.requests).toHaveLength(4)
+    expect(s.requests[1].tools).toEqual([])
+    expect(JSON.stringify(s.requests[1])).not.toContain(image)
+    expect(userTexts(s.requests[1])[0]).toContain(`Request 0: ${filler}`)
+    expect(userTexts(s.requests[1])[0]).not.toContain("characters omitted")
+    expect(userTexts(s.requests[2])[0].length).toBeLessThan(userTexts(s.requests[1])[0].length)
+    expect(userTexts(s.requests[2])[0]).toContain("characters omitted")
+    expect(yield* s.context).toMatchObject([
+      { type: "compaction", status: "completed", summary: "## Objective\n- Shrunk payload summary" },
+      { type: "assistant", finish: "stop" },
+    ])
+  })
+
+  scenario("does not recover a payload rejection when automatic compaction is disabled", function* (s) {
+    yield* setupOverflowRecovery(s)
+    const compaction = yield* SessionCompaction.Service
+    yield* compaction.transform((editor) => editor.configure({ auto: false }))
+    const hooks = yield* PluginHooks.Service
+    let retries = 0
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        retries++
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.push(Stream.fail(payloadTooLarge()))
+    expect((yield* s.runPrompt("Continue").pipe(Effect.flip)).message).toBe("Too large")
+    expect(retries).toBe(0)
+    expect(s.requests).toHaveLength(1)
+    expect(yield* s.context).not.toContainEqual(expect.objectContaining({ type: "compaction" }))
+    expect(yield* recordedEventTypes(sessionID)).not.toContain(
+      Bus.versionedType(SessionEvent.Compaction.Started.type, 1),
+    )
+  })
+
+  scenario("stops after a second payload rejection instead of compacting again", function* (s) {
+    yield* setupOverflowRecovery(s)
+    yield* s.llm.push(
+      Stream.fail(payloadTooLarge()),
+      TestLLM.text("## Objective\n- Recover once", "payload-summary"),
+      Stream.fail(payloadTooLarge()),
+    )
+    expect((yield* s.runPrompt("Continue").pipe(Effect.flip)).message).toBe("Too large")
+    expect(s.requests).toHaveLength(3)
+    expect(yield* s.context).toMatchObject([
+      { type: "compaction", status: "completed" },
+      { type: "assistant", finish: "error", error: { message: "Too large" } },
+    ])
+  })
+
+  scenario("does not recover a payload rejection after durable assistant output", function* (s) {
+    yield* setupOverflowRecovery(s)
+    yield* s.llm.push(
+      TestLLM.failAfter(
+        payloadTooLarge(),
+        StreamEvent.stepStart({ index: 0 }),
+        StreamEvent.textStart({ id: "payload-partial" }),
+        StreamEvent.textDelta({ id: "payload-partial", text: "Partial" }),
+        StreamEvent.textEnd({ id: "payload-partial" }),
+      ),
+    )
+    expect((yield* s.runPrompt("Continue").pipe(Effect.flip)).message).toBe("Too large")
+    expect(s.requests).toHaveLength(1)
+    expect(yield* s.context).not.toContainEqual(expect.objectContaining({ type: "compaction" }))
+    expect((yield* s.context).at(-1)).toMatchObject(Expected.assistant({ finish: "error" }, [Expected.text("Partial")]))
+  })
+
+  scenario("retains history and the original payload error when recovery compaction fails", function* (s) {
+    yield* setupOverflowRecovery(s)
+    yield* s.llm.push(Stream.fail(payloadTooLarge()), Stream.fail(invalidRequest()))
+    expect((yield* s.runPrompt("Continue").pipe(Effect.flip)).message).toBe("Too large")
+    expect(s.requests).toHaveLength(2)
+    expect(yield* s.context).toContainEqual(
+      expect.objectContaining({ type: "user", text: "Earlier question ".repeat(700) }),
+    )
+    expect(yield* s.context).toContainEqual(expect.objectContaining({ type: "compaction", status: "failed" }))
+  })
+
+  scenario("does not trigger compaction recovery on an unclassified HTTP 400 invalid request", function* (s) {
+    yield* setupOverflowRecovery(s)
+    yield* s.llm.push(
+      TestLLM.failAfter(
+        new AIError({
+          reason: classifyProviderFailure({
+            message: "The request contains invalid parameters.",
+            status: 400,
+          }),
+        }),
+      ),
+    )
+    expect((yield* s.runPrompt("Continue").pipe(Effect.flip)).message).toBe("The request contains invalid parameters.")
+    expect(s.requests).toHaveLength(1)
+    expect(yield* s.context).not.toContainEqual(expect.objectContaining({ type: "compaction" }))
+    expect(yield* recordedEventTypes(sessionID)).not.toContain(
+      Bus.versionedType(SessionEvent.Compaction.Started.type, 1),
+    )
+  })
+
   scenario("requires thinking signatures on a route that rejected an empty one", function* (s) {
     s.currentModel = LanguageModel.make({
       id: "glm-4.6",

@@ -8,9 +8,11 @@ import {
   InvalidProviderOutputError,
   type LLMRequest,
   Message,
+  TextPart,
   type ToolEntry,
   UnknownProviderError,
   type Usage,
+  UserMessage,
 } from "@opencode/ai/effect"
 import type { StreamOptions } from "@opencode/ai/internal"
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
@@ -59,8 +61,12 @@ export type Editor = {
 export type Estimate = { readonly measured: number; readonly estimated: number }
 
 export type Trigger =
-  /** `overflow`: the provider just rejected this context as too long. `estimate` is `estimatePrompt(context)`. */
-  | { readonly reason: "auto" | "overflow"; readonly context: SessionContext.Loaded; readonly estimate?: Estimate }
+  /** `overflow`: token window rejection; `payload`: request body size rejection. `estimate` is `estimatePrompt(context)`. */
+  | {
+      readonly reason: "auto" | "overflow" | "payload"
+      readonly context: SessionContext.Loaded
+      readonly estimate?: Estimate
+    }
   /** `inputID` is the `/compact` inbox item, whose message shows the outcome. */
   | { readonly reason: "manual"; readonly context: SessionContext.Loaded; readonly inputID: SessionMessage.ID }
 
@@ -306,7 +312,7 @@ export const layer = Layer.effect(
       const settings = state.get()
       const context = trigger.context
 
-      // Only the user compacts when automatic compaction is off, overflow included.
+      // Only the user compacts when automatic compaction is off, including provider size rejections.
       if (trigger.reason !== "manual" && !settings.auto) return { status: "skipped" }
       if (
         trigger.reason === "auto" &&
@@ -317,7 +323,8 @@ export const layer = Layer.effect(
       precomputed.delete(context.session.id)
       const native = context.model.compaction?.type === "native"
       const model = yield* selectModel(context, settings.buffer, native)
-      // The provider just rejected this context, so the estimate ran low; the first attempt already aims below it.
+      // Token overflow means the estimate ran low, so the first attempt already aims below it.
+      // A byte rejection need not reduce the token budget first.
       const budget =
         trigger.reason === "overflow"
           ? Math.min(model.cap, Math.floor(total(trigger.estimate ?? estimatePrompt(context)) * SHRINK_STEPS[0]))
@@ -517,8 +524,11 @@ export const layer = Layer.effect(
       // Size the unchanged request with the number that decided to compact: the last response's count plus an
       // estimate of what came after it. Characters overstate a conversation whose old reasoning the provider drops.
       // A hook can still make this request larger than that count; the provider then rejects it and it is resent as
-      // text. An overflow already proved the count low, so it keeps the character estimate.
-      const measured = trigger.reason === "overflow" ? undefined : measuredPrompt({ ...context, messages })
+      // text. A rejected primary request already goes out as text, so it skips the unchanged-request size.
+      const measured =
+        trigger.reason === "overflow" || trigger.reason === "payload"
+          ? undefined
+          : measuredPrompt({ ...context, messages })
 
       // Hooks saw the request without the summary prompt, so it is appended here. A reply that ignores the
       // template gets one reminder before it counts as a failure.
@@ -569,7 +579,7 @@ export const layer = Layer.effect(
           history: withoutTail(prepared.request, keepID),
           measured,
           // The provider just rejected this conversation, so sending it unchanged again would be rejected too.
-          text: trigger.reason === "overflow",
+          text: trigger.reason === "overflow" || trigger.reason === "payload",
         },
         background,
       )
@@ -614,7 +624,7 @@ export const layer = Layer.effect(
         if (ai.canCompact(request, { mechanism: "trigger" })) {
           return Effect.gen(function* () {
             const history = yield* SessionHistory.load(db, context.session.id, "local").pipe(Effect.orDie)
-            const retained = recentUserMessages(history, context.model, keep)
+            const retained = recentUserMessages(history, context.model, keep, trigger.reason === "payload")
             const response = yield* llm.compact(request, { ...prepared.options, mechanism: "trigger" })
             return yield* toResult([...retained, Message.assistant(response.checkpoint)], response.usage)
           })
@@ -627,7 +637,11 @@ export const layer = Layer.effect(
         return unsupported(`Native compaction is not supported for ${request.model.provider}/${request.model.api.name}`)
       }
 
-      return yield* deliver(trigger, prepared, budget, send)
+      return yield* deliver(trigger, prepared, budget, send, {
+        fit: budget,
+        history: prepared.request,
+        text: trigger.reason === "payload",
+      })
     })
 
     /**
@@ -1156,18 +1170,26 @@ export const recentUserMessages = (
   messages: ReadonlyArray<SessionMessage.Info>,
   model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
   keep: number,
+  omitMedia = false,
 ) => {
   const users = messages
     .filter((message) => message.type === "user")
     .map((message) => ({ ...message, skills: undefined }))
-  const sendable = SessionModelRequest.boundMedia(
-    SessionModelRequest.unsupportedParts(
-      toLLMMessages(users, model.ref),
-      model.capabilities,
-      model.model.provider,
-      model.model.api.name,
-    ),
-  )
+  const converted = toLLMMessages(users, model.ref)
+  const sendable = omitMedia
+    ? converted.map((message) =>
+        message.role === "user" && message.content.some((part) => part.type === "media")
+          ? new UserMessage({
+              ...message,
+              content: message.content.map((part) =>
+                part.type === "media" ? TextPart.make(`[${part.media.mediaType} omitted]`) : part,
+              ),
+            })
+          : message,
+      )
+    : SessionModelRequest.boundMedia(
+        SessionModelRequest.unsupportedParts(converted, model.capabilities, model.model.provider, model.model.api.name),
+      )
   return sendable.slice(oldestToDrop(sendable, estimateMessage, keep))
 }
 

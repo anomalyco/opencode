@@ -66,7 +66,7 @@ interface Input {
   /** A tool whose successful call ends this turn without another model step. */
   readonly endsTurnTool?: string
   /** The runner owns compaction policy; the attempt invokes it only before durable output. */
-  readonly recoverOverflow: Effect.Effect<boolean>
+  readonly recoverOverflow: (reason: "overflow" | "payload") => Effect.Effect<boolean>
   /** Records that the route rejects empty thinking signatures, so the retry drops unsigned thinking. */
   readonly recoverSignature: Effect.Effect<boolean>
 }
@@ -236,17 +236,22 @@ export const make = Effect.gen(function* () {
         )
           return yield* Effect.interrupt
 
+        const overflow = overflowReason(streamFailure)
         if (
           !publisher.record().outputStarted &&
-          streamFailure instanceof AIError &&
-          streamFailure.details.kind === "context-overflow" &&
-          (yield* restore(input.recoverOverflow))
+          overflow !== undefined &&
+          (yield* restore(input.recoverOverflow(overflow)))
         ) {
-          yield* Effect.logWarning("provider rejected the request as too long; compacting", {
-            sessionID: input.sessionID,
-            model: input.model.ref,
-            message: streamFailure?.message,
-          })
+          yield* Effect.logWarning(
+            overflow === "payload"
+              ? "provider rejected the request payload as too large; compacting"
+              : "provider rejected the request as too long; compacting",
+            {
+              sessionID: input.sessionID,
+              model: input.model.ref,
+              message: streamFailure?.message,
+            },
+          )
           return Outcome.Compacted()
         }
 
@@ -310,7 +315,7 @@ export const make = Effect.gen(function* () {
         )
           return Outcome.RecoverFull()
         const retry =
-          llmFailure && llmError && llmFailure.details.kind !== "context-overflow"
+          llmFailure && llmError && overflowReason(llmFailure) === undefined
             ? yield* restore(
                 input.retry(
                   llmFailure,
@@ -405,6 +410,13 @@ export const make = Effect.gen(function* () {
 
   return { attempt }
 })
+
+const overflowReason = (failure: unknown): "overflow" | "payload" | undefined => {
+  if (!(failure instanceof AIError)) return undefined
+  if (failure.details.kind === "context-overflow") return "overflow"
+  if (failure.details.kind === "payload-too-large") return "payload"
+  return undefined
+}
 
 // Thinking the route streamed with an empty signature goes back the same way unless config requires signatures.
 const sendsEmptySignature = (request: LLMRequest, key: string) =>
