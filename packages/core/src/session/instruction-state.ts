@@ -233,7 +233,11 @@ const insertBlobs = Effect.fnUntraced(function* (db: DatabaseService, blobs: Rea
   yield* db.insert(InstructionBlobTable).values(rows).onConflictDoNothing().run().pipe(Effect.orDie)
 })
 
-const loadBlobs = Effect.fnUntraced(function* (db: DatabaseService, values: ReadonlyArray<Instructions.Hash>) {
+export const loadBlobs = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  values: ReadonlyArray<Instructions.Hash>,
+  options?: { readonly strict?: boolean },
+) {
   const hashes = [...new Set(values)]
   const batches = Array.from({ length: Math.ceil(hashes.length / 500) }, (_, index) =>
     hashes.slice(index * 500, (index + 1) * 500),
@@ -245,8 +249,10 @@ const loadBlobs = Effect.fnUntraced(function* (db: DatabaseService, values: Read
     { concurrency: 4 },
   )).flat()
   const blobs = new Map(rows.map((row) => [row.hash, row.value]))
-  for (const hash of hashes) {
-    if (!blobs.has(hash)) return yield* Effect.die(new Error(`Instruction blob not found: ${hash}`))
+  if (options?.strict !== false) {
+    for (const hash of hashes) {
+      if (!blobs.has(hash)) return yield* Effect.die(new Error(`Instruction blob not found: ${hash}`))
+    }
   }
   return blobs
 })
