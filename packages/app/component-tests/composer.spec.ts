@@ -680,6 +680,14 @@ for (const draft of ["empty-draft", "multiline-draft", "mixed-attachments"]) {
   })
 }
 
+test("names each comment chip in its remove button", async ({ mount }) => {
+  const component = await mount("opencode-composer-flow--browser-element-comment")
+  const remove = (name: string) => component.getByRole("button", { name: `Remove attachment: ${name}`, exact: true })
+
+  await expect(remove("button.btn.primary")).toHaveCount(1)
+  await expect(remove("app.tsx:12-14")).toHaveCount(1)
+})
+
 test.describe("touch attachments", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } })
 
@@ -687,13 +695,17 @@ test.describe("touch attachments", () => {
     const component = await mount("opencode-composer-flow--mixed-attachments")
     expect(await page.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true)
 
-    const remove = component.getByRole("button", { name: "Remove attachment", exact: true })
+    const remove = component.getByRole("button", { name: /^Remove attachment: / })
     await expect(remove).not.toHaveCount(0)
 
     for (const button of await remove.all()) await expect(button).toHaveCSS("opacity", "1")
 
     const count = await remove.count()
-    await remove.first().tap()
+    const layout = component.getByRole("button", { name: "Remove attachment: layout.png", exact: true })
+    const screenshot = component.getByRole("button", { name: "Remove attachment: screenshot.png", exact: true })
+    await expect(screenshot).toHaveCount(1)
+    await layout.tap()
+    await expect(layout).toHaveCount(0)
     await expect(remove).toHaveCount(count - 1)
   })
 })
