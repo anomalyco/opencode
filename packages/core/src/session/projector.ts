@@ -2,11 +2,15 @@ export * as SessionProjector from "./projector.js"
 
 import { castDraft, produce, type WritableDraft } from "immer"
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from "drizzle-orm"
-import { DateTime, Effect, Layer, Option, Schema, Stream } from "effect"
+import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors"
+import { Cause, DateTime, Effect, Layer, Option, Schema, Stream } from "effect"
+import { isSqlError } from "effect/sql/SqlError"
 import path from "path"
+import { resultCode } from "#sqlite"
 import { Config } from "../config.js"
 import { Database } from "../database/database.js"
 import { DatabaseBatch } from "../database/batch.js"
+import { EffectDrizzleSqlite } from "../database/drizzle.js"
 import { Bus } from "../bus.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Model } from "@opencode/schema/model"
@@ -41,6 +45,102 @@ type MessageEvent = Exclude<
 
 const encodeMessage = Schema.encodeSync(SessionMessage.Info)
 const encodeStoredUser = Schema.encodeSync(SessionStored.User)
+const decodeModelRef = Schema.decodeUnknownSync(Model.Ref)
+
+const MaxSplitCacheSize = 8_192
+// SQLITE_CONSTRAINT_FOREIGNKEY (19 | (3 << 8)); Durable Object SQLite surfaces only the message.
+const SqliteConstraintForeignKey = 787
+
+type SplitEntry = {
+  readonly sessionID: SessionSchema.ID
+  readonly seq: number
+}
+
+// Tracks assistant messages whose inline content is known to be empty ([]),
+// skipping the per-part json_array_length check on every append and update.
+// Keyed by db.session so nested transaction wrappers share one cache and invalidations.
+const splitCache = new WeakMap<object, Map<string, SplitEntry>>()
+const sessionClients = new WeakMap<object, DatabaseService["$client"]>()
+
+const isForeignKeyError = (error: EffectDrizzleQueryError) => {
+  const cause = Cause.isCause(error.cause) ? Cause.squash(error.cause) : error.cause
+  if (!isSqlError(cause) || cause.reason._tag !== "ConstraintError") return false
+  if (resultCode(cause.reason.cause) === SqliteConstraintForeignKey) return true
+  const message = cause.reason.cause instanceof Error ? cause.reason.cause.message : ""
+  return message.includes("SQLITE_CONSTRAINT_FOREIGNKEY") || message.includes("FOREIGN KEY constraint failed")
+}
+
+function commitClient(db: DatabaseService) {
+  const client = db.$client ?? sessionClients.get(db.session)
+  // Native-transaction clients (Durable Object SQLite) bypass SqlClient's makeWithTransaction,
+  // so their afterCommit runs immediately instead of deferring until COMMIT.
+  if (!client || EffectDrizzleSqlite.managesTransactionsNatively(client)) return undefined
+  return client
+}
+
+function getSplit(db: DatabaseService, messageID: SessionMessage.ID) {
+  return splitCache.get(db.session)?.get(messageID)
+}
+
+function setSplit(session: object, messageID: SessionMessage.ID, entry: SplitEntry) {
+  const existing = splitCache.get(session)
+  const map = existing ?? new Map<string, SplitEntry>()
+  if (!existing) splitCache.set(session, map)
+  if (map.has(messageID)) map.delete(messageID)
+  map.set(messageID, entry)
+  if (map.size > MaxSplitCacheSize) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+}
+
+function deleteSplit(session: object, messageID: SessionMessage.ID) {
+  splitCache.get(session)?.delete(messageID)
+}
+
+function deleteSessionSplits(session: object, sessionID: SessionSchema.ID, fromSeq?: number) {
+  const map = splitCache.get(session)
+  if (!map) return
+  for (const [id, entry] of map) {
+    if (entry.sessionID !== sessionID) continue
+    if (fromSeq === undefined || entry.seq >= fromSeq) map.delete(id)
+  }
+}
+
+function rememberSplit(db: DatabaseService, messageID: SessionMessage.ID, entry: SplitEntry): Effect.Effect<void> {
+  return Effect.suspend(() => {
+    const session = db.session
+    const client = commitClient(db)
+    if (!client) return Effect.void
+    if (!sessionClients.has(session)) sessionClients.set(session, client)
+    return client.afterCommit(Effect.sync(() => setSplit(session, messageID, entry)))
+  })
+}
+
+function forgetSplit(db: DatabaseService, messageID: SessionMessage.ID): Effect.Effect<void> {
+  return Effect.suspend(() => {
+    const session = db.session
+    deleteSplit(session, messageID)
+    const client = commitClient(db)
+    if (!client) return Effect.void
+    // Clear again after commit so an earlier rememberSplit queued in the same transaction cannot resurrect it.
+    return client.afterCommit(Effect.sync(() => deleteSplit(session, messageID)))
+  })
+}
+
+function forgetSessionSplits(
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  fromSeq?: number,
+): Effect.Effect<void> {
+  return Effect.suspend(() => {
+    const session = db.session
+    deleteSessionSplits(session, sessionID, fromSeq)
+    const client = commitClient(db)
+    if (!client) return Effect.void
+    return client.afterCommit(Effect.sync(() => deleteSessionSplits(session, sessionID, fromSeq)))
+  })
+}
 
 export class SessionAlreadyProjected extends Error {}
 
@@ -193,6 +293,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
     .get()
     .pipe(Effect.orDie)
   if (!stored) return yield* Effect.die(new SessionAlreadyProjected())
+  yield* forgetSessionSplits(db, event.data.sessionID)
 
   if (event.data.instructionEntries)
     yield* InstructionEntry.initialize(db, event.data.sessionID, event.data.instructionEntries, event.created)
@@ -372,7 +473,7 @@ function run(db: DatabaseService, event: MessageEvent) {
           .get()
           .pipe(
             Effect.orDie,
-            Effect.map((row) => (row?.model ? Schema.decodeUnknownSync(Model.Ref)(row.model) : undefined)),
+            Effect.map((row) => (row?.model ? decodeModelRef(row.model) : undefined)),
           )
       },
       getLocation() {
@@ -491,7 +592,10 @@ function assistantReads(
           )
           .get()
           .pipe(Effect.orDie)
-        if (!row) return
+        if (!row) {
+          yield* forgetSplit(db, messageID)
+          return
+        }
         const message = yield* decode(row)
         return message.type === "assistant" ? message : undefined
       })
@@ -567,7 +671,11 @@ function messageWrites(db: DatabaseService, event: MessageEvent): Writes {
       .returning({ seq: SessionMessageTable.seq })
       .get()
       .pipe(Effect.orDie)
-    if (!updated) return
+    if (!updated) {
+      if (message.type === "assistant") yield* forgetSplit(db, message.id)
+      return
+    }
+    if (message.type === "assistant" && parts.length === 0) yield* forgetSplit(db, message.id)
     if (parts.length > 0 && "content" in data) yield* writeParts(message.id, parts, data.content)
     const owner = { sessionID: event.data.sessionID, messageID: message.id, seq: updated.seq }
     // Most updates only carry existing refs forward; a content rewrite may also drop some. `externalize` returns
@@ -625,6 +733,15 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
    * owner the message's part refs belong to.
    */
   const prepareAssistantParts = Effect.fnUntraced(function* (messageID: SessionMessage.ID, carry: boolean) {
+    // Full replacements (carry: false) are rare and always check the row so external inline edits or deletes are seen.
+    const cached = carry ? getSplit(db, messageID) : undefined
+    if (cached && cached.sessionID === event.data.sessionID) {
+      return {
+        owner: { sessionID: cached.sessionID, messageID, seq: cached.seq } satisfies SessionBlob.Owner,
+        cached: true,
+        migrated: false,
+      }
+    }
     const row = yield* db
       .select({
         id: SessionMessageTable.id,
@@ -641,7 +758,10 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
       )
       .get()
       .pipe(Effect.orDie)
-    if (!row) return
+    if (!row) {
+      yield* forgetSplit(db, messageID)
+      return
+    }
     const full =
       row.inlineCount > 0
         ? yield* db
@@ -652,6 +772,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
             .pipe(Effect.orDie)
         : undefined
     const message = full ? SessionHistory.decodeMessageRowSync(full) : undefined
+    const migrated = Boolean(full && message?.type === "assistant")
     if (full && message?.type === "assistant") {
       if (carry) {
         // An older build that wrote inline content while part rows existed leaves both shapes on one message.
@@ -683,7 +804,12 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
         .run()
         .pipe(Effect.orDie)
     }
-    return { sessionID: event.data.sessionID, messageID, seq: row.seq } satisfies SessionBlob.Owner
+    yield* rememberSplit(db, messageID, { sessionID: event.data.sessionID, seq: row.seq })
+    return {
+      owner: { sessionID: event.data.sessionID, messageID, seq: row.seq } satisfies SessionBlob.Owner,
+      cached: false,
+      migrated,
+    }
   })
   // Assistant content is written only by the part methods below, which also record its blob refs. Envelope updates
   // keep whatever content the row already holds: inline for a legacy row that was never split, [] once it was.
@@ -694,6 +820,10 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
       type: __,
       ...data
     } = encodeMessage(message.type === "assistant" ? { ...message, content: [] } : message)
+    const knownSplit =
+      message.type === "assistant" &&
+      message.content.length === 0 &&
+      getSplit(db, message.id)?.sessionID === event.data.sessionID
     return db
       .update(SessionMessageTable)
       .set({
@@ -701,7 +831,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
           ? { time_created: DateTime.toEpochMillis(message.time.created) }
           : {}),
         data:
-          message.type === "assistant"
+          message.type === "assistant" && !knownSplit
             ? sql`json_set(${JSON.stringify(data)}, '$.content', json(coalesce(json_extract(${SessionMessageTable.data}, '$.content'), '[]')))`
             : data,
       })
@@ -709,26 +839,28 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
       .run()
       .pipe(Effect.orDie)
   }
-  const reads = assistantReads(db, event, (row) => Effect.sync(() => SessionHistory.decodeMessageRowSync(row)))
+  const reads = assistantReads(db, event, (row) =>
+    Effect.suspend(() => {
+      const message = SessionHistory.decodeMessageRowSync(row)
+      if (message.type === "assistant" && message.content.length > 0) {
+        return forgetSplit(db, message.id).pipe(Effect.as(message))
+      }
+      return Effect.succeed(message)
+    }),
+  )
   return {
     ...reads,
     appendAssistantPart(messageID, part) {
       return Effect.gen(function* () {
-        const owner = yield* prepareAssistantParts(messageID, true)
-        if (!owner) return
+        const prepared = yield* prepareAssistantParts(messageID, true)
+        if (!prepared) return
         const data = SessionHistory.encodePart(yield* SessionBlob.externalizePart(db, part))
-        const next = yield* db
-          .select({ ordinal: sql<number>`coalesce(max(${SessionPartTable.ordinal}) + 1, 0)` })
-          .from(SessionPartTable)
-          .where(eq(SessionPartTable.message_id, messageID))
-          .get()
-          .pipe(Effect.orDie)
-        yield* db
+        const insert = db
           .insert(SessionPartTable)
           .values({
             message_id: messageID,
             session_id: event.data.sessionID,
-            ordinal: next?.ordinal ?? 0,
+            ordinal: sql<number>`(select coalesce(max(${SessionPartTable.ordinal}) + 1, 0) from ${SessionPartTable} where ${SessionPartTable.message_id} = ${messageID})`,
             type: part.type,
             call_id: part.type === "tool" ? part.id : null,
             time_created: event.created,
@@ -736,35 +868,55 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
             data,
           })
           .run()
-          .pipe(Effect.orDie)
-        yield* SessionBlob.recordRefs(db, owner, { content: [data] })
+        const inserted = yield* prepared.cached
+          ? insert.pipe(
+              Effect.as(true),
+              // A cascade delete (such as deleting a project) bypasses SessionEvent.Deleted and leaves a stale cache entry.
+              Effect.catchIf(isForeignKeyError, () => forgetSplit(db, messageID).pipe(Effect.as(false))),
+              Effect.orDie,
+            )
+          : insert.pipe(Effect.as(true), Effect.orDie)
+        if (!inserted) return
+        yield* SessionBlob.recordRefs(db, prepared.owner, { content: [data] })
       })
     },
     updateAssistantPart(messageID, match, recipe) {
       return Effect.gen(function* () {
-        const owner = yield* prepareAssistantParts(messageID, true)
-        if (!owner) return
-        const row = yield* db
-          .select()
-          .from(SessionPartTable)
-          .where(
-            and(
-              eq(SessionPartTable.message_id, messageID),
-              eq(SessionPartTable.session_id, event.data.sessionID),
-              eq(SessionPartTable.type, match.type),
-              match.callID !== undefined ? eq(SessionPartTable.call_id, match.callID) : undefined,
-              match.incompleteReasoning
-                ? sql`json_extract(${SessionPartTable.data}, '$.time.completed') is null`
-                : undefined,
-            ),
-          )
-          .orderBy(desc(SessionPartTable.ordinal))
-          .limit(1)
-          .get()
-          .pipe(Effect.orDie)
-        if (!row) return
+        const prepared = yield* prepareAssistantParts(messageID, true)
+        if (!prepared) return
+        const findPart = () =>
+          db
+            .select()
+            .from(SessionPartTable)
+            .where(
+              and(
+                eq(SessionPartTable.message_id, messageID),
+                eq(SessionPartTable.session_id, event.data.sessionID),
+                eq(SessionPartTable.type, match.type),
+                match.callID !== undefined ? eq(SessionPartTable.call_id, match.callID) : undefined,
+                match.incompleteReasoning
+                  ? sql`json_extract(${SessionPartTable.data}, '$.time.completed') is null`
+                  : undefined,
+              ),
+            )
+            .orderBy(desc(SessionPartTable.ordinal))
+            .limit(1)
+            .get()
+            .pipe(Effect.orDie)
+        const initial = yield* findPart()
+        const resolved =
+          initial || !prepared.cached
+            ? { owner: prepared.owner, row: initial }
+            : yield* Effect.gen(function* () {
+                // Re-check once on a cached miss in case an external writer deleted the row or wrote content inline.
+                yield* forgetSplit(db, messageID)
+                const refreshed = yield* prepareAssistantParts(messageID, true)
+                if (!refreshed?.migrated) return { owner: refreshed?.owner ?? prepared.owner, row: undefined }
+                return { owner: refreshed.owner, row: yield* findPart() }
+              })
+        if (!resolved.row) return
 
-        const current = SessionHistory.decodePartRowSync(row) as Extract<
+        const current = SessionHistory.decodePartRowSync(resolved.row) as Extract<
           SessionMessage.AssistantContent,
           { readonly type: typeof match.type }
         >
@@ -776,16 +928,16 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
         yield* db
           .update(SessionPartTable)
           .set({ data, time_updated: event.created })
-          .where(and(eq(SessionPartTable.message_id, messageID), eq(SessionPartTable.ordinal, row.ordinal)))
+          .where(and(eq(SessionPartTable.message_id, messageID), eq(SessionPartTable.ordinal, resolved.row.ordinal)))
           .run()
           .pipe(Effect.orDie)
-        if (stored !== updated) yield* SessionBlob.recordRefs(db, owner, { content: [data] })
+        if (stored !== updated) yield* SessionBlob.recordRefs(db, resolved.owner, { content: [data] })
       })
     },
     replaceAssistantParts(messageID, parts) {
       return Effect.gen(function* () {
-        const owner = yield* prepareAssistantParts(messageID, false)
-        if (!owner) return
+        const prepared = yield* prepareAssistantParts(messageID, false)
+        if (!prepared) return
         yield* db.delete(SessionPartTable).where(eq(SessionPartTable.message_id, messageID)).run().pipe(Effect.orDie)
         const stored = yield* Effect.forEach(parts, (part) => SessionBlob.externalizePart(db, part))
         const partRows = stored.map((part, ordinal) => ({
@@ -800,7 +952,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
         }))
         yield* insertParts(db, partRows)
         // A content rewrite may drop media, so refs the new parts no longer name are released.
-        yield* SessionBlob.syncRefs(db, owner, { content: partRows.map((part) => part.data) })
+        yield* SessionBlob.syncRefs(db, prepared.owner, { content: partRows.map((part) => part.data) })
       })
     },
     updateAssistant: updateMessage,
@@ -850,6 +1002,9 @@ const insertMessage = Effect.fnUntraced(function* (
     { sessionID: event.data.sessionID, messageID: message.id, seq: event.durable.seq },
     data,
   )
+  if (stored.type === "assistant") {
+    yield* rememberSplit(db, message.id, { sessionID: event.data.sessionID, seq: event.durable.seq })
+  }
 })
 
 type Terminal = {
@@ -1021,6 +1176,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
           .get()
           .pipe(Effect.orDie)
         if (!stored) return yield* Effect.die(new SessionAlreadyProjected())
+        yield* forgetSessionSplits(db, event.data.sessionID)
       })
     case SessionEvent.Moved.type:
       return Effect.gen(function* () {
@@ -1038,6 +1194,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
         yield* SessionBlob.releaseSession(db, event.data.sessionID)
         yield* CodeModeRepl.releaseSession(db, event.data.sessionID)
         yield* db.delete(SessionTable).where(eq(SessionTable.id, event.data.sessionID)).run().pipe(Effect.orDie)
+        yield* forgetSessionSplits(db, event.data.sessionID)
       })
     case SessionEvent.AgentSelected.type:
       return Effect.gen(function* () {
@@ -1213,6 +1370,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
         yield* CodeModeRepl.releaseFrom(db, event.data.sessionID, boundary.seq)
+        yield* forgetSessionSplits(db, event.data.sessionID, boundary.seq)
       })
     case SessionEvent.MessageContentUpdated.type:
     case SessionEvent.Synthetic.type:

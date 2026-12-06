@@ -66,23 +66,27 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
       yield* adapter.updateAssistant(produce(assistant, recipe))
     })
 
-  const clearCurrentRetry = Effect.gen(function* () {
-    const assistant = yield* adapter.getLatestAssistant()
-    if (!assistant?.retry) return
-    yield* adapter.updateAssistant(
+  const clearRetry = (assistant: SessionMessage.Assistant | undefined) => {
+    if (!assistant?.retry) return Effect.void
+    return adapter.updateAssistant(
       produce(assistant, (draft) => {
         draft.retry = undefined
       }),
     )
+  }
+
+  const clearCurrentRetry = Effect.gen(function* () {
+    yield* clearRetry(yield* adapter.getLatestAssistant())
   })
 
   const idle = (outcome: SessionMessage.Idle["outcome"], error?: SessionMessage.Idle["error"]) =>
     Effect.gen(function* () {
-      const assistant = yield* adapter.getCurrentAssistant()
-      if (assistant)
-        yield* adapter.updateAssistant(produce(assistant, (draft) => settleAssistant(draft, created, error)))
+      const latest = yield* adapter.getLatestAssistant()
+      if (latest && !latest.time.completed) {
+        yield* adapter.updateAssistant(produce(latest, (draft) => settleAssistant(draft, created, error)))
+      }
       // A failed stream can project retry state onto an assistant that already completed.
-      yield* clearCurrentRetry
+      if (latest?.time.completed !== undefined) yield* clearRetry(latest)
       yield* adapter.appendMessage(
         SessionMessage.Idle.make({
           id: SessionMessage.ID.fromEvent(event.id),
@@ -231,7 +235,13 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
         }),
       "session.step.started": (event) =>
         Effect.gen(function* () {
-          const existing = yield* adapter.getAssistant(event.data.assistantMessageID)
+          const latest = yield* adapter.getLatestAssistant()
+          const existing =
+            latest?.id === event.data.assistantMessageID
+              ? latest
+              : latest
+                ? yield* adapter.getAssistant(event.data.assistantMessageID)
+                : undefined
           if (existing) {
             yield* adapter.updateAssistant(
               produce(existing, (draft) => {
@@ -251,18 +261,16 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
             )
             return
           }
-          const currentAssistant = yield* adapter.getCurrentAssistant()
-          if (currentAssistant) {
+          if (latest && !latest.time.completed) {
             yield* adapter.updateAssistant(
-              produce(currentAssistant, (draft) => {
+              produce(latest, (draft) => {
                 draft.retry = undefined
                 draft.time.completed = created
               }),
             )
-          } else {
-            // The retried attempt can start a fresh assistant after the previous one already failed.
-            yield* clearCurrentRetry
           }
+          // The retried attempt can start a fresh assistant after the previous one already failed.
+          if (latest?.time.completed !== undefined) yield* clearRetry(latest)
           yield* adapter.appendMessage(
             SessionMessage.Assistant.make({
               id: event.data.assistantMessageID,
