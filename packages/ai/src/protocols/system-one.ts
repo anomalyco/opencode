@@ -102,7 +102,7 @@ const encodeQuestions = (questions: ReadonlyArray<DecisionQuestion>) =>
         type: "choice",
         instructions: question.instructions,
         criteria: Object.fromEntries(
-          question.choices.map((choice) => [String(choice.value), choice.description ?? null]),
+          question.choices.map((choice) => [String(choice.value), choice.description ?? ""]),
         ),
       },
     ] as const)
