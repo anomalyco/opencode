@@ -421,7 +421,7 @@ describe("classify", () => {
         },
       ])
 
-      // Loose input: one object becomes a JSON part, and numeric choices round-trip as numbers.
+      // Loose input: one object becomes a JSON part, and numeric choices are sent and answered as strings.
       const call = (input: Record<string, unknown>) =>
         Tool.Service.use((registry) =>
           executeTool(registry, {
@@ -437,7 +437,7 @@ describe("classify", () => {
         ],
       })
       expect(rating.output).toEqual({
-        rating: { type: "choice", choice: 5, probabilities: [{ value: 5, probability: 1 }], confidence: 1 },
+        rating: { type: "choice", choice: "5", probabilities: [{ value: "5", probability: 1 }], confidence: 1 },
       })
       expect(fixture.decisions[1]).toMatchObject({
         input: [{ type: "json", value: { stars: 5, text: "Great" } }],

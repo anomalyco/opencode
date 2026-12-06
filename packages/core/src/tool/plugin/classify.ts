@@ -37,8 +37,13 @@ const Part = Schema.Union([DecisionTextPart, DecisionJsonPart]).annotate({
 const Parts = Schema.Array(Part).check(Schema.isMinLength(1))
 const isPart = Schema.is(Part)
 
-// A number choice is sent as a string and returned as the caller's number.
-const Choice = Schema.Union([ChoiceValue, Schema.Finite])
+// A numeric choice, such as a 1-5 rating, is sent as its string.
+const Choice = Schema.Union([
+  ChoiceValue,
+  Schema.Finite.pipe(
+    Schema.decodeTo(Schema.String, { decode: SchemaGetter.transform(String), encode: SchemaGetter.transform(Number) }),
+  ),
+])
 
 export const Input = Schema.Struct({
   // An array is always parts; any other object is one part if it is one, else one JSON part.
@@ -85,14 +90,7 @@ export const Output = Schema.Record(
   withoutDescriptions(
     Schema.Union([
       PredicateAnswer.mapFields(Struct.omit(["name"])),
-      ChoiceAnswer.mapFields(Struct.omit(["name"])).mapFields(
-        Struct.assign({
-          choice: Choice,
-          probabilities: Schema.Array(
-            ChoiceAnswer.fields.probabilities.value.mapFields(Struct.assign({ value: Choice })),
-          ),
-        }),
-      ),
+      ChoiceAnswer.mapFields(Struct.omit(["name"])),
       ScoreAnswer.mapFields(Struct.omit(["name"])),
       ErrorAnswer.mapFields(Struct.omit(["name"])),
     ]),
@@ -162,45 +160,10 @@ export const Plugin = {
               const result = yield* ctx.experimental.generate.decisions({
                 model: Model.Ref.make({ providerID: model.providerID, id: model.id }),
                 input: input.input,
-                questions: input.questions.map((question) =>
-                  question.type === "choice"
-                    ? {
-                        ...question,
-                        choices: question.choices.map((choice) => ({ ...choice, value: sent(choice.value) })),
-                      }
-                    : question,
-                ),
+                questions: input.questions,
               })
-              // Numeric choices go to the model as strings and come back as the numbers the caller passed.
-              const numbers = new Map<string, number>(
-                input.questions.flatMap((question) =>
-                  question.type === "choice"
-                    ? question.choices.flatMap((choice) =>
-                        typeof choice.value === "number"
-                          ? [[`${question.name}\0${choice.value}`, choice.value] as const]
-                          : [],
-                      )
-                    : [],
-                ),
-              )
-              const returned = (name: string, value: ChoiceValue) =>
-                typeof value === "string" ? (numbers.get(`${name}\0${value}`) ?? value) : value
               return {
-                output: Object.fromEntries(
-                  result.answers.map(({ name, ...answer }) => [
-                    name,
-                    answer.type === "choice"
-                      ? {
-                          ...answer,
-                          choice: returned(name, answer.choice),
-                          probabilities: answer.probabilities.map((option) => ({
-                            ...option,
-                            value: returned(name, option.value),
-                          })),
-                        }
-                      : answer,
-                  ]),
-                ),
+                output: Object.fromEntries(result.answers.map(({ name, ...answer }) => [name, answer])),
                 // Code Mode scripts get the structured output; a direct call shows the model this text instead.
                 content: result.answers.map(line).join("\n"),
                 metadata: {
@@ -240,5 +203,3 @@ function line(answer: DecisionAnswer) {
     .map((option) => `${option.label} ${p(option.probability)}`)
   return `${answer.name}: ${top.label} ${p(top.probability)}${close.length > 0 ? ` (${close.join(", ")})` : ""}`
 }
-
-const sent = (value: ChoiceValue | number) => (typeof value === "number" ? String(value) : value)
