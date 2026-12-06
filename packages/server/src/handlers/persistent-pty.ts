@@ -12,7 +12,7 @@ import {
   PTY_CONNECT_TOKEN_HEADER,
   PTY_CONNECT_TOKEN_HEADER_VALUE,
 } from "@opencode/protocol/groups/persistent-pty"
-import { Effect, Queue } from "effect"
+import { Effect, Exit, Queue } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
@@ -214,8 +214,8 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           if (!Number.isSafeInteger(cursor) || cursor < 0) return HttpServerResponse.empty({ status: 400 })
 
           const socket = yield* Effect.orDie(ctx.request.upgrade)
-          const outbox = yield* Queue.unbounded<Outbound>()
           let attachment: PersistentPty.Attachment | undefined
+          const outbox = yield* makeBoundedOutbox(socket, () => attachment?.detach())
           // Bun's native ws upgrade must start before asynchronous daemon I/O.
           const onOpen = Effect.gen(function* () {
             attachment = yield* pty
@@ -225,16 +225,13 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
                 role,
                 takeover,
                 onEvent: (event) => {
-                  if (event.type === "output") Queue.offerUnsafe(outbox, event.data)
-                  if (event.type === "resized")
-                    Queue.offerUnsafe(
-                      outbox,
-                      JSON.stringify({ ...event, checkpoint: Buffer.from(event.checkpoint).toString("base64") }),
-                    )
-                  if (event.type !== "output" && event.type !== "resized")
-                    Queue.offerUnsafe(outbox, JSON.stringify(event))
+                  if (event.type === "output") {
+                    outbox.offer(event.data)
+                    return
+                  }
+                  outbox.offer(JSON.stringify(event))
                 },
-                onEnd: () => Queue.offerUnsafe(outbox, new Socket.CloseEvent(1000)),
+                onEnd: () => outbox.offer(new Socket.CloseEvent(1000)),
               })
               .pipe(
                 Effect.catchTags({
@@ -243,12 +240,11 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
                 }),
               )
             if (!attachment) {
-              Queue.offerUnsafe(outbox, new Socket.CloseEvent(4404, "terminal unavailable"))
+              outbox.offer(new Socket.CloseEvent(4404, "terminal unavailable"))
               return
             }
 
-            Queue.offerUnsafe(
-              outbox,
+            outbox.offer(
               JSON.stringify({
                 type: "attached",
                 attachmentID,
@@ -264,17 +260,14 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
                 },
               }),
             )
-            if (attachment.replay.data.length > 0) Queue.offerUnsafe(outbox, attachment.replay.data)
-            Queue.offerUnsafe(
-              outbox,
-              JSON.stringify({ type: "replay_complete", endOffset: attachment.replay.endOffset }),
-            )
+            if (attachment.replay.data.length > 0) outbox.offer(attachment.replay.data)
+            outbox.offer(JSON.stringify({ type: "replay_complete", endOffset: attachment.replay.endOffset }))
             attachment.activate()
           })
 
           yield* runPtySocket({
-            socket,
-            outbox,
+            socket: outbox.socket,
+            outbox: outbox.queue,
             onOpen,
             onMessage: (message) => {
               if (!attachment) return Effect.void
@@ -316,3 +309,57 @@ const notFound = (error: PersistentPty.NotFoundError) =>
 
 const unavailable = (error: PersistentPty.UnavailableError) =>
   new ServiceUnavailableError({ message: error.message, service: "opencode-pty" })
+
+const MAX_OUTBOX_BYTES = 16 * 1024 * 1024
+const MAX_OUTBOX_ITEMS = 65_536
+
+const outboundBytes = (item: Outbound) =>
+  typeof item === "string" ? item.length * 2 : item instanceof Uint8Array ? item.byteLength : 0
+
+const makeBoundedOutbox = (socket: Socket.Socket, onOverflow: () => void) =>
+  Effect.gen(function* () {
+    // Reserve extra slots so terminal close frames (1000, 1013, 4404) enqueue without blocking.
+    const queue = yield* Queue.bounded<Outbound>(MAX_OUTBOX_ITEMS + 4)
+    let queuedBytes = 0
+    let overflowed = false
+
+    const offer = (item: Outbound) => {
+      if (overflowed) return
+      if (item instanceof Socket.CloseEvent) {
+        Queue.offerUnsafe(queue, item)
+        return
+      }
+      const bytes = outboundBytes(item)
+      if (queuedBytes + bytes > MAX_OUTBOX_BYTES || Queue.sizeUnsafe(queue) >= MAX_OUTBOX_ITEMS) {
+        overflowed = true
+        let close: Socket.CloseEvent | undefined
+        while (Queue.sizeUnsafe(queue) > 0) {
+          const taken = Queue.takeUnsafe(queue)
+          if (!taken || !Exit.isSuccess(taken)) break
+          if (taken.value instanceof Socket.CloseEvent && !close) close = taken.value
+        }
+        queuedBytes = 0
+        // 1013 (Try Again Later) lets stalled clients reconnect and replay from their cursor.
+        Queue.offerUnsafe(queue, close ?? new Socket.CloseEvent(1013, "slow consumer"))
+        onOverflow()
+        return
+      }
+      if (Queue.offerUnsafe(queue, item)) queuedBytes += bytes
+    }
+
+    const trackedSocket = Socket.make({
+      reader: socket.reader,
+      writer: Effect.map(socket.writer, (writer) => ({
+        write: (chunk) => {
+          queuedBytes = Math.max(0, queuedBytes - outboundBytes(chunk))
+          return writer.write(chunk)
+        },
+        writeAll: (chunks) => {
+          for (const chunk of chunks) queuedBytes = Math.max(0, queuedBytes - outboundBytes(chunk))
+          return writer.writeAll(chunks)
+        },
+      })),
+    })
+
+    return { queue, offer, socket: trackedSocket }
+  })

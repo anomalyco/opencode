@@ -286,6 +286,92 @@ it.live("stops a discovered inherited daemon when adoption fails", () =>
   }),
 )
 
+it.live("decodes split headers, fragmented payloads, coalesced frames, and forwards resize checkpoints verbatim", () =>
+  Effect.gen(function* () {
+    const { root, directory } = yield* temporaryRuntime()
+    const socketPath = path.join(directory, "daemon.sock")
+    const checkpointBase64 = "Y2hlY2twb2ludC12ZXJiYXRpbQ=="
+    const large = Buffer.alloc(64 * 1024, 0x7a)
+    const outputPayload = Buffer.allocUnsafe(17 + large.length)
+    outputPayload[0] = 0
+    outputPayload.writeBigUInt64BE(0n, 1)
+    outputPayload.writeBigUInt64BE(BigInt(large.length), 9)
+    large.copy(outputPayload, 17)
+    const outputFrame = Buffer.allocUnsafe(4 + outputPayload.length)
+    outputFrame.writeUInt32BE(outputPayload.length, 0)
+    outputPayload.copy(outputFrame, 4)
+
+    const resizedFrame = frame({
+      type: "resized",
+      cols: 100,
+      rows: 40,
+      generation: 2,
+      checkpoint_base64: checkpointBase64,
+    })
+    const exitedFrame = frame({ type: "exited", exit_code: 0, final_offset: large.length, exited_at: 1 })
+    const attachedFrame = frame({
+      type: "attached",
+      process: terminal(1),
+      role: "observer",
+      generation: 1,
+      requested_offset: 0,
+      available_offset: 0,
+      end_offset: 0,
+      truncated: false,
+      replay_base64: "",
+    })
+
+    yield* listen(socketPath, (socket, request) => {
+      if (request.op === "ping") return pong
+      if (request.op !== "subscribe") return { type: "ok" }
+      // Send attached coalesced with the first 2 bytes of the next frame's length header.
+      socket.write(Buffer.concat([attachedFrame, outputFrame.subarray(0, 2)]))
+      void (async () => {
+        await Bun.sleep(5)
+        // Split the remaining 2 header bytes across separate writes.
+        socket.write(outputFrame.subarray(2, 3))
+        await Bun.sleep(5)
+        socket.write(outputFrame.subarray(3, 4))
+        await Bun.sleep(5)
+        // Fragment the 64 KiB payload in 4 KiB chunks.
+        for (let offset = 4; offset < outputFrame.length; offset += 4096) {
+          socket.write(outputFrame.subarray(offset, Math.min(outputFrame.length, offset + 4096)))
+        }
+        // Coalesce resized + exited into a single write.
+        socket.write(Buffer.concat([resizedFrame, exitedFrame]))
+      })()
+      return undefined
+    })
+    yield* Effect.promise(() => writeRegistration(directory, socketPath))
+    const daemon = yield* makeDaemonTransport(root, "daemon")
+
+    const received: Array<{ type: string; bytes?: number; checkpoint?: string }> = []
+    let ended = false
+    const attachment = yield* daemon.subscribe(1, {
+      cursor: 0,
+      attachmentID: "frag-test",
+      role: "observer",
+      onEvent: (event) => {
+        if (event.type === "output") received.push({ type: "output", bytes: event.data.byteLength })
+        if (event.type === "resized") received.push({ type: "resized", checkpoint: event.checkpoint })
+        if (event.type === "exited") received.push({ type: "exited" })
+      },
+      onEnd: () => {
+        ended = true
+      },
+    })
+    expect(received).toEqual([])
+    attachment.activate()
+    yield* poll(() => ended)
+    expect(received).toEqual([
+      { type: "output", bytes: large.length },
+      { type: "resized", checkpoint: checkpointBase64 },
+      { type: "exited" },
+    ])
+    attachment.detach()
+  }),
+)
+
 function poll(ready: () => boolean) {
   return Effect.gen(function* () {
     for (let attempt = 0; attempt < 200 && !ready(); attempt++) yield* Effect.sleep(10)
