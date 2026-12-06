@@ -167,4 +167,31 @@ describe("SubagentCompletion", () => {
       )
     }),
   )
+
+  it.effect("cuts a report longer than the inline limit and points at the child session", () =>
+    Effect.gen(function* () {
+      const sent: SyntheticInput[] = []
+      const sessions: SubagentCompletion.SyntheticSession = {
+        synthetic: (input) =>
+          Effect.sync(() => {
+            sent.push(input)
+            return input
+          }),
+      }
+      const jobs = { completeBackground: () => Effect.void } satisfies Pick<Job.Interface, "completeBackground">
+      const output = "x ".repeat(SubagentCompletion.MAX_REPORT_CHARS)
+
+      yield* SubagentCompletion.deliver(sessions, jobs, { status: "completed", output, recovery })
+
+      expect(sent[0]?.text).toBe(
+        [
+          '<background-result kind="subagent" sessionID="ses_deliver_child" state="completed" description="Deliver report">',
+          output.slice(0, SubagentCompletion.MAX_REPORT_CHARS),
+          "",
+          `[Report cut to its first ${SubagentCompletion.MAX_REPORT_CHARS} of ${output.length} characters. Session ses_deliver_child keeps the full text.]`,
+          "</background-result>",
+        ].join("\n"),
+      )
+    }),
+  )
 })
