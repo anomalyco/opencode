@@ -24,25 +24,18 @@ const searchNote = `You can also look up tools that aren't listed with the globa
 
 const UPDATE_BUDGET = 1_000
 
-const rendered = new WeakMap<CodeModeCatalog.Summary, string>()
-
 export function render(catalog: CodeModeCatalog.Summary) {
   if (catalog.total === 0)
     return "No Code Mode tools are currently available. Later Code Mode catalog updates may add or remove tools. Do not call `execute` unless there is at least one available Code Mode tool."
-
-  const cached = rendered.get(catalog)
-  if (cached !== undefined) return cached
 
   const tools = catalog.namespaces.flatMap((namespace) => [
     CodeModeCatalog.namespaceLine(namespace),
     ...namespace.entries.map((entry) => entry.line),
   ])
 
-  const text = `${prompt(!complete(catalog))}
+  return `${prompt(!complete(catalog))}
 
 ${tools.join("\n")}`
-  rendered.set(catalog, text)
-  return text
 }
 
 // An update names what changed for the model: namespaces and tools that came or went, and signatures it was shown
