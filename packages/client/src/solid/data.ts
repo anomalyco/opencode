@@ -477,8 +477,11 @@ export function createData(config: CreateDataInput) {
     const grouped = new Map<string, Item[]>()
     for (const item of items) {
       const group = grouped.get(item.sessionID)
-      if (group) group.push(item)
-      else grouped.set(item.sessionID, [item])
+      if (!group) {
+        grouped.set(item.sessionID, [item])
+        continue
+      }
+      group.push(item)
     }
     const sessions = new Set([...Object.keys(current), ...grouped.keys()])
     const result = new Map<string, Item[]>()
@@ -511,24 +514,14 @@ export function createData(config: CreateDataInput) {
         if (items.length) {
           draft[key][sessionID] = items
           delete empty[sessionID]
-        } else {
-          delete draft[key][sessionID]
-          empty[sessionID] = true
+          return
         }
+        delete draft[key][sessionID]
+        empty[sessionID] = true
       }),
     )
     if (items.length === 0 && !store.session.permission[sessionID] && !store.session.form[sessionID])
       attentionLocations.delete(sessionID)
-  }
-
-  async function syncAttentionOwner(sessionID: string) {
-    const seen = new Set<string>()
-    let id: string | undefined = sessionID
-    while (id && !seen.has(id)) {
-      seen.add(id)
-      if (!store.session.info[id]) await result.session.sync(id)
-      id = store.session.info[id]?.parentID
-    }
   }
 
   function setSessionActive(sessionID: string, status: DataSessionStatus) {
@@ -553,7 +546,11 @@ export function createData(config: CreateDataInput) {
     recordAttentionChange(permissionUpdates, sessionID, requestID, undefined)
     const requests = store.session.permission[sessionID]
     if (!requests?.some((request) => request.id === requestID)) return
-    publishAttention("permission", sessionID, requests.filter((request) => request.id !== requestID))
+    publishAttention(
+      "permission",
+      sessionID,
+      requests.filter((request) => request.id !== requestID),
+    )
   }
 
   function removeForm(sessionID: string, formID: string, ref?: LocationRef) {
@@ -567,8 +564,11 @@ export function createData(config: CreateDataInput) {
       return !form.location || locationKey(form.location) !== location
     })
     if (next.length === forms.length) return false
-    if (sessionID === "global") setStore("session", "form", sessionID, next)
-    else publishAttention("form", sessionID, next)
+    if (sessionID === "global") {
+      setStore("session", "form", sessionID, next)
+      return true
+    }
+    publishAttention("form", sessionID, next)
     return true
   }
 
@@ -1922,10 +1922,9 @@ export function createData(config: CreateDataInput) {
           formUpdates.add(forms)
           try {
             const input = { location: locationQuery(ref) }
-            const [permission, form] = await Promise.allSettled([
-              api().permission.request.list(input),
-              api().form.list(input),
-            ])
+            const snapshots = await Promise.allSettled([api().permission.request.list(input), api().form.list(input)])
+            const permission = snapshots[0]
+            const form = snapshots[1]
             const owners = new Set<string>()
             batch(() => {
               if (permission.status === "fulfilled") {
@@ -1943,16 +1942,30 @@ export function createData(config: CreateDataInput) {
               }
               if (form.status === "fulfilled") {
                 const response = form.value
-                attentionSnapshot(store.session.form, response.data, forms, response.location.directory, started).forEach(
-                  (items, id) => {
-                    if (items.length) owners.add(id)
-                    publishAttention("form", id, items)
-                  },
-                )
+                attentionSnapshot(
+                  store.session.form,
+                  response.data,
+                  forms,
+                  response.location.directory,
+                  started,
+                ).forEach((items, id) => {
+                  if (items.length) owners.add(id)
+                  publishAttention("form", id, items)
+                })
               }
             })
             // A Location snapshot can include a grandchild before its session metadata is loaded.
-            owners.forEach((id) => refresh(() => syncAttentionOwner(id)))
+            owners.forEach((sessionID) =>
+              refresh(async () => {
+                const seen = new Set<string>()
+                let id: string | undefined = sessionID
+                while (id && !seen.has(id)) {
+                  seen.add(id)
+                  if (!store.session.info[id]) await result.session.sync(id)
+                  id = store.session.info[id]?.parentID
+                }
+              }),
+            )
             if (permission.status === "rejected") throw permission.reason
             if (form.status === "rejected") throw form.reason
           } finally {
@@ -2035,7 +2048,7 @@ export function createData(config: CreateDataInput) {
               const dropped = result.session.input.list(sessionID).filter((id) => !listed.has(id))
               if (dropped.length > 0) stranded.set(sessionID, new Set([...(stranded.get(sessionID) ?? []), ...dropped]))
               batch(() => {
-                 setStore("session", "pending", sessionID, merged.length ? reconcile(merged) : undefined!)
+                setStore("session", "pending", sessionID, merged.length ? reconcile(merged) : undefined!)
                 merged.forEach(materializeInboxMessage)
               })
             } finally {

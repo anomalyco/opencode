@@ -7,7 +7,6 @@ test("an attention snapshot preserves live updates and clears only its location"
   const location = { directory: "/project", project: { id: "proj_test", directory: "/project" } }
   const other = { directory: "/elsewhere" }
   const permission = (sessionID: string, id: string) => ({ sessionID, id, action: "shell", resources: ["echo test"] })
-  const form = (sessionID: string, id: string) => ({ sessionID, id, title: "Choose", fields: [] })
   const sessionID = "ses_child"
   const reply = Promise.withResolvers<void>()
   const api = OpenCode.make({
@@ -27,7 +26,7 @@ test("an attention snapshot preserves live updates and clears only its location"
       }
       if (pathname === "/api/form") {
         await reply.promise
-        return Response.json({ location, data: [form(sessionID, "frm_snapshot")] })
+        return Response.json({ location, data: [{ sessionID, id: "frm_snapshot", title: "Choose", fields: [] }] })
       }
       return new Response(null, { status: 404 })
     },
@@ -63,7 +62,13 @@ test("an attention snapshot preserves live updates and clears only its location"
     remember("ses_other", other)
     remember("ses_deleted", location)
     emit({ id: "evt_old", created: 1, type: "permission.asked", location, data: permission("ses_old", "per_old") })
-    emit({ id: "evt_other", created: 1, type: "permission.asked", location: other, data: permission("ses_other", "per_other") })
+    emit({
+      id: "evt_other",
+      created: 1,
+      type: "permission.asked",
+      location: other,
+      data: permission("ses_other", "per_other"),
+    })
     emit({ id: "evt_unknown", created: 1, type: "permission.asked", data: permission("ses_unknown", "per_unknown") })
     const reading = setup.data.session.syncAttention(location)
     emit({

@@ -75,17 +75,20 @@ test("a newer root permission does not replace the shown subagent permission", a
   await setup.waitForFrame((frame) => frame.includes("echo ROOT_SECOND"))
 })
 
-test.each(["prompt", "autoaccept"] as const)("a location snapshot stays within the current family in %s mode", async (mode) => {
+test.each(["prompt", "autoaccept"] as const)("a location snapshot stays within its family in %s mode", async (mode) => {
   const root = session("ses_own_root")
   const first = session("ses_first_child", root.id)
   const second = session("ses_second_child", root.id)
   const unrelated = session("ses_unrelated_root")
-  const ordered = [root, first, second].map((owner) => ({
-    id: `per_${owner.id}`,
-    sessionID: owner.id,
-    action: "shell",
-    resources: [`echo ${owner.id}`],
-  } satisfies PermissionRequest))
+  const ordered = [root, first, second].map(
+    (owner) =>
+      ({
+        id: `per_${owner.id}`,
+        sessionID: owner.id,
+        action: "shell",
+        resources: [`echo ${owner.id}`],
+      }) satisfies PermissionRequest,
+  )
   const foreign = {
     id: "per_unrelated",
     sessionID: unrelated.id,
@@ -124,10 +127,12 @@ test.each(["prompt", "autoaccept"] as const)("a location snapshot stays within t
     return
   }
 
-  for (const [index, item] of ordered.entries()) {
-    await setup.waitForFrame((frame) =>
-      snapshot.some((request) => frame.includes(request.resources[0])) &&
-      !ordered.slice(0, index).some((previous) => frame.includes(previous.resources[0])),
+  for (const index of ordered.keys()) {
+    const item = ordered[index]!
+    await setup.waitForFrame(
+      (frame) =>
+        snapshot.some((request) => frame.includes(request.resources[0])) &&
+        !ordered.slice(0, index).some((previous) => frame.includes(previous.resources[0])),
     )
     expect(setup.captureCharFrame()).toContain(item.resources[0])
     expect(setup.captureCharFrame()).not.toContain(foreign.resources[0])
@@ -178,7 +183,8 @@ test.each([false, true])("opening a large family lists requests by location (chi
         calls.push(`${url.pathname}:${requested}`)
         return json({
           location: { directory: requested, project: { id: "proj_test", directory, canonical: directory } },
-          data: url.pathname === "/api/permission/request" && requested === child.location.directory ? [permission] : [],
+          data:
+            url.pathname === "/api/permission/request" && requested === child.location.directory ? [permission] : [],
         })
       }
     },

@@ -161,7 +161,9 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
     })
     const permissionRoots = createMemo(() => new Set(data.session.permission.sessions().map(root)))
     const formRoots = createMemo(() => new Set(data.session.form.sessions().map(root)))
-    const busyRoots = createMemo(() => new Set([...data.session.active(), ...data.session.pending.sessions()].map(root)))
+    const busyRoots = createMemo(
+      () => new Set([...data.session.active(), ...data.session.pending.sessions()].map(root)),
+    )
     const status = (sessionID: string) => {
       const session = root(sessionID)
       return {
