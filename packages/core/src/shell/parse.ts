@@ -183,37 +183,37 @@ export function scan(
         words.slice(1).every((word) => word.startsWith("{"))
       )
         continue
-      const parts = powershell
-        ? words.flatMap((raw, index): Part[] => {
-            const text =
-              !raw.includes("`$") && /['"`]/.test(raw) ? (item.words[index] ?? raw) : raw.replaceAll("`$", "\0")
-            if (!/^-[A-Za-z_?][\w?-]*(?::|$)/.test(raw)) return [{ type: "word", text, raw }]
-            const colon = text.indexOf(":")
-            if (colon >= 0) {
-              const rawColon = raw.indexOf(":")
-              return colon + 1 < text.length
-                ? [
-                    { type: "command_parameter", text: text.slice(0, colon), raw: raw.slice(0, rawColon) },
-                    { type: "word", text: text.slice(colon + 1), raw: rawColon >= 0 ? raw.slice(rawColon + 1) : raw },
-                  ]
-                : [{ type: "command_parameter", text: text.slice(0, colon), raw }]
-            }
-            return [{ type: "command_parameter", text, raw }]
-          })
-        : item.rawWords.map((raw, index): Part => {
-            const word = item.words[index] ?? raw
-            return {
-              type: "word",
-              text: isStaticBashWord(raw) ? word.replaceAll("$", "\0") : "$",
-              raw,
-              unquotedTilde: raw.startsWith("~"),
-            }
-          })
-      const directoryCommand = unwrapDirectoryCommand(powershell ? words : item.rawWords, parts, powershell)
-      if (directoryCommand) {
+      const directoryIndex = directoryCommandIndex(powershell ? words : item.rawWords, powershell)
+      if (directoryIndex !== undefined) {
+        const directoryCommand = powershell
+          ? words.flatMap((raw, index): Part[] => {
+              const text =
+                !raw.includes("`$") && /['"`]/.test(raw) ? (item.words[index] ?? raw) : raw.replaceAll("`$", "\0")
+              if (!/^-[A-Za-z_?][\w?-]*(?::|$)/.test(raw)) return [{ type: "word", text, raw }]
+              const colon = text.indexOf(":")
+              if (colon >= 0) {
+                const rawColon = raw.indexOf(":")
+                return colon + 1 < text.length
+                  ? [
+                      { type: "command_parameter", text: text.slice(0, colon), raw: raw.slice(0, rawColon) },
+                      { type: "word", text: text.slice(colon + 1), raw: rawColon >= 0 ? raw.slice(rawColon + 1) : raw },
+                    ]
+                  : [{ type: "command_parameter", text: text.slice(0, colon), raw }]
+              }
+              return [{ type: "command_parameter", text, raw }]
+            })
+          : item.rawWords.slice(directoryIndex).map((raw, offset): Part => {
+              const word = item.words[directoryIndex + offset] ?? raw
+              return {
+                type: "word",
+                text: isStaticBashWord(raw) ? word.replaceAll("$", "\0") : "$",
+                raw,
+                unquotedTilde: raw.startsWith("~"),
+              }
+            })
         const resolved = directoryArgs(directoryCommand, powershell, cwd, shell, home, rules)
         output.directories.push(...resolved.directories)
-        if (directoryCommand === parts && resolved.complete) continue
+        if (directoryIndex === 0 && resolved.complete) continue
       }
       const selected = prefix(words)
       const conventional = `${selected.join(" ")} *`
@@ -241,9 +241,9 @@ export function scan(
   })
 }
 
-function unwrapDirectoryCommand(rawWords: string[], parts: Part[], powershell: boolean) {
+function directoryCommandIndex(rawWords: string[], powershell: boolean) {
   const head = powershell ? rawWords[0]?.toLowerCase() : rawWords[0]
-  if (CWD.has(head ?? "")) return parts
+  if (CWD.has(head ?? "")) return 0
   if (powershell) return
   let index = 0
   while (rawWords[index] === "builtin" || rawWords[index] === "command") {
@@ -256,33 +256,43 @@ function unwrapDirectoryCommand(rawWords: string[], parts: Part[], powershell: b
       if (wrapper === "command" && /^-[p]*[vV]/.test(flag)) return
     }
   }
-  return index > 0 && CWD.has(rawWords[index] ?? "") ? parts.slice(index) : undefined
+  return index > 0 && CWD.has(rawWords[index] ?? "") ? index : undefined
+}
+
+function dotWildcardTracker(backslashSeparator: boolean) {
+  let segmentStarted = false
+  let segmentLeadingDot = false
+  let segmentGlob = false
+  let hasEscape = false
+  let hasUnquotedGlob = false
+  return {
+    escape() {
+      hasEscape = true
+      return hasUnquotedGlob
+    },
+    char(char: string, unquotedGlob = false) {
+      if (unquotedGlob) hasUnquotedGlob = true
+      if (hasEscape && hasUnquotedGlob) return true
+      if (char === "/" || (backslashSeparator && char === "\\")) {
+        segmentStarted = false
+        segmentLeadingDot = false
+        segmentGlob = false
+        return false
+      }
+      if (!segmentStarted) {
+        segmentStarted = true
+        segmentLeadingDot = char === "."
+      }
+      if (unquotedGlob) segmentGlob = true
+      return segmentLeadingDot && segmentGlob
+    },
+  }
 }
 
 function isStaticBashWord(raw: string) {
   let quote: "'" | '"' | "$'" | undefined
-  let segmentStarted = false
-  let segmentLeadingDot = false
-  let segmentGlob = false
-  let hasAnsiEscape = false
-  let hasUnquotedGlob = false
   const braces: boolean[] = []
-  const recordChar = (char: string, unquotedGlob = false) => {
-    if (unquotedGlob) hasUnquotedGlob = true
-    if (hasAnsiEscape && hasUnquotedGlob) return false
-    if (char === "/") {
-      segmentStarted = false
-      segmentLeadingDot = false
-      segmentGlob = false
-      return true
-    }
-    if (!segmentStarted) {
-      segmentStarted = true
-      segmentLeadingDot = char === "."
-    }
-    if (unquotedGlob) segmentGlob = true
-    return !(segmentLeadingDot && segmentGlob)
-  }
+  const unsafe = dotWildcardTracker(false)
 
   for (let index = 0; index < raw.length; index++) {
     const char = raw[index]
@@ -292,13 +302,12 @@ function isStaticBashWord(raw: string) {
         quote = undefined
         continue
       }
-      if (!recordChar(char)) return false
+      if (unsafe.char(char)) return false
       continue
     }
     if (quote === "$'") {
       if (char === "\\") {
-        hasAnsiEscape = true
-        if (hasUnquotedGlob) return false
+        if (unsafe.escape()) return false
         index++
         continue
       }
@@ -306,13 +315,13 @@ function isStaticBashWord(raw: string) {
         quote = undefined
         continue
       }
-      if (!recordChar(char)) return false
+      if (unsafe.char(char)) return false
       continue
     }
     if (quote === '"') {
       if (char === "\\" && '$`"\\\n'.includes(next)) {
         index++
-        if (next !== "\n" && !recordChar(next)) return false
+        if (next !== "\n" && unsafe.char(next)) return false
         continue
       }
       if (char === '"') {
@@ -321,12 +330,12 @@ function isStaticBashWord(raw: string) {
       }
       if (char === "`" || (char === "$" && (/[A-Za-z_0-9@*#?$!({[-]/.test(next) || raw.startsWith("\\\n", index + 1))))
         return false
-      if (!recordChar(char)) return false
+      if (unsafe.char(char)) return false
       continue
     }
     if (char === "\\") {
       index++
-      if (next !== "\n" && !recordChar(next)) return false
+      if (next !== "\n" && unsafe.char(next)) return false
       continue
     }
     if (char === "'") {
@@ -355,7 +364,7 @@ function isStaticBashWord(raw: string) {
       return false
     if (char === "{") {
       braces.push(false)
-      if (!recordChar(char)) return false
+      if (unsafe.char(char)) return false
       continue
     }
     if (braces.length > 0 && (char === "," || (char === "." && next === "."))) {
@@ -363,37 +372,17 @@ function isStaticBashWord(raw: string) {
     }
     if (char === "}" && braces.length > 0) {
       if (braces.pop()) return false
-      if (!recordChar(char)) return false
+      if (unsafe.char(char)) return false
       continue
     }
-    if (!recordChar(char, char === "*" || char === "?" || char === "[")) return false
+    if (unsafe.char(char, char === "*" || char === "?" || char === "[")) return false
   }
   return quote === undefined
 }
 
 function hasPowerShellDotWildcard(raw: string) {
   let quote: "'" | '"' | undefined
-  let segmentStarted = false
-  let segmentLeadingDot = false
-  let segmentGlob = false
-  let hasQuoteEscape = false
-  let hasUnquotedGlob = false
-  const recordChar = (char: string, unquotedGlob = false) => {
-    if (unquotedGlob) hasUnquotedGlob = true
-    if (hasQuoteEscape && hasUnquotedGlob) return true
-    if (char === "/" || char === "\\") {
-      segmentStarted = false
-      segmentLeadingDot = false
-      segmentGlob = false
-      return false
-    }
-    if (!segmentStarted) {
-      segmentStarted = true
-      segmentLeadingDot = char === "."
-    }
-    if (unquotedGlob) segmentGlob = true
-    return segmentLeadingDot && segmentGlob
-  }
+  const unsafe = dotWildcardTracker(true)
 
   for (let index = 0; index < raw.length; index++) {
     const char = raw[index]
@@ -401,45 +390,44 @@ function hasPowerShellDotWildcard(raw: string) {
     if (quote === "'") {
       if (char === "'" && next === "'") {
         index++
-        if (recordChar("'")) return true
+        if (unsafe.char("'")) return true
         continue
       }
       if (char === "'") {
         quote = undefined
         continue
       }
-      if (recordChar(char)) return true
+      if (unsafe.char(char)) return true
       continue
     }
     if (quote === '"') {
       if (char === "`") {
-        hasQuoteEscape = true
-        if (hasUnquotedGlob) return true
+        if (unsafe.escape()) return true
         index++
         continue
       }
       if (char === '"' && next === '"') {
         index++
-        if (recordChar('"')) return true
+        if (unsafe.char('"')) return true
         continue
       }
       if (char === '"') {
         quote = undefined
         continue
       }
-      if (recordChar(char)) return true
+      if (unsafe.char(char)) return true
       continue
     }
     if (char === "`") {
       index++
-      if (recordChar(next)) return true
+      if (unsafe.char(next)) return true
       continue
     }
     if (char === "'" || char === '"') {
       quote = char
       continue
     }
-    if (recordChar(char, char === "*" || char === "?" || char === "[")) return true
+    if (unsafe.char(char, char === "*" || char === "?" || char === "[")) return true
   }
   return false
 }
