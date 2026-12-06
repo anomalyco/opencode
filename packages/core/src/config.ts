@@ -29,7 +29,6 @@ import { AppProcess } from "@opencode/util/process"
 import { ChildProcess } from "effect/process"
 
 const IO_CONCURRENCY = 16
-const UPDATES_CAPACITY = 4096
 const decodeOptions = { errors: "all", onExcessProperty: "ignore" } as const
 const decodeInfo = Schema.decodeUnknownOption(Info, decodeOptions)
 
@@ -561,7 +560,7 @@ export const layer = (options?: Options) =>
       const initial = yield* ConfigDiscovery.discover(options)
       let { configs, isInput, sources, integrationResults, fingerprints, references: loadedReferences } =
         yield* load(initial)
-      const updates = yield* PubSub.sliding<Watcher.Update>(UPDATES_CAPACITY)
+      const updates = yield* PubSub.unbounded<Watcher.Update>()
       const reloads = yield* PubSub.sliding<void>(1)
       // Readiness rescans recover writes made before a watch attached without double-loading unchanged boots.
       const requestReload = PubSub.publish(reloads, undefined).pipe(Effect.asVoid)
