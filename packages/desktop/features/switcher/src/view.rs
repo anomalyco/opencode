@@ -366,7 +366,7 @@ fn memo_hash(s: &dyn SwitcherHost, p: &Pal, e: &Entry, lit: bool, q: &str, w: f3
     }
     if let Some((server, id, remote)) = session {
         let marks = s.session_marks(id);
-        (server, marks.busy, marks.attention, marks.unread, s.is_session_open(id), e.updated.map(|t| relative_time(s.now_ms(), t))).hash(&mut v);
+        (server, marks.busy, marks.attention, marks.unread, s.is_session_open(id), e.updated.map(|t| relative_time(s.now_minute_ms(), t))).hash(&mut v);
         s.avatar_memo_version().hash(&mut v);
         if let Some(remote) = remote {
             remote.session(id).map(SessionInfo::unread).hash(&mut v);
@@ -635,7 +635,7 @@ fn session_parts(s: &dyn SwitcherHost, p: &Pal, e: &Entry, id: &str, project: Op
         return (Some(avatar), Some((ring, 14.0)));
     }
     let meta = e.updated.map(|at| {
-        let ago = relative_time(s.now_ms(), at);
+        let ago = relative_time(s.now_minute_ms(), at);
         let w = width_in(&ago, &[], META, ui_direction());
         // The full date shows on hover (`Tooltip` over `command-palette-meta`).
         let full = opencode_i18n::date::format(opencode_i18n::date::Style::MonthDayYearTime, opencode_ui::style::moment(rune::LocalTime::at(at)));

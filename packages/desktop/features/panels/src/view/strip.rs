@@ -244,7 +244,7 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
                 .hover(p.hover)
                 .press(p.pressed)
                 .hover_motion(INSTANT, INSTANT)
-                .on_press(|s: &mut H| toggle_bottom_region(s))
+                .on_press_tx(|s: &mut H, tx| toggle_bottom_region(s, tx))
                 .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted)),
         );
     } else if reserve_toggle {

@@ -69,7 +69,7 @@ impl App {
     }
 
     fn home_groups_in<'a>(&'a self, roots: Vec<&'a SessionInfo>) -> Vec<Group<'a>> {
-        let now_ms = *self.now_ms;
+        let now_ms = self.now_minute_ms();
         let day = |ms: i64| crate::view::sidebar::recent_view::local_day_cached(ms, now_ms);
         let (today, yesterday) = (day(now_ms), day(now_ms.saturating_sub(86_400_000)));
         let hold = self.kernel.slots.get(&crate::home_search::HOME_SEARCH).hold.at();

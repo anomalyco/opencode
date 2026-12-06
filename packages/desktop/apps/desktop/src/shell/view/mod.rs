@@ -160,20 +160,24 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     // document root does (`language.tsx:397`); the caption buttons Rune draws stay put.
     let root = root.dir(ui_direction());
     root.on_key_preview(|s: &mut App, ev, tx| {
+            let changed = crate::tabs::navigation::before_key(s, ev, tx) | crate::panels::sync_main_focus(s);
             s.inbox_focus.note_key(ev);
             crate::shell::navigation::note_key_preview(s, ev, tx);
-            tx.live_only();
+            if !changed { tx.live_only(); }
             false
         })
         .on_any_press(|s: &mut App, _, _, tx| {
+            crate::tabs::navigation::cancel(s);
+            let changed = crate::panels::sync_main_focus(s);
             s.inbox_focus.note_pointer();
             *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
-            tx.live_only();
+            if !changed { tx.live_only(); }
         })
         .on_key_up(|s: &mut App, ev, tx| crate::dictation::key_up(s, ev, tx))
         .on_window_focus(|s: &mut App, focused, tx| {
             let was_blurred = s.plugins.window_blurred.replace(!focused);
             if !focused {
+                crate::tabs::navigation::cancel(s);
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
                 #[cfg(not(target_arch = "wasm32"))]
                 s.workspace_panes.browser.host.close_extension_popup();

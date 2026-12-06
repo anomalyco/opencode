@@ -382,7 +382,7 @@ fn toggle_bottom_demo(s: &mut App, tx: &mut Play<App>) {
     if !s.bottom_open() {
         s.open_side_tab_for_session(&id, crate::review::REVIEW_KEY, Some(crate::panels::SessionPane::Bottom), false, false);
     } else {
-        s.toggle_bottom_region();
+        s.toggle_bottom_region(&mut rune::Tx::default());
     }
 }
 

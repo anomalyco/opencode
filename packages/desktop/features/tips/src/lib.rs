@@ -9,7 +9,7 @@
 
 pub mod queue;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
@@ -71,17 +71,36 @@ pub trait TipsHost: opencode_kernel::AppEnv {
 #[derive(Default)]
 pub struct Tips {
     state: queue::State,
+    history: RefCell<Option<(u64, History)>>,
     last_input: Cell<Option<rune::time::Instant>>,
     last_route: Cell<Option<TipRoute>>,
 }
 
+thread_local! {
+    // All windows share storage. A write invalidates their cached history, without reading
+    // or deserializing tips.queue on every frame of every window.
+    // This version is in-process; external writes to tips.queue are picked up on_focus.
+    static HISTORY_VERSION: Cell<u64> = const { Cell::new(0) };
+}
+
 fn load(host: &dyn TipsHost) -> History {
-    host.read_json(GLOBAL, KEY).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+    let version = HISTORY_VERSION.get();
+    if let Some((cached, history)) = &*host.tips().history.borrow()
+        && *cached == version
+    {
+        return history.clone();
+    }
+    let history: History = host.read_json(GLOBAL, KEY).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    *host.tips().history.borrow_mut() = Some((version, history.clone()));
+    history
 }
 
 fn save(host: &dyn TipsHost, history: &History) {
     if let Ok(v) = serde_json::to_value(history) {
         host.write_json(GLOBAL, KEY, &v);
+        let version = HISTORY_VERSION.get().wrapping_add(1);
+        HISTORY_VERSION.set(version);
+        *host.tips().history.borrow_mut() = Some((version, history.clone()));
     }
 }
 
@@ -132,13 +151,14 @@ fn run(host: &mut dyn TipsHost, event: Event) -> bool {
     changed
 }
 
-/// Each poll: what the pacing reads, from storage, the window and the server.
+/// Each poll: what the pacing reads, from cached history, the window and the server.
 pub fn poll(host: &mut dyn TipsHost, _tx: &mut Tx) -> bool {
     poll_with(host, false)
 }
 
 /// The window's focus changed; gaining focus counts as user activity for a due tip.
 pub fn on_focus(host: &mut dyn TipsHost, focused: bool) -> bool {
+    if focused { host.tips().history.borrow_mut().take(); }
     poll_with(host, focused)
 }
 

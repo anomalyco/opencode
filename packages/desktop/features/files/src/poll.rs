@@ -464,6 +464,12 @@ fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &mut Tx) -> 
 
 /// Keys for the open file while a Files tab shows: its find, selection and copy.
 pub fn key_files(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if host.is_composer_focused() || !host.is_side_focused() {
+        if host.files().filter.focused {
+            host.files_mut().filter.focused = false;
+        }
+        return false;
+    }
     let Some((sid, active_path)) = host.active_file_tab() else {
         return false;
     };
@@ -509,10 +515,6 @@ pub fn key_files(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 _ => {}
             }
         }
-        return false;
-    }
-
-    if host.is_composer_focused() || !host.is_side_focused() {
         return false;
     }
 

@@ -204,6 +204,14 @@ pub fn panels_ime(host: &mut dyn PanelsHost, ime: &Ime) -> bool {
 pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let is_close_key = Bind::TabClose.matches_tx(ev, tx);
 
+    let on_session = host.active_session_id().is_some() && !host.settings_open();
+    let region_visible = side_open(host) || bottom_open(host);
+    if !on_session {
+        return false;
+    }
+
+    // Emptied arms this after the region closes: visibility must not bypass the guard
+    // (`packages/app/src/session/commands/machine.ts` transitionCloseTabGuard).
     if host.side().close_guard.is_armed() {
         let event = CloseTabGuardEvent::KeyDown { is_close: is_close_key };
         let (next, effect) = host.side().close_guard.next(event);
@@ -225,11 +233,6 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
         return true;
     }
 
-    let on_session = host.active_session_id().is_some() && !host.settings_open();
-    if !on_session {
-        return false;
-    }
-
     // 1. Toggle side region: ⌥⌘B or Desktop's ⇧⌘R (`review.toggle`).
     if Bind::SideToggle.matches_tx(ev, tx) {
         toggle_side_region(host, tx);
@@ -245,11 +248,10 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
     if Bind::BottomToggle.matches_tx(ev, tx)
         && resolve_side_region(host).is_some_and(|r| r.strip.iter().any(|e| e.pane == SessionPane::Bottom))
     {
-        toggle_bottom_region(host);
+        toggle_bottom_region(host, tx);
         return true;
     }
 
-    let region_visible = side_open(host) || bottom_open(host);
     if !region_visible {
         return false;
     }
@@ -327,9 +329,10 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
         return reopen_closed_side_tab(host, None, tx);
     }
 
-    if let Some(idx) = Bind::tab_at(ev, tx)
-        && let Some(reg) = resolve_side_region(host)
-    {
+    // `closed-tabs.ts` sideTabShortcuts consumes numbered and previous/next tab chords
+    // (tab_at, TabPrev/TabNext) even when there is no target in the focused pane.
+    if let Some(idx) = Bind::tab_at(ev, tx) {
+        let Some(reg) = resolve_side_region(host) else { return true };
         let keys: Vec<String> = reg
             .pane_entries(host.side().active_pane_focus)
             .into_iter()
@@ -339,15 +342,17 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
         if let Some(k) = target {
             let k = k.clone();
             select_side_tab(host, &k, tx);
-            return true;
         }
+        return true;
     }
 
     if Bind::PaneTabPrev.matches_tx(ev, tx) || Bind::TabPrev.matches_tx(ev, tx) {
-        return select_adjacent_side_tab(host, -1, tx);
+        select_adjacent_side_tab(host, -1, tx);
+        return true;
     }
     if Bind::PaneTabNext.matches_tx(ev, tx) || Bind::TabNext.matches_tx(ev, tx) {
-        return select_adjacent_side_tab(host, 1, tx);
+        select_adjacent_side_tab(host, 1, tx);
+        return true;
     }
 
     false

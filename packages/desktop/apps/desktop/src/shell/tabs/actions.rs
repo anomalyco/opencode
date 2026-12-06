@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::pickers::PickerHost as _;
 use crate::tabs::{self, ClosedTab, Tab, TabKind};
-use crate::{App, Route, TabStatus, shortcuts};
+use crate::{App, Route, TabStatus};
 
 /// Active session/tab list layout presented by the sidebar or titlebar (`App::nav_surface`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,7 +176,7 @@ impl App {
     }
 
     /// Session `id`'s mark on the server the window works against.
-    fn status_here(&self, id: &str) -> Option<TabStatus> {
+    pub(super) fn status_here(&self, id: &str) -> Option<TabStatus> {
         let marks = self.marks(id);
         if marks.busy {
             return Some(TabStatus::Busy);
@@ -687,110 +687,6 @@ impl App {
                 | NavSurface::NewNavTabs,
             ) if !self.settings_open() => Some(tabs::session_uid(server, self.root_of(id))),
             _ => self.current_tab(),
-        }
-    }
-
-    /// Resolves a navigation UID (`Tab::uid` / `session_uid`) back to its `(server, session_id)`
-    /// across open tabs, visible pins, and active-server sessions (including non-sidecar `~hash` UIDs).
-    fn resolve_session_uid(&self, uid: &str) -> Option<(opencode_kit::servers::ServerKey, String)> {
-        if let Some(t) = self.tab(uid)
-            && !t.is_draft()
-        {
-            return Some((t.server.clone(), t.id.clone()));
-        }
-        if (self.settings.navigation_prototype() || self.settings.new_navigation_enabled())
-            && let Some(r) = crate::tabs::pins::visible_refs(self).into_iter().find(|r| r.uid() == uid)
-        {
-            return Some((r.server, r.session_id));
-        }
-        let here = crate::servers::runtime::active(self);
-        self.sessions
-            .iter()
-            .chain(self.inbox_archived())
-            .find(|s| tabs::session_uid_eq(here, &s.id, uid))
-            .map(|s| (here.clone(), s.id.clone()))
-    }
-
-    /// Shows `id` from the tab keys: its tab, pinned session, Recent/Customize row, or inbox row.
-    fn nav_select(&mut self, id: &str, tx: &mut Tx) {
-        if self.nav_surface() == NavSurface::Inbox {
-            if self.tab(id).is_some_and(Tab::is_draft) {
-                self.select_tab(id, tx);
-            } else {
-                self.open_inbox_session(id, tx);
-            }
-            return;
-        }
-        if self.tab(id).is_some() {
-            self.select_tab(id, tx);
-            return;
-        }
-        if let Some((server, sid)) = self.resolve_session_uid(id) {
-            crate::servers::runtime::switch(self, &server);
-            self.open(&sid, tx);
-            return;
-        }
-        self.select_tab(id, tx);
-    }
-
-    /// ⌘1–⌘9: the `n`th tab, or inbox row, from the top.
-    pub(crate) fn select_nth(&mut self, n: usize, tx: &mut Tx) {
-        if let Some(id) = self.nav_order().get(n).cloned() {
-            self.nav_select(&id, tx);
-            // A numbered pick scrolls the inbox's row into view; stepping doesn't (`inbox.tsx`
-            // `navigate(key, reveal)`, `tab-strip.tsx` `createSessionRowNavigation`).
-            match self.nav_surface() {
-                NavSurface::Inbox => crate::view::inbox::reveal(self, &id, tx),
-                NavSurface::NewNavSessions => crate::shell::navigation::list::reveal(self, &id, tx),
-                _ => {}
-            }
-        }
-    }
-
-    /// ⌃Tab, ⌥↑ and ⌥↓: the next tab or inbox row that way, wrapping (`adjacentTabKey`).
-    pub(crate) fn select_adjacent(&mut self, offset: i32, tx: &mut Tx) {
-        let order = self.nav_order();
-        let order: Vec<&str> = order.iter().map(String::as_str).collect();
-        let current = self.nav_current();
-        if let Some(id) = shortcuts::adjacent(&order, current.as_deref(), offset, |_| true) {
-            self.nav_select(&id, tx);
-        }
-    }
-
-    /// ⌥⇧↑ and ⌥⇧↓, Previous and Next unread session: the nearest tab or inbox row that way
-    /// whose dot shows, a question or permission waiting on you or something new, wrapping; none
-    /// without an open tab (`session.previous.unseen`, tab-strip.tsx:578-591, `adjacentTabKey`).
-    pub(crate) fn select_unread(&mut self, offset: i32, tx: &mut Tx) {
-        let order = self.nav_order();
-        let Some(current) = self.nav_current().filter(|c| order.contains(c)) else { return };
-        let order: Vec<&str> = order.iter().map(String::as_str).collect();
-        // In the inbox a row is unread while a result waits to be read: done or failed
-        // (`inbox.tsx` `createSessionRowNavigation`'s `unread`, opencode#66327). One that waits
-        // on a person stands in Needs attention and isn't stepped to.
-        let inbox_unread: Option<Vec<String>> = (self.nav_surface() == NavSurface::Inbox).then(|| {
-            let ui = self.kernel.slots.get(&crate::restore::RESTORE).inbox;
-            let unread = |e: &&crate::inbox_model::Entry<'_>| matches!(e.status, crate::inbox_model::InboxStatus::Done | crate::inbox_model::InboxStatus::Failed);
-            self.inbox_sections().rows(ui).into_iter().filter(unread).map(|e| e.key()).collect()
-        });
-        let dot = |k: &str| match &inbox_unread {
-            Some(unread) => unread.iter().any(|u| u == k),
-            None => {
-                let status = match self.tab(k) {
-                    Some(t) if !t.is_draft() => self.tab_status_of(t),
-                    Some(_) => None,
-                    None => self.resolve_session_uid(k).and_then(|(server, sid)| {
-                        if server == *crate::servers::runtime::active(self) {
-                            self.status_here(&sid)
-                        } else {
-                            self.checkout.snap(&server, &sid)
-                        }
-                    }),
-                };
-                matches!(status, Some(TabStatus::Attention | TabStatus::Unread | TabStatus::Failed))
-            }
-        };
-        if let Some(id) = shortcuts::adjacent(&order, Some(&current), offset, dot) {
-            self.nav_select(&id, tx);
         }
     }
 }

@@ -1,0 +1,238 @@
+//! Session navigation resolves every repeat, but opens only its final target per input batch.
+
+use opencode_kernel::{Feature, KernelBuilder, Slot};
+use rune::{KeyEvent, Tracked, Tx};
+
+use super::actions::NavSurface;
+use crate::tabs::{self, Tab};
+use crate::{App, Route, TabStatus, shortcuts};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Context {
+    route: u64,
+    settings: u64,
+    surface: NavSurface,
+}
+
+impl Context {
+    fn of(s: &App) -> Self {
+        Self {
+            route: Tracked::version(&s.route),
+            settings: s.kernel.slots.version(&crate::settings::SETTINGS_SCREEN),
+            surface: s.nav_surface(),
+        }
+    }
+}
+
+struct Target { id: String, reveal: bool }
+
+#[derive(Default)]
+enum Navigation {
+    #[default]
+    Idle,
+    Queued { target: Target, context: Context },
+}
+
+enum Event {
+    Select { target: Target, context: Context, repeat: bool },
+    Flush(Context),
+    Cancel,
+}
+
+impl Navigation {
+    fn step(&mut self, event: Event) -> Option<Target> {
+        match event {
+            Event::Select { target, context, repeat: true } => {
+                *self = Self::Queued { target, context };
+                None
+            }
+            Event::Select { target, repeat: false, .. } => {
+                *self = Self::Idle;
+                Some(target)
+            }
+            Event::Flush(now) => match std::mem::take(self) {
+                Self::Queued { target, context } if context == now => Some(target),
+                _ => None,
+            },
+            Event::Cancel => { *self = Self::Idle; None }
+        }
+    }
+}
+
+static NAVIGATION: Slot<Navigation> = Slot::new();
+
+impl App {
+    fn navigation_current(&self) -> Option<String> {
+        if let Navigation::Queued { target, context } = self.kernel.slots.untracked(&NAVIGATION)
+            && *context == Context::of(self)
+        {
+            return Some(target.id.clone());
+        }
+        self.nav_current()
+    }
+
+    fn request_navigation(&mut self, id: String, reveal: bool, tx: &mut Tx) {
+        let event = Event::Select { target: Target { id, reveal }, context: Context::of(self), repeat: tx.key_repeat() };
+        if let Some(target) = self.kernel.slots.get_mut(&NAVIGATION).step(event) {
+            self.commit_navigation(target, false, tx);
+        } else {
+            // Rune drains queued keys, then runs this poll before presenting the same frame.
+            // No debounce timer: a fresh press still opens synchronously in its handler.
+            tx.request_poll();
+        }
+    }
+
+    fn commit_navigation(&mut self, target: Target, repeat: bool, tx: &mut Tx) {
+        self.nav_select_now(&target.id, repeat, tx);
+        if target.reveal {
+            // Numbered picks reveal; stepping does not (official tab-strip.tsx
+            // createSessionRowNavigation / inbox.tsx navigate(key, reveal)).
+            match self.nav_surface() {
+                NavSurface::Inbox => crate::view::inbox::reveal(self, &target.id, tx),
+                NavSurface::NewNavSessions => crate::shell::navigation::list::reveal(self, &target.id, tx),
+                _ => {}
+            }
+        }
+    }
+
+    /// Resolves a navigation UID (`Tab::uid` / `session_uid`) back to its `(server, session_id)`
+    /// across open tabs, visible pins, and active-server sessions (including non-sidecar `~hash` UIDs).
+    fn resolve_session_uid(&self, uid: &str) -> Option<(opencode_kit::servers::ServerKey, String)> {
+        if let Some(t) = self.tab(uid)
+            && !t.is_draft()
+        {
+            return Some((t.server.clone(), t.id.clone()));
+        }
+        if (self.settings.navigation_prototype() || self.settings.new_navigation_enabled())
+            && let Some(r) = crate::tabs::pins::visible_refs(self).into_iter().find(|r| r.uid() == uid)
+        {
+            return Some((r.server, r.session_id));
+        }
+        let here = crate::servers::runtime::active(self);
+        self.sessions
+            .iter()
+            .chain(self.inbox_archived())
+            .find(|s| tabs::session_uid_eq(here, &s.id, uid))
+            .map(|s| (here.clone(), s.id.clone()))
+    }
+
+    /// Shows `id` from the tab keys: its tab, pinned session, Recent/Customize row, or inbox row.
+    fn nav_select_now(&mut self, id: &str, repeat: bool, tx: &mut Tx) {
+        // Only a held-key repeat may skip an already server-synced destination. A restored
+        // route or disk preview is not loaded. Fresh selections still run open's focus,
+        // notifications::seen and jump::settle (official session/composer/focus.tsx).
+        if repeat && !self.settings_open() && self.opening.is_none()
+            && let Route::Session { server, id: active } = &*self.route
+            && server == crate::servers::runtime::active(self)
+            && tabs::session_uid_eq(server, active, id)
+            && self.transcripts.contains_key(active)
+            && self.pages.sync.live(active)
+            && !self.launch.cold_transcript.as_ref().is_some_and(|cold| cold.id == *active)
+        {
+            return;
+        }
+        if self.nav_surface() == NavSurface::Inbox {
+            if self.tab(id).is_some_and(Tab::is_draft) {
+                self.select_tab(id, tx);
+            } else {
+                self.open_inbox_session(id, tx);
+            }
+            return;
+        }
+        if self.tab(id).is_some() {
+            self.select_tab(id, tx);
+            return;
+        }
+        if let Some((server, sid)) = self.resolve_session_uid(id) {
+            crate::servers::runtime::switch(self, &server);
+            self.open(&sid, tx);
+            return;
+        }
+        self.select_tab(id, tx);
+    }
+
+    /// ⌘1–⌘9: the `n`th tab, or inbox row, from the top.
+    pub(crate) fn select_nth(&mut self, n: usize, tx: &mut Tx) {
+        if let Some(id) = self.nav_order().get(n).cloned() {
+            self.request_navigation(id, true, tx);
+        }
+    }
+
+    /// ⌃Tab, ⌥↑ and ⌥↓: the next tab or inbox row that way, wrapping (`adjacentTabKey`).
+    pub(crate) fn select_adjacent(&mut self, offset: i32, tx: &mut Tx) {
+        let order = self.nav_order();
+        let order: Vec<&str> = order.iter().map(String::as_str).collect();
+        let current = self.navigation_current();
+        if let Some(id) = shortcuts::adjacent(&order, current.as_deref(), offset, |_| true) {
+            self.request_navigation(id, false, tx);
+        }
+    }
+
+    /// ⌥⇧↑ and ⌥⇧↓, Previous and Next unread session: the nearest tab or inbox row that way
+    /// whose dot shows, a question or permission waiting on you or something new, wrapping; none
+    /// without an open tab (`session.previous.unseen`, tab-strip.tsx:578-591, `adjacentTabKey`).
+    pub(crate) fn select_unread(&mut self, offset: i32, tx: &mut Tx) {
+        let order = self.nav_order();
+        let Some(current) = self.navigation_current().filter(|c| order.contains(c)) else { return };
+        let order: Vec<&str> = order.iter().map(String::as_str).collect();
+        // In the inbox a row is unread while a result waits to be read: done or failed
+        // (`inbox.tsx` `createSessionRowNavigation`'s `unread`, opencode#66327). One that waits
+        // on a person stands in Needs attention and isn't stepped to.
+        let inbox_unread: Option<Vec<String>> = (self.nav_surface() == NavSurface::Inbox).then(|| {
+            let ui = self.kernel.slots.get(&crate::restore::RESTORE).inbox;
+            let unread = |e: &&crate::inbox_model::Entry<'_>| matches!(e.status, crate::inbox_model::InboxStatus::Done | crate::inbox_model::InboxStatus::Failed);
+            self.inbox_sections().rows(ui).into_iter().filter(unread).map(|e| e.key()).collect()
+        });
+        let dot = |k: &str| match &inbox_unread {
+            Some(unread) => unread.iter().any(|u| u == k),
+            None => {
+                let status = match self.tab(k) {
+                    Some(t) if !t.is_draft() => self.tab_status_of(t),
+                    Some(_) => None,
+                    None => self.resolve_session_uid(k).and_then(|(server, sid)| {
+                        if server == *crate::servers::runtime::active(self) {
+                            self.status_here(&sid)
+                        } else {
+                            self.checkout.snap(&server, &sid)
+                        }
+                    }),
+                };
+                matches!(status, Some(TabStatus::Attention | TabStatus::Unread | TabStatus::Failed))
+            }
+        };
+        if let Some(id) = shortcuts::adjacent(&order, Some(&current), offset, dot) {
+            self.request_navigation(id, false, tx);
+        }
+    }
+}
+
+pub(crate) fn flush(s: &mut App, tx: &mut Tx) -> bool {
+    if matches!(s.kernel.slots.untracked(&NAVIGATION), Navigation::Idle) { return false; }
+    let context = Context::of(s);
+    let Some(target) = s.kernel.slots.get_mut(&NAVIGATION).step(Event::Flush(context)) else { return false };
+    if !s.nav_order().contains(&target.id) { return false; }
+    s.commit_navigation(target, true, tx);
+    true
+}
+
+/// Finish navigation before the next unrelated key (typing must reach the chosen session).
+pub(crate) fn before_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !tx.key_repeat() || !shortcuts::is_navigation(ev, tx) { return flush(s, tx); }
+    false
+}
+
+/// A pointer or window-focus change takes over from a queued repeat.
+pub(crate) fn cancel(s: &mut App) {
+    if !matches!(s.kernel.slots.untracked(&NAVIGATION), Navigation::Idle) {
+        s.kernel.slots.get_mut(&NAVIGATION).step(Event::Cancel);
+    }
+}
+
+pub(crate) struct NavigationFeature;
+impl Feature<App> for NavigationFeature {
+    fn id(&self) -> &'static str { "feature.tab-navigation" }
+    fn register(&self, builder: &mut KernelBuilder<App>) {
+        builder.register_slot(&NAVIGATION);
+        builder.schedule(crate::tick::stage::INGEST_HYDRATE, "tabs.navigation", |s, _, tx| flush(s, tx));
+    }
+}

@@ -65,6 +65,7 @@ impl FindHost for App {
     }
 
     fn composer_focused_mut(&mut self) -> &mut bool {
+        crate::panels::blur_side_focus(self);
         &mut self.composer.focused
     }
 

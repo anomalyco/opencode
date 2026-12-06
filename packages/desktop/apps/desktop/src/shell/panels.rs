@@ -1,5 +1,8 @@
 //! Desktop host adapter for `opencode-feature-panels` (`features/panels`).
 
+mod focus;
+pub(crate) use focus::{blur_side_focus, sync_main_focus};
+
 pub use opencode_feature_panels::*;
 
 use std::collections::hash_map::DefaultHasher;
@@ -476,8 +479,8 @@ impl App {
         }
     }
 
-    pub fn toggle_bottom_region(&mut self) {
-        toggle_bottom_region(self);
+    pub fn toggle_bottom_region(&mut self, tx: &mut Tx) {
+        toggle_bottom_region(self, tx);
     }
 
     pub fn open_side_tab_for_session(
@@ -771,26 +774,7 @@ impl Feature<App> for PanelsFeature {
             .bind_id(Bind::SideToggle.id())
             .when(App::in_root_session),
         );
-        // A shortcut from the composer that moved the keyboard into the side region (its command
-        // may run a frame later) leaves the selected tab's label muted (`FocusMode::Quiet`).
-        // Known: `egg.poll` (in `INGEST_LOCAL`) and `notifications.poll` can focus the composer;
-        // precaution: `speech.poll` adjusts focus before composer focus sync.
-        builder
-            .schedule(crate::tick::stage::INGEST_DISPATCH, "panels.sync_composer", |s, _, _| {
-                let composing = s.composer.focused;
-                let side = s.kernel.slots.get(&SIDE);
-                let in_terminal = !composing
-                    && side.focus.is_armed()
-                    && side.focus.is_focused()
-                    && s.terminal_focus().is_some();
-                let sync = SideFocusEvent::SyncComposer { composing, in_terminal };
-                // Written only when it changes: a write to the side state rebuilds every region reading it.
-                if s.kernel.slots.get(&SIDE).focus.would_change(sync) {
-                    s.kernel.slots.get_mut(&SIDE).focus.sync_composer(composing, in_terminal);
-                }
-                false
-            })
-            .after("speech.poll");
+        focus::register(builder);
         builder.schedule(crate::tick::stage::REACT_PANELS, "panels.poll", |s, _, tx| {
             s.poll_panels(tx)
         });

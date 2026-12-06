@@ -242,6 +242,13 @@ pub fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     dispatch(s, entry, tx)
 }
 
+pub(crate) fn is_navigation(ev: &KeyEvent, tx: &Tx) -> bool {
+    [Bind::SessionPrev, Bind::SessionNext, Bind::UnseenPrev, Bind::UnseenNext,
+        Bind::TabPrev, Bind::TabNext, Bind::Tab1, Bind::Tab2, Bind::Tab3, Bind::Tab4,
+        Bind::Tab5, Bind::Tab6, Bind::Tab7, Bind::Tab8, Bind::Tab9]
+        .iter().any(|bind| bind.matches_tx(ev, tx))
+}
+
 /// Runs `Phase::Global` window commands (`Bind::Sidebar`, `Bind::Home`), trying each matching entry
 /// in order so a disabled `Bind::Sidebar` on top tabs still lets `Bind::Home` match if overridden.
 pub(crate) fn run_global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {

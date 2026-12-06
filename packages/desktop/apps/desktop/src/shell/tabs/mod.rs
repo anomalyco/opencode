@@ -12,6 +12,7 @@ pub mod auto_groups;
 pub mod badges;
 pub mod groups;
 pub mod hints;
+pub(crate) mod navigation;
 pub mod navigation_switch;
 pub mod pins;
 pub mod recently_closed;

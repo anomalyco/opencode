@@ -85,7 +85,10 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page: El, with_header: bo
                     opencode_kit::model::SessionInfo { id: t.id.clone(), title: t.title.clone(), directory: t.directory.clone(), ..Default::default() }
                 });
                 let head = with_header.then(|| header(s, p, s.session(shown).or(saved.as_ref()), t));
-                let scroll = session_view::timeline::timeline(s, p, shown, t, lane, head);
+                let scroll = session_view::timeline::timeline(s, p, shown, t, lane, head)
+                    .on_focus_change(|s: &mut App, focused, _| {
+                        if focused { crate::panels::blur_side_focus(s); }
+                    });
                 session_view::jump::timeline_scroll(s, p, shown, scroll, has_pills)
             });
             // Previous and Next message read the prompt in view from where it lies (`message_nav`).

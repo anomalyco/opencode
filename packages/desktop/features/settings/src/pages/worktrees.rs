@@ -359,7 +359,7 @@ fn worktree_row<H: SettingsHost + 'static>(s: &H, p: &Pal, w: &Worktree, active:
         .min_w(0.0);
     let folder = if compact { folder.wrap_anywhere() } else { folder.truncate().help_when_truncated(w.dir.clone()).help_above() };
     let faint = |words: String| text(words).font(ACTIVE).color(p.faint);
-    let now_ms = s.now_ms();
+    let now_ms = s.now_minute_ms();
     let status = if compact {
         None
     } else if deleting {

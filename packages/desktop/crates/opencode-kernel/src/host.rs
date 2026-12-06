@@ -13,6 +13,12 @@ pub trait AppEnv {
         0
     }
 
+    /// Minute-granularity wall clock for relative labels. Reactive hosts override this with
+    /// a separately tracked clock so reading it does not subscribe a view to every frame.
+    fn now_minute_ms(&self) -> i64 {
+        self.now_ms().div_euclid(60_000) * 60_000
+    }
+
     fn zoom(&self) -> f32 {
         1.0
     }

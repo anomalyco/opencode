@@ -184,22 +184,23 @@ pub fn toggle_side_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
     let was_open = side_stored_open(host);
     let shared = host.shared_side_panel();
     if was_open {
+        let returning = host.side().focus.is_focused() && host.side().active_pane_focus != SessionPane::Bottom;
         // Closing gives focus back to the prompt when it was in the region (`panels.tsx`
         // `toggle`'s `giveBackFocus`), rather than to nothing.
         // The toggle in the region's strip belongs to the session: its focus goes to the header's
         // copy that takes its place (`panels.tsx`, opencode#65308).
         if tx.focused() == Some("side-toggle") {
             tx.focus_when_shown("side-toggle", tx.focus_visible());
-        } else if host.side().focus.is_focused() {
+        } else if returning {
             tx.return_focus("prompt", tx.focus_visible());
         }
         {
             let side = host.side_mut();
             set_side_open(side, shared, &sid, false);
-            side.focus.blur();
+            if returning { side.focus.blur(); }
             side.new_tab_focus = NewTabFocus::Idle;
         }
-        host.blur_panel_fields();
+        if returning { host.blur_panel_fields(); }
         return;
     }
 
@@ -263,7 +264,7 @@ pub fn sync_empty_side(host: &mut dyn PanelsHost) -> bool {
     true
 }
 
-pub fn toggle_bottom_region(host: &mut dyn PanelsHost) {
+pub fn toggle_bottom_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
     let side = host.side_mut();
     side.menu = SideMenu::Closed;
@@ -273,8 +274,12 @@ pub fn toggle_bottom_region(host: &mut dyn PanelsHost) {
         side.focus.focus();
         side.active_pane_focus = SessionPane::Bottom;
         side.close_guard.step(CloseTabGuardEvent::RegionOpened);
-    } else {
+        host.set_composer_focused(false);
+        tx.focus_when_shown("bottom-panel", tx.focus_visible());
+    } else if side.focus.is_focused() && side.active_pane_focus == SessionPane::Bottom {
         side.focus.blur();
+        host.blur_panel_fields();
+        tx.return_focus("prompt", tx.focus_visible());
     }
 }
 

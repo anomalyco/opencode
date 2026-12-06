@@ -19,6 +19,10 @@ impl AppEnv for App {
         *self.now_ms
     }
 
+    fn now_minute_ms(&self) -> i64 {
+        App::now_minute_ms(self)
+    }
+
     fn zoom(&self) -> f32 {
         *self.zoom
     }
@@ -137,6 +141,7 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::tips::TipsFeature);
     b.with_feature(&crate::new_worktree::WorkspaceToolsFeature);
     b.with_feature(&crate::tabs::groups::TabGroupsFeature);
+    b.with_feature(&crate::tabs::navigation::NavigationFeature);
     b.with_feature(&crate::tabs::sections::SidebarSectionsFeature);
     b.with_feature(&crate::tabs::snooze::SnoozeFeature);
     b.with_feature(&crate::tabs::strip_motion::StripMotionFeature);
