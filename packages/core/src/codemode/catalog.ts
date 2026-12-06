@@ -52,75 +52,92 @@ const CHARACTERS_PER_TOKEN = 4
 // Unpinned tools are found with `search` unless a caller passes a budget for inline listings.
 const INLINE_BUDGET = 0
 
+type SummaryCache = {
+  default?: Summary
+  byBudget?: Map<number, Summary>
+}
+
+// Inventories are immutable once constructed, so summaries are memoized per inventory and budget.
+const summaries = new WeakMap<Inventory, SummaryCache>()
+
 // Keep every namespace visible, then select full listings one per namespace per round, in path order, skipping
 // candidates that exceed the remaining inline budget until the budget is exhausted or no candidates remain.
 export function summarize(inventory: Inventory, options: Options = {}): Summary {
   const budget = options.budget ?? INLINE_BUDGET
+  const cached = summaries.get(inventory)
+  if (budget === INLINE_BUDGET && cached?.default !== undefined) return cached.default
+  if (budget !== INLINE_BUDGET) {
+    const hit = cached?.byBudget?.get(budget)
+    if (hit !== undefined) return hit
+  }
+
   const flattened = flatten(inventory.tools)
-  const namespaces = [...Map.groupBy(flattened.tools, (tool) => tool.path.split(".", 1)[0] ?? tool.path)]
-    .sort(([left], [right]) => {
-      if (left < right) return -1
-      if (left > right) return 1
-      return 0
-    })
+  const grouped = Map.groupBy(flattened.tools, (tool) => {
+    const dot = tool.path.indexOf(".")
+    return dot < 0 ? tool.path : tool.path.slice(0, dot)
+  })
+  const namespaces = [...grouped]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     .map(([name, namespaceEntries]) => {
       const description = flattened.namespaces.get(name)?.description
-      const sorted = namespaceEntries.toSorted((left, right) => {
-        if (left.path < right.path) return -1
-        if (left.path > right.path) return 1
-        return 0
-      })
+      const sorted = namespaceEntries.toSorted((left, right) =>
+        left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
+      )
+      const tools: Array<string> = []
+      const selectionOrder: Array<FlattenedEntry> = []
+      const selectedListings: Array<Listing> = []
+      for (const entry of sorted) {
+        tools.push(entry.path)
+        if (entry.tool.pinned) selectedListings.push(listing(entry))
+        else if (budget > 0) selectionOrder.push(entry)
+      }
       return {
         name,
         ...(description === undefined ? {} : { description }),
-        tools: sorted.map((entry) => entry.path),
-        selectionOrder: sorted.filter((entry) => !entry.tool.pinned),
-        selectedListings: sorted.filter((entry) => entry.tool.pinned).map(listing),
+        tools,
+        selectionOrder,
+        selectedListings,
         selectionIndex: 0,
       }
     })
 
-  const active = new Set(namespaces)
-  // TODO: Bound namespace discovery once large namespace inventories and descriptions can no longer stay inline.
-  let remaining =
-    budget -
-    namespaces.reduce(
-      (total, namespace) =>
-        total +
-        cost(
-          namespaceLine({
-            name: namespace.name,
-            ...(namespace.description === undefined ? {} : { description: namespace.description }),
-            tools: namespace.tools,
-            entries: [],
-          }),
-        ),
-      0,
-    ) -
-    namespaces
-      .flatMap((namespace) => namespace.selectedListings)
-      .reduce((total, listing) => total + cost(listing.line), 0)
-  while (remaining > 0 && active.size > 0) {
-    for (const namespace of active) {
-      if (remaining <= 0) break
-      const entry = namespace.selectionOrder[namespace.selectionIndex]
-      if (!entry) {
-        active.delete(namespace)
-        continue
+  if (budget > 0) {
+    const active = new Set(namespaces)
+    // TODO: Bound namespace discovery once large namespace inventories and descriptions can no longer stay inline.
+    let remaining = budget
+    for (const namespace of namespaces) {
+      remaining -= cost(
+        namespaceLine({
+          name: namespace.name,
+          ...(namespace.description === undefined ? {} : { description: namespace.description }),
+          tools: namespace.tools,
+          entries: [],
+        }),
+      )
+      for (const item of namespace.selectedListings) remaining -= cost(item.line)
+    }
+    while (remaining > 0 && active.size > 0) {
+      for (const namespace of active) {
+        if (remaining <= 0) break
+        const entry = namespace.selectionOrder[namespace.selectionIndex]
+        if (!entry) {
+          active.delete(namespace)
+          continue
+        }
+        namespace.selectionIndex += 1
+        if (namespace.selectionIndex === namespace.selectionOrder.length) active.delete(namespace)
+        const suffix = unpinnedSuffix(entry.tool.description)
+        if (cost(`  - ${suffix}`) > remaining) continue
+        const candidate = { path: entry.path, line: `  - ${entry.tool.signature}${suffix}` }
+        const candidateCost = cost(candidate.line)
+        if (candidateCost > remaining) continue
+        namespace.selectedListings.push(candidate)
+        remaining -= candidateCost
       }
-      namespace.selectionIndex += 1
-      if (namespace.selectionIndex === namespace.selectionOrder.length) active.delete(namespace)
-      const suffix = unpinnedSuffix(entry.tool.description)
-      if (cost(`  - ${suffix}`) > remaining) continue
-      const candidate = { path: entry.path, line: `  - ${entry.tool.signature}${suffix}` }
-      const candidateCost = cost(candidate.line)
-      if (candidateCost > remaining) continue
-      namespace.selectedListings.push(candidate)
-      remaining -= candidateCost
     }
   }
 
-  return {
+  const summary: Summary = {
     total: flattened.tools.length,
     namespaces: namespaces.map((namespace) => ({
       name: namespace.name,
@@ -129,6 +146,11 @@ export function summarize(inventory: Inventory, options: Options = {}): Summary 
       entries: namespace.selectedListings,
     })),
   }
+  const slot = cached ?? {}
+  if (cached === undefined) summaries.set(inventory, slot)
+  if (budget === INLINE_BUDGET) slot.default = summary
+  else (slot.byBudget ??= new Map()).set(budget, summary)
+  return summary
 }
 
 /** Looks up any tool's listing as the catalog would show it. */
@@ -156,20 +178,23 @@ function unpinnedSuffix(description: string) {
   return text.length === 0 ? "" : ` // ${text}`
 }
 
-function flatten(entries: ReadonlyArray<Tool | Namespace>, path: ReadonlyArray<string> = []) {
-  const tools: Array<{ readonly path: string; readonly tool: Tool }> = []
+type FlattenedEntry = { readonly path: string; readonly tool: Tool }
+
+function flatten(entries: ReadonlyArray<Tool | Namespace>) {
+  const tools: Array<FlattenedEntry> = []
   const namespaces = new Map<string, Namespace>()
-  for (const entry of entries) {
-    if (entry.type === "tool") {
-      tools.push({ path: [...path, entry.name].join("."), tool: entry })
-      continue
+  const visit = (items: ReadonlyArray<Tool | Namespace>, prefix: string) => {
+    for (const entry of items) {
+      const full = prefix === "" ? entry.name : `${prefix}.${entry.name}`
+      if (entry.type === "tool") {
+        tools.push({ path: full, tool: entry })
+        continue
+      }
+      namespaces.set(full, entry)
+      visit(entry.tools, full)
     }
-    const next = [...path, entry.name]
-    namespaces.set(next.join("."), entry)
-    const nested = flatten(entry.tools, next)
-    tools.push(...nested.tools)
-    for (const [name, namespace] of nested.namespaces) namespaces.set(name, namespace)
   }
+  visit(entries, "")
   return { tools, namespaces }
 }
 
