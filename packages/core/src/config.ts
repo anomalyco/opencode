@@ -35,6 +35,14 @@ export function latest<K extends keyof Info>(entries: readonly Entry[], key: K):
     ?.info[key]
 }
 
+/** Built-in ignore globs plus every config document's watcher.ignore. */
+export function watcherIgnore(entries: readonly Entry[]): readonly string[] {
+  const configured = entries.flatMap((entry) =>
+    entry.type === "document" ? (entry.info.watcher?.ignore ?? []) : [],
+  )
+  return [...new Set([...FSUtil.ignoreGlobs, ...configured])].toSorted()
+}
+
 /** Parses an inline JSON/JSONC config string into a Document without filesystem or Location services. */
 export function parseInline(text: string): Option.Option<Document> {
   const errors: ParseError[] = []
@@ -433,8 +441,11 @@ export const layer = (options?: Options) =>
       // Readiness rescans recover writes made before a watch attached.
       const requestReload = PubSub.publish(reloads, undefined).pipe(Effect.asVoid)
       const watched = yield* FiberMap.make<string>()
-      const reconcile = Effect.fn("Config.reconcileWatches")(function* (sources: ConfigDiscovery.Sources) {
-        const plan = ConfigWatch.plan(sources)
+      const reconcile = Effect.fn("Config.reconcileWatches")(function* (
+        sources: ConfigDiscovery.Sources,
+        entries: readonly Entry[],
+      ) {
+        const plan = ConfigWatch.plan(sources, watcherIgnore(entries))
         for (const key of Array.from(watched, ([key]) => key)) {
           if (!plan.has(key)) yield* FiberMap.remove(watched, key)
         }
@@ -465,7 +476,7 @@ export const layer = (options?: Options) =>
         const next = yield* load(yield* ConfigDiscovery.discover(options))
         isInput = next.isInput
         integrationResults = next.integrationResults
-        yield* reconcile(next.sources)
+        yield* reconcile(next.sources, next.configs)
         const compatibilityChanged =
           !isDeepStrictEqual(sources.claude, next.sources.claude) ||
           !isDeepStrictEqual(sources.agents, next.sources.agents)
@@ -530,7 +541,7 @@ export const layer = (options?: Options) =>
         Effect.forkScoped({ startImmediately: true }),
       )
       yield* syncWellknownPoll
-      yield* reloadLock.withPermit(reconcile(sources))
+      yield* reloadLock.withPermit(reconcile(sources, configs))
 
       const update = Effect.fn("Config.update")(
         function* (patch: Patch) {

@@ -291,6 +291,95 @@ describe("PluginSupervisor reload", () => {
     }),
   )
 
+  it.live("does not watch or reload ignored files in a configured plugin", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const root = path.join(directory.path, "external/greeter")
+      const entry = path.join(root, "index.ts")
+      const helper = path.join(root, "dist/plugin.ts")
+      yield* Effect.promise(async () => {
+        await Bun.write(entry, 'export { default } from "./dist/plugin"')
+        await Bun.write(helper, greeter("greet-v1"))
+        await Bun.write(
+          path.join(directory.path, ".opencode/opencode.json"),
+          JSON.stringify({ plugins: [root], watcher: { ignore: ["dist"] } }),
+        )
+      })
+      const watcher = yield* Watcher.Test
+      const locations = yield* LocationServiceMap.Service
+      yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        const commands = yield* Command.Service
+        yield* plugins.awaitActivation
+        expect(yield* commands.get("greet-v1")).toBeDefined()
+
+        yield* Effect.promise(async () => {
+          await Bun.write(helper, greeter("greet-v2"))
+          await fs.utimes(helper, new Date(), new Date())
+        })
+        yield* watcher.emit({ path: helper, type: "update" })
+        yield* Effect.sleep("250 millis")
+        expect(yield* commands.get("greet-v2")).toBeUndefined()
+        expect(yield* commands.get("greet-v1")).toBeDefined()
+        expect((yield* watcher.subscriptions()).some((item) => item.path === helper)).toBe(false)
+
+        // A change outside the ignore still reloads and picks up the ignored file.
+        yield* Effect.promise(() => Bun.write(entry, 'export { default } from "./dist/plugin"; // touched'))
+        yield* watcher.emit({ path: entry, type: "update" })
+        yield* commands.get("greet-v2").pipe(
+          Effect.flatMap((command) => (command ? Effect.void : Effect.fail("activation pending"))),
+          Effect.retry({ times: 200, schedule: Schedule.spaced("10 millis") }),
+        )
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+    }),
+  )
+
+  it.live("honors watcher.ignore for an in-root plugin directory", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const entry = path.join(directory.path, ".opencode/plugins/greeter.ts")
+      const helper = path.join(directory.path, ".opencode/plugins/generated/plugin.ts")
+      yield* Effect.promise(async () => {
+        await Bun.write(entry, 'export { default } from "./generated/plugin"')
+        await Bun.write(helper, greeter("greet-v1"))
+        await Bun.write(
+          path.join(directory.path, ".opencode/opencode.json"),
+          JSON.stringify({ watcher: { ignore: ["plugins/generated"] } }),
+        )
+      })
+      const watcher = yield* Watcher.Test
+      const locations = yield* LocationServiceMap.Service
+      yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        const commands = yield* Command.Service
+        yield* plugins.awaitActivation
+        expect(yield* commands.get("greet-v1")).toBeDefined()
+
+        yield* Effect.promise(async () => {
+          await Bun.write(helper, greeter("greet-v2"))
+          await fs.utimes(helper, new Date(), new Date())
+        })
+        yield* watcher.emit({ path: helper, type: "update" })
+        yield* Effect.sleep("250 millis")
+        expect(yield* commands.get("greet-v2")).toBeUndefined()
+        expect((yield* watcher.subscriptions()).some((item) => item.path === helper)).toBe(false)
+
+        yield* Effect.promise(() => Bun.write(entry, 'export { default } from "./generated/plugin"; // touched'))
+        yield* watcher.emit({ path: entry, type: "update" })
+        yield* commands.get("greet-v2").pipe(
+          Effect.flatMap((command) => (command ? Effect.void : Effect.fail("activation pending"))),
+          Effect.retry({ times: 200, schedule: Schedule.spaced("10 millis") }),
+        )
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+    }),
+  )
+
   it.effect("serializes the periodic refresh behind an in-flight reload", () =>
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()
