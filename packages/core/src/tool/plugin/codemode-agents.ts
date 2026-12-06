@@ -28,7 +28,7 @@ import { resolveModelRef } from "./subagent.js"
 import skillContent from "./codemode-agents.md" with { type: "text" }
 
 /** The tool an agent() child with a schema returns its result through. Only those children see it. */
-export const OUTPUT_TOOL = CodeModeAgents.OUTPUT_TOOL
+const OUTPUT_TOOL = CodeModeAgents.OUTPUT_TOOL
 
 const DEFAULT_AGENT = "general"
 const LLM_ATTEMPTS = 3
@@ -43,7 +43,7 @@ const schemaMissError = (sessionID: SessionSchema.ID) =>
 const assistantCallError = (sessionID: SessionSchema.ID, error: { readonly message: string; readonly type: string }) =>
   new CodeModeAgents.CallError({ message: `${error.message} (session ${sessionID})`, limit: isLimit(error.type) })
 
-export const SkillDescription =
+const SkillDescription =
   "Read before writing a Code Mode script that calls agent(), agent.start() or llm(): the full API, schemas, and patterns for fanning work out, verifying it and combining the results."
 
 export const Plugin = {
