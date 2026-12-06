@@ -95,22 +95,11 @@ impl ProjectsState {
         Tracked::version(&self.state)
     }
 
-    /// Untracked hash of the fields read by [`home::sync`] (`used`, `organize_order`,
-    /// `organize_expanded`), so Home's sync stamp does not churn when per-server swaps restore
-    /// identical values.
+    /// Untracked hash of the fields read by [`home::sync`] (`used`), so Home's sync stamp does
+    /// not churn when per-server swaps restore identical values.
     pub fn home_sync_stamp(&self) -> u64 {
         let mut h = DefaultHasher::new();
-        let st = Tracked::untracked(&self.state);
         Tracked::untracked(&self.used).hash(&mut h);
-        st.organize_order.hash(&mut h);
-        st.organize_expanded.len().hash(&mut h);
-        let mut expanded_xor = 0u64;
-        for k in &st.organize_expanded {
-            let mut eh = DefaultHasher::new();
-            k.hash(&mut eh);
-            expanded_xor ^= eh.finish();
-        }
-        expanded_xor.hash(&mut h);
         h.finish()
     }
 
@@ -244,13 +233,21 @@ pub fn touch_project(host: &mut dyn ProjectsHost, id: &str) {
         return;
     }
     let now = host.now_ms();
-    if let Some(p) = host.projects_mut().iter_mut().find(|p| p.id == id) {
-        p.active = p.active.max(now);
+    if let Some(idx) = host.projects().iter().position(|p| p.id == id)
+        && host.projects()[idx].active < now
+    {
+        host.projects_mut()[idx].active = now;
     }
-    let used = &mut *host.project_state_mut().used;
-    used.retain(|x| x != id);
-    used.insert(0, id.to_owned());
-    save_used_projects(host);
+    let already_first = {
+        let used = Tracked::untracked(&host.project_state().used);
+        used.first().map(String::as_str) == Some(id) && !used[1..].iter().any(|x| x == id)
+    };
+    if !already_first {
+        let used = &mut *host.project_state_mut().used;
+        used.retain(|x| x != id);
+        used.insert(0, id.to_owned());
+        save_used_projects(host);
+    }
 }
 
 /// Persists `project_state.used` to `opencode.global.dat` (`server.usedProjectIDs`) when live and
@@ -305,17 +302,6 @@ pub fn used_projects(host: &dyn ProjectsHost) -> Vec<&Project> {
 pub fn last_used_project(host: &dyn ProjectsHost) -> Option<&Project> {
     let projects = host.projects();
     host.project_state().used.iter().find_map(|id| projects.iter().find(|p| &p.id == id))
-}
-
-/// The used projects: those in the retired Projects sidebar's saved order first, then the
-/// others, most recently active first.
-pub fn organized_projects(host: &dyn ProjectsHost) -> Vec<&Project> {
-    let used = used_projects(host);
-    let active = host.active_server();
-    let order = host.project_state().organize_order.get(active.as_str()).map_or(&[][..], Vec::as_slice);
-    let mut list: Vec<&Project> = order.iter().filter_map(|id| used.iter().find(|p| &p.id == id).copied()).collect();
-    list.extend(used.iter().filter(|p| !order.contains(&p.id)).copied());
-    list
 }
 
 /// Server projects this client hasn't added or has hidden from its used list.
@@ -467,6 +453,7 @@ pub fn open_project_dir(host: &mut dyn ProjectsHost, raw_dir: &str, start_sessio
     tx.instant();
     let id = ensure_local_project(host, &dir, None);
     touch_project(host, &id);
+    home::note_project_opened(host, tx);
     host.sort_projects();
     if start_session {
         let ses = make_fixture_session(host, &id, &dir);
@@ -504,6 +491,7 @@ pub fn apply_project_opened(
         host.set_draft_dir(dir.clone());
     }
     touch_project(host, &project_id);
+    home::note_project_opened(host, tx);
     let server_label = host
         .live_server()
         .map(|s| s.base.trim_start_matches("http://").to_owned())

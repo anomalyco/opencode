@@ -234,6 +234,11 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     fn server_sources_hydrated(&self) -> bool {
         true
     }
+    /// Stamp of server topology, health, and connection inputs read by [`crate::home::sync`]
+    /// (constant across session switches and streaming) so off-Home callers stay current.
+    fn home_topology_stamp(&self) -> u64 {
+        0
+    }
     /// Stamp of every host input [`crate::home::poll`] reads when syncing Home's server list
     /// (server registry, runtime listing, health, locale, active/parked projects, sessions,
     /// recent activity, launch connection phases, and worktrees).
