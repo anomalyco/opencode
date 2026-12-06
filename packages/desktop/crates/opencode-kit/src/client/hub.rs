@@ -170,12 +170,102 @@ fn try_coalesce_delta(prev: &mut Incoming, next: &Incoming) -> bool {
     false
 }
 
+/// Idle grace period before `opencode-events-fan` drains its thread-local allocator heap.
+#[cfg(not(target_arch = "wasm32"))]
+const FAN_IDLE_COLLECT_DELAY: Duration = Duration::from_secs(2);
+/// Minimum interval between consecutive `rune::task::idle()` runs on `opencode-events-fan`.
+#[cfg(not(target_arch = "wasm32"))]
+const FAN_IDLE_COLLECT_MIN_GAP: Duration = Duration::from_secs(30);
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FanIdle {
+    Clean { last: Option<Instant> },
+    Dirty { last: Option<Instant> },
+    Cooling { last: Option<Instant>, deadline: Instant },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum FanIdleEvent {
+    Work,
+    Empty { now: Instant, timed_out: bool },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum FanIdleStep {
+    Wait(Duration),
+    Collect,
+    Park,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn step_fan_idle(state: &mut FanIdle, event: FanIdleEvent) -> FanIdleStep {
+    match (*state, event) {
+        (
+            FanIdle::Clean { last } | FanIdle::Dirty { last } | FanIdle::Cooling { last, .. },
+            FanIdleEvent::Work,
+        ) => {
+            *state = FanIdle::Dirty { last };
+            FanIdleStep::Park
+        }
+        (FanIdle::Dirty { last }, FanIdleEvent::Empty { now, .. }) => {
+            let quiet = now + FAN_IDLE_COLLECT_DELAY;
+            let deadline = last.map_or(quiet, |prev| (prev + FAN_IDLE_COLLECT_MIN_GAP).max(quiet));
+            *state = FanIdle::Cooling { last, deadline };
+            FanIdleStep::Wait(deadline.saturating_duration_since(now))
+        }
+        (FanIdle::Cooling { .. }, FanIdleEvent::Empty { now, timed_out: true }) => {
+            *state = FanIdle::Clean { last: Some(now) };
+            FanIdleStep::Collect
+        }
+        (FanIdle::Cooling { deadline, .. }, FanIdleEvent::Empty { now, timed_out: false }) => {
+            match deadline.checked_duration_since(now) {
+                Some(rem) if !rem.is_zero() => FanIdleStep::Wait(rem),
+                _ => {
+                    *state = FanIdle::Clean { last: Some(now) };
+                    FanIdleStep::Collect
+                }
+            }
+        }
+        (FanIdle::Clean { .. }, FanIdleEvent::Empty { .. }) => FanIdleStep::Park,
+    }
+}
+
 /// Every stream message to every subscriber still listening, each woken once per batch, until
 /// the hub closes; then the stream thread's next send fails and it ends too.
 #[cfg(not(target_arch = "wasm32"))]
 fn fan_out(inbox: &Receiver<Incoming>, fan: &Mutex<Fan>) {
+    use std::sync::mpsc::RecvTimeoutError;
     let epoch = *EPOCH.get_or_init(Instant::now);
-    while let Ok(first) = inbox.recv() {
+    let mut idle = FanIdle::Clean { last: None };
+    let mut timed_out = false;
+    loop {
+        let first = match step_fan_idle(&mut idle, FanIdleEvent::Empty { now: rune::time::now(), timed_out }) {
+            FanIdleStep::Collect => {
+                timed_out = false;
+                rune::task::idle();
+                continue;
+            }
+            FanIdleStep::Wait(rem) => match inbox.recv_timeout(rem) {
+                Ok(m) => {
+                    timed_out = false;
+                    m
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    timed_out = true;
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+            },
+            FanIdleStep::Park => match inbox.recv() {
+                Ok(m) => {
+                    timed_out = false;
+                    m
+                }
+                Err(_) => return,
+            },
+        };
+        let _ = step_fan_idle(&mut idle, FanIdleEvent::Work);
         let heard = epoch.elapsed().as_micros() as u64;
         let mut batch: Vec<Incoming> = Vec::new();
         for mut m in std::iter::once(first).chain(inbox.try_iter()) {

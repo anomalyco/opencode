@@ -115,9 +115,10 @@ pub static TSCONFIG: &str = \"\";
 }
 
 /// The built-in Psychoscript JS plugins (every `plugins/<id>/` with a `plugin.toml`), embedded
-/// file by file as `js_builtins.rs`: the fallback when no folder on disk has them. Every script
-/// module is also precompiled to portable `.psbc` bytecode here so launch decodes bytecode
-/// directly instead of lexing, parsing, and compiling JS on startup.
+/// as `js_builtins.rs`. Every script module is precompiled to portable `.psbc` bytecode here so
+/// launch decodes bytecode directly; its raw JS/TS source text is omitted from `.rdata` once
+/// compiled (while `HASHES`, `CONTRIBUTIONS`, `SIGNALS`, `CODE_LANGUAGES`, `plugin.toml`,
+/// `icons/*.svg`, and `catalog-*.bin` are preserved).
 fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
     use std::fmt::Write as _;
     let root = manifest_dir.join("../../plugins");
@@ -177,7 +178,11 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
         let scripts: Vec<(String, String)> = files
             .iter()
             .filter(|(rel, _)| is_script(rel))
-            .filter_map(|(rel, path)| Some((rel.clone(), std::fs::read_to_string(path).ok()?)))
+            .map(|(rel, path)| {
+                let src = std::fs::read_to_string(path)
+                    .unwrap_or_else(|e| panic!("read built-in plugin script {id}/{rel}: {e}"));
+                (rel.clone(), src)
+            })
             .collect();
         let js_sources: Vec<&str> = scripts.iter().map(|(_, src)| src.as_str()).collect();
         let mut kinds: Vec<String> = js_sources
@@ -225,9 +230,16 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
     }
 
     for (bundle, psbc_files) in bundles.iter().zip(psbc_by_plugin) {
+        let compiled_paths: std::collections::HashSet<&str> =
+            psbc_files.iter().map(|(rel, _)| *rel).collect();
         writeln!(code, "    ({:?}, &[", bundle.id).ok();
         for (rel, path) in &bundle.files {
             println!("cargo:rerun-if-changed={}", path.display());
+            // Omit raw JS/TS source text once precompiled to `.psbc` so embedded builds do not
+            // carry duplicate source strings alongside bytecode in `.rdata`.
+            if compiled_paths.contains(rel.as_str()) {
+                continue;
+            }
             let name = format!("FILE_{}", consts.lines().count());
             writeln!(consts, "const {name}: &str = include_str!({:?});", path.display().to_string()).ok();
             writeln!(code, "        ({rel:?}, {name}),").ok();

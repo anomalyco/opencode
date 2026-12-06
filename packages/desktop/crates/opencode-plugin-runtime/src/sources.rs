@@ -50,7 +50,9 @@ pub type BuiltinEntry<'a> = (
 pub enum Origin {
     /// A folder, with its files as they were read: what runs, and what a trust OK was for.
     Dir { dir: PathBuf, files: Arc<[(String, String)]> },
-    /// Its files (no `locales/`), build-time precompiled `.psbc` bytecode, and its catalogs' table.
+    /// Non-script metadata/asset files (`plugin.toml`, `icons/*.svg`; `locales/` are packed into
+    /// `catalogs` and precompiled scripts live exclusively in `psbc`), build-time precompiled
+    /// `.psbc` bytecode, and its catalogs' table.
     Embedded {
         files: &'static [(&'static str, &'static str)],
         psbc: &'static [(&'static str, &'static [u8])],
@@ -216,11 +218,16 @@ impl Origin {
         folder: &str,
         entry: &str,
     ) -> rune_psychoscript::Sources {
-        let mut sources = script_sources(files, folder, entry);
-        if let Origin::Embedded { psbc, .. } = self {
-            attach_psbc(&mut sources, psbc);
-        }
-        sources
+        let psbc = match self {
+            Origin::Embedded { psbc, .. } => *psbc,
+            Origin::Dir { .. } => &[],
+        };
+        script_sources_with_psbc(
+            files.iter().map(|(p, s)| (p.as_str(), s.as_str())),
+            psbc,
+            folder,
+            entry,
+        )
     }
 
     /// Assembles [`rune_psychoscript::Sources`] directly from this origin's files without
@@ -228,9 +235,7 @@ impl Origin {
     pub fn own_scripts(&self, folder: &str, entry: &str) -> rune_psychoscript::Sources {
         match self {
             Origin::Embedded { files, psbc, .. } => {
-                let mut sources = script_sources_iter(files.iter().copied(), folder, entry);
-                attach_psbc(&mut sources, psbc);
-                sources
+                script_sources_with_psbc(files.iter().copied(), psbc, folder, entry)
             }
             Origin::Dir { files, .. } => script_sources(files, folder, entry),
         }
@@ -280,10 +285,16 @@ impl Origin {
         }
     }
 
-    /// The SHA-256 of every file in this origin without cloning its file list.
+    /// The SHA-256 of every file (and embedded `.psbc` bytecode) in this origin without cloning
+    /// its file list.
     pub fn content_hash(&self) -> String {
         match self {
-            Origin::Embedded { files, .. } => content_hash_iter(files.iter().copied()),
+            Origin::Embedded { files, psbc, .. } => content_hash_bytes_iter(
+                files
+                    .iter()
+                    .map(|&(p, s)| (p, s.as_bytes()))
+                    .chain(psbc.iter().copied()),
+            ),
             Origin::Dir { files, .. } => content_hash(files),
         }
     }
@@ -389,11 +400,21 @@ pub fn script_sources(
     folder: &str,
     entry: &str,
 ) -> rune_psychoscript::Sources {
-    script_sources_iter(files.iter().map(|(p, s)| (p.as_str(), s.as_str())), folder, entry)
+    script_sources_with_psbc(
+        files.iter().map(|(p, s)| (p.as_str(), s.as_str())),
+        &[],
+        folder,
+        entry,
+    )
 }
 
-fn script_sources_iter<'a>(
+/// Assembles [`rune_psychoscript::Sources`] from raw source/JSON `files` plus zero-copy
+/// build-time precompiled `.psbc` bytecode. Embedded built-ins omit duplicate raw script text
+/// once compiled, so default entry detection and script filtering inspect both `files` and
+/// `psbc` and attach matching `.psbc` modules directly.
+fn script_sources_with_psbc<'a>(
     files: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    psbc: &'static [(&'static str, &'static [u8])],
     folder: &str,
     entry: &str,
 ) -> rune_psychoscript::Sources {
@@ -403,7 +424,9 @@ fn script_sources_iter<'a>(
         rune_psychoscript::ENTRY_TSX,
         rune_psychoscript::ENTRY_JSX,
     ];
-    let has = |p: &str| files.clone().any(|(path, _)| path == p);
+    let has = |p: &str| {
+        files.clone().any(|(path, _)| path == p) || psbc.iter().any(|(path, _)| *path == p)
+    };
     let entry = if entry.is_empty() || (entry == rune_psychoscript::ENTRY && !has(entry)) {
         DEFAULT_ENTRIES
             .iter()
@@ -415,43 +438,37 @@ fn script_sources_iter<'a>(
     };
     let entry_is_ts =
         entry.ends_with(".tsx") || (entry.ends_with(".ts") && !entry.ends_with(".d.ts"));
-    files
-        .filter(|(p, _)| {
-            if entry_is_ts {
-                is_script(p) || p.ends_with(".json")
-            } else {
-                p.ends_with(".js") || p.ends_with(".jsx") || p.ends_with(".json")
-            }
-        })
+    let keep_script = |p: &str| {
+        if entry_is_ts {
+            is_script(p)
+        } else {
+            p.ends_with(".js") || p.ends_with(".jsx")
+        }
+    };
+    let mut sources = files
+        .filter(|(p, _)| keep_script(p) || p.ends_with(".json"))
         .fold(rune_psychoscript::Sources::new(), |s, (p, text)| s.with(p, text))
         .folder(folder)
-        .entry(entry)
-}
-
-/// Attaches build-time precompiled `.psbc` bytecode (zero-copy `&'static [u8]`) for every
-/// module already present in `sources`.
-fn attach_psbc(
-    sources: &mut rune_psychoscript::Sources,
-    psbc: &'static [(&'static str, &'static [u8])],
-) {
+        .entry(entry);
     for &(path, bytes) in psbc {
-        if sources.get(path).is_some() {
+        if keep_script(path) {
             sources.insert_psbc(path, bytes);
         }
     }
+    sources
 }
 
 /// The SHA-256 of every file the plugin runs from: what trusting it means.
 pub fn content_hash(files: &[(String, String)]) -> String {
-    content_hash_iter(files.iter().map(|(p, s)| (p.as_str(), s.as_str())))
+    content_hash_bytes_iter(files.iter().map(|(p, s)| (p.as_str(), s.as_bytes())))
 }
 
-fn content_hash_iter<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+fn content_hash_bytes_iter<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> String {
     let mut h = Sha256::new();
-    for (path, text) in files {
+    for (path, bytes) in files {
         h.update(path.as_bytes());
         h.update([0]);
-        h.update(text.as_bytes());
+        h.update(bytes);
         h.update([0]);
     }
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()

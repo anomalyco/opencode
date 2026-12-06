@@ -412,6 +412,7 @@ impl Worker {
                         Err(e) => Event::CheckFailed(a, e),
                     };
                     self.send(Message::Event(event));
+                    rune::task::idle();
                 }
                 Ok(Job::Stage(a)) => {
                     let event = match platform.stage(&|done, total| self.downloaded(done, total)) {
@@ -422,6 +423,7 @@ impl Worker {
                         },
                     };
                     self.send(Message::Event(event));
+                    rune::task::idle();
                 }
                 Ok(Job::Install(a)) => {
                     let event = match platform.install() {

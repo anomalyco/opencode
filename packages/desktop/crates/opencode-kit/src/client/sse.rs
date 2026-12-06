@@ -9,6 +9,57 @@
 use std::io::{BufRead, BufReader, Read};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
+
+/// Explicit state machine throttling idle thread-heap collection on the `opencode-events` stream
+/// reader: active delta streams (including oversized line shrinks) only mark the heap dirty, while
+/// quiet intervals (such as the server's 15 s `server.heartbeat`) and post-drop stream teardown
+/// drain retained pages.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StreamHeap {
+    Clean,
+    Dirty { last_event: Instant },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum StreamHeapEvent {
+    Activity(Instant),
+    Quiet(Instant),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn step_stream_heap(state: &mut StreamHeap, event: StreamHeapEvent) -> bool {
+    const IDLE_COLLECT_DELAY: Duration = Duration::from_secs(2);
+    match (*state, event) {
+        (_, StreamHeapEvent::Activity(now)) => {
+            *state = StreamHeap::Dirty { last_event: now };
+            false
+        }
+        (StreamHeap::Dirty { last_event }, StreamHeapEvent::Quiet(now))
+            if now.duration_since(last_event) >= IDLE_COLLECT_DELAY =>
+        {
+            *state = StreamHeap::Clean;
+            true
+        }
+        (StreamHeap::Clean | StreamHeap::Dirty { .. }, StreamHeapEvent::Quiet(_)) => false,
+    }
+}
+
+/// Drains `opencode-events`'s thread heap when the stream exits, declared before `resp`, `reader`,
+/// `line`, and `accumulator` so those buffers drop before `rune::task::idle()` runs.
+#[cfg(not(target_arch = "wasm32"))]
+struct StreamHeapGuard(std::cell::Cell<bool>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for StreamHeapGuard {
+    fn drop(&mut self) {
+        if self.0.get() {
+            rune::task::idle();
+        }
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 use rune::time::Instant;
@@ -250,6 +301,7 @@ impl Server {
         if let Some(a) = &self.auth {
             req = req.header("Authorization", a);
         }
+        let heap_guard = StreamHeapGuard(std::cell::Cell::new(false));
         let mut resp = req.call().map_err(|e| down(transport(e)))?;
         let content_type = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
         if resp.status().as_u16() != 200 {
@@ -264,6 +316,7 @@ impl Server {
         let mut reader = BufReader::new(resp.into_body().into_reader());
         let mut line = String::new();
         let mut accumulator = FrameAccumulator::new();
+        let mut heap = StreamHeap::Clean;
         let limit = FRAME_LIMIT as u64;
         loop {
             if !stream.live(epoch) {
@@ -277,6 +330,8 @@ impl Server {
             line.clear();
             if shrink {
                 line.shrink_to(64 * 1024);
+                let _ = step_stream_heap(&mut heap, StreamHeapEvent::Activity(Instant::now()));
+                heap_guard.0.set(true);
             }
             let read = match (&mut reader).take(limit + 1).read_line(&mut line) {
                 Ok(n) => n,
@@ -298,18 +353,33 @@ impl Server {
                 break;
             }
             if read as u64 > limit {
+                heap_guard.0.set(true);
                 return Err(down(WireKind::TooLarge { limit, length: None }));
             }
             stream.heard();
             let event = match accumulator.step(line.trim_end_matches(['\r', '\n'])) {
                 FrameOutcome::None => {
-                    if !matches!(state, StreamState::Open { .. }) && Instant::now() >= handshake_deadline {
+                    let now = Instant::now();
+                    if !matches!(state, StreamState::Open { .. }) && now >= handshake_deadline {
                         return Err(down(WireKind::TimedOut));
+                    }
+                    if matches!(accumulator, FrameAccumulator::Idle)
+                        && step_stream_heap(&mut heap, StreamHeapEvent::Quiet(now))
+                    {
+                        heap_guard.0.set(false);
+                        rune::task::idle();
                     }
                     continue;
                 }
-                FrameOutcome::Event(event) => event,
-                FrameOutcome::Error(err) => return Err(err),
+                FrameOutcome::Event(event) => {
+                    let _ = step_stream_heap(&mut heap, StreamHeapEvent::Activity(Instant::now()));
+                    heap_guard.0.set(true);
+                    event
+                }
+                FrameOutcome::Error(err) => {
+                    heap_guard.0.set(true);
+                    return Err(err);
+                }
             };
             let connected = matches!(&event, Incoming::Event { ty, .. } if ty == "server.connected");
             let mut pending_frame = Some(event);

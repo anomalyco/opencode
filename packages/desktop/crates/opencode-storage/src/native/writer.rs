@@ -92,6 +92,58 @@ const CACHES_MS: u64 = 1000;
 /// Quiet delay before running background FTS5 indexing after a commit dirties a draft or copy;
 /// an active search query promotes `Cooling` to `Pending` immediately.
 const SEARCH_INDEX_DELAY: Duration = Duration::from_secs(5);
+/// Idle grace period before `opencode-storage` drains its thread-local allocator heap via
+/// `rune::task::idle()` so write/FTS bursts do not each trigger a process-wide purge.
+const IDLE_COLLECT_DELAY: Duration = Duration::from_secs(2);
+/// Minimum interval between consecutive `rune::task::idle()` runs on `opencode-storage`.
+const IDLE_COLLECT_MIN_GAP: Duration = Duration::from_secs(30);
+
+/// Explicit state machine tracking whether `opencode-storage` has done work since its last idle
+/// thread-heap collection (with a `30 s` minimum gap matching `rune::task::Tidy`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IdleHeap {
+    Clean { last: Option<Instant> },
+    Dirty { last: Option<Instant> },
+    Cooling { last: Option<Instant>, deadline: Instant },
+}
+
+enum IdleHeapEvent {
+    Work,
+    Idle { now: Instant },
+}
+
+enum IdleHeapStep {
+    None,
+    WaitUntil(Instant),
+    Collect,
+}
+
+fn step_idle_heap(state: &mut IdleHeap, event: IdleHeapEvent) -> IdleHeapStep {
+    match (*state, event) {
+        (
+            IdleHeap::Clean { last } | IdleHeap::Dirty { last } | IdleHeap::Cooling { last, .. },
+            IdleHeapEvent::Work,
+        ) => {
+            *state = IdleHeap::Dirty { last };
+            IdleHeapStep::None
+        }
+        (IdleHeap::Dirty { last }, IdleHeapEvent::Idle { now }) => {
+            let quiet = now + IDLE_COLLECT_DELAY;
+            let deadline = last.map_or(quiet, |prev| (prev + IDLE_COLLECT_MIN_GAP).max(quiet));
+            *state = IdleHeap::Cooling { last, deadline };
+            IdleHeapStep::WaitUntil(deadline)
+        }
+        (IdleHeap::Cooling { deadline, .. }, IdleHeapEvent::Idle { now }) => {
+            if now >= deadline {
+                *state = IdleHeap::Clean { last: Some(now) };
+                IdleHeapStep::Collect
+            } else {
+                IdleHeapStep::WaitUntil(deadline)
+            }
+        }
+        (IdleHeap::Clean { .. }, IdleHeapEvent::Idle { .. }) => IdleHeapStep::None,
+    }
+}
 
 /// A timer a machine armed: its attempt and when it's due.
 type Armed = Option<(Attempt, Instant)>;
@@ -206,6 +258,7 @@ impl Writer {
         let (gc, effects) = draft_gc::initial(&mut self.seq, (self.clock)(), STARTUP_COLLECT_DELAY_MS);
         self.gc = gc;
         self.gc_effects(effects);
+        let mut idle_heap = IdleHeap::Clean { last: None };
         loop {
             // Take what's queued, then say whether a buffer's timer will wake this thread: until
             // it does, coalesced writes are queued without a wake.
@@ -220,6 +273,7 @@ impl Writer {
                 if cmds.is_empty() {
                     break;
                 }
+                let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
                 let mut commit_due = false;
                 for cmd in cmds {
                     let (what, t) = (cmd_name(&cmd), Instant::now());
@@ -243,6 +297,7 @@ impl Writer {
                         if matches!(self.search, super::search::State::BeforeFrame) { None } else { q.queries.pop() }
                     };
                     if let Some(query) = query {
+                        let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
                         if matches!(self.search, super::search::State::Ready(super::search::Work::Cooling)) {
                             self.search.promote();
                             self.timers.insert("search", None);
@@ -259,11 +314,12 @@ impl Writer {
                             super::search::State::Unavailable(why) => query.unavailable(why.clone()),
                             super::search::State::BeforeFrame => unreachable!(),
                         }
-                        self.fire_due();
+                        let _ = self.fire_due();
                         continue;
                     }
                     if matches!(self.search, super::search::State::Ready(super::search::Work::Pending)) {
                         use super::search::index::Step;
+                        let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
                         // Derived data: unsynced like every commit here (`commit`).
                         self.conn.execute_batch(UNSYNCED).ok();
                         let stepped = super::search::index::step(&mut self.conn, &urgent, &mut self.search_cache);
@@ -274,7 +330,7 @@ impl Writer {
                                 if work_us + commit_us >= 250_000 {
                                     eprintln!("opencode-storage: indexing {key:?} for search took {work_us} us, its commit {commit_us} us");
                                 }
-                                self.fire_due();
+                                let _ = self.fire_due();
                                 continue;
                             }
                             Ok(Step::Yielded) => continue,
@@ -288,9 +344,20 @@ impl Writer {
                         // unavailable) without a timer, another keystroke or one wake per row.
                         if super::lock_queue(&queue).queries.indexing_finished() { continue; }
                     }
-                    match self.timers.values().filter_map(|t| t.map(|(_, due)| due)).min() {
-                        Some(due) => rx.recv_timeout(due.saturating_duration_since(Instant::now())),
-                        None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                    let now = Instant::now();
+                    let idle_due = match step_idle_heap(&mut idle_heap, IdleHeapEvent::Idle { now }) {
+                        IdleHeapStep::Collect => {
+                            rune::task::idle();
+                            None
+                        }
+                        IdleHeapStep::WaitUntil(due) => Some(due),
+                        IdleHeapStep::None => None,
+                    };
+                    let timer_due = self.timers.values().filter_map(|t| t.map(|(_, due)| due)).min();
+                    match (timer_due, idle_due) {
+                        (Some(a), Some(b)) => rx.recv_timeout(a.min(b).saturating_duration_since(Instant::now())),
+                        (Some(due), None) | (None, Some(due)) => rx.recv_timeout(due.saturating_duration_since(Instant::now())),
+                        (None, None) => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
                     }
                 }
             };
@@ -300,6 +367,9 @@ impl Writer {
                 q.commit_queued = false;
                 std::mem::take(&mut q.cmds)
             };
+            if !cmds.is_empty() {
+                let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
+            }
             let mut commit_due = false;
             for cmd in cmds {
                 commit_due |= self.handle(cmd);
@@ -310,12 +380,14 @@ impl Writer {
             match msg {
                 Ok(Msg::Wake) => {}
                 Ok(Msg::Flush { reason, started, reply }) => {
+                    let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
                     rune::marks::mark("writer.flush");
                     let report = self.flush(reason, started);
                     reply.send(report).ok();
                     rune::marks::mark("writer.flushed");
                 }
                 Ok(Msg::FirstFrame { done }) => {
+                    let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
                     let t = Instant::now();
                     self.first_frame(done);
                     slow("the work that waited for the first frame", t);
@@ -331,7 +403,9 @@ impl Writer {
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
-            self.fire_due();
+            if self.fire_due() {
+                let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
+            }
         }
     }
 
@@ -343,14 +417,16 @@ impl Writer {
             .fold(0, |m, (_, b)| m | b)
     }
 
-    fn fire_due(&mut self) {
+    fn fire_due(&mut self) -> bool {
         let now = Instant::now();
         let due: Vec<(&'static str, Attempt)> = self.timers.iter().filter_map(|(n, t)| t.filter(|(_, d)| *d <= now).map(|(a, _)| (*n, a))).collect();
+        let fired = !due.is_empty();
         for (name, attempt) in due {
             let t = Instant::now();
             self.fire(name, attempt);
             slow(name, t);
         }
+        fired
     }
 
     fn fire(&mut self, name: &'static str, attempt: Attempt) {
