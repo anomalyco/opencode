@@ -221,7 +221,7 @@ const description = (full: boolean, repl: boolean) =>
       : "Run JavaScript in a confined Code Mode runtime to script tool calls and HTTP requests and compose their results.",
     "Write plain JavaScript and send it exactly as written: no code fence, and no JSON or other wrapper around it.",
     repl
-      ? "Top-level declarations (`let`, `const`, `var`, `function`, `class`) persist across calls in this session and can be redeclared across calls with the same kind or between `const` and `let`; `inputs` are scoped to a single call."
+      ? "Top-level variables, functions, and classes persist across calls in this session and can be redeclared."
       : "Each call is a fresh program; nothing carries over from earlier calls.",
     full
       ? "`fetch` is available for HTTP requests, and Bun's file APIs (`Bun.file`, `Bun.write`, `Bun.Glob`) for files, in place of Node's `fs`. Imports and timers are unavailable: there is no `setTimeout` or sleep. All other external access goes through `tools`."
