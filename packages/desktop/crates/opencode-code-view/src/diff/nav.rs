@@ -95,7 +95,12 @@ impl DiffDocState {
     }
 
     pub fn scroll_to_file(&mut self, file: usize, tx: &mut Tx) {
-        let Some(&r) = self.file_rows.get(file) else { return };
+        if self.only.is_some_and(|o| o != file) {
+            return;
+        }
+        let Some(&r) = self.file_rows.get(file).filter(|&&r| (r as usize) < self.rows.len()) else {
+            return;
+        };
         tx.instant();
         self.reveal_at_top(r, tx);
         self.visible = file;

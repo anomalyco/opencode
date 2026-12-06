@@ -361,8 +361,8 @@ impl<S: 'static> Inner<S> {
                 }
             };
             let after = st.selection();
-            let path = st.files()[f].path().to_owned();
-            if let Some(notes) = &notes {
+            let path = notes.as_ref().and_then(|_| st.files().get(f).map(|file| file.path().to_owned()));
+            if let (Some(notes), Some(path)) = (&notes, path) {
                 hand_off(notes.as_ref(), s, &path, before, after, ended.then_some(unselect), tx);
             }
         })
@@ -411,7 +411,9 @@ impl<S: 'static> Inner<S> {
                 let before = st.selection();
                 st.click_code(f, at);
                 let after = st.selection();
-                let path = st.files()[f].path().to_owned();
+                let Some(path) = st.files().get(f).map(|file| file.path().to_owned()) else {
+                    return;
+                };
                 hand_off(notes.as_ref(), s, &path, before, after, Some(None), tx);
             });
         }

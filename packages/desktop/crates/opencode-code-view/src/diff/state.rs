@@ -446,6 +446,14 @@ impl DiffDocState {
         &self.files
     }
 
+    pub fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    pub fn keys_rev(&self) -> u64 {
+        self.keys_rev
+    }
+
     /// The rows' height one under another, unwrapped: a diff shown whole inside another scroll.
     /// A row laid out with comments under it counts as tall as it came out.
     pub fn rows_height(&self) -> f32 {
@@ -565,11 +573,13 @@ impl DiffDocState {
 
     pub(crate) fn set_visible_rows(&mut self, rows: Range<usize>) -> (Option<usize>, bool) {
         let before_sticky = self.sticky();
-        self.visible_rows = rows;
+        let len = self.rows.len();
+        self.visible_rows = rows.start.min(len)..rows.end.min(len);
         if let Some(n) = self.nav
             && self.visible_rows.contains(&(n as usize))
+            && let Some(&r) = self.rows.get(n as usize)
         {
-            self.visible = self.rows[n as usize].file();
+            self.visible = r.file();
         } else {
             self.nav = None;
             if let Some(&r) = self.rows.get(self.visible_rows.start) {
@@ -605,8 +615,11 @@ impl DiffDocState {
             return None;
         }
         let f = self.visible;
+        if self.collapsed(f) || self.only.is_some_and(|o| o != f) {
+            return None;
+        }
         let header = *self.file_rows.get(f)? as usize;
-        (self.visible_rows.start > header).then_some(f)
+        (self.visible_rows.start > header && self.visible_rows.start < self.rows.len()).then_some(f)
     }
 
     /// Row `r`'s height: as laid out, else its kind's (a wrapped line, or one with comments
@@ -746,7 +759,9 @@ impl DiffDocState {
                 }
             }
         }
+        let len = rows.len();
         self.rows = rows;
+        self.visible_rows = self.visible_rows.start.min(len)..self.visible_rows.end.min(len);
         self.refind();
     }
 

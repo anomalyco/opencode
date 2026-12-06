@@ -225,6 +225,8 @@ pub fn version(app: &App, id: u64) -> u64 {
     if let Some(e) = store.entries.get(&id) {
         (
             e.stamp,
+            e.diffs.keys_rev(),
+            e.diffs.rev(),
             e.diffs.mode() == DiffMode::Split,
             e.diffs.expand_mode() == ExpandMode::Expand,
             e.diffs.only(),
@@ -249,6 +251,8 @@ pub fn watched_stamp(app: &App) -> u64 {
         (
             *id,
             e.stamp,
+            e.diffs.keys_rev(),
+            e.diffs.rev(),
             e.diffs.mode() == DiffMode::Split,
             e.diffs.expand_mode() == ExpandMode::Expand,
             e.diffs.only(),

@@ -31,6 +31,10 @@ impl NarrowReview {
         self.open.iter().map(|(p, _)| p.clone()).collect()
     }
 
+    pub fn open_diffs(&self) -> &[(String, DiffDocState)] {
+        &self.open
+    }
+
     pub fn is_open(&self, path: &str) -> bool {
         self.open.iter().any(|(p, _)| p == path)
     }
