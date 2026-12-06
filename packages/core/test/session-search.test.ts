@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { DateTime, Effect, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { Agent } from "@opencode/core/agent"
@@ -143,6 +143,36 @@ const setup = Effect.gen(function* () {
 })
 
 describe("SessionSearch", () => {
+  it.effect("reads a full page of assistant parts in message order", () =>
+    Effect.gen(function* () {
+      const { search, addSession, addMessages, addParts } = yield* setup
+      yield* addSession({ id: "batch" })
+      const ids = Array.from({ length: 50 }, (_, i) => `batch_${i}`)
+      yield* addMessages(
+        "batch",
+        ids.map((id) => assistant(id, [textPart(`Inline ${id}`)])),
+      )
+      yield* Effect.forEach(ids, (id) => addParts("batch", id, [textPart(`Stored ${id}`)]), { discard: true })
+
+      const page = yield* search.read({ sessionID: ses("batch"), limit: 50 })
+      expect(page.messages.map((message) => [message.messageID, message.text])).toEqual(
+        ids.map((id) => [msg(id), `Stored ${id}\n\nInline ${id}`]),
+      )
+    }),
+  )
+
+  it.effect("skips an undecodable message without dropping its neighbors", () =>
+    Effect.gen(function* () {
+      const { db, search, addSession, addMessages } = yield* setup
+      yield* addSession({ id: "bad-row" })
+      yield* addMessages("bad-row", [user("before", "Before"), user("invalid", "Invalid"), user("after", "After")])
+      yield* db.run(sql`UPDATE session_message SET data = '{}' WHERE id = ${msg("invalid")}`).pipe(Effect.orDie)
+
+      const page = yield* search.read({ sessionID: ses("bad-row") })
+      expect(page.messages.map((message) => message.messageID)).toEqual([msg("before"), msg("after")])
+    }),
+  )
+
   it.effect("fails with IndexUnavailableError when searching before the index exists, while listing still works", () =>
     Effect.gen(function* () {
       const { search, addSession } = yield* setup
