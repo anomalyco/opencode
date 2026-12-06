@@ -66,6 +66,8 @@ export const SystemPart: Schema.Codec<SystemPart, typeof systemPartSchema.Encode
 const textPartSchema = Schema.Struct({
   type: Schema.Literal("text"),
   text: Schema.String,
+  /** Request-local text, such as a reminder later requests won't repeat; automatic cache breakpoints stop before it. */
+  transient: Schema.optional(Schema.Boolean),
   cache: Schema.optional(CacheHint),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Content.Text" })
