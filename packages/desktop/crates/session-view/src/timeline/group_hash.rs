@@ -88,8 +88,8 @@ impl SessionCache {
         self.detail_ranges.retain(|&(_, end), _| end <= at);
         self.version = version;
         self.len = n;
-        self.first_id = t.messages.first().map(|m| m.id().to_owned());
-        self.last_id = t.messages.last().map(|m| m.id().to_owned());
+        sync_opt_str(&mut self.first_id, t.messages.first().map(Message::id));
+        sync_opt_str(&mut self.last_id, t.messages.last().map(Message::id));
     }
 
     fn same_shape(&self, t: &Transcript) -> bool {
@@ -103,43 +103,116 @@ impl SessionCache {
     }
 }
 
-thread_local! {
-    static CACHE: RefCell<SessionLru<(u64, String), SessionCache, KEPT>> = RefCell::new(SessionLru::new());
+#[derive(Clone)]
+struct OwnedSessionKey(u64, String);
+
+trait SessionKey {
+    fn parts(&self) -> (u64, &str);
 }
 
-fn sync_entry<'a, S: TimelineHost>(
-    cache: &'a mut SessionLru<(u64, String), SessionCache, KEPT>,
+impl SessionKey for OwnedSessionKey {
+    fn parts(&self) -> (u64, &str) { (self.0, &self.1) }
+}
+
+impl SessionKey for (u64, &str) {
+    fn parts(&self) -> (u64, &str) { *self }
+}
+
+impl PartialEq for OwnedSessionKey {
+    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
+}
+
+impl Eq for OwnedSessionKey {}
+
+impl Hash for OwnedSessionKey {
+    fn hash<H: Hasher>(&self, state: &mut H) { self.parts().hash(state); }
+}
+
+impl<'a> std::borrow::Borrow<dyn SessionKey + 'a> for OwnedSessionKey {
+    fn borrow(&self) -> &(dyn SessionKey + 'a) { self }
+}
+
+impl PartialEq for dyn SessionKey + '_ {
+    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
+}
+
+impl Eq for dyn SessionKey + '_ {}
+
+impl Hash for dyn SessionKey + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) { self.parts().hash(state); }
+}
+
+fn sync_opt_str(slot: &mut Option<String>, next: Option<&str>) {
+    match (slot, next) {
+        (Some(cur), Some(val)) if cur == val => {}
+        (Some(cur), Some(val)) => {
+            cur.clear();
+            cur.push_str(val);
+        }
+        (slot, Some(val)) => *slot = Some(val.to_owned()),
+        (slot, None) => *slot = None,
+    }
+}
+
+/// Order-independent, allocation-free stamp of per-block code-wrap overrides scoped to `row_key`.
+pub(super) fn code_wrap_stamp(overrides: Option<&HashMap<String, bool>>, row_key: &str) -> u64 {
+    let Some(overrides) = overrides.filter(|m| !m.is_empty()) else {
+        return 0;
+    };
+    overrides
+        .iter()
+        .filter(|(key, _)| {
+            key.strip_prefix(row_key).is_some_and(|rest| {
+                rest.starts_with(':') || rest.starts_with("-md-") || rest.starts_with("-v-")
+            })
+        })
+        .fold(0u64, |sum, pair| {
+            let mut one = DefaultHasher::new();
+            pair.hash(&mut one);
+            sum.wrapping_add(one.finish())
+        })
+}
+
+thread_local! {
+    static CACHE: RefCell<SessionLru<OwnedSessionKey, SessionCache, KEPT>> = RefCell::new(SessionLru::new());
+}
+
+#[allow(clippy::too_many_arguments)]
+fn with_entry<S: TimelineHost, R>(
+    cache: &mut SessionLru<OwnedSessionKey, SessionCache, KEPT>,
     s: &S,
     t: &Transcript,
     version: u64,
     edits: bool,
     script_diffs: bool,
     flatten_cm: bool,
-) -> &'a mut SessionCache {
-    let session_key = (s.transcript_source_id(), t.session.clone());
-    let (entry, existed) = cache.get_or_insert_with(session_key, || {
-        SessionCache::new(version, edits, script_diffs, flatten_cm, t)
-    });
-    if !existed {
-        return entry;
-    }
-    let same_flags = entry.edits == edits && entry.script_diffs == script_diffs && entry.flatten_cm == flatten_cm;
-    if same_flags && entry.version == version && entry.same_shape(t) {
-        return entry;
-    }
-    if same_flags {
-        match s.transcript_changed_from(&t.session, entry.version) {
-            Some(usize::MAX) if entry.same_shape(t) => entry.version = version,
-            Some(usize::MAX) => entry.reset(version, edits, script_diffs, flatten_cm, t),
-            Some(at) if at == 0 || entry.first_id.as_deref() == t.messages.first().map(Message::id) => {
-                entry.invalidate_from(at, version, t);
+    f: impl FnOnce(&mut SessionCache) -> R,
+) -> R {
+    let source_id = s.transcript_source_id();
+    let lookup = (source_id, t.session.as_str());
+    if let Some(entry) = cache.get_mut(&lookup as &dyn SessionKey) {
+        let same_flags = entry.edits == edits && entry.script_diffs == script_diffs && entry.flatten_cm == flatten_cm;
+        if !(same_flags && entry.version == version && entry.same_shape(t)) {
+            if same_flags {
+                match s.transcript_changed_from(&t.session, entry.version) {
+                    Some(usize::MAX) if entry.same_shape(t) => entry.version = version,
+                    Some(usize::MAX) => entry.reset(version, edits, script_diffs, flatten_cm, t),
+                    Some(at) if at == 0 || entry.first_id.as_deref() == t.messages.first().map(Message::id) => {
+                        entry.invalidate_from(at, version, t);
+                    }
+                    _ => entry.reset(version, edits, script_diffs, flatten_cm, t),
+                }
+            } else {
+                entry.reset(version, edits, script_diffs, flatten_cm, t);
             }
-            _ => entry.reset(version, edits, script_diffs, flatten_cm, t),
         }
-    } else {
-        entry.reset(version, edits, script_diffs, flatten_cm, t);
+        return f(entry);
     }
-    entry
+    let entry = cache.insert_or_evict(
+        OwnedSessionKey(source_id, t.session.clone()),
+        SessionCache::new(version, edits, script_diffs, flatten_cm, t),
+    );
+    f(entry)
 }
 
 /// Summary hash of the turn slice `range` of `t` for collapsed `c-*` groups, `Events`, and closed
@@ -158,25 +231,26 @@ pub(super) fn of<S: TimelineHost>(
         return hash_uncached(&t.messages[range], edits, group);
     };
     CACHE.with_borrow_mut(|cache| {
-        let entry = sync_entry(cache, s, t, version, edits, script_diffs, flatten_cm);
-        if let Some(v) = entry.get_range(&range, group) {
-            return v;
-        }
-        let last_tool = (!group).then(|| last_tool_in(&t.messages[range.clone()])).flatten();
-        let mut h = DefaultHasher::new();
-        (range.end - range.start).hash(&mut h);
-        for (rel, (slot, m)) in entry.per_msg[range.clone()].iter_mut().zip(&t.messages[range.clone()]).enumerate() {
-            let trailing_from = (!group).then(|| trailing_text_from(rel, last_tool)).flatten();
-            let mh = if has_trailing_text(m, trailing_from) {
-                message_hash(m, edits, trailing_from)
-            } else {
-                *slot.get_or_insert_with(|| message_hash(m, edits, None))
-            };
-            mh.hash(&mut h);
-        }
-        let combined = h.finish();
-        entry.ranges.insert((range.start, range.end, group), combined);
-        combined
+        with_entry(cache, s, t, version, edits, script_diffs, flatten_cm, |entry| {
+            if let Some(v) = entry.get_range(&range, group) {
+                return v;
+            }
+            let last_tool = (!group).then(|| last_tool_in(&t.messages[range.clone()])).flatten();
+            let mut h = DefaultHasher::new();
+            (range.end - range.start).hash(&mut h);
+            for (rel, (slot, m)) in entry.per_msg[range.clone()].iter_mut().zip(&t.messages[range.clone()]).enumerate() {
+                let trailing_from = (!group).then(|| trailing_text_from(rel, last_tool)).flatten();
+                let mh = if has_trailing_text(m, trailing_from) {
+                    message_hash(m, edits, trailing_from)
+                } else {
+                    *slot.get_or_insert_with(|| message_hash(m, edits, None))
+                };
+                mh.hash(&mut h);
+            }
+            let combined = h.finish();
+            entry.ranges.insert((range.start, range.end, group), combined);
+            combined
+        })
     })
 }
 
@@ -201,20 +275,21 @@ pub(super) fn detail_of<S: TimelineHost>(
         return h.finish();
     };
     CACHE.with_borrow_mut(|cache| {
-        let entry = sync_entry(cache, s, t, version, edits, script_diffs, flatten_cm);
-        if let Some(&v) = entry.detail_ranges.get(&(range.start, range.end)) {
-            return v;
-        }
-        let SessionCache { per_msg_detail, part_detail, detail_ranges, .. } = entry;
-        let mut h = DefaultHasher::new();
-        (range.end - range.start).hash(&mut h);
-        for (slot, m) in per_msg_detail[range.clone()].iter_mut().zip(&t.messages[range.clone()]) {
-            let mh = *slot.get_or_insert_with(|| detail_message_hash(m, Some(part_detail)));
-            mh.hash(&mut h);
-        }
-        let combined = h.finish();
-        detail_ranges.insert((range.start, range.end), combined);
-        combined
+        with_entry(cache, s, t, version, edits, script_diffs, flatten_cm, |entry| {
+            if let Some(&v) = entry.detail_ranges.get(&(range.start, range.end)) {
+                return v;
+            }
+            let SessionCache { per_msg_detail, part_detail, detail_ranges, .. } = entry;
+            let mut h = DefaultHasher::new();
+            (range.end - range.start).hash(&mut h);
+            for (slot, m) in per_msg_detail[range.clone()].iter_mut().zip(&t.messages[range.clone()]) {
+                let mh = *slot.get_or_insert_with(|| detail_message_hash(m, Some(part_detail)));
+                mh.hash(&mut h);
+            }
+            let combined = h.finish();
+            detail_ranges.insert((range.start, range.end), combined);
+            combined
+        })
     })
 }
 
@@ -224,7 +299,8 @@ fn detail_part_hash(p: &Part) -> u64 {
         Part::Tool { id, name, title, status, input, files, metadata } => {
             (0u8, id, name, title, std::mem::discriminant(status), files.len()).hash(&mut h);
             for f in files {
-                (&f.mime, &f.name, &f.media, f.bytes.len()).hash(&mut h);
+                let inline = f.media.is_none().then(|| f.bytes.as_ptr() as usize);
+                (&f.mime, &f.name, &f.media, f.bytes.len(), inline).hash(&mut h);
             }
             hash_json(input, &mut h);
             hash_json(metadata, &mut h);
@@ -235,11 +311,43 @@ fn detail_part_hash(p: &Part) -> u64 {
     h.finish()
 }
 
+pub(super) fn hash_notice_kind(kind: &opencode_kit::model::NoticeKind, h: &mut impl Hasher) {
+    use opencode_kit::model::{Finished, ModelRef, NoticeKind};
+    let hash_model = |m: &ModelRef, h: &mut _| {
+        let ModelRef { id, provider, variant } = m;
+        (id, provider, variant).hash(h);
+    };
+    std::mem::discriminant(kind).hash(h);
+    match kind {
+        NoticeKind::Agent { agent, previous } => (agent, previous).hash(h),
+        NoticeKind::Model { model, previous } => {
+            hash_model(model, h);
+            previous.is_some().hash(h);
+            if let Some(prev) = previous {
+                hash_model(prev, h);
+            }
+        }
+        NoticeKind::Moved { directory, previous } => (directory, previous).hash(h),
+        NoticeKind::Instructions { sources } => sources.hash(h),
+        NoticeKind::Restart | NoticeKind::Idle => {}
+        NoticeKind::Finished(Finished { agent, subagent, outcome, data, required, shell, child }) => {
+            (agent, subagent, std::mem::discriminant(outcome), data, required, shell, child).hash(h);
+        }
+        NoticeKind::Job { id, description, script, required } => {
+            (id, description, script.map(|o| std::mem::discriminant(&o)), required).hash(h);
+        }
+        NoticeKind::Text(text) => text.hash(h),
+    }
+}
+
 fn detail_message_hash(m: &Message, part_detail: Option<&mut SessionLru<NonZeroU64, u64, PART_KEPT>>) -> u64 {
     let mut h = DefaultHasher::new();
     match m {
         Message::User { id, text } => (0u8, id, text).hash(&mut h),
-        Message::Notice(n) => (1u8, &n.id, format!("{:?}", n.kind)).hash(&mut h),
+        Message::Notice(n) => {
+            (1u8, &n.id).hash(&mut h);
+            hash_notice_kind(&n.kind, &mut h);
+        }
         Message::Compaction(c) => (2u8, &c.id, std::mem::discriminant(&c.status), c.manual, &c.summary, c.native, &c.error, c.created).hash(&mut h),
         Message::Note { id, text, failed, step } => {
             (3u8, id, text, *failed).hash(&mut h);
@@ -326,7 +434,8 @@ fn has_trailing_text(m: &Message, trailing_from: Option<usize>) -> bool {
 fn message_hash(m: &Message, edits: bool, trailing_from: Option<usize>) -> u64 {
     let mut h = DefaultHasher::new();
     if let Message::Notice(n) = m {
-        (3u8, &n.id, format!("{:?}", n.kind)).hash(&mut h);
+        (3u8, &n.id).hash(&mut h);
+        hash_notice_kind(&n.kind, &mut h);
     }
     let step = match m {
         Message::Assistant(a) => Some(a),
@@ -419,7 +528,7 @@ pub(super) fn steps_from_locs<'a>(
     locs.iter().map(|loc| loc.step(messages, script_diffs)).collect()
 }
 
-pub(super) fn has_async_markdown(body: &str) -> bool {
+pub(crate) fn has_async_markdown(body: &str) -> bool {
     body.contains("mermaid") || rune_kit::math::may_have_math(body)
 }
 
@@ -459,10 +568,11 @@ pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, steps: &[Step<'_>]) -> u64
                     input: t.input,
                     metadata: t.metadata,
                 };
-                crate::tools::shell_follow(&call, |_| false)
-                    .and_then(|(id, _)| s.shell_output(id))
-                    .map(str::len)
-                    .hash(&mut h);
+                if let Some((id, _)) = crate::tools::shell_follow(&call, |_| false) {
+                    (true, s.shell_output_version(), s.shell_output(id).map(str::len)).hash(&mut h);
+                } else {
+                    false.hash(&mut h);
+                }
             }
         } else if let Step::Change { msg, script, index, .. } = st {
             s.tool_row_action_version(&crate::tools::script::change_id(msg, script, *index)).hash(&mut h);
@@ -479,7 +589,7 @@ pub(super) type LookStamp = (usize, u64, bool, bool, bool, u8, &'static str, boo
 pub(super) type BaseStamp<'a> = (&'a str, LookStamp, u64, [u32; 3], bool);
 pub(super) type TurnStamp<'a> = (BaseStamp<'a>, [u32; 3], crate::detail::Detail, [bool; 5]);
 pub(super) type GroupInnerStamp = (u64, u64, u64);
-pub(super) type ToolsAuxStamp<'a> = (Option<&'a str>, u64, u64, Option<GroupInnerStamp>, Vec<String>, u64);
+pub(super) type ToolsAuxStamp<'a> = (Option<&'a str>, u64, u64, Option<GroupInnerStamp>, u64, u64);
 
 /// Shared memo-key context computed once per [`super::RowSpec::build`] so `TurnText`, `Group`,
 /// `Events`, `Subagent`, `Question`, `Thought`, `Calls`, `User`, `TurnFooter`, and `TurnTail`
@@ -539,19 +649,20 @@ impl<'a> RowMemoContext<'a> {
         group_key: Option<&str>,
         steps: &[Step<'_>],
     ) -> ToolsAuxStamp<'s> {
+        let expanded = s.expanded();
         let group_inner = group_key.map(|gk| {
             (
-                s.expanded().stamp("r-"),
-                s.expanded().stamp(&format!("{gk}:events:")),
+                expanded.stamp("r-"),
+                expanded.stamp_parts(gk, ":events:", ""),
                 s.shell_output_version(),
             )
         });
         (
             s.session_directory(self.base.0),
-            s.expanded().stamp("tool:"),
-            s.expanded().stamp("execute-details:"),
+            expanded.stamp("tool:"),
+            expanded.stamp("execute-details:"),
             group_inner,
-            crate::copied::current(s),
+            crate::copied::stamp(s),
             calls_aux_stamp(s, steps),
         )
     }

@@ -71,8 +71,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page: El, with_header: bo
                     s.kernel.slots.untracked(&crate::subagents::SHELLS).follow.version(),
                     has_pills,
                     session_view::TimelineHost::more_above(s, shown),
-                    s.opening.as_ref().filter(|o| o.id == shown).and_then(|o| o.error()).map(str::to_owned),
-                    crate::plugin_host::services::timeline::highlighted_row(s, shown).map(str::to_owned),
+                    s.opening.as_ref().filter(|o| o.id == shown).and_then(|o| o.error()),
+                    crate::plugin_host::services::timeline::highlighted_row(s, shown),
                 ),
             );
             let lane = session_view::jump::lane(has_pills);
@@ -143,16 +143,29 @@ fn pills(s: &App, p: &Pal, id: &str) -> Vec<El> {
     // The timeline's edge rises over their row first, so a pill fades in only once nothing is
     // under it, and goes at once so the edge can come back down (t1129).
     let enter = |pill: El| pill.transition(rune::Transition::asymmetric(rune::Transition::opacity(), rune::Transition::none())).enter_delay(PILL_WAIT);
-    let own: Vec<El> = capsule.into_iter().chain(crate::todos::pill(s, p, id).map(|t| t.ml(gap))).collect();
+    let todo = crate::todos::pill(s, p, id).map(|t| t.ml(gap));
+    let plugin_pills = crate::plugin_host::pill_views(s, p, id);
+    let own_count = usize::from(capsule.is_some()) + usize::from(todo.is_some());
+    let total = own_count + plugin_pills.len();
+    if total == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(total);
+    if let Some(c) = capsule {
+        out.push(enter(c));
+    }
+    if let Some(t) = todo {
+        out.push(enter(t));
+    }
     // Plugins' pills follow the app's (`SessionPluginPills`), 8 apart.
-    let gap = if own.is_empty() { 0.0 } else { 8.0 };
+    let gap = if own_count == 0 { 0.0 } else { 8.0 };
     // Keep each plugin pill's `region_with` placeholder unmodified for Rune's `same_root_el`
     // flattened-node reuse by applying margin and enter transition to a thin keyed wrapper.
-    let plugins = crate::plugin_host::pill_views(s, p, id).into_iter().enumerate().map(|(k, pill)| {
+    for (k, pill) in plugin_pills.into_iter().enumerate() {
         let wrap_key = pill.key_ref().map_or_else(|| format!("plugin-pill-wrap-{k}"), |name| format!("{name}-wrap"));
-        el().key(wrap_key).shrink().min_w(0.0).ml(if k == 0 { gap } else { 8.0 }).child(pill)
-    });
-    own.into_iter().chain(plugins).map(enter).collect()
+        out.push(enter(el().key(wrap_key).shrink().min_w(0.0).ml(if k == 0 { gap } else { 8.0 }).child(pill)));
+    }
+    out
 }
 
 /// How long the timeline's edge takes to clear the pills' row (the page's spring).

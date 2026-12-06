@@ -35,14 +35,13 @@ pub fn of(t: &Transcript, message: usize) -> Option<Chip> {
     let mut seen: Vec<String> = Vec::new();
     let mut sites: Vec<(String, String)> = Vec::new();
     let mut count = 0;
-    let mut meet = |url: &str| {
-        let Some((site, key, host)) = page(url) else { return };
+    let mut meet_page = |(site, key, host): (String, String, String)| {
         if seen.contains(&key) {
             return;
         }
         seen.push(key);
         count += 1;
-        if !sites.iter().any(|(s, _)| *s == site) {
+        if sites.len() < 3 && !sites.iter().any(|(s, _)| *s == site) {
             sites.push((site, host));
         }
     };
@@ -58,26 +57,29 @@ pub fn of(t: &Transcript, message: usize) -> Option<Chip> {
                     steps += 1;
                     if matches!(status, ToolStatus::Completed) {
                         for url in results(tool_output(status, metadata).unwrap_or_default()) {
-                            meet(&url);
+                            if let Some(p) = page(url) {
+                                meet_page(p);
+                            }
                         }
                     }
                 }
                 "webfetch" => {
-                    let Some(url) = input["url"].as_str().filter(|u| page(u).is_some()) else { continue };
+                    let Some(url) = input["url"].as_str() else { continue };
+                    let Some(p) = page(url) else { continue };
                     steps += 1;
                     if !matches!(status, ToolStatus::Error) {
-                        meet(url);
+                        meet_page(p);
                     }
                 }
                 _ => {}
             }
         }
     }
-    sites.truncate(3);
     (steps > 0).then(|| Chip { prompt: prompt.clone(), count, sites })
 }
 
-/// Hashes the source-chip inputs of assistant step `a` into `h` for `projection::shape`.
+/// Hashes the source-chip inputs of assistant step `a` into `h` for `projection::shape` without
+/// allocating temporary URL or host strings.
 pub(crate) fn hash_assistant_sources(a: &opencode_kit::model::Assistant, h: &mut impl std::hash::Hasher) {
     use std::hash::Hash as _;
     for part in &a.parts {
@@ -91,15 +93,21 @@ pub(crate) fn hash_assistant_sources(a: &opencode_kit::model::Assistant, h: &mut
                 std::mem::discriminant(status).hash(h);
                 if matches!(status, ToolStatus::Completed) {
                     for url in results(tool_output(status, metadata).unwrap_or_default()) {
-                        page(&url).hash(h);
+                        match page_parts(url) {
+                            Some(parts) => {
+                                true.hash(h);
+                                hash_page_parts(parts, h);
+                            }
+                            None => false.hash(h),
+                        }
                     }
                 }
             }
             "webfetch" => {
-                if let Some(p) = input["url"].as_str().and_then(page) {
+                if let Some(parts) = input["url"].as_str().and_then(page_parts) {
                     2u8.hash(h);
                     matches!(status, ToolStatus::Error).hash(h);
-                    p.hash(h);
+                    hash_page_parts(parts, h);
                 }
             }
             _ => {}
@@ -107,17 +115,38 @@ pub(crate) fn hash_assistant_sources(a: &opencode_kit::model::Assistant, h: &mut
     }
 }
 
+fn page_parts(url: &str) -> Option<(&str, &str, Option<&str>)> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = rest[..end].rsplit('@').next()?.split(':').next()?;
+    if host.is_empty() {
+        return None;
+    }
+    let tail = rest[end..].split('#').next().unwrap_or_default();
+    let (path, query) = tail.split_once('?').map_or((tail, None), |(p, q)| (p, Some(q)));
+    Some((host, path.trim_end_matches('/'), query))
+}
+
+fn hash_page_parts((host, path, query): (&str, &str, Option<&str>), h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash as _;
+    host.len().hash(h);
+    for c in host.chars() {
+        for lc in c.to_lowercase() {
+            lc.hash(h);
+        }
+    }
+    (path, query).hash(h);
+}
+
 /// The URLs of a search's `## [title](url)` result headings.
-fn results(text: &str) -> Vec<String> {
-    text.split('\n')
-        .filter_map(|line| {
-            if !line.starts_with("## [") || !line.ends_with(')') {
-                return None;
-            }
-            let split = line.rfind("](").filter(|&i| i >= 4)?;
-            Some(line[split + 2..line.len() - 1].to_owned())
-        })
-        .collect()
+fn results(text: &str) -> impl Iterator<Item = &str> {
+    text.split('\n').filter_map(|line| {
+        if !line.starts_with("## [") || !line.ends_with(')') {
+            return None;
+        }
+        let split = line.rfind("](").filter(|&i| i >= 4)?;
+        Some(&line[split + 2..line.len() - 1])
+    })
 }
 
 /// A web page's site (its host without `www.`), its identity (the site, path without a

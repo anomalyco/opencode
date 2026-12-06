@@ -25,7 +25,7 @@ use crate::style::{BUBBLE, UI, markdown_tinted, readable};
 const CYCLE: f32 = 3.2;
 
 /// One row of a compaction in the timeline.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Piece {
     Quiet,
     Start,
@@ -82,6 +82,57 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, piece: Piece, run: 
     }
 }
 
+/// Allocation-free memo stamp for a settled (`status != Running`) compaction row.
+/// Returns `None` when an expanded/shutting summary contains async Markdown (math or Mermaid)
+/// so pending rasterization and lightbox transitions rebuild cleanly, matching `Group`/`Thought`.
+pub(crate) fn memo_stamp<S: TimelineHost>(s: &S, c: &Compaction, piece: Piece, run: Run) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let k = s.knobs();
+    let state = (piece == Piece::Quiet)
+        .then(|| s.expanded().get_parts("cmp-", &c.id, "-quiet"))
+        .flatten();
+    let open = state == Some(crate::disclosure::Disclosure::Open);
+    let shutting = matches!(state, Some(crate::disclosure::Disclosure::Shutting { .. }));
+    let hidden_diagrams = if open || shutting {
+        let body = summary(c);
+        if rune_kit::math::may_have_math(body)
+            && let Some(m) = s.math_client()
+        {
+            m.hold();
+        }
+        if crate::timeline::group_hash::has_async_markdown(body) {
+            return None;
+        }
+        Some(s.diagrams().hidden_in(body))
+    } else {
+        None
+    };
+    let tokens = c.tokens.as_ref().map(|t| (t.input, t.output, t.reasoning, t.cache_read, t.cache_write));
+    let mut h = DefaultHasher::new();
+    (
+        &c.id,
+        std::mem::discriminant(&c.status),
+        c.manual,
+        &c.summary,
+        c.native,
+        &c.error,
+        c.created,
+        tokens,
+        piece,
+        run,
+        ([open, shutting, s.reduced_motion()], hidden_diagrams),
+        [
+            crate::style::sticky_top().to_bits(),
+            crate::disclosure::fold(k).duration.to_bits(),
+            k.get(&crate::disclosure::FOLD_FEATHER).to_bits(),
+            k.get(&DIVIDER_GAP).to_bits(),
+            if open || shutting { crate::genui::width(s).to_bits() } else { 0 },
+        ],
+    )
+        .hash(&mut h);
+    Some(h.finish())
+}
+
 /// A compaction the server admitted but hasn't started.
 pub fn queued<S: TimelineHost>(s: &S, p: &Pal, run: Run) -> El {
     divider(s, p, opencode_i18n::t!("ui.messagePart.compaction.queued"), run)
@@ -96,7 +147,7 @@ pub const GROUP: Group = Group::new("Dividers", "dividers", &[DIVIDER_GAP]).unde
 pub const WORDS: f32 = 16.0;
 
 /// What sits beside a divider, on one side.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Beside {
     /// Rows with no room of their own toward it, as a reply's text: the turn's usual 16.
     #[default]
@@ -108,7 +159,7 @@ pub enum Beside {
 }
 
 /// What sits above and below a divider, and who holds the room over its words.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Run {
     pub above: Beside,
     pub below: Beside,
@@ -119,7 +170,7 @@ pub struct Run {
 /// never the lower row (official `timeline-next/spacing.ts` `timelineGaps`, where a divider is a
 /// row like any other; `packages/app/AGENTS.md` "Rows that load above the reader"): a divider
 /// that took it on top would change when the row before it loads, and move what is on screen.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Over {
     /// The divider: it starts the session, and nothing loads above it.
     #[default]
@@ -233,9 +284,9 @@ fn error_card(p: &Pal, message: &str) -> El {
 
 fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
     let running = c.status == CompactionStatus::Running;
-    // Only the active divider needs a phase. Map the work's start to the animation clock;
-    // no per-poll history of which dividers have mounted is needed.
-    let start = if running { s.clock() - s.now_ms().saturating_sub(c.created).max(0) as f64 / 1000.0 } else { 0.0 };
+    // Only the active divider needs a phase. Read the untracked poll clock and wall clock so
+    // an active compaction divider never subscribes `timeline-fade` to the 165 Hz frame clock.
+    let start = if running { s.working_state().poll_clock() - s.now_ms_untracked().saturating_sub(c.created).max(0) as f64 / 1000.0 } else { 0.0 };
     let body = summary(c);
     let expandable = !running && !body.is_empty();
     let key = Piece::Quiet.key(&c.id);
@@ -332,7 +383,7 @@ fn light<S: TimelineHost>(s: &S, p: &Pal, start: f64, end: bool) -> El {
     let peak = Color { a: p.muted.a * 0.55, ..p.muted };
     let clear = Color { a: 0.0, ..p.muted };
     let (from, to) = if end { (-SLIDE.0, -SLIDE.1) } else { SLIDE };
-    let slide = LoopSpec { delay: loop_delay(s.clock(), start), ..LoopSpec::slide(f64::from(CYCLE), [from, 0.0], [to, 0.0]).easing(travel()) };
+    let slide = LoopSpec { delay: loop_delay(s.working_state().poll_clock(), start), ..LoopSpec::slide(f64::from(CYCLE), [from, 0.0], [to, 0.0]).easing(travel()) };
     let beam = el()
         .key("beam")
         .pin((!end).then_some(0.0), Some(0.0), end.then_some(0.0), None)

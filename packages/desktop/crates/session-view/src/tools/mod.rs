@@ -40,7 +40,7 @@ use crate::style::{HOVER_FADE, TOOL_CODE, UI, arrow, readable};
 
 pub use console::{console_open, follow as shell_follow};
 pub use details::overlay as details_overlay;
-pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_group};
+pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_files, shut_group};
 pub use execute::script_output_text;
 pub use lists::{read_group, skill_group, skill_name};
 pub use plain::strip_ansi;
@@ -310,7 +310,6 @@ fn cached_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], after_c
     let flatten = s.flatten_code_mode();
     let flat = s.full_codemode(cx.session) && !flatten;
     (s.full_codemode(cx.session), flatten, after_changes).hash(&mut h);
-    let copied = crate::copied::current(s);
     for c in calls {
         (c.id, c.name, std::mem::discriminant(c.status), s.tool_row_action_version(c.id)).hash(&mut h);
         fingerprint(c.input, &mut h);
@@ -320,13 +319,18 @@ fn cached_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], after_c
         } else {
             fingerprint(c.metadata, &mut h);
         }
-        // The output the host read from the call's shell (`console::follow`).
-        console::follow(c, |_| false).and_then(|(id, _)| s.shell_output(id)).map(str::len).hash(&mut h);
+        // The output the host read from the call's shell (`console::follow`). Include
+        // `shell_output_version` so rolling tails capped at 64 KiB still invalidate inner memos.
+        if let Some((id, _)) = console::follow(c, |_| false) {
+            (true, s.shell_output_version(), s.shell_output(id).map(str::len)).hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
         // Each part of it the reader touched, and how it stands: open, shut or folding shut
         // read apart from one another, and from one never touched (a shut that opens by default
         // must rebuild as shut the moment its fold lands, or its console never unmounts).
-        s.expanded().stamp(&key(c.id)).hash(&mut h);
-        copied.iter().filter(|k| k.contains(c.id)).for_each(|k| k.hash(&mut h));
+        s.expanded().stamp_parts("tool:", c.id, "").hash(&mut h);
+        crate::copied::stamp_containing(s, c.id).hash(&mut h);
     }
     // The memo keys its root with its own id, so the row keeps its keys one level down.
     rune::memo(format!("tm-{}", first.id), h.finish(), || col().w_full().child(build()))

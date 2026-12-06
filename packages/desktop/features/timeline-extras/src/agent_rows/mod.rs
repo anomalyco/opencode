@@ -352,13 +352,24 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
 /// came before them; None when we saw none.
 pub(crate) fn steps_in(host: &dyn AgentRowsHost, child: &str, from: Option<i64>, to: Option<i64>) -> Option<(Vec<String>, usize)> {
     let log = host.agent_rows().steps.get(child)?;
-    let mine: Vec<&String> = log.list.iter().filter(|s| from.is_none_or(|f| s.0 >= f) && to.is_none_or(|t| s.0 < t)).map(|s| &s.1).collect();
+    let mut ring: [&str; KEEP] = [""; KEEP];
+    let mut matched = 0usize;
+    for (at, step) in &log.list {
+        if from.is_none_or(|f| *at >= f) && to.is_none_or(|t| *at < t) {
+            ring[matched % KEEP] = step.as_str();
+            matched += 1;
+        }
+    }
     // Steps the log let go of came before every step it kept: count them when the window
     // reaches back past the newest of them.
     let dropped = if log.dropped > 0 && from.is_none_or(|f| f <= log.dropped_at) { log.dropped } else { 0 };
-    let count = mine.len() + if mine.is_empty() { 0 } else { dropped };
-    let shown: Vec<String> = mine[mine.len().saturating_sub(KEEP)..].iter().map(|s| (*s).clone()).collect();
-    let n = shown.len();
+    let count = matched + if matched == 0 { 0 } else { dropped };
+    let n = matched.min(KEEP);
+    let start = matched - n;
+    let mut shown = Vec::with_capacity(n);
+    for i in start..matched {
+        shown.push(ring[i % KEEP].to_owned());
+    }
     Some((shown, count - n))
 }
 

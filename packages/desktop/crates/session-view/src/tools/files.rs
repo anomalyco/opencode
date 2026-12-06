@@ -184,10 +184,38 @@ pub fn shut_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], show
     group_with(s, p, cx, calls, false, (shown, closing))
 }
 
+/// Like [`shut_group`] directly over a borrowed slice of `FileDiff.Info` JSON objects (for
+/// `turn_diff`), avoiding cloning the slice into a synthetic `serde_json::Value` each frame.
+pub fn shut_files<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, call_id: &str, files: &[Value], shown: usize, closing: bool) -> El {
+    let call = Call {
+        id: call_id,
+        name: "patch",
+        status: &opencode_kit::model::ToolStatus::Completed,
+        input: &Value::Null,
+        metadata: &Value::Null,
+    };
+    let single = [call];
+    group_entries(s, p, cx, &call, &single, files.iter().filter_map(|f| changed(&call, f)), false, (shown, closing))
+}
+
 fn group_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], open: bool, split: (usize, bool)) -> El {
     let Some(first) = calls.first() else { return col() };
-    let mut items: Vec<Item> = Vec::new();
-    for e in calls.iter().flat_map(entries) {
+    group_entries(s, p, cx, first, calls, calls.iter().flat_map(entries), open, split)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn group_entries<'a, S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    cx: Ctx,
+    first: &Call<'a>,
+    calls: &[Call<'a>],
+    entries: impl Iterator<Item = Entry<'a>>,
+    open: bool,
+    split: (usize, bool),
+) -> El {
+    let mut items: Vec<Item<'a>> = Vec::new();
+    for e in entries {
         match items.iter_mut().find(|i| i.path == e.path) {
             Some(i) => i.entries.push(e),
             None => items.push(Item { path: e.path, entries: vec![e] }),

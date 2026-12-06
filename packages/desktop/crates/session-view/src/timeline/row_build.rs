@@ -21,7 +21,7 @@ use super::row_height::{
 };
 use super::{
     EAGER_ROWS, Place, Projection, ROW_BUILDS, RowContent, RowSpec, TurnRowKind, attachments,
-    entries, footer_text, parts, prompt_dir, prompt_meta, reply_hover, rhythm, settled_tail,
+    entries, footer_text, parts, prompt_dir, reply_hover, rhythm, settled_tail,
     turn_of, turn_tail, user_bubble,
 };
 use crate::TimelineHost;
@@ -59,7 +59,7 @@ impl RowSpec {
     /// Rune's `same_root_el` flattened-node reuse while preserving exact `{row_key}/{child}` paths.
     fn memo_row(&self, p: &Pal, shell: Option<RowShell<'_>>, ver: impl Hash, build: impl FnOnce() -> El) -> El {
         let sv = shell.map(|sh| (sh.highlighted, sh.shaped, sh.mark_id, sh.focus_key));
-        rune::memo(self.key.clone(), (ver, sv), || {
+        rune::memo(self.key.as_str(), (ver, sv), || {
             ROW_BUILDS.set(ROW_BUILDS.get() + 1);
             self.apply_shell(p, shell, build())
         })
@@ -111,28 +111,8 @@ impl RowSpec {
                             s.line_hold().paced(&t.session, &a.id, *part),
                         );
                         let has_fence = scan.has(FLAG_FENCE);
-                        let copied = has_fence.then(|| crate::copied::current(s));
-                        let wrap = has_fence.then(|| {
-                            let default = s.wrap_code_blocks();
-                            let overrides = s
-                                .code_wrap_overrides()
-                                .filter(|m| !m.is_empty())
-                                .map(|m| {
-                                    let mut v: Vec<(String, bool)> = m
-                                        .iter()
-                                        .filter(|(k, _)| {
-                                            k.strip_prefix(self.key.as_str()).is_some_and(|rest| {
-                                                rest.starts_with(':') || rest.starts_with("-md-") || rest.starts_with("-v-")
-                                            })
-                                        })
-                                        .map(|(k, &on)| (k.clone(), on))
-                                        .collect();
-                                    v.sort();
-                                    v
-                                })
-                                .unwrap_or_default();
-                            (default, overrides)
-                        });
+                        let copied = has_fence.then(|| crate::copied::stamp(s));
+                        let wrap = has_fence.then(|| (s.wrap_code_blocks(), group_hash::code_wrap_stamp(s.code_wrap_overrides(), &self.key)));
                         let has_math = scan.has(FLAG_MATH);
                         if has_math && let Some(m) = s.math_client() {
                             m.hold();
@@ -145,9 +125,9 @@ impl RowSpec {
                         let pictures = (scan.has(FLAG_IMG) || scan.has(FLAG_LINK) || favicons).then(|| {
                             let m = s.media_store();
                             let directory = s.active_session_id().and_then(|id| s.session_directory(id));
-                            (m.markdown.version(), m.viewing.as_ref().map(|v| v.id.clone()), directory, favicons)
+                            (m.markdown.version(), m.viewing.as_ref().map(|v| v.id.as_str()), directory, favicons)
                         });
-                        let own = reply_hover(t, *message, *part, *live, footer);
+                        let own = parts::has_reply_hover(t, *message, *part, *live, footer).then(|| t.messages[*message].id());
                         let chips = scan.has(FLAG_SES).then(|| crate::session_chips::version(s, body));
                         let code = (!*live && scan.has(FLAG_TICK)).then(|| s.code_links_version());
                         let videos = (!*live && scan.has(FLAG_VIDEO)).then(|| {
@@ -196,6 +176,7 @@ impl RowSpec {
                                     *start + first.entry as usize..*start + last.entry as usize + 1
                                 });
                             let mut can_memo = true;
+                            let mut cached_steps = None;
                             let open_aux = if open || shutting {
                                 match group.as_ref().and_then(|at| steps_from_locs(at, &t.messages[*start..range.end], script_diffs)) {
                                     Some(steps) => {
@@ -208,7 +189,9 @@ impl RowSpec {
                                             can_memo = false;
                                             None
                                         } else {
-                                            Some(cx.tools_aux(s, Some(&self.key), &steps))
+                                            let aux = cx.tools_aux(s, Some(&self.key), &steps);
+                                            cached_steps = Some(steps);
+                                            Some(aux)
                                         }
                                     }
                                     None => {
@@ -232,12 +215,11 @@ impl RowSpec {
                                     (group.is_none().then_some(*block), group),
                                     [live, open, shutting, after],
                                     [pt.to_bits(), fade.to_bits()],
-                                    s.expanded().stamp("r-"),
                                     open_aux,
                                 );
                                 return self.memo_row(p, shell, ver, || {
                                     if let Some(at) = group
-                                        && let Some(steps) = steps_from_locs(at, &t.messages[*start..range.end], script_diffs)
+                                        && let Some(steps) = cached_steps.or_else(|| steps_from_locs(at, &t.messages[*start..range.end], script_diffs))
                                     {
                                         let extra_after = extra_after_for(&steps, after);
                                         return self.wrap(s, turns::group(s, p, &t.session, &self.key, &steps, at, *start..range.end, live, fade, &extra_after).pt(*pt));
@@ -271,22 +253,20 @@ impl RowSpec {
                             if let Some(at) = loc {
                                 let mi = *start + at.entry as usize;
                                 if let Some(step) = at.step(&t.messages[*start..(mi + 1).min(t.messages.len())], script_diffs) {
-                                    let resolved = step_event(&step).and_then(|e| {
-                                        let title = e.title.as_deref().unwrap_or("");
-                                        s.resolve_subagent(&t.session, e.session.as_deref(), title)
-                                            .map(str::to_owned)
-                                            .filter(|_| s.can_open_subagent())
-                                    });
+                                    let can_open = s.can_open_subagent();
+                                    let resolved = can_open
+                                        .then(|| step_event(&step))
+                                        .flatten()
+                                        .and_then(|e| s.resolve_subagent(&t.session, e.session.as_deref(), e.title.as_deref().unwrap_or("")).map(str::to_owned));
                                     let ver = (
                                         turn_cx,
                                         group_hash::detail_of(s, t, mi..mi + 1, &detail, script_diffs, flatten_cm),
                                         *at,
-                                        resolved,
-                                        s.can_open_subagent(),
+                                        resolved.as_deref(),
+                                        can_open,
                                         pt.to_bits(),
                                     );
                                     return self.memo_row(p, shell, ver, || {
-                                        let Some(step) = at.step(&t.messages[*start..(mi + 1).min(t.messages.len())], script_diffs) else { return self.wrap(s, col()) };
                                         self.wrap(s, turns::subagent_row(s, p, &t.session, &step).pt(*pt))
                                     });
                                 }
@@ -295,23 +275,21 @@ impl RowSpec {
                         TurnRowKind::Question => {
                             if let Some(at) = loc {
                                 let mi = *start + at.entry as usize;
-                                if let Some(Step::Tool { id, .. }) = at.step(&t.messages[*start..(mi + 1).min(t.messages.len())], script_diffs) {
-                                    let qkey = format!("question-{id}");
-                                    let open = crate::disclosure::is_open(s, &qkey, true);
-                                    let shutting = crate::disclosure::is_shutting(s, &qkey);
-                                    let err_stamp = s.expanded().stamp(&crate::tools::key(id));
+                                if let Some(Step::Tool { id, status, input, metadata, .. }) = at.step(&t.messages[*start..(mi + 1).min(t.messages.len())], script_diffs) {
+                                    let expanded = s.expanded();
+                                    let qstate = expanded.get_prefixed("question-", id);
+                                    let open = qstate.is_none_or(|d| d == crate::disclosure::Disclosure::Open);
+                                    let shutting = matches!(qstate, Some(crate::disclosure::Disclosure::Shutting { .. }));
+                                    let err_stamp = expanded.stamp_parts("tool:", id, "");
                                     let ver = (
                                         turn_cx,
                                         group_hash::detail_of(s, t, mi..mi + 1, &detail, script_diffs, flatten_cm),
                                         *at,
                                         ([open, shutting], err_stamp),
                                         pt.to_bits(),
-                                        (s.tool_row_action_version(id), s.session_directory(&t.session), crate::copied::current(s)),
+                                        (s.tool_row_action_version(id), s.session_directory(&t.session), crate::copied::stamp(s)),
                                     );
                                     return self.memo_row(p, shell, ver, || {
-                                        let Some(Step::Tool { id, status, input, metadata, .. }) =
-                                            at.step(&t.messages[*start..(mi + 1).min(t.messages.len())], script_diffs)
-                                        else { return self.wrap(s, col()) };
                                         self.wrap(s, crate::question_row::view(s, p, &t.session, id, status, input, metadata).pt(*pt))
                                     });
                                 }
@@ -322,34 +300,52 @@ impl RowSpec {
                                 && let Some((first, last)) = at.first().zip(at.last())
                             {
                                 let range = *start + first.entry as usize..*start + last.entry as usize + 1;
-                                if let Some(steps) = steps_from_locs(at, &t.messages[*start..range.end], script_diffs) {
-                                    let rkey = match steps.first() {
-                                        Some(Step::Thought { msg, index, .. }) => format!("r-{msg}-{index}"),
-                                        _ => String::new(),
-                                    };
-                                    let open = !rkey.is_empty()
-                                        && crate::disclosure::is_open(s, &rkey, detail.expanded(Category::Thinking));
-                                    let shutting = !rkey.is_empty() && crate::disclosure::is_shutting(s, &rkey);
-                                    if (open || shutting) && steps_may_have_math(&steps)
-                                        && let Some(m) = s.math_client()
-                                    {
-                                        m.hold();
+                                let slice = &t.messages[*start..range.end];
+                                let default_open = detail.expanded(Category::Thinking);
+                                let first_step = first.step(slice, script_diffs);
+                                let (open, shutting) = match first_step {
+                                    Some(Step::Thought { msg, index, .. }) => {
+                                        if s.expanded().none_touched() {
+                                            (default_open, false)
+                                        } else {
+                                            let rkey = format!("r-{msg}-{index}");
+                                            let o = crate::disclosure::is_open(s, &rkey, default_open);
+                                            (o, !o && crate::disclosure::is_shutting(s, &rkey))
+                                        }
                                     }
-                                    if !(open || shutting) || !steps_have_async_markdown(&steps) {
-                                        let copied = (open || shutting).then(|| crate::copied::current(s));
-                                        let ver = (
-                                            turn_cx,
-                                            group_hash::of(s, t, range.clone(), true, &detail, script_diffs, flatten_cm),
-                                            group,
-                                            [live, *thinking, open, shutting],
-                                            [pt.to_bits(), fade.to_bits()],
-                                            copied,
-                                        );
-                                        return self.memo_row(p, shell, ver, || {
-                                            let Some(steps) = steps_from_locs(at, &t.messages[*start..range.end], script_diffs) else { return self.wrap(s, col()) };
-                                            self.wrap(s, turns::thought_row(s, p, &steps, live, *thinking, fade, *pt))
-                                        });
+                                    _ => (false, false),
+                                };
+                                let mut cached_steps = None;
+                                let mut can_memo = first_step.is_some();
+                                if can_memo && (open || shutting) {
+                                    match steps_from_locs(at, slice, script_diffs) {
+                                        Some(steps) => {
+                                            if steps_may_have_math(&steps) && let Some(m) = s.math_client() {
+                                                m.hold();
+                                            }
+                                            if steps_have_async_markdown(&steps) {
+                                                can_memo = false;
+                                            } else {
+                                                cached_steps = Some(steps);
+                                            }
+                                        }
+                                        None => can_memo = false,
                                     }
+                                }
+                                if can_memo {
+                                    let copied = (open || shutting).then(|| crate::copied::stamp(s));
+                                    let ver = (
+                                        turn_cx,
+                                        group_hash::of(s, t, range.clone(), true, &detail, script_diffs, flatten_cm),
+                                        group,
+                                        [live, *thinking, open, shutting],
+                                        [pt.to_bits(), fade.to_bits()],
+                                        copied,
+                                    );
+                                    return self.memo_row(p, shell, ver, || {
+                                        let Some(steps) = cached_steps.or_else(|| steps_from_locs(at, slice, script_diffs)) else { return self.wrap(s, col()) };
+                                        self.wrap(s, turns::thought_row(s, p, &steps, live, *thinking, fade, *pt))
+                                    });
                                 }
                             }
                         }
@@ -360,12 +356,13 @@ impl RowSpec {
                                 let lo_entry = script_loc.map_or(first.entry, |sl| sl.entry.min(first.entry));
                                 let hi_entry = script_loc.map_or(last.entry, |sl| sl.entry.max(last.entry));
                                 let range = *start + lo_entry as usize..*start + hi_entry as usize + 1;
-                                if let Some(steps) = steps_from_locs(at, &t.messages[*start..range.end], script_diffs)
+                                let slice = &t.messages[*start..range.end];
+                                if let Some(steps) = steps_from_locs(at, slice, script_diffs)
                                     && !calls_busy(&steps, live)
                                 {
                                     let after = flat_exec && *after_changes;
                                     let eff_script = script_loc.filter(|_| flat_exec);
-                                    let aux = cx.tools_aux(s, Some(&self.key), &steps);
+                                    let aux = cx.tools_aux(s, None, &steps);
                                     let ver = (
                                         turn_cx,
                                         group_hash::detail_of(s, t, range.clone(), &detail, script_diffs, flatten_cm),
@@ -375,8 +372,6 @@ impl RowSpec {
                                         aux,
                                     );
                                     return self.memo_row(p, shell, ver, || {
-                                        let slice = &t.messages[*start..range.end];
-                                        let Some(steps) = steps_from_locs(at, slice, script_diffs) else { return self.wrap(s, col()) };
                                         let script_step = eff_script.and_then(|sl| sl.step(slice, script_diffs));
                                         let out_after = match &script_step {
                                             Some(st) => turns::output_after_from_script(st, &steps),
@@ -398,8 +393,9 @@ impl RowSpec {
                         && opencode_kit::mention::user_mentions(id).is_empty()
                         && !text.contains("ses_")
                     {
-                        let prompt = crate::fold::key(id);
-                        let open = s.expanded().contains(&prompt);
+                        let expanded = s.expanded();
+                        let prompt_state = expanded.get_prefixed(crate::fold::KEY_PREFIX, id);
+                        let open = prompt_state == Some(crate::disclosure::Disclosure::Open);
                         let fold_user = s.fold_user_messages();
                         let past = fold_user && open && crate::fold::is_past(&t.session, id);
                         let viewport = if fold_user && crate::fold::needs_viewport(text) {
@@ -408,9 +404,8 @@ impl RowSpec {
                             crate::fold::default_viewport()
                         };
                         let resolved_fold = crate::fold::Fold { viewport, past };
-                        let shutting = crate::disclosure::is_shutting(s, &prompt);
-                        let quotes = s.expanded().stamp(&format!("quote-open:{id}:"));
-                        let meta = prompt_meta(s, t, Some(*message));
+                        let shutting = matches!(prompt_state, Some(crate::disclosure::Disclosure::Shutting { .. }));
+                        let quotes = expanded.stamp_parts("quote-open:", id, ":");
                         let (turn, more) = if s.assistive() {
                             (turn_of(t, *message), s.more_above(&t.session))
                         } else {
@@ -424,18 +419,17 @@ impl RowSpec {
                             quotes,
                             [viewport.to_bits(), top.to_bits()],
                             s.user_status_version(id),
-                            &meta,
                             (turn, more),
                         );
                         return self.memo_row(p, shell, ver, || {
                             let run = Place { above: *above, below: *below, top: *top, fold: resolved_fold };
-                            self.wrap_turn(s, turn, more, text, user_bubble(s, p, &t.session, id, text, run, 0.0, None, None, &meta))
+                            self.wrap_turn(s, turn, more, text, user_bubble(s, p, &t.session, id, text, run, 0.0, None, None, &[]))
                         });
                     }
                 }
                 RowContent::TurnFooter { reply, anchor, interrupted, sources } => {
                     let keep_copy = reply.is_some() && latest_copy == *reply;
-                    let meta = reply.map(|i| parts::reply_meta(s, t, i));
+                    let meta = reply.map(|i| parts::reply_meta_stamp(s, t, i));
                     let chip = reply.filter(|_| *sources && !*interrupted).and_then(|i| parts::sources_of(s, t, i));
                     let favicons = (chip.is_some() && k.get(&crate::knobs::SOURCES_ICONS) > 0.5)
                         .then(|| s.media_store().markdown.version());
@@ -448,7 +442,7 @@ impl RowSpec {
                         cx.base,
                         ids,
                         [*interrupted, *sources, keep_copy],
-                        crate::copied::current(s),
+                        crate::copied::stamp(s),
                         (meta, chip),
                         (favicons, footer_ver, footer_info),
                     );
@@ -528,8 +522,8 @@ impl RowSpec {
                         let last_text = reply.and_then(|i| parts::last_reply_text(&t.messages[i]));
                         let copy_y = parts::footer_top(last_text, sources.is_some());
                         let footer = super::tail::lane_footer(last_text, has_text, interrupted, sources.is_some());
-                        let meta = reply.filter(|_| shown || interrupted || footer_vis).map(|i| parts::reply_meta(s, t, i));
-                        let copied = crate::copied::is_copied(s, &format!("copy-{copy_id}"));
+                        let meta = reply.filter(|_| shown || interrupted || footer_vis).map(|i| parts::reply_meta_stamp(s, t, i));
+                        let copied = crate::copied::is_copied_prefixed(s, "copy-", copy_id);
                         let footer_ver = s.message_footer_version();
                         let footer_info = (footer_ver != 0)
                             .then(|| super::tail::turn_footer_info(t, reply.unwrap_or(*anchor), !*busy))
@@ -562,6 +556,38 @@ impl RowSpec {
                             let (el, fold) = turn_tail(s, p, t, &self.key, run, *reply, *anchor, *busy, *tail, fade);
                             self.wrap_tail(s, el, fold)
                         });
+                    }
+                }
+                RowContent::TurnDiff { idle, from, files, pt } => {
+                    let id = t.messages[*idle].id();
+                    let state = s.turn_diff(&t.session, from);
+                    let expanded = s.expanded();
+                    let show_state = expanded.get_prefixed("turn-diff:", id);
+                    let open = show_state == Some(crate::disclosure::Disclosure::Open);
+                    let shutting = matches!(show_state, Some(crate::disclosure::Disclosure::Shutting { .. }));
+                    let fold = [crate::style::sticky_top().to_bits(), crate::disclosure::fold(k).duration.to_bits(), k.get(&crate::disclosure::FOLD_FEATHER).to_bits()];
+                    let ver = (
+                        cx.base,
+                        (id, from.as_str(), files.as_slice(), pt.to_bits()),
+                        (fold, [open, shutting], expanded.stamp_parts("tool:turn-diff-", id, "/"), s.session_directory(&t.session)),
+                        crate::turn_diff::state_stamp(&state, open || shutting),
+                    );
+                    return self.memo_row(p, shell, ver, || {
+                        self.wrap(s, crate::turn_diff::view_state(s, p, &t.session, id, from, files, *pt, state))
+                    });
+                }
+                RowContent::TurnDivider(run) => {
+                    let ver = (cx.base, *run, k.get(&crate::compaction::DIVIDER_GAP).to_bits());
+                    return self.memo_row(p, shell, ver, || {
+                        self.wrap(s, crate::compaction::divider_of(s, p, text(opencode_i18n::t!("ui.message.interrupted")).key("label").font(UI).color(p.faint), *run))
+                    });
+                }
+                RowContent::Compaction { message, piece, run } => {
+                    if let Message::Compaction(c) = &t.messages[*message]
+                        && c.status != model::CompactionStatus::Running
+                        && let Some(stamp) = crate::compaction::memo_stamp(s, c, *piece, *run)
+                    {
+                        return self.memo_row(p, shell, (cx.base, stamp), || self.wrap(s, crate::compaction::view(s, p, c, *piece, *run)));
                     }
                 }
                 _ => {}
@@ -597,7 +623,7 @@ impl RowSpec {
                         glow,
                         None,
                         crate::user_parts::quotes_on_message(s, p, id, text, false),
-                        &prompt_meta(s, t, Some(*message)),
+                        &[],
                     );
                     if !s.assistive() {
                         return self.wrap(s, bubble);
@@ -623,7 +649,7 @@ impl RowSpec {
                             if needs_vp { crate::fold::viewport(s, &t.session) } else { crate::fold::default_viewport() }
                         });
                         let run = Place { above: *above, below: *below, top: *top, fold: crate::fold::Fold { viewport, past } };
-                        user_bubble(s, p, &t.session, id, &label, run, 0.0, Some(pending_key), cards, &prompt_meta(s, t, None))
+                        user_bubble(s, p, &t.session, id, &label, run, 0.0, Some(pending_key), cards, &[])
                     }
                     None => col(),
                 }

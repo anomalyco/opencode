@@ -116,7 +116,7 @@ impl Look {
     /// Moves to shown or hidden at `now`, `rise` points below where it shows; one already there
     /// stays. `settle`: the seconds the longer curve takes, after which both layers are at rest.
     /// Under reduced motion it lands at once, with no fade and no rise.
-    fn show(&self, shown: bool, rise: f32, reduced: bool, now: f64, settle: f64) {
+    fn show(&self, shown: bool, rise: f32, reduced: bool, now: impl FnOnce() -> f64, settle: f64) {
         let was = self.moved.get();
         if reduced {
             self.fade.snap(if shown { 1.0 } else { 0.0 });
@@ -125,8 +125,12 @@ impl Look {
             self.moved.set(Moved { shown, rise: 0.0, at: f64::NEG_INFINITY, by_in: false });
             return;
         }
+        if shown == was.shown && rise == was.rise {
+            return;
+        }
+        let now = now();
         let settled = now - was.at >= settle;
-        if shown == was.shown && (rise == was.rise || !settled) {
+        if shown == was.shown && !settled {
             return;
         }
         if settled {
@@ -391,7 +395,7 @@ fn rise<S: TimelineHost>(s: &S) -> f32 {
 fn show_look<S: TimelineHost>(s: &S, id: &str, shown: bool) {
     let settle = s.knobs().get(&crate::knobs::JUMP_IN).max(s.knobs().get(&crate::knobs::JUMP_OUT)) as f64;
     if let Some(look) = s.ends().looks.borrow().get(id) {
-        look.show(shown, rise(s), s.reduced_motion(), s.clock(), settle);
+        look.show(shown, rise(s), s.reduced_motion(), || s.clock(), settle);
     }
 }
 
@@ -494,7 +498,16 @@ pub fn over_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, p
     let shown = s.ends().far(id);
     // Timeline knobs: 0.15 s in, 0.11 s out, rising 4 pt as it shows (`translate-y-1`).
     let (enter, leave) = (crate::knobs::jump(s.knobs(), true), crate::knobs::jump(s.knobs(), false));
-    let look = s.ends().looks.borrow_mut().entry(id.to_owned()).or_insert_with(|| Look::new(shown, rise(s))).clone();
+    let look = {
+        let mut looks = s.ends().looks.borrow_mut();
+        if let Some(existing) = looks.get(id) {
+            existing.clone()
+        } else {
+            let created = Look::new(shown, rise(s));
+            looks.insert(id.to_owned(), created.clone());
+            created
+        }
+    };
     show_look(s, id, shown);
     let target = format!("scroll-{id}");
     let session = id.to_owned();

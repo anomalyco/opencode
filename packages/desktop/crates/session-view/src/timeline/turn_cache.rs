@@ -47,8 +47,47 @@ pub(super) struct PrefixHit {
     pub aborted: bool,
 }
 
+#[derive(Clone)]
+struct OwnedTurnKey(u64, String, String);
+
+trait TurnKey {
+    fn parts(&self) -> (u64, &str, &str);
+}
+
+impl TurnKey for OwnedTurnKey {
+    fn parts(&self) -> (u64, &str, &str) { (self.0, &self.1, &self.2) }
+}
+
+impl TurnKey for (u64, &str, &str) {
+    fn parts(&self) -> (u64, &str, &str) { *self }
+}
+
+impl PartialEq for OwnedTurnKey {
+    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
+}
+
+impl Eq for OwnedTurnKey {}
+
+impl std::hash::Hash for OwnedTurnKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) { self.parts().hash(state); }
+}
+
+impl<'a> std::borrow::Borrow<dyn TurnKey + 'a> for OwnedTurnKey {
+    fn borrow(&self) -> &(dyn TurnKey + 'a) { self }
+}
+
+impl PartialEq for dyn TurnKey + '_ {
+    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
+}
+
+impl Eq for dyn TurnKey + '_ {}
+
+impl std::hash::Hash for dyn TurnKey + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) { self.parts().hash(state); }
+}
+
 thread_local! {
-    static TURNS: RefCell<SessionLru<(u64, String, String), Turn, KEPT>> = RefCell::new(SessionLru::new());
+    static TURNS: RefCell<SessionLru<OwnedTurnKey, Turn, KEPT>> = RefCell::new(SessionLru::new());
 }
 
 fn flags_of(detail: &Detail, script_diffs: bool, flatten: bool, turn_diffs: bool) -> Flags {
@@ -75,9 +114,9 @@ pub(super) fn prefix<S: TimelineHost>(
         return None;
     }
     let flags = flags_of(detail, script_diffs, flatten, turn_diffs);
-    let key = (s.transcript_source_id(), t.session.clone(), t.messages.get(start)?.id().to_owned());
+    let lookup = (s.transcript_source_id(), t.session.as_str(), t.messages.get(start)?.id());
     TURNS.with_borrow(|cache| {
-        let turn = cache.get(&key).filter(|k| k.start == start && k.flags == flags)?;
+        let turn = cache.get(&lookup as &dyn TurnKey).filter(|k| k.start == start && k.flags == flags)?;
         let from = if turn.version == version {
             usize::MAX
         } else {
@@ -143,10 +182,12 @@ pub(super) fn rows<S: TimelineHost>(
         };
         return super::turn_rows(&mut out.pending, all, start, end, live, detail, script_diffs, flatten);
     }
-    let key = (s.transcript_source_id(), t.session.clone(), t.messages[start].id().to_owned());
+    let source_id = s.transcript_source_id();
+    let msg_id = t.messages[start].id();
+    let lookup = (source_id, t.session.as_str(), msg_id);
     let flags = flags_of(detail, script_diffs, flatten, turn_diffs);
     let mut turn = TURNS
-        .with_borrow_mut(|cache| cache.remove(&key))
+        .with_borrow_mut(|cache| cache.remove(&lookup as &dyn TurnKey))
         .filter(|k| k.start == start && k.flags == flags)
         .unwrap_or(Turn { version, start, flags, chunks: Vec::new() });
     let from = if turn.version == version {
@@ -215,6 +256,7 @@ pub(super) fn rows<S: TimelineHost>(
         flatten,
     );
     turn.version = version;
+    let key = OwnedTurnKey(source_id, t.session.clone(), msg_id.to_owned());
     TURNS.with_borrow_mut(|cache| {
         cache.insert_or_evict(key, turn);
     });

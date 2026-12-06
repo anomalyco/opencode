@@ -296,9 +296,11 @@ pub(super) const META: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).tracking
 /// last text of the last reply with any (`copyContentID`).
 pub fn footer_text(t: &Transcript, message: usize, part: usize) -> bool {
     let text = |p: &Part| matches!(p, Part::Text { text } if !text.trim().is_empty());
-    let last = t.messages.iter().rposition(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(text)));
-    last == Some(message)
-        && matches!(&t.messages[message], Message::Assistant(a) if a.parts.iter().rposition(text) == Some(part))
+    let Some(Message::Assistant(a)) = t.messages.get(message) else { return false };
+    if a.parts.iter().rposition(text) != Some(part) {
+        return false;
+    }
+    !t.messages[message + 1..].iter().any(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(text)))
 }
 
 /// Whether part `part` of message `message` ends a turn a later prompt follows: the last text of
@@ -314,14 +316,16 @@ pub fn turn_footer_text(t: &Transcript, message: usize, part: usize) -> bool {
     !t.messages[message + 1..message + 1 + next].iter().any(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(text)))
 }
 
+/// Allocation-free predicate matching [`reply_hover`] for `RowContent::TurnText` memo keys.
+pub(super) fn has_reply_hover(t: &Transcript, mi: usize, part: usize, live: bool, footer: bool) -> bool {
+    footer || (!live && turn_footer_text(t, mi, part))
+}
+
 /// The hover group part `part` of message `mi` shares with its turn's tail, a row of its own,
 /// as Desktop shows a footer while its text part is hovered: a finished turn's own
 /// ([`settled_hover`]), or the running turn's ([`REPLY_HOVER`], `footer`: [`footer_text`]).
 pub fn reply_hover(t: &Transcript, mi: usize, part: usize, live: bool, footer: bool) -> Option<String> {
-    if (!live && turn_footer_text(t, mi, part)) || footer {
-        return Some(settled_hover(t.messages[mi].id()));
-    }
-    None
+    has_reply_hover(t, mi, part, live, footer).then(|| settled_hover(t.messages[mi].id()))
 }
 
 /// The hover group of a finished turn whose reply is message `id`.
@@ -409,15 +413,60 @@ fn sent_time_tooltip(at_ms: i64, now_ms: i64) -> String {
     })
 }
 
+/// Lightweight memo stamp for [`reply_meta`]: avoids formatting duration, tokens/sec, and
+/// sent-time tooltip strings into a temporary `Vec` on every settled footer's memo hit.
+pub(super) fn reply_meta_stamp<S: TimelineHost>(s: &S, t: &Transcript, message: usize) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    let narrow = crate::style::narrow();
+    narrow.hash(&mut h);
+    let model = (!narrow).then(|| {
+        t.messages[..=message].iter().rev().find_map(|m| match m {
+            Message::Assistant(a) => a.model.as_ref(),
+            _ => None,
+        })
+    }).flatten();
+    if let Some(m) = model.filter(|m| !m.id.is_empty() || !m.provider.is_empty()) {
+        (true, s.model_name(m), &m.variant).hash(&mut h);
+    } else {
+        false.hash(&mut h);
+    }
+    let prompt = t.messages[..message].iter().rposition(|m| matches!(m, Message::User { .. } | Message::Note { .. }));
+    let started = prompt.and_then(|i| match &t.messages[i] {
+        Message::User { id, .. } => model::user_created(id),
+        _ => None,
+    });
+    let from = prompt.map_or(0, |i| i + 1);
+    let first_step = t.messages[from..=message].iter().find_map(|m| match m {
+        Message::Assistant(a) if a.created > 0 => Some(a.created),
+        _ => None,
+    });
+    let end = t.messages[message..].iter().position(|m| matches!(m, Message::User { .. } | Message::Note { .. })).map_or(t.messages.len(), |n| message + n);
+    let done = t.messages[from..end].iter().rev().find_map(|m| match m {
+        Message::Assistant(a) => a.completed,
+        _ => None,
+    });
+    if let (Some(done), Some(since)) = (done, started.or(first_step)) {
+        let total = ((done - since).max(0) as f64 / 1000.0).round() as i64;
+        let tip_key = (done > 0).then(|| (done, s.now_minute_ms()));
+        (true, total, tip_key).hash(&mut h);
+    } else {
+        false.hash(&mut h);
+    }
+    let last = t.messages[message..end].iter().rposition(|m| matches!(m, Message::Assistant(_))).map_or(message, |n| message + n);
+    model::turn::tokens_per_second(&t.messages, last).map(f64::to_bits).hash(&mut h);
+    h.finish()
+}
+
 pub(super) fn reply_meta<S: TimelineHost>(s: &S, t: &Transcript, message: usize) -> Vec<(String, bool, Option<String>)> {
     let mut items = Vec::new();
     let model = t.messages[..=message].iter().rev().find_map(|m| match m {
-        Message::Assistant(a) => a.model.clone(),
+        Message::Assistant(a) => a.model.as_ref(),
         _ => None,
     });
     // A narrow window leaves out the model (`message-content.tsx:1172`).
     if let Some(m) = model.filter(|m| (!m.id.is_empty() || !m.provider.is_empty()) && !crate::style::narrow()) {
-        items.push((s.model_name(&m), false, None));
+        items.push((s.model_name(m), false, None));
         if !m.variant.is_empty() && m.variant != "default" {
             let mut v = m.variant.chars();
             items.push((v.next().map(|c| c.to_uppercase().chain(v).collect()).unwrap_or_default(), true, None));

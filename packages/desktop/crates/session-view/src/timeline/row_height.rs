@@ -149,7 +149,7 @@ fn math_version() -> u64 {
 /// `plugin:perf` ticks, warm tab returns) skip scanning `0..specs.len()`.
 ///
 /// `Tracked` cells read by `shape` (`expanded`, `code_wrap_overrides`, `working_state`,
-/// `line_hold`, `diagrams`, `media_store`, `user_status_version`, `model_name`, `user_glow_at`,
+/// `line_hold`, `diagrams`, `media_store`, `user_status_version`, `user_glow_at`,
 /// and `MATH_GEN`) are captured per-scan by Rune's `tracked_reads` inside
 /// `sync_known_heights_checked` (including across warm `RecentVirtuals` restores), avoiding both
 /// `timeline-fade` over-invalidation and `O(disclosures)` scans on streaming deltas.
@@ -174,25 +174,12 @@ pub(super) fn heights_version<S: TimelineHost>(
     h.finish()
 }
 
-/// Stack-buffered lookup for `user-expanded:{id}` (`crate::fold::key`) without heap allocation
-/// for typical message IDs.
-fn with_fold_key<R>(id: &str, f: impl FnOnce(&str) -> R) -> R {
-    const PREFIX: &str = "user-expanded:";
-    let mut buf = [0u8; 96];
-    if id.len() <= buf.len() - PREFIX.len() {
-        let len = PREFIX.len() + id.len();
-        buf[..PREFIX.len()].copy_from_slice(PREFIX.as_bytes());
-        buf[PREFIX.len()..len].copy_from_slice(id.as_bytes());
-        if let Ok(key) = std::str::from_utf8(&buf[..len]) {
-            return f(key);
-        }
-    }
-    f(&crate::fold::key(id))
-}
-
 /// Zero-alloc order-independent stamp of `quote-open:{id}:*` disclosures; `None` while any
 /// matching quote card is still springing shut.
 fn quote_open_stamp(expanded: &crate::disclosure::Disclosures, id: &str) -> Option<u64> {
+    if expanded.none_touched() {
+        return Some(0);
+    }
     let mut sum = 0u64;
     for (k, _) in expanded.touched() {
         let matched = k
@@ -213,37 +200,6 @@ fn quote_open_stamp(expanded: &crate::disclosure::Disclosures, id: &str) -> Opti
     Some(sum)
 }
 
-/// Hashes the same inputs as `super::prompt_meta(s, t, Some(message))` without allocating a `Vec`,
-/// cloning `ModelRef`s, or scanning earlier messages when the turn already carries a model.
-fn hash_prompt_meta<S: TimelineHost>(s: &S, t: &Transcript, message: usize, h: &mut DefaultHasher) {
-    fn model_of(m: &Message) -> Option<&opencode_kit::model::ModelRef> {
-        match m {
-            Message::Assistant(a) => a.model.as_ref().filter(|m| !m.id.is_empty() || !m.provider.is_empty()),
-            _ => None,
-        }
-    }
-    if crate::style::narrow() {
-        false.hash(h);
-        return;
-    }
-    let end = t.messages[message + 1..]
-        .iter()
-        .position(|m| matches!(m, Message::User { .. } | Message::Note { .. }))
-        .map_or(t.messages.len(), |n| message + 1 + n);
-    let found = t.messages[message + 1..end]
-        .iter()
-        .rev()
-        .find_map(model_of)
-        .or_else(|| t.messages[..message].iter().rev().find_map(model_of));
-    match found {
-        Some(m) => {
-            let variant = (!m.variant.is_empty() && m.variant != "default").then_some(m.variant.as_str());
-            (true, s.model_name(m), variant).hash(h);
-        }
-        None => false.hash(h),
-    }
-}
-
 pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64) -> Option<u64> {
     if let RowContent::User { message, above, below, top } = &r.content {
         let Message::User { id, text, .. } = t.messages.get(*message)? else { return None };
@@ -255,7 +211,7 @@ pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout:
             return None;
         }
         let expanded = s.expanded();
-        let prompt_state = with_fold_key(id, |k| expanded.get(k));
+        let prompt_state = expanded.get_prefixed(crate::fold::KEY_PREFIX, id);
         if matches!(prompt_state, Some(crate::disclosure::Disclosure::Shutting { .. })) {
             return None;
         }
@@ -277,7 +233,6 @@ pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout:
             quotes, s.user_status_version(id),
         )
             .hash(&mut h);
-        hash_prompt_meta(s, t, *message, &mut h);
         return Some(h.finish());
     }
     let RowContent::TurnText { message, part, live: false, pt } = &r.content else { return None };
@@ -294,16 +249,7 @@ pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout:
     (layout, &t.session, &r.key, &a.id, part, scan.hash, body.len(), pt.to_bits(), r.room_under(s).to_bits(),
         s.diagrams().hidden_in(body), s.expanded().stamp(&r.key)).hash(&mut h);
     // Same row-local keys as the Markdown element memo, without sorting/copying strings.
-    let overrides = s.code_wrap_overrides().map_or(0u64, |overrides| {
-        overrides.iter().filter(|(key, _)| key.strip_prefix(r.key.as_str()).is_some_and(|rest|
-            rest.starts_with(':') || rest.starts_with("-md-") || rest.starts_with("-v-")))
-            .fold(0u64, |sum, pair| {
-                let mut one = DefaultHasher::new();
-                pair.hash(&mut one);
-                sum.wrapping_add(one.finish())
-            })
-    });
-    overrides.hash(&mut h);
+    super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), &r.key).hash(&mut h);
     // Async media/math can resize text without a transcript edit.
     let math_ver = if scan.has(FLAG_MATH) {
         record_math_read();

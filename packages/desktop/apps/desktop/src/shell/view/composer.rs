@@ -595,28 +595,34 @@ fn folds(
     let need = |k: usize| {
         let t = narrow::Toolbar::after(k);
         // The add button and its 2 pt margin, the room, and Send.
-        let mut items = vec![30.0, 0.0, 28.0];
+        let (mut sum, mut count) = (30.0 + 0.0 + 28.0_f32, 3usize);
+        let mut push = |w: f32| {
+            sum += w;
+            count += 1;
+        };
         if s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
             // Exit and its keys (from 640 wide), 6 in and 6 apart, and 10 before Send.
             let keys = if s.layout.narrow.sm() { 6.0 + narrow::text_w(t!("common.key.esc"), UI_SMALL) + 8.0 } else { 0.0 };
-            items.push(narrow::text_w(t!("ui.promptInput.exitShell"), UI_MED) + keys + 12.0 + 10.0);
+            push(narrow::text_w(t!("ui.promptInput.exitShell"), UI_MED) + keys + 12.0 + 10.0);
         }
         if mic && (t.mic || dictating) {
-            items.push(28.0);
+            push(28.0);
         }
         match (agent, t.agent) {
-            (Some(name), Agent::Name) => items.push(label(name, t.chevrons)),
-            (Some(_), Agent::Icon) => items.push(28.0),
+            (Some(name), Agent::Name) => push(label(name, t.chevrons)),
+            (Some(_), Agent::Icon) => push(28.0),
             _ => {}
         }
         // The slash takes its 6 pt either side, a little more than the spaces measured.
         let badge_w = badge.map_or(0.0, |b| 4.0 + 8.0 + narrow::text_w(b, session_view::pickers::view::TRIGGER_BADGE));
         let whole = label(model.0, t.chevrons) + if model.1 { 4.0 } else { 0.0 } + badge_w;
-        items.push(if t.model_whole { whole } else { whole.min(narrow::MODEL_FLOOR) });
+        push(if t.model_whole { whole } else { whole.min(narrow::MODEL_FLOOR) });
         if t.effort {
-            items.extend(after.iter().flatten().map(|name| label(name, t.chevrons)));
+            for name in after.iter().flatten() {
+                push(label(name, t.chevrons));
+            }
         }
-        items.iter().sum::<f32>() + 2.0 * (items.len() - 1) as f32
+        sum + 2.0 * (count - 1) as f32
     };
     narrow::Toolbar::after(narrow::steps(room, narrow::Toolbar::FOLDS, need))
 }

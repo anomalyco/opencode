@@ -127,22 +127,84 @@ impl Disclosures {
         self.0.get(key).copied()
     }
 
+    /// Allocation-free lookup for a key formed by concatenating `prefix` and `suffix`.
+    pub fn get_prefixed(&self, prefix: &str, suffix: &str) -> Option<Disclosure> {
+        self.get_parts(prefix, suffix, "")
+    }
+
+    /// Allocation-free lookup for a key formed by concatenating `a`, `b`, and `c`.
+    pub fn get_parts(&self, a: &str, b: &str, c: &str) -> Option<Disclosure> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let total = a.len() + b.len() + c.len();
+        let mut buf = [0u8; 128];
+        if total <= buf.len() {
+            let ab = a.len() + b.len();
+            buf[..a.len()].copy_from_slice(a.as_bytes());
+            buf[a.len()..ab].copy_from_slice(b.as_bytes());
+            buf[ab..total].copy_from_slice(c.as_bytes());
+            if let Ok(key) = std::str::from_utf8(&buf[..total]) {
+                return self.0.get(key).copied();
+            }
+        }
+        let mut owned = String::with_capacity(total);
+        owned.push_str(a);
+        owned.push_str(b);
+        owned.push_str(c);
+        self.0.get(&owned).copied()
+    }
+
     /// Whether the reader opened `key`.
     pub fn contains(&self, key: &str) -> bool {
         self.get(key) == Some(Disclosure::Open)
+    }
+
+    /// True when no disclosures have been toggled in any state.
+    #[inline]
+    pub fn none_touched(&self) -> bool {
+        self.0.is_empty()
     }
 
     /// What the reader toggled among the keys that start with `prefix`, as a number that moves
     /// when one of them opens, shuts or follows its default again: for a memo whose row draws
     /// such a disclosure (`rune::memo` builds again only when its version moves).
     pub fn stamp(&self, prefix: &str) -> u64 {
+        self.stamp_parts(prefix, "", "")
+    }
+
+    /// Like [`Self::stamp`] for a prefix formed by concatenating `a`, `b`, and `c` without
+    /// allocating a temporary `String`.
+    pub fn stamp_parts(&self, a: &str, b: &str, c: &str) -> u64 {
+        if self.0.is_empty() {
+            return 0;
+        }
         use std::hash::{DefaultHasher, Hash, Hasher};
         // The map has no order, so the sum of each one's hash.
-        self.0.iter().filter(|(key, _)| key.starts_with(prefix)).fold(0, |sum, (key, state)| {
-            let mut h = DefaultHasher::new();
-            (key, std::mem::discriminant(state)).hash(&mut h);
-            sum.wrapping_add(h.finish())
-        })
+        self.0
+            .iter()
+            .filter(|(key, _)| {
+                key.strip_prefix(a)
+                    .and_then(|r| r.strip_prefix(b))
+                    .is_some_and(|r| r.starts_with(c))
+            })
+            .fold(0, |sum, (key, state)| {
+                let mut h = DefaultHasher::new();
+                (key, std::mem::discriminant(state)).hash(&mut h);
+                sum.wrapping_add(h.finish())
+            })
+    }
+
+    /// True when any key starting with `a + b + c` is currently springing shut.
+    pub fn any_shutting_parts(&self, a: &str, b: &str, c: &str) -> bool {
+        !self.0.is_empty()
+            && self.0.iter().any(|(key, state)| {
+                matches!(state, Disclosure::Shutting { .. })
+                    && key
+                        .strip_prefix(a)
+                        .and_then(|r| r.strip_prefix(b))
+                        .is_some_and(|r| r.starts_with(c))
+            })
     }
 
     /// Opens `key`; true when it wasn't open.

@@ -58,7 +58,11 @@ pub struct Marks {
 
 impl Recall {
     pub fn marks(&self, session: &str) -> Rc<Marks> {
-        self.marks.borrow_mut().entry(session.to_owned()).or_insert_with(|| Rc::new(Marks {
+        let mut marks = self.marks.borrow_mut();
+        if let Some(existing) = marks.get(session) {
+            return existing.clone();
+        }
+        let created = Rc::new(Marks {
             id: NEXT_MARKS_ID.fetch_add(1, Ordering::Relaxed),
             view: Live::new([0.0; 4]),
             stack: Live::new([0.0; 4]),
@@ -68,7 +72,9 @@ impl Recall {
             touched: Cell::new(0),
             resting_gen: Rc::new(Cell::new(0)),
             visible: RefCell::default(),
-        })).clone()
+        });
+        marks.insert(session.to_owned(), created.clone());
+        created
     }
 
     /// Row `key` and where its top stood below the viewport's top (negative when above it):

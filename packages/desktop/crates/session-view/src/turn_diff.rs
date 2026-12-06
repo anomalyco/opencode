@@ -30,10 +30,48 @@ const COUNT: TextStyle = TextStyle::new(11.0, 440.0).lh(11.0).tracking(0.05);
 /// Diff unavailable: 13 at 440 on the compact line.
 const NOTE: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0);
 
+/// Allocation-free content stamp of a [`State`] for `RowContent::TurnDiff` memoization.
+pub(crate) fn state_stamp(state: &State<'_>, all_or_shutting: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = rustc_hash::FxHasher::default();
+    match state {
+        State::Loading => 0u8.hash(&mut h),
+        State::Failed => 1u8.hash(&mut h),
+        State::Ready(d) => {
+            (2u8, d.len()).hash(&mut h);
+            // The header totals additions and deletions across all files even when collapsed.
+            let (adds, dels) = d.iter().fold((0u64, 0u64), |(a, r), f| {
+                (a + f["additions"].as_u64().unwrap_or(0), r + f["deletions"].as_u64().unwrap_or(0))
+            });
+            (adds, dels).hash(&mut h);
+            let present = |f: &Value, k: &str| f.get(k).filter(|v| v.is_number()).map(crate::activity::rules::count);
+            let shown = if all_or_shutting { *d } else { &d[..d.len().min(LIMIT)] };
+            shown.len().hash(&mut h);
+            for f in shown {
+                (
+                    f["file"].as_str(),
+                    f["status"].as_str(),
+                    present(f, "additions"),
+                    present(f, "deletions"),
+                    f["patch"].as_str(),
+                )
+                    .hash(&mut h);
+            }
+        }
+    }
+    h.finish()
+}
+
 /// The run that ended at message `id`, from prompt `from`, which changed `files`, `pt` under
 /// the row above.
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str, files: &[String], pt: f32) -> El {
     let state = s.turn_diff(session, from);
+    view_state(s, p, session, id, from, files, pt, state)
+}
+
+/// Like [`view`], reusing an already-fetched [`State`] so a memo miss avoids a second lookup.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str, files: &[String], pt: f32, state: State<'_>) -> El {
     let diffs = match state {
         State::Ready(d) => Some(d),
         _ => None,
@@ -79,13 +117,12 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str
     if let Some(d) = diffs {
         // The first five files always stand. Shutting, only the ones past them fold away, in a
         // wrapper of no height under the row's clip: the row springs from N files to five rather
-        // than collapsing to none and springing back.
-        let files: Vec<Value> = if all || shutting { d.to_vec() } else { d.iter().take(LIMIT).cloned().collect() };
-        let metadata = serde_json::json!({ "files": files });
+        // than collapsing to none and springing back. Borrow `d` directly instead of cloning
+        // every `FileDiff.Info` JSON entry into a temporary `Vec<Value>`.
+        let slice = if all || shutting { d } else { &d[..d.len().min(LIMIT)] };
         let call_id = format!("turn-diff-{id}");
-        let call = crate::tools::Call { id: &call_id, name: "patch", status: &opencode_kit::model::ToolStatus::Completed, input: &Value::Null, metadata: &metadata };
         let cx = crate::tools::Ctx { session, live: false, sticky: crate::style::sticky_top() };
-        c = c.child(crate::tools::shut_group(s, p, cx, &[call], LIMIT, shutting && !all));
+        c = c.child(crate::tools::shut_files(s, p, cx, &call_id, slice, LIMIT, shutting && !all));
     }
     c
 }

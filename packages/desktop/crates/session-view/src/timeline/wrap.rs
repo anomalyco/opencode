@@ -33,19 +33,20 @@ impl RowSpec {
     /// changed-files row (`td-`) opens its `turn-diff:{id}`, and a turn's group keeps what its
     /// block was built with (`RowContent::Turn`'s `fold`: a group of thoughts alone opens by
     /// its first thought's row, work alone by its events row).
-    pub(super) fn disclosure(&self) -> String {
+    pub(super) fn disclosure(&self) -> std::borrow::Cow<'_, str> {
+        use std::borrow::Cow;
         if let RowContent::Turn { fold, .. } = &self.content
             && !fold.is_empty()
         {
-            return fold.clone();
+            return Cow::Borrowed(fold.as_str());
         }
-        let fit = |head: &str, next: &str| self.key.strip_prefix(head).map(|rest| format!("{next}{rest}"));
+        let fit = |head: &str, next: &str| self.key.strip_prefix(head).map(|rest| Cow::Owned(format!("{next}{rest}")));
         fit("th-", "r-")
             .or_else(|| fit("q-", "question-"))
             .or_else(|| fit("p-", "tool:"))
             .or_else(|| fit("n-", "ev-"))
             .or_else(|| fit("td-", "turn-diff:"))
-            .unwrap_or_else(|| self.key.clone())
+            .unwrap_or(Cow::Borrowed(self.key.as_str()))
     }
 
     /// Whether the fold this row holds is springing shut, so the row clips what it shows while
@@ -71,12 +72,15 @@ impl RowSpec {
         if !matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. }) {
             return None;
         }
-        let prompt = crate::fold::key(id);
-        let prompt_present = s.expanded().get(&prompt).is_some();
-        let prompt_shutting = prompt_present && crate::disclosure::is_shutting(s, &prompt);
-        let prefix = format!("quote-open:{id}:");
-        let quote_open = s.expanded().iter().any(|k| k.starts_with(&prefix));
-        let quote_shutting = s.expanded().touched().any(|(k, _)| k.starts_with(&prefix) && crate::disclosure::is_shutting(s, k));
+        let expanded = s.expanded();
+        if expanded.none_touched() {
+            return None;
+        }
+        let prompt_state = expanded.get_prefixed(crate::fold::KEY_PREFIX, id);
+        let prompt_present = prompt_state.is_some();
+        let prompt_shutting = matches!(prompt_state, Some(crate::disclosure::Disclosure::Shutting { .. }));
+        let quote_open = expanded.iter().any(|k| k.strip_prefix("quote-open:").and_then(|r| r.strip_prefix(id)).is_some_and(|r| r.starts_with(':')));
+        let quote_shutting = expanded.any_shutting_parts("quote-open:", id, ":");
         (prompt_present || quote_open || quote_shutting).then_some(prompt_shutting || quote_shutting)
     }
 

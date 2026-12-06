@@ -83,9 +83,12 @@ pub fn place<'a, S: TimelineHost>(s: &'a S, session: &'a str) -> impl Fn(&str) -
     }
 }
 
+/// Prefix of [`key`], for allocation-free disclosure lookups.
+pub const KEY_PREFIX: &str = "user-expanded:";
+
 /// The `expanded` key of an opened prompt, Desktop's disclosure key.
 pub fn key(id: &str) -> String {
-    format!("user-expanded:{id}")
+    format!("{KEY_PREFIX}{id}")
 }
 
 /// The width a prompt's words wrap at in a timeline viewport `viewport` points wide: the row is

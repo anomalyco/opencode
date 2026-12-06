@@ -146,10 +146,14 @@ fn render_car<S: TimelineHost>(s: &S, p: &Pal, group_key: &str, car: &Car, trail
 pub(super) fn activity_words<S: TimelineHost>(s: &S, p: &Pal, key: &str, a: &activity::Activity) -> El {
     let seen_before = SEEN_GROUPS.with(|g| {
         let mut set = g.borrow_mut();
+        if set.contains(key) {
+            return true;
+        }
         if set.len() > 1024 {
             set.clear();
         }
-        !set.insert(key.to_owned())
+        set.insert(key.to_owned());
+        false
     });
 
     let mut track = row()
