@@ -116,7 +116,7 @@ export function ProjectSessionRow(props: {
         <DialogHeader hideClose>
           <DialogTitleGroup
             title={language.t("session.delete.title")}
-            description={language.t("session.delete.confirm", { name: sessionLabel(props.session) })}
+            description={language.t("session.delete.confirm", { name: sessionLabel(props.session, language) })}
           />
         </DialogHeader>
         <DialogFooter>
@@ -141,7 +141,7 @@ export function ProjectSessionRow(props: {
         class="relative flex h-7 w-full shrink-0 items-center gap-2 rounded-[6px] ps-8 pe-2 text-start text-[13px] leading-[var(--line-height-compact)] font-medium"
         classList={{ "text-v2-text-text-base": props.active, "text-v2-text-text-faint": !props.active }}
         aria-current={props.active ? "page" : undefined}
-        title={sessionLabel(props.session)}
+        title={sessionLabel(props.session, language)}
         style={props.depth ? { "padding-inline-start": `calc(2rem + ${props.depth * 14}px)` } : undefined}
         onClick={props.onOpen}
       >
@@ -163,7 +163,7 @@ export function ProjectSessionRow(props: {
           </span>
         </Show>
         <span class="min-w-0 flex-1 truncate" dir="auto">
-          {sessionLabel(props.session)}
+          {sessionLabel(props.session, language)}
         </span>
         <Show when={props.label}>
           {(label) => (
@@ -206,7 +206,7 @@ export function ProjectSessionRow(props: {
             onSelect={() =>
               dialog.show(() => (
                 <RenameDialog
-                  title={sessionLabel(props.session)}
+                  title={sessionLabel(props.session, language)}
                   onRename={(title) => rename(props.server, props.session, title)}
                 />
               ))

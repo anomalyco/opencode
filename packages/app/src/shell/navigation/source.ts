@@ -4,6 +4,7 @@ import { createStore } from "solid-js/store"
 import { displayName } from "@opencode/ui/project-avatar"
 import { createDraftComposerState } from "@/composer/state"
 import { isAttachment } from "@/composer/prompt-parts"
+import { useLanguage } from "@/runtime/i18n/language"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
 import { ServerConnection, serverName, useServers } from "@/runtime/server/registry"
 import { sessionLabel } from "@/session/title"
@@ -54,6 +55,7 @@ export function createNavigationSource() {
   const layout = useLayout()
   const tabs = useTabs()
   const pins = usePins()
+  const language = useLanguage()
 
   const inbox = createSessionInbox({
     get archived() {
@@ -118,12 +120,18 @@ export function createNavigationSource() {
       )
 
       return [...new Map([...indexed, ...extra].map((session) => [session.id, session])).values()].map((session) =>
-        navSession(item.ctx, item.server, session, {
-          busy,
-          requestTimes,
-          muted: global.sessionPreferences.muted(item.server, session.id),
-          autoApprove: settings.permissions.autoApproves(projectSettingsKey(item.ctx.sdk.scope, session.projectID)),
-        }),
+        navSession(
+          item.ctx,
+          item.server,
+          session,
+          {
+            busy,
+            requestTimes,
+            muted: global.sessionPreferences.muted(item.server, session.id),
+            autoApprove: settings.permissions.autoApproves(projectSettingsKey(item.ctx.sdk.scope, session.projectID)),
+          },
+          language,
+        ),
       )
     })
   })
@@ -205,6 +213,7 @@ function navSession(
   server: ServerConnection.Key,
   session: SessionInfo,
   state: SessionState,
+  language: ReturnType<typeof useLanguage>,
 ): NavSession {
   const project = ctx.projects.forSession(session)
 
@@ -224,7 +233,7 @@ function navSession(
     key: navigationKey(server, session.id),
     id: session.id,
     server,
-    title: sessionLabel(session),
+    title: sessionLabel(session, language),
     projectID: session.projectID ?? undefined,
     directory: session.location.directory,
     worktree:

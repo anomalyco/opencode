@@ -316,7 +316,7 @@ export function createHomeSessionsController(home: HomeController) {
     if (!conn || !ctx) return false
     const next = title.trim()
 
-    if (!next || next === sessionLabel(session)) return true
+    if (!next || next === sessionLabel(session, language)) return true
 
     return ctx.sdk.api.session
       .update({ sessionID: session.id, title: next }, { signal })
