@@ -7,9 +7,9 @@ import { Database } from "../database/database.js"
 import { Job } from "../job.js"
 import { Instance } from "../instance/service.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { SessionEvent } from "./event.js"
 import { SessionInbox } from "./inbox.js"
-import { SessionOperationLock } from "./operation-lock.js"
 import { SubagentReport } from "./execution/subagent-report.js"
 import { SessionRunCoordinator } from "./run-coordinator.js"
 import { SessionRunner } from "./runner/index.js"
@@ -32,13 +32,15 @@ export interface Interface {
     options?: { readonly continued?: boolean },
   ) => Effect.Effect<void, SessionRunner.RunError>
   /** Registers newly recorded work. Repeated wakeups may coalesce. */
-  readonly wake: (
-    sessionID: SessionSchema.ID,
-    scope?: SessionInbox.Promotable,
-    options?: { readonly locked?: boolean },
-  ) => Effect.Effect<void>
-  /** Internal: caller already holds the Session operation lock. */
+  readonly wake: (sessionID: SessionSchema.ID, scope?: SessionInbox.Promotable) => Effect.Effect<void>
+  /** Starts only when this process owns no execution for the Session, reporting whether it did. */
   readonly wakeIfIdle: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
+  /**
+   * Runs the effect with exclusive access to the Session's execution transitions, so a caller
+   * that reads Session state and then starts work cannot interleave with a competing mutation
+   * of the same Session.
+   */
+  readonly serialized: <A, E, R>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   /**
    * Interrupt active work owned by this process. Idle interruption is a no-op. Resolves once
    * the interruption is accepted; cleanup settles asynchronously in the execution fiber.
@@ -174,7 +176,6 @@ export const layer = Layer.effect(
         ),
       drain: (sessionID, force, promotable, continued) =>
         drain(sessionID, continued ? { _tag: "Continue", step: 1 } : { _tag: "Fresh", forced: force }, promotable),
-      transition: SessionOperationLock.serialized,
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
         reportLifecycle(
@@ -202,11 +203,14 @@ export const layer = Layer.effect(
     holder.coordinator = coordinator
 
     interruption = coordinator.interruption
+    // Only conditional admission, agent selection and staging a revert share this boundary.
+    // Ordinary wakes and execution settlement retain the coordinator's synchronous transitions.
+    const serialization = KeyedMutex.makeUnsafe<SessionSchema.ID>()
     return Service.of({
       active: coordinator.active,
       isActive: coordinator.isActive,
       interrupt: (sessionID, options) =>
-        SessionOperationLock.serialized(sessionID, Effect.gen(function* () {
+        Effect.gen(function* () {
           // The user stops pending doorbells along with the current execution. Serialize
           // their retirement with report acknowledgement; later notices get fresh wakes.
           const interrupted = yield* stop(sessionID, "user")
@@ -222,19 +226,11 @@ export const layer = Layer.effect(
           const next = yield* SessionInbox.boundary(db, sessionID, "control")
           if (next._tag === "Control" || next._tag === "Promote") yield* coordinator.wake(sessionID, "steer")
           return interrupted
-        })),
-      resume: (sessionID, options) => {
-        const attempt = (): Effect.Effect<void, SessionRunner.RunError> =>
-          SessionOperationLock.serialized(sessionID, coordinator.begin(sessionID, options?.continued)).pipe(
-            Effect.flatMap((result) => result.wait.pipe(Effect.andThen(result.retry ? attempt() : Effect.void))),
-          )
-        return attempt()
-      },
-      wake: (sessionID, promotable, options) =>
-        options?.locked
-          ? coordinator.wake(sessionID, promotable)
-          : SessionOperationLock.serialized(sessionID, coordinator.wake(sessionID, promotable)),
+        }),
+      resume: coordinator.run,
+      wake: coordinator.wake,
       wakeIfIdle: coordinator.wakeIfIdle,
+      serialized: (sessionID, effect) => serialization.withLock(sessionID)(effect),
       awaitIdle: coordinator.awaitIdle,
     })
   }),
@@ -269,6 +265,7 @@ export const noopLayer = Layer.succeed(
     resume: () => Effect.void,
     wake: () => Effect.void,
     wakeIfIdle: () => Effect.succeed(false),
+    serialized: (_sessionID, effect) => effect,
     interrupt: () => Effect.succeed(false),
     awaitIdle: () => Effect.void,
   }),

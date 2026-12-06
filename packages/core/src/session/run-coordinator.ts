@@ -17,11 +17,6 @@ export interface Coordinator<Key, E, Reason = never> {
    * `continued` starts it inside an interrupted turn instead of at fresh work.
    */
   readonly run: (key: Key, options?: { readonly continued?: boolean }) => Effect.Effect<void, E>
-  /** Starts or joins synchronously, returning a wait effect without holding the caller's lock. */
-  readonly begin: (
-    key: Key,
-    continued?: boolean,
-  ) => Effect.Effect<{ readonly wait: Effect.Effect<void, E>; readonly retry: boolean }>
   /** Rings the doorbell: an idle key starts an execution; an active one drains again before settling. */
   readonly wake: (key: Key, scope?: Promotable) => Effect.Effect<void>
   /** Starts only when the key has no execution; a busy key is left untouched, including its doorbell. */
@@ -76,8 +71,6 @@ export const make = <Key, E, Reason = never>(options: {
    * drain and before the execution settles (waiters resolve after it completes).
    */
   readonly settled?: (key: Key, exit: Exit.Exit<void, E>, reason?: Reason) => Effect.Effect<void>
-  /** Serializes the final ownership transition with external per-key operations. */
-  readonly transition?: (key: Key, effect: Effect.Effect<void>) => Effect.Effect<void>
 }): Effect.Effect<Coordinator<Key, E, Reason>, never, Scope.Scope> =>
   Effect.gen(function* () {
     const executions = new Map<Key, Execution<E, Reason>>()
@@ -120,10 +113,7 @@ export const make = <Key, E, Reason = never>(options: {
               execution.owner = undefined
             }).pipe(Effect.andThen(options.settled?.(key, exit, execution.interruptionReason) ?? Effect.void)),
           ),
-          Effect.onExit((exit) =>
-            options.transition?.(key, Effect.sync(() => settle(key, execution, exit))) ??
-            Effect.sync(() => settle(key, execution, exit)),
-          ),
+          Effect.onExit((exit) => Effect.sync(() => settle(key, execution, exit))),
           Effect.exit,
           Effect.asVoid,
         ),
@@ -141,26 +131,19 @@ export const make = <Key, E, Reason = never>(options: {
 
     const isActive = (key: Key) => Effect.sync(() => executions.has(key))
 
-    const begin = (
-      key: Key,
-      continued?: boolean,
-    ): Effect.Effect<{ readonly wait: Effect.Effect<void, E>; readonly retry: boolean }> =>
-      Effect.sync(() => {
+    const run = (key: Key, runOptions?: { readonly continued?: boolean }): Effect.Effect<void, E> =>
+      Effect.suspend(() => {
         const execution = executions.get(key)
         if (execution !== undefined) {
           // A stopping execution refuses joiners, and so does one whose drains already ended: its settled hook has
           // decided and reported its outcome without this caller's work. Wait it out, then run fresh, joining the
           // successor a late doorbell starts.
           if (execution.stopping || execution.owner === undefined)
-            return { wait: Deferred.await(execution.done).pipe(Effect.ignoreCause), retry: true }
-          return { wait: Deferred.await(execution.done), retry: false }
+            return Deferred.await(execution.done).pipe(Effect.ignoreCause, Effect.andThen(run(key, runOptions)))
+          return Deferred.await(execution.done)
         }
-        return { wait: Deferred.await(start(key, true, "input", continued).done), retry: false }
+        return Deferred.await(start(key, true, "input", runOptions?.continued).done)
       })
-    const run = (key: Key, runOptions?: { readonly continued?: boolean }): Effect.Effect<void, E> =>
-      begin(key, runOptions?.continued).pipe(
-        Effect.flatMap((result) => result.wait.pipe(Effect.andThen(result.retry ? run(key, runOptions) : Effect.void))),
-      )
 
     const wake = (key: Key, scope: Promotable = "input") =>
       Effect.sync(() => {
@@ -227,7 +210,6 @@ export const make = <Key, E, Reason = never>(options: {
       draining,
       isActive,
       run,
-      begin,
       wake,
       wakeIfIdle,
       interrupt,

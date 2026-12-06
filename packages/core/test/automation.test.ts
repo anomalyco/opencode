@@ -78,6 +78,7 @@ const execution = Layer.succeed(
         return effect
       }),
     awaitIdle: () => Effect.void,
+    serialized: (_sessionID, effect) => effect,
   }),
 )
 const enabledEntries = [

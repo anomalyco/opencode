@@ -26,7 +26,6 @@ import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"
 import { SessionInbox } from "./inbox.js"
 import { SessionMessage } from "./message.js"
-import { SessionOperationLock } from "./operation-lock.js"
 import { SessionPrompt } from "./prompt.js"
 import { CodeModeRepl } from "../codemode/repl.js"
 import { SessionRevert } from "./revert.js"
@@ -175,50 +174,37 @@ export const make = Effect.fn("Session.make")(function* () {
           const session = yield* get(sessionID)
           yield* requireOpen(session)
           const messageID = input.id ?? SessionMessage.ID.create()
-          const existing = yield* admission.reconcile({
-            id: messageID,
-            sessionID: session.id,
-            type: "user",
-            delivery: input.delivery ?? "steer",
+          const admitted = yield* Effect.gen(function* () {
+            const existing = yield* admission.reconcile({
+              id: messageID,
+              sessionID: session.id,
+              type: "user",
+              delivery: input.delivery ?? "steer",
+            })
+            if (existing) return existing
+            // Preparation, the staged revert commit and admission share one acquisition of the session's location
+            // services, so projections see its config whoever called prompt.
+            return yield* Effect.gen(function* () {
+              const item = yield* restore(SessionPrompt.prepare({ session, messageID, input }))
+              // Commit a staged revert only after preparation succeeds, before admitting new work.
+              if (session.revert) yield* SessionRevert.commit(bus, session)
+              return yield* admission.admit({
+                id: messageID,
+                sessionID: session.id,
+                item,
+              })
+            }).pipe(
+              instances.provide(session),
+              Effect.provideService(Database.Service, database),
+              Effect.provideService(FSUtil.Service, fs),
+            )
           }).pipe(
             Effect.catchTag("SessionInbox.LifecycleConflict", () => new PromptConflictError({ sessionID, messageID })),
           )
-          if (existing) {
-            if (input.resume !== false)
-              yield* SessionOperationLock.serialized(sessionID, execution.wake(sessionID, undefined, { locked: true }))
-            if (onAccepted) yield* onAccepted
-            return existing
-          }
-          return yield* Effect.gen(function* () {
-            const item = yield* restore(SessionPrompt.prepare({ session, messageID, input }))
-            const admitted = yield* SessionOperationLock.serialized(
-              sessionID,
-              Effect.gen(function* () {
-                const current = yield* get(sessionID)
-                const commit = Effect.gen(function* () {
-                  const existing = yield* admission.reconcile({
-                    id: messageID,
-                    sessionID: current.id,
-                    type: "user",
-                    delivery: input.delivery ?? "steer",
-                  })
-                  if (existing) return existing
-                  if (current.revert) yield* SessionRevert.commit(bus, current)
-                  return yield* admission.admit({ id: messageID, sessionID: current.id, item })
-                })
-                const moved =
-                  current.location.directory !== session.location.directory ||
-                  current.location.workspaceID !== session.location.workspaceID
-                const result = yield* (moved ? commit.pipe(instances.provide(current)) : commit)
-                if (input.resume !== false) yield* execution.wake(sessionID, undefined, { locked: true })
-                return result
-              }).pipe(
-                Effect.catchTag("SessionInbox.LifecycleConflict", () => new PromptConflictError({ sessionID, messageID })),
-              ),
-            )
-            if (onAccepted) yield* onAccepted
-            return admitted
-          }).pipe(instances.provide(session), Effect.provideService(Database.Service, database), Effect.provideService(FSUtil.Service, fs))
+          if (input.resume !== false) yield* execution.wake(sessionID)
+          // Checkpoint an accepted handoff before observing cancellation. Prompt preparation above stays interruptible.
+          if (onAccepted) yield* onAccepted
+          return admitted
         }),
       ),
   )
@@ -311,7 +297,7 @@ export const make = Effect.fn("Session.make")(function* () {
       .pipe(
         Effect.catchTag("SessionInbox.LifecycleConflict", () => new CompactionConflictError({ sessionID, inputID })),
       )
-    yield* execution.wake(sessionID, undefined, { locked: true })
+    yield* execution.wake(sessionID)
     return admitted
   })
   const wait = Effect.fn("Session.wait")(function* (sessionID: SessionSchema.ID) {
@@ -337,31 +323,43 @@ export const make = Effect.fn("Session.make")(function* () {
       agent: Agent.ID
     },
   ) =>
-    SessionOperationLock.serialized(
+    execution.serialized(
       sessionID,
       Effect.gen(function* () {
-          const id = input.id ?? SessionMessage.ID.create()
-          const existing = yield* admission.reconcile({
+        const id = input.id ?? SessionMessage.ID.create()
+        const existing = yield* admission
+          .reconcile({
             id,
             sessionID,
             type: "synthetic",
             delivery: input.delivery ?? "steer",
-          }).pipe(Effect.catchTag("SessionInbox.LifecycleConflict", () => new SyntheticConflictError({ sessionID, inputID: id })))
-          if (existing) return { admitted: existing, wake: { started: false as const, reason: "already_admitted" as const } }
-          const admitted = yield* admitSynthetic({ ...input, id, sessionID, resume: false })
-          const session = yield* get(sessionID)
-          if (session.revert) return { admitted, wake: { started: false as const, reason: "revert_staged" as const } }
-          // An unrecorded selection means the Location default the last step ran as.
-          const current =
-            session.agent ??
-            (yield* store.lastAssistantAfter({ sessionID }).pipe(Effect.orElseSucceed(() => undefined)))?.agent
-          if (current !== input.agent) return { admitted, wake: { started: false as const, reason: "agent_mismatch" as const } }
-          // The call is the linearization point: admission is durable, and mutations and
-          // ordinary starts cannot interleave. The drain itself runs outside this lock.
-          const started = yield* execution.wakeIfIdle(sessionID)
-          return { admitted, wake: started ? { started: true as const } : { started: false as const, reason: "busy" as const } }
-        }),
-      )
+          })
+          .pipe(
+            Effect.catchTag(
+              "SessionInbox.LifecycleConflict",
+              () => new SyntheticConflictError({ sessionID, inputID: id }),
+            ),
+          )
+        if (existing)
+          return { admitted: existing, wake: { started: false as const, reason: "already_admitted" as const } }
+        const admitted = yield* admitSynthetic({ ...input, id, sessionID, resume: false })
+        const session = yield* get(sessionID)
+        if (session.revert) return { admitted, wake: { started: false as const, reason: "revert_staged" as const } }
+        // An unrecorded selection means the Location default the last step ran as.
+        const current =
+          session.agent ??
+          (yield* store.lastAssistantAfter({ sessionID }).pipe(Effect.orElseSucceed(() => undefined)))?.agent
+        if (current !== input.agent)
+          return { admitted, wake: { started: false as const, reason: "agent_mismatch" as const } }
+        // The call is the linearization point: admission is durable, and an agent switch cannot
+        // interleave with this check. The drain itself runs outside the serialization.
+        const started = yield* execution.wakeIfIdle(sessionID)
+        return {
+          admitted,
+          wake: started ? { started: true as const } : { started: false as const, reason: "busy" as const },
+        }
+      }),
+    )
   const interrupt = Effect.fn("Session.interrupt")(
     (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) =>
       Effect.uninterruptible(execution.interrupt(sessionID, options)),
@@ -392,7 +390,7 @@ export const make = Effect.fn("Session.make")(function* () {
       Effect.provideService(Instance.Service, instances),
       Effect.provideService(Bus.Service, bus),
     )
-    return yield* execution.wake(sessionID, undefined, { locked: true })
+    return yield* execution.wake(sessionID)
   })
   const commit = Effect.fn("Session.revert.commit")(function* (sessionID: SessionSchema.ID) {
     const session = yield* get(sessionID)
@@ -409,7 +407,7 @@ export const make = Effect.fn("Session.make")(function* () {
     setMetadata,
     setPermissions,
     switchAgent: (sessionID: SessionSchema.ID, input: { agent: Agent.ID }) =>
-      SessionOperationLock.serialized(sessionID, switchAgent(sessionID, input)),
+      execution.serialized(sessionID, switchAgent(sessionID, input)),
     switchModel,
     inbox,
     prompt,
@@ -417,8 +415,7 @@ export const make = Effect.fn("Session.make")(function* () {
     syntheticConditional,
     shell,
     skill,
-    compact: (sessionID: SessionSchema.ID, input: { id?: SessionMessage.ID; delivery?: SessionInbox.Delivery }) =>
-      SessionOperationLock.serialized(sessionID, compact(sessionID, input)),
+    compact,
     wait,
     resume,
     interrupt,
@@ -427,9 +424,9 @@ export const make = Effect.fn("Session.make")(function* () {
     queueInbox,
     revert: {
       stage: (sessionID: SessionSchema.ID, input: { messageID: SessionMessage.ID; files?: boolean }) =>
-        SessionOperationLock.serialized(sessionID, stage(sessionID, input)),
-      clear: (sessionID: SessionSchema.ID) => SessionOperationLock.serialized(sessionID, clear(sessionID)),
-      commit: (sessionID: SessionSchema.ID) => SessionOperationLock.serialized(sessionID, commit(sessionID)),
+        execution.serialized(sessionID, stage(sessionID, input)),
+      clear,
+      commit,
     },
   }
 

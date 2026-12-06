@@ -52,6 +52,7 @@ const executionLayer = Layer.effect(
       interrupt: (sessionID) => coordinator.interrupt(sessionID),
       awaitIdle: coordinator.awaitIdle,
       wakeIfIdle: () => Effect.succeed(false),
+      serialized: (_sessionID, effect) => effect,
       wake: (sessionID) =>
         Effect.sync(() => control.wakes.push(sessionID)).pipe(Effect.andThen(coordinator.wake(sessionID))),
     })
