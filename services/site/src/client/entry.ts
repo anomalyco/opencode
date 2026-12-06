@@ -9,6 +9,7 @@ import { installConsoleStub } from "~/lib/console-stub"
 import type { SearchVia } from "~/component/site/search"
 import { isSearchShortcut } from "~/component/site/search-key"
 import { markdownShortcut } from "~/component/site/markdown-key"
+import { announcementCopy, announcements } from "~/component/site/announcement"
 import { revealHandedOff } from "~/component/site/search-reveal"
 import { startTooltips } from "~/component/site/tooltips"
 import { copyHeadingLinks } from "~/component/site/copy-feedback"
@@ -123,6 +124,26 @@ function startShell() {
     const link = $$<HTMLAnchorElement>('[data-component="product-cycle"] a')[inlineKey(event) === "ArrowLeft" ? 0 : 1]
     if (link) location.assign(link.href)
   })
+  // The announcement banner, as SiteBanner (site-banner.tsx) runs it once hydrated: --banner-scroll
+  // follows the scroll so the fixed frame rises with it, × remembers the message under
+  // site-banner-script.ts's dismissKey, and a closed banner leaves the tab order.
+  const banner = $('[data-component="announcement-banner"]')
+  if (banner) {
+    let offset = "0px"
+    const scroll = () => {
+      const next = `${Math.min(window.scrollY, 200)}px`
+      if (next !== offset) site.style.setProperty("--banner-scroll", (offset = next))
+    }
+    scroll()
+    addEventListener("scroll", scroll, { passive: true })
+    banner.inert = !site.hasAttribute("data-banner")
+    on("click", (event) => {
+      if (!target(event).closest('[data-component="announcement-banner"] [data-slot="dismiss"]')) return
+      localStorage.setItem("opencode-announcement-dismissed", announcementCopy(announcements[0]))
+      site.removeAttribute("data-banner")
+      banner.inert = true
+    })
+  }
   // The skip link moves focus to the content, leaving the address as it is.
   on("click", (event) => {
     if (!target(event).closest('[data-component="skip-link"]')) return
