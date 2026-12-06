@@ -94,7 +94,7 @@ function registryTarballs() {
 
 async function createRegistryFixture(directory: string) {
   const tarballs = await registryTarballs()
-  const state = { latest: "1.0.0", audits: 0 }
+  const state = { latest: "1.0.0", audits: 0, metadataRequests: 0 }
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -104,7 +104,8 @@ async function createRegistryFixture(directory: string) {
         state.audits++
         return Response.json({})
       }
-      if (decodeURIComponent(url.pathname) === "/@fixture/registry-plugin")
+      if (decodeURIComponent(url.pathname) === "/@fixture/registry-plugin") {
+        state.metadataRequests++
         return Response.json({
           name: "@fixture/registry-plugin",
           "dist-tags": { latest: state.latest },
@@ -115,6 +116,7 @@ async function createRegistryFixture(directory: string) {
             ]),
           ),
         })
+      }
       const tarball = tarballs.get(url.pathname.slice(1).replace(".tgz", ""))
       return tarball ? new Response(tarball) : new Response("missing", { status: 404 })
     },
@@ -467,7 +469,7 @@ describe("Npm.resolve", () => {
 })
 
 describe.concurrent("Npm.check and Npm.update", () => {
-  test("installs and updates without requesting registry audits", async () => {
+  test("installs and updates a dist-tag with one metadata request per install and no audits", async () => {
     await using tmp = await tmpdir()
     await using registry = await createRegistryFixture(tmp.path)
     const cache = path.join(tmp.path, "cache")
@@ -477,10 +479,12 @@ describe.concurrent("Npm.check and Npm.update", () => {
     await Effect.gen(function* () {
       const npm = yield* Npm.Service
       expect((yield* npm.add(spec)).version).toBe("1.0.0")
+      expect(registry.state.metadataRequests).toBe(1)
       expect(registry.state.audits).toBe(0)
 
       registry.state.latest = "1.1.0"
       expect((yield* npm.update(spec)).version).toBe("1.1.0")
+      expect(registry.state.metadataRequests).toBe(2)
       expect(registry.state.audits).toBe(0)
       expect((yield* npm.resolve(spec)).version).toBe("1.1.0")
     }).pipe(Effect.scoped, Effect.provide(npmLayer(cache)), Effect.runPromise)
