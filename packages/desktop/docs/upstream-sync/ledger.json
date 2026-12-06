@@ -2,12 +2,12 @@
   "generated_at": "2026-12-06",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "9b7738775eed3fe3a676cca30ed145fdc72d5eac",
+  "upstream_head": "8688d2f7d4b706852ffb888705b3fc06b4aed8a1",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "d6e239a9c3",
-  "post_1114_commit_count": 1405,
-  "post_1114_in_ledger": 473,
+  "rune_desktop_head": "cf5abd7998",
+  "post_1114_commit_count": 1406,
+  "post_1114_in_ledger": 474,
   "post_1114_skipped": 932,
   "post_1114_skipped_breakdown": {
     "test-only": 64,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 576
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 494,
+  "total_ledger_rows": 495,
   "status_counts": {
     "have it": 366,
-    "not applicable": 126,
+    "not applicable": 127,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -12970,6 +12970,35 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "CI/test harness optimization and test-only timing injection (optional reconnectDelay keeping default 1000ms in solid/connection.ts, bun/playwright test scripts, test helper extraction); zero desktop runtime behavior changed.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-474",
+      "window": "post-1120",
+      "pr": 68600,
+      "sha": "8688d2f7d4",
+      "title": "feat(core): add experimental stateful Code Mode REPL",
+      "merged": "2026-12-05",
+      "packages": [
+        "core",
+        "codemode",
+        "schema",
+        "protocol",
+        "client"
+      ],
+      "main_files": [
+        "packages/core/src/codemode/repl.ts",
+        "packages/codemode/src/codemode/codemode.ts",
+        "packages/schema/src/config/flag.ts",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Adds an opt-in server-side stateful Code Mode REPL (codemode_repl flag, not in ui flags) persisting top-level declarations to SQLite across execute calls, regenerating OpenAPI/client types.",
+      "size": "L",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side core/codemode REPL runtime and SQLite migration only (codemode_repl is not in schema flag.ui); packages/client/src/promise/generated/types.ts adds only the 1-line generated ConfigEntry field with zero desktop UI impact.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
