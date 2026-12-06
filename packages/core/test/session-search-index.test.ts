@@ -216,9 +216,9 @@ describe("SessionSearchIndex", () => {
         compact: yield* hash("compact"),
         text: yield* hash("text"),
       }).toEqual({
-        version: 1,
-        compact: "2e71a11e28e2a65887e43b78786ab1b19d4c2f57f758008f7c8aa13a8a13ca36",
-        text: "26eb886bf1c5d1098ded9280ba792b37c46bdb8fd3ed2d81b4efc8f6ad0f8437",
+        version: 2,
+        compact: "c2d1c79da20e4c8ad7c0d24c1f9c746796b42c3e491f4acc6c1935054c0b5d8a",
+        text: "8da8aca2e1a258c61eab900ab6a0725a692b70288b85e31ced63c584e0cd6017",
       })
     }),
   )
@@ -491,20 +491,26 @@ describe("SessionSearchIndex", () => {
     }),
   )
 
-  it.effect("folds accents and letters like đ, ł and ß, as ASCII folding does", () =>
-    Effect.gen(function* () {
-      const db = yield* database()
-      yield* addSession(db, sessionA, "Hóa đơn tháng này")
-      yield* addMessages(db, sessionA, [user("1", "Łódź Straße Ærø Œuvre Þór")])
-      yield* index(db)
-      expect(yield* find(db, "hoa don")).toEqual([sessionA])
-      expect(yield* find(db, "lodz")).toEqual([id("1")])
-      expect(yield* find(db, "strasse")).toEqual([id("1")])
-      expect(yield* find(db, "aero")).toEqual([id("1")])
-      expect(yield* find(db, "oeuvre")).toEqual([id("1")])
-      expect(yield* find(db, "thor")).toEqual([id("1")])
-    }),
-  )
+  for (const layout of ["compact", "text"] as const)
+    it.effect(`folds accents and letters like đ, ł and ß, as ASCII folding does (${layout} layout)`, () =>
+      Effect.gen(function* () {
+        const db = yield* database()
+        yield* addSession(db, sessionA, "Hóa đơn tháng này")
+        yield* addMessages(db, sessionA, [
+          user("1", "Łódź Straße Ærø Œuvre Þór café naïve über résumé"),
+          user("2", "plain\tascii\nwith\r\nwhitespace"),
+        ])
+        yield* index(db, layout)
+        expect(yield* find(db, "hoa don")).toEqual([sessionA])
+        expect(yield* find(db, "lodz")).toEqual([id("1")])
+        expect(yield* find(db, "strasse")).toEqual([id("1")])
+        expect(yield* find(db, "aero")).toEqual([id("1")])
+        expect(yield* find(db, "oeuvre")).toEqual([id("1")])
+        expect(yield* find(db, "thor")).toEqual([id("1")])
+        expect(yield* find(db, "cafe naive uber resume")).toEqual([id("1")])
+        expect(yield* find(db, "whitespace")).toEqual([id("2")])
+      }),
+    )
 
   it.effect("indexes only the start of long text", () =>
     Effect.gen(function* () {

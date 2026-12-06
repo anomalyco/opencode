@@ -19,7 +19,7 @@ import { SessionMessage } from "./message.js"
 type DatabaseService = Database.Interface["db"]
 
 /** Bump when the columns, tokenizer, triggers or extracted text change, so {@link ensure} rebuilds. */
-export const Version = 1
+export const Version = 2
 
 export type Layout = "compact" | "text"
 
@@ -218,7 +218,7 @@ const Indexed = Object.entries(MessageTypes)
  * Letters the tokenizer's remove_diacritics leaves alone because they aren't a base letter plus a mark, as in Lucene's
  * ASCII folding: "hóa đơn" is indexed as "hoa don". A search has to fold its words the same way.
  */
-const Folds = [
+const Folds: ReadonlyArray<readonly [string, string]> = [
   ["đ", "d"],
   ["Đ", "D"],
   ["ð", "d"],
@@ -240,40 +240,51 @@ const Folds = [
   ["þ", "th"],
   ["Þ", "TH"],
 ]
-const fold = (column: string) =>
-  `${Folds.reduce((text, [from, to]) => `replace(${text}, '${from}', '${to}')`, column)} AS ${column}`
+const NonAscii = /[^\x00-\x7F]/
+const FoldMap = new Map(Folds)
+const FoldRe = new RegExp(`[${Folds.map(([from]) => from).join("")}]`, "g")
 
-/** Applies the same extra-letter ASCII folds that {@link SourceView} indexes into `session_search`. */
+// Every letter in Folds is multi-byte in UTF-8, so pure-ASCII text (byte length == char length) skips all 20 replace()
+// calls. `octet_length` requires SQLite 3.43+, matching the compact layout; the text layout uses `length(CAST(... AS BLOB))`.
+const fold = (column: string, layout: Layout) => {
+  const bytes = layout === "compact" ? `octet_length(${column})` : `length(CAST(${column} AS BLOB))`
+  const folded = Folds.reduce((text, [from, to]) => `replace(${text}, '${from}', '${to}')`, column)
+  return `CASE WHEN ${bytes} <> length(${column}) THEN ${folded} ELSE ${column} END AS ${column}`
+}
+const foldedColumns = (layout: Layout) =>
+  `${fold("title", layout)}, ${fold("summary", layout)}, ${fold("user_text", layout)}, ${fold("assistant_text", layout)}`
+
+/** Applies the same extra-letter ASCII folds that {@link reindex} and {@link reindexBatch} index into `session_search`. */
 export const foldText = (value: string) =>
-  Folds.reduce((text, [from, to]) => text.replaceAll(from, to), value)
+  NonAscii.test(value) ? value.replace(FoldRe, (char) => FoldMap.get(char) ?? char) : value
 
 /**
- * One row per title or message with text to index: user text, a finished assistant's text (part rows, then inline
- * content), a completed compaction's summary. Rows that are not JSON objects are passed rather than failing the write
- * that queued them; each column keeps its first {@link MaxText} characters.
+ * Raw (unfolded) text per title or message: user text, a finished assistant's text (part rows, then inline content),
+ * a completed compaction's summary. Callers wrap lookups with `LIMIT` before folding and filtering out empty rows so
+ * SQLite evaluates the correlated assistant subquery once instead of duplicating it across `CASE` and `WHERE`.
+ * Rows that are not JSON objects are passed rather than failing the write that queued them; each column keeps its first
+ * {@link MaxText} characters.
  */
 const SourceView = `CREATE VIEW session_search_source AS
-SELECT source_id, session_id, ${fold("title")}, ${fold("summary")}, ${fold("user_text")}, ${fold("assistant_text")} FROM (
-  SELECT id AS source_id, id AS session_id, substr(title, 1, ${MaxText}) AS title, NULL AS summary, NULL AS user_text, NULL AS assistant_text
-  FROM session_v2 WHERE trim(coalesce(title, '')) <> ''
-  UNION ALL
-  SELECT m.id, m.session_id, NULL,
-    CASE WHEN m.type = 'compaction' AND json_extract(m.data, '$.status') = 'completed'
-      THEN nullif(substr(json_extract(m.data, '$.summary'), 1, ${MaxText}), '') END,
-    CASE WHEN m.type = 'user' THEN nullif(substr(json_extract(m.data, '$.text'), 1, ${MaxText}), '') END,
-    CASE WHEN m.type = 'assistant' AND json_extract(m.data, '$.time.completed') IS NOT NULL THEN substr((
-      SELECT group_concat(t, char(10) || char(10)) FROM (
-        SELECT 0 AS o, p.ordinal AS k, substr(json_extract(p.data, '$.text'), 1, ${MaxText}) AS t
-        FROM session_part AS p WHERE p.message_id = m.id AND p.type = 'text' AND json_valid(p.data)
-        UNION ALL
-        SELECT 1, c.key, substr(json_extract(m.data, c.fullkey || '.text'), 1, ${MaxText})
-        FROM json_each(m.data, '$.content') AS c WHERE json_extract(m.data, c.fullkey || '.type') = 'text'
-        ORDER BY 1, 2
-      ) WHERE trim(t) <> ''
-    ), 1, ${MaxText}) END
-  FROM session_message AS m
-  WHERE m.type IN (${Indexed}) AND json_valid(m.data) AND json_type(m.data) = 'object'
-) WHERE coalesce(title, summary, user_text, assistant_text) IS NOT NULL`
+SELECT id AS source_id, id AS session_id, substr(title, 1, ${MaxText}) AS title, NULL AS summary, NULL AS user_text, NULL AS assistant_text
+FROM session_v2 WHERE trim(coalesce(title, '')) <> ''
+UNION ALL
+SELECT m.id, m.session_id, NULL,
+  CASE WHEN m.type = 'compaction' AND json_extract(m.data, '$.status') = 'completed'
+    THEN nullif(substr(json_extract(m.data, '$.summary'), 1, ${MaxText}), '') END,
+  CASE WHEN m.type = 'user' THEN nullif(substr(json_extract(m.data, '$.text'), 1, ${MaxText}), '') END,
+  CASE WHEN m.type = 'assistant' AND json_extract(m.data, '$.time.completed') IS NOT NULL THEN substr((
+    SELECT group_concat(t, char(10) || char(10)) FROM (
+      SELECT 0 AS o, p.ordinal AS k, substr(json_extract(p.data, '$.text'), 1, ${MaxText}) AS t
+      FROM session_part AS p WHERE p.message_id = m.id AND p.type = 'text' AND json_valid(p.data)
+      UNION ALL
+      SELECT 1, c.key, CASE WHEN c.type = 'object' THEN substr(json_extract(c.value, '$.text'), 1, ${MaxText}) END
+      FROM json_each(m.data, '$.content') AS c WHERE CASE WHEN c.type = 'object' THEN json_extract(c.value, '$.type') END = 'text'
+      ORDER BY 1, 2
+    ) WHERE trim(t) <> ''
+  ), 1, ${MaxText}) END
+FROM session_message AS m
+WHERE m.type IN (${Indexed}) AND json_valid(m.data) AND json_type(m.data) = 'object'`
 
 // OR and CASE short-circuit, so json_extract never sees invalid JSON.
 const finished = (row: string) =>
@@ -294,12 +305,15 @@ const reindex = (layout: Layout, id: string, session: string) =>
     ? `${remove("compact", id)}
        INSERT INTO session_search_document (source_id, session_id) VALUES (${id}, ${session});
        INSERT INTO session_search (rowid, ${Columns})
-         SELECT document.id, source.title, source.summary, source.user_text, source.assistant_text
-         FROM session_search_source AS source, session_search_document AS document
-         WHERE source.source_id = ${id} AND document.source_id = ${id};`
+         SELECT document.id, ${foldedColumns("compact")}
+         FROM (SELECT ${Columns} FROM session_search_source WHERE source_id = ${id} LIMIT 1)
+         JOIN session_search_document AS document ON document.source_id = ${id}
+         WHERE coalesce(title, summary, user_text, assistant_text) IS NOT NULL;`
     : `DELETE FROM session_search_document WHERE source_id = ${id};
        INSERT INTO session_search_document (source_id, session_id, ${Columns})
-         SELECT source_id, session_id, ${Columns} FROM session_search_source WHERE source_id = ${id};`
+         SELECT source_id, session_id, ${foldedColumns("text")}
+         FROM (SELECT source_id, session_id, ${Columns} FROM session_search_source WHERE source_id = ${id} LIMIT 1)
+         WHERE coalesce(title, summary, user_text, assistant_text) IS NOT NULL;`
 
 /** A streaming assistant is not indexed until it finishes, so it keeps its last finished text meanwhile. */
 const sourceTriggers = (layout: Layout) => ({
@@ -368,7 +382,9 @@ const reindexBatch = Effect.fnUntraced(function* (
       yield* db.run(sql`DELETE FROM session_search_document WHERE source_id IN (${ids})`)
       yield* db.run(sql`
         INSERT INTO session_search_document (source_id, session_id, ${sql.raw(Columns)})
-        SELECT source_id, session_id, ${sql.raw(Columns)} FROM session_search_source WHERE source_id IN (${ids})
+        SELECT source_id, session_id, ${sql.raw(foldedColumns("text"))}
+        FROM (SELECT source_id, session_id, ${sql.raw(Columns)} FROM session_search_source WHERE source_id IN (${ids}) LIMIT -1)
+        WHERE coalesce(title, summary, user_text, assistant_text) IS NOT NULL
       `)
       continue
     }
@@ -383,10 +399,10 @@ const reindexBatch = Effect.fnUntraced(function* (
     yield* db.run(sql`INSERT INTO session_search_document (source_id, session_id) VALUES ${values}`)
     yield* db.run(sql`
       INSERT INTO session_search (rowid, ${sql.raw(Columns)})
-      SELECT document.id, source.title, source.summary, source.user_text, source.assistant_text
-      FROM session_search_source AS source
+      SELECT document.id, ${sql.raw(foldedColumns("compact"))}
+      FROM (SELECT source_id, ${sql.raw(Columns)} FROM session_search_source WHERE source_id IN (${ids}) LIMIT -1) AS source
       JOIN session_search_document AS document ON document.source_id = source.source_id
-      WHERE source.source_id IN (${ids})
+      WHERE coalesce(source.title, source.summary, source.user_text, source.assistant_text) IS NOT NULL
     `)
   }
 })

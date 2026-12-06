@@ -1,13 +1,15 @@
 export * as SessionSearch from "./search.js"
 
 import { and, asc, desc, eq, gt, inArray, isNull, lt, sql, type SQL } from "drizzle-orm"
-import { Context, DateTime, Effect, Layer, Schema } from "effect"
+import { Context, DateTime, Effect, Layer, Option, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { optional } from "@opencode/schema/schema"
 import { Project } from "@opencode/schema/project"
 import { Session } from "@opencode/schema/session"
+import { SessionLegacy } from "@opencode/schema/session-legacy"
 import type { Tool } from "@opencode/schema/tool"
 import { Database } from "../database/database.js"
+import { SessionBlob } from "./blob.js"
 import { SessionHistory } from "./history.js"
 import { SessionMessage } from "./message.js"
 import { SessionSearchIndex } from "./search-index.js"
@@ -268,13 +270,17 @@ const searchSessions = Effect.fnUntraced(function* (
   const messageIDs = Array.from(grouped.entries()).flatMap(([sessionID, sources]) =>
     sources.flatMap((source) => (source === sessionID ? [] : [SessionMessage.ID.make(source)])),
   )
-  const messageRows = yield* db
-    .select()
-    .from(SessionMessageTable)
-    .where(inArray(SessionMessageTable.id, messageIDs))
-    .all()
-    .pipe(Effect.orDie)
+  const messageRows =
+    messageIDs.length > 0
+      ? yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(inArray(SessionMessageTable.id, messageIDs))
+          .all()
+          .pipe(Effect.orDie)
+      : []
   const messageMap = new Map((yield* decodeWindowRows(db, messageRows)).map((decoded) => [decoded.row.id, decoded] as const))
+  const terms = queryTerms(input.query)
 
   const results: SearchResult[] = []
   for (const [sessionID, sources] of grouped) {
@@ -287,7 +293,7 @@ const searchSessions = Effect.fnUntraced(function* (
         matches.push({
           type: "title",
           time: formatTime(session.time_created),
-          snippet: makeSnippet(session.title, input.query),
+          snippet: makeSnippet(session.title, terms),
         })
         continue
       }
@@ -299,7 +305,7 @@ const searchSessions = Effect.fnUntraced(function* (
         messageID: decoded.row.id,
         type: decoded.row.type,
         time: formatTime(decoded.row.time_created),
-        snippet: makeSnippet(text, input.query),
+        snippet: makeSnippet(text, terms),
       })
     }
     if (matches.length === 0) continue
@@ -405,14 +411,34 @@ type DecodedRow = {
   readonly message: SessionMessage.MediaInfo
 }
 
+const decodeMediaOption = Schema.decodeUnknownOption(SessionMessage.MediaInfo)
+
 /** Decodes rows without hydrating media blobs. A row that no longer decodes is skipped instead of failing the page. */
-const decodeWindowRows = (db: DatabaseService, rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>) =>
-  Effect.forEach(rows, (row) =>
-    SessionHistory.decodeMessageRowsWithRefs(db, [row]).pipe(
-      Effect.map(([message]) => (message ? [{ row, message }] : [])),
-      Effect.orElseSucceed(() => []),
-    ),
-  ).pipe(Effect.map((decoded): DecodedRow[] => decoded.flat()))
+const decodeWindowRows = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
+): Effect.fn.Return<DecodedRow[]> {
+  if (rows.length === 0) return []
+  const kept = yield* SessionBlob.keepRefs(db, yield* SessionHistory.withParts(db, rows))
+  return kept.rows.flatMap((row, index) => {
+    const decoded = decodeMediaOption({
+      ...SessionLegacy.message(row.type, row.data),
+      id: row.id,
+      type: row.type,
+    })
+    if (Option.isNone(decoded)) return []
+    const message = decoded.value
+    return [
+      {
+        row: rows[index],
+        message:
+          message.type === "user" && message.files
+            ? { ...message, files: SessionBlob.describe(message.files, kept.meta) }
+            : message,
+      },
+    ]
+  })
+})
 
 function formatReadOutput(
   session: typeof SessionTable.$inferSelect,
@@ -598,32 +624,45 @@ function plainOrQuery(folded: string) {
   return terms.length > 0 ? terms.join(" OR ") : undefined
 }
 
+const NON_ASCII_RE = /[^\x00-\x7F]/
+const DIACRITIC_RE = /\p{Diacritic}/gu
+const NON_WORD_RE = /[^\p{L}\p{N}]+/u
+const WHITESPACE_RE = /\s+/g
+
+function queryTerms(query: string) {
+  const exact = Array.from(
+    new Set(
+      normalizeText(query)
+        .split(NON_WORD_RE)
+        .filter((term) => term.length > 0 && term !== "and" && term !== "or" && term !== "not"),
+    ),
+  ).toSorted((a, b) => b.length - a.length)
+  return { exact, stemmed: exact.map(stemPrefix) }
+}
+
 /**
  * Normalizes `text` the same way FTS5 + `Folds` index it while keeping a map back to original character offsets,
  * so the returned excerpt centers on accented or stemmed matches while preserving the original spelling.
  */
-function makeSnippet(text: string, query: string) {
-  const { normalized, offsets } = normalizeWithOffsets(text)
-  const terms = Array.from(
-    new Set(
-      normalizeText(query)
-        .split(/[^\p{L}\p{N}]+/u)
-        .filter((term) => term.length > 0 && term !== "and" && term !== "or" && term !== "not"),
-    ),
-  ).toSorted((a, b) => b.length - a.length)
-
-  const exact = terms.map((term) => normalized.indexOf(term)).find((at) => at >= 0)
-  const stemmed =
-    exact !== undefined
-      ? exact
-      : terms
-          .map((term) => normalized.indexOf(stemPrefix(term)))
-          .find((at) => at >= 0)
-  const origin = stemmed !== undefined ? (offsets[stemmed] ?? 0) : 0
+function makeSnippet(
+  text: string,
+  terms: { readonly exact: ReadonlyArray<string>; readonly stemmed: ReadonlyArray<string> },
+) {
+  const indexed = normalizeWithOffsets(text)
+  const hit = firstIndexOf(indexed.normalized, terms.exact) ?? firstIndexOf(indexed.normalized, terms.stemmed)
+  const origin = hit === undefined ? 0 : indexed.offsets ? (indexed.offsets[hit] ?? 0) : hit
   const start = Math.max(0, origin - SNIPPET_CONTEXT)
   const end = Math.min(text.length, origin + SNIPPET_CONTEXT)
-  const body = text.slice(start, end).replace(/\s+/g, " ").trim()
+  const body = text.slice(start, end).replace(WHITESPACE_RE, " ").trim()
   return `${start > 0 ? "…" : ""}${body}${end < text.length ? "…" : ""}`
+}
+
+function firstIndexOf(haystack: string, needles: ReadonlyArray<string>) {
+  for (const needle of needles) {
+    const at = haystack.indexOf(needle)
+    if (at >= 0) return at
+  }
+  return undefined
 }
 
 /** Strips common English inflection suffixes (including doubled consonants like `running` -> `run`) for snippet centering. */
@@ -636,25 +675,37 @@ function stemPrefix(term: string) {
 }
 
 function normalizeText(value: string) {
-  return SessionSearchIndex.foldText(value)
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLowerCase()
+  if (!NON_ASCII_RE.test(value)) return value.toLowerCase()
+  return SessionSearchIndex.foldText(value).normalize("NFD").replace(DIACRITIC_RE, "").toLowerCase()
 }
 
-function normalizeWithOffsets(value: string) {
-  let normalized = ""
+function normalizeWithOffsets(value: string): {
+  readonly normalized: string
+  readonly offsets: ReadonlyArray<number> | undefined
+} {
+  // Pure ASCII maps 1:1 under case-folding, so callers can index `value` directly without an offset array.
+  if (!NON_ASCII_RE.test(value)) return { normalized: value.toLowerCase(), offsets: undefined }
+  const pieces: string[] = []
   const offsets: number[] = []
-  let offset = 0
-  for (const char of value) {
-    const piece = normalizeText(char)
-    for (let j = 0; j < piece.length; j++) {
-      normalized += piece[j]
-      offsets.push(offset)
+  for (let i = 0; i < value.length; ) {
+    if (value.charCodeAt(i) < 0x80) {
+      const start = i
+      i++
+      while (i < value.length && value.charCodeAt(i) < 0x80) i++
+      pieces.push(value.slice(start, i).toLowerCase())
+      for (let k = start; k < i; k++) offsets.push(k)
+      continue
     }
-    offset += char.length
+    const cp = value.codePointAt(i)
+    const width = cp !== undefined && cp > 0xffff ? 2 : 1
+    const piece = normalizeText(value.slice(i, i + width))
+    if (piece.length > 0) {
+      pieces.push(piece)
+      for (let j = 0; j < piece.length; j++) offsets.push(i)
+    }
+    i += width
   }
-  return { normalized, offsets }
+  return { normalized: pieces.join(""), offsets }
 }
 
 function nonEmpty(text: string | undefined) {
