@@ -1,5 +1,5 @@
 import { FileDiff } from "@opencode/schema/file-diff"
-import { formatPatch, structuredPatch } from "diff"
+import { diffArrays, formatPatch, structuredPatch } from "diff"
 
 const contextLines = 4
 // Small inputs go directly to jsdiff so tie-breaking on repeated lines stays identical to createTwoFilesPatch.
@@ -8,6 +8,9 @@ const directMyersBytes = 4096
 const smallWindowLines = 256
 // Max gap side length for exact Uint16Array LCS when a patience gap has no unique anchors.
 const maxGapLcsSide = 128
+// Edit-distance and wall-clock caps for bounded Myers on large anchor-free patience gaps.
+const gapMyersMaxEditLength = 256
+const gapMyersTimeoutMs = 100
 const maxHeaderRule = "=".repeat(67)
 
 export function fileDiff(
@@ -167,13 +170,15 @@ function emitOp(ops: number[], kind: number, start: number, end: number) {
 
 /**
  * Iterative patience diff over line arrays. Anchors on lines that occur exactly once in both subranges via
- * O(U log U) LIS, solves small anchor-free gaps with exact LCS DP, and emits bounded delete+insert blocks for
- * large anchor-free gaps so execution never degrades to quadratic Myers stalls.
+ * O(U log U) LIS, solves small anchor-free gaps with exact LCS DP, tries bounded Myers on larger anchor-free
+ * gaps within a shared quadratic edit budget, and falls back to delete+insert only when that bound is exceeded.
  */
 function patienceDiff(oldLines: string[], newLines: string[]) {
   const ops: number[] = []
   // Cap cumulative anchor scans so pathological cascade inputs stay strictly O(N log N).
   let anchorScanBudget = (oldLines.length + newLines.length) * 8
+  // Shared O(d^2) edit budget across large anchor-free gaps so many diverging gaps cannot multiply worst-case time.
+  let myersWorkBudget = gapMyersMaxEditLength * gapMyersMaxEditLength
   // Stack frame: [task, oStart, oEnd, nStart, nEnd] where task 0 = emit equal, 1 = diff range.
   const stack: number[] = [1, 0, oldLines.length, 0, newLines.length]
 
@@ -242,6 +247,16 @@ function patienceDiff(oldLines: string[], newLines: string[]) {
     if (oLen <= maxGapLcsSide && nLen <= maxGapLcsSide) {
       emitSmallLcs(oldLines, newLines, oStart, oEnd, nStart, nEnd, ops)
       continue
+    }
+
+    const gapMaxEdit = Math.floor(Math.sqrt(myersWorkBudget))
+    if (gapMaxEdit > 0 && Math.abs(oLen - nLen) <= gapMaxEdit) {
+      const edits = emitBoundedMyers(oldLines, newLines, oStart, oEnd, nStart, nEnd, ops, gapMaxEdit)
+      if (edits !== undefined) {
+        myersWorkBudget -= edits * edits
+        continue
+      }
+      myersWorkBudget = 0
     }
 
     emitOp(ops, 1, oStart, oEnd)
@@ -378,6 +393,45 @@ function emitSmallLcs(
   }
   emitOp(ops, 1, delStart, oEnd)
   emitOp(ops, 2, addStart, nEnd)
+}
+
+function emitBoundedMyers(
+  oldLines: string[],
+  newLines: string[],
+  oStart: number,
+  oEnd: number,
+  nStart: number,
+  nEnd: number,
+  ops: number[],
+  maxEditLength: number,
+) {
+  const changes = diffArrays(oldLines.slice(oStart, oEnd), newLines.slice(nStart, nEnd), {
+    maxEditLength,
+    timeout: gapMyersTimeoutMs,
+  })
+  if (changes === undefined) return undefined
+  let oi = oStart
+  let ni = nStart
+  let edits = 0
+  for (const change of changes) {
+    const count = change.count
+    if (change.removed) {
+      emitOp(ops, 1, oi, oi + count)
+      oi += count
+      edits += count
+      continue
+    }
+    if (change.added) {
+      emitOp(ops, 2, ni, ni + count)
+      ni += count
+      edits += count
+      continue
+    }
+    emitOp(ops, 0, oi, oi + count)
+    oi += count
+    ni += count
+  }
+  return edits
 }
 
 function formatOps(

@@ -105,4 +105,25 @@ describe("fileDiff", () => {
       expect(result.deletions).toBe(deletions)
     }
   })
+
+  test("preserves exact Myers diff on large repetitive alternating JSON gaps", () => {
+    const lines = Array.from({ length: 1000 }, (_, i) => (i % 2 === 0 ? '  { "enabled": true' : "  },"))
+    const edited = lines.map((line, i) => (i === 100 || i === 900 ? '  { "enabled": false' : line))
+    const before = lines.join("\n") + "\n"
+    const after = edited.join("\n") + "\n"
+
+    const result = fileDiff("src/flags.json", before, after)
+    expect(result.additions).toBe(2)
+    expect(result.deletions).toBe(2)
+    expect(result).toEqual(reference("src/flags.json", before, after))
+    expect(applyPatch(before, result.patch)).toBe(after)
+
+    // Same repetitive block embedded between unique matching anchors with edits elsewhere in the file.
+    const wrappedBefore = ['"header": "v1",', '"items": [', ...lines, "],", '"footer": "v1"'].join("\n") + "\n"
+    const wrappedAfter = ['"header": "v2",', '"items": [', ...edited, "],", '"footer": "v2"'].join("\n") + "\n"
+    const wrapped = fileDiff("src/wrapped.json", wrappedBefore, wrappedAfter)
+    expect(wrapped.additions).toBe(4)
+    expect(wrapped.deletions).toBe(4)
+    expect(applyPatch(wrappedBefore, wrapped.patch)).toBe(wrappedAfter)
+  })
 })
