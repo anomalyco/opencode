@@ -45,7 +45,7 @@ const fromRequest = Effect.fn("GoogleVertexPredictEmbeddings.fromRequest")(funct
       reason: new UnsupportedOperationError({
         operation: "embedding.media",
         provider: request.model.provider,
-        route: request.model.route.id,
+        route: request.model.api.name,
         message: `${request.model.id} on Vertex :predict embeds text only; use gemini-embedding-2 for media values`,
       }),
     })

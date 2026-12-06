@@ -1,5 +1,5 @@
+import { internal } from "../../api-internal.js"
 import { Effect, Schema, Stream } from "effect"
-import { Api } from "../../api.js"
 import { prepareTransport, streamPrepared, type TriggerCompactOperation } from "../../route/client.js"
 import { Protocol, type ProtocolBody } from "../../route/protocol.js"
 import { CompactionCheckpointResponse, StreamEvent, type LLMRequest } from "../../schema/index.js"
@@ -47,7 +47,7 @@ const onOutputItem = Effect.fnUntraced(function* (state: State, input: OpenRespo
 /** Collect a trigger response before acknowledging transport completion. No generation output escapes. */
 export const make = <Body>(body: ProtocolBody<Body>): TriggerCompactOperation =>
   Effect.fn("ResponsesCheckpoint.execute")(function* (request, executor, options) {
-    const source = Api.record(request.model.api)
+    const source = internal(request.model.api)
     let result: CompactionCheckpointResponse | undefined
     // Route registries erase the frame type. The codec validates that boundary before parsing.
     const event: Schema.Codec<OpenResponses.Event, unknown> = OpenResponses.protocol.stream.event

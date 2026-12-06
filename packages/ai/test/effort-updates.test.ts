@@ -1,3 +1,4 @@
+import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { ai, LanguageModel, Message, ToolCallPart } from "../src/effect.js"
@@ -157,7 +158,7 @@ describe("Anthropic Messages effort updates", () => {
           http: { headers: { "anthropic-beta": "existing-beta" } },
         })
         const compiled = yield* compileRequest(request)
-        const prepared = yield* prepareTransport(compiled.model.api, compiled.body, request)
+        const prepared = yield* prepareTransport(internal(compiled.model.api), compiled.body, request)
         const betas = prepared.request.headers["anthropic-beta"]!.split(",")
         expect(betas).toContain("existing-beta")
         expect(betas.includes("mid-conversation-output-config-2026-07-01")).toBe(expected)

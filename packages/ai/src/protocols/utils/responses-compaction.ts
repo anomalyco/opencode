@@ -1,3 +1,4 @@
+import { internal } from "../../api-internal.js"
 import { Effect, Schema } from "effect"
 import {
   AIError,
@@ -10,7 +11,6 @@ import {
   type TextPart,
   mergeJsonRecords,
 } from "../../schema/index.js"
-import { Api } from "../../api.js"
 import { endpoint, type CompactOperation } from "../../route/client.js"
 import { Auth } from "../../route/auth.js"
 import { stripEffortUpdates } from "../../effort-updates.js"
@@ -91,7 +91,7 @@ export const make = (
   lowerTools: (request: LLMRequest) => Effect.Effect<ReadonlyArray<Record<string, unknown>>, AIError>,
 ): CompactOperation =>
   Effect.fn("ResponsesCompaction.execute")(function* (request, executor, options) {
-    const api = Api.record(request.model.api)
+    const api = internal(request.model.api)
     // The standalone compaction endpoint rejects effort updates (`configuration_update`). Every tool goes in
     // top-level `tools`: after compacting a history whose tools were only in `additional_tools`, small models lost
     // track of them more often.

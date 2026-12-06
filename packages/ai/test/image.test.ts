@@ -144,7 +144,7 @@ describe("Image", () => {
     Effect.gen(function* () {
       const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" })
       const image = openai.image("gpt-image-2", { api: "openai-images" })
-      expect(image.route.id).toBe("openai-images")
+      expect(image.api.name).toBe("openai-images")
       const response = yield* ai.image.generate({ model: image, prompt: "A lighthouse" }).pipe(
         Effect.provide(
           AI.layer.pipe(

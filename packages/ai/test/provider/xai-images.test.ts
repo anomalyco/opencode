@@ -1,8 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Headers, HttpClientRequest } from "effect/http"
-import { AI, ai } from "../../src/effect.js"
-import { Api } from "../../src/api.js"
+import { AI, ai, ModelID, ProviderID } from "../../src/effect.js"
 import { XAIImages } from "../../src/protocols/xai-images.js"
 import { XAI } from "../../src/providers/xai.js"
 import { Auth } from "../../src/route/auth.js"
@@ -81,15 +80,17 @@ describe("xAI Images", () => {
   it.effect("supports request-level custom auth", () =>
     ai.image
       .generate({
-        model: Api.bind(
-          XAIImages.api.with({
+        model: {
+          kind: "image",
+          id: ModelID.make("grok-imagine-image"),
+          provider: ProviderID.make("xai"),
+          api: XAIImages.api.with({
             baseURL: "https://api.xai.test/v1",
             auth: Auth.custom((input) =>
               Effect.succeed(Headers.set(input.headers, "x-custom-auth", new URL(input.url).hostname)),
             ),
           }),
-          "xai",
-        ).model({ id: "grok-imagine-image" }),
+        },
         prompt: "A robot tending a rooftop garden",
       })
       .pipe(

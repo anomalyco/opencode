@@ -1,7 +1,8 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
-import { AI, ai, ImageModel, ImageResponse, Media, type ImageRequest } from "../src/effect.js"
+import { Api } from "../src/api.js"
+import { AI, ai, ImageResponse, Media, ModelID, ProviderID, type ImageModel, type ImageRequest } from "../src/effect.js"
 import { Google } from "../src/providers/google.js"
 import { Auth } from "../src/route/auth.js"
 import { MediaProtocol } from "../src/route/media-protocol.js"
@@ -64,11 +65,15 @@ const protocol = (cancel: boolean) =>
     cancel: cancel ? { method: "DELETE", path: jobPath } : undefined,
   })
 
-const queued = (cancel = true) =>
-  ImageModel.fromRoute(
-    { protocol: protocol(cancel), baseURL: "https://queued.test", path: "/jobs" },
-    { id: "queued-image", auth: Auth.bearer("test") },
-  )
+const queued = (cancel = true): ImageModel => ({
+  kind: "image",
+  id: ModelID.make("queued-image"),
+  provider: ProviderID.make("test"),
+  api: Api.http({ name: "test-queued-image", kind: "image", protocol: protocol(cancel), path: "/jobs" }).with({
+    baseURL: "https://queued.test",
+    auth: Auth.bearer("test"),
+  }),
+})
 
 const model = queued()
 

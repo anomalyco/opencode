@@ -1,8 +1,8 @@
 import { Effect, Schema, Stream } from "effect"
 import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./generation.js"
 import { Media } from "./media.js"
-import { MediaModel, composeRoute, requestParser } from "./media-model.js"
-import { MediaRoute } from "./route/media.js"
+import { requestParser } from "./media-model.js"
+import { isModel, type Model } from "./model.js"
 import { AIError, NativeMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
 import { AI } from "./ai.js"
 
@@ -10,44 +10,12 @@ import { AI } from "./ai.js"
 // Model
 // ---------------------------------------------------------------------------
 
-export type ImageOptions = MediaModel.Options
+export type ImageOptions = NativeOptions
 
-export type ImageRoute = MediaRoute.AnyRoute<ImageRequest, ImageEvent, ImageResponse>
+/** A model on an image API: the plain `Model` record of kind `image`. */
+export type ImageModel<Options extends ImageOptions = ImageOptions> = Model<"image", Options>
 
-export class ImageModel<Options extends ImageOptions = ImageOptions> extends MediaModel<ImageRoute, Options> {
-  declare protected readonly _ImageModel: void
-
-  /**
-   * The number of type arguments selects the kind: `<Options>` for inline or queued, `<Options, Frame, State>` for
-   * stream. A queued route's token is the provider's job ID, so `ImageJob.id` is exactly what `status` and `result` take.
-   */
-  static fromRoute<Options extends ImageOptions>(
-    route: MediaModel.InlineRouteInput<ImageRequest<ImageModel<Options>>, ImageResponse>,
-    input: MediaRoute.ModelInput,
-  ): ImageModel<Options>
-  static fromRoute<Options extends ImageOptions, Frame, State>(
-    route: MediaModel.StreamRouteInput<ImageRequest<ImageModel<Options>>, ImageEvent, Frame, State>,
-    input: MediaRoute.ModelInput,
-  ): ImageModel<Options>
-  static fromRoute<Options extends ImageOptions>(
-    route: MediaModel.QueuedRouteInput<ImageRequest<ImageModel<Options>>, ImageResponse, string>,
-    input: MediaRoute.ModelInput,
-  ): ImageModel<Options>
-  static fromRoute<Options extends ImageOptions, Frame, State>(
-    route: MediaModel.AnyRouteInput<ImageRequest<ImageModel<Options>>, ImageEvent, ImageResponse, Frame, State, string>,
-    input: MediaRoute.ModelInput,
-  ) {
-    return new ImageModel<Options>({
-      id: input.id,
-      provider: route.protocol.provider,
-      transport: input.transport,
-      native: input.native,
-      route: composeRoute(route, input, collectResponse) as ImageRoute,
-    })
-  }
-}
-
-export const ImageModelSchema = Schema.declare((value): value is ImageModel => value instanceof ImageModel, {
+export const ImageModelSchema = Schema.declare((value): value is ImageModel => isModel(value, "image"), {
   expected: "Image.Model",
 })
 
@@ -133,7 +101,8 @@ export const ImageEvent = Schema.Union([ProgressEvent, ImagePartialEvent, ImageO
 )
 export type ImageEvent = Schema.Schema.Type<typeof ImageEvent>
 
-const collectResponse = (events: ReadonlyArray<ImageEvent>): Effect.Effect<ImageResponse> => {
+/** Folds a finished image stream into its response. */
+export const collectImageResponse = (events: ReadonlyArray<ImageEvent>): Effect.Effect<ImageResponse> => {
   const finish = events.find((event) => event.type === "finish")
   // Every image protocol's `finish` emits the terminal event or fails, so a completed stream always has one.
   if (finish === undefined) return Effect.die(new Error("The image stream completed without a finish event"))

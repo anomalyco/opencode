@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect, Redacted } from "effect"
 import { HttpClientRequest } from "effect/http"
@@ -147,7 +148,7 @@ describe("Google Vertex Interactions", () => {
       "https://aiplatform.eu.rep.googleapis.com/v1beta1/projects/vertex-project/locations/eu",
     )
     expect(model.provider).toBe("google-vertex")
-    expect(model.api.protocol.id).toBe("google-interactions")
+    expect(internal(model.api).protocol.id).toBe("google-interactions")
   })
 
   it.effect("rejects conflicting credentials", () =>

@@ -63,7 +63,7 @@ const adapter = {
 const fromRequest = Effect.fn("MetaResponses.fromRequest")(function* (
   request: LLMRequest,
 ): Effect.fn.Return<OpenResponses.OpenResponsesBody, AIError> {
-  const key = Api.record(request.model.api).metadataKey ?? String(request.model.provider)
+  const key = request.model.api.metadataKey ?? String(request.model.provider)
   const body = yield* OpenResponses.fromRequestWithAdapter(
     {
       ...request,
