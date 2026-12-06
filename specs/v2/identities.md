@@ -1,0 +1,169 @@
+# Identities
+
+Status: **Draft.** Not implemented.
+
+## Overview
+
+Companies put their AI traffic behind a gateway (LiteLLM, Kong AI Gateway, Portkey, an in-house proxy) and want people to reach it with their company login instead of a shared or personal API key.
+
+Every gateway works the same way from the client's side: get a token from the company's identity provider (Okta, Microsoft Entra ID, Keycloak, Google, ...) and send it with each request. The gateway validates the token and maps its claims to users, teams and budgets. The differences between gateways are on the gateway's side, not in the client.
+
+An **identity** is a named way for opencode to get such a token. Providers and MCP servers refer to it by name. The person signs in once, in `/connect`, and every provider and MCP server that uses the identity starts working.
+
+## Goals
+
+- One config shape for company sign-in that works with any gateway that accepts a token, without a plugin per gateway.
+- No pasted keys: IT delivers the config (managed config or `/.well-known/opencode`), the person signs in in the browser.
+- One sign-in covers model providers and MCP servers.
+- Tokens renew on their own; a person signs in again only when the identity provider requires it.
+- Works when the browser and the opencode server are on different machines (SSH, containers, remote servers).
+
+## Non-Goals
+
+- Gateway features beyond auth. Model discovery, team names and other extras stay in gateway plugins, such as the LiteLLM provider.
+- Running an identity provider or registering clients in it. IT does that once.
+- Gateway-side claim mapping. If a gateway needs custom claims (Portkey needs organisation and workspace claims, for example), IT adds them in the identity provider.
+- Replacing provider-specific sign-ins such as ChatGPT or "Sign in with LiteLLM". Those keep working; an identity is for the company's own login.
+
+## Config
+
+### Identities
+
+A new top-level `identities` map. Each entry has a `type`.
+
+`oidc`: OpenID Connect sign-in with authorization code + PKCE.
+
+```jsonc
+{
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/default",
+      "client_id": "0oa1b2c3d4",
+      "scope": "openid profile offline_access ai.use",
+    },
+  },
+}
+```
+
+- `issuer` is used to discover the provider's endpoints (`/.well-known/openid-configuration`).
+- `client_id` is a public client registered by IT. `client_secret` is accepted for identity providers that require one, as with MCP's `oauth` block, but is not recommended.
+- `scope` is the default scope. `offline_access` (or the provider's equivalent) lets opencode renew tokens without a new sign-in.
+- `token` picks what is sent: `"access"` (default) or `"id"`. Most gateways validate access tokens; some setups validate ID tokens.
+- `callback_port` and `redirect_uri` mean the same as in MCP's `oauth` block.
+
+`command`: run a program that prints a token. For companies that already have a token tool (an internal CLI, `az account get-access-token`, Vault).
+
+```jsonc
+{
+  "identities": {
+    "acme": {
+      "type": "command",
+      "name": "Acme SSO",
+      "command": ["acme-auth", "token", "--audience", "ai-gateway"],
+    },
+  },
+}
+```
+
+- The command prints either a bare token or JSON with `token` and an optional `expires_at`. Without an expiry, the token is cached for a short default and the command runs again.
+- The command runs on the machine running the opencode server.
+
+### Using an identity
+
+Providers and remote MCP servers take an `identity`. The token is sent as `Authorization: Bearer <token>`.
+
+```jsonc
+{
+  "providers": {
+    "acme-ai": {
+      "name": "Acme AI",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "https://ai.acme.com/v1" },
+      "identity": "acme",
+    },
+  },
+  "mcp": {
+    "servers": {
+      "jira": { "type": "remote", "url": "https://mcp.acme.com/jira", "identity": "acme" },
+    },
+  },
+}
+```
+
+When a gateway expects the token somewhere else, `{identity:<id>}` can be used in `headers`, like `{env:...}` and `{file:...}`:
+
+```jsonc
+{
+  "providers": {
+    "portkey": {
+      "settings": { "baseURL": "https://api.portkey.ai/v1" },
+      "headers": { "x-portkey-api-key": "{identity:acme}" },
+    },
+  },
+}
+```
+
+- Unlike `{env:...}`, `{identity:...}` is resolved on every request, not when config loads, so renewed tokens are used.
+- An `identity` on an MCP server replaces its own OAuth discovery. A server with neither keeps today's behavior.
+
+### One identity provider, several audiences
+
+Some identity providers issue a token for one audience only. In Microsoft Entra ID, a token for the AI gateway can't be used for an MCP server registered as a separate app. A user of an identity can override the scope:
+
+```jsonc
+{
+  "providers": {
+    "acme-ai": { "identity": { "id": "acme", "scope": "api://ai-gateway/.default offline_access" } },
+  },
+  "mcp": {
+    "servers": {
+      "jira": {
+        "type": "remote",
+        "url": "https://mcp.acme.com/jira",
+        "identity": { "id": "acme", "scope": "api://jira-mcp/.default offline_access" },
+      },
+    },
+  },
+}
+```
+
+The person still signs in once. opencode uses the refresh token from that sign-in to get a token for each scope, as Entra and most identity providers allow.
+
+## Sign-in
+
+- Each identity is an integration, with the identity's ID and `name`. It appears in `/connect` like any other integration, and remote MCP servers are already registered this way.
+- An `oidc` identity has one OAuth method. It reuses the MCP OAuth code (`packages/core/src/mcp/oauth.ts`, `packages/core/src/oauth/`): discovery, PKCE, the loopback callback, the pasted redirect URL fallback, refresh and credential storage.
+- When the server is remote and the identity provider supports the device authorization grant, the method uses it instead: the person opens a URL and enters a short code, with nothing to paste back.
+- A `command` identity needs no sign-in. It appears in `/connect` only to show whether the command currently succeeds.
+- Credentials live in the global credential store, keyed by identity ID, so every Location shares one sign-in.
+- A provider or MCP server whose identity has no valid token reports "sign in to Acme SSO" and points to `/connect`, instead of failing with a 401.
+- Signing out of an identity signs out every provider and MCP server that uses it.
+
+## Delivery
+
+- IT ships the identity and the providers that use it in managed config (MDM) or `/.well-known/opencode`. The person runs `/connect`, picks "Acme SSO" and signs in.
+- Policy uses the existing actions. For example, IT can allow `integration.connect` only for `acme` and `provider.use` only for `acme-ai`, so personal API keys can't be used.
+
+## Gateway Plugins
+
+Gateway plugins add what a gateway offers beyond auth, using the identity's token:
+
+- LiteLLM: model discovery from `/v1/model/info`, team names.
+- Kong and other OpenAI-compatible gateways: model discovery from `/v1/models`, if generic discovery lands.
+
+A plugin reads the token through the provider's identity, so it works the same whether the person signed in with OIDC, a command or a key.
+
+## Rollout
+
+- Behind an `identities` flag.
+- First target: Kong with Okta. Then LiteLLM with JWT auth, then Portkey.
+
+## Open Questions
+
+- Name: `identities`, `auth` or `sso`?
+- Is `identity` plus `{identity:...}` the right pair, or only one of them?
+- Should an identity also accept a pasted key (`type: "key"`), for gateways that issue per-person keys, so providers can switch between key and SSO without config changes?
+- Token exchange (RFC 8693) for gateways that want a token issued for them rather than the person's sign-in token.
+- `/.well-known/opencode` can now point people at a sign-in page. Should identities from `.well-known` require the issuer to be on the same domain, or a confirmation before first use?
