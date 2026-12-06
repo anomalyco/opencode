@@ -149,11 +149,11 @@ export const make = Effect.gen(function* () {
       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
       Stream.runForEach((event) =>
         Effect.gen(function* () {
-          if (publisher.record().providerFailed) return
+          if (publisher.isProviderFailed()) return
           // Wait here, where cancellation still works, rather than inside the uninterruptible publish.
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
           yield* publisher.publish(event)
-          if (firstOutputAt === undefined && publisher.record().outputStarted)
+          if (firstOutputAt === undefined && publisher.isOutputStarted())
             firstOutputAt = yield* Clock.currentTimeMillis
           if (event.type !== "tool-call" || event.providerExecuted) return
           const cancel = makeCancel()
@@ -237,7 +237,7 @@ export const make = Effect.gen(function* () {
           return yield* Effect.interrupt
 
         if (
-          !publisher.record().outputStarted &&
+          !publisher.isOutputStarted() &&
           streamFailure instanceof AIError &&
           streamFailure.details.kind === "context-overflow" &&
           (yield* restore(input.recoverOverflow))
@@ -251,7 +251,7 @@ export const make = Effect.gen(function* () {
         }
 
         if (
-          !publisher.record().outputStarted &&
+          !publisher.isOutputStarted() &&
           streamFailure instanceof AIError &&
           streamFailure.details.kind === "invalid-reasoning" &&
           sendsEmptySignature(input.prepared.request, metadataKey) &&
