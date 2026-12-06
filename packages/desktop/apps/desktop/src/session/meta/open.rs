@@ -56,12 +56,12 @@ impl App {
     /// (`packages/app/src/shell/titlebar/route-machine.ts:136`, `opencode#66496`).
     pub(crate) fn ensure_routed_session_tab(&mut self) {
         let Route::Session { id, server } = (*self.route).clone() else { return };
-        let root = crate::servers::runtime::with_server(self, &server, |s| s.root_of(&id).to_owned())
+        let root = crate::servers::runtime::with_server_no_snap(self, &server, |s| s.root_of(&id).to_owned())
             .unwrap_or_else(|| id.clone());
         if self.tabs.iter().any(|t| t.is(&server, &root) && !t.is_draft()) {
             return;
         }
-        let (title, directory) = crate::servers::runtime::with_server(self, &server, |s| {
+        let (title, directory) = crate::servers::runtime::with_server_no_snap(self, &server, |s| {
             s.session(&root)
                 .or_else(|| s.inbox_archived().iter().find(|a| a.id == root))
                 .map(|i| (i.title.clone(), i.directory.clone()))
@@ -107,9 +107,9 @@ impl App {
         // composer, so its keys (E in the inbox, Esc) stay with the page, and a story's keys stay
         // with the storybook.
         if !crate::auto_focus_composer(tx) {
-            self.composer.focused = false;
+            if rune::Tracked::untracked(&self.composer).focused { self.composer.focused = false; }
         } else if root == id && self.fixture_run.stage.is_none() && !self.dock_shown() {
-            self.search.focused = false;
+            if rune::Tracked::untracked(&self.search).focused { self.search.focused = false; }
             if self.kernel.slots.untracked(&crate::find::FIND).input.focused {
                 self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
             }
@@ -117,7 +117,7 @@ impl App {
                 self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
             }
             crate::plugin_host::blur_fields(self);
-            self.composer.focused = true;
+            if !rune::Tracked::untracked(&self.composer).focused { self.composer.focused = true; }
             tx.focus("prompt", tx.focus_visible());
         }
         // Reading it, and reporting it read, waits for a focused window (`session_viewed::poll`).

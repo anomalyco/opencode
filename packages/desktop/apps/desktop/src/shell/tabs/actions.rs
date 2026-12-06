@@ -391,13 +391,13 @@ impl App {
         *self.route = Route::Draft(tab.id);
         let _ = self.show_draft();
         if !crate::auto_focus_composer(tx) {
-            self.composer.focused = false;
+            if rune::Tracked::untracked(&self.composer).focused { self.composer.focused = false; }
         } else if self.fixture_run.stage.is_none() {
-            self.search.focused = false;
+            if rune::Tracked::untracked(&self.search).focused { self.search.focused = false; }
             if self.kernel.slots.untracked(&crate::find::FIND).input.focused { self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false; }
             if self.kernel.slots.untracked(&crate::panels::SIDE).focus.is_focused() { self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur(); }
             crate::plugin_host::blur_fields(self);
-            self.composer.focused = true;
+            if !rune::Tracked::untracked(&self.composer).focused { self.composer.focused = true; }
             tx.focus("prompt", tx.focus_visible());
         }
         tx.settle();

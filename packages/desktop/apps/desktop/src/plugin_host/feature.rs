@@ -131,6 +131,12 @@ const MAX_PANEL_ANSWERS: usize = 512;
 /// Maximum memoized `cx::answer` command flag entries retained after live-command pruning.
 const MAX_COMMAND_ANSWERS: usize = 512;
 
+fn resource_key_session(key: &str) -> Option<&str> {
+    let path = key.split_once('\n').map_or(key, |(_, p)| p);
+    let sid = path.strip_prefix("/api/session/").and_then(|r| r.split(['/', '?']).next())?;
+    (!sid.is_empty() && !matches!(sid, "active" | "status")).then_some(sid)
+}
+
 fn keep_panel_answer(key: &crate::plugin_host::panels::AnswerKey, plugins: &[crate::plugin_host::Plugin], keep: &dyn Fn(&str) -> bool) -> bool {
     plugins.iter().any(|p| {
         p.adopted_script().is_some()
@@ -147,6 +153,52 @@ impl PluginHostFeature {
     /// the active 30-second sweep, keeping full stop-the-world collection strictly on `App::on_rest`.
     pub(crate) fn step_active_gc(s: &mut App) -> bool {
         memory::collect_garbage_one(s)
+    }
+
+    /// Inserts every distinct session ID referenced by plugin caches into `out` so quiet 30 s
+    /// sweeps evaluate liveness strictly against cached entries rather than cloning every subagent
+    /// row across all servers.
+    pub(crate) fn collect_cache_session_ids(s: &App, out: &mut std::collections::HashSet<String>) {
+        let mut insert = |id: &str| {
+            if !id.is_empty() && !out.contains(id) {
+                out.insert(id.to_owned());
+            }
+        };
+        let plugins = rune::Tracked::untracked(&s.plugins);
+        for id in plugins.last_usage.borrow().keys() {
+            insert(id);
+        }
+        for key in plugins.panel_listed.borrow().keys() {
+            insert(key.session());
+        }
+        for key in plugins.panel_answers.borrow().keys() {
+            if let Some(sid) = crate::plugin_host::panels::answer_key_session(key.key()) {
+                insert(sid);
+            }
+        }
+        for p in &plugins.list {
+            for key in p.half.resources.borrow().keys() {
+                if let Some(sid) = resource_key_session(key) {
+                    insert(sid);
+                }
+            }
+            let contribs = p.half.contribs.borrow();
+            for key in p.half.reads.borrow().keys() {
+                if let Some(sid) = surface_key_session(key, &contribs) {
+                    insert(sid);
+                }
+            }
+            for key in p.half.failed.borrow().iter() {
+                if let Some(sid) = surface_key_session(key, &contribs) {
+                    insert(sid);
+                }
+            }
+            for key in p.half.empty.borrow().iter() {
+                if let Some(sid) = surface_key_session(key, &contribs) {
+                    insert(sid);
+                }
+            }
+        }
     }
 
     /// Lightweight, non-STW plugin cache pruning shared by the 30-second active sweep
@@ -212,13 +264,7 @@ impl PluginHostFeature {
         for p in plugins.list.iter() {
             let mut resources = p.half.resources.borrow_mut();
             let res_before = resources.len();
-            resources.retain(|key, _| {
-                let path = key.split_once('\n').map_or(key.as_str(), |(_, p)| p);
-                match path.strip_prefix("/api/session/").and_then(|r| r.split(['/', '?']).next()) {
-                    Some(sid) if !sid.is_empty() && !matches!(sid, "active" | "status") => keep(sid),
-                    _ => true,
-                }
-            });
+            resources.retain(|key, _| resource_key_session(key).is_none_or(keep));
             pruned |= resources.len() != res_before;
             drop(resources);
             let contribs = p.half.contribs.borrow();

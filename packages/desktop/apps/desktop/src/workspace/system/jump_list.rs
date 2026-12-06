@@ -102,14 +102,35 @@ mod native {
             .take(RECENT)
             .map(|p| JumpItem::new(if p.name.is_empty() { crate::projects::folder_name(&p.directory) } else { p.name.clone() }, link(&format!("open?project={}", percent(&p.directory)))).description(p.directory.clone()))
             .collect();
-        let mut sessions: Vec<_> = s.sessions.iter().filter(|i| i.parent.is_none() && i.archived.is_none() && !i.title.is_empty()).collect();
-        sessions.sort_by_key(|i| std::cmp::Reverse(s.recent_page.active_ms(i)));
-        let sessions = sessions.into_iter().take(RECENT).map(|i| JumpItem::new(i.title.clone(), link(&format!("session?id={}", percent(&i.id)))).description(i.directory.clone())).collect();
+        let mut top: Vec<(&opencode_kit::model::SessionInfo, i64)> = Vec::with_capacity(RECENT);
+        for info in s.sessions.iter().filter(|i| i.parent.is_none() && i.archived.is_none() && !i.title.is_empty()) {
+            let ms = s.recent_page.active_ms(info);
+            if top.len() == RECENT && ms <= top[RECENT - 1].1 {
+                continue;
+            }
+            let at = top.partition_point(|&(_, existing)| existing >= ms);
+            if top.len() == RECENT {
+                top.pop();
+            }
+            top.insert(at, (info, ms));
+        }
+        let sessions = top.into_iter().map(|(i, _)| JumpItem::new(i.title.clone(), link(&format!("session?id={}", percent(&i.id)))).description(i.directory.clone())).collect();
         list.category(opencode_i18n::t!("home.projects"), projects).category(opencode_i18n::t!("sidebar.project.recentSessions"), sessions)
     }
 
     fn percent(s: &str) -> String {
-        s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let mut out = String::with_capacity(s.len());
+        for b in s.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
+                out.push(b as char);
+            } else {
+                out.push('%');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
+        }
+        out
     }
 }
 

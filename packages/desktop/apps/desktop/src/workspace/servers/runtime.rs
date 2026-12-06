@@ -481,6 +481,12 @@ pub fn with_server<R>(s: &mut App, key: &ServerKey, f: impl FnOnce(&mut App) -> 
     with_server_inner(s, key, true, f)
 }
 
+/// Like [`with_server`], skipping `snap::snap` on exit for read-only lookups and eviction sweeps
+/// that never mutate tab/inbox snapshot inputs.
+pub(crate) fn with_server_no_snap<R>(s: &mut App, key: &ServerKey, f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    with_server_inner(s, key, false, f)
+}
+
 fn with_server_inner<R>(s: &mut App, key: &ServerKey, run_snap: bool, f: impl FnOnce(&mut App) -> R) -> Option<R> {
     if *key == s.checkout.slot.active {
         return Some(f(s));

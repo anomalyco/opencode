@@ -444,11 +444,11 @@ impl Refresh {
 /// Windows drive/UNC paths (`opencode_kit::path::windows`).
 pub fn dir_key(dir: &str) -> String {
     let trimmed = opencode_kit::path::trim(dir);
+    let mut out = trimmed.replace('\\', "/");
     if opencode_kit::path::windows(trimmed) {
-        trimmed.replace('\\', "/").to_ascii_lowercase()
-    } else {
-        trimmed.replace('\\', "/")
+        out.make_ascii_lowercase();
     }
+    out
 }
 
 /// Cached `/api/vcs` metadata for one `(server_base, dir_key)`.

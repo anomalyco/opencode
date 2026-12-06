@@ -9,8 +9,9 @@
 //! saved, a writer that was gone) waits in the server's mailbox for the next window that polls
 //! that server.
 
+use std::cell::RefCell;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use opencode_kit::client::Write;
 use opencode_storage::{self as storage, Storage, StorageOp};
@@ -108,6 +109,13 @@ struct Mailbox {
 }
 
 static MAILBOX: Mutex<Mailbox> = Mutex::new(Mailbox { mail: Vec::new(), wakers: Vec::new() });
+static HAS_MAIL: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// Mirror of `(server, waker)` pairs already appended to the append-only `MAILBOX.wakers`
+    /// so per-frame polls skip locking `MAILBOX` once a window has registered on a server.
+    static LISTENED: RefCell<Vec<(String, Waker)>> = const { RefCell::new(Vec::new()) };
+}
 
 fn mailbox() -> std::sync::MutexGuard<'static, Mailbox> {
     MAILBOX.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -117,27 +125,51 @@ fn post(server: &str, mail: Mail) {
     let wake: Vec<Waker> = {
         let mut m = mailbox();
         m.mail.push((server.to_owned(), mail));
+        HAS_MAIL.store(true, Ordering::Release);
         m.wakers.iter().filter(|(s, _)| s == server).map(|(_, w)| w.clone()).collect()
     };
     wake.iter().for_each(|w| w());
 }
 
+/// Returns `true` when at least one server has undrained outbox mail waiting.
+#[inline]
+pub(super) fn has_mail() -> bool {
+    HAS_MAIL.load(Ordering::Acquire)
+}
+
 /// Window `waker` polls `server`'s outbox: it's woken when mail for it comes.
 pub(super) fn listen(server: &str, waker: Option<Waker>) {
     let Some(waker) = waker else { return };
+    let seen = LISTENED.with_borrow(|list| {
+        list.iter().any(|(s, w)| s == server && std::sync::Arc::ptr_eq(w, &waker))
+    });
+    if seen {
+        return;
+    }
     let mut m = mailbox();
     if !m.wakers.iter().any(|(s, w)| s == server && std::sync::Arc::ptr_eq(w, &waker)) {
-        m.wakers.push((server.to_owned(), waker));
+        m.wakers.push((server.to_owned(), waker.clone()));
     }
+    drop(m);
+    LISTENED.with_borrow_mut(|list| list.push((server.to_owned(), waker)));
 }
 
 /// The mail waiting for `server`, oldest first.
 pub(super) fn take(server: &str) -> Vec<Mail> {
+    if !has_mail() {
+        return Vec::new();
+    }
     let mut m = mailbox();
     if !m.mail.iter().any(|(s, _)| s == server) {
+        if m.mail.is_empty() {
+            HAS_MAIL.store(false, Ordering::Release);
+        }
         return Vec::new();
     }
     let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut m.mail).into_iter().partition(|(s, _)| s == server);
+    if rest.is_empty() {
+        HAS_MAIL.store(false, Ordering::Release);
+    }
     m.mail = rest;
     mine.into_iter().map(|(_, mail)| mail).collect()
 }

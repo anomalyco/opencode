@@ -241,7 +241,7 @@ fn update_recent_tabs(s: &mut App, recent: &mut Vec<SessionKey>) -> Option<Sessi
     recent.retain(|k| open.contains(k));
     let Route::Session { server, id } = Tracked::untracked(&s.route) else { return None };
     let (server, id) = (server.clone(), id.clone());
-    let root = crate::servers::runtime::with_server(s, &server, |s| s.root_of(&id).to_owned()).unwrap_or(id);
+    let root = crate::servers::runtime::with_server_no_snap(s, &server, |s| s.root_of(&id).to_owned()).unwrap_or(id);
     let key = (server, root);
     if !open.contains(&key) { return None; }
     if let Some(pos) = recent.iter().position(|k| *k == key) { recent.remove(pos); }
@@ -297,7 +297,7 @@ fn run_all_servers(s: &mut App, active_tab: Option<&SessionKey>, recent: &[Sessi
     let (mut earliest, mut evicted, mut warm, mut dirs) = (None, HashSet::new(), HashSet::new(), HashSet::new());
 
     for key in &keys {
-        let _ = crate::servers::runtime::with_server(s, key, |s| {
+        let _ = crate::servers::runtime::with_server_no_snap(s, key, |s| {
             let r = eval_current_server(s, key, opening_from.as_ref(), other_unreported, &warm_mru, warmth, now, apply_evict);
             let due = if !apply_evict && !r.evict.is_empty() {
                 min_due(r.earliest_due, Some(now + CLICK_EVICT_DEFER_SECS))
@@ -423,8 +423,9 @@ fn eval_current_server(
     warm_ids.extend(busy_ids);
     warm_ids.extend(mru_here.into_iter().map(str::to_owned));
     let warm_dirs = if apply_evict {
+        let mut seen_raw: HashSet<&str> = HashSet::new();
         Tracked::untracked(&s.sessions).iter()
-            .filter(|sess| warm_ids.contains(&sess.id))
+            .filter(|sess| warm_ids.contains(&sess.id) && seen_raw.insert(sess.directory.as_str()))
             .map(|sess| crate::review::dir_key(&sess.directory))
             .filter(|d| !d.is_empty()).collect()
     } else { HashSet::new() };

@@ -2,9 +2,12 @@
 //! tab close / tab switch, and on a quiet 30-second periodic sweep while active so animations
 //! (such as the Thinking spinner or blinking caret) never block reclamation indefinitely.
 
-use std::collections::HashSet;
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 
+use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
+use rune::Tracked;
 
 use crate::{App, Route, files, windows};
 
@@ -573,55 +576,152 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
     }
 }
 
+/// Borrowed per-server liveness predicate that avoids rebuilding `Catalog` or cloning
+/// unreferenced subagent session IDs during periodic 30 s sweeps.
+struct ServerKeep<'a> {
+    shown: HashSet<&'a str>,
+    starts: &'a crate::new_session::Starts,
+    sessions_tracked: &'a Tracked<Vec<SessionInfo>>,
+    sessions: &'a [SessionInfo],
+    catalog: Option<&'a crate::session_catalog::Catalog>,
+    parents: OnceCell<HashMap<&'a str, Option<&'a str>>>,
+}
+
+impl<'a> ServerKeep<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        srv: &ServerKey, tabs: &'a [crate::tabs::Tab], route: &'a Route,
+        opening: Option<&'a crate::session_pages::Opening>, running: &'a HashSet<String>,
+        other_shown: &'a [String], starts: &'a crate::new_session::Starts,
+        sessions_tracked: &'a Tracked<Vec<SessionInfo>>, catalog: Option<&'a crate::session_catalog::Catalog>,
+    ) -> Self {
+        let route_id = match route { Route::Session { server, id } if server == srv => Some(id.as_str()), _ => None };
+        let open_id = opening.and_then(|o| match &o.from { Route::Session { server, id } if server == srv => Some(id.as_str()), _ => None });
+        let shown = tabs.iter().filter(|t| !t.is_draft() && t.server == *srv).map(|t| t.id.as_str())
+            .chain(route_id).chain(open_id)
+            .chain(running.iter().map(String::as_str))
+            .chain(other_shown.iter().map(String::as_str))
+            .collect();
+        Self { shown, starts, sessions_tracked, sessions: Tracked::untracked(sessions_tracked), catalog, parents: OnceCell::new() }
+    }
+
+    fn parent_of(&self, id: &str) -> Option<&'a str> {
+        if self.sessions.len() < crate::session_catalog::THRESHOLD {
+            return self.sessions.iter().find(|s| s.id == id)?.parent.as_deref();
+        }
+        if let Some(hit) = self.catalog.and_then(|c| c.lookup_cached_index(self.sessions_tracked, id)) {
+            return hit.and_then(|i| self.sessions[i].parent.as_deref());
+        }
+        let map = self.parents.get_or_init(|| {
+            let mut m = HashMap::with_capacity(self.sessions.len());
+            for s in self.sessions { m.entry(s.id.as_str()).or_insert(s.parent.as_deref()); }
+            m
+        });
+        map.get(id).copied().flatten()
+    }
+
+    fn has_shown_ancestor<'s>(&self, mut cur: &'s str, max_steps: usize) -> bool where 'a: 's {
+        for _ in 0..max_steps {
+            if self.shown.contains(cur) { return true; }
+            let Some(parent) = self.parent_of(cur) else { return false };
+            cur = parent;
+        }
+        false
+    }
+
+    fn is_kept(&self, id: &str) -> bool {
+        self.starts.has(id) || (!self.shown.is_empty() && self.has_shown_ancestor(id, 33))
+    }
+
+    fn is_session_kept(&self, sess: &SessionInfo) -> bool {
+        self.starts.has(&sess.id) || (!self.shown.is_empty() && (
+            self.shown.contains(sess.id.as_str())
+                || sess.parent.as_deref().is_some_and(|p| self.has_shown_ancestor(p, 32))
+        ))
+    }
+
+    fn extend_all(&self, kept_ids: &mut HashSet<String>, mut keep_dirs: Option<&mut HashSet<String>>) {
+        if self.shown.is_empty() && self.starts.is_empty() { return; }
+        for &id in &self.shown {
+            if !kept_ids.contains(id) { kept_ids.insert(id.to_owned()); }
+        }
+        let mut seen_raw_dirs: HashSet<&str> = HashSet::new();
+        for sess in self.sessions {
+            if !self.is_session_kept(sess) { continue; }
+            if !kept_ids.contains(sess.id.as_str()) { kept_ids.insert(sess.id.clone()); }
+            if let Some(dirs) = keep_dirs.as_deref_mut() && seen_raw_dirs.insert(sess.directory.as_str()) {
+                let d = crate::review::dir_key(&sess.directory);
+                if !d.is_empty() { dirs.insert(d); }
+            }
+        }
+    }
+}
+
+fn collect_active_candidates(s: &App) -> HashSet<String> {
+    let mut out = HashSet::new();
+    if let Some(r) = s.kernel.slots.try_untracked(&crate::review::REVIEW) { out.extend(r.sessions.keys().cloned()); }
+    if let Some(f) = s.kernel.slots.try_untracked(&files::FILES) {
+        for id in f.sessions.keys() { if !out.contains(id) { out.insert(id.clone()); } }
+    }
+    crate::plugin_host::PluginHostFeature::collect_cache_session_ids(s, &mut out);
+    out
+}
+
+fn collect_all_kept(s: &mut App, keys: &[ServerKey], need_dirs: bool) -> (HashSet<String>, HashSet<String>) {
+    let (mut kept_ids, mut keep_dirs) = (HashSet::new(), HashSet::new());
+    for key in keys {
+        let _ = crate::servers::runtime::with_server_no_snap(s, key, |s| {
+            let srv = crate::servers::runtime::active(s).clone();
+            let other = windows::other_windows_shown(&Tracked::untracked(&s.window).id, &srv);
+            let keep = ServerKeep::new(
+                &srv, Tracked::untracked(&s.tabs), Tracked::untracked(&s.route),
+                Tracked::untracked(&s.opening).as_ref(), Tracked::untracked(&s.running), &other,
+                Tracked::untracked(&s.queue.starts), &s.sessions,
+                s.kernel.slots.try_untracked(&crate::session_catalog::CATALOG),
+            );
+            keep.extend_all(&mut kept_ids, need_dirs.then_some(&mut keep_dirs));
+        });
+    }
+    (kept_ids, keep_dirs)
+}
+
+fn stale_slot_keys(s: &App, kept: &HashSet<String>) -> (Vec<String>, Vec<String>) {
+    let review_gone = s.kernel.slots.try_untracked(&crate::review::REVIEW)
+        .map_or_else(Vec::new, |r| r.sessions.keys().filter(|id| !kept.contains(*id)).cloned().collect());
+    let files_gone = s.kernel.slots.try_untracked(&files::FILES)
+        .map_or_else(Vec::new, |f| f.sessions.keys().filter(|id| !kept.contains(*id)).cloned().collect());
+    (review_gone, files_gone)
+}
+
 fn sweep_all(s: &mut App, full_rest: bool) {
     let scheduler = s.kernel.scheduler.clone();
     let has_rest_hooks = scheduler.rest_names().next().is_some();
-    let other_unreported = windows::any_other_window_unreported(&s.window.id);
-
-    // Sweep every server half this window holds (active + parked) using per-server tab visibility.
+    let other_unreported = windows::any_other_window_unreported(&Tracked::untracked(&s.window).id);
     let initial_active = crate::servers::runtime::active(s).clone();
     let keys = s.checkout.keys();
+    let candidates = (!full_rest).then(|| collect_active_candidates(s));
     let mut all_kept_ids: HashSet<String> = HashSet::new();
     let mut all_keep_dirs: HashSet<String> = HashSet::new();
     let mut removed_any = false;
     for key in &keys {
         let is_initial = *key == initial_active;
-        let _ = crate::servers::runtime::with_server(s, key, |s| {
-            let (kept_ids, keep_dirs, removed) = sweep_current_server(s, other_unreported, full_rest, is_initial);
-            all_kept_ids.extend(kept_ids);
-            all_keep_dirs.extend(keep_dirs);
-            removed_any |= removed;
+        let _ = crate::servers::runtime::with_server_no_snap(s, key, |s| {
+            removed_any |= sweep_current_server(
+                s, other_unreported, full_rest, is_initial,
+                candidates.as_ref(), &mut all_kept_ids, &mut all_keep_dirs,
+            );
         });
     }
-
-    // Prune per-window caches only when there are actually stale entries (avoids dirtying Tracked
-    // cells during quiet 30 s sweeps).
-    let review_gone: Vec<String> = s
-        .kernel
-        .slots
-        .get(&crate::review::REVIEW)
-        .sessions
-        .keys()
-        .filter(|id| !all_kept_ids.contains(*id))
-        .cloned()
-        .collect();
+    let (review_gone, files_gone) = stale_slot_keys(s, &all_kept_ids);
+    if !full_rest && (removed_any || !review_gone.is_empty() || !files_gone.is_empty()) {
+        (all_kept_ids, all_keep_dirs) = collect_all_kept(s, &keys, !review_gone.is_empty());
+    }
     if full_rest || !review_gone.is_empty() {
         let shown_refs: HashSet<&str> = all_kept_ids.iter().map(String::as_str).collect();
         let review = s.kernel.slots.get_mut(&crate::review::REVIEW);
-        for id in &review_gone {
-            review.sessions.remove(id);
-        }
+        for id in &review_gone { review.sessions.remove(id); }
         review.prune_cache(&shown_refs, &all_keep_dirs);
     }
-    let files_gone: Vec<String> = s
-        .kernel
-        .slots
-        .get(&files::FILES)
-        .sessions
-        .keys()
-        .filter(|id| !all_kept_ids.contains(*id))
-        .cloned()
-        .collect();
     if full_rest || !files_gone.is_empty() {
         s.kernel.slots.get_mut(&files::FILES).retain_reply_links(|id| all_kept_ids.contains(id));
         for id in &files_gone {
@@ -635,98 +735,78 @@ fn sweep_all(s: &mut App, full_rest: bool) {
         s.turn_diffs.retain(&|id| all_kept_ids.contains(id));
         s.timeline_fx.ends.retain_bounded(&|id| all_kept_ids.contains(id), 50);
     }
-
     if !other_unreported && (full_rest || removed_any) {
         retain_global_user_messages(s);
     }
-
     if full_rest && s.tabs.is_empty() && !matches!(&*s.route, Route::Session { .. } | Route::Draft(_)) {
         s.timeline_fx.diagram.rest();
         s.kernel.slots.get(&crate::app::MATH).rest();
     }
-
     if full_rest {
-        if has_rest_hooks {
-            scheduler.run_rest(s, &|id| all_kept_ids.contains(id));
-        }
+        if has_rest_hooks { scheduler.run_rest(s, &|id| all_kept_ids.contains(id)); }
     } else {
         let _ = crate::plugin_host::PluginHostFeature::prune_caches(s, &|id| all_kept_ids.contains(id), false);
         let _ = crate::plugin_host::PluginHostFeature::step_active_gc(s);
     }
 }
 
-fn sweep_current_server(s: &mut App, other_unreported: bool, full_rest: bool, is_initial: bool) -> (HashSet<String>, HashSet<String>, bool) {
+#[allow(clippy::too_many_arguments)]
+fn sweep_current_server(
+    s: &mut App,
+    other_unreported: bool,
+    full_rest: bool,
+    is_initial: bool,
+    candidates: Option<&HashSet<String>>,
+    all_kept_ids: &mut HashSet<String>,
+    all_keep_dirs: &mut HashSet<String>,
+) -> bool {
     let active_server = crate::servers::runtime::active(s).clone();
-    let other_shown = windows::other_windows_shown(&s.window.id, &active_server);
-    let route_session = match &*s.route {
-        Route::Session { server, id } if *server == active_server => Some(id.as_str()),
-        _ => None,
-    };
-    let held_opening = s.opening.as_ref().and_then(|o| match &o.from {
-        Route::Session { server, id } if *server == active_server => Some(id.as_str()),
-        _ => None,
-    });
-    let any_tab_here = s.tabs.iter().any(|t| t.server == active_server);
-    let draft_route_here = is_initial && matches!(&*s.route, Route::Draft(_));
-    let session_tabs_here: Vec<&str> = s
-        .tabs
-        .iter()
-        .filter(|t| !t.is_draft() && t.server == active_server)
-        .map(|t| t.id.as_str())
-        .collect();
-    let shown: HashSet<&str> = session_tabs_here
-        .iter()
-        .copied()
-        .chain(route_session)
-        .chain(held_opening)
-        .chain(s.running.iter().map(String::as_str))
-        .chain(other_shown.iter().map(String::as_str))
-        .collect();
-    let kept = |id: &str| s.queue.starts.has(id) || s.ancestors(id).any(|a| shown.contains(a));
-    let gone: Vec<String> = if other_unreported {
-        Vec::new()
-    } else {
-        s.transcripts.keys().filter(|id| !kept(id)).cloned().collect()
-    };
-    let kept_ids: HashSet<String> = shown
-        .iter()
-        .map(|id| (*id).to_owned())
-        .chain(s.sessions.iter().filter(|sess| kept(&sess.id)).map(|sess| sess.id.clone()))
-        .collect();
-    let removed = !gone.is_empty();
-    if full_rest || removed {
-        let keep_pages: HashSet<String> = kept_ids
-            .iter()
-            .cloned()
-            .chain(s.transcripts.keys().filter(|id| other_unreported || kept(id)).cloned())
-            .collect();
-        let keep_id = |id: &str| keep_pages.contains(id);
-        s.pages.rest(&keep_id);
-        s.context_windows.retain(active_server.as_str(), &keep_id);
-    }
-    if removed {
-        for id in &gone {
-            s.transcript_edits.remove(&mut s.transcripts, id);
+    let other_shown = windows::other_windows_shown(&Tracked::untracked(&s.window).id, &active_server);
+    let (any_tab_here, route_here, draft_route_here, gone) = {
+        let tabs = Tracked::untracked(&s.tabs);
+        let route = Tracked::untracked(&s.route);
+        let any_tab_here = tabs.iter().any(|t| t.server == active_server);
+        let route_here = matches!(route, Route::Session { server, .. } if *server == active_server);
+        let draft_route_here = is_initial && matches!(route, Route::Draft(_));
+        let transcripts = Tracked::untracked(&s.transcripts);
+        let keep = ServerKeep::new(
+            &active_server, tabs, route, Tracked::untracked(&s.opening).as_ref(),
+            Tracked::untracked(&s.running), &other_shown, Tracked::untracked(&s.queue.starts),
+            &s.sessions, s.kernel.slots.try_untracked(&crate::session_catalog::CATALOG),
+        );
+        let gone: Vec<String> = if other_unreported {
+            Vec::new()
+        } else {
+            transcripts.keys().filter(|id| !keep.is_kept(id)).cloned().collect()
+        };
+        if let Some(cands) = candidates {
+            for id in cands {
+                if !all_kept_ids.contains(id) && keep.is_kept(id) {
+                    all_kept_ids.insert(id.clone());
+                }
+            }
+        } else {
+            keep.extend_all(all_kept_ids, Some(all_keep_dirs));
         }
+        if full_rest || !gone.is_empty() {
+            let keep_id = |id: &str| (other_unreported && transcripts.contains_key(id)) || keep.is_kept(id);
+            s.pages.rest(&keep_id);
+            s.context_windows.retain(active_server.as_str(), &keep_id);
+        }
+        (any_tab_here, route_here, draft_route_here, gone)
+    };
+    let removed = !gone.is_empty();
+    for id in &gone {
+        s.transcript_edits.remove(&mut s.transcripts, id);
     }
-    let keep_dirs: HashSet<String> = s
-        .sessions
-        .iter()
-        .filter(|sess| kept_ids.contains(&sess.id))
-        .map(|sess| crate::review::dir_key(&sess.directory))
-        .filter(|d| !d.is_empty())
-        .collect();
-
-    // Servers with no open tabs or route drop all decoded pixels; active servers trim to rest
-    // budgets on idle full rest or keep active viewport budgets during quiet periodic sweeps.
-    if !any_tab_here && route_session.is_none() && !draft_route_here {
+    if !any_tab_here && !route_here && !draft_route_here {
         s.composer_ext.attach.store.rest_pixels();
     } else if full_rest {
         s.composer_ext.attach.store.rest();
     } else {
         s.composer_ext.attach.store.trim_active();
     }
-    (kept_ids, keep_dirs, removed)
+    removed
 }
 
 fn retain_global_user_messages(s: &App) {

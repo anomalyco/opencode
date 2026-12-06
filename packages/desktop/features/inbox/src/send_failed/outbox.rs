@@ -58,8 +58,14 @@ pub fn listen_outbox(host: &dyn SendFailedHost) {
 /// What the storage thread sent back for this server: its stored prompts, a row that couldn't
 /// be saved, a writer that was gone.
 pub(super) fn take_mail(host: &mut dyn SendFailedHost) -> bool {
-    let Some(server) = host.unsent().store.server().map(str::to_owned) else { return false };
-    store::listen(&server, host.waker());
+    let server = {
+        let Some(server) = host.unsent_untracked().store.server() else { return false };
+        store::listen(server, host.waker());
+        if !store::has_mail() {
+            return false;
+        }
+        server.to_owned()
+    };
     let mail = store::take(&server);
     let changed = !mail.is_empty();
     for m in mail {

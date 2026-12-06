@@ -61,7 +61,7 @@ impl App {
             && (rune::Tracked::id(&self.sessions), rune::Tracked::version(&self.sessions)) != (0, 0)
             && let Some(catalog) = self.kernel.slots.try_untracked(&crate::session_catalog::CATALOG)
         {
-            return catalog.lookup(&self.sessions, id).map(|(i, _)| i);
+            return catalog.lookup_index(&self.sessions, id);
         }
         sessions.iter().position(|x| x.id == id)
     }
