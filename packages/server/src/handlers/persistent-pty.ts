@@ -225,14 +225,11 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
                 role,
                 takeover,
                 onEvent: (event) => {
-                  if (event.type === "output") Queue.offerUnsafe(outbox, event.data)
-                  if (event.type === "resized")
-                    Queue.offerUnsafe(
-                      outbox,
-                      JSON.stringify({ ...event, checkpoint: Buffer.from(event.checkpoint).toString("base64") }),
-                    )
-                  if (event.type !== "output" && event.type !== "resized")
-                    Queue.offerUnsafe(outbox, JSON.stringify(event))
+                  if (event.type === "output") {
+                    Queue.offerUnsafe(outbox, event.data)
+                    return
+                  }
+                  Queue.offerUnsafe(outbox, JSON.stringify(event))
                 },
                 onEnd: () => Queue.offerUnsafe(outbox, new Socket.CloseEvent(1000)),
               })

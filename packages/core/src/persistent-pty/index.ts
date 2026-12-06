@@ -203,23 +203,38 @@ const makeLayer = (options: Options = {}) =>
       const removing = new Set<Pty.ID>()
       // Controller activity selects a terminal; observer reads and pane visibility do not.
       const current = new Map<Session.ID, Pty.ID>()
+      // Cache known PTY terminal ID -> session ID so input/resize/control skip a redundant get(id) socket round-trip.
+      const sessions = new Map<Pty.ID, Session.ID>()
+
+      const remember = (info: Info) => {
+        sessions.set(info.id, info.sessionID)
+        return info
+      }
+
+      const forget = (id: Pty.ID, sessionID?: Session.ID) => {
+        const owner = sessionID ?? sessions.get(id)
+        sessions.delete(id)
+        if (owner !== undefined && current.get(owner) === id) current.delete(owner)
+      }
 
       const list = Effect.fn("PersistentPty.list")(function* (sessionID?: Session.ID) {
         const response = yield* optionalRequest(daemon, { op: "list", mode: "pty" })
         if (!response) return []
         if (response.type !== "processes") return yield* unexpected(response)
         return response.processes
-          .map(toInfo)
+          .map((value) => remember(toInfo(value)))
           .filter((terminal) => sessionID === undefined || terminal.sessionID === sessionID)
       })
 
       const get = Effect.fnUntraced(function* (id: Pty.ID) {
-        // Any ID that is not one of ours names no terminal; every other method looks the terminal up here first.
         const parsed = parseID(id)
         const found =
           parsed === undefined ? undefined : yield* lookup(daemon, parsed).pipe(Effect.mapError(unavailable))
-        if (found?.mode !== "pty") return yield* new NotFoundError({ ptyID: id })
-        return toInfo(found)
+        if (found?.mode !== "pty") {
+          forget(id)
+          return yield* new NotFoundError({ ptyID: id })
+        }
+        return remember(toInfo(found))
       })
 
       const create = Effect.fn("PersistentPty.create")(function* (
@@ -251,7 +266,7 @@ const makeLayer = (options: Options = {}) =>
           true,
         )
         if (response.type !== "created") return yield* unexpected(response)
-        const terminal = toInfo(response.process)
+        const terminal = remember(toInfo(response.process))
         yield* bus.publish(Added, { sessionID, terminal })
         return terminal
       })
@@ -259,10 +274,22 @@ const makeLayer = (options: Options = {}) =>
       // Sends a terminal command that answers "ok" and marks the terminal as its session's current one.
       const command = (id: Pty.ID, op: string, body: object) =>
         Effect.gen(function* () {
-          const terminal = yield* get(id)
-          const response = yield* request(daemon, { op, id: fromID(id), ...body })
+          const parsed = parseID(id)
+          if (parsed === undefined) return yield* new NotFoundError({ ptyID: id })
+          const sessionID = sessions.get(id) ?? (yield* get(id)).sessionID
+          const response = yield* daemon.requestIfRunning({ op, id: parsed, ...body }).pipe(
+            Effect.mapError((error) => {
+              if (!isNotFound(error)) return unavailable(error)
+              forget(id, sessionID)
+              return new NotFoundError({ ptyID: id })
+            }),
+          )
+          if (!response) {
+            forget(id, sessionID)
+            return yield* new NotFoundError({ ptyID: id })
+          }
           if (response.type !== "ok") return yield* unexpected(response)
-          current.set(terminal.sessionID, id)
+          current.set(sessionID, id)
         })
 
       const resize = (id: Pty.ID, cols: number, rows: number, attachmentID?: string) =>
@@ -276,7 +303,7 @@ const makeLayer = (options: Options = {}) =>
           attachment_id: attachmentID,
           cols,
           rows,
-          data_base64: Buffer.from(data).toString("base64"),
+          data_base64: Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("base64"),
         })
 
       const rename = Effect.fn("PersistentPty.rename")(function* (id: Pty.ID, title: string | null) {
@@ -332,7 +359,7 @@ const makeLayer = (options: Options = {}) =>
         const terminal = yield* get(id)
         const response = yield* request(daemon, { op: "terminate", id: fromID(id) })
         if (response.type !== "ok") return yield* unexpected(response)
-        if (current.get(terminal.sessionID) === id) current.delete(terminal.sessionID)
+        forget(id, terminal.sessionID)
         yield* bus.publish(Removed, { sessionID: terminal.sessionID, ptyID: id })
         return undefined
       })
@@ -344,6 +371,7 @@ const makeLayer = (options: Options = {}) =>
         handoffExpiresAt = 0
         const response = yield* daemon.shutdown.pipe(Effect.mapError(unavailable))
         current.clear()
+        sessions.clear()
         if (!response) return
         if (response.type !== "ok") return yield* unexpected(response)
       })
@@ -415,7 +443,7 @@ const makeLayer = (options: Options = {}) =>
             },
           })
           .pipe(Effect.mapError(unavailable))
-        const info = toInfo(attachment.terminal)
+        const info = remember(toInfo(attachment.terminal))
         if (attachment.role === "controller") current.set(info.sessionID, id)
         return {
           info,
@@ -534,6 +562,9 @@ const lookup = (daemon: DaemonTransport, id: number) =>
 
 const unexpected = (response: WireResponse) =>
   Effect.fail(new UnavailableError({ message: `unexpected opencode-pty response: ${response.type}` }))
+
+const isNotFound = (error: DaemonError) =>
+  error.kind === "request" && (error.message.includes("not found") || error.message.includes("is a pipe process"))
 
 const unavailable = (error: unknown) =>
   new UnavailableError({ message: error instanceof Error ? error.message : String(error) })
