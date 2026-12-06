@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "85eba06c-04cc-45d8-88f4-38446981aa19",
-  "prevIds": ["8053157b-ef92-4aaa-9efa-45e12a91125f"],
+  "id": "90569fa3-bb06-480d-8506-55e80c8e3f38",
+  "prevIds": ["85eba06c-04cc-45d8-88f4-38446981aa19"],
   "ddl": [
     {
       "name": "account_state",
@@ -3118,20 +3118,6 @@
     {
       "columns": [
         {
-          "value": "project_id",
-          "isExpression": false
-        }
-      ],
-      "isUnique": false,
-      "where": null,
-      "origin": "manual",
-      "name": "session_v2_project_idx",
-      "entityType": "indexes",
-      "table": "session_v2"
-    },
-    {
-      "columns": [
-        {
           "value": "workspace_id",
           "isExpression": false
         }
@@ -3152,12 +3138,78 @@
         {
           "value": "time_updated",
           "isExpression": false
+        },
+        {
+          "value": "id",
+          "isExpression": false
         }
       ],
       "isUnique": false,
       "where": null,
       "origin": "manual",
-      "name": "session_v2_parent_time_updated_idx",
+      "name": "session_v2_parent_time_updated_id_idx",
+      "entityType": "indexes",
+      "table": "session_v2"
+    },
+    {
+      "columns": [
+        {
+          "value": "time_updated",
+          "isExpression": false
+        },
+        {
+          "value": "id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "session_v2_time_updated_id_idx",
+      "entityType": "indexes",
+      "table": "session_v2"
+    },
+    {
+      "columns": [
+        {
+          "value": "directory",
+          "isExpression": false
+        },
+        {
+          "value": "time_updated",
+          "isExpression": false
+        },
+        {
+          "value": "id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "session_v2_directory_time_updated_id_idx",
+      "entityType": "indexes",
+      "table": "session_v2"
+    },
+    {
+      "columns": [
+        {
+          "value": "project_id",
+          "isExpression": false
+        },
+        {
+          "value": "time_updated",
+          "isExpression": false
+        },
+        {
+          "value": "id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "session_v2_project_time_updated_id_idx",
       "entityType": "indexes",
       "table": "session_v2"
     },

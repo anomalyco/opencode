@@ -43,6 +43,9 @@ describe("TestDatabase", () => {
           journal_mode: (yield* db.get<{ journal_mode: string }>(sql`PRAGMA journal_mode`))?.journal_mode,
           synchronous: (yield* db.get<{ synchronous: number }>(sql`PRAGMA synchronous`))?.synchronous,
           cache_size: (yield* db.get<{ cache_size: number }>(sql`PRAGMA cache_size`))?.cache_size,
+          temp_store: (yield* db.get<{ temp_store: number }>(sql`PRAGMA temp_store`))?.temp_store,
+          wal_autocheckpoint: (yield* db.get<{ wal_autocheckpoint: number }>(sql`PRAGMA wal_autocheckpoint`))
+            ?.wal_autocheckpoint,
         }
       })
       const expected = yield* read.pipe(Effect.provide(migrated))
@@ -52,6 +55,8 @@ describe("TestDatabase", () => {
         journal_mode: "memory",
         synchronous: 1,
         cache_size: -64000,
+        temp_store: 2,
+        wal_autocheckpoint: 4000,
       })
       expect(yield* read.pipe(Effect.provide(TestDatabase.layer))).toEqual(expected)
       expect(yield* read.pipe(Effect.provide(TestDatabase.layer))).toEqual(expected)

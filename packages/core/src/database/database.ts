@@ -37,16 +37,24 @@ const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, legacyCredentia
     Service,
     Effect.gen(function* () {
       const db = yield* makeDatabase
+      const nativeTransactions = EffectDrizzleSqlite.managesTransactionsNatively(db.$client)
       // Durable Object SQLite rejects tuning pragmas and `PRAGMA foreign_keys` (which it enforces by default).
-      if (!EffectDrizzleSqlite.managesTransactionsNatively(db.$client)) {
+      if (!nativeTransactions) {
         yield* db.run("PRAGMA journal_mode = WAL")
         yield* db.run("PRAGMA synchronous = NORMAL")
         yield* db.run("PRAGMA busy_timeout = 5000")
         yield* db.run("PRAGMA cache_size = -64000")
         yield* db.run("PRAGMA foreign_keys = ON")
+        yield* db.run("PRAGMA temp_store = MEMORY")
+        yield* db.run("PRAGMA wal_autocheckpoint = 4000")
       }
       const semaphore = yield* lock
       yield* semaphore.withPermit(DatabaseMigration.apply(db, { legacyCredentials }))
+      if (!nativeTransactions) {
+        yield* Effect.addFinalizer(() =>
+          db.run("PRAGMA analysis_limit = 400").pipe(Effect.andThen(db.run("PRAGMA optimize")), Effect.ignoreCause),
+        )
+      }
 
       return { db }
     }).pipe(Effect.orDie),
