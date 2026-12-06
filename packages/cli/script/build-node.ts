@@ -153,6 +153,7 @@ for (const target of targets) {
         repository: { type: "git", url: "git+https://github.com/anomalyco/opencode.git" },
         os: [target.platform],
         cpu: [target.arch],
+        ...(target.platform === "linux" ? { libc: ["glibc"] } : {}),
       },
       null,
       2,
