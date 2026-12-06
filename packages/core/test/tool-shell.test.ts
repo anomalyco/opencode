@@ -273,6 +273,13 @@ const call = (input: typeof ShellTool.Input.Type, id = "call-shell") => ({
 const isWindows = process.platform === "win32"
 
 const cwdCommand = isWindows ? "(Get-Location).Path; Start-Sleep -Milliseconds 100" : "pwd"
+const defaultEnvCommand = isWindows
+  ? `[Console]::Out.Write(${Object.keys(ShellTool.DEFAULT_ENV)
+      .map((key) => `$env:${key}`)
+      .join(" + '|' + ")})`
+  : `printf %s "${Object.keys(ShellTool.DEFAULT_ENV)
+      .map((key) => "$" + key)
+      .join("|")}"`
 const helloCommand = isWindows ? "[Console]::Out.Write('hello'); Start-Sleep -Milliseconds 100" : "printf hello"
 const stderrCommand = isWindows
   ? "[Console]::Error.Write('stderr only'); Start-Sleep -Milliseconds 100"
@@ -1751,6 +1758,73 @@ describe("ShellTool", () => {
 
             expect(settled.status).toBe("completed")
             expect(settled.content?.[0]).toEqual({ type: "text", text: "outer-agent" })
+          }),
+        )
+      }),
+    { timeout: 15_000 },
+  )
+
+  productionIt.live(
+    "gives agent shell commands non-interactive editor, pager and terminal defaults",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            yield* sessions.environment({ sessionID, variables: { OPENCODE_SESSION_ENV_TEST: "1" } })
+            const expected = Object.values(ShellTool.DEFAULT_ENV).join("|")
+            const settled = yield* executeTool(registry, call({ command: defaultEnvCommand }))
+            expect(settled.status).toBe("completed")
+            expect(settled.content?.[0]).toEqual({ type: "text", text: expected })
+
+            const bus = yield* Bus.Service
+            const admitted = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+              Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
+              Stream.runHead,
+              Effect.forkScoped({ startImmediately: true }),
+            )
+            const background = yield* executeTool(
+              registry,
+              call({ command: defaultEnvCommand, background: true }, "call-background-default-env"),
+            )
+            expect(background.status).toBe("completed")
+            expect((yield* Fiber.join(admitted)).valueOrUndefined?.data.item.payload).toMatchObject({
+              text: expect.stringContaining(`\n${expected}\n`),
+            })
+          }),
+        )
+      }),
+    { timeout: 15_000 },
+  )
+
+  productionIt.live(
+    "lets the user's environment and hooks override the agent shell defaults",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            yield* sessions.environment({
+              sessionID,
+              variables: Object.fromEntries(Object.keys(ShellTool.DEFAULT_ENV).map((key) => [key, `user-${key}`])),
+            })
+            const hooks = yield* PluginHooks.Service
+            yield* hooks.register("shell", "create.before", (event) =>
+              Effect.sync(() => {
+                event.env.GIT_EDITOR = "hook-editor"
+              }),
+            )
+            const settled = yield* executeTool(registry, call({ command: defaultEnvCommand }))
+
+            expect(settled.status).toBe("completed")
+            expect(settled.content?.[0]).toEqual({
+              type: "text",
+              text: Object.keys(ShellTool.DEFAULT_ENV)
+                .map((key) => (key === "GIT_EDITOR" ? "hook-editor" : `user-${key}`))
+                .join("|"),
+            })
           }),
         )
       }),

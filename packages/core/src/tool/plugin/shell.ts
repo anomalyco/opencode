@@ -43,6 +43,18 @@ const OS =
       : process.platform === "linux"
         ? "Linux"
         : process.platform
+
+// Nobody can answer an editor or pager, and color codes only clutter the output. Git keeps its default messages and
+// a bare `git commit` aborts. Any value the user's environment or a hook sets wins.
+export const DEFAULT_ENV = {
+  GIT_EDITOR: "true",
+  PAGER: "cat",
+  GIT_PAGER: "cat",
+  GH_PAGER: "cat",
+  NO_COLOR: "1",
+  TERM: "dumb",
+}
+
 const description = (shell?: string, codeMode = false) =>
   [
     "Execute a shell command and return its output.",
@@ -532,6 +544,7 @@ export const Plugin = {
                 // The environment a command runs in is settled from the requested working directory, before
                 // hooks run. A hook may move the directory; today that cannot change the environment.
                 environment: target.environment,
+                defaultEnv: DEFAULT_ENV,
                 timeout,
                 shell: yield* compatibleShell,
                 // The call in the transcript that started the command, so clients can tell whose it is.

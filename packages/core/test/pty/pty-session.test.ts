@@ -126,6 +126,19 @@ describe("pty", () => {
     }),
   )
 
+  ptyTest("keeps the interactive terminal's environment free of agent shell defaults", () =>
+    Effect.gen(function* () {
+      const info = yield* createPty("/usr/bin/env", [
+        "sh",
+        "-c",
+        'printf "%s|%s|%s\\n" "$TERM" "$OPENCODE_TERMINAL" "${GIT_EDITOR-unset}"; sleep 1',
+      ])
+      const { output } = yield* attachCollecting(info.id)
+      const expected = `xterm-256color|1|${process.env.GIT_EDITOR ?? "unset"}`
+      expect(yield* waitForOutput(output, expected)).toContain(expected)
+    }),
+  )
+
   ptyTest("replays buffered output and streams live output to attachments", () =>
     Effect.gen(function* () {
       const pty = yield* Pty.Service
