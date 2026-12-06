@@ -616,7 +616,6 @@ export const create = (
     context: ToolContext,
     run: CodeMode.Program<RunServices, E>,
     restored?: RunState,
-    footer?: () => string | undefined,
   ) =>
     Effect.gen(function* () {
       const callIndex = yield* Ref.make(restored?.callIndex ?? 0)
@@ -786,11 +785,8 @@ export const create = (
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
           .flatMap((item) => item.files)
-        const formatted = formatResult(executed, toolCalls)
-        const note = footer?.()
-        const output = note === undefined || note.length === 0 ? formatted : formatted.length === 0 ? note : `${formatted}\n${note}`
         const value: typeof ExecuteOutput.Type = {
-          output,
+          output: formatResult(executed, toolCalls),
           toolCalls,
           files: collected,
           ...(executed.ok ? {} : { error: true }),
@@ -893,7 +889,7 @@ export const create = (
               runID,
               runtime: runtime(inventory),
               extensions: selected,
-              modeKey: `full:${mode.agents ? "agents" : "plain"}`,
+              modeKey: CodeModeRepl.modeKey(mode.agents),
               state: bytes,
             })
           : runtime(inventory).resume(bytes, { extensions: selected }),
@@ -932,8 +928,6 @@ export const create = (
           }
           const blocks = CodeModeInputBlocks.parse(code)
           if (!blocks.ok) return { runID, failed: formatResult({ ok: false, error: blocks.error, toolCalls: [] }, []) }
-          let footer: string | undefined
-          const selected = runExtensions(mode)
           yield* launch(
             runID,
             context,
@@ -943,17 +937,12 @@ export const create = (
               messageID: context.messageID,
               runID,
               runtime: runtime(inventory),
-              extensions: selected,
-              modeKey: `full:${mode.agents ? "agents" : "plain"}`,
+              extensions: runExtensions(mode),
+              modeKey: CodeModeRepl.modeKey(mode.agents),
               code: blocks.code,
               bindings: blocks.inputs && { inputs: blocks.inputs },
-              onFooter: (text) => {
-                footer = text
-              },
               onParseError: (error) => CodeModeInputBlocks.explain(blocks, error),
             }),
-            undefined,
-            () => footer,
           )
           return { runID }
         }

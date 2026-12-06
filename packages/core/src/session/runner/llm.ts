@@ -14,6 +14,7 @@ import { Environments } from "../../environments.js"
 import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
+import { CodeModeRepl } from "../../codemode/repl.js"
 import { SessionContext } from "../context.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
@@ -219,7 +220,25 @@ const layer = Layer.effect(
                       onlyIfMissing: true,
                     })
                   if (promoted > 0) step = 1
-                  return { _tag: "Ready" as const, context: yield* context.load(selected) }
+                  const loaded = yield* context.load(selected)
+                  if (selected.replModeKey !== undefined) {
+                    const notice = yield* CodeModeRepl.consumeNotice(
+                      db,
+                      sessionID,
+                      selected.replModeKey,
+                      loaded.messages,
+                    )
+                    if (notice !== undefined) {
+                      yield* bus.publish(SessionEvent.Synthetic, {
+                        sessionID,
+                        text: notice,
+                        description: "Code Mode REPL reset",
+                        metadata: { notice: CodeModeRepl.NOTICE_KIND },
+                      })
+                      return { _tag: "Ready" as const, context: yield* context.load(selected) }
+                    }
+                  }
+                  return { _tag: "Ready" as const, context: loaded }
                 }),
               )
               if (ready) return ready

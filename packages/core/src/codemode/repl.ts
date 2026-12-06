@@ -24,7 +24,19 @@ export const MAX_WARM_BYTES = 256 * 1024 * 1024
 // Approximate JSC heap per idle interpreter with built-ins initialized (~38 MiB across 64 empty sessions).
 const WARM_SESSION_OVERHEAD_BYTES = 600 * 1024
 const RESET_PREFIX = "reset:"
+export const NOTICE_KIND = "repl-reset"
 const zstdOptions = { params: { [constants.ZSTD_c_compressionLevel]: 1 } }
+
+let cachedBuildId: string | undefined
+function currentBuildId(): string {
+  if (cachedBuildId !== undefined) return cachedBuildId
+  const session = CodeMode.make({}).experimental.session()
+  cachedBuildId = Effect.runSync(session.save()).header.build
+  return cachedBuildId
+}
+
+/** Stable identifier for the Code Mode REPL extension profile. */
+export const modeKey = (agents: boolean) => `full:${agents ? "agents" : "plain"}`
 const compress = (bytes: Uint8Array) => zstdCompressSync(bytes, zstdOptions)
 const decompress = (bytes: Uint8Array) => zstdDecompressSync(bytes)
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
@@ -111,12 +123,89 @@ export function backgroundRun(sessionID: SessionSchema.ID): string | undefined {
   return locks.get(sessionID)?.backgroundRunID
 }
 
-function resetMessage(reason: string, names: ReadonlyArray<string>): string {
-  if (names.length === 0) return `[repl reset: ${reason}]`
-  const shown = names.slice(0, 12).join(", ")
-  const more = names.length > 12 ? `, +${names.length - 12} more` : ""
-  return `[repl reset: ${reason}; lost bindings: ${shown}${more}]`
+const RESET_GUIDANCE =
+  "Variables, functions, and classes from earlier execute calls do not exist (even if a compaction summary lists them). Redefine what you need before using it, and check before repeating side-effecting actions."
+
+function formatNotice(reason: string | undefined, names: ReadonlyArray<string>): string {
+  const lost =
+    names.length === 0
+      ? ""
+      : `; lost bindings: ${names.slice(0, 12).join(", ")}${names.length > 12 ? `, +${names.length - 12} more` : ""}`
+  const lead =
+    reason === undefined
+      ? "The Code Mode REPL starts empty here."
+      : `The Code Mode REPL was reset (${reason}${lost}).`
+  return `<system-update>\n${lead} ${RESET_GUIDANCE}\n</system-update>`
 }
+
+function hasUnnoticedHistory(messages: ReadonlyArray<SessionMessage.Info>): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!
+    if (message.type === "synthetic" && message.metadata?.notice === NOTICE_KIND) return false
+    if (message.type === "compaction" && message.status === "completed") return true
+    if (message.type === "assistant") {
+      for (const part of message.content) {
+        if (part.type === "tool" && part.name === "execute" && part.state.status === "completed") return true
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * Checks before a model step whether the session's REPL was wiped or started fresh mid-session.
+ * Consumes any pending reset tombstone or incompatible persisted row and returns a `<system-update>`
+ * notice once so the model sees it before calling `execute`, unaffected by tool-output truncation.
+ */
+export const consumeNotice = Effect.fnUntraced(function* (
+  db: DB,
+  sessionID: SessionSchema.ID,
+  expectedModeKey: string,
+  messages: ReadonlyArray<SessionMessage.Info>,
+) {
+  const cached = warm.get(sessionID)
+  if (cached !== undefined && cached.modeKey === expectedModeKey) return undefined
+
+  const row = yield* db
+    .select({
+      mode_key: CodeModeReplSessionTable.mode_key,
+      root_blob: CodeModeReplSessionTable.root_blob,
+      binding_names: CodeModeReplSessionTable.binding_names,
+    })
+    .from(CodeModeReplSessionTable)
+    .where(eq(CodeModeReplSessionTable.session_id, sessionID))
+    .get()
+    .pipe(Effect.orDie)
+
+  if (row === undefined) {
+    return hasUnnoticedHistory(messages) ? formatNotice(undefined, []) : undefined
+  }
+  if (row.mode_key.startsWith(RESET_PREFIX)) {
+    yield* deletePersisted(db, sessionID)
+    return formatNotice(row.mode_key.slice(RESET_PREFIX.length), row.binding_names)
+  }
+  if (row.mode_key !== expectedModeKey) {
+    forget(sessionID)
+    yield* deletePersisted(db, sessionID)
+    return formatNotice("runtime configuration changed", row.binding_names)
+  }
+  const build = yield* Effect.try(() => {
+    const raw = decompress(row.root_blob)
+    const parsed = CodeMode.fromBytes(raw) as { readonly header?: { readonly build?: unknown } }
+    return typeof parsed?.header?.build === "string" ? parsed.header.build : undefined
+  }).pipe(Effect.option)
+  if (build._tag !== "Some" || build.value === undefined) {
+    forget(sessionID)
+    yield* deletePersisted(db, sessionID)
+    return formatNotice("saved state unreadable", row.binding_names)
+  }
+  if (build.value !== currentBuildId()) {
+    forget(sessionID)
+    yield* deletePersisted(db, sessionID)
+    return formatNotice("runtime updated", row.binding_names)
+  }
+  return undefined
+})
 
 function makeStore(db: DB | undefined, committedRefs: Set<string> | undefined): TrackedStore {
   const pending = new Map<string, PendingBlob>()
@@ -557,7 +646,6 @@ export function isSuspendedSession(bytes: Uint8Array): boolean {
 interface ActiveCell<R> {
   readonly entry: WarmEntry
   readonly cell: CodeMode.Program<R, CodeMode.SnapshotError>
-  readonly resetNotice: string | undefined
 }
 
 function managedProgram<R>(input: {
@@ -566,7 +654,6 @@ function managedProgram<R>(input: {
   readonly messageID: SessionMessage.ID | undefined
   readonly runID: string
   readonly modeKey: string
-  readonly onFooter?: (footer: string) => void
   readonly onParseError?: (error: CodeMode.Diagnostic) => CodeMode.Diagnostic
   readonly prepare: (startEpoch: number) => Effect.Effect<ActiveCell<R>, CodeMode.SnapshotError>
 }): CodeMode.Program<R, CodeMode.SnapshotError> {
@@ -644,7 +731,6 @@ function managedProgram<R>(input: {
                   modeKey: input.modeKey,
                   entry: active.entry,
                 })
-                if (active.resetNotice !== undefined) input.onFooter?.(active.resetNotice)
               }
               return outcome
             }),
@@ -694,7 +780,6 @@ export function program<R>(input: {
   readonly modeKey: string
   readonly code: string
   readonly bindings: Readonly<Record<string, CodeMode.DataValue>> | undefined
-  readonly onFooter?: (footer: string) => void
   readonly onParseError?: (error: CodeMode.Diagnostic) => CodeMode.Diagnostic
 }): CodeMode.Program<R, CodeMode.SnapshotError> {
   return managedProgram({
@@ -703,16 +788,13 @@ export function program<R>(input: {
     messageID: input.messageID,
     runID: input.runID,
     modeKey: input.modeKey,
-    onFooter: input.onFooter,
     onParseError: input.onParseError,
     prepare: (startEpoch) =>
       Effect.gen(function* () {
-        let resetNotice: string | undefined
         const acquire = Effect.gen(function* () {
           const cached = warm.get(input.sessionID)
           if (cached !== undefined && cached.epoch === startEpoch) {
             if (cached.runtime === input.runtime && cached.modeKey === input.modeKey) return cached
-            const priorNames = cached.session.bindings().map((item) => item.name)
             if (cached.modeKey === input.modeKey) {
               // Tool inventory changed (e.g. MCP added/removed): transfer state onto the new runtime.
               yield* cached.session.unload().pipe(Effect.ignore)
@@ -738,7 +820,6 @@ export function program<R>(input: {
             }
             warm.delete(input.sessionID)
             if (input.db !== undefined) yield* deletePersisted(input.db, input.sessionID)
-            resetNotice = resetMessage("runtime configuration changed", priorNames)
           }
 
           if (input.db !== undefined) {
@@ -751,7 +832,6 @@ export function program<R>(input: {
             if (row !== undefined) {
               if (row.mode_key.startsWith(RESET_PREFIX)) {
                 yield* deletePersisted(input.db, input.sessionID)
-                resetNotice = resetMessage(row.mode_key.slice(RESET_PREFIX.length), row.binding_names)
               } else {
                 const tracked = makeStore(input.db, undefined)
                 const raw = yield* Effect.try(() => decompress(row.root_blob)).pipe(Effect.option)
@@ -776,13 +856,6 @@ export function program<R>(input: {
                   return next
                 }
                 yield* deletePersisted(input.db, input.sessionID)
-                const reason =
-                  raw._tag !== "Some"
-                    ? "saved state unreadable"
-                    : row.mode_key === input.modeKey
-                      ? "runtime updated"
-                      : "runtime configuration changed"
-                resetNotice = resetMessage(reason, row.binding_names)
               }
             }
           }
@@ -810,7 +883,6 @@ export function program<R>(input: {
         return {
           entry,
           cell: typedSession.program(input.code, input.bindings, { runId: input.runID }),
-          resetNotice,
         }
       }),
   })
@@ -854,7 +926,7 @@ export function resume<R>(input: {
           cellCounter: maxLastCell(session.bindings()),
           epoch: startEpoch,
         }
-        return { entry, cell: resumed.program, resetNotice: undefined }
+        return { entry, cell: resumed.program }
       }),
   })
 }
