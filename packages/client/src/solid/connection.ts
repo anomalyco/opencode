@@ -31,6 +31,7 @@ export type ClientConnectionOptions = {
 
 const connectTimeout = 2_000
 const reconnectDelay = 1_000
+const maxBackoff = 30_000
 const connectionHistoryLimit = 50
 export const defaultIdleTimeout = 45_000
 // Longer than one server keepalive interval: a stream that is silent this long when the page
@@ -78,15 +79,19 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
     const request = new AbortController()
     current = request
     const cancel = () => request.abort(signal.reason)
-    const timeout = setTimeout(() => request.abort(new Error("Timed out connecting to server")), connectTimeout)
+    const timeout = setTimeout(
+      () => request.abort(new Error("Timed out connecting to server")),
+      backoff(connectTimeout, attempt),
+    )
     signal.addEventListener("abort", cancel, { once: true })
 
-    // Any received bytes, including keepalive comments, push the stall deadline out. A timer whose
+    // Any received bytes, including keepalive comments and padding a buffering proxy sends ahead of
+    // `server.connected`, end the connect deadline and push the stall deadline out. A timer whose
     // deadline passed while the page was suspended fires as soon as the page resumes.
     let watchdog: ReturnType<typeof setTimeout> | undefined
     const touch = () => {
       lastActivity = Date.now()
-      if (connectedAt === undefined) return
+      clearTimeout(timeout)
       clearTimeout(watchdog)
       watchdog = setTimeout(() => request.abort(new Error("Event stream stalled")), idleTimeout)
     }
@@ -178,7 +183,7 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
         forced = false
         continue
       }
-      await wait(reconnectDelay, controller.signal)
+      await wait(backoff(reconnectDelay, attempt - 1), controller.signal)
     }
   }
 
@@ -256,6 +261,12 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
       resync,
     },
   }
+}
+
+// Each failed attempt doubles both the next connect deadline and the wait before it, so a long outage or a slow
+// proxy is not retried on a fixed cadence.
+function backoff(base: number, attempt: number) {
+  return Math.min(base * 2 ** attempt, maxBackoff)
 }
 
 function errorMessage(error: unknown) {
