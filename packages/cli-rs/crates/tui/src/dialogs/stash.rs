@@ -115,9 +115,9 @@ impl List {
     }
 }
 
-/// `getStashPreview`: the first line, trimmed, at most 50 characters.
+/// Preview the first nonblank line, at most 50 characters.
 fn preview(text: &str) -> String {
-    select::truncate(text.split('\n').next().unwrap_or_default().trim(), 50)
+    select::truncate(text.trim_start().lines().next().unwrap_or_default().trim_end(), 50)
 }
 
 fn relative_time(timestamp: f64, now: f64) -> String {
