@@ -1,6 +1,6 @@
 export * as Ripgrep from "./ripgrep.js"
 
-import { Context, Effect, Fiber, Layer, Schema, Stream } from "effect"
+import { Context, Effect, Fiber, Layer, PlatformError, Schema, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 import { Entry, Match } from "@opencode/schema/filesystem"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -76,6 +76,8 @@ export class Error extends Schema.TaggedError<Error>()("Ripgrep.Error", {
 }) {}
 
 export class InvalidGlobError extends Error {}
+
+export class StartError extends Error {}
 
 export class InvalidPatternError extends Schema.TaggedError<InvalidPatternError>()("Ripgrep.InvalidPatternError", {
   pattern: Schema.String,
@@ -159,9 +161,27 @@ const layer = Layer.effect(
               : yield* input.environment.rg.pipe(
                   Effect.mapError((cause) => failure(`Unable to resolve ripgrep on ${input.environment.id}`, cause)),
                 )
-          const handle = yield* input.environment.spawner.spawn(
-            ChildProcess.make(command, input.args, { cwd: input.cwd, extendEnv: true, stdin: "ignore" }),
-          )
+          const startError = (cause: unknown) => {
+            const native = PlatformError.isPlatformError(cause) ? cause.reason.cause : cause
+            const code = native instanceof globalThis.Error && "code" in native ? native.code : undefined
+            const detail = typeof code === "string" ? ` (${code})` : ""
+            const help =
+              input.environment.local && input.environment.path.sep === "\\" && (code === "EUNKNOWN" || code === "EACCES")
+                ? " Check the Windows Code Integrity log. If Windows blocked the executable, put a policy-approved rg.exe on PATH and restart OpenCode."
+                : ""
+            return new StartError({ message: `Unable to start ripgrep at ${command}${detail}.${help}`, cause })
+          }
+          const handle = yield* input.environment.spawner
+            .spawn(ChildProcess.make(command, input.args, { cwd: input.cwd, extendEnv: true, stdin: "ignore" }))
+            .pipe(
+              Effect.mapError(startError),
+              // Node can throw an OS error synchronously before returning a child process.
+              Effect.catchDefect((cause) =>
+                cause instanceof globalThis.Error && "syscall" in cause && cause.syscall === "spawn"
+                  ? Effect.fail(startError(cause))
+                  : Effect.die(cause),
+              ),
+            )
           const stderrFiber = yield* collectStream(handle.stderr, ERROR_BYTES).pipe(
             Effect.map((output) => output.buffer.toString("utf8")),
             Effect.forkScoped,

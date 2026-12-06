@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Effect } from "effect"
+import { Effect, PlatformError } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
@@ -15,10 +15,57 @@ import { testEffect } from "./lib/effect"
 import { tempLocationLayer } from "./fixture/location"
 
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Ripgrep.node, Environment.node]), [Location.node.replace(tempLocationLayer)]),
+  AppNodeBuilder.build(LayerNode.group([Ripgrep.node, RipgrepBinary.node, Environment.node]), [
+    Location.node.replace(tempLocationLayer),
+  ]),
 )
 
 describe("Ripgrep", () => {
+  for (const kind of ["asynchronous", "synchronous Windows"] as const) {
+    it.live(`reports the executable for a ${kind} ripgrep launch failure`, () =>
+      Effect.gen(function* () {
+        const windows = kind === "synchronous Windows"
+        const environment = yield* Environment.Service
+        const ripgrep = yield* Ripgrep.Service
+        const binary = yield* RipgrepBinary.Service
+        const command = yield* binary.filepath
+        const cause = Object.assign(new Error("EUNKNOWN: unknown error, uv_spawn"), {
+          code: "EUNKNOWN",
+          syscall: "spawn",
+        })
+        const error = yield* ripgrep
+          .find({
+            environment: {
+              ...environment,
+              path: windows ? path.win32 : path.posix,
+              spawner: {
+                ...environment.spawner,
+                spawn: () =>
+                  windows
+                    ? Effect.die(cause)
+                    : Effect.fail(
+                        PlatformError.systemError({
+                          _tag: "Unknown",
+                          module: "ChildProcess",
+                          method: "spawn",
+                          cause,
+                        }),
+                      ),
+              },
+            },
+            cwd: process.cwd(),
+            pattern: "*",
+            limit: 1,
+          })
+          .pipe(Effect.flip)
+
+        expect(error.message).toContain(command)
+        expect(error.message).toContain("EUNKNOWN")
+        expect(error.message.includes("policy-approved rg.exe on PATH")).toBe(windows)
+      }),
+    )
+  }
+
   // Creating a file symlink can require elevated privileges on Windows.
   describe.skipIf(process.platform === "win32")("partial results", () => {
     it.live("keeps matching files when an ignore glob is malformed and a symlink is broken", () =>
