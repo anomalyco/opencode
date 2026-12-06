@@ -6,6 +6,7 @@ import {
   type ScrollBoxRenderable,
 } from "@opentui/core"
 import { pathToFileURL } from "node:url"
+import { rgbToOklch } from "@opencode/theme/tui"
 import fuzzysort from "fuzzysort"
 import path from "path"
 import { firstBy } from "remeda"
@@ -850,6 +851,13 @@ export function Autocomplete(props: {
   const emptyError = createMemo(() => store.visible === "reference" && !files.loading && visibleFiles().failed)
   // The scrollbox paints this under the classic design; new designs paint it per row.
   const rowBackground = () => (newDesigns() ? theme.background.raised.high : undefined)
+  const focus = createMemo(() => {
+    const bg = theme.background.action.primary.focused
+    const fg = theme.text.action.primary.focused
+    const menu = rowBackground()
+    if (menu && menu.a === 1 && bg.a === 1 && fg.a === 1 && sameSurface(menu, bg)) return { bg: fg, fg: bg }
+    return { bg, fg }
+  })
   const labels = {
     skill: "skill",
     agent: "agent",
@@ -935,7 +943,7 @@ export function Autocomplete(props: {
                     confirmingAction()
                       ? theme.background.action.destructive.focused
                       : index === store.selected
-                        ? theme.background.action.primary.focused
+                        ? focus().bg
                         : rowBackground()
                   }
                   flexDirection="row"
@@ -948,7 +956,7 @@ export function Autocomplete(props: {
                       confirmingAction()
                         ? theme.text.action.destructive.focused
                         : index === store.selected
-                          ? theme.text.action.primary.focused
+                          ? focus().fg
                           : theme.text.base
                     }
                     flexShrink={0}
@@ -961,7 +969,7 @@ export function Autocomplete(props: {
                   </text>
                   <Show when={!confirmingAction() && option().description}>
                     <text
-                      fg={index === store.selected ? theme.text.action.primary.focused : theme.text.muted}
+                      fg={index === store.selected ? focus().fg : theme.text.muted}
                       wrapMode="none"
                       flexShrink={1}
                       minWidth={0}
@@ -971,10 +979,7 @@ export function Autocomplete(props: {
                   </Show>
                   <Show when={!confirmingAction() && label()}>
                     <box flexGrow={1} minWidth={2} />
-                    <text
-                      flexShrink={0}
-                      fg={index === store.selected ? theme.text.action.primary.focused : theme.text.muted}
-                    >
+                    <text flexShrink={0} fg={index === store.selected ? focus().fg : theme.text.muted}>
                       {label()}
                     </text>
                   </Show>
@@ -986,6 +991,18 @@ export function Autocomplete(props: {
       </scrollbox>
     </box>
   )
+}
+
+// A difference below 0.02 in Oklab is about one just-noticeable difference.
+function sameSurface(first: RGBA, second: RGBA) {
+  const lab = (color: RGBA) => {
+    const { l, c, h } = rgbToOklch(color.r, color.g, color.b)
+    const angle = (h * Math.PI) / 180
+    return { l, a: c * Math.cos(angle), b: c * Math.sin(angle) }
+  }
+  const a = lab(first)
+  const b = lab(second)
+  return Math.hypot(a.l - b.l, a.a - b.a, a.b - b.b) < 0.02
 }
 
 // Under new designs the popup's left border is drawn per row, so the selected row's segment
