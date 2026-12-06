@@ -197,7 +197,7 @@ describe("New timeline projection", () => {
     })
   })
 
-  test("a subagent's report shows above the status line before the agent takes it, and the user's input below", () => {
+  test("a subagent's report joins the working turn before the agent takes it, and the user's input waits below", () => {
     const steer = { id: "steer", type: "user", text: "Also check the tests", time: { created: 2 } } as const
 
     const messages: SessionMessageInfo[] = [
@@ -252,10 +252,36 @@ describe("New timeline projection", () => {
       "UserMessage",
       "working",
       "report",
-      "Activity",
       "TurnGap",
       "UserMessage",
     ])
+  })
+
+  test("live status never moves into the timeline while input waits for delivery", () => {
+    const messages: SessionMessageInfo[] = [
+      { id: "user", type: "user", text: "Go", time: { created: 0 } },
+      step("working", 1, { content: [{ type: "text", text: "Looking." }] }),
+      { id: "hello", type: "user", text: "hello?", time: { created: 2 } },
+      { id: "again", type: "user", text: "????????", time: { created: 3 } },
+    ]
+
+    const tags = createRoot((dispose) => {
+      const projection = createNextTimelineProjection({
+        sessionMessages: () => messages,
+        status: () => ({ type: "busy" }),
+        timelineDetail: () => detailed,
+        pendingInputIDs: () => new Set(["hello", "again"]),
+      })
+
+      const result = projection.rows().map((row) => row._tag)
+
+      dispose()
+
+      return result
+    })
+
+    expect(tags).not.toContain("Activity")
+    expect(tags.at(-1)).toBe("UserMessage")
   })
 
   test("each subagent event stays in order in both visible placements, even without a title or visible launch", () => {

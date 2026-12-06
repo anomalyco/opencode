@@ -524,7 +524,7 @@ function SessionStatusLane(props: {
   const laneSpacing = createMemo(() => {
     const active = projection.activeMessageID()
 
-    return props.next && active ? laneGap(projection.rows(), active, projection.messageByID()) : undefined
+    return props.next && active ? laneGap(projection.rows(), projection.messageByID()) : undefined
   })
 
   // MessageTimeline's showWorking, the old timeline's Working.
