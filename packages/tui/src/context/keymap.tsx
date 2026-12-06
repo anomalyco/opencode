@@ -11,7 +11,7 @@ import {
   registerTextareaMappingSuspension,
   registerTimedLeader,
 } from "@opentui/keymap/addons/opentui"
-import { formatCommandBindings, formatKeySequence } from "@opentui/keymap/extras"
+import { createBindingLookup, formatCommandBindings, formatKeySequence } from "@opentui/keymap/extras"
 import { createDefaultOpenTuiKeymap } from "@opentui/keymap/opentui"
 import { KeymapProvider, useBindings, useKeymapSelector } from "@opentui/keymap/solid"
 import { useRenderer } from "@opentui/solid"
@@ -124,6 +124,7 @@ function Provider(props: ParentProps<{ config?: KeymapConfig }>) {
         }}
       >
         <TextareaBindings />
+        <TextareaPageCommands />
         {props.children}
       </Context.Provider>
     </KeymapProvider>
@@ -179,6 +180,126 @@ function TextareaBindings() {
       ].flatMap((command) => config.keybinds.get(command)),
     ),
   }))
+  return null
+}
+
+// Keybinds the input navigation layer claims. A keybind the user configured for another command wins
+// over these defaults: the claimed key follows the user's assignment while the input keeps its other keys.
+const INPUT_NAVIGATION_IDS = new Set([
+  "input.page.up",
+  "input.page.down",
+  "input.home",
+  "input.end",
+  "input.line.home",
+  "input.line.end",
+  "input.buffer.home",
+  "input.buffer.end",
+])
+
+const DEFAULT_KEYBINDS = createBindingLookup(TuiKeybind.toBindingConfig(TuiKeybind.parse({})))
+
+const keybindKeys = (bindings: readonly Binding<Renderable, KeyEvent>[]) =>
+  bindings.flatMap((binding) => {
+    const key = binding.key
+    return typeof key === "string" ? key.split(",").map((part) => part.trim()).filter(Boolean) : [stringifyKeyStroke(key)]
+  })
+
+const sameKeys = (left: readonly string[], right: readonly string[]) =>
+  left.length === right.length && [...left].sort().join("\u0000") === [...right].sort().join("\u0000")
+
+function TextareaPageCommands() {
+  const renderer = useRenderer()
+  const config = useValue().config
+  const focusedEditor = () => {
+    const editor = renderer.currentFocusedEditor
+    return editor instanceof TextareaRenderable && !(editor instanceof InputRenderable) ? editor : undefined
+  }
+  const page = (direction: number) => {
+    const editor = focusedEditor()
+    if (!editor) return false
+    const rows = Math.max(1, Math.floor(editor.height))
+    for (let i = 0; i < rows; i++) {
+      if (direction < 0) editor.moveCursorUp()
+      else editor.moveCursorDown()
+    }
+  }
+  // The first press moves within the line; a press while already at the line boundary moves to the buffer edge,
+  // instead of the buffer cycling to the neighboring line that gotoLineHome/gotoLineEnd do on their own.
+  // The boundary check compares the logical cursor with the line end in display cells: cursorOffset counts cells
+  // while plainText indexes UTF-16 units, so indexing the text with the offset breaks on wide characters.
+  const home = () => {
+    const editor = focusedEditor()
+    if (!editor) return false
+    if (editor.logicalCursor.col === 0) editor.gotoBufferHome()
+    else editor.gotoLineHome()
+  }
+  const end = () => {
+    const editor = focusedEditor()
+    if (!editor) return false
+    const eol = editor.editBuffer.getEOL()
+    if (editor.logicalCursor.col === eol.col && editor.logicalCursor.row === eol.row) editor.gotoBufferEnd()
+    else editor.gotoLineEnd()
+  }
+  createLayer(() => {
+    // Explicit keybinds are the ones whose effective keys differ from the shipped defaults. Their keys
+    // are claimed for the user's assignment, so an untouched input command skips its own default key
+    // while another command claims it, and a command the user rebound keeps all of its keys.
+    const explicit = new Set<string>()
+    for (const id of Object.keys(TuiKeybind.Definitions)) {
+      if (INPUT_NAVIGATION_IDS.has(id)) continue
+      const effective = keybindKeys(config.keybinds.get(id))
+      if (!effective.length) continue
+      if (!sameKeys(effective, keybindKeys(DEFAULT_KEYBINDS.get(id)))) {
+        for (const key of effective) explicit.add(key)
+      }
+    }
+    const claimable = (id: string) => {
+      const defaults = keybindKeys(DEFAULT_KEYBINDS.get(id))
+      if (!sameKeys(keybindKeys(config.keybinds.get(id)), defaults)) return true
+      return !defaults.some((key) => explicit.has(key))
+    }
+    return {
+      // Global: while the textarea is focused the mode is composer, so a base-mode layer would never match.
+      // Priority 1 beats the session layers, which bind the same navigation keys at priority 0.
+      mode: "global",
+      priority: 1,
+      enabled: () => focusedEditor() !== undefined,
+      commands: [
+        {
+          id: "input.page.up",
+          title: "Page up",
+          description: "Move up one page in input",
+          run: () => page(-1),
+          bind: claimable("input.page.up") ? undefined : false,
+        },
+        {
+          id: "input.page.down",
+          title: "Page down",
+          description: "Move down one page in input",
+          run: () => page(1),
+          bind: claimable("input.page.down") ? undefined : false,
+        },
+        {
+          id: "input.home",
+          title: "Home",
+          description: "Move to start of line, then start of buffer in input",
+          run: home,
+          bind: claimable("input.home") ? undefined : false,
+        },
+        {
+          id: "input.end",
+          title: "End",
+          description: "Move to end of line, then end of buffer in input",
+          run: end,
+          bind: claimable("input.end") ? undefined : false,
+        },
+      ],
+      // The base TextareaBindings layer also binds these, but at priority 0 the session layers win, so input
+      // navigation is registered here alongside the page commands. The same explicit-wins rule applies:
+      // a key the user assigned elsewhere is left to their assignment.
+      bindings: ["input.line.home", "input.line.end", "input.buffer.home", "input.buffer.end"].filter(claimable),
+    }
+  })
   return null
 }
 
