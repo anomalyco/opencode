@@ -30,7 +30,7 @@ export function parseStoryMedia(value: string): MediaItem[] {
 }
 
 // Without OPENCODE_STORY_MEDIA: the test fixtures in a repository checkout, and a WebM it can't play.
-const builtIn = path.resolve(import.meta.dir, "../../../../test/fixture/media")
+const builtIn = path.resolve(import.meta.dirname, "../../../../test/fixture/media")
 const webm: MediaItem = { id: "webm", kind: "video", mime: "video/webm", uri: "", name: "screen-recording.webm" }
 const widths = [44, 80, Infinity]
 
