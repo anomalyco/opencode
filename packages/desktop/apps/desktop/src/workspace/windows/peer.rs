@@ -324,6 +324,7 @@ impl Link {
                 Tracked::version(&d.requests), Tracked::version(&d.pending),
                 Tracked::version(&d.inboxes), Tracked::version(&d.unsent),
                 Tracked::untracked(&d.transcripts).len(),
+                Tracked::untracked(&d.sessions).len(),
             ).hash(&mut h);
             h.finish()
         };

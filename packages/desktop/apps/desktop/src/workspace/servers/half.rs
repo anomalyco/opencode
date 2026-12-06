@@ -255,7 +255,12 @@ impl Checkout {
         let mut xor = 0u64;
         for (key, _, half) in &self.slot.parked {
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (key, Tracked::untracked(&half.opening).is_some(), Tracked::untracked(&half.store).hibernate_data_stamp()).hash(&mut h);
+            (
+                key,
+                Tracked::untracked(&half.opening).is_some(),
+                Tracked::untracked(&half.pages).has_pool(),
+                Tracked::untracked(&half.store).hibernate_data_stamp(),
+            ).hash(&mut h);
             xor ^= h.finish();
         }
         xor
