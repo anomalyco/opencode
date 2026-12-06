@@ -3,11 +3,11 @@ export * as VideoGenerateTool from "./video-generate.js"
 import path from "path"
 import { Media, ToolFailure, VideoAspectRatio } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
-import type { Document, Entry } from "@opencode/schema/config"
 import type { VideoID } from "@opencode/schema/generate"
 import { Global } from "@opencode/util/global"
 import { Effect, Schema, Scope, Stream } from "effect"
 import { toolFailure } from "../runtime.js"
+import { MediaGenerate } from "./media-generate.js"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
@@ -17,7 +17,6 @@ import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
-import { BackgroundResult } from "../../session/background-result.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { VideoGeneration } from "../../video-generation.js"
@@ -85,13 +84,10 @@ export const Output = Schema.String
 
 /** The completion notice for a background video job, tagged with its job ID like `<background-result kind="image" id=…>` notices. */
 export function notice(input: { id: string; state: string; body: string }) {
-  return BackgroundResult.render(`kind="video" id="${input.id}" state="${input.state}"`, input.body)
+  return MediaGenerate.notice("video", input)
 }
 
-export interface TrackAuthorization {
-  readonly access: FileAccess.Interface
-  readonly permission: Permission.Interface
-  readonly context: FileAccess.Invocation
+export interface TrackAuthorization extends MediaGenerate.InvocationAuth {
   readonly base: Environment.Place
   readonly authorizedExternal: ReadonlySet<string>
 }
@@ -124,37 +120,12 @@ export const track = Effect.fnUntraced(function* (input: {
       Effect.gen(function* () {
         const file = VideoGeneration.videoPath(input.path, index)
         const saved = auth
-          ? yield* Effect.gen(function* () {
-              const actual = yield* auth.access.resolve({
-                path: file,
-                base: auth.base,
-                kind: "file",
-              })
-              if (actual.externalDirectory) {
-                yield* auth.authorizedExternal.has(actual.externalDirectory.resource)
-                  ? auth.permission.assertNotDenied({
-                      action: "external_directory",
-                      resources: [actual.externalDirectory.resource],
-                      ...Permission.invocation(auth.context),
-                    })
-                  : auth.access.authorizeExternal([actual], auth.context)
-              }
-              const replaces =
-                index > 0 &&
-                (yield* input.files.stat(actual.absolute).pipe(
-                  Effect.as(true),
-                  Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
-                ))
-              const request = {
-                action: "edit",
-                resources: [actual.resource],
-                ...Permission.invocation(auth.context),
-              }
-              yield* replaces
-                ? auth.permission.assert({ ...request, save: [FileAccess.always(actual)] })
-                : auth.permission.assertNotDenied(request)
-              return actual.absolute
-            })
+          ? yield* MediaGenerate.authorizeOutputWrite(
+              auth,
+              input.files,
+              yield* auth.access.resolve({ path: file, base: auth.base, kind: "file" }),
+              index > 0,
+            )
           : file
         const content = yield* input.blobs.content(blob.id)
         yield* input.files.write(saved, new Uint8Array())
@@ -197,27 +168,7 @@ export const track = Effect.fnUntraced(function* (input: {
     run,
     cancel: input.videos.cancel(input.videoID).pipe(Effect.ignore),
   })
-  yield* Effect.gen(function* () {
-    const info = (yield* input.jobs.wait({ id: input.videoID })).info
-    if (!info || info.status === "running") return
-    yield* input.sessions.synthetic({
-      id: input.notificationID,
-      sessionID: input.sessionID,
-      description: "Video generation",
-      text: notice({
-        id: input.videoID,
-        state: info.status,
-        body:
-          info.status === "completed"
-            ? (info.output ?? "")
-            : info.status === "error"
-              ? (info.error ?? `Video request failed for ${input.path}.`)
-              : `Video request for ${input.path} was cancelled.`,
-      }),
-      metadata: { source: name, jobID: input.videoID, state: info.status, path: input.path },
-    })
-    yield* input.jobs.completeBackground(input.notificationID)
-  }).pipe(Effect.forkIn(input.scope, { startImmediately: true }))
+  yield* MediaGenerate.notifyJobDone({ ...input, kind: "video", id: input.videoID })
 })
 
 export const Plugin = {
@@ -242,7 +193,7 @@ export const Plugin = {
       const available = yield* models.available(["video"])
       if (!input) {
         // A configured default that isn't available falls back to the automatic pick.
-        const configured = configuredModel(yield* config.entries())
+        const configured = MediaGenerate.configuredModel(videoGenerate(yield* config.entries()))
         const providerID = (yield* ctx.session.get({ sessionID })).model?.providerID
         const model =
           (configured &&
@@ -252,16 +203,7 @@ export const Plugin = {
         if (!model) return yield* new ToolFailure({ message: "No video model is available." })
         return model
       }
-      const ref = yield* Effect.try({
-        try: () => Model.Ref.parse(input),
-        catch: () => new ToolFailure({ message: `Invalid model "${input}". Use "providerID/modelID".` }),
-      })
-      const model = available.find((model) => model.providerID === ref.providerID && model.id === ref.id)
-      if (model === undefined)
-        return yield* new ToolFailure({
-          message: `Model "${ref.providerID}/${ref.id}" is not an available video model. Use the models tool with type: "video" to see what is available.`,
-        })
-      return model
+      return yield* MediaGenerate.findModel(available, yield* MediaGenerate.parseModelRef(input, false), "video")
     })
 
     // URLs go to the provider as they are, which most video APIs prefer; local files are read and sent inline.
@@ -273,29 +215,15 @@ export const Plugin = {
       const asset = /^https?:\/\//i.test(value)
         ? yield* Effect.gen(function* () {
             // The provider fetches the URL, but the agent chose it, so the webfetch rule still applies.
-            yield* permission.assert({
-              action: "webfetch",
-              resources: [value],
-              save: Permission.site(value),
-              metadata: { url: value },
-              ...Permission.invocation(context),
-            })
+            yield* MediaGenerate.authorizeUrlFetch(permission, value, context)
             return Media.url(value, { mediaType: urlType(value) })
           })
         : yield* Effect.gen(function* () {
-            const target = yield* access.authorizeRead(value, context)
-            const info = yield* target.environment.files
-              .stat(target.absolute)
-              .pipe(
-                Effect.catchTag("Environment.NotFound", () => new ToolFailure({ message: `File not found: ${value}` })),
-              )
-            if (info.size > MAX_INPUT_BYTES)
-              return yield* new ToolFailure({ message: `${value} is larger than 100 MiB.` })
-            const bytes = (yield* target.environment.files.read(target.absolute)).bytes
-            const mime = Media.detectMediaType(bytes)
+            const loaded = yield* MediaGenerate.readLocalInput(access, value, context, MAX_INPUT_BYTES)
+            const mime = Media.detectMediaType(loaded.bytes)
             if (mime === undefined)
               return yield* new ToolFailure({ message: `${value} is not a supported image, video or audio file.` })
-            return Media.bytes(bytes, mime)
+            return Media.bytes(loaded.bytes, mime)
           })
       // A URL without a known extension has no type yet; the provider checks it.
       if (asset.kind !== "other" && !kinds.includes(asset.kind))
@@ -321,24 +249,11 @@ export const Plugin = {
     const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload(), videoGenerate)
 
     // Registered only while a video model is available, re-evaluated whenever the catalog changes.
-    const wanted = models.available(["video"]).pipe(Effect.map((available) => available.length > 0))
-    let enabled = false
-    const refresh = wanted.pipe(
-      Effect.flatMap((next) => {
-        if (next === enabled) return Effect.void
-        enabled = next
-        return ctx.tool.reload()
-      }),
-    )
-    yield* ctx.event.subscribe({ types: ["model.updated"] }).pipe(
-      Stream.runForEach(() => refresh),
-      Effect.forkScoped({ startImmediately: true }),
-    )
-    enabled = yield* wanted
+    const enabled = yield* MediaGenerate.observeModelAvailability(models, ctx, "video")
 
     yield* ctx.tool
       .transform((editor) => {
-        if (!enabled || videoGenerate(loaded.entries) === false) return
+        if (!enabled() || videoGenerate(loaded.entries) === false) return
         editor.add({
           name,
           options: { codemode: true },
@@ -365,22 +280,10 @@ export const Plugin = {
                     })
                   : undefined
 
-              yield* permission.assert({
-                action: name,
-                resources: [ref],
-                save: ["*"],
-                metadata: { ...input, model: ref },
-                ...Permission.invocation(context),
-              })
-              if (target && sibling) {
-                yield* access.authorizeExternal([target, sibling], context)
-                yield* permission.assert({
-                  action: "edit",
-                  resources: [target.resource],
-                  save: [FileAccess.always(target)],
-                  ...Permission.invocation(context),
-                })
-              }
+              yield* MediaGenerate.authorizeGeneration(
+                { access, permission, context },
+                { action: name, model: ref, metadata: { ...input, model: ref }, target, probe: sibling },
+              )
               const start = input.start ? yield* readFrame(input.start, context) : undefined
               const end = input.end ? yield* readFrame(input.end, context) : undefined
               const references = input.references
@@ -451,17 +354,7 @@ export const Plugin = {
   }),
 }
 
-// Read per field so a later config that sets other experimental options doesn't hide this one.
-function videoGenerate(entries: readonly Entry[]) {
-  return entries.findLast(
-    (entry): entry is Document => entry.type === "document" && entry.info.experimental?.video_generate !== undefined,
-  )?.info.experimental?.video_generate
-}
-
-function configuredModel(entries: readonly Entry[]) {
-  const value = videoGenerate(entries)
-  return typeof value === "object" ? value.model : undefined
-}
+const videoGenerate = MediaGenerate.experimentalField("video_generate")
 
 function urlType(url: string) {
   const extension = /\.([a-z0-9]+)(?:[?#]|$)/i.exec(url)?.[1]?.toLowerCase()
