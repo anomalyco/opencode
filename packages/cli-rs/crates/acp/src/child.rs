@@ -25,7 +25,7 @@ pub struct Session {
 
 impl Session {
     /// The title when it is set and non-empty, as JS truthiness reads it.
-    fn title(&self) -> Option<&str> {
+    pub fn title(&self) -> Option<&str> {
         self.title.as_deref().filter(|title| !title.is_empty())
     }
 }

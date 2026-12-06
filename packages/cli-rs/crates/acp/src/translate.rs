@@ -20,7 +20,7 @@ use crate::child;
 use crate::compaction;
 use crate::error::Failure;
 use crate::tools::{self, DiffSource, Part};
-use crate::update::{Chunk, Content, Id, Input, Kind, Meta, Update};
+use crate::update::{Chunk, Content, Id, Input, Kind, Meta, SubagentState, SubagentUpdate, Update};
 
 const RETRY_META: &str = "opencode/retry";
 
@@ -51,6 +51,7 @@ pub struct TurnContext {
     /// None while following children after the prompt responded: any delivery then starts a parent turn.
     pub start: Option<TurnStart>,
     pub child_updates: bool,
+    pub subagents: bool,
     pub compaction: bool,
 }
 
@@ -176,6 +177,7 @@ impl Equivalent<(SessionID, String)> for ToolRef<'_> {
 #[derive(Debug, Clone)]
 pub enum Output<'a> {
     SessionUpdate { update: Update<'a>, diff: Option<DiffSource> },
+    SubagentUpdate { session: String, update: Update<'a> },
     ChildUpdate { update: child::Update<'a>, diff: Option<DiffSource> },
     PermissionAsk { ask: PermissionAskedData, tool: Option<Tool>, child: Option<Arc<child::Session>> },
     FormAsk { form: FormInfo, child: Option<Arc<child::Session>> },
@@ -622,11 +624,40 @@ fn route<'a>(ctx: &'a TurnContext, child: Option<&Arc<child::Session>>, mut upda
 }
 
 fn child_status<'a>(ctx: &'a TurnContext, child: &Arc<child::Session>, event: child::Event<'a>) -> Vec<Output<'a>> {
-    if !ctx.child_updates {
+    if !ctx.child_updates && !ctx.subagents {
         return Vec::new();
     }
-    let update = child::Update { root_session_id: &ctx.session_id, child: child.clone(), event };
-    vec![Output::ChildUpdate { update, diff: None }]
+    let mut outputs = Vec::new();
+    if ctx.subagents {
+        outputs.extend(subagent_status(child, &event));
+    }
+    if ctx.child_updates {
+        let update = child::Update { root_session_id: &ctx.session_id, child: child.clone(), event };
+        outputs.push(Output::ChildUpdate { update, diff: None });
+    }
+    outputs
+}
+
+/// A child's status as a standard `subagent_update` on its immediate parent's session: the announce carries the title,
+/// and an ended status carries the child's stop reason.
+fn subagent_status(child: &Arc<child::Session>, event: &child::Event<'_>) -> Option<Output<'static>> {
+    let child::Event::Status(status, error) = event else { return None };
+    let (state, stop_reason) = match *status {
+        "created" | "running" => ("running", None),
+        "completed" => ("idle", Some("end_turn")),
+        "interrupted" => ("idle", Some("cancelled")),
+        // "failed" is the only other status the lifecycle reports; its error arrives whole.
+        _ => ("idle", Some("error")),
+    };
+    let update = Update {
+        kind: Kind::SubagentUpdate(SubagentUpdate {
+            session_id: child.id.clone(),
+            title: child.title().map(str::to_owned),
+            state: SubagentState { state, stop_reason, error: error.cloned() },
+        }),
+        meta: Meta::default(),
+    };
+    Some(Output::SubagentUpdate { session: child.parent_id.clone(), update })
 }
 
 fn child_ended<'a>(
