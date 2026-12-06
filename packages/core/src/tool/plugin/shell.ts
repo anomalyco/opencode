@@ -546,7 +546,7 @@ export const Plugin = {
                 // The environment a command runs in is settled from the requested working directory, before
                 // hooks run. A hook may move the directory; today that cannot change the environment.
                 environment: target.environment,
-                defaultEnv: DEFAULT_ENV,
+                env: DEFAULT_ENV,
                 timeout,
                 shell: yield* compatibleShell,
                 // The call in the transcript that started the command, so clients can tell whose it is.
