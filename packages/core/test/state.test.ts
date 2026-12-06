@@ -4,6 +4,31 @@ import { Cause, Deferred, Effect, Exit, Fiber, Scope } from "effect"
 import { it } from "./lib/effect"
 
 describe("State", () => {
+  it.effect("keeps unrelated state live while another fiber shuts down", () =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const observed: number[] = []
+      const state = State.create({
+        initial: () => ({ value: 0 }),
+        editor: (value) => value,
+        notify: (value) => Effect.sync(() => void observed.push(value.value)),
+      })
+      const shutdown = yield* State.shutdown(
+        Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      ).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(entered)
+      yield* state.transform((editor) => {
+        editor.value = 1
+      })
+      expect(observed).toEqual([1])
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(shutdown)
+      yield* state.reload()
+      expect(observed).toEqual([1, 1])
+    }),
+  )
+
   it.effect("commits a transform atomically when its updater is interrupted", () =>
     Effect.gen(function* () {
       const rebuilding = yield* Deferred.make<void>()
