@@ -3,10 +3,15 @@
 use std::ffi::OsString;
 use std::io::Read;
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 /// How much of a contender's stderr is kept (`stderrLimit`).
 pub const STDERR_LIMIT: usize = 8 * 1024;
+
+// A process the server started can inherit its stderr and keep it open after the server exits, so stderr may never
+// close. Wait this long after exit for the last output, then stop waiting for EOF (`stderrDrain`).
+const STDERR_DRAIN: Duration = Duration::from_millis(100);
 
 // Set by the AppImage runtime for Desktop itself. Tools that inherit them can mistake Desktop's AppImage for their own.
 const APPIMAGE_ENV: [&str; 4] = ["APPIMAGE", "APPDIR", "ARGV0", "OWD"];
@@ -28,7 +33,7 @@ pub struct Contender {
 
 #[derive(Default)]
 struct State {
-    /// Set once stderr is closed and the process has exited, like Node's `close` event.
+    /// Set once the process has exited and stderr is closed or [`STDERR_DRAIN`] has passed.
     status: Option<ExitStatus>,
     stderr: Vec<u8>,
     released: bool,
@@ -42,10 +47,13 @@ impl Contender {
         let mut child = build_command(command, env)?.spawn()?;
         let mut stderr = child.stderr.take().expect("stderr is piped");
         let contender = Self { pid: child.id(), state: Arc::default() };
-        let state = contender.state.clone();
-        // One thread drains stderr, then reaps the process. A detached thread keeps draining after
-        // release, so the service never blocks on a full pipe.
+        let (state, reaped) = (contender.state.clone(), contender.state.clone());
+        // Dropped at stderr's end, which wakes the reaper.
+        let (eof, closed) = mpsc::channel::<()>();
+        // One thread drains stderr. A detached thread keeps draining after release, so the service never blocks on a
+        // full pipe.
         std::thread::spawn(move || {
+            let _eof = eof;
             let mut buffer = [0; 4096];
             while let Ok(read) = stderr.read(&mut buffer) {
                 if read == 0 {
@@ -58,13 +66,17 @@ impl Contender {
                     state.stderr.drain(..excess);
                 }
             }
+        });
+        // Another reaps the process, then waits for the last of stderr.
+        std::thread::spawn(move || {
             let status = child.wait();
-            state.lock().unwrap().status = Some(status.unwrap_or_else(|_| exit_failure()));
+            let _ = closed.recv_timeout(STDERR_DRAIN);
+            reaped.lock().unwrap().status = Some(status.unwrap_or_else(|_| exit_failure()));
         });
         Ok(contender)
     }
 
-    /// The exit status, once stderr is closed and the process has exited.
+    /// The exit status, once the process has exited and its stderr has closed or stopped being waited for.
     pub fn status(&self) -> Option<ExitStatus> {
         self.state.lock().unwrap().status
     }
@@ -165,6 +177,21 @@ mod tests {
         let stderr = contender.stderr();
         assert!(stderr.ends_with("actionable failure"), "{stderr}");
         assert!(stderr.len() <= STDERR_LIMIT);
+    }
+
+    // A process the service started inherits its stderr and outlives it: the exit and its message still arrive.
+    #[test]
+    fn reports_the_exit_while_a_descendant_keeps_stderr_open() {
+        let contender = sh("sleep 30 & echo \"descendant $!\" >&2; echo 'storage denied' >&2; exit 17", &[]);
+        let status = finished(&contender);
+        let stderr = contender.stderr();
+        let descendant = stderr.lines().find_map(|line| line.strip_prefix("descendant ")).map(str::to_owned);
+        if let Some(pid) = &descendant {
+            let _ = Command::new("kill").arg(pid).status();
+        }
+        assert_eq!(status.code(), Some(17));
+        assert!(stderr.ends_with("storage denied"), "{stderr}");
+        assert!(descendant.is_some(), "{stderr}");
     }
 
     #[test]

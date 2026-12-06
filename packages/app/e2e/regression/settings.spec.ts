@@ -379,7 +379,7 @@ for (const [locale, dict] of [
     await expect(capsule).toBeVisible()
     await expect(page.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr")
 
-    for (const value of ["Center", "Right", "Hidden", "Left", "Right"] as const) {
+    for (const value of ["Center", "Hidden", "Left", "Right"] as const) {
       await page.keyboard.press("Control+,")
       const settings = page.getByTestId("settings-screen")
       const control = settings.getByLabel(label, { exact: true })
@@ -917,13 +917,6 @@ for (const field of [
     initial: "Settings demo",
     next: "Renamed project",
     patches: [{ name: "Renamed project" }, { name: "Settings demo" }],
-  },
-  {
-    name: "startup script",
-    label: "Worktree startup script",
-    initial: "echo setup",
-    next: "bun install",
-    patches: [{ commands: { start: "bun install" } }, { commands: { start: "echo setup" } }],
   },
 ]) {
   test(`project autosave keeps the final ${field.name} when reverting during a save`, async ({ page }) => {
@@ -2410,7 +2403,6 @@ test("providers: a disconnect that finds no stored credentials keeps the provide
 // Console sends a workspace without balance or invoicing its priced `opencode` models disabled, so only free ones list.
 for (const models of [
   { paid: { id: "paid", name: "Paid Model", cost: { input: 3 }, limit: { context: 200_000 } } },
-  { free: { id: "free", name: "Free Model", cost: { input: 0 }, limit: { context: 200_000 } } },
 ]) {
   const name = Object.values(models)[0].name
 

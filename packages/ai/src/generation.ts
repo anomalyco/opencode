@@ -1,5 +1,11 @@
 import { Clock, Duration, Effect, Schedule, Schema, Stream } from "effect"
 import { AIError, TimeoutError } from "./schema/errors.js"
+import type { Secret } from "./secret.js"
+
+/** Options of a job call by ID (`status`, `result`, `cancel`): the call's own API key wins over the provider's. */
+export interface JobOptions {
+  readonly apiKey?: string | Secret
+}
 
 /** Why a generation ended in `error`. */
 export const Reason = Schema.Literals(["failed", "cancelled", "expired"])

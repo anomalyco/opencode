@@ -235,7 +235,7 @@ void electron.app.whenReady().then(async () => {
 
   const pane = createBrowserPane({
     toolbar: false,
-    navigationDeadlineMs: 300,
+    navigationDeadlineMs: 100,
     windows: { get: (id) => (id === win.id ? win : undefined), list: () => [win], focused: () => win, on: () => () => undefined },
     t: (key) => key,
     serverEndpoints: { get: () => ({ id: "sidecar", url: server, headers: {}, sameMachine: true }) },

@@ -24,7 +24,9 @@ export type GoogleDecisionsOptionsInput = GoogleDecisions.OptionsInput
 export const google = Provider.make({
   id: "google",
   baseURL: Gemini.DEFAULT_BASE_URL,
-  auth: Provider.apiKey("GOOGLE_GENERATIVE_AI_API_KEY", { header: "x-goog-api-key" }),
+  auth: Provider.apiKey(["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"], {
+    header: "x-goog-api-key",
+  }),
   apis: {
     language: [
       Gemini.api.with<Gemini.NativeOptionsInput>({}),

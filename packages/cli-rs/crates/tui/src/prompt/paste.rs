@@ -168,18 +168,36 @@ fn paste_input_text(prompt: &Rc<Inner>, text: String, before: Before) {
     let normalized = strip_ansi_sequences(&text).replace("\r\n", "\n").replace('\r', "\n");
     let pasted = normalized.trim().to_owned();
     let windows = cfg!(windows);
-    if !attach::may_attach(&pasted, windows) {
+    let video = prompt.tui.upgrade().is_some_and(|tui| tui.rich_media());
+    if !attach::may_attach(&pasted, windows, video) {
         insert(prompt, &normalized, &pasted);
         finish(prompt);
         return;
     }
     let input = pasted.clone();
     prompt.app.spawn(
-        async move { tokio::task::spawn_blocking(move || attach::resolve(&input, windows)).await.ok().flatten() },
-        bind!(prompt, |prompt, _, resolved| {
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let resolved = attach::resolve(&input, windows, video);
+                let oversized =
+                    resolved.is_none().then(|| video.then(|| attach::oversized_video(&input, windows))).flatten();
+                (resolved, oversized.flatten())
+            })
+            .await
+            .unwrap_or_default()
+        },
+        bind!(prompt, |prompt, _, (resolved, oversized)| {
             if before.changed(&prompt) {
                 finish(&prompt);
                 return;
+            }
+            if let (Some(file), Some(tui)) = (oversized, prompt.tui.upgrade()) {
+                let name = std::path::Path::new(&file).file_name().map(|name| name.to_string_lossy().into_owned());
+                let message = format!(
+                    "{} is over the attachment size limit, so its path was pasted as text",
+                    name.unwrap_or(file)
+                );
+                tui.toasts.show(ToastOptions::new(Variant::Warning, message));
             }
             match resolved {
                 Some(resolved) => {

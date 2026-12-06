@@ -1,5 +1,5 @@
 import type { AnyAuthClient } from "google-auth-library"
-import { Config, Effect, Option, Redacted, Schema, Struct } from "effect"
+import { Config, Effect, Option, Redacted, Struct } from "effect"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { Gemini } from "../protocols/gemini.js"
 import { GoogleImages } from "../protocols/google-images.js"
@@ -136,10 +136,6 @@ const messages = {
   protocol: Protocol.make({
     id: AnthropicMessages.protocol.id,
     body: {
-      schema: Schema.Struct({
-        ...Struct.omit(AnthropicMessages.AnthropicMessagesBody.fields, ["model"]),
-        anthropic_version: Schema.Literal(VERSION),
-      }),
       from: (request) =>
         AnthropicMessages.protocol.body
           .from(request)
@@ -162,7 +158,6 @@ const mistral = {
   protocol: Protocol.make({
     id: MistralChat.protocol.id,
     body: {
-      schema: Schema.Struct(Struct.omit(MistralChat.MistralBody.fields, ["prompt_cache_key"])),
       from: (request) =>
         MistralChat.protocol.body.from(request).pipe(Effect.map((body) => Struct.omit(body, ["prompt_cache_key"]))),
     },

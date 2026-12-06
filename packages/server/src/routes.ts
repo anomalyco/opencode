@@ -2,6 +2,8 @@ import { Database } from "@opencode/core/database/database"
 import { V1Migration } from "@opencode/core/database/v1-migration"
 import { App } from "@opencode/core/app"
 import { CodeModeApi } from "@opencode/core/codemode/api"
+import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
+import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Node } from "@opencode/util/effect/app-node"
 import { fetchLayer, httpClient, httpFetch } from "@opencode/util/effect/app-node-platform"
@@ -74,6 +76,9 @@ import type { EmbeddedRoutesOptions, ServerOptions } from "./options"
 const applicationServiceNodes = [
   App.node,
   CodeModeApi.node,
+  ServerHandoff.node,
+  // Read by the persistent PTY handoff, which saves running Code Mode scripts before the server stops.
+  CodeModeSnapshotFile.node,
   Global.node,
   FSUtil.node,
   Database.node,

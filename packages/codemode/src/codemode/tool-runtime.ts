@@ -58,6 +58,10 @@ export type CallResult =
   | { readonly status: "failure"; readonly error: unknown }
   | { readonly status: "interrupted" }
 
+/** An interrupt is a call being stopped; anything else is a failure. */
+const causeResult = (cause: Cause.Cause<unknown>): CallResult =>
+  Cause.hasInterruptsOnly(cause) ? { status: "interrupted" } : { status: "failure", error: Cause.squash(cause) }
+
 /** Hooks around every call the program makes into the host. A failing `before` denies the call. */
 export type Hooks<R = never> = {
   readonly "tool.before"?: ((call: ToolInvocation) => Effect.Effect<void, unknown, R>) | undefined
@@ -82,8 +86,7 @@ export const hooked = <Call, A, R>(
       : Effect.onExit(run, (exit) => {
           if (detaching?.()) return Effect.void
           if (Exit.isSuccess(exit)) return after(call, { status: "success", value: exit.value })
-          if (Cause.hasInterruptsOnly(exit.cause)) return after(call, { status: "interrupted" })
-          return after(call, { status: "failure", error: Cause.squash(exit.cause) })
+          return after(call, causeResult(exit.cause))
         })
   return before === undefined ? observed : Effect.andThen(before(call), observed)
 }
@@ -609,9 +612,21 @@ const diagnosed = <A, R>(effect: Effect.Effect<A, unknown, R>) =>
  * calls whose `before` hook finished, so an idempotent call run again on resume doesn't fire it twice.
  */
 type State = {
+  runId?: string
   readonly maxToolCalls: number | null
   readonly calls: Array<{ readonly name: string; readonly key: string }>
   before?: Array<string>
+}
+
+const syncRun = (state: State, runId: string) => {
+  if (state.runId === undefined) {
+    state.runId = runId
+    return
+  }
+  if (state.runId === runId) return
+  state.runId = runId
+  state.calls.length = 0
+  delete state.before
 }
 
 /**
@@ -628,19 +643,26 @@ export const beforeOnce = <Call, R>(
   return (call) =>
     Effect.suspend(() => {
       const state = run.metadata as unknown as State | null
+      if (state !== null) syncRun(state, run.id)
       if (state?.before?.includes(key)) return Effect.void
       return Effect.tap(before(call), () =>
         Effect.sync(() => {
           const saved = run.metadata as unknown as State | null
-          if (saved !== null) (saved.before ??= []).push(key)
+          if (saved === null) return
+          syncRun(saved, run.id)
+          ;(saved.before ??= []).push(key)
         }),
       )
     })
 }
 
 /** The tool calls a run admitted, from its `run.metadata`. */
-export const toolCalls = (metadata: Json): Array<ToolCall> =>
-  metadata === null ? [] : (metadata as unknown as State).calls.map((call) => ({ name: call.name }))
+export const toolCalls = (metadata: Json, runId?: string): Array<ToolCall> => {
+  if (metadata === null) return []
+  const state = metadata as unknown as State
+  if (runId !== undefined && state.runId !== undefined && state.runId !== runId) return []
+  return state.calls.map((call) => ({ name: call.name }))
+}
 
 /**
  * The `tools` and `search` globals of one run, over tools prepared once for the runtime. The run's budget and its
@@ -653,7 +675,7 @@ export const globals = <R>(
   run: Run,
   maxToolCalls: number | undefined,
 ): { readonly tools: Host.Namespace<R>; readonly search: Host.Fn<R> } => {
-  const state = (run.metadata ??= { maxToolCalls: maxToolCalls ?? null, calls: [] }) as unknown as State
+  const state = (run.metadata ??= { runId: run.id, maxToolCalls: maxToolCalls ?? null, calls: [] }) as unknown as State
   const runState = run
   // The input of each durable call started in this runtime, for `tool.after` once it ends.
   const invocations = new Map<string, ToolInvocation>()
@@ -661,6 +683,7 @@ export const globals = <R>(
 
   // Counts a call against `maxToolCalls`. An idempotent call run again on resume was counted when it first ran.
   const admit = (name: string, key: string, idempotent: boolean): void => {
+    syncRun(state, runState.id)
     if (idempotent && state.calls.some((call) => call.key === key)) return
     if (state.maxToolCalls !== null && state.calls.length >= state.maxToolCalls) {
       throw toolRuntimeError(
@@ -784,8 +807,7 @@ export const globals = <R>(
                 ? started
                 : Effect.onError(started, (cause) => {
                     invocations.delete(key)
-                    if (Cause.hasInterruptsOnly(cause)) return after(invocation, { status: "interrupted" })
-                    return after(invocation, { status: "failure", error: Cause.squash(cause) })
+                    return after(invocation, causeResult(cause))
                   })
             return yield* before === undefined ? observed : Effect.andThen(before(invocation), observed)
           }),
@@ -823,8 +845,7 @@ export const globals = <R>(
               if (call.suspending()) return Effect.void
               invocations.delete(key)
               if (Exit.isSuccess(exit)) return after(invocation, { status: "success", value: exit.value })
-              if (Cause.hasInterruptsOnly(exit.cause)) return after(invocation, { status: "interrupted" })
-              return after(invocation, { status: "failure", error: Cause.squash(exit.cause) })
+              return after(invocation, causeResult(exit.cause))
             }),
           ),
         )

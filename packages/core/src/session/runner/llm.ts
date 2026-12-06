@@ -6,6 +6,7 @@ import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
+import { ServerHandoff } from "../../codemode/handoff-signal.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
@@ -13,6 +14,7 @@ import { Environments } from "../../environments.js"
 import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
+import { CodeModeRepl } from "../../codemode/repl.js"
 import { SessionContext } from "../context.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
@@ -65,6 +67,7 @@ const layer = Layer.effect(
     const steps = yield* SessionStep.make
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
+    const handoff = yield* ServerHandoff.Service
     const signatures = yield* ThinkingSignature.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
@@ -217,7 +220,7 @@ const layer = Layer.effect(
                       onlyIfMissing: true,
                     })
                   if (promoted > 0) step = 1
-                  return { _tag: "Ready" as const, context: yield* context.load(selected) }
+                  return { _tag: "Ready" as const, context: yield* loadContext(selected) }
                 }),
               )
               if (ready) return ready
@@ -245,6 +248,22 @@ const layer = Layer.effect(
       return selected
     })
 
+    const loadContext = Effect.fn("SessionRunner.loadContext")(function* (selected: SessionContext.Selection) {
+      const loaded = yield* context.load(selected)
+      if (selected.replModeKey !== undefined && CodeModeRepl.needsEmptyNotice(loaded.messages)) {
+        if (yield* CodeModeRepl.isEmpty(db, selected.session.id, selected.replModeKey)) {
+          yield* bus.publish(SessionEvent.Synthetic, {
+            sessionID: selected.session.id,
+            text: CodeModeRepl.EMPTY_NOTICE,
+            description: "Code Mode REPL reset",
+            metadata: { notice: CodeModeRepl.NOTICE_KIND },
+          })
+          return yield* context.load(selected)
+        }
+      }
+      return loaded
+    })
+
     /** Owns logical Step policy; each attempt owns its streaming, tools, and durable settlement. */
     const runStep = Effect.fn("SessionRunner.runStep")(function* (
       first: SessionContext.Loaded,
@@ -262,7 +281,11 @@ const layer = Layer.effect(
       let retryAttempt: number | undefined
       while (true) {
         // Reuse boundary preparation once; retries refresh context without delivering more input.
-        const loaded = initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load)))
+        const loaded =
+          initial ??
+          (yield* prepareContext(sessionID).pipe(
+            Effect.flatMap(retryAttempt === undefined ? loadContext : context.load),
+          ))
         initial = undefined
         const estimate = SessionCompaction.estimatePrompt(loaded)
         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
@@ -317,7 +340,8 @@ const layer = Layer.effect(
             isLocationClosed: lifecycle.isClosed,
             interruption,
             stopReason,
-            handoffPrepared: pty.handoffPrepared,
+            // Flag off sees exactly the daemon ticket, as on dev.
+            handoffPrepared: () => pty.handoffPrepared() || (flags.current().full_codemode.enabled && handoff.active()),
             sessionID,
             assistantMessageID,
             agent: loaded.agent.id,
@@ -510,6 +534,7 @@ export const node = makeLocationNode({
     ThinkingSignature.node,
     Snapshot.node,
     PersistentPty.node,
+    ServerHandoff.node,
     ToolOutput.node,
     Database.node,
   ],

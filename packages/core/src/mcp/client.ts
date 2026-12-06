@@ -1109,7 +1109,11 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       server,
       message: `${error.message}; the server supports ${error.supported.join(", ")}. Set "protocol" for this server to one of those or to "legacy".`,
     })
-  return yield* new ConnectError({ server, message: explain(error), answered: !repeats(cause) })
+  return yield* new ConnectError({
+    server,
+    message: explain(error),
+    refusal: missing(cause) ? "missing" : repeats(cause) ? undefined : "answered",
+  })
 })
 
 const decodeMethodNotFound = Schema.decodeUnknownOption(
@@ -1121,6 +1125,14 @@ function negotiated(error: unknown): unknown {
   if (error instanceof SdkError && error.code === SdkErrorCode.EraNegotiationFailed && error.cause !== undefined)
     return negotiated(error.cause)
   return error
+}
+
+// The server isn't there: a local command or working directory that doesn't exist, or a URL that answers 404 or 410.
+function missing(error: unknown): boolean {
+  return (
+    (PlatformError.isPlatformError(error) && error.reason._tag === "NotFound") ||
+    (error instanceof SdkHttpError && (error.status === 404 || error.status === 410))
+  )
 }
 
 // Connecting again would fail the same way: the server could not be spawned or reached, did not answer in

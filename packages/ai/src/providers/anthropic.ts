@@ -1,5 +1,6 @@
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { Provider } from "../provider.js"
+import catalog from "./catalog/anthropic.json" with { type: "json" }
 
 export type AnthropicOptionsInput = AnthropicMessages.OptionsInput
 export type AnthropicNativeOptionsInput = AnthropicMessages.NativeOptionsInput
@@ -14,6 +15,7 @@ export const anthropic = (
     name: "Anthropic",
     baseURL: AnthropicMessages.DEFAULT_BASE_URL,
     auth: Provider.apiKey("ANTHROPIC_API_KEY", { header: "x-api-key", authToken: true }),
+    catalog,
     apis: { language: AnthropicMessages.api.with<AnthropicMessages.NativeOptionsInput>({}) },
   })(settings)
 

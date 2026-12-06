@@ -98,7 +98,7 @@ const inputPart = (request: DecisionRequest, part: DecisionPart): Effect.Effect<
         reason: new UnsupportedOperationError({
           operation: "decision.media",
           provider: request.model.provider,
-          route: request.model.route.id,
+          route: request.model.api.name,
           message: `${NAME} takes images only; got ${part.media.kind} media`,
         }),
       }),
@@ -134,9 +134,9 @@ export const protocol = DecisionRoute.protocol({
       const ordered = context.request.questions.flatMap((question) => byName.get(question.name) ?? [])
       return new DecisionResponse({
         answers: ordered.length === answers.length ? ordered : answers,
-        usage: OpenResponses.mapUsage(output.value.usage, context.providerMetadataKey),
-        providerMetadata: {
-          [context.providerMetadataKey]: {
+        usage: OpenResponses.mapUsage(output.value.usage, context.metadataKey),
+        native: {
+          [context.metadataKey]: {
             model: output.value.model,
             ...(output.value.usage === undefined ? {} : { usage: output.value.usage }),
           },

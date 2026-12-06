@@ -7,8 +7,11 @@ import { Environment } from "../environment/index.js"
 import { Failed, NotFound, WrongKind, type DirEntry, type FileInfo } from "../environment/files.js"
 import { Frames } from "./frames.js"
 import {
+  ListResult,
   ProcessID,
+  ReadResult,
   Signal,
+  StatResult,
   UpdateState,
   Version,
   WORKER_VERSION,
@@ -24,6 +27,8 @@ import {
 
 /** How long a start whose connection was lost waits for the worker to come back before it is reported unknown. */
 const START_GRACE = "15 seconds"
+/** How long a replaced same-instance link keeps draining in-flight RPC replies before failing them. */
+const DRAIN_GRACE = "5 seconds"
 /** How long an update waits for the worker's first answer. */
 const UPDATE_DEADLINE = "30 seconds"
 /** The worker refuses a stdin write larger than 64 KiB. */
@@ -164,10 +169,24 @@ export type PeerRequest<M = PeerCall> = M extends unknown ? Omit<M, "req"> : nev
 /** A machine's connection now: connected with its hello, or offline and why. */
 export type Status = Offline | { readonly _tag: "Connected"; readonly hello: Hello; readonly connection?: Transport }
 
+/** What a connection asks of the home serving it, beyond the messages it carries. */
+export interface ConnectOptions {
+  /** Peer links this home ended while the worker was away, closed on it as the connection is served. */
+  readonly closeLinks?: ReadonlyArray<PeerLink>
+  /** Told as the worker reports one of those links over. */
+  readonly linkClosed?: (link: PeerLink) => void
+}
+
 /** One connection from the worker, as the endpoint that accepted it hands it over. */
 export interface Connection {
   readonly describe?: () => Transport
   readonly hello: Hello
+  /**
+   * The worker key the link proved, base64url, when its handshake proved one. The home refuses the connection when its
+   * machine wears another key by the time it is served, since the worker behind this one no longer belongs to it. A
+   * link resumed from an older saved state carries none.
+   */
+  readonly key?: string
   /** Queues the message and returns. A message queued on a connection that is lost is dropped. */
   readonly send: (message: ToWorker) => void
   /** The messages after `hello`. Ends when the connection is lost. */
@@ -188,13 +207,21 @@ export interface Interface {
    */
   readonly environment: Environment.Interface
   /**
-   * Serves one connection until it is lost. A newer connection replaces it: the one being served counts as lost the
-   * moment the newer one arrives, and its end changes nothing after that.
+   * Serves one connection until it is lost. A newer connection replaces it for new calls at once; if the newer
+   * connection comes from the same worker instance while the previous link still has in-flight RPCs, the previous
+   * link stays draining for up to `DRAIN_GRACE` (5 seconds) so those replies can still land without affecting the
+   * newer connection. A restarted instance fails the previous link immediately. A connection arriving after `close`
+   * is not served.
    */
-  readonly connect: (connection: Connection) => Effect.Effect<void>
+  readonly connect: (connection: Connection, options?: ConnectOptions) => Effect.Effect<void>
   /**
-   * Ends the machine for good: loses its connection and fails every process still tracked with `error`, so nothing
-   * waits on an instance that will not be used again.
+   * Loses the current connection and fails every process still tracked with `error`, so nothing waits on a worker that
+   * will not serve the machine again. The next connection serves it as usual.
+   */
+  readonly disconnect: (error: Error) => void
+  /**
+   * Ends the machine for good: `disconnect` and no connection after it is served, so nothing reattaches to an instance
+   * that will not be used again.
    */
   readonly close: (error: Error) => void
   /** Records why a connection was refused, for `NotSent` to say until the next connection is served. */
@@ -234,6 +261,12 @@ interface Link {
   readonly busy: Connection["busy"]
   readonly hello: Hello
   readonly send: Connection["send"]
+  /** Told as the worker reports a link over, for the home to forget what it asked it to close. */
+  readonly closed?: (link: PeerLink) => void
+  /** Completed once this link is no longer current (`"drain"` on same-instance replacement, `"lost"` otherwise). */
+  readonly detached: Deferred.Deferred<"lost" | "drain">
+  /** Completed once a draining link has no pending RPCs remaining. */
+  readonly drained: Deferred.Deferred<void>
   readonly lost: Deferred.Deferred<void>
   /** Requests sent on this connection and not yet answered (file calls, stdin writes, peer requests, updates). */
   readonly pending: Map<number, Pending>
@@ -262,6 +295,30 @@ interface Process {
 /** A file call as the files ask for it, before it is given a `req`. */
 type Call<M = FileCall> = M extends unknown ? Omit<M, "type" | "req"> : never
 
+/** Whether a worker's answer fits the call it answers, rather than another call's result decoded into it. */
+const matchesReply = (call: Call["call"], result: unknown) => {
+  switch (call) {
+    case "stat":
+      return Schema.is(StatResult)(result)
+    case "list":
+      return Schema.is(ListResult)(result)
+    case "read":
+      return Schema.is(ReadResult)(result)
+    case "write":
+    case "append":
+    case "remove":
+    case "mkdir":
+    case "move":
+      return result === null
+  }
+}
+
+/** The refusals each call's `Files` contract allows; every other kind is a failure the call has to report as `Failed`. */
+const allowsRefusal = (call: Call["call"], kind: "not_found" | "wrong_kind") => {
+  if (call === "stat" || call === "move") return kind === "not_found"
+  return call === "list" || call === "read"
+}
+
 /** A machine reached through a worker that dials in: its environment, and where the worker's connections arrive. */
 export const make = (id: Environment.ID): Interface => {
   // Each change to this state, with the messages it sends, is one synchronous step: nothing else runs and nothing is
@@ -269,12 +326,13 @@ export const make = (id: Environment.ID): Interface => {
   // variables and the `Unsafe` calls.
   // Every collection `busy` counts reports its changes, so no change is missed wherever it is made.
   const processes = new Watched<ProcessID, Process>(() => report())
+  const draining = new Set<Link>()
   let state: Offline | { readonly _tag: "Connected"; readonly link: Link } = disconnected
   const link = () => (state._tag === "Connected" ? state.link : undefined)
   const report = () => {
     const current = link()
     if (!current?.busy) return
-    const busy = processes.size > 0 || current.pending.size > 0 || current.links.size > 0
+    const busy = processes.size > 0 || current.pending.size > 0 || current.links.size > 0 || draining.size > 0
     if (current.told === busy) return
     current.told = busy
     current.busy(busy)
@@ -299,14 +357,24 @@ export const make = (id: Environment.ID): Interface => {
   const unsupported = (what: string) =>
     PlatformError.badArgument({ module: "Machine", method: "spawn", description: `${what} not supported on ${id}` })
 
-  // Idempotent, so a replaced connection ending later changes nothing.
+  // Idempotent, so a replaced or draining connection ending later changes nothing on the active link.
   const lose = (current: Link) => {
+    const wasDraining = draining.delete(current)
     if (link() === current) state = disconnected
+    Deferred.doneUnsafe(current.detached, Effect.succeed("lost"))
     Deferred.doneUnsafe(current.lost, Effect.void)
     const error = new Unknown({ machine: id })
     current.pending.forEach((entry) => entry.fail(error))
     current.pending.clear()
     current.links.clear()
+    if (wasDraining) report()
+  }
+
+  const drainLink = (previous: Link) => {
+    draining.add(previous)
+    // Detach `previous` from `state` before process reconciliation runs so `processes.delete` never reports `busy` on it.
+    if (link() === previous) state = disconnected
+    Deferred.doneUnsafe(previous.detached, Effect.succeed("drain"))
   }
 
   const sendRequest = <A, E = never>(
@@ -349,27 +417,53 @@ export const make = (id: Environment.ID): Interface => {
     settleGone(process, error)
   }
 
-  // Ends the machine for good: once its instance is dropped, nothing else can settle what it still tracks.
-  const close = (error: Error) => {
+  // Nothing is served after this: the machine is gone, whatever connection is on its way.
+  let closed = false
+
+  // Loses the current connection and any draining links, and with them every process the worker held.
+  const disconnect = (error: Error) => {
     const current = link()
     if (current) lose(current)
+    for (const old of [...draining]) lose(old)
     for (const [processID, process] of processes) gone(processID, process, error)
   }
 
-  const connect = (connection: Connection) =>
+  const close = (error: Error) => {
+    closed = true
+    disconnect(error)
+  }
+
+  const connect = (connection: Connection, options?: ConnectOptions) =>
     Effect.suspend(() => {
+      if (closed) return Effect.void
       const previous = link()
-      if (previous) lose(previous)
+      const restarted = connection.hello.instance !== instance
+      if (restarted) {
+        if (previous) lose(previous)
+        for (const old of [...draining]) lose(old)
+      }
+      if (!restarted && previous) (previous.pending.size > 0 ? drainLink : lose)(previous)
+      // Links this home ended while the worker was away are not links of this connection: they are left out before
+      // anything counts them busy, and closed once the connection is served.
+      const ended = new Set(options?.closeLinks ?? [])
       const current: Link = {
         describe: connection.describe,
         busy: connection.busy,
         hello: connection.hello,
         send: connection.send,
+        closed: options?.linkClosed,
+        detached: Deferred.makeUnsafe(),
+        drained: Deferred.makeUnsafe(),
         lost: Deferred.makeUnsafe(),
-        pending: new Watched(report),
-        links: new WatchedSet(report, connection.hello.links),
+        pending: new Watched(() => {
+          if (draining.has(current) && current.pending.size === 0) Deferred.doneUnsafe(current.drained, Effect.void)
+          report()
+        }),
+        links: new WatchedSet(
+          report,
+          (connection.hello.links ?? []).filter((stale) => !ended.has(stale)),
+        ),
       }
-      const restarted = connection.hello.instance !== instance
       instance = connection.hello.instance
       reported = connection.hello
       const listed = new Map(connection.hello.processes.map((entry) => [entry.id, entry]))
@@ -401,11 +495,39 @@ export const make = (id: Environment.ID): Interface => {
       }
       state = { _tag: "Connected", link: current }
       report()
+      // The worker kept links this home ended while it was away: they close here, in the same step the connection is
+      // served, so a removal or a re-pair it missed leaves no Iroh link behind. Any `peer` reply is final (a pending
+      // or absent link sends no `peer-closed`, and a worker built without Iroh replies `ok: false`), so forget it then.
+      for (const stale of ended) {
+        const closeReq = ++req
+        current.pending.set(closeReq, {
+          deliver: (message) => {
+            if (message.type !== "peer") return false
+            current.pending.delete(closeReq)
+            current.closed?.(stale)
+            return true
+          },
+          fail: () => {},
+        })
+        current.send({ type: "peer-close", req: closeReq, link: stale })
+      }
       for (const finish of lost) finish()
       Deferred.doneUnsafe(next, Effect.succeed(current))
       next = Deferred.makeUnsafe()
+      const stop = Effect.raceFirst(
+        Deferred.await(current.lost),
+        Deferred.await(current.detached).pipe(
+          Effect.flatMap((reason) =>
+            reason === "drain"
+              ? Effect.raceFirst(Deferred.await(current.drained), Effect.sleep(DRAIN_GRACE)).pipe(
+                  Effect.andThen(Effect.sync(() => lose(current))),
+                )
+              : Effect.void,
+          ),
+        ),
+      )
       return connection.messages.pipe(
-        Stream.interruptWhen(Deferred.await(current.lost)),
+        Stream.interruptWhen(stop),
         Stream.runForEach((message) =>
           message.type === "update" ? updated(current, message) : Effect.sync(() => receive(current, message)),
         ),
@@ -413,11 +535,24 @@ export const make = (id: Environment.ID): Interface => {
       )
     })
 
+  // Request IDs are unique per driver instance, so on the active link a reply for an in-flight peer/update call
+  // started before make-before-break failover can also settle the entry waiting on a draining link.
+  const deliverPending = (current: Link, active: boolean, requestID: number, message: RpcReply) => {
+    if (current.pending.get(requestID)?.deliver(message)) return true
+    if (!active) return false
+    for (const old of draining) {
+      if (old.pending.get(requestID)?.deliver(message)) return true
+    }
+    return false
+  }
+
   // The first answer to an update settles its request; what follows with the same `req`, or with none, is progress.
   const updated = (current: Link, message: UpdateReply) =>
     Effect.suspend(() => {
-      if (link() !== current) return Effect.void
-      if (message.req !== undefined && current.pending.get(message.req)?.deliver(message)) return Effect.void
+      const active = link() === current
+      if (!active && !draining.has(current)) return Effect.void
+      if (message.req !== undefined && deliverPending(current, active, message.req, message)) return Effect.void
+      if (!active) return Effect.void
       if (!message.ok)
         return Effect.logWarning(
           `${id}'s worker update failed: ${message.message ?? message.reason ?? "no reason given"}`,
@@ -426,13 +561,16 @@ export const make = (id: Environment.ID): Interface => {
     })
 
   const receive = (current: Link, message: Exclude<FromWorker, Hello | UpdateReply>) => {
-    if (link() !== current) return
+    const active = link() === current
+    if (!active && !draining.has(current)) return
     if (message.type === "stdin" || message.type === "fs" || message.type === "peer") {
-      current.pending.get(message.req)?.deliver(message)
+      deliverPending(current, active, message.req, message)
       return
     }
+    if (!active) return
     if (message.type === "peer-closed") {
       current.links.delete(message.link)
+      current.closed?.(message.link)
       return
     }
     const process = processes.get(message.id)
@@ -510,7 +648,7 @@ export const make = (id: Environment.ID): Interface => {
               Effect.forever(
                 Effect.flatMap(online, (current) => {
                   current.send({ type: "kill", id: processID, signal })
-                  return Deferred.await(current.lost)
+                  return Deferred.await(current.detached)
                 }),
               ),
             ),
@@ -617,7 +755,11 @@ export const make = (id: Environment.ID): Interface => {
         Effect.suspend(() => {
           const current = link()
           if (!current) return Effect.fail(notSent())
-          if ([...current.pending.values()].some((entry) => entry.stdinProcess === processID))
+          if (
+            [current, ...draining].some((entry) =>
+              [...entry.pending.values()].some((pending) => pending.stdinProcess === processID),
+            )
+          )
             return Effect.fail(new Error("stdin write already pending"))
           return sendRequest(
             current,
@@ -790,11 +932,19 @@ export const make = (id: Environment.ID): Interface => {
       ).pipe(Effect.mapError((cause) => new Failed({ path, cause, transient: true })))
     }).pipe(
       Effect.flatMap((reply): Effect.Effect<A, E | Failed> => {
-        if (reply.ok) return Effect.succeed(reply.result as A)
-        if (reply.error.kind === "not_found") return Effect.fail(new NotFound({ path }) as E)
-        if (reply.error.kind === "wrong_kind")
-          return Effect.fail(new WrongKind({ path, actual: reply.error.actual }) as E)
-        return Effect.fail(new Failed({ path, cause: new Error(reply.error.message) }))
+        if (!reply.ok) {
+          if (reply.error.kind === "not_found" && allowsRefusal(request.call, reply.error.kind))
+            return Effect.fail(new NotFound({ path }) as E)
+          if (reply.error.kind === "wrong_kind" && allowsRefusal(request.call, reply.error.kind))
+            return Effect.fail(new WrongKind({ path, actual: reply.error.actual }) as E)
+          // A refusal this call cannot report as itself is the failure its own contract allows instead.
+          return Effect.fail(new Failed({ path, cause: new Error(reply.error.message) }))
+        }
+        if (!matchesReply(request.call, reply.result))
+          return Effect.fail(
+            new Failed({ path, cause: new Error(`Worker answered ${request.call} with an unexpected result`) }),
+          )
+        return Effect.succeed(reply.result as A)
       }),
     )
 
@@ -808,9 +958,12 @@ export const make = (id: Environment.ID): Interface => {
         (msg) => {
           if (msg.type !== "peer") return undefined
           if (!msg.ok) return Effect.fail(new PeerFailed({ machine: id, reason: msg.message }))
-          // Updated before `pending.delete` runs so `busy` never dips to false between the reply and fiber resume.
-          if (request.type === "peer-accept" || request.type === "peer-connect") current.links.add(request.link)
-          if (request.type === "peer-close") current.links.delete(request.link)
+          // Update the current active link (not `current`, which may be draining after same-instance failover) before
+          // `pending.delete` runs so `busy` never dips to false. If no link is connected, the next `hello.links`
+          // carries the worker's live peer links.
+          const active = link()
+          if (request.type === "peer-accept" || request.type === "peer-connect") active?.links.add(request.link)
+          if (request.type === "peer-close") active?.links.delete(request.link)
           return Effect.void
         },
       )
@@ -865,6 +1018,7 @@ export const make = (id: Environment.ID): Interface => {
 
   return {
     connect,
+    disconnect,
     close,
     peer,
     update,

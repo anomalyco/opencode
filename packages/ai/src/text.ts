@@ -330,7 +330,7 @@ const stepStream = (
             ...ResponseFold.finish(finish),
             index,
             usage: finish.usage,
-            providerMetadata: finish.providerMetadata,
+            native: finish.native,
           })
           return Stream.concat(
             Stream.fromIterable(started ? [stepFinish] : [StreamEvent.stepStart({ index }), stepFinish]),
@@ -483,6 +483,7 @@ export const request = <
     ...mergeGeneration(input),
     native: input.native,
     http: input.http,
+    apiKey: input.apiKey,
     cache: input.cache,
     affinity: input.affinity,
     includeRaw: input.includeRaw,

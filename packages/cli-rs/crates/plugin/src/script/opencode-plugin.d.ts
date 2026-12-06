@@ -1161,6 +1161,7 @@ declare module "opencode:plugin" {
     lastRunAt?: number
     lastOutcome?: AutomationOutcome
     lastOutput?: string
+    running?: boolean
     state?: unknown
     time: {
       created: number
@@ -1446,6 +1447,7 @@ declare module "opencode:plugin" {
       console_watches?: boolean
       model_speeds?: boolean
       full_codemode?: boolean
+      codemode_repl?: boolean
       codemode_agents?: boolean
       machines?: boolean
       home_memory?: boolean
@@ -1457,6 +1459,7 @@ declare module "opencode:plugin" {
       google_ai_plan?: boolean
       litellm?: boolean
       browser_stream_tunnel?: boolean
+      rich_media?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string

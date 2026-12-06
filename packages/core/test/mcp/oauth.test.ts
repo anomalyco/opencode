@@ -736,8 +736,8 @@ const refreshes: ReadonlyArray<{
       server.state.token = { _tag: "Unavailable" }
       const failed = failure(await connect(await saved.provider(), server.url))
       expect(failed).toBeInstanceOf(McpClient.ConnectError)
-      expect(failed instanceof McpClient.ConnectError && [failed.answered, failed.message]).toEqual([
-        false,
+      expect(failed instanceof McpClient.ConnectError && [failed.refusal, failed.message]).toEqual([
+        undefined,
         "Could not refresh the OAuth token: HTTP 503 (temporarily_unavailable)",
       ])
       expect((await saved.stored())?.access).toBe("a1")
@@ -764,7 +764,7 @@ const refreshes: ReadonlyArray<{
       closed.stop(true)
       server.state.tokenEndpoint = `${closed.url.origin}/token`
       const failed = failure(await connect(await saved.provider(), server.url))
-      expect(failed instanceof McpClient.ConnectError && failed.answered).toBe(false)
+      expect(failed instanceof McpClient.ConnectError && failed.refusal).toBe(undefined)
       expect((await saved.stored())?.access).toBe("a1")
       server.state.tokenEndpoint = undefined
       expect(Exit.isSuccess(await connect(await saved.provider(), server.url))).toBe(true)

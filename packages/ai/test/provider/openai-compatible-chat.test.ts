@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
@@ -117,7 +118,7 @@ describe("OpenAI-compatible Chat route", () => {
         provider: "deepseek",
         api: { name: "chat-completions" },
       })
-      expect(prepared.model.api).toMatchObject({
+      expect(internal(prepared.model.api)).toMatchObject({
         baseURL: "https://api.deepseek.test/v1/",
         query: { "api-version": "2026-01-01" },
       })
@@ -538,7 +539,7 @@ describe("OpenAI-compatible Chat route", () => {
         inputTokens: undefined,
         outputTokens: undefined,
         totalTokens: undefined,
-        providerMetadata: {
+        native: {
           deepseek: {
             prompt_tokens: null,
             completion_tokens: null,
@@ -799,7 +800,7 @@ describe("OpenAI-compatible Chat route", () => {
       expect(response.reasoning).toBe("Read the readme first. Then the manifest.")
       expect(response.events.filter((event) => event.type === "reasoning-end")).toMatchObject([
         {
-          providerMetadata: {
+          native: {
             "github-copilot": { reasoningField: "reasoning_text", reasoningOpaque: "opaque-second" },
           },
         },
@@ -831,7 +832,7 @@ describe("OpenAI-compatible Chat route", () => {
 
       expect(response.reasoning).toBe("")
       expect(response.events.filter((event) => event.type === "reasoning-end")).toMatchObject([
-        { providerMetadata: { "github-copilot": { reasoningOpaque: "opaque-only" } } },
+        { native: { "github-copilot": { reasoningOpaque: "opaque-only" } } },
       ])
       const replay = yield* compileRequest(ai.request({ model: copilot, messages: [response.message] }))
       expect(replay.body.messages[0]).toEqual({

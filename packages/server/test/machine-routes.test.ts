@@ -129,9 +129,9 @@ it.live("adds, invites, lists, protects paired machines, and removes machines", 
     const decoded = Option.getOrThrow(Join.decode(first.join))
     expect(first.name).toBe("gpu")
     expect(first.expires).toBe(decoded.expires)
-    // The home's Iroh endpoint is bound by the first join string, which puts it ahead of the URLs.
-    expect(decoded.reach).toEqual([{ type: "iroh" }, ...reach])
-    expect(first.reach).toEqual(decoded.reach)
+    // The home's Iroh endpoint is bound by the first join string, which appends it after explicit URLs.
+    expect(decoded.reach).toEqual([...reach, { type: "iroh" }])
+    expect(first.reach).toEqual([...reach, { type: "iroh" }])
     expect(yield* Effect.promise(() => server.api.experimental.machine.list())).toEqual([
       { id: "gpu", status: { type: "unpaired" } },
     ])
@@ -641,7 +641,11 @@ it.live("a file ticket reads its one path without credentials and authenticates 
     const read = (query: Record<string, string>) => `/api/experimental/machine/file/read?${new URLSearchParams(query)}`
 
     // The same ticket serves the whole file and then a range, with no credentials.
-    expect(yield* get(issued.url)).toEqual({ status: 200, body: "0123456789" })
+    const full = yield* Effect.promise(() => fetch(new URL(issued.url, server.base)))
+    expect(full.status).toBe(200)
+    expect(full.headers.get("cache-control")).toBe("private, no-cache, no-transform")
+    expect(full.headers.get("referrer-policy")).toBe("no-referrer")
+    expect(yield* Effect.promise(() => full.text())).toBe("0123456789")
     expect(yield* get(issued.url, { range: "bytes=2-5" })).toEqual({ status: 206, body: "2345" })
 
     // Another path, a tampered, expired or rotated-password ticket, and a session token are each a 401.
@@ -662,6 +666,20 @@ it.live("a file ticket reads its one path without credentials and authenticates 
       expect(JSON.parse(response.body)).toMatchObject({ _tag: "UnauthorizedError" })
     }
 
+    // Semicolon matrix parameters, duplicate path/ticket parameters, and non-GET/HEAD methods are rejected.
+    const smuggled = [
+      yield* get(`/api/experimental/machine/file/read;path=${encodeURIComponent(path)}&a=?ticket=1`),
+      yield* get(`/api/experimental/machine/file/read?path=${encodeURIComponent(path)}&path=gpu%3A~%2Fother.mp4&ticket=${encodeURIComponent(ticket)}`),
+      yield* get(`/api/experimental/machine/file/read?path=${encodeURIComponent(path)}&ticket=bad&ticket=${encodeURIComponent(ticket)}`),
+      yield* Effect.promise(() =>
+        fetch(new URL(read({ path, ticket: "bogus" }), server.base), { method: "POST" }).then((response) => ({
+          status: response.status,
+          body: "",
+        })),
+      ),
+    ]
+    expect(smuggled.map((response) => response.status)).toEqual([401, 401, 401, 401])
+
     // A ticket authenticates no other route, and is no Basic password.
     const elsewhere = [
       yield* get(`/api/experimental/machine/file/list?${new URLSearchParams({ path, ticket })}`),
@@ -672,8 +690,9 @@ it.live("a file ticket reads its one path without credentials and authenticates 
       }),
     ]
     expect(elsewhere.map((response) => response.status)).toEqual([401, 401, 401, 401])
-    // Credentials still read as before.
+    // Credentials still read as before, including with an empty ticket parameter.
     expect(yield* get(read({ path }), { authorization })).toEqual({ status: 200, body: "0123456789" })
+    expect(yield* get(read({ path, ticket: "" }), { authorization })).toEqual({ status: 200, body: "0123456789" })
   }),
 )
 

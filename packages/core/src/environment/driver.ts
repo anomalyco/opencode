@@ -1,6 +1,7 @@
 export * as EnvironmentDriver from "./driver.js"
 
 import { Duration, Effect, PlatformError, Scope } from "effect"
+import path from "node:path"
 import { type ChildProcess, ChildProcessSpawner } from "effect/process"
 import type { Options } from "./index.js"
 import { execSpawnToFile, makeFiles } from "./exec-defaults.js"
@@ -77,7 +78,10 @@ export const lazy = (acquire: Effect.Effect<Driver, unknown, Scope.Scope>, confi
     Effect.flatMap(acquireForSpawn, (driver) => driver.spawner.spawn(command)),
   )
   const spawnToFile: NonNullable<Driver["spawnToFile"]> = (input) =>
-    Effect.flatMap(acquireForSpawn, (driver) => (driver.spawnToFile ?? execSpawnToFile(driver.spawner))(input))
+    Effect.flatMap(acquireForSpawn, (driver) => {
+      const paths = driver.options?.path ?? config.options?.path ?? path.posix
+      return (driver.spawnToFile ?? execSpawnToFile(driver.spawner, paths))(input)
+    })
   const withFiles = <A, E>(path: string, use: (files: Files) => Effect.Effect<A, E>): Effect.Effect<A, E | Failed> =>
     Effect.scoped(
       acquire.pipe(

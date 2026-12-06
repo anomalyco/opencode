@@ -64,8 +64,8 @@ describe("Extraction", () => {
             },
           })
           expect(response.usage?.inputTokens).toBe(655)
-          expect(response.usage?.providerMetadata?.["cloudflare-workers-ai"]).toMatchObject({ passes: 3 })
-          expect(response.providerMetadata).toEqual({ "cloudflare-workers-ai": { model: "clairic", truncated: false } })
+          expect(response.usage?.native?.["cloudflare-workers-ai"]).toMatchObject({ passes: 3 })
+          expect(response.native).toEqual({ "cloudflare-workers-ai": { model: "clairic", truncated: false } })
         }),
       ),
       Effect.provide(

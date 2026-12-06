@@ -11,6 +11,7 @@ import {
   Cause,
   Clock,
   Context,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -337,6 +338,7 @@ export const Options = Schema.Struct({
       version: Schema.String,
     }),
   ),
+  reopen: Schema.optional(Schema.DurationFromString),
 })
 export type Options = typeof Options.Type
 
@@ -349,6 +351,7 @@ export const followEvents = (
   input: Parameters<Interface["follow"]>[1],
   open: Effect.Effect<McpClient.Events, Error>,
   wake?: Effect.Effect<void>,
+  reopenSchedule: Schedule.Schedule<Duration.Duration> = reopen,
 ) =>
   Stream.callback<EventUpdate, Error>((queue) =>
     Effect.gen(function* () {
@@ -359,7 +362,7 @@ export const followEvents = (
         position = next
         return moved ? Queue.offer(queue, { type: "position", position }) : Effect.void
       }
-      let step = yield* Schedule.toStep(reopen)
+      let step = yield* Schedule.toStep(reopenSchedule)
       while (true) {
         let activated = false
         const exit = yield* Stream.unwrap(
@@ -410,7 +413,7 @@ export const followEvents = (
         if (!(error instanceof Error) || isEnded(error)) return yield* Effect.failCause(exit.cause)
         yield* Queue.offer(queue, { type: "pending" })
         // Only a confirmed open resets the backoff delay, not a failed attempt.
-        if (activated) step = yield* Schedule.toStep(reopen)
+        if (activated) step = yield* Schedule.toStep(reopenSchedule)
         const [, delay] = yield* step(yield* Clock.currentTimeMillis, undefined).pipe(Effect.orDie)
         const sleep = Effect.sleep(delay)
         yield* wake ? Effect.raceFirst(sleep, wake) : sleep
@@ -423,6 +426,10 @@ export const layer = (options?: Options) =>
     Service,
     Effect.gen(function* () {
       const location = yield* Location.Service
+      const reopenSchedule =
+        options?.reopen === undefined
+          ? undefined
+          : Schedule.min([Schedule.exponential(options.reopen), Schedule.spaced("30 seconds")]).pipe(Schedule.jittered)
       const environment = yield* Environment.Service
       const skills = yield* Flag.enabled("mcp_skills")
       const bus = yield* Bus.Service
@@ -492,6 +499,7 @@ export const layer = (options?: Options) =>
                   Stream.runHead,
                   Effect.asVoid,
                 ),
+                reopenSchedule,
               ),
             ),
           ),
@@ -902,20 +910,29 @@ export const layer = (options?: Options) =>
               for (const kind of McpConnection.KINDS) yield* bus.publish(changes[kind], { server: name })
               yield* bus.publish(McpEvent.StatusChanged, { server: name })
             }),
-            failed: (failure, answered) =>
+            failed: (failure, refusal) =>
               Effect.gen(function* () {
-                const kept = McpLifecycle.retained(entry.phase)
                 const previous = McpLifecycle.retry(entry.phase)
                 const now = yield* Clock.currentTimeMillis
-                // A failed first start retries on later steps. A remote server that answered and refused, one that
-                // needs auth, or an invalid config would fail the same way again; a local process that exited may not.
-                const nextRetry = kept
-                  ? McpResilience.nextRetry(previous, now)
-                  : failure.status === "failed" &&
-                      Result.isSuccess(entry.target) &&
-                      !(answered && entry.target.success.type === "remote")
-                    ? McpResilience.nextColdStartRetry(previous, now)
-                    : undefined
+                // A server that isn't there (a local command that doesn't exist, a URL that answers 404 or 410) is
+                // gone: it isn't retried, and its saved tools go with it. A first start that a remote server answered
+                // and refused would fail the same way again, as would one that needs auth or has an invalid config; a
+                // local process that exited, or a server that couldn't be reached for now, may come back.
+                const gone = refusal === "missing"
+                const kept = gone ? undefined : McpLifecycle.retained(entry.phase)
+                const nextRetry = gone
+                  ? undefined
+                  : kept
+                    ? McpResilience.nextRetry(previous, now)
+                    : failure.status === "failed" &&
+                        Result.isSuccess(entry.target) &&
+                        !(refusal === "answered" && entry.target.success.type === "remote")
+                      ? McpResilience.nextColdStartRetry(previous, now)
+                      : undefined
+                if (gone)
+                  yield* Effect.forEach(yield* savedKeys(entry, entry.credentialID ?? undefined), kv.remove, {
+                    discard: true,
+                  })
                 const toolsChanged = advance(entry, fail(failure, kept, nextRetry))
                 if (kept) yield* Effect.logWarning("mcp reconnect failed", { server: name, error: failure.error })
                 else yield* Effect.logWarning("mcp connect failed", { server: name, status: failure })

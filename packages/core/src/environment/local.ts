@@ -90,7 +90,7 @@ export const localFiles: Files = {
           Effect.map(
             Effect.acquireRelease(
               attempt(value, () => fs.open(value, "r"), true),
-              (handle) => Effect.promise(() => handle.close()).pipe(Effect.ignore),
+              (handle) => Effect.tryPromise(() => handle.close()).pipe(Effect.ignore),
             ),
             (handle) =>
               paginate(options, STREAM_CHUNK_BYTES, (offset, length) =>
@@ -112,13 +112,7 @@ export const localFiles: Files = {
                 return fs.open(temporary, "wx", initial?.isFile() ? 0o600 : 0o666)
               }),
             ),
-            (file) =>
-              Effect.promise(() => file.close()).pipe(
-                Effect.ignore,
-                Effect.andThen(
-                  moved ? Effect.void : Effect.promise(() => fs.rm(temporary, { force: true })).pipe(Effect.ignore),
-                ),
-              ),
+            (file) => closeStagedFile(file, temporary, moved),
           )
           yield* Stream.runForEach(chunks, (bytes) =>
             bytes.length === 0
@@ -128,7 +122,8 @@ export const localFiles: Files = {
           yield* Effect.uninterruptible(
             attempt(value, async () => {
               const existing = await fs.lstat(value).catch(() => undefined)
-              if (existing?.isFile() && process.platform !== "win32") await handle.chmod(existing.mode & 0o7777)
+              // Permission bits only: a replaced file's setuid, setgid and sticky bits are never carried over.
+              if (existing?.isFile() && process.platform !== "win32") await handle.chmod(existing.mode & 0o777)
               await handle.close()
               await fs.rename(temporary, value)
               moved = true
@@ -143,6 +138,18 @@ export const makeLocalDriver = (spawner: ChildProcessSpawner["Service"]): Driver
   spawner,
   overrides: localFiles,
 })
+
+/**
+ * Closes a staged replacement's handle and removes its temporary file unless it was moved into place. A close that fails,
+ * which `Effect.promise` would turn into a defect `Effect.ignore` cannot catch, still removes the file.
+ */
+export const closeStagedFile = (file: Pick<fs.FileHandle, "close">, temporary: string, moved: boolean) =>
+  Effect.tryPromise(() => file.close()).pipe(
+    Effect.ignore,
+    Effect.ensuring(
+      moved ? Effect.void : Effect.tryPromise(() => fs.rm(temporary, { force: true })).pipe(Effect.ignore),
+    ),
+  )
 
 const writeAll = async (handle: fs.FileHandle, bytes: Uint8Array) => {
   let offset = 0

@@ -117,6 +117,7 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
         end: undefined,
         name: undefined,
         mime: undefined,
+        declared: input.uri.slice(5, input.uri.indexOf(",")).split(";")[0].trim().toLowerCase(),
       }
     : yield* readFileAttachment(input.uri)
   if (resolved.bytes.byteLength > MAX_ATTACHMENT_BYTES)
@@ -125,7 +126,12 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
       message: `Attachment exceeds the ${MAX_ATTACHMENT_BYTES} byte limit: ${label}`,
     })
 
-  const mime = resolved.mime ?? Mime.detect(resolved.bytes)
+  const detected = resolved.mime ?? Mime.detect(resolved.bytes)
+  const fileName = resolved.name ?? input.name
+  const mime =
+    detected === "application/octet-stream"
+      ? fallbackMime(resolved.declared, fileName ? FSUtil.mimeType(fileName) : undefined)
+      : detected
   const content =
     mime === "text/plain" && resolved.start !== undefined
       ? Buffer.from(
@@ -209,6 +215,7 @@ const readFileAttachment = Effect.fn("SessionPrompt.readFileAttachment")(functio
       end: undefined,
       name: path.basename(target),
       mime: "application/x-directory",
+      declared: undefined,
     }
   }
   if (info.type !== "File") return yield* new AttachmentError({ uri, message: `Attachment is not a file: ${uri}` })
@@ -220,7 +227,15 @@ const readFileAttachment = Effect.fn("SessionPrompt.readFileAttachment")(functio
   const bytes = yield* fs
     .readFile(target)
     .pipe(Effect.mapError(() => new AttachmentError({ uri, message: `Unable to read attachment: ${uri}` })))
-  return { bytes, source: { type: "uri" as const, uri }, start, end, name: path.basename(target), mime: undefined }
+  return {
+    bytes,
+    source: { type: "uri" as const, uri },
+    start,
+    end,
+    name: path.basename(target),
+    mime: undefined,
+    declared: undefined,
+  }
 })
 
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
@@ -245,6 +260,21 @@ function decodeDataURL(uri: string, label: string) {
     },
     catch: () => new AttachmentError({ uri: label, message: `Invalid attachment data URL: ${label}` }),
   })
+}
+
+// Unrecognized bytes take the client's declared type, then the file extension's. Sniffing already recognizes every image,
+// PDF and UTF-8 text the session can use, so those labels are not trusted on bytes it rejected.
+function fallbackMime(...candidates: Array<string | undefined>) {
+  return (
+    candidates.find(
+      (mime) =>
+        mime &&
+        mime !== "application/octet-stream" &&
+        !mime.startsWith("image/") &&
+        mime !== "application/pdf" &&
+        !Mime.isTextual(mime),
+    ) ?? "application/octet-stream"
+  )
 }
 
 function positiveInt(value: string | null) {
