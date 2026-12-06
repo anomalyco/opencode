@@ -3,7 +3,7 @@ import { Location } from "@opencode/schema/location"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import { FileNotFoundError, SkillLoadError, SkillNotFoundError } from "../errors.js"
-import { LocationQuery, locationQueryOpenApi } from "./location.js"
+import { applyLocationQueryOpenApi, LocationQuery, locationQueryOpenApi } from "./location.js"
 
 export const SkillGroup = HttpApiGroup.make("server.skill")
   .add(
@@ -26,17 +26,15 @@ export const SkillGroup = HttpApiGroup.make("server.skill")
       query: LocationQuery,
       success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
       error: [SkillNotFoundError, FileNotFoundError, SkillLoadError],
-    })
-      .annotateMerge(locationQueryOpenApi)
-      .annotateMerge(
-        OpenApi.annotations({
-          identifier: "experimental.skill.file",
-          summary: "Read skill file",
-          description:
-            "Read one file of a skill, loading it when the skill serves it on demand. SKILL.md returns the body without frontmatter. Experimental: may change without compatibility guarantees.",
-          transform: (operation) => ({ ...operation, tags: ["experimental"] }),
-        }),
-      ),
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.skill.file",
+        summary: "Read skill file",
+        description:
+          "Read one file of a skill, loading it when the skill serves it on demand. SKILL.md returns the body without frontmatter. Experimental: may change without compatibility guarantees.",
+        transform: (operation) => ({ ...applyLocationQueryOpenApi(operation), tags: ["experimental"] }),
+      }),
+    ),
   )
   .annotateMerge(
     OpenApi.annotations({
