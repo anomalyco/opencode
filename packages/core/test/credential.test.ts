@@ -1,6 +1,9 @@
 import { describe, expect } from "bun:test"
+import path from "node:path"
 import { eq, sql } from "drizzle-orm"
-import { Effect } from "effect"
+import { Context, Effect, Exit, Layer, Scope } from "effect"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { tmpdirScoped } from "./fixture/tmpdir"
 import { Bus } from "@opencode/core/bus"
 import { Credential } from "@opencode/core/credential"
 import { CredentialTable } from "@opencode/core/credential/sql"
@@ -266,6 +269,84 @@ describe("Credential", () => {
         { type: Credential.Event.Switched.type, data: { integrationID, credentialID: legacy.id } },
         { type: Credential.Event.Updated.type, data: { integrationID, credentialID: imported.id } },
       ])
+    }),
+  )
+
+  it.effect("memoizes all() until a local or external database mutation occurs", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const integrationID = Integration.ID.make("openai")
+
+      const empty = yield* credentials.all()
+      expect(yield* credentials.all()).toBe(empty)
+
+      const first = yield* credentials.create({
+        integrationID,
+        label: "First",
+        value: Credential.Key.make({ type: "key", key: "k1" }),
+      })
+      const afterCreate = yield* credentials.all()
+      expect(afterCreate).not.toBe(empty)
+      expect(afterCreate).toEqual([first])
+      expect(yield* credentials.all()).toBe(afterCreate)
+
+      yield* credentials.update(first.id, { value: Credential.Key.make({ type: "key", key: "k1-rotated" }) })
+      const afterValueUpdate = yield* credentials.all()
+      expect(afterValueUpdate).not.toBe(afterCreate)
+      expect(afterValueUpdate[0]?.value).toEqual(Credential.Key.make({ type: "key", key: "k1-rotated" }))
+
+      const second = yield* credentials.create({
+        integrationID,
+        label: "Second",
+        value: Credential.Key.make({ type: "key", key: "k2" }),
+      })
+      const afterSecond = yield* credentials.all()
+      expect(afterSecond.map((item) => item.id)).toEqual([first.id, second.id])
+
+      yield* credentials.activate(first.id)
+      const afterSwitch = yield* credentials.all()
+      expect(afterSwitch).not.toBe(afterSecond)
+      expect(afterSwitch.map((item) => item.id)).toEqual([second.id, first.id])
+
+      yield* credentials.remove(first.id)
+      const afterRemove = yield* credentials.all()
+      expect(afterRemove).not.toBe(afterSwitch)
+      expect(afterRemove.map((item) => item.id)).toEqual([second.id])
+    }),
+  )
+
+  it.live("invalidates all() when another connection commits to the shared SQLite file", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const dbPath = path.join(dir.path, "shared.db")
+      const build = (scope: Scope.Closeable) =>
+        Layer.buildWithScope(
+          AppNodeBuilder.build(LayerNode.group([Credential.node, Bus.node, Database.node]), [
+            Database.node.replace(Database.configured({ path: dbPath })),
+          ]),
+          scope,
+        )
+      const readerScope = yield* Scope.make()
+      const writerScope = yield* Scope.make()
+      yield* Effect.addFinalizer(() =>
+        Scope.close(writerScope, Exit.void).pipe(Effect.andThen(Scope.close(readerScope, Exit.void))),
+      )
+      const reader = Context.get(yield* build(readerScope), Credential.Service)
+      const writer = Context.get(yield* build(writerScope), Credential.Service)
+
+      const initial = yield* reader.all()
+      expect(initial).toEqual([])
+      expect(yield* reader.all()).toBe(initial)
+
+      const created = yield* writer.create({
+        integrationID: Integration.ID.make("openai"),
+        label: "External",
+        value: Credential.Key.make({ type: "key", key: "external-secret" }),
+      })
+      const refreshed = yield* reader.all()
+      expect(refreshed).not.toBe(initial)
+      expect(refreshed).toEqual([created])
+      expect(yield* reader.all()).toBe(refreshed)
     }),
   )
 })
