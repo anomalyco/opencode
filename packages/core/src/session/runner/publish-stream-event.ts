@@ -430,7 +430,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     readonly tokens?: TokenUsage.Info
     readonly snapshot?: Snapshot.ID
     readonly files?: readonly RelativePath[]
-  }) {
+  }, options?: Bus.PublishOptions) {
     if (stepFailure === undefined) return
     const assistantMessageID = yield* startAssistant()
     yield* bus.publish(SessionEvent.Step.Failed, {
@@ -441,7 +441,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       rawFinish: stepSettlement?.rawFinish,
       native: stepSettlement?.native,
       ...details,
-    })
+    }, options)
   })
 
   const failUnsettledTools = Effect.fn("SessionRunner.failUnsettledTools")(

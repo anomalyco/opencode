@@ -325,6 +325,7 @@ const layer = Layer.effect(
             Effect.map((prepared) => ({
               request: prepared.request,
               options: prepared.options,
+              copilotResponse: prepared.copilotResponse,
               retry: prepared.retry,
               executeTool: prepared.executeTool,
             })),

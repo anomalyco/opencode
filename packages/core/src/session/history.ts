@@ -6,6 +6,7 @@ import { SessionLegacy } from "@opencode/schema/session-legacy"
 import { isRecord } from "@opencode/util/record"
 import { Database } from "../database/database.js"
 import { DatabaseBatch } from "../database/batch.js"
+import { CopilotRequestProvenance } from "../github-copilot/request-provenance.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
@@ -31,6 +32,27 @@ export const encodePart = Schema.encodeSync(SessionMessage.AssistantContent)
  * (`local`), and only when the target model can replay them.
  */
 export type Boundary = "latest" | "local" | Model.Ref
+
+export const commitCopilotConnection = (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  messageID: SessionMessage.ID,
+  connection: CopilotRequestProvenance.Attribution,
+) => ({
+  commit: () =>
+    db
+      .update(SessionMessageTable)
+      .set({ data: sql`json_set(${SessionMessageTable.data}, '$.copilotConnection', json(${JSON.stringify(connection)}))` })
+      .where(
+        and(
+          eq(SessionMessageTable.id, messageID),
+          eq(SessionMessageTable.session_id, sessionID),
+          eq(SessionMessageTable.type, "assistant"),
+        ),
+      )
+      .run()
+      .pipe(Effect.orDie, Effect.asVoid),
+})
 
 /** A completed provider compaction, which replays `native.messages` instead of a summary. */
 export const isNativeCompaction = (
@@ -170,7 +192,16 @@ const decodeError = (row: typeof SessionMessageTable.$inferSelect) => () =>
   })
 
 export const decodeMessageRow = (row: typeof SessionMessageTable.$inferSelect) =>
-  decode(rowInput(row)).pipe(Effect.mapError(decodeError(row)))
+  decode(rowInput(row)).pipe(
+    Effect.mapError(decodeError(row)),
+    Effect.tap((message) =>
+      Effect.sync(() => {
+        if (message.type !== "assistant" || row.data.copilotConnection === undefined) return
+        const connection = CopilotRequestProvenance.fromStorage(row.data.copilotConnection)
+        if (connection) CopilotRequestProvenance.source.set(message, connection)
+      }),
+    ),
+  )
 
 /** Decodes a row without its blobs, so user files may stay refs. Only for readers that never use file bytes. */
 const decodeStoredRow = (

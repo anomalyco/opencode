@@ -9,6 +9,7 @@ import type { PermissionHooks } from "@opencode/plugin/effect/permission"
 import type { PushHooks } from "@opencode/plugin/effect/push"
 import { Context, Effect, Layer, Scope } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { CopilotRequestProvenance } from "../github-copilot/request-provenance.js"
 import { SessionHookMessage } from "../session/hook-message.js"
 import { State } from "../state.js"
 
@@ -37,6 +38,17 @@ const MESSAGE_HOOKS = new Set<PropertyKey>(["context", "compaction", "generate",
 
 type Callback<Event, Error> = (event: Event) => Effect.Effect<void, Error>
 type Entry = { readonly callback: Function; readonly options?: ModelHookOptions }
+type HttpHookName = "http.request" | "http.response"
+export type HttpSnapshot = {
+  readonly trusted: boolean
+  readonly hasHooks: boolean
+  readonly trigger: <Name extends HttpHookName>(name: Name, event: SessionHooks[Name]) => Effect.Effect<SessionHooks[Name]>
+}
+
+export const httpSnapshot = new WeakMap<Interface, (providerID: string) => HttpSnapshot>()
+
+const applies = (entry: Entry, providerID: string | undefined) =>
+  entry.options?.providerID === undefined || entry.options.providerID === providerID
 
 const eventProviderID = (event: unknown) => {
   if (typeof event !== "object" || event === null || !("model" in event)) return undefined
@@ -113,7 +125,28 @@ const layer = Layer.effect(
         ),
       )
 
-    return Service.of({ has, register, trigger })
+    const service = Service.of({ has, register, trigger })
+    httpSnapshot.set(service, (providerID) => {
+      const entries = (name: HttpHookName) =>
+        (callbacks.get(key("session", name)) ?? []).filter((entry) => applies(entry, providerID))
+      const before = entries("http.request")
+      const after = entries("http.response")
+      // Use the same callbacks to classify and send this request, even if plugins reload before HTTP starts.
+      return {
+        trusted:
+          after.length === 0 && before.every((entry) => CopilotRequestProvenance.trustedHttpHooks.has(entry.callback)),
+        hasHooks: before.length > 0 || after.length > 0,
+        trigger: (name, event) =>
+          Effect.gen(function* () {
+            for (const entry of name === "http.request" ? before : after) {
+              const callback: Effect.Effect<void> = entry.callback(event)
+              yield* callback
+            }
+            return event
+          }),
+      }
+    })
+    return service
   }),
 )
 

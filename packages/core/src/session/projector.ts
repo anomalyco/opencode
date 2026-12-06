@@ -224,6 +224,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
 
     const values = yield* Effect.forEach(rows, (row) =>
       Effect.gen(function* () {
+        const { copilotConnection: _connection, ...unattributed } = row.data
         const copy = {
           id: forkedID(row.seq),
           session_id: event.data.sessionID,
@@ -232,7 +233,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
           time_created: row.time_created,
           time_updated: row.time_updated,
           // Split parents' envelopes carry no content, so only unsplit parents' inline media moves here.
-          data: media ? yield* SessionBlob.externalizeRow(db, row.data) : row.data,
+          data: media ? yield* SessionBlob.externalizeRow(db, unattributed) : unattributed,
         }
         // A fork owns neither the original session's subagents nor its background jobs, and a summary
         // references the first message it kept, which the fork copied under a new ID.
@@ -630,6 +631,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
         id: SessionMessageTable.id,
         seq: SessionMessageTable.seq,
         inlineCount: sql<number>`json_array_length(${SessionMessageTable.data}, '$.content')`,
+        copilotConnection: sql<string | null>`json_type(${SessionMessageTable.data}, '$.copilotConnection')`,
       })
       .from(SessionMessageTable)
       .where(
@@ -682,6 +684,14 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
         .where(and(eq(SessionMessageTable.id, messageID), eq(SessionMessageTable.session_id, event.data.sessionID)))
         .run()
         .pipe(Effect.orDie)
+    } else if (row.copilotConnection) {
+      // A later part edit or a replayed event is not covered by the completed attempt's proof.
+      yield* db
+        .update(SessionMessageTable)
+        .set({ data: sql`json_remove(${SessionMessageTable.data}, '$.copilotConnection')` })
+        .where(eq(SessionMessageTable.id, messageID))
+        .run()
+        .pipe(Effect.orDie)
     }
     return { sessionID: event.data.sessionID, messageID, seq: row.seq } satisfies SessionBlob.Owner
   })
@@ -694,6 +704,8 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
       type: __,
       ...data
     } = encodeMessage(message.type === "assistant" ? { ...message, content: [] } : message)
+    const assistantData = sql`json_set(${JSON.stringify(data)}, '$.content', json(coalesce(json_extract(${SessionMessageTable.data}, '$.content'), '[]')))`
+    const startsNewAttempt = event.type === SessionEvent.Step.Started.type && event.data.assistantMessageID === message.id
     return db
       .update(SessionMessageTable)
       .set({
@@ -702,7 +714,9 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
           : {}),
         data:
           message.type === "assistant"
-            ? sql`json_set(${JSON.stringify(data)}, '$.content', json(coalesce(json_extract(${SessionMessageTable.data}, '$.content'), '[]')))`
+            ? startsNewAttempt
+              ? assistantData
+              : sql`json_patch(${assistantData}, json_object('copilotConnection', json_extract(${SessionMessageTable.data}, '$.copilotConnection')))`
             : data,
       })
       .where(and(eq(SessionMessageTable.id, message.id), eq(SessionMessageTable.session_id, event.data.sessionID)))
