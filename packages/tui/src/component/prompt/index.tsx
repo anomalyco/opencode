@@ -1238,6 +1238,16 @@ export function Prompt(props: PromptProps) {
       toast.show({ message: "Editor context cannot be queued", variant: "warning" })
       return false
     }
+    if (!props.sessionID && !newSessionReady()) {
+      setPendingSubmit({
+        text: store.prompt.text,
+        mode: store.mode,
+        location: locationKey(currentLocation.ref ?? data.location.default()),
+        delivery,
+      })
+      if (!local.model.catalogReady) void data.location.sync(currentLocation.ref).catch(() => undefined)
+      return false
+    }
     const agent = local.agent.current()
     if (!agent) return false
     const selection = local.model.selection()
@@ -1647,6 +1657,34 @@ export function Prompt(props: PromptProps) {
       speed: undefined,
     },
   )
+  type PendingSubmit = {
+    text: string
+    mode: "normal" | "shell"
+    location: string
+    delivery: SessionInbox.Delivery
+  }
+  const newSessionReady = () =>
+    local.model.ready && local.model.catalogReady && local.agent.current() !== undefined
+  const [pendingSubmit, setPendingSubmit] = createSignal<PendingSubmit | undefined>(undefined)
+  createEffect(() => {
+    const pending = pendingSubmit()
+    if (!pending) return
+    const currentLoc = locationKey(currentLocation.ref ?? data.location.default())
+    if (
+      props.sessionID ||
+      store.prompt.text !== pending.text ||
+      store.mode !== pending.mode ||
+      currentLoc !== pending.location
+    ) {
+      setPendingSubmit(undefined)
+      return
+    }
+    if (!newSessionReady() || !local.model.current()) return
+    if (auto()?.visible || props.disabled) return
+    setPendingSubmit(undefined)
+    void submit(pending.delivery)
+  })
+
   // What the workspace's limits leave for the selected model, once it is running low. Only OpenCode Console limits
   // models, so only a model it serves loads them.
   const limits = useUsageLimits()

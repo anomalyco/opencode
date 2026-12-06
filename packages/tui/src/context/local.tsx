@@ -439,7 +439,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           return preferences.ready
         },
         get catalogReady() {
-          return models() !== undefined
+          return data.location.catalogReady(location.ref)
         },
         /** The current model at its standard speed: the entry that stands for it in a list of models. */
         standard: createMemo(() => {
