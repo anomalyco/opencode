@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { CodeMode, Tool } from "@opencode/codemode"
-import { Context, Effect, Exit, Layer, Schema } from "effect"
+import { Context, Effect, Fiber, Layer, Schema } from "effect"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeReplBlobRefTable, CodeModeReplBlobTable, CodeModeReplSessionTable } from "@opencode/core/codemode/sql"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
@@ -291,25 +291,111 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live("keeps CodeModeTool.create stateless when repl flag is false and rejects mid-run suspend when true", () =>
+  it.live("suspends and resumes mid-cell across a simulated handoff with staged blobs and unloaded vars", () =>
     Effect.gen(function* () {
-      const sid = Session.ID.make("ses_repl_3")
-      const rt = makeToolRuntime()
-      const prog = CodeModeRepl.program({
-        db: undefined,
+      const { db, insertSession } = yield* setupDb
+      const sid = Session.ID.make("ses_repl_suspend")
+      yield* insertSession(sid)
+      const entered = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<number>()
+      const makeSuspendRuntime = (extra = false) =>
+        CodeMode.make({
+          tools: {
+            waitNum: Tool.make({
+              description: "idempotent wait",
+              input: Schema.Struct({ add: Schema.Number }),
+              output: Schema.Struct({ value: Schema.Number }),
+              execute: Tool.idempotent((input) =>
+                Effect.promise(async () => {
+                  entered.resolve()
+                  return { value: input.add + (await gate.promise) }
+                }),
+              ),
+            }),
+            ...(extra
+              ? {
+                  noop: Tool.make({
+                    description: "extra",
+                    input: Schema.Struct({}),
+                    output: Schema.Struct({ ok: Schema.Boolean }),
+                    execute: () => Effect.succeed({ ok: true }),
+                  }),
+                }
+              : {}),
+          },
+        })
+
+      const rt1 = makeSuspendRuntime(false)
+      yield* CodeModeRepl.program({
+        db,
         sessionID: sid,
         messageID: undefined,
-        runID: "s1",
-        runtime: rt,
+        runID: "s_seed",
+        runtime: rt1,
         extensions: [],
         modeKey: "full:plain",
-        code: "1",
+        code: "const seed = 'z'.repeat(4096); seed.length",
         bindings: undefined,
+      }).run()
+
+      // Swap runtime right before starting the suspendable cell so `seed` is staged in pending blobs.
+      const rt2 = makeSuspendRuntime(true)
+      const prog = CodeModeRepl.program({
+        db,
+        sessionID: sid,
+        messageID: undefined,
+        runID: "s_mid",
+        runtime: rt2,
+        extensions: [],
+        modeKey: "full:plain",
+        code: "const part = inputs.tag; const got = (await tools.waitNum({ add: 2 })).value; [part, got, seed.length]",
+        bindings: { inputs: { tag: "hi" } },
       })
-      const suspended = yield* Effect.exit(prog.suspend())
-      expect(Exit.isFailure(suspended)).toBe(true)
-      expect(CodeModeTool.plain.repl).toBeUndefined()
+      const running = yield* Effect.forkChild(prog.run())
+      yield* Effect.promise(() => entered.promise)
+      const susp = yield* prog.suspend()
+      expect(susp.ok).toBe("suspended")
+      if (susp.ok !== "suspended") throw new Error("expected suspended")
+      const bytes = CodeMode.toBytes(susp.state)
+      expect(CodeModeRepl.isSuspendedSession(bytes)).toBe(true)
+      yield* Fiber.await(running)
+
+      // Resume on a brand-new runtime (simulating a fresh server process) and finish the cell.
+      const rt3 = makeSuspendRuntime(true)
+      const resumed = CodeModeRepl.resume({
+        db,
+        sessionID: sid,
+        messageID: undefined,
+        runID: "s_mid",
+        runtime: rt3,
+        extensions: [],
+        modeKey: "full:plain",
+        state: bytes,
+      })
+      gate.resolve(40)
+      const done = yield* resumed.run()
+      expect(done).toMatchObject({ ok: true, value: ["hi", 42, 4096] })
+
+      // After restart, pre-suspend `seed` and post-resume `part`/`got` persist, while per-cell `inputs` is gone.
       CodeModeRepl.forget(sid)
-    }),
+      const after = yield* CodeModeRepl.program({
+        db,
+        sessionID: sid,
+        messageID: undefined,
+        runID: "s_after",
+        runtime: rt3,
+        extensions: [],
+        modeKey: "full:plain",
+        code: "[typeof inputs, part, got, seed.length]",
+        bindings: undefined,
+      }).run()
+      expect(after).toMatchObject({ ok: true, value: ["undefined", "hi", 42, 4096] })
+      expect(CodeModeTool.plain.repl).toBeUndefined()
+
+      // Cleanup releases all blobs including the ones flushed during suspend.
+      yield* CodeModeRepl.releaseSession(db, sid)
+      const leftovers = yield* db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)
+      expect(leftovers).toHaveLength(0)
+    }).pipe(Effect.scoped),
   )
 })

@@ -880,10 +880,23 @@ export const create = (
         return yield* join(runID, resumed, data)
       // Register the resumed run before the snapshot goes, so a restart between the two still finds one of them. It
       // takes the saved entry's place, which is spent along with its snapshot.
+      const selected = runExtensions(mode)
+      const bytes = saved.value.saved.bytes
       const launched = yield* launch(
         runID,
         context,
-        runtime(inventory).resume(saved.value.saved.bytes, { extensions: runExtensions(mode) }),
+        CodeModeRepl.isSuspendedSession(bytes)
+          ? CodeModeRepl.resume({
+              db,
+              sessionID: context.sessionID,
+              messageID: context.messageID,
+              runID,
+              runtime: runtime(inventory),
+              extensions: selected,
+              modeKey: `full:${mode.agents ? "agents" : "plain"}`,
+              state: bytes,
+            })
+          : runtime(inventory).resume(bytes, { extensions: selected }),
         saved.value.state,
       )
       // The snapshot is spent once resumed; a later suspend saves a new one.

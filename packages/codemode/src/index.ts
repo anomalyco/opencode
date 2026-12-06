@@ -15,6 +15,7 @@ export {
   type Program,
   type ProgramOptions,
   type RestoreSessionOptions,
+  type ResumedSession,
   type RunOptions,
   type Runtime,
   type Session,

@@ -110,12 +110,23 @@ export type RestoreSessionOptions = RunOptions & {
 }
 
 /** A persistent interpreter session whose top-level bindings survive across sequential `eval` calls. */
+/** A restored REPL session along with its one-shot suspended cell program. */
+export type ResumedSession<R = never> = {
+  readonly session: Session<R>
+  readonly program: Program<R, SnapshotError>
+}
+
 export type Session<R = never> = {
   readonly eval: (
     code: string,
     bindings?: Readonly<Record<string, DataValue>>,
     options?: { readonly runId?: string },
   ) => Effect.Effect<Result, SnapshotError, R>
+  readonly program: (
+    code: string,
+    bindings?: Readonly<Record<string, DataValue>>,
+    options?: { readonly runId?: string },
+  ) => Program<R, SnapshotError>
   readonly unload: (names?: ReadonlyArray<string>) => Effect.Effect<UnloadResult, SuspendError>
   readonly save: (options?: SuspendOptions) => Effect.Effect<Snapshot, SuspendError>
   readonly bindings: () => ReadonlyArray<SessionBinding>
@@ -247,6 +258,10 @@ export type Runtime<R = never> = {
       state: Snapshot | Uint8Array,
       options?: RestoreSessionOptions,
     ) => Effect.Effect<Session<R>, SnapshotError>
+    readonly resume: (
+      state: Snapshot | Uint8Array,
+      options?: RestoreSessionOptions & { readonly runId?: string },
+    ) => Effect.Effect<ResumedSession<R>, SnapshotError>
   }
 }
 
@@ -372,6 +387,14 @@ export function make<
         Effect.map(
           runtimeFor(restoreOptions?.extensions).experimental.restore(state, { store: restoreOptions?.store }),
           reportedSession,
+        ),
+      resume: (state, restoreOptions) =>
+        Effect.map(
+          runtimeFor(restoreOptions?.extensions).experimental.resume(state, { store: restoreOptions?.store }),
+          (resumed) => ({
+            session: reportedSession(resumed.session),
+            program: reported(resumed.program, restoreOptions?.runId),
+          }),
         ),
     },
   }
@@ -505,24 +528,28 @@ const extensionPlain = (value: Function): Host.Fn<unknown> => {
 
 // A language program whose outcomes report the run's tool calls in place of its metadata, in a scope so extension
 // finalizers always run when the program finishes, throws, times out, suspends, or is interrupted.
-const reported = <R, E>(program: Language.Program<R, E>): Program<R, E> => ({
-  run: () => Effect.map(program.run(), outcome).pipe(Effect.scoped),
-  suspend: (options) => Effect.map(program.suspend(options), outcome),
+const reported = <R, E>(program: Language.Program<R, E>, runId?: string): Program<R, E> => ({
+  run: () => Effect.map(program.run(), (ended) => outcome(ended, runId)).pipe(Effect.scoped),
+  suspend: (options) => Effect.map(program.suspend(options), (ended) => outcome(ended, runId)),
 })
 
-// A run's outcome as Code Mode reports it: the tool calls in place of the run's metadata.
+// A run's outcome as Code Mode reports it: the tool calls in place of its metadata.
 const reportedSession = <R>(session: Language.Session<R>): Session<R> => ({
   eval: (code, bindings, evalOptions) => {
     const runId = evalOptions?.runId ?? crypto.randomUUID()
     return Effect.map(session.eval(code, { bindings, runId }), (ended) => resultOf(ended, runId)).pipe(Effect.scoped)
+  },
+  program: (code, bindings, evalOptions) => {
+    const runId = evalOptions?.runId ?? crypto.randomUUID()
+    return reported(session.program(code, { bindings, runId }), runId)
   },
   unload: (names) => session.unload(names),
   save: (options) => session.save(options),
   bindings: () => session.bindings(),
 })
 
-const outcome = (ended: Language.Outcome): Outcome => (ended.ok === "suspended" ? ended : resultOf(ended))
-
+const outcome = (ended: Language.Outcome, runId?: string): Outcome =>
+  ended.ok === "suspended" ? ended : resultOf(ended, runId)
 const resultOf = (ended: Language.Result, runId?: string): Result => {
   const { metadata, ...result } = ended
   const toolCalls = ToolRuntime.toolCalls(metadata, runId)
