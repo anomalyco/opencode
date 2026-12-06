@@ -85,9 +85,7 @@ const requireAggregateID = (type: string, aggregate: string, data: unknown) => {
 type DataEncoder = (data: unknown) => Record<string, unknown>
 type DataDecoder = (data: unknown) => unknown
 
-const MaxSessionCacheSize = 4_096
 const EventInsertBatchSize = 500
-const noop = () => {}
 
 const encoders = new WeakMap<Event.DurableDefinition, DataEncoder>()
 const decoders = new WeakMap<Event.DurableDefinition, DataDecoder>()
@@ -265,7 +263,6 @@ export function configured(options?: Options) {
           live: yield* PubSub.unbounded<Event.Payload>(),
           durable: new Map<string, Set<PubSub.PubSub<void>>>(),
           typed: new Map<string, Set<PubSub.PubSub<Event.Payload>>>(),
-          single: new Map<string, { readonly target: PubSub.PubSub<Event.Payload>; count: number }>(),
         }
         const projectors = new Map<string, Subscriber[]>()
         const listeners = new Array<Subscriber>()
@@ -276,23 +273,6 @@ export function configured(options?: Options) {
         const logReadPageSize = options?.logReadPageSize ?? 512
         const persist = options?.persist ?? false
         const sessions = new Map<SessionID, Location.Ref>()
-        const getSessionRoute = (id: SessionID) => {
-          const ref = sessions.get(id)
-          if (ref === undefined) return undefined
-          if (sessions.size > 1) {
-            sessions.delete(id)
-            sessions.set(id, ref)
-          }
-          return ref
-        }
-        const setSessionRoute = (id: SessionID, ref: Location.Ref) => {
-          if (sessions.has(id)) sessions.delete(id)
-          sessions.set(id, ref)
-          if (sessions.size > MaxSessionCacheSize) {
-            const oldest = sessions.keys().next().value
-            if (oldest !== undefined) sessions.delete(oldest)
-          }
-        }
         // Keep routing separate from the public event, and retain its snapshot
         // while a slow subscriber drains events queued before a move or deletion.
         const routes = new WeakMap<Event.Payload, readonly Location.Ref[]>()
@@ -351,7 +331,6 @@ export function configured(options?: Options) {
           Object.hasOwn(SessionEvent.All.cases, event.type)
 
         const prepareRoutes = Effect.fnUntraced(function* (events: readonly Event.Payload[]) {
-          if (!events.some(isSessionEvent)) return noop
           const updates = new Map<SessionID, Location.Ref | undefined>()
           const resolved = new Map<Event.Payload, readonly Location.Ref[]>()
           for (const event of events) {
@@ -367,7 +346,7 @@ export function configured(options?: Options) {
               continue
             }
             const owner = event.type === "session.forked" ? event.data.parentID : id
-            let ref = updates.has(owner) ? updates.get(owner) : getSessionRoute(owner)
+            let ref = updates.has(owner) ? updates.get(owner) : sessions.get(owner)
             if (!ref && !updates.has(owner)) {
               const row = yield* db
                 .select({ directory: SessionTable.directory, workspaceID: SessionTable.workspace_id })
@@ -391,12 +370,11 @@ export function configured(options?: Options) {
             resolved.set(event, event.location ? [event.location] : ref ? [ref] : [])
             if (event.type === "session.deleted") updates.set(id, undefined)
           }
-          if (updates.size === 0 && resolved.size === 0) return noop
           // Apply only after the projection transaction commits. A failed move
           // must not redirect events away from the Session's actual location.
           return () => {
             for (const [id, ref] of updates) {
-              if (ref) setSessionRoute(id, ref)
+              if (ref) sessions.set(id, ref)
               else sessions.delete(id)
             }
             for (const [event, ref] of resolved) routes.set(event, ref)
@@ -571,9 +549,11 @@ export function configured(options?: Options) {
                   .pipe(Effect.catchIf(isSqlError, Effect.die))
                 if (committed) {
                   committed.route()
-                  const wakes = pubsub.durable.get(committed.aggregateID)
-                  if (wakes)
-                    yield* Effect.forEach(wakes, (wake) => PubSub.publish(wake, undefined), { discard: true })
+                  yield* Effect.forEach(
+                    pubsub.durable.get(committed.aggregateID) ?? [],
+                    (wake) => PubSub.publish(wake, undefined),
+                    { discard: true },
+                  )
                 }
                 return committed
               }),
@@ -623,12 +603,11 @@ export function configured(options?: Options) {
 
         function notify(event: Event.Payload, isolateListeners: boolean) {
           return Effect.gen(function* () {
-            if (listeners.length > 0)
-              yield* Effect.forEach(
-                listeners,
-                (listener) => (isolateListeners ? observe(event, listener) : listener(event)),
-                { discard: true },
-              )
+            yield* Effect.forEach(
+              listeners,
+              (listener) => (isolateListeners ? observe(event, listener) : listener(event)),
+              { discard: true },
+            )
             // Type subscribers resume inline and may publish follow-up events, so live subscribers get this one first.
             yield* PubSub.publish(pubsub.live, event)
             const typed = pubsub.typed.get(event.type)
@@ -673,29 +652,15 @@ export function configured(options?: Options) {
 
         function publishAll<const I extends readonly [AnyPublishInput, ...AnyPublishInput[]]>(events: I) {
           return Effect.gen(function* () {
-            const serviceLocation = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
-            const defaultLocation = serviceLocation
-              ? { directory: serviceLocation.directory, workspaceID: serviceLocation.workspaceID }
-              : undefined
-            const created = yield* Clock.currentTimeMillis
             const payloads = yield* Effect.forEach(events, ([definition, data, options]) =>
               Effect.gen(function* () {
                 const aggregateID = yield* requireAggregateID(definition.type, definition.durable.aggregate, data)
-                const location = options?.global ? undefined : (options?.location ?? defaultLocation)
-                const event = {
-                  id: options?.id ?? Event.ID.create(),
-                  created,
-                  ...(options?.metadata ? { metadata: options.metadata } : {}),
-                  type: definition.type,
-                  ...(location ? { location } : {}),
-                  data,
-                } as Event.Payload
                 return {
                   definition,
                   aggregateID,
                   // The tuple's own commit types are what PublishError<I> reads; the loop erases them to unknown.
                   commit: options?.commit as PublishOptions<PublishError<I>>["commit"],
-                  event,
+                  event: yield* makePayload(definition, data, options),
                 }
               }),
             )
@@ -776,13 +741,13 @@ export function configured(options?: Options) {
                     )
                     .pipe(Effect.catchIf(isSqlError, Effect.die))
                   committed.route()
-                  const wakes = pubsub.durable.get(aggregateID)
-                  if (wakes)
-                    yield* Effect.forEach(wakes, (wake) => PubSub.publish(wake, undefined), { discard: true })
-                  if (listeners.length === 0 && pubsub.typed.size === 0) {
-                    yield* PubSub.publishAll(pubsub.live, committed.events)
-                    return committed.events as PublishResult<I>
-                  }
+                  yield* Effect.forEach(
+                    pubsub.durable.get(aggregateID) ?? [],
+                    (wake) => PubSub.publish(wake, undefined),
+                    {
+                      discard: true,
+                    },
+                  )
                   yield* Effect.forEach(committed.events, (event) => notify(event, true), { discard: true })
                   return committed.events as PublishResult<I>
                 }),
@@ -876,39 +841,7 @@ export function configured(options?: Options) {
         function subscribe(input?: Event.Definition | readonly Event.Definition[]): Stream.Stream<Event.Payload> {
           if (input === undefined) return streamLive()
           const types = new Set((isDefinition(input) ? [input] : input).map((definition) => definition.type))
-          if (types.size === 1) {
-            const [type] = types
-            return local(
-              Stream.unwrap(
-                Effect.acquireRelease(
-                  Effect.gen(function* () {
-                    const existing = pubsub.single.get(type)
-                    if (existing) {
-                      existing.count++
-                      return existing.target
-                    }
-                    const target = yield* PubSub.unbounded<Event.Payload>()
-                    pubsub.single.set(type, { target, count: 1 })
-                    pubsub.typed.set(type, (pubsub.typed.get(type) ?? new Set()).add(target))
-                    return target
-                  }),
-                  (target) =>
-                    Effect.gen(function* () {
-                      const entry = pubsub.single.get(type)
-                      if (!entry || entry.target !== target) return
-                      entry.count--
-                      if (entry.count > 0) return
-                      pubsub.single.delete(type)
-                      const subscribers = pubsub.typed.get(type)
-                      subscribers?.delete(target)
-                      if (subscribers?.size === 0) pubsub.typed.delete(type)
-                      yield* PubSub.shutdown(target)
-                    }),
-                ).pipe(Effect.flatMap(PubSub.subscribe), Effect.map(Stream.fromSubscription)),
-              ),
-            )
-          }
-          // One PubSub per multi-type subscription, registered under each type, keeps publish order across types.
+          // One PubSub per subscription, registered under each type, keeps publish order across types.
           return local(
             Stream.unwrap(
               Effect.acquireRelease(
