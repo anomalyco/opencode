@@ -3,6 +3,7 @@ import { createStore } from "solid-js/store"
 import { render } from "solid-js/web"
 import type { Bridge } from "@opencode/plugin/gui/host"
 import { AppBaseProviders, AppInterface } from "../../src/app"
+import { useLanguage, type Direction } from "../../src/runtime/i18n/language"
 import { PlatformProvider, type Platform } from "../../src/runtime/platform/platform"
 
 // The app on a Windows desktop platform, so the titlebar shows the app menu. Menu actions are listed in an output.
@@ -12,6 +13,7 @@ export function mount(input: {
   server: string
   path?: string
   os?: "macos" | "linux"
+  direction?: Direction
   openApps?: boolean
   holdOpen?: boolean
 }) {
@@ -78,9 +80,18 @@ export function mount(input: {
       platform.revealPath = async () => true
     }
 
+    const Direction = () => {
+      const language = useLanguage()
+
+      if (input.direction) language.setDirection(input.direction)
+
+      return null
+    }
+
     return (
       <PlatformProvider value={platform}>
         <AppBaseProviders locale="en">
+          <Direction />
           <output aria-label="Desktop menu actions">{store.actions.join(",")}</output>
           <output aria-label="Opened paths" class="sr-only">
             {JSON.stringify(store.opened)}

@@ -250,7 +250,7 @@ export function HomeSessionsView(props: HomeSessionsViewProps) {
           onHoverSession={(sessionID) => setHover("sessionID", sessionID)}
         />
         <Show when={props.groups.length > 0 && props.canCreateSession}>
-          <div class="pointer-events-none absolute right-0 top-[68px] z-20 flex md:top-[108px]">
+          <div class="pointer-events-none absolute end-0 top-[68px] z-20 flex md:top-[108px]">
             <Button
               data-action="home-new-session"
               variant="ghost-muted"
