@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, onMount, untrack, type Accessor } from "solid-js"
+import { Predicate } from "effect"
 import type { ConfigEntry, ConfigShellOption } from "@opencode/client/promise"
 import type { ColorScheme } from "@opencode/ui/theme/context"
 import { useTheme } from "@opencode/ui/theme/context"
@@ -18,7 +19,7 @@ import {
 import { usePlatform } from "@/runtime/platform/platform"
 import { desktopZoomLevels, type DesktopZoomLevel } from "@/shell/commands/desktop-menu"
 import { playSoundById, SOUND_OPTIONS } from "@/shell/notifications/sound"
-import { createSoundPreviewController } from "./behavior"
+import { createCompactionOptions, createSoundPreviewController } from "./behavior"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useServerCtx } from "@/runtime/server/runtime"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -151,6 +152,48 @@ export function createServerShellController(server: Accessor<ServerConnection.An
   }
 }
 
+export function createServerCompactionController(server: Accessor<ServerConnection.Any>) {
+  const language = useLanguage()
+
+  const setting = createOptimisticSetting({
+    source: useServerCtx(server),
+    initial: null,
+    initialMeta: undefined,
+    load: async (context) => ({
+      meta: undefined,
+      value:
+        globalConfigDocuments(await context.sdk.api.config.get()).findLast(
+          (entry) => entry.info.compaction?.buffer !== undefined,
+        )?.info.compaction?.buffer ?? null,
+    }),
+    write: async (value, context) => {
+      await context.sdk.api.experimental.config.update({ compaction: { buffer: value } })
+    },
+    onError: (failure) => notifyServerSettingError(language, failure),
+  })
+
+  const options = createMemo(() => createCompactionOptions(setting.value()))
+
+  return {
+    options,
+    current: () => options().find((option) => option.value === setting.value()),
+    // Options name how full the context gets, while config stores the room kept free.
+    label: (option: CompactionSelectOption) => {
+      if (option.value === null) return language.t("settings.server.row.compaction.default")
+
+      if (Predicate.isNumber(option.value))
+        return language.plural("settings.server.row.compaction.tokens", option.value, {
+          tokens: new Intl.NumberFormat(language.intl()).format(option.value),
+        })
+
+      return new Intl.NumberFormat(language.intl(), { style: "percent", maximumFractionDigits: 2 }).format(
+        (100 - parseFloat(option.value)) / 100,
+      )
+    },
+    select: (option: CompactionSelectOption) => setting.select(option.value),
+  }
+}
+
 export function createAppearanceSettingsController() {
   const settings = useSettings()
   const platform = usePlatform()
@@ -279,7 +322,11 @@ export function createSoundSettingsController() {
   }
 }
 
+type CompactionSelectOption = ReturnType<typeof createCompactionOptions>[number]
+
 export type ShellSettingsController = ReturnType<typeof createServerShellController>
+
+export type CompactionSettingsController = ReturnType<typeof createServerCompactionController>
 
 export type AppearanceSettingsController = ReturnType<typeof createAppearanceSettingsController>
 

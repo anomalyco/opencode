@@ -99,6 +99,58 @@ it.live("updates the global shell without replacing unrelated JSONC", () =>
   }),
 )
 
+it.live("patches only the fields the request names", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-patch-")))
+    const global = path.join(tmp.path, "global")
+    const config = path.join(global, "opencode.jsonc")
+    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
+    yield* Effect.promise(() =>
+      fs.writeFile(
+        config,
+        `{
+  // keep this comment
+  "shell": "bash",
+  "compaction": { "auto": true }
+}
+`,
+      ),
+    )
+    const server = yield* startServer(global)
+    const patch = (body: unknown) =>
+      Effect.promise(async () => {
+        const response = await fetch(new URL("/api/experimental/config", server.base), {
+          method: "PATCH",
+          headers: { ...server.headers, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        })
+        return { status: response.status, text: await fs.readFile(config, "utf8") }
+      })
+    const parse = (text: string) => Bun.JSONC.parse(text)
+
+    const buffer = yield* patch({ compaction: { buffer: "20%" } })
+    expect(buffer.status).toBe(204)
+    expect(buffer.text).toContain("// keep this comment")
+    expect(parse(buffer.text)).toEqual({ shell: "bash", compaction: { auto: true, buffer: "20%" } })
+
+    const shell = yield* patch({ shell: "/bin/zsh" })
+    expect(shell.status).toBe(204)
+    expect(parse(shell.text)).toEqual({ shell: "/bin/zsh", compaction: { auto: true, buffer: "20%" } })
+
+    const tokens = yield* patch({ compaction: { buffer: 20000 } })
+    expect(parse(tokens.text)).toEqual({ shell: "/bin/zsh", compaction: { auto: true, buffer: 20000 } })
+
+    const removed = yield* patch({ compaction: { buffer: null } })
+    expect(removed.status).toBe(204)
+    expect(removed.text).toContain("// keep this comment")
+    expect(parse(removed.text)).toEqual({ shell: "/bin/zsh", compaction: { auto: true } })
+
+    const invalid = yield* patch({ compaction: { buffer: "100%" } })
+    expect(invalid.status).toBe(400)
+    expect(parse(invalid.text)).toEqual({ shell: "/bin/zsh", compaction: { auto: true } })
+  }),
+)
+
 it.live("updates and clears the global title agent model without replacing unrelated JSONC", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-title-model-")))

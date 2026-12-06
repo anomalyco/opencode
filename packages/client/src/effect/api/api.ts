@@ -3204,6 +3204,7 @@ export interface ConfigApi<E = never> {
 
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
+  readonly compaction?: { readonly buffer?: (string | number) | null | undefined } | undefined
   readonly agents?: { readonly title?: { readonly model?: string | null | undefined } | undefined } | undefined
 }
 export type ExperimentalConfigUpdateOutput = void

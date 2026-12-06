@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "bun:test"
 import { createRoot } from "solid-js"
-import { createShellOptions, createSoundPreviewController } from "./behavior"
+import { createCompactionOptions, createShellOptions, createSoundPreviewController } from "./behavior"
 
 describe("settings controllers", () => {
   test("normalizes shell names and preserves an unavailable configured shell", () => {
@@ -20,6 +20,16 @@ describe("settings controllers", () => {
       { id: "/bin/zsh", value: "zsh", name: "zsh", terminalOnly: false },
       { id: "fish", value: "fish", name: "fish", terminalOnly: false },
     ])
+  })
+
+  test("offers a configured compaction buffer the list does not name, once", () => {
+    const listed = [null, "50%", "40%", "30%", "25%", "20%", "15%", "10%", "5%"]
+    const values = (current: string | number | null) => createCompactionOptions(current).map((option) => option.value)
+
+    expect(values(null)).toEqual(listed)
+    expect(values("20%")).toEqual(listed)
+    expect(values("12.5%")).toEqual([...listed, "12.5%"])
+    expect(values(20000)).toEqual([...listed, 20000])
   })
 
   test("debounces previews and stops owned audio on disposal", async () => {

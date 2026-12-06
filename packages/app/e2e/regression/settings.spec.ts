@@ -488,6 +488,49 @@ test("single-server settings expose scoped pages without a server picker", async
   expect((await updated).postDataJSON()).toEqual({ shell: "bash" })
 })
 
+test("the server page sets the auto-compaction threshold in the global config", async ({ page }) => {
+  const { settings } = await open(page, {
+    hostname: "hailmary",
+    configEntries: [
+      { type: "document", path: "/home/test/.config/opencode/opencode.jsonc", info: { compaction: { buffer: 20000 } } },
+      { type: "directory", path: "/home/test/.config/opencode" },
+      { type: "document", path: `${directory}/opencode.json`, info: { compaction: { buffer: "5%" } } },
+      { type: "directory", path: directory },
+    ],
+  })
+
+  const updated = () =>
+    page.waitForRequest(
+      (request) => request.method() === "PATCH" && new URL(request.url()).pathname === "/api/experimental/config",
+    )
+
+  await settings.getByRole("tab", { name: "Server", exact: true }).click()
+  await expect(settings.getByText("Auto-compaction threshold", { exact: true })).toBeVisible()
+  await settings.getByText("20,000 tokens free", { exact: true }).click()
+  await expect(page.getByRole("option")).toHaveText([
+    "Default",
+    "50%",
+    "60%",
+    "70%",
+    "75%",
+    "80%",
+    "85%",
+    "90%",
+    "95%",
+    "20,000 tokens free",
+  ])
+
+  const threshold = updated()
+  await page.getByRole("option", { name: "80%", exact: true }).click()
+  expect((await threshold).postDataJSON()).toEqual({ compaction: { buffer: "20%" } })
+
+  await settings.getByText("80%", { exact: true }).click()
+  const reset = updated()
+  await page.getByRole("option", { name: "Default", exact: true }).click()
+  expect((await reset).postDataJSON()).toEqual({ compaction: { buffer: null } })
+  await expect(settings.getByText("Default", { exact: true })).toBeVisible()
+})
+
 test("several servers share one selected server across per-server pages", async ({ page }) => {
   const offline = "http://127.0.0.1:4099"
   await mockRemoteServer(page, {

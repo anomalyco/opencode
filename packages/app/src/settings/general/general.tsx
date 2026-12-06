@@ -20,7 +20,7 @@ import { formatKeybind } from "@/shell/commands/command"
 import { SettingsList } from "@/settings/list"
 import { SettingsRow } from "@/settings/row"
 import { createShellOptions } from "./behavior"
-import { createOptimisticSetting, type ShellSettingsController } from "./controllers"
+import { createOptimisticSetting, type CompactionSettingsController, type ShellSettingsController } from "./controllers"
 import { NavigationSettingsSection } from "@/shell/navigation/settings-page"
 import { InterfaceModeSetting } from "./interface-mode"
 import "@/settings/settings.css"
@@ -103,6 +103,28 @@ export const ShellSetting: Component<{ controller: ShellSettingsController }> = 
           return `${option.name} (${language.t("settings.general.row.shell.terminalOnly")})`
         }}
         onSelect={(option) => option && props.controller.select(option.value)}
+      />
+    </SettingsRow>
+  )
+}
+
+export const CompactionSetting: Component<{ controller: CompactionSettingsController }> = (props) => {
+  const language = useLanguage()
+
+  return (
+    <SettingsRow
+      title={language.t("settings.server.row.compaction.title")}
+      description={language.t("settings.server.row.compaction.description")}
+    >
+      <Select
+        data-action="settings-compaction"
+        options={props.controller.options()}
+        current={props.controller.current()}
+        placement="bottom-end"
+        gutter={6}
+        value={(option) => option.id}
+        label={props.controller.label}
+        onSelect={(option) => option && props.controller.select(option)}
       />
     </SettingsRow>
   )
