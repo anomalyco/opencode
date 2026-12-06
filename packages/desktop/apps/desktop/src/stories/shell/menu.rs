@@ -89,6 +89,16 @@ fn toast_start(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
     crate::status_toast::dismiss(s);
     tx.instant();
+    if *s.fixture_run.variant == 2 {
+        tx.after(0.5, |s, tx| {
+            tx.animated();
+            crate::status_toast::show(s, crate::status_toast::Entry::new(
+                "This HTML file is outside this session's workspace and cannot open in the browser pane.",
+                None, true,
+            ), None);
+        });
+        return;
+    }
     if *s.fixture_run.variant == 1 {
         tx.after(0.5, |s, _| {
             crate::status_toast::show(s, crate::status_toast::Entry::new("Export saved", Some("Ready to share".into()), false), Some(3.0));
@@ -103,5 +113,5 @@ fn toast_start(s: &mut App, tx: &mut Play<App>) {
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [
     Story::session("Popover/Menus", KEYS).knobs(&[motion::GROUP]).variants(VARIANTS),
-    Story::session("Components/Toast", TOAST_KEYS).variants(&[("Single", 0), ("Expiry stack", 1)]),
+    Story::session("Components/Toast", TOAST_KEYS).variants(&[("Single", 0), ("Expiry stack", 1), ("Long warning", 2)]),
 ]);

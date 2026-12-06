@@ -1,9 +1,9 @@
 //! Delete automation confirmation dialog (packages/app/src/automations/route.tsx:confirmDelete).
 
 use opencode_i18n::t;
-use opencode_ui::palette::{Elevate as _, Pal, flat, kit};
+use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::{BODY, DialogSize, Fit, button, dialog_window, sized_modal};
-use rune::{Color, Cx, El, TextStyle, Tx, col, row, spacer, text};
+use rune::{Cx, El, TextStyle, Tx, col, row, spacer, text};
 use rune_kit::ButtonVariant;
 
 use crate::App;
@@ -19,28 +19,21 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let (key, server, id, name) = (key.clone(), server.clone(), id.clone(), name.clone());
     let k = kit(p);
     let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| { super::cancel_delete(s, tx); })
+        .on_press_tx(|s: &mut App, tx: &mut Tx| { super::cancel_delete(s, tx); tx.animated(); })
         .build(k)
         .key("auto-delete-cancel")
         .autofocus();
     let delete = button(t!("automations.delete.button"), ButtonVariant::Danger)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| super::confirm_delete(s, &key, &server, &id, tx))
+        .on_press_tx(move |s: &mut App, tx: &mut Tx| { super::confirm_delete(s, &key, &server, &id, tx); tx.animated(); })
         .build(k)
         .key("auto-delete-confirm");
-    let delete = if p.dark && p.theme == 0 {
-        delete.fill(flat(Color::WHITE.alpha(0.06), p.layer1))
-    } else {
-        delete
-    };
-    let card = col()
+    let delete = opencode_ui::widgets::danger_surface(p, delete);
+    let card = opencode_ui::widgets::dialog_card(p, opencode_ui::widgets::DialogKind::Form)
         .key("auto-delete-card")
         .role("dialog")
         .label_static(t!("automations.delete.title"))
-        .radius(6.0)
-        .fill(p.layer1)
-        .elevate(p.overlay)
         .clip_soft(0.0)
-        .modal_tx(true, |s: &mut App, tx: &mut Tx| { super::cancel_delete(s, tx); })
+        .modal_tx(true, |s: &mut App, tx: &mut Tx| { super::cancel_delete(s, tx); tx.animated(); })
         .child(
             col()
                 .key("auto-delete-header")

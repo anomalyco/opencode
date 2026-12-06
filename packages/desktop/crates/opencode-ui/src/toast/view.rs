@@ -3,6 +3,7 @@
 
 use rune::{Anim, Color, Edge, El, Icon, Shadow, Spring, SpringPair, TextStyle, Transition, Tx, col, el, icon, row, spacer, text};
 use rune_kit::{ToastEntry, ToastEvent};
+use crate::focus::FocusExt as _;
 use crate::palette::{Elevate as _, Pal};
 
 use super::state::{dismiss_id, stack_key, step};
@@ -13,10 +14,10 @@ const TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
 const DESC: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
 // `packages/ui/src/feedback/toast/toast.css` keeps removal and stack movement animated.
-// Keep the instant entrance; a timed dismissal travels down on a short zero-bounce spring.
-fn exit_transition() -> Transition {
-    Transition::asymmetric(Transition::none(), Transition::move_edge(Edge::Bottom))
-        .springs(SpringPair { enter: Spring::NONE, exit: Spring::new(0.25, 0.0) })
+// Enter and leave from the lower edge; Rune reduces travel to a fade under Reduce Motion.
+fn presence_transition() -> Transition {
+    Transition::move_edge(Edge::Bottom).combined(Transition::opacity())
+        .springs(SpringPair { enter: Spring::new(0.3, 0.0), exit: Spring::new(0.25, 0.0) })
 }
 
 /// Sonner's close glyph, which `toast.css` draws at 16 px: two strokes 6 to 18 across 24, 1.5
@@ -54,7 +55,7 @@ pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
     let mut stack = el()
         .key(STACK)
         // When the last toast leaves, its parent carries the exit instead of the card.
-        .transition(exit_transition())
+        .transition(presence_transition())
         .role("region")
         .label("Notifications alt+T")
         .w(w)
@@ -81,7 +82,7 @@ pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
         let (pulse, scale_motion) = s.toast().pulse.of(e.id).unwrap_or((1.0, MOVE));
         stack = stack.child(
             card.offset(0.0, -at.lift)
-                .transition(exit_transition())
+                .transition(presence_transition())
                 .offset_motion(MOVE)
                 .scale(at.scale * pulse)
                 .scale_motion(scale_motion)
@@ -165,13 +166,14 @@ fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_sh
         .center()
         .hover(p.hover)
         .press(p.pressed)
+        .focus_inset(p)
         .hover_group()
         .hover_motion(INSTANT, INSTANT)
         .on_press_tx(move |s: &mut S, tx: &mut Tx| {
-            tx.instant();
             dismiss_id(s, id);
             // `ToastOptions.onDismiss`: the person closed it.
             s.on_dismissed(id, tx);
+            tx.animated();
         })
         // `icon-muted` at rest, `icon-base` under the pointer.
         .child(icon(&CLOSE, 16.0).color(p.icon_muted))
@@ -185,7 +187,7 @@ fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_sh
     // difference: official stacks every action under the content).
     let one_line = entry.description.is_none() && entry.quote.is_none() && entry.next.is_none() && entry.buttons.is_empty();
     if one_line && action_btn.is_some() {
-        let title = text(entry.title.clone()).key("toast-title").font(TITLE).color(p.text).truncate().grow(1.0).shrink().min_w(0.0);
+        let title = text(entry.title.clone()).key("toast-title").font(TITLE).color(p.text).help_when_truncated(entry.title.clone()).truncate().grow(1.0).shrink().min_w(0.0);
         let body = row()
             .key("toast-head")
             .w_full()
@@ -200,13 +202,14 @@ fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_sh
         return frame::<S>(p, entry, body).py(8.0).pl(14.0).pr(8.0);
     }
 
+    // Unlike toast.css's single-line title, a warning must keep its complete explanation.
     let mut content = col()
         .key("toast-content")
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .gap(4.0)
-        .child(text(entry.title.clone()).key("toast-title").font(TITLE).color(p.text).truncate().w_full())
+        .child(text(entry.title.clone()).key("toast-title").font(TITLE).color(p.text).wrap().w_full())
         .children(entry.description.as_ref().map(|desc| text(desc.clone()).key("toast-description").font(DESC).color(p.muted).wrap().w_full()))
         // The server's words, set apart by a rule as a quotation is, in the text colour: theirs.
         .children(entry.quote.as_ref().map(|q| {
@@ -275,6 +278,7 @@ fn action_button<S: ToastHost>(s: &S, p: &Pal, id: u64, action: &ToastAction<S::
         .elevate(neutral_lift(p))
         .hover(p.hover)
         .press(p.pressed)
+        .focus_inset(p)
         .hover_motion(INSTANT, INSTANT)
         .on_press_tx(move |s: &mut S, tx: &mut Tx| match action.clone() {
             ToastAction::Reveal(_, path) => {
@@ -300,6 +304,7 @@ fn extra_button<S: ToastHost>(p: &Pal, id: u64, i: usize, button: &ToastButton<S
     styled
         .hover(p.hover)
         .press(p.pressed)
+        .focus_inset(p)
         .hover_motion(INSTANT, INSTANT)
         .on_press_tx(move |s: &mut S, tx: &mut Tx| {
             tx.instant();

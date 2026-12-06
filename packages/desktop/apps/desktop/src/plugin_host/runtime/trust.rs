@@ -3,12 +3,15 @@
 //! SHA-256 is remembered, and a changed plugin asks again. Built-ins and `--plugin-dir` don't ask.
 //! What the user chose is the plugin's record in the app's database (`super::boot::save_record`).
 
-use rune::{El, TextStyle, Tx, col, el, row, spacer, text};
+use rune::{El, Tx, row, spacer, text};
 
 use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::{Life, Trust, TrustEvent, step_trust};
-use crate::view::{UI, UI_MED};
+use crate::view::UI;
+use opencode_ui::widgets::{self, DialogKind, DialogSize, Fit, button};
+use rune_kit::ButtonVariant;
+use opencode_ui::palette::kit;
 
 /// The plugin whose prompt shows now: the first waiting one the user hasn't put off.
 fn shown(app: &App) -> Option<usize> {
@@ -19,22 +22,11 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let Some(i) = shown(s) else { return Vec::new() };
     let plugin = &s.plugins.list[i];
     let (id, name) = (plugin.manifest.id.clone(), plugin.manifest.name.clone());
-    let button = |key: &str, label: &str, ink: rune::Color, fill: Option<rune::Color>| {
-        let mut b = row().key(key.to_owned()).role("button").label(label.to_owned()).h(28.0).px(12.0).radius(6.0).center().hover(p.hover);
-        if let Some(f) = fill {
-            b = b.fill(f).hover(f.alpha(0.9));
-        }
-        b.child(text(label.to_owned()).font(UI_MED).color(ink))
-    };
-    let mut card = col()
+    let mut card = widgets::dialog_card(p, DialogKind::Form)
         .key("plugin-trust-card")
         .padding(20.0)
         .gap(6.0)
-        .radius(12.0)
-        .fill(p.bg_base)
-        .box_shadow(Pal::ring_out(p.ring))
-        .shadow(8.0, 32.0, p.shadow_far)
-        .child(text(format!("Enable plugin \"{name}\"?")).font(TextStyle::new(15.0, 600.0).lh(24.0)).color(p.text))
+        .child(text(format!("Enable plugin \"{name}\"?")).font(opencode_ui::dialog::TITLE).color(p.text))
         .child(text(format!("{name} {} can read and change your files, run programs and reach the network. Only enable plugins you trust.", plugin.manifest.version)).font(UI).color(p.muted).wrap());
     if let Some(d) = plugin.manifest.description.as_ref().filter(|d| !d.is_empty()) {
         card = card.child(text(d.clone()).font(UI).color(p.muted).wrap().mt(6.0));
@@ -51,19 +43,15 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
                 .gap(8.0)
                 .mt(14.0)
                 .child(spacer())
-                .child(button("plugin-trust-later", "Not now", p.text, None).on_press_tx(move |s: &mut App, tx: &mut Tx| answer(s, &later, TrustEvent::Later, tx)))
-                .child(button("plugin-trust-enable", "Enable", p.on_fill, Some(p.bg_accent)).on_press_tx(move |s: &mut App, tx: &mut Tx| answer(s, &ok, TrustEvent::Accept, tx))),
+                .child(button("Not now", ButtonVariant::Ghost).on_press_tx(move |s: &mut App, tx: &mut Tx| answer(s, &later, TrustEvent::Later, tx)).build(kit(p)).key("plugin-trust-later").autofocus())
+                .child(button("Enable", ButtonVariant::Contrast).on_press_tx(move |s: &mut App, tx: &mut Tx| answer(s, &ok, TrustEvent::Accept, tx)).build(kit(p)).key("plugin-trust-enable")),
         );
     // No Desktop counterpart: a confirmation, so the normal size.
-    let card = crate::widgets::sized(card, crate::widgets::DialogSize::Normal, crate::widgets::Fit::Content, crate::widgets::dialog_window(cx, *s.zoom));
-    vec![
-        el().key("plugin-trust-scrim").absolute(0.0, 0.0).w_full().h_full().fill(p.dim),
-        el().key("plugin-trust-modal").absolute(0.0, 0.0).w_full().h_full().center().child(card).raise(),
-    ]
+    widgets::sized_modal("plugin-trust", p, DialogSize::Normal, Fit::Content, widgets::dialog_window(cx, *s.zoom), card)
 }
 
 fn answer(app: &mut App, id: &str, event: TrustEvent, tx: &mut Tx) {
-    tx.instant();
+    tx.animated();
     if let Some(i) = app.plugins.find(id) {
         step_trust(app, i, event);
     }

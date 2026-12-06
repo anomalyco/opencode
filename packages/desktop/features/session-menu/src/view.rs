@@ -3,11 +3,10 @@
 
 use opencode_i18n::t;
 use opencode_ui::popup::{self, PopupHost};
-use opencode_ui::widgets::{BODY, DialogSize, Fit, button, dialog_window, sized};
-use rune::{Color, Cx, Direction, El, TextStyle, Tx, col, el, row, spacer, text};
+use opencode_ui::widgets::{BODY, DialogSize, Fit, button, dialog_window};
+use rune::{Cx, Direction, El, TextStyle, Tx, col, row, spacer, text};
 use rune_kit::ButtonVariant;
-use opencode_ui::palette::flat;
-use opencode_ui::palette::{Elevate as _, Pal, kit};
+use opencode_ui::palette::{Pal, kit};
 
 use crate::host::SessionMenuHost;
 use crate::{Line, Spot, Target};
@@ -71,33 +70,27 @@ pub fn confirm<H: SessionMenuHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<
     // Delete closes the dialog at once (the delete waits for its undo toast), so its buttons are
     // never off waiting for the server, as Desktop's are.
     let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| crate::cancel_delete(s, tx))
+        .on_press_tx(|s: &mut H, tx: &mut Tx| { crate::cancel_delete(s, tx); tx.animated(); })
         .build(k)
         .key("delete-cancel")
         .autofocus();
-    // `danger` (`button.css:102-106`): the neutral surface and its elevation, in the danger ink.
-    // Dark's neutral fill is `alpha-light-6`, which Chromium lays over the dialog's `layer-01`,
-    // where the theme's token is flattened over `bg-base`. Opaque, as the elevation's ring and
-    // drop would show through a translucent fill.
+    // The semantic danger surface remains visible at rest in dark mode.
     let delete = button(t!("session.delete.button"), ButtonVariant::Danger)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| crate::delete_session(s, tx))
+        .on_press_tx(|s: &mut H, tx: &mut Tx| { crate::delete_session(s, tx); tx.animated(); })
         .build(k)
         .key("delete-confirm");
-    let delete = if p.dark && p.theme == 0 { delete.fill(flat(Color::WHITE.alpha(0.06), p.layer1)) } else { delete };
-    // `<Dialog fit>` (`shell/titlebar/project-session-row.tsx`): the normal size, 6 pt corners on `layer-01` with the
+    let delete = opencode_ui::widgets::danger_surface(p, delete);
+    // `<Dialog fit>` (`shell/titlebar/project-session-row.tsx`): the normal size, shared 12 pt corners on `layer-01` with the
     // overlay elevation; a 16 pt header with the title (15/20 at 530) 4 over the description
     // (13/20 at 440, muted), and a 16 pt footer, its buttons 8 apart at its end.
-    let card = col()
+    let card = opencode_ui::widgets::dialog_card(p, opencode_ui::widgets::DialogKind::Form)
         .key("delete-card")
         .role("dialog")
         .label_static(t!("session.delete.title"))
-        .radius(6.0)
-        .fill(p.layer1)
-        .elevate(p.overlay)
         .clip_soft(0.0)
         // Rune's modal: Tab stays inside, Escape and a press outside cancel, Cancel opens focused
         // (`autofocus` in `controller.tsx`) and closing hands focus back.
-        .modal_tx(true, |s: &mut H, tx: &mut Tx| crate::cancel_delete(s, tx))
+        .modal_tx(true, |s: &mut H, tx: &mut Tx| { crate::cancel_delete(s, tx); tx.animated(); })
         .child(
             col()
                 .key("delete-header")
@@ -108,11 +101,7 @@ pub fn confirm<H: SessionMenuHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<
                 .child(text(t!("session.delete.confirm", name = name)).font(BODY).color(p.muted).wrap().w_full()),
         )
         .child(row().key("delete-footer").w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel).child(delete));
-    let card = sized(card, DialogSize::Normal, Fit::Content, dialog_window(cx, s.zoom()));
-    vec![
-        el().key("delete-scrim").absolute(0.0, 0.0).w_full().h_full().fill(p.scrim),
-        el().key("delete-modal").absolute(0.0, 0.0).w_full().h_full().center().child(card).raise(),
-    ]
+    opencode_ui::widgets::sized_modal("delete", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.zoom()), card)
 }
 
 /// `lines` as the drawn menu draws them through [`SessionMenuHost::popup_surface`], item `hot`

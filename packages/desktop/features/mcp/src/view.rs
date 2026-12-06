@@ -88,7 +88,7 @@ pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2], hover_none: b
         _ => list(s, p, open, win[0] < 640.0 || hover_none),
     };
     let (card, top) = build_dialog_card(p, win, body);
-    let card = card.modal(true, |s: &mut H| crate::close_dialog(s, &mut Tx::default()));
+    let card = card.modal_tx(true, |s: &mut H, tx| { crate::close_dialog(s, tx); tx.animated(); });
     ui::modal("mcp", p, card, Some(top))
 }
 
@@ -155,7 +155,7 @@ pub fn trailing<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, m: &McpServer) 
 fn detail<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, name: &str, error: &str, copied: bool) -> El {
     let busy = crate::detail_busy(s, dir, name);
     let back = back_button_shell(p).on_press_tx(|s: &mut H, tx: &mut Tx| crate::close_detail_from_ui(s, tx));
-    let close = close_button_shell(p).on_press_tx(|s: &mut H, tx: &mut Tx| crate::close_dialog(s, tx));
+    let close = close_button_shell(p).on_press_tx(|s: &mut H, tx: &mut Tx| { crate::close_dialog(s, tx); tx.animated(); });
     let details = opencode_i18n::t!("dialog.mcp.error.details", name = name, error = error);
     let (d1, n1, d2, n2) = (dir.to_owned(), name.to_owned(), dir.to_owned(), name.to_owned());
     let error_text = error.to_owned();
@@ -188,16 +188,13 @@ struct DetailButtons {
 /// `<Dialog size="large" fit>` (`providers/connect/mcp-dialog.tsx`).
 fn build_dialog_card(p: &Pal, win: [f32; 2], body: El) -> (El, f32) {
     let size = DialogSize::Large;
-    let card = ui::overlay(p, col())
+    let card = opencode_ui::widgets::dialog_card(p, opencode_ui::widgets::DialogKind::List)
         .key("mcp-dialog")
         .role("dialog")
         .label_static(opencode_i18n::t!("dialog.mcp.title"))
         .w(size.width(win[0]))
         .max_h(size.height(win[1]))
-        .radius(12.0)
-        .fill(p.bg_base)
         .clip_soft(0.0)
-        .transition(Transition::none())
         .motion(Spring::NONE)
         .child(body);
     (card, size.top(win[1]))
@@ -211,7 +208,7 @@ fn search_input_shell(edit: &rune::TextEdit, p: &Pal) -> El {
         .shrink()
         .min_w(0.0)
         .color(p.text)
-        .placeholder(opencode_i18n::t!("dialog.mcp.search.placeholder"), p.text.alpha(p.text.a * 0.5))
+        .placeholder(opencode_i18n::t!("dialog.mcp.search.placeholder"), p.faint)
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
         .label_static(opencode_i18n::t!("dialog.mcp.search.placeholder"))

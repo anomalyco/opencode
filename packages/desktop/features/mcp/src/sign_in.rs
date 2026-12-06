@@ -8,7 +8,7 @@ use std::time::Duration;
 use opencode_i18n::t;
 use opencode_kit::integration::{Authorization, McpServer};
 use rune::machine::{Attempt, Seq};
-use rune::{Cx, El, Key, KeyEvent, Spring, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Cx, El, Key, KeyEvent, Spring, TextEdit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{ButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::dialog::DialogSize;
@@ -307,6 +307,7 @@ fn run(host: &mut dyn McpHost, effects: Vec<Effect>, tx: &mut Tx) {
                 },
             }),
             Effect::Close => {
+                tx.animated();
                 host.mcp_mut().sign_in = None;
                 host.on_overlay_closed(SIGN_IN_OVERLAY_ID);
                 host.auto_focus_composer(tx);
@@ -320,7 +321,7 @@ fn run(host: &mut dyn McpHost, effects: Vec<Effect>, tx: &mut Tx) {
 pub fn close(host: &mut dyn McpHost, tx: &mut Tx) {
     let effects = {
         let Some(x) = host.mcp_mut().sign_in.as_mut() else { return };
-        tx.instant();
+        tx.animated();
         step(x, Event::Disposed)
     };
     run(host, effects, tx);
@@ -474,7 +475,7 @@ pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El> {
     });
 
     let card = build_card(x, p, Controls { close_btn, open_btn, retry_btn, paste_controls })
-        .modal(true, |s: &mut H| close(s, &mut Tx::default()));
+        .modal_tx(true, |s: &mut H, tx| close(s, tx));
     // `<Dialog size="normal">` (`providers/connect/mcp-sign-in.tsx`).
     ui::fixed_modal("mcp-sign-in", p, DialogSize::Normal, win, card)
 }
@@ -547,7 +548,7 @@ fn build_card(x: &SignIn, p: &Pal, controls: Controls) -> El {
         let mut paste = col()
             .key("mcp-sign-in-form")
             .w_full()
-            .gap(20.0)
+            .gap(8.0)
             .child(col().w_full().gap(8.0).child(text(label).font(LABEL).color(p.text)).child(paste_controls.field));
         if let Some(e) = paste_controls.error {
             paste = paste.child(
@@ -557,21 +558,17 @@ fn build_card(x: &SignIn, p: &Pal, controls: Controls) -> El {
                     .font(TextStyle::new(12.0, 440.0).lh(16.0))
                     .color(p.danger)
                     .wrap()
-                    .w_full()
-                    .mt(-16.0),
+                    .w_full(),
             );
         }
         body = body.child(paste.child(row().child(paste_controls.submit_btn)));
     }
 
-    ui::overlay(p, col())
+    opencode_ui::widgets::dialog_card(p, opencode_ui::widgets::DialogKind::Form)
         .key("mcp-sign-in")
         .role("dialog")
         .label(title)
-        .radius(6.0)
-        .fill(p.layer1)
         .clip_soft(0.0)
-        .transition(Transition::none())
         .motion(Spring::NONE)
         // `dialog-content`: past the dialog's height its content scrolls, the bar hidden.
         .child(opencode_ui::scroller::scroller("mcp-sign-in-content").hidden(col().w_full().shrink().min_h(0.0), col().w_full().child(header).child(body)))

@@ -13,7 +13,7 @@ use rune::{El, Icon, Shape, TextStyle, Tween, Tx, canvas, col, el, icon, row, te
 use rune_knobs::{Group, Knob, Knobs};
 use serde_json::Value;
 use session_view::focus::FocusExt;
-use session_view::palette::{Elevate as _, Pal};
+use session_view::palette::Pal;
 use session_view::style::{INSTANT, UI};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -405,7 +405,7 @@ pub fn panel<H: TodosHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<El> 
     // own, and changes at once; only a finishing todo's fill springs, on its own curves.
     let viewport = col().transition(rune::Transition::none()).w_full().max_h(MAX_H).scroll_edge_fade(12.0).scroll_margin(PAD).motion(rune::Spring::NONE);
     let rows = session_view::scroller::scroller("todo-scroll").bar(session_view::scroller::Bar::MenuScroll).build::<H>(p, viewport, content.list);
-    Some(build_panel_frame(host.knobs(), p, content.width, content.label, rows).on_press(|_: &mut H| {}))
+    Some(build_panel_frame::<H>(host.knobs(), p, content.width, content.label, rows).on_press(|_: &mut H| {}))
 }
 
 struct PanelContent {
@@ -435,6 +435,8 @@ fn build_panel_content(host: &dyn TodosHost, p: &Pal, id: &str) -> Option<PanelC
         let fill = ticks.growing.get(&k);
         list = list.child(
             row().key(format!("todo-{k}")).transition(rune::Transition::none()).w_full().px(6.0).py(4.0).gap(8.0)
+                .radius(session_view::popover::LIST.row_radius)
+                .fill(session_view::popover::lit(p, t.status == Status::InProgress))
                 .child(el().h(ROW.line_height).center().transition(rune::Transition::none()).child(glyph(p, t.status, ticks.now, fill)))
                 .child(words(t, color, wrap, fill)),
         );
@@ -442,9 +444,9 @@ fn build_panel_content(host: &dyn TodosHost, p: &Pal, id: &str) -> Option<PanelC
     Some(PanelContent { list, width, label: label(&todos) })
 }
 
-fn build_panel_frame(knobs: &Knobs, p: &Pal, width: f32, label: String, rows: El) -> El {
-    col().key("todo-panel").role("dialog").label(label).above("todo-pill", 8.0).w(width).radius(10.0)
-        .fill(p.layer1).elevate(p.floating).clip_soft(0.0)
+fn build_panel_frame<H: TodosHost + 'static>(knobs: &Knobs, p: &Pal, width: f32, label: String, rows: El) -> El {
+    session_view::popover::surface::<H>(p, session_view::popover::LIST, "todo-panel", label)
+        .role("dialog").above("todo-pill", 8.0).w(width).clip_soft(0.0)
         .transition(session_view::popover::motion::transition(knobs, rune::Side::Top, rune::Align::Start))
         .child(rows)
 }
@@ -564,7 +566,7 @@ static CANCELLED: Icon = Icon {
     body: r#"<circle cx="8" cy="8" r="6.5" stroke="currentColor"/><path d="M3.5 12.5 12.5 3.5" stroke="currentColor"/>"#,
 };
 const PILL_TEXT_MAX: f32 = 260.0;
-const PAD: f32 = 4.0;
+const PAD: f32 = session_view::popover::LIST.inset;
 const MAX_H: f32 = 232.0;
 const WIDEST: f32 = 400.0;
 const TALLEST: f32 = 2000.0;

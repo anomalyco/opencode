@@ -2,8 +2,8 @@
 //! (`packages/app/src/shell/deep-links/{deep-links.tsx,prompt-preview.ts}`, `opencode#65803`, `#67170`).
 
 use opencode_i18n::t;
-use opencode_ui::palette::{Elevate as _, Pal, kit};
-use opencode_ui::widgets::{BODY, DialogSize, Fit, button, dialog_window, sized};
+use opencode_ui::palette::{Pal, kit};
+use opencode_ui::widgets::{BODY, DialogSize, Fit, button, dialog_window};
 use rune::{Cx, Direction, El, Key, KeyEvent, TextStyle, Tx, col, el, row, spacer, text};
 use rune_kit::ButtonVariant;
 
@@ -21,7 +21,7 @@ pub(crate) fn asking(s: &App) -> bool {
 
 /// Accepts the active deep-link confirmation attempt.
 pub(crate) fn accept(s: &mut App, attempt: u64, tx: &mut Tx) {
-    tx.instant();
+    tx.animated();
     let ready = ready_servers(s);
     let effects = s
         .services
@@ -36,7 +36,7 @@ pub(crate) fn accept(s: &mut App, attempt: u64, tx: &mut Tx) {
 
 /// Declines the active deep-link confirmation attempt.
 pub(crate) fn decline(s: &mut App, attempt: u64, tx: &mut Tx) {
-    tx.instant();
+    tx.animated();
     let effects = s.services.deep_links.step(DeepLinkEvent::Declined { attempt }, |_| false);
     let _ = run(s, effects, tx);
     if asking(s) {
@@ -122,13 +122,10 @@ pub(crate) fn dialog(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .py(2.0)
         .fill(p.text.alpha(0.08))
         .child(text(dir).font(FOLDER_CODE).color(p.text).dir(Direction::Ltr).wrap());
-    let card = col()
+    let card = opencode_ui::widgets::dialog_card(p, opencode_ui::widgets::DialogKind::Form)
         .key("deep-link-card")
         .role("dialog")
         .label(title.clone())
-        .radius(6.0)
-        .fill(p.layer1)
-        .elevate(p.overlay)
         .clip_soft(0.0)
         .modal_tx(true, move |s: &mut App, tx: &mut Tx| decline(s, attempt, tx))
         .child(
@@ -176,11 +173,7 @@ pub(crate) fn dialog(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 .child(text(t!("deepLink.open.warning")).font(BODY).color(p.muted).wrap().w_full()),
         )
         .child(row().key("deep-link-footer").w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel).child(open_btn));
-    let card = sized(card, DialogSize::Normal, Fit::Content, dialog_window(cx, *s.zoom));
-    vec![
-        el().key("deep-link-scrim").absolute(0.0, 0.0).w_full().h_full().fill(p.scrim),
-        el().key("deep-link-modal").absolute(0.0, 0.0).w_full().h_full().center().child(card).raise(),
-    ]
+    opencode_ui::widgets::sized_modal("deep-link", p, DialogSize::Normal, Fit::Content, dialog_window(cx, *s.zoom), card)
 }
 
 fn folder_name(dir: &str) -> String {

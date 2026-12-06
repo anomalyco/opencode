@@ -2,7 +2,7 @@
 //! after OpenAI connected through ChatGPT token sharing, a small card says the plan is in use.
 
 use opencode_i18n::t;
-use rune::{Align, Cx, El, Key, KeyEvent, Link, LinkPaint, Spring, TextStyle, Transition, Tx, col, icon, text};
+use rune::{Align, Cx, El, Key, KeyEvent, Link, LinkPaint, Spring, TextStyle, Tx, icon, text};
 #[allow(deprecated)]
 use rune_kit::{ButtonSize, ButtonVariant};
 use rune_theme_opencode::provider_icons;
@@ -31,8 +31,8 @@ pub fn close(host: &mut dyn ConnectHost, tx: &mut Tx) {
     if !host.connect().is_welcome_open() {
         return;
     }
-    tx.instant();
     crate::apply_modal(host, ModalEvent::CloseWelcome, tx);
+    tx.animated();
 }
 
 /// Esc and Enter close it, Enter as the focused Got it does.
@@ -69,7 +69,7 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
         .key("chatgpt-welcome-confirm")
         .w_full()
         .mt(32.0);
-    let card = build_card(p, confirm).modal(true, |s: &mut H| close(s, &mut Tx::default()));
+    let card = build_card(p, confirm).modal_tx(true, |s: &mut H, tx| close(s, tx));
     // `<Dialog fit>` (`providers/connect/chatgpt-welcome.tsx`).
     ui::sized_modal("chatgpt-welcome", p, DialogSize::Normal, Fit::Content, win, card)
 }
@@ -81,20 +81,17 @@ fn build_card(p: &Pal, confirm: El) -> El {
         .font(BODY)
         .color(p.muted)
         .link(Link::new(0..words.len(), USAGE_URL).role("link").label(words).hover(LinkPaint::new().color(p.text)))
-        // An `ExternalLink` with no cursor of its own: `a { cursor: default }` (`packages/ui/src/styles/base.css:84`).
-        .cursor(rune::Cursor::Default)
+        // External usage links expose a pointer (deliberate difference from base.css).
+        .cursor(rune::Cursor::Pointer)
         .mt(4.0);
-    ui::overlay(p, col())
+    opencode_ui::widgets::dialog_card(p, opencode_ui::widgets::DialogKind::Form)
         .key("chatgpt-welcome")
         .role("dialog")
         .label_static(t!("provider.connect.chatgptWelcome.title"))
-        .radius(12.0)
-        .fill(p.layer1)
         .items_center()
         .px(32.0)
         .pt(36.0)
         .pb(32.0)
-        .transition(Transition::none())
         .motion(Spring::NONE)
         .children(provider_icons::named("openai").map(|m| icon(m, 48.0).color(p.icon)))
         .child(text(t!("provider.connect.chatgptWelcome.title")).font(TITLE).color(p.text).wrap().align(Align::Center).max_w(270.0).mt(24.0))

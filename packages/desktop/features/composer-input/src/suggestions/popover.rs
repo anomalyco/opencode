@@ -1,10 +1,9 @@
 //! Shared composer suggestion popover chrome built over `session_view` (`composer_fill`,
 //! `search_field`, `scroller`) for the `/` commands list and Shift+↑ history list.
 
-use rune::{Color, Cx, El, KeyEvent, TextEdit, TextStyle, Transition, Tx, col, row, text};
+use rune::{Cx, El, KeyEvent, TextEdit, TextStyle, Transition, Tx, col, row, text};
 use serde_json::Value;
-use session_view::composer::composer_fill;
-use session_view::palette::{Elevate as _, Pal};
+use session_view::palette::Pal;
 use session_view::popover::search_field;
 use session_view::scroller::scroller;
 use session_view::style::UI;
@@ -18,7 +17,7 @@ const WORDS: TextStyle = TextStyle::new(13.0, 440.0).lh(24.0);
 /// Desktop's composer suggestions (`composer/editor/editor.tsx:72-82`): 28 pt rows in 6 pt of
 /// padding, at most 320 pt tall less some of the timeline kept in view.
 const ROW_H: f32 = 28.0;
-const PAD: f32 = 6.0;
+const PAD: f32 = opencode_ui::popover::LIST.inset;
 const MAX_H: f32 = 320.0;
 /// How much of the next row shows under the last whole one.
 const PEEK: f32 = 18.0;
@@ -155,13 +154,13 @@ fn build_row_shell(p: &Pal, r: PopoverRow, is_active: bool) -> El {
         .px(8.0)
         .gap(8.0)
         .center_y()
-        .radius(6.0)
-        .fill(if is_active { p.hover } else { Color::TRANSPARENT })
+        .radius(opencode_ui::popover::LIST.row_radius)
+        .fill(opencode_ui::popover::lit(p, is_active))
         .child(words)
         .children(trail)
 }
 
-fn build_popup_frame(p: &Pal, spec: PopoverSpec, row_els: Vec<El>) -> El {
+fn build_popup_frame<H: SuggestionsHost + 'static>(p: &Pal, spec: PopoverSpec, row_els: Vec<El>) -> El {
     let empty = row_els.is_empty();
     let count = row_els.len();
     let searching = spec.search.is_some();
@@ -176,18 +175,12 @@ fn build_popup_frame(p: &Pal, spec: PopoverSpec, row_els: Vec<El>) -> El {
         let h = (search + count as f32 * ROW_H + 2.0 * PAD).min(max_height(spec.boundary.unwrap_or(2.0 * MAX_H), searching, false));
         scroller(scroll).hidden(col().w_full().h(h).scroll_margin(PAD), list)
     };
-    // `rounded-xl bg-v2-background-bg-base p-1.5 shadow-[var(--v2-elevation-raised)]`, raised to
-    // `--v2-background-bg-layer-01` in dark mode (`editor.css:84-92`): 10 pt corners and the
-    // raised ring and drops, no border of its own.
-    col()
-        .elevate(p.raised)
-        .key(spec.key)
+    // Composer lists share the search-list frame and floating elevation.
+    opencode_ui::popover::surface::<H>(p, opencode_ui::popover::LIST, spec.key, spec.label)
         .role("listbox")
         .label(spec.label)
         .above("composer", 8.0)
         .w(spec.width)
-        .radius(10.0)
-        .fill(composer_fill(p))
         .clip_soft(0.0)
         .transition(Transition::none())
         // A press anywhere on it leaves the composer focused: a blur would close the popover
@@ -215,5 +208,5 @@ pub fn popup<H: SuggestionsHost + 'static>(p: &Pal, spec: PopoverSpec, rows: Vec
                 .on_press_tx(move |s: &mut H, tx: &mut Tx| on_popup_pick(s, &id_press, tx))
         })
         .collect();
-    build_popup_frame(p, spec, row_els).on_press(|_: &mut H| {})
+    build_popup_frame::<H>(p, spec, row_els).on_press(|_: &mut H| {})
 }
