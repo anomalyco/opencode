@@ -15,26 +15,18 @@ import { Provider } from "../provider.js"
 import { Command } from "../command.js"
 import { Config } from "../config.js"
 import { Credential } from "../credential.js"
-import { llmClient } from "../effect/app-node-platform.js"
+import { aiClient } from "../effect/app-node-platform.js"
 import { ConfigAgentPlugin } from "../config/plugin/agent.js"
 import { ConfigCommandPlugin } from "../config/plugin/command.js"
-import { ConfigCompactionPlugin } from "../config/plugin/compaction.js"
 import { ConfigFormatterPlugin } from "../config/plugin/formatter.js"
-import { ConfigImagePlugin } from "../config/plugin/image.js"
 import { ConfigInstructionPlugin } from "../config/plugin/instruction.js"
-import { ConfigLocationWatcherPlugin } from "../config/plugin/location-watcher.js"
 import { ConfigMcpPlugin } from "../config/plugin/mcp.js"
+import { ConfigObservers } from "../config/plugin/observers.js"
 import { ConfigProviderPlugin } from "../config/plugin/provider.js"
 import { ConfigPolicyPlugin } from "../config/plugin/policy.js"
 import { ConfigReferencePlugin } from "../config/plugin/reference.js"
-import { ConfigShellPlugin } from "../config/plugin/shell.js"
 import { ConfigSessionSearchPlugin } from "../config/plugin/session-search.js"
-import { ConfigSnapshotPlugin } from "../config/plugin/snapshot.js"
 import { ConfigSkillPlugin } from "../config/plugin/skill.js"
-import { ConfigCompatibilityPlugin } from "../config/plugin/compatibility.js"
-import { ConfigToolOutputPlugin } from "../config/plugin/tool-output.js"
-import { ConfigWebSearchPlugin } from "../config/plugin/websearch.js"
-import { ConfigWorktreePlugin } from "../config/plugin/worktree.js"
 import { VideoGeneration } from "../video-generation.js"
 import { Worktree } from "../worktree.js"
 import { WorktreeStrategies } from "../worktree/strategies.js"
@@ -65,6 +57,7 @@ import { Permission } from "../permission.js"
 import { Reference } from "../reference.js"
 import { WebSearch } from "../websearch.js"
 import { Ripgrep } from "../ripgrep.js"
+import { RipgrepBinary } from "../ripgrep/binary.js"
 import { Automation } from "../automation.js"
 import { Session } from "../session.js"
 import { SessionCompaction } from "../session/compaction.js"
@@ -95,6 +88,7 @@ import { ReadTool } from "../tool/plugin/read.js"
 import { ArtifactTools } from "../tool/plugin/artifact.js"
 import { AutomationTools } from "../tool/plugin/automation.js"
 import { SessionInterruptTool } from "../tool/plugin/session-interrupt.js"
+import { CancelTool } from "../tool/plugin/cancel.js"
 import { SessionSearchTools } from "../tool/plugin/session-search.js"
 import { ShellTool } from "../tool/plugin/shell.js"
 import { SkillTool } from "../tool/plugin/skill.js"
@@ -167,7 +161,7 @@ const nodes = [
   Integration.node,
   Job.node,
   KV.node,
-  llmClient,
+  aiClient,
   Location.node,
   Machines.node,
   ModelsDev.node,
@@ -178,6 +172,7 @@ const nodes = [
   Reference.node,
   WebSearch.node,
   Ripgrep.node,
+  RipgrepBinary.node,
   Automation.node,
   Session.node,
   SessionCompaction.node,
@@ -209,7 +204,7 @@ export type InternalPlugin = Plugin<Requirements | Scope.Scope>
 
 const pre = [
   ToolInputRepairPlugin.Plugin,
-  ConfigWorktreePlugin.Plugin,
+  ConfigObservers.worktree,
   ConfigMcpPlugin.Plugin,
   McpCodeModeDefaultsPlugin.Plugin,
   WellKnownPlugin.Plugin,
@@ -241,6 +236,7 @@ const pre = [
   ReadTool.Plugin,
   ArtifactTools.Plugin,
   AutomationTools.Plugin,
+  CancelTool.Plugin,
   CdTool.Plugin,
   MachineTools.Plugin,
   SessionInterruptTool.Plugin,
@@ -262,21 +258,21 @@ const post = [
   ConfigAgentPlugin.Plugin,
   BrowserPlugin,
   ConfigCommandPlugin.Plugin,
-  ConfigCompactionPlugin.Plugin,
+  ConfigObservers.compaction,
   ConfigFormatterPlugin.Plugin,
-  ConfigImagePlugin.Plugin,
-  ConfigLocationWatcherPlugin.Plugin,
-  ConfigShellPlugin.Plugin,
+  ConfigObservers.image,
+  ConfigObservers.locationWatcher,
+  ConfigObservers.shell,
   ConfigSessionSearchPlugin.Plugin,
-  ConfigSnapshotPlugin.Plugin,
-  ConfigToolOutputPlugin.Plugin,
-  ConfigCompatibilityPlugin.Plugin,
+  ConfigObservers.snapshot,
+  ConfigObservers.toolOutput,
+  ConfigSkillPlugin.CompatibilityPlugin,
   ConfigSkillPlugin.Plugin,
   McpSkillPlugin.Plugin,
   ConfigProviderPlugin.Plugin,
   // Run the dynamic npm SDK loader after SDK, instance, and external plugins register their `sdk` hooks.
   DynamicProviderPlugin,
-  ConfigWebSearchPlugin.Plugin,
+  ConfigObservers.websearch,
   ConfigPolicyPlugin.Plugin,
 ] as const satisfies readonly InternalPlugin[]
 

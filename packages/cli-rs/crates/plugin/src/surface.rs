@@ -276,7 +276,9 @@ pub(crate) struct Surface {
     fail: Fail,
     /// The slot it renders in; empty for a route.
     path: String,
-    slot_input: SlotInput,
+    slot_input: RefCell<SlotInput>,
+    /// The slot it renders into, if it is a slot's, which the slots its view nests mount inside.
+    within: Option<crate::WeakSlot>,
     palette: bool,
     pub(crate) id: v2::MountId,
     /// The plugin's `layout` and scroll handler, what `layout` is told about, and what the behaviors hold.
@@ -299,7 +301,6 @@ pub(crate) struct Surface {
     /// the solve that gave it ([`behave`]): the first frame after a resize shows the view of the new size.
     sized: Cell<bool>,
     pub(crate) state: RefCell<State>,
-    live: RefCell<Option<Rc<slot::Live>>>,
     watch: RefCell<Option<Disposer>>,
     /// The host's [`Host::local_revision`] when the view last ran.
     revision: Cell<Option<u64>>,
@@ -393,8 +394,8 @@ fn count_pictures(plugin: &Rc<str>, by: isize) {
 pub(crate) trait Shows {
     fn pictures(&self) -> &Pictures;
     fn host_time(&self) -> &HostTime;
-    /// Shows `image` in every image node of `key`'s source.
-    fn show(&self, key: ImageKey, image: &opentui::native::Image);
+    /// Shows `image`, or nothing, in every image node of `key`'s source, in place of the picture it kept meanwhile.
+    fn show(&self, key: ImageKey, image: Option<&opentui::native::Image>);
 }
 
 /// The pictures a mount holds: each image source's, admitted and decoded once however many nodes show it, and the
@@ -463,7 +464,7 @@ impl Pictures {
             return Picture::Over;
         }
         let job = JOB.with(|job| job.replace(job.get() + 1));
-        self.put(key, (Picture::Pending, Charge::Job(job)));
+        self.put(key, (Picture::Decoding(width, height), Charge::Job(job)));
         crate::reconcile::count_decoded();
         let reserved = crate::image::Reservation::new(self.plugin.clone(), decoded);
         crate::image::submit(
@@ -478,7 +479,7 @@ impl Pictures {
                 }
             },
         );
-        Picture::Pending
+        Picture::Decoding(width, height)
     }
 
     /// The sources admitted since the last time this was asked: a refused adoption gives them back.
@@ -559,10 +560,13 @@ fn decoded_into(
     let Some(image) = image else {
         log::warn!("an image node's bytes do not decode");
         pictures.put(key, (Picture::Pending, Charge::Held(0)));
+        // A node that kept its previous picture while this one decoded shows nothing now.
+        mount.show(key, None);
+        app.request_redraw();
         return;
     };
     pictures.put(key, (Picture::Ready(image.clone()), Charge::Held(reserved.take())));
-    mount.show(key, &image);
+    mount.show(key, Some(&image));
     app.request_redraw();
 }
 
@@ -610,7 +614,7 @@ impl Surface {
         plugin: Rc<str>,
         surface: &Place,
         (key, path): (&str, &str),
-        slot_input: &SlotInput,
+        (slot_input, within): (&SlotInput, Option<crate::WeakSlot>),
         alive: Rc<()>,
         viewer: Rc<dyn Viewer>,
         fail: Fail,
@@ -639,7 +643,8 @@ impl Surface {
             drawer: std::cell::OnceCell::new(),
             fail,
             path: path.to_owned(),
-            slot_input: slot_input.clone(),
+            slot_input: RefCell::new(slot_input.clone()),
+            within,
             palette: surface.palette,
             id,
             alive,
@@ -650,7 +655,6 @@ impl Surface {
             resized: Cell::new(0),
             sized: Cell::new(false),
             state: RefCell::default(),
-            live: RefCell::new(None),
             watch: RefCell::new(None),
             revision: Cell::new(host.local_revision()),
             viewed: RefCell::default(),
@@ -892,14 +896,10 @@ impl Surface {
 
     /// [`abi::interact::Event::Mount`] for this mount, with a slot surface's input.
     fn mount_event(&self, mounted: bool) -> abi::interact::Event {
-        let slot = (!self.path.is_empty()).then(|| abi::SlotInput {
-            session_id: self.slot_input.session_id.clone(),
-            prompt: self
-                .slot_input
-                .prompt
-                .as_ref()
-                .map(|prompt| abi::PromptInput { shell: prompt.shell, show_details: prompt.show_details }),
-            ..abi::SlotInput::default()
+        let slot = (!self.path.is_empty()).then(|| {
+            let mut slot = abi::SlotInput::default();
+            crate::node::take_input(&mut slot, &self.slot_input.borrow());
+            slot
         });
         abi::interact::Event::Mount { mount: self.id.clone(), mounted, slot }
     }
@@ -1006,12 +1006,7 @@ impl Surface {
         input.changed.local |= local;
         if !self.path.is_empty() {
             let slot = input.slot.get_or_insert_with(abi::SlotInput::default);
-            slot.session_id.clone_from(&self.slot_input.session_id);
-            slot.prompt = self
-                .slot_input
-                .prompt
-                .as_ref()
-                .map(|prompt| abi::PromptInput { shell: prompt.shell, show_details: prompt.show_details });
+            crate::node::take_input(slot, &self.slot_input.borrow());
             (slot.width, slot.height) = (width, height);
         }
         let owner = self.holder().unwrap_or_else(|| Owner::activation(&self.input.plugin, self.owner.clone()));
@@ -1144,15 +1139,10 @@ impl Surface {
         }
         limits::recharge(&self.plugin, limits::Kind::Content, 0, admitted);
         self.measures.retain(|handle| content.contains_key(handle));
-        let slots_changed = tree.slots_changed();
         drop(state);
         self.repaint(restyled);
         if let (Some(owner), Some(focused)) = (self.holder(), focused) {
             owner.restore_focus(host, focused.node.as_deref());
-        }
-        let live = self.live.borrow().clone();
-        if let (true, Some(live)) = (slots_changed, live) {
-            crate::settle(host, &live);
         }
         host.app().request_redraw();
         Ok(())
@@ -1179,16 +1169,15 @@ impl Surface {
     ) -> R {
         let owner = self.owner.clone();
         let act: Act = Rc::new(move |action| crate::node::act(&owner, action));
-        let slot = |parent: &View, path: &str| {
-            if self.path.is_empty() || !slot::PATHS.contains(&path) || !slot::contains(&self.path, path) {
-                log::warn!("surface {} cannot show slot {path}: it is not a slot inside its own", self.id.surface);
-                return None;
+        let slot = |path: &str| {
+            let within = self.within.as_ref().filter(|_| slot::PATHS.contains(&path));
+            match within.map(|within| within.mount(path, self.slot_input.borrow().clone())) {
+                Some(Ok(mounted)) => Some(crate::SlotMount(mounted)),
+                _ => {
+                    log::warn!("surface {} cannot show slot {path}: it is not a slot inside its own", self.id.surface);
+                    None
+                }
             }
-            let mounted = host.slot(parent, path, &self.slot_input)?;
-            if let Some(live) = mounted.live() {
-                *self.live.borrow_mut() = Some(live.clone());
-            }
-            Some(mounted)
         };
         let held = |handle: &ContentRef| content.get(handle).or_else(|| staged.given.get(handle));
         let source = |source: &Source| match source {
@@ -1381,10 +1370,10 @@ impl Shows for Surface {
         &self.host_time
     }
 
-    fn show(&self, key: ImageKey, image: &opentui::native::Image) {
-        self.state.borrow().tree.each_image(&mut |source, view| {
+    fn show(&self, key: ImageKey, image: Option<&opentui::native::Image>) {
+        self.state.borrow().tree.each_image(&mut |source, node| {
             if ImageKey::of(source) == Some(key) {
-                view.image(Some(image.clone()));
+                node.set(image.cloned());
             }
         });
     }
@@ -1393,6 +1382,14 @@ impl Shows for Surface {
 impl Claimed for Rc<Surface> {
     fn root(&self) -> View {
         self.root.clone()
+    }
+
+    /// It views again with the slot's new input, and keeps its mount.
+    fn set_input(&self, input: &SlotInput) -> bool {
+        let Some(host) = self.owner.upgrade() else { return false };
+        *self.slot_input.borrow_mut() = input.clone();
+        self.sync(&*host, &abi::Changed::everything());
+        true
     }
 
     fn sync(&self, host: &dyn Host, changed: &abi::Changed) {
@@ -1495,7 +1492,7 @@ pub fn within_bounds(bytes: &[u8]) -> bool {
 pub fn decoded_size(app: &App, bytes: &[u8]) -> Option<(u32, u32)> {
     match decode(app, bytes) {
         Picture::Ready(image) => image.info().ok().map(|info| (info.width, info.height)),
-        Picture::Pending | Picture::Over => None,
+        Picture::Decoding(..) | Picture::Pending | Picture::Over => None,
     }
 }
 

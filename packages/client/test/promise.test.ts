@@ -76,7 +76,7 @@ test("exposes every standard HTTP API group", () => {
     "config",
   ])
   expect(Object.keys(client.experimental.job)).toEqual(["list", "cancel"])
-  expect(Object.keys(client.experimental.machine)).toEqual(["list", "add", "remove"])
+  expect(Object.keys(client.experimental.machine)).toEqual(["list", "add", "remove", "update", "file"])
   expect(Object.keys(client.experimental.session)).toEqual([
     "stats",
     "import",
@@ -93,7 +93,7 @@ test("exposes every standard HTTP API group", () => {
   expect(Object.keys(client.experimental.file)).toEqual(["write", "watch", "unwatch"])
   expect(Object.keys(client.experimental.media)).toEqual(["get"])
   expect(Object.keys(client.experimental.browser)).toEqual(["tunnel"])
-  expect(Object.keys(client.experimental.automation)).toEqual(["create", "list", "get", "pause", "resume", "delete"])
+  expect(Object.keys(client.experimental.automation)).toEqual(["create", "list", "get", "pause", "resume", "run", "delete"])
   expect(client.experimental.persistentPty.read).toBeFunction()
 })
 
@@ -1002,6 +1002,36 @@ test("native pre-aborted event signals do not open a transport", async () => {
   })
   expect((await client.event.subscribe({ signal: AbortSignal.abort() })[Symbol.asyncIterator]().next()).done).toBe(true)
   expect(requests).toBe(0)
+})
+
+test("rpc event subscriptions do not queue unrelated events", async () => {
+  const stream = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+  const client = OpenCode.make({
+    baseUrl: "http://localhost:3000",
+    fetch: async () =>
+      new Response(new ReadableStream<Uint8Array>({ start: (controller) => stream.resolve(controller) }), {
+        headers: { "content-type": "text/event-stream" },
+      }),
+  })
+  const send = (controller: ReadableStreamDefaultController<Uint8Array>, event: unknown) =>
+    controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`))
+  const tick = (value: number) => ({ id: `evt_${value}`, created: value, type: "rpc.example.tick", data: { value } })
+  const rpc = client.rpc({ id: "example", methods: {}, events: { tick: { schema: { type: "object" } } } })
+  const events = rpc.events.subscribe("tick")[Symbol.asyncIterator]()
+  const control = client.event.subscribe({ types: ["rpc.example.tick"] })[Symbol.asyncIterator]()
+  const first = events.next()
+  const controlled = control.next()
+  const controller = await stream.promise
+  send(controller, tick(1))
+  expect((await first).value).toEqual(tick(1))
+  expect((await controlled).value).toEqual(tick(1))
+  for (let index = 0; index < 4_097; index++)
+    send(controller, { id: `evt_other_${index}`, created: index, type: "session.updated", data: {} })
+  send(controller, tick(2))
+  expect((await control.next()).value).toEqual(tick(2))
+  expect((await events.next()).value).toEqual(tick(2))
+  await events.return?.()
+  await control.return?.()
 })
 
 test("event.subscribe accepts a fragmented SSE event below the size limit", async () => {

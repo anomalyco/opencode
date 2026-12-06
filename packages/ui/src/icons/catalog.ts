@@ -246,10 +246,6 @@ const icons = {
     viewBox: "0 0 20 20",
     body: `<path d="M2.91732 12.0827L17.084 12.0827L17.084 17.0827H2.91732L2.91732 12.0827Z" fill="currentColor"/><path d="M2.91732 2.91602L17.084 2.91602M2.91732 2.91602L2.91732 17.0827M17.084 2.91602L17.084 17.0827M17.084 17.0827L2.91732 17.0827M2.91732 12.0827L17.084 12.0827" stroke="currentColor" stroke-linecap="square"/>`,
   },
-  "dot-grid": {
-    viewBox: "0 0 20 20",
-    body: `<path d="M2.08398 9.16602H3.75065V10.8327H2.08398V9.16602Z" fill="currentColor"/><path d="M10.834 9.16602H9.16732V10.8327H10.834V9.16602Z" fill="currentColor"/><path d="M16.2507 9.16602H17.9173V10.8327H16.2507V9.16602Z" fill="currentColor"/><path d="M2.08398 9.16602H3.75065V10.8327H2.08398V9.16602Z" stroke="currentColor"/><path d="M10.834 9.16602H9.16732V10.8327H10.834V9.16602Z" stroke="currentColor"/><path d="M16.2507 9.16602H17.9173V10.8327H16.2507V9.16602Z" stroke="currentColor"/>`,
-  },
   "circle-check": {
     viewBox: "0 0 16 16",
     body: `<path d="M5 8L7.5 11L11 5.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/><path d="M14.5 8C14.5 11.5899 11.5899 14.5 8 14.5C4.41015 14.5 1.5 11.5899 1.5 8C1.5 4.41015 4.41015 1.5 8 1.5C11.5899 1.5 14.5 4.41015 14.5 8Z" stroke="currentColor"/>`,
@@ -275,8 +271,8 @@ const icons = {
     body: `<path d="M10.0013 12.0846L10.0013 3.33464M13.7513 6.66797L10.0013 2.91797L6.2513 6.66797M17.0846 10.418V17.0846H2.91797V10.418" stroke="currentColor" stroke-linecap="square"/>`,
   },
   shield: {
-    viewBox: "0 0 20 20",
-    body: `<path d="M7.49935 9.3737L9.16602 11.0404L12.4994 7.70703M9.99935 2.08203L17.0827 4.3737V9.92565C17.0827 14.0694 13.3327 16.2487 9.99935 18.047C6.66602 16.2487 2.91602 14.0694 2.91602 9.92565V4.3737L9.99935 2.08203Z" stroke="currentColor" stroke-linecap="square"/>`,
+    viewBox: "0 0 16 16",
+    body: `<path d="M7.99981 1.5L2.5 4.5C2.5 9.5 4.49962 13.5 7.99981 13.5C11.5 13.5 13.5 9.5 13.5002 4.5L7.99981 1.5Z" stroke-linecap="round" stroke="currentColor"/><path d="M5.5 7.5L7.5 10L10.5 5.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>`,
   },
   download: {
     viewBox: "0 0 16 16",
@@ -386,6 +382,62 @@ const icons = {
     viewBox: "0 0 16 16",
     body: `<path d="M14.5 8C14.5 11.5899 11.5899 14.5 8 14.5C4.41015 14.5 1.5 11.5899 1.5 8C1.5 4.41015 4.41015 1.5 8 1.5C11.5899 1.5 14.5 4.41015 14.5 8Z" stroke="currentColor"/><path d="M8 4.5V8L10.5 9.75" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>`,
   },
+  calendar: {
+    viewBox: "0 0 16 16",
+    body: `<path d="M14.5 6.5V3.5H11.5M14.5 6.5V14.5H1.5V6.5M14.5 6.5H1.5M1.5 6.5V3.5H4.5M4.5 3.5V1.5M4.5 3.5H11.5M4.5 3.5V4.5M11.5 3.5V1.5M11.5 3.5V4.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>`,
+  },
+  "credit-card": {
+    viewBox: "0 0 16 16",
+    body: `<path d="M1.5 6.5V12.5H14.5V6.5M1.5 6.5V3.5H14.5V6.5M1.5 6.5H14.5M11 10.5H12.5M3.5 10.5H7" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>`,
+  },
+  key: {
+    viewBox: "0 0 16 16",
+    body: `<path d="M14.1465 1.14661C14.3418 0.951511 14.6593 0.951401 14.8545 1.14661C15.0491 1.34178 15.0492 1.65853 14.8545 1.85364L13.208 3.50012L15.3545 5.64661C15.5491 5.84178 15.5492 6.15853 15.3545 6.35364C15.1593 6.54879 14.8418 6.54858 14.6465 6.35364L12.5 4.20716L11.208 5.50012L13.3545 7.64661C13.5491 7.84178 13.5492 8.15853 13.3545 8.35364C13.1593 8.54879 12.8418 8.54858 12.6465 8.35364L10.5 6.20716L7.30371 9.40344C7.74133 9.98774 8 10.7139 8 11.5001C7.99991 13.433 6.43294 15.0001 4.5 15.0001C2.56706 15.0001 1.00009 13.433 1 11.5001C1 9.56713 2.567 8.00012 4.5 8.00012C5.28598 8.00012 6.01148 8.259 6.5957 8.69641L14.1465 1.14661ZM4.5 9.00012C3.11929 9.00012 2 10.1194 2 11.5001C2.00009 12.8808 3.11934 14.0001 4.5 14.0001C5.88066 14.0001 6.99991 12.8808 7 11.5001C7 10.1194 5.88071 9.00012 4.5 9.00012Z" fill-rule="evenodd" clip-rule="evenodd" fill="currentColor"/>`,
+  },
+  "shield-lock": {
+    viewBox: "0 0 16 16",
+    body: `<path d="M11.7156 2.95801C11.9644 3.07707 12.0697 3.37501 11.951 3.62402C11.8321 3.87324 11.5332 3.97929 11.284 3.86035L7.52619 2.06641L2.99201 4.78711C2.97389 6.40429 3.49416 8.55016 4.44611 10.2568C4.58044 10.498 4.49384 10.802 4.25275 10.9365C4.01163 11.0708 3.70753 10.9842 3.57306 10.7432C2.48549 8.79321 1.90856 6.31929 2.0008 4.47461L2.01349 4.20898L7.24299 1.07129L7.47248 0.932617L11.7156 2.95801Z" fill="currentColor"/><path d="M14.5 9C14.7761 9 15 9.22386 15 9.5V14.5C15 14.7761 14.7761 15 14.5 15H6.5C6.22386 15 6 14.7761 6 14.5V9.5C6 9.22386 6.22386 9 6.5 9H14.5ZM7 14H14V10H7V14Z" fill="currentColor"/><path d="M12 9.5V7.5C12 6.67157 11.3284 6 10.5 6C9.67158 6 9 6.67157 9 7.5V9.5C9 9.77614 8.77615 10 8.5 10C8.22386 10 8 9.77614 8 9.5V7.5C8 6.11929 9.11929 5 10.5 5C11.8807 5 13 6.11929 13 7.5V9.5C13 9.77614 12.7761 10 12.5 10C12.2239 10 12 9.77614 12 9.5Z" fill="currentColor"/><path d="M10 11.5C10 11.2239 10.2239 11 10.5 11C10.7761 11 11 11.2239 11 11.5V12.5C11 12.7761 10.7761 13 10.5 13C10.2239 13 10 12.7761 10 12.5V11.5Z" fill="currentColor"/>`,
+  },
+  invoice: {
+    viewBox: "0 0 16 16",
+    body: `<path d="M5.5 4.5H7.5M10.5 4.5H9.5M5.5 7.5H8.5M7.5 11.5L2.5 14.5V1.5H13.5V3.5V5.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/><path d="M14.5 9.5H12.5M12.5 9.5H10.5V11.5H14.5V13.5H12.5M12.5 9.5V8M12.5 13.5H10.5M12.5 13.5V15" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>`,
+  },
+  paperclip: {
+    viewBox: "0 0 16 16",
+    body: `<path d="M13.5 7.5L7.20711 13.7929C6.81658 14.1834 6.18342 14.1834 5.79289 13.7929L2.70711 10.7071C2.31658 10.3166 2.31658 9.68342 2.70711 9.29289L9.79289 2.20711C10.1834 1.81658 10.8166 1.81658 11.2071 2.20711L12.7929 3.79289C13.1834 4.18342 13.1834 4.81658 12.7929 5.20711L6.5 11.5L5 10L10.5 4.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>`,
+  },
+  sort: {
+    viewBox: "0 0 16 16",
+    body: `<path d="M4.5 2.5V13.5M7.5 10.5L4.5 13.5L1.5 10.5M10.5 3.5H7.5M7.5 6H12.5M7.5 8.5H14.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>`,
+  },
+  "file-ban": {
+    viewBox: "0 0 16 16",
+    body: `<circle cx="11.5" cy="11.5" r="3" stroke="currentColor"/><path d="M9.5 13.5L13.5 9.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/><path d="M12.5 6.5L8.57322 2.57322C8.52634 2.52634 8.46275 2.5 8.39645 2.5H3.75C3.61193 2.5 3.5 2.61193 3.5 2.75V13.25C3.5 13.3881 3.61193 13.5 3.75 13.5H6.5" stroke-linecap="round" stroke="currentColor"/>`,
+  },
+  repeat: {
+    viewBox: "0 0 16 16",
+    body: `<path d="M3.5 11.5H13.5C14.0523 11.5 14.5 11.0523 14.5 10.5V6.5M6 14L3.5 11.5L6 9M12.5 4.5L2.5 4.5C1.94771 4.5 1.5 4.94771 1.5 5.5V9.5M10 2L12.5 4.5L10 7" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>`,
+  },
+  funnel: {
+    viewBox: "0 0 16 16",
+    body: `<path d="M2.5 1.5L2.5 4.5L6.5 8.5V12.5L9.5 14.5V8.5L13.5 4.5V1.5H2.5Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>`,
+  },
+  "speed-test": {
+    viewBox: "0 0 16 16",
+    body: `<circle cx="8" cy="10" r="1.75" fill="currentColor"/><path d="M8 10L11.4139 4.63525" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/><path d="M1.57645 11C1.52611 10.674 1.5 10.3401 1.5 10C1.5 6.41015 4.41015 3.5 8 3.5C11.5899 3.5 14.5 6.41015 14.5 10C14.5 10.3401 14.4739 10.674 14.4236 11" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>`,
+  },
+  "info-filled": {
+    viewBox: "0 0 16 16",
+    body: `<path d="M13 13H3V3H13V13ZM6.5 7V8H7.73047V11.5293H9V7H6.5ZM7.5 4.33789V5.62402H9V4.33789H7.5Z" fill-rule="evenodd" clip-rule="evenodd" fill="currentColor"/>`,
+  },
+  privacy: {
+    viewBox: "0 0 16 16",
+    body: `<path d="M11.4102 1.00778C11.5191 0.987904 11.6326 1.00512 11.7324 1.05758C11.8658 1.12773 11.9607 1.25456 11.9902 1.40231L12.9102 5.99997H14.5C14.7761 5.99997 15 6.22382 15 6.49997C15 6.77611 14.7761 6.99997 14.5 6.99997H1.5C1.22386 6.99997 1 6.77611 1 6.49997C1 6.22382 1.22386 5.99997 1.5 5.99997H3.08984L4.00977 1.40231L4.04395 1.29586C4.08927 1.19461 4.16753 1.11021 4.26758 1.05758C4.40089 0.987545 4.55885 0.980682 4.69727 1.04001L8 2.45504L11.3027 1.04001L11.4102 1.00778ZM8.19727 3.45993C8.07149 3.51383 7.92851 3.51383 7.80273 3.45993L4.86914 2.20211L4.10938 5.99997H11.8906L11.1299 2.20211L8.19727 3.45993Z" fill="currentColor"/><path d="M6 11.5C6 10.6715 5.32843 9.99997 4.5 9.99997C3.67157 9.99997 3 10.6715 3 11.5C3 12.3284 3.67157 13 4.5 13V14C3.11929 14 2 12.8807 2 11.5C2 10.1193 3.11929 8.99997 4.5 8.99997C5.88071 8.99997 7 10.1193 7 11.5C7 12.8807 5.88071 14 4.5 14V13C5.32843 13 6 12.3284 6 11.5Z" fill="currentColor"/><path d="M13 11.5C13 10.6715 12.3284 9.99997 11.5 9.99997C10.6716 9.99997 10 10.6715 10 11.5C10 12.3284 10.6716 13 11.5 13V14C10.1193 14 9 12.8807 9 11.5C9 10.1193 10.1193 8.99997 11.5 8.99997C12.8807 8.99997 14 10.1193 14 11.5C14 12.8807 12.8807 14 11.5 14V13C12.3284 13 13 12.3284 13 11.5Z" fill="currentColor"/><path d="M5.9873 9.44723C7.25418 8.8138 8.74582 8.8138 10.0127 9.44723L10.2236 9.5527C10.4706 9.6762 10.5708 9.97661 10.4473 10.2236C10.3238 10.4706 10.0234 10.5707 9.77637 10.4472L9.56543 10.3418C8.58008 9.84909 7.41992 9.84909 6.43457 10.3418L6.22363 10.4472C5.97664 10.5707 5.67623 10.4706 5.55273 10.2236C5.42924 9.97661 5.52938 9.6762 5.77637 9.5527L5.9873 9.44723Z" fill="currentColor"/>`,
+  },
+  handle: {
+    viewBox: "0 0 16 16",
+    body: `<circle cx="6" cy="4" r="1" fill="currentColor"/><circle cx="6" cy="8" r="1" fill="currentColor"/><circle cx="6" cy="12" r="1" fill="currentColor"/><circle cx="10" cy="4" r="1" fill="currentColor"/><circle cx="10" cy="8" r="1" fill="currentColor"/><circle cx="10" cy="12" r="1" fill="currentColor"/>`,
+  },
   globe: {
     viewBox: "0 0 16 16",
     body: `<path d="M14.5 8C14.5 11.5899 11.5899 14.5 8 14.5C4.41015 14.5 1.5 11.5899 1.5 8C1.5 4.41015 4.41015 1.5 8 1.5C11.5899 1.5 14.5 4.41015 14.5 8Z" stroke="currentColor"/><path d="M1.5 8H14.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/><path d="M8 1.5C6.5 3 5.5 5.5 5.5 8C5.5 10.5 6.5 13 8 14.5C9.5 13 10.5 10.5 10.5 8C10.5 5.5 9.5 3 8 1.5Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>`,
@@ -412,7 +464,7 @@ const icons = {
   },
   "circle-exclamation": {
     viewBox: "0 0 16 16",
-    body: `<path d="M8.75 11.75H7.25V10.25H8.75V11.75Z" fill="currentColor"/><path d="M8.75 9.25H7.25V4.25H8.75V9.25Z" fill="currentColor"/><path fill-rule="evenodd" clip-rule="evenodd" d="M8 1C9.93286 1 11.684 1.7836 12.9502 3.0498C14.2164 4.31601 15 6.06714 15 8C15 11.866 11.866 15 8 15C6.06714 15 4.31601 14.2164 3.0498 12.9502C1.7836 11.684 1 9.93286 1 8C1 4.13401 4.13401 1 8 1ZM8 2C4.68629 2 2 4.68629 2 8C2 9.65699 2.67148 11.1559 3.75781 12.2422C4.84415 13.3285 6.34301 14 8 14C11.3137 14 14 11.3137 14 8C14 6.34301 13.3285 4.84415 12.2422 3.75781C11.1559 2.67148 9.65699 2 8 2Z" fill="currentColor"/>`,
+    body: `<path d="M14.5 8C14.5 11.5899 11.5899 14.5 8 14.5C4.41015 14.5 1.5 11.5899 1.5 8C1.5 4.41015 4.41015 1.5 8 1.5C11.5899 1.5 14.5 4.41015 14.5 8Z" stroke="currentColor"/><path d="M8 4.5V8.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/><path d="M8.87845 11C8.87845 11.4832 8.4867 11.875 8.00345 11.875C7.5202 11.875 7.12845 11.4832 7.12845 11C7.12845 10.5168 7.5202 10.125 8.00345 10.125C8.4867 10.125 8.87845 10.5168 8.87845 11Z" fill="currentColor"/>`,
   },
   "outline-magnifier-minus": {
     viewBox: "0 0 16 16",
@@ -524,10 +576,6 @@ const icons = {
     viewBox: "0 0 16 16",
     body: `<path d="M8 9.5V11.5M13 7.70453C12.3728 8.24287 11.6002 8.73156 10.6609 9.06269C9.8902 9.33437 9.00721 9.5 8 9.5M8 9.5C6.99279 9.5 6.1098 9.33437 5.33912 9.06269M10.6609 9.06269L11.5 11M5.33912 9.06269L4.5 11M1.5 6C1.86147 6.5422 2.3536 7.14974 3 7.70453C3.62725 8.24287 4.39976 8.73156 5.33912 9.06269M14.5 6C14.1385 6.5422 13.6464 7.14974 13 7.70453M13 7.70453L14.5 9.06269M3 7.70453L1.5 9.06269" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>`,
   },
-  refresh: {
-    viewBox: "0 0 20 20",
-    body: `<path d="M16.25 7.5A6.5 6.5 0 1 0 16.5 11M16.25 3.5v4h-4" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>`,
-  },
   "fill-triangle-down": {
     viewBox: "0 0 16 16",
     body: `<path d="M5.37624 6.75194C5.18184 6.41861 5.42224 6 5.80814 6H10.1921C10.578 6 10.8184 6.41861 10.624 6.75194L8.43203 10.5096C8.23909 10.8404 7.76119 10.8404 7.56825 10.5096L5.37624 6.75194Z" fill="currentColor"/>`,
@@ -599,6 +647,8 @@ const aliases = {
   "outline-chevron-right": "chevron-right",
   "outline-arrow-left": "arrow-left",
   "outline-arrow-right": "arrow-right",
+  "dot-grid": "outline-dots",
+  refresh: "outline-rotate-clockwise",
 } satisfies Record<string, keyof typeof icons>
 
 /** Icon names derived from the shared artwork, with no UI or runtime dependencies. */

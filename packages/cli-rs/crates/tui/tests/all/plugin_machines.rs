@@ -3,44 +3,44 @@
 
 use crate::support::{self, Harness};
 
-#[cfg(luau)]
+#[cfg(script)]
 use std::cell::Cell;
 use std::collections::BTreeSet;
-#[cfg(luau)]
+#[cfg(script)]
 use std::path::{Path, PathBuf};
-#[cfg(luau)]
+#[cfg(script)]
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use opencode_api::memory::{Memory, Route as MemoryRoute};
-#[cfg(luau)]
+#[cfg(script)]
 use opencode_plugin::Status;
-#[cfg(luau)]
+#[cfg(script)]
 use opencode_plugin::loader::{Configured, Loader};
-#[cfg(luau)]
+#[cfg(script)]
 use opencode_tui::plugins::host::host;
 use opencode_tui::{Deps, Route};
 use serde_json::{Value, json};
 
 const MACHINES: &str = include_str!("../../../../parity/machines/plugins.json");
 
-/// The life plugin of the shared fixture, `parity/plugins/life` (its Luau side), copied into the config's `plugins`
-/// directory, or with `project` into the project's, where it waits for approval; with `failing`,
-/// its setup fails as it first loads, and so does the distractor's beside it (`parity/plugins/other`), each named in
-/// `cli.json` with the option `fail`, as TS's reader names them.
-#[cfg(luau)]
+/// The life plugin of the shared fixture, `parity/plugins/life`, copied into the config's `plugins` directory, or with
+/// `project` into the project's, where it waits for approval; with `failing`, its setup fails as it first loads, and
+/// so does the distractor's beside it (`parity/plugins/other`), each named in `cli.json` with the option `fail`, as
+/// TS's reader names them.
+#[cfg(script)]
 struct Life {
     harness: Harness,
     loader: Rc<Loader>,
-    /// The plugin's `init.luau`, which a reload rewrites with the next build.
+    /// The plugin's entry (`init.js`), which a reload rewrites with the next build.
     init: PathBuf,
     target: String,
     builds: Cell<u8>,
     _root: opencode_util::temp::TempDir,
 }
 
-#[cfg(luau)]
+#[cfg(script)]
 impl Life {
     fn open(project: bool, failing: bool) -> Self {
         let harness = support::mount(80, 24, Deps { route: Route::Home, ..support::deps(Arc::new(support::empty())) });
@@ -53,7 +53,7 @@ impl Life {
             let dir = plugins.join(format!("parity.{name}"));
             std::fs::create_dir_all(&dir).unwrap();
             let twin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../parity/plugins").join(name);
-            for file in ["plugin.toml", "init.luau"] {
+            for file in ["plugin.toml", "init.js"] {
                 std::fs::copy(twin.join(file), dir.join(file)).unwrap();
             }
             dir
@@ -69,25 +69,25 @@ impl Life {
                 .collect(),
             false => Vec::new(),
         };
-        let loader = Rc::new(Loader::new(config, root.path().to_path_buf(), configured).with_luau(|| {}));
+        let loader = Rc::new(Loader::new(config, root.path().to_path_buf(), configured).with_script(|| {}));
         harness.tui.plugins.set_loader(loader.clone());
         let target = dir.to_string_lossy().into_owned();
-        let life = Self { harness, loader, init: dir.join("init.luau"), target, builds: Cell::new(1), _root: root };
+        let life = Self { harness, loader, init: dir.join("init.js"), target, builds: Cell::new(1), _root: root };
         life.reconcile();
         life.settle();
         life
     }
 
     /// Reconciles until a reconcile after a finished walk changes nothing and leaves no compiled build waiting, as the
-    /// host does on each walk's wake. A Luau plugin's files are walked, staged and compiled on threads of their own.
+    /// host does on each walk's wake. A plugin's files are walked, staged and compiled on threads of their own.
     fn reconcile(&self) {
         let tui = &self.harness.tui;
         for round in 0..400 {
             let changed = self.loader.reconcile(&host(tui), &tui.plugins);
-            while self.loader.luau_walking() {
+            while self.loader.script_walking() {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            if round > 0 && !changed && !self.loader.luau_ready() {
+            if round > 0 && !changed && !self.loader.script_ready() {
                 return;
             }
         }
@@ -148,11 +148,9 @@ impl Life {
             "reload" => {
                 self.builds.set(self.builds.get() + 1);
                 let source = std::fs::read_to_string(&self.init).unwrap();
-                let next = source.replacen(
-                    &format!("local BUILD = {}", self.builds.get() - 1),
-                    &format!("local BUILD = {}", self.builds.get()),
-                    1,
-                );
+                let prev = format!("const BUILD = {}", self.builds.get() - 1);
+                let next = source.replacen(&prev, &format!("const BUILD = {}", self.builds.get()), 1);
+                assert_ne!(next, source, "reload did not rewrite {prev:?} in {}", self.init.display());
                 std::fs::write(&self.init, next).unwrap();
                 self.reconcile();
             }
@@ -495,20 +493,19 @@ fn traces<'a>(corpus: &Value, machine: &'a Value, walks: bool) -> Vec<Vec<&'a st
 /// Replays `path` on a fresh TUI. An action a state has no edge for does nothing; the manager machine names an
 /// outcome for each, and its reader sends every action but those it lists as unspecified. The first difference that
 /// is not a known row, or `None`; a known row ends the path, unless the machine says this client follows it on
-/// (`continue`). The plugin life's machines run the Luau twin of the TS plugin, which only a build with the `luau`
-/// feature loads.
+/// (`continue`). The plugin life's machines run the script twin of the TS plugin.
 fn replay(machine: &Value, path: &[&str], known: &mut ExpectedFailures) -> Option<String> {
     if machine == &CORPUS["machines"]["viewer"] {
         return replay_viewer(machine, path, known);
     }
-    #[cfg(luau)]
+    #[cfg(script)]
     return replay_life(machine, path, known);
-    #[cfg(not(luau))]
-    unreachable!("the plugin life runs a Luau plugin, which a build without the luau feature does not load")
+    #[cfg(not(script))]
+    unreachable!("the plugin life runs a script plugin, which a build without the script feature does not load")
 }
 
 /// [`replay`] of the machines that run the plugin life.
-#[cfg(luau)]
+#[cfg(script)]
 fn replay_life(machine: &Value, path: &[&str], known: &mut ExpectedFailures) -> Option<String> {
     let views = machine == &CORPUS["machines"]["views"];
     let life = Life::open(machine == &CORPUS["machines"]["project"], views);
@@ -618,28 +615,28 @@ fn cycles(name: &str) -> Vec<Vec<&'static str>> {
 }
 
 #[test]
-#[cfg(luau)]
+#[cfg(script)]
 fn the_plugin_life_follows_the_shared_fixture() {
     let life = &CORPUS["machines"]["life"];
     check("life", traces(&CORPUS, life, false), &[&life["xfail"]]).check();
 }
 
 #[test]
-#[cfg(luau)]
+#[cfg(script)]
 fn the_plugin_life_follows_the_shared_fixture_on_walks() {
     let life = &CORPUS["machines"]["life"];
     check("life", traces(&CORPUS, life, true), &[&life["xfail"]]);
 }
 
 #[test]
-#[cfg(luau)]
+#[cfg(script)]
 fn a_project_plugin_follows_the_shared_fixture() {
     let project = &CORPUS["machines"]["project"];
     check("project", traces(&CORPUS, project, false), &[&project["xfail"]]).check();
 }
 
 #[test]
-#[cfg(luau)]
+#[cfg(script)]
 fn the_plugin_life_recovers_from_a_dropped_repeated_or_swapped_action() {
     check(
         "life",
@@ -649,14 +646,14 @@ fn the_plugin_life_recovers_from_a_dropped_repeated_or_swapped_action() {
 }
 
 #[test]
-#[cfg(luau)]
+#[cfg(script)]
 fn the_plugin_manager_keys_follow_the_shared_fixture() {
     let manager = &CORPUS["machines"]["manager"];
     check("manager", traces(&CORPUS, manager, false), &[&manager["xfail"]]).check();
 }
 
 #[test]
-#[cfg(luau)]
+#[cfg(script)]
 fn the_plugin_manager_keys_follow_the_shared_fixture_on_walks_and_faults() {
     let manager = &CORPUS["machines"]["manager"];
     check("manager", traces(&CORPUS, manager, true), &[&manager["xfail"]]);
@@ -664,14 +661,14 @@ fn the_plugin_manager_keys_follow_the_shared_fixture_on_walks_and_faults() {
 }
 
 #[test]
-#[cfg(luau)]
+#[cfg(script)]
 fn the_plugin_manager_views_follow_the_shared_fixture() {
     let views = &CORPUS["machines"]["views"];
     check("views", traces(&CORPUS, views, false), &[&views["xfail"]]).check();
 }
 
 #[test]
-#[cfg(luau)]
+#[cfg(script)]
 fn the_plugin_manager_views_follow_the_shared_fixture_on_walks_and_faults() {
     let views = &CORPUS["machines"]["views"];
     check("views", traces(&CORPUS, views, true), &[&views["xfail"]]);

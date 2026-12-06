@@ -10,7 +10,7 @@ export const AgentHandler = HttpApiBuilder.group(Api, "server.agent", (handlers)
     .handle("agent.list", () => response(Agent.Service.use((agent) => agent.list())))
     .handle(
       "agent.get",
-      Effect.fn(function* (ctx) {
+      Effect.fnUntraced(function* (ctx) {
         const agent = yield* Agent.Service.use((service) => service.get(ctx.params.agentID))
         if (!agent)
           return yield* new AgentNotFoundError({

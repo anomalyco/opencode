@@ -1,6 +1,6 @@
 import { ImagePreview } from "@opencode/ui/image-preview"
 import { useDialog } from "@opencode/ui/context/dialog"
-import type { ReferenceInfo } from "@opencode/client/promise"
+import type { ReferenceInfo, SessionInfo } from "@opencode/client/promise"
 import type { Links, MountedSession } from "@opencode/plugin/gui"
 import { createComponent, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { Predicate } from "effect"
@@ -28,8 +28,9 @@ import { createKnownServerSessions, createServerSessionEntries } from "@/shell/c
 import { rankSessionTitle } from "./session-match"
 import { useTabs } from "@/shell/tabs/tabs"
 import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
-import { isAttachment } from "./prompt-parts"
-import { isCommentItem } from "./state"
+import { attachmentMentionLabels, isAttachment } from "./prompt-parts"
+import { isCommentItem, type AttachmentMentionPart } from "./state"
+import type { ComposerAttachment } from "./types"
 import type { PromptHistoryComment } from "./history/entry"
 import { createComposerHistory } from "./history/store"
 import { createComposerSubmit } from "./submit"
@@ -37,6 +38,38 @@ import { composerSubmitView } from "./machine"
 import { isComposerPopoverOpen } from "./suggestions/machine"
 import { useAttachmentDestination } from "./attachments/destination"
 import { parseClientSlashCommand } from "./client-slash-command"
+
+const NO_ATTACHMENTS: ComposerAttachment[] = []
+
+const NO_ATTACHMENT_MENTIONS: AttachmentMentionPart[] = []
+
+const NO_SUGGESTIONS: ComposerSuggestion[] = []
+
+function sameAttachments(a: readonly ComposerAttachment[], b: readonly ComposerAttachment[]) {
+  if (a.length !== b.length) return false
+
+  return a.every((item, index) => {
+    const other = b[index]!
+
+    if (
+      item.type !== other.type ||
+      item.id !== other.id ||
+      item.filename !== other.filename ||
+      item.mime !== other.mime
+    )
+      return false
+
+    return item.type === "path"
+      ? other.type === "path" && item.path === other.path
+      : other.type === "image" && item.sourcePath === other.sourcePath
+  })
+}
+
+function sameAttachmentMentions(a: readonly AttachmentMentionPart[], b: readonly AttachmentMentionPart[]) {
+  if (a.length !== b.length) return false
+
+  return a.every((item, index) => item.attachmentID === b[index]!.attachmentID && item.content === b[index]!.content)
+}
 
 export type ComposerModel = ComposerEditorModel & {
   readonly model: ComposerControls["model"]
@@ -95,7 +128,25 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     return active ? [active, ...all.filter((path) => path !== active)] : all
   })
 
-  const attachments = createMemo(() => prompt.current().filter(isAttachment))
+  const attachments = createMemo(
+    () => {
+      const items = prompt.current().filter(isAttachment)
+
+      return items.length ? items : NO_ATTACHMENTS
+    },
+    NO_ATTACHMENTS,
+    { equals: sameAttachments },
+  )
+
+  const attachmentPills = createMemo(
+    () => {
+      const items = prompt.current().filter((part): part is AttachmentMentionPart => part.type === "attachment")
+
+      return items.length ? items : NO_ATTACHMENT_MENTIONS
+    },
+    NO_ATTACHMENT_MENTIONS,
+    { equals: sameAttachmentMentions },
+  )
 
   const commentCount = createMemo(() => {
     if (mode() === "shell") return 0
@@ -205,6 +256,10 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
 
   const skills = createMemo(() => data.location.skill.list({ directory: sdk().directory }) ?? [])
 
+  // Keep searched sessions local until one is actually picked, so opening `@` does not flush the global session
+  // store once per search result across every open tab.
+  const searchedSessions = new Map<string, SessionInfo>()
+
   const sessions = createServerSessionEntries({
     server: server.key,
     known: createKnownServerSessions(() => server.ctx),
@@ -212,13 +267,13 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     projects: server.ctx.projects.list,
     load: async (search, signal) => {
       const page = await serverSDK.api.session.list({ parentID: null, search, archived: false, limit: 50 }, { signal })
-      page.data.forEach(data.session.remember)
+      page.data.forEach((session) => searchedSessions.set(session.id, session))
 
       return page
     },
     get: async (sessionID, signal) => {
       const session = await serverSDK.api.session.get({ sessionID }, { signal })
-      data.session.remember(session)
+      searchedSessions.set(session.id, session)
 
       return session
     },
@@ -228,7 +283,37 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     recentLimit: Number.POSITIVE_INFINITY,
   })
 
+  const attachedMentions = createMemo<ComposerSuggestion[]>(() => {
+    const items = attachments()
+
+    if (items.length === 0) return NO_SUGGESTIONS
+    const labels = attachmentMentionLabels(items, attachmentPills())
+
+    return items.map((attachment) => {
+      const label = labels.get(attachment.id) ?? attachment.filename
+      const detail = attachment.type === "path" ? attachment.path : attachment.sourcePath
+
+      return {
+        id: `attachment:${attachment.id}`,
+        kind: "attachment" as const,
+        label,
+        description: detail && detail !== label ? detail : undefined,
+        attachment,
+        mention: {
+          type: "attachment" as const,
+          attachmentID: attachment.id,
+          filename: attachment.filename,
+          mime: attachment.mime,
+          content: `@${label}`,
+          start: 0,
+          end: 0,
+        },
+      }
+    })
+  })
+
   const context = createMemo<ComposerSuggestion[]>(() => [
+    ...attachedMentions(),
     ...references(),
     ...skills().map((skill) => ({
       id: `skill:${skill.id}`,
@@ -471,6 +556,14 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       if (adapter.kind === "active-session") adapter.setEditor(editor)
     },
     onSuggestionSelect(item) {
+      if (item.kind === "session" && item.mention?.type === "session") {
+        const session = searchedSessions.get(item.mention.id)
+
+        if (session) data.session.remember(session)
+
+        return
+      }
+
       if (item.kind !== "command") return
       const selected = slashCommands().find((entry) => entry.id === item.id)
 

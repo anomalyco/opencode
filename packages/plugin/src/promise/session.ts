@@ -1,5 +1,5 @@
 import type { ExperimentalSessionApi, SessionApi } from "@opencode/client/promise/api"
-import type { GenerationOptionsFields, Message, SystemPart } from "@opencode/ai/effect"
+import type { GenerationOptionsFields, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { PromptInput } from "@opencode/schema/prompt-input"
@@ -9,6 +9,7 @@ import type { SessionError } from "@opencode/schema/session-error"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { TokenUsage } from "@opencode/schema/token-usage"
 import type { JsonSchema, Types } from "effect"
+import type { Message } from "../message.js"
 import type { ModelHooks } from "./registration.js"
 
 export interface SessionPrompt {
@@ -96,6 +97,7 @@ export interface SessionHttpRequest {
   readonly model: Model.Ref
   readonly kind: SessionRequestKind
   request: Request
+  response?: Response
 }
 
 export interface SessionHttpResponse {
@@ -239,6 +241,7 @@ export type SessionDomain = Pick<
   | "update"
   | "move"
   | "context"
+  | "form"
 > &
   Pick<ExperimentalSessionApi, "wait" | "instructions"> & {
     readonly hook: ModelHooks<SessionHooks>

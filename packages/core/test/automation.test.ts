@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { FileSystem } from "@opencode/core/filesystem"
-import { Clock, DateTime, Effect, Fiber, Latch, Layer, LayerMap, Queue, Schema, Stream } from "effect"
+import { Clock, DateTime, Effect, Fiber, Latch, Layer, Queue, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { eq } from "drizzle-orm"
 import { Agent } from "@opencode/core/agent"
@@ -9,6 +9,7 @@ import { Automation } from "@opencode/core/automation"
 import { AutomationTable } from "@opencode/core/automation/sql"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Environment } from "@opencode/core/environment/index"
 import { Flag } from "@opencode/core/flag"
 import { Image } from "@opencode/core/image"
 import { Instance } from "@opencode/core/instance/service"
@@ -17,6 +18,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Bus } from "@opencode/core/bus"
 import { Location } from "@opencode/core/location"
+import { Machines } from "@opencode/core/machine/machines"
 import { Permission } from "@opencode/core/permission"
 import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { PermissionSaved } from "@opencode/core/permission/saved"
@@ -24,6 +26,7 @@ import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionExecution } from "@opencode/core/session/execution"
@@ -34,13 +37,17 @@ import { Tool } from "@opencode/core/tool"
 import { McpTool } from "@opencode/core/tool/mcp"
 import { AutomationTools } from "@opencode/core/tool/plugin/automation"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Skill } from "@opencode/core/skill"
 import { Config } from "@opencode/core/config"
+import { Workspace } from "@opencode/core/workspace"
 import { Document, Info } from "@opencode/schema/config"
 import { testEffect } from "./lib/effect"
+import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
+import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { imagePassthrough } from "./lib/image"
 import { registerToolPlugin } from "./lib/tool"
 
@@ -184,6 +191,12 @@ const configureAgent = Layer.effectDiscard(
   }),
 )
 
+/** The server's own environment, which the location layers here do not expose directly. */
+const localEnvironment = Layer.succeed(
+  Environment.Service,
+  Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true }),
+)
+
 const locations = makeGlobalNode({
   service: LocationServiceMap.Service,
   layer: Layer.effect(
@@ -203,7 +216,7 @@ const locations = makeGlobalNode({
             .pipe(Effect.map((project) => [dir, project] as const)),
         ),
       )
-      return yield* LayerMap.make(
+      return yield* makeLocationServiceMap(
         (ref: Location.Ref): Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError> => {
           const project = places.get(ref.directory)
           if (!project) throw new Error(`Unknown test location: ${ref.directory}`)
@@ -241,10 +254,20 @@ const locations = makeGlobalNode({
                             ? toggled
                             : disabled,
                       ),
+                      Environment.node.replace(
+                        ref.workspaceID
+                          ? Layer.succeed(
+                              Environment.Service,
+                              Environment.workspace(ref.workspaceID, Environment.makeMemoryDriver()),
+                            )
+                          : localEnvironment,
+                      ),
+                      Machines.node.mock({ caseInsensitive: () => undefined }),
                       SessionStore.node.replace(Layer.succeed(SessionStore.Service, store)),
                       PermissionSaved.node.replace(Layer.succeed(PermissionSaved.Service, saved)),
                       Location.node.replace(Layer.succeed(Location.Service, { ...ref, project })),
                       Image.node.replace(imagePassthrough),
+                      CodeModeSnapshotFile.node.replace(CodeModeSnapshots.memoryLayer),
                     ],
                   },
                 ),
@@ -261,26 +284,26 @@ const locations = makeGlobalNode({
   ),
   deps: [App.node, Bus.node, SessionStore.node, PermissionSaved.node, Project.node],
 })
-const it = testEffect(
-  AppNodeBuilder.build(
-    LayerNode.group([
-      Database.node,
-      Bus.node,
-      SessionProjector.node,
-      SessionStore.node,
-      SessionInbox.node,
-      Session.node,
-      Automation.node,
-      Instance.node,
-      LocationServiceMap.node,
-    ]),
-    [
-      Bus.node.replace(Bus.configured({ persist: true })),
-      SessionExecution.node.replace(execution),
-      LocationServiceMap.node.replace(locations),
-    ],
-  ),
+const automationLayer = AppNodeBuilder.build(
+  LayerNode.group([
+    Database.node,
+    Bus.node,
+    SessionProjector.node,
+    SessionStore.node,
+    SessionInbox.node,
+    Session.node,
+    Automation.node,
+    Instance.node,
+    LocationServiceMap.node,
+  ]),
+  [
+    Bus.node.replace(Bus.configured({ persist: true })),
+    SessionExecution.node.replace(execution),
+    LocationServiceMap.node.replace(locations),
+  ],
 )
+const it = testEffect(automationLayer)
+// Input blocks are a full Code Mode feature.
 
 const sessionID = Session.ID.make("ses_automation_test")
 const otherID = Session.ID.make("ses_automation_other")
@@ -442,6 +465,26 @@ describe("Automation", () => {
       expect(iso(resumed.nextDueAt)).toBe(new Date(180_000).toISOString())
       yield* automations.remove(automation.id)
       expect(yield* Effect.flip(automations.get(automation.id))).toMatchObject({ _tag: "Automation.NotFoundError" })
+    }),
+  )
+
+  it.effect("runs an active automation now without moving its schedule", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("1 hour"),
+        action: prompt("poll"),
+      })
+
+      const ran = yield* automations.runNow(automation.id)
+      expect(ran).toMatchObject({ status: "active", runCount: 1, lastOutcome: "fired" })
+      expect(iso(ran.nextDueAt)).toBe(iso(automation.nextDueAt))
+      expect(yield* pendingIDs).toEqual([messageID(automation, 1)])
+
+      yield* automations.pause(automation.id)
+      expect(yield* Effect.flip(automations.runNow(automation.id))).toMatchObject({ _tag: "Automation.InvalidError" })
     }),
   )
 
@@ -683,6 +726,62 @@ describe("Automation", () => {
           }),
         ),
       ).toMatchObject({ reason: "Directory must be an absolute path: relative" })
+    }),
+  )
+
+  it.effect("refuses every action from a session confined to a workspace environment", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      const sandboxed = yield* sessions.create({
+        location: {
+          directory: AbsolutePath.make(enabledDirectory),
+          workspaceID: Workspace.ID.make("wrk_automation_create"),
+        },
+      })
+      for (const action of [prompt("ping"), { type: "shell" as const, command: "echo x" }, code("return")])
+        expect(
+          yield* Effect.flip(
+            automations.create({
+              sessionID: sandboxed.id,
+              name: "sandboxed",
+              trigger: { type: "at", at: "in 5 minutes" },
+              action,
+            }),
+          ),
+        ).toMatchObject({ reason: "Create an automation from a local session, not one in a workspace environment" })
+      expect(yield* automations.list()).toEqual([])
+    }),
+  )
+
+  it.effect("pauses a code action whose session becomes confined to a workspace environment", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const automation = yield* automations.create({
+        sessionID,
+        name: "read",
+        trigger: every("1 minute"),
+        action: code("await tools.slack.read_thread({})"),
+      })
+      const session = yield* creator
+      const bus = yield* Bus.Service
+      yield* bus.publish(SessionEvent.Moved, {
+        sessionID,
+        location: {
+          directory: AbsolutePath.make(enabledDirectory),
+          workspaceID: Workspace.ID.make("wrk_automation_run"),
+        },
+        projectID: session.projectID,
+      })
+
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      expect(slack.reads).toBe(0)
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        status: "paused",
+        runCount: 0,
+        lastOutput: "The session that authorized this automation's tools runs in a workspace environment",
+      })
     }),
   )
 
@@ -990,7 +1089,10 @@ describe("Automation", () => {
               Effect.map((error) => error.message),
             ),
         )
-      }).pipe(Effect.provide(map.get(Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) }))))
+      }).pipe(
+        Effect.provide(map.get(Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) }))),
+        Effect.provide(localEnvironment),
+      )
 
       expect(errors).toEqual([0, 1, 2].map(() => `Automation not found: ${id}`))
     }),
@@ -1283,6 +1385,39 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("keeps scheduling after a storage failure in the loop's own queries", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const { db } = yield* Database.Service
+      // Fail the lease claim, as a full disk or a lock held past busy_timeout would.
+      yield* db
+        .run(
+          "CREATE TRIGGER fail_lease BEFORE INSERT ON kv WHEN NEW.key = 'automation:leader' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+        )
+        .pipe(Effect.orDie)
+      const automation = yield* automations.create({
+        sessionID,
+        name: "after the failure",
+        trigger: { type: "at", at: "in 10 seconds" },
+        action: prompt("still scheduled"),
+      })
+      const runner = yield* Effect.forkChild(automations.run)
+      yield* Effect.repeat(Effect.yieldNow, { times: 5 })
+      expect(runner.pollUnsafe()).toBeUndefined()
+
+      // The database recovers, but the loop waits out its MAX_SLEEP backoff instead of retrying at once.
+      yield* db.run("DROP TRIGGER fail_lease").pipe(Effect.orDie)
+      yield* TestClock.adjust("10 seconds")
+      yield* Effect.repeat(Effect.yieldNow, { times: 5 })
+      expect(yield* automations.get(automation.id)).toMatchObject({ status: "active", runCount: 0 })
+
+      yield* TestClock.adjust("20 seconds")
+      yield* Effect.repeat(Effect.yieldNow, { times: 5 })
+      yield* Fiber.interrupt(runner)
+      expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1 })
+    }),
+  )
+
   describe("code actions", () => {
     /** Approves every permission ask "once", as a person at the creating Session would, and records them. */
     const answerAsks = Effect.gen(function* () {
@@ -1401,6 +1536,44 @@ describe("Automation", () => {
       }),
     )
 
+    // Creation and every run see the same program, so a block body is never approved or run as code.
+    it.effect("reads input blocks, and rejects broken ones at creation", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        const bad = (text: string) =>
+          Effect.flip(automations.create({ sessionID, name: "bad", trigger: every("1 minute"), action: code(text) }))
+        expect(yield* bad("// @input: x <<'EOF'\nunterminated")).toMatchObject({
+          reason: 'SyntaxError: input block "x" has no closing EOF line\n    at <program>:1:1',
+        })
+        expect(yield* bad("// @input: x <<'EOF'\ncat <<EOF\nEOF\necho done\nEOF\nreturn")).toMatchObject({
+          reason:
+            "SyntaxError: Unexpected token. Code must be plain JavaScript written as a program body. Line 5 equals the tag of the input block opened at line 1; if the block ended early before line 5, pick a tag the text doesn't contain.\n    at <program>:4:6",
+        })
+        // A tool call that would need approval, as text in a block: only running the program is asked for, once, and
+        // the body never runs.
+        agentRules = [{ action: "*", resource: "*", effect: "ask" }]
+        const { asked, answerLoop } = yield* answerAsks
+        const body = "await tools.slack.post({ text: `${state}` })"
+        const automation = yield* automations.create(
+          {
+            sessionID,
+            name: "note",
+            trigger: every("1 minute"),
+            action: code(["// @input: note <<'EOF'", body, "EOF", "return { state: inputs.note }"].join("\n")),
+          },
+          invocation,
+        )
+        yield* Fiber.interrupt(answerLoop)
+        expect(asked.map((request) => request.action)).toEqual(["execute"])
+        expect(asked[0]).toMatchObject({ metadata: { tools: [] } })
+        yield* TestClock.adjust("1 minute")
+        yield* automations.tick
+        expect(asked).toHaveLength(1)
+        expect(yield* automations.get(automation.id)).toMatchObject({ lastOutcome: "fired", state: body })
+        expect(slack.posts).toEqual([])
+      }),
+    )
+
     it.effect("keeps state and its schedule on failed runs, never pauses, and runs again once it works", () =>
       Effect.gen(function* () {
         const automations = yield* setup()
@@ -1425,7 +1598,7 @@ describe("Automation", () => {
             status: "active",
             runCount: 1,
             lastOutcome: "failed",
-            lastOutput: "Slack is down",
+            lastOutput: "Error: Slack is down\n    at <program>:1:17",
             state: { replies: 2 },
           })
           expect(iso(failed.nextDueAt)).toBe(new Date(minute * 60_000).toISOString())

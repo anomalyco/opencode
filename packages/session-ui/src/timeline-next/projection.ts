@@ -34,6 +34,12 @@ import {
   type PlaceFactOf,
 } from "../timeline/place"
 import { placeFacts } from "../timeline/projection"
+import {
+  executeFlattenedSignature,
+  flattenExecuteParts,
+  resolveExecutePart,
+  type FlattenedExecuteResult,
+} from "./codemode"
 import { noticeEvent, workKey, type TimelineEvent } from "./events"
 import { echoesUserShell, liveThinkingShows, movedInPlace, textShows } from "./rules"
 
@@ -78,6 +84,8 @@ type Input = {
   place: (content: Content, commentary?: boolean) => Place
   /** What placing a call reads, through a signal per call. */
   factOf?: PlaceFactOf
+  /** Flattens a Code Mode execute tool part into normal timeline parts when 1..K calls are present. */
+  flatten: (tool: Extract<Content, { type: "tool" }>) => FlattenedExecuteResult
 }
 
 // A field of the wrong type decodes as absent, so one bad field does not discard its neighbours.
@@ -110,9 +118,22 @@ export function createNextTimelineProjection(input: {
   queuedCompactionIDs?: Accessor<readonly string[]>
   /** Summarize each finished turn's changed files after it. */
   turnDiffs?: Accessor<boolean>
-  /** The server's `full_codemode` flag: without it, a script's changes neither show nor count. */
+  /**
+   * The server's `full_codemode` flag, off when left out: with it, each script is one Execute block whose changes show
+   * and count (unless `flattenCodeMode` is on); without it, scripts flatten into their calls and their changes neither
+   * show nor count.
+   */
   scriptDiffs?: Accessor<boolean>
+  /**
+   * Flatten Code Mode `execute` scripts into native timeline rows even when `full_codemode` (`scriptDiffs`) is on,
+   * while keeping script file diff cards and edit deduplication active.
+   */
+  flattenCodeMode?: Accessor<boolean>
 }) {
+  const scriptDiffs = () => input.scriptDiffs?.() ?? false
+  const flattenCodeMode = () => input.flattenCodeMode?.() ?? false
+  const executeBlock = () => scriptDiffs() && !flattenCodeMode()
+
   const sessionMessageByID = createMemo(
     () => new Map(input.sessionMessages().map((message) => [message.id, message] as const)),
   )
@@ -143,11 +164,46 @@ export function createNextTimelineProjection(input: {
   )
 
   const textVisible = createMemo(() => new Map<Content, Accessor<boolean>>(textParts()))
-  const factOf = placeFacts(input.sessionMessages, input.scriptDiffs)
+  const factOf = placeFacts(input.sessionMessages, scriptDiffs)
+
+  // Track each execute part's flattening signature through a signal so progress that keeps the same flattened rows
+  // (e.g. polling ×N increments or > K fan-out loops) never rebuilds the projection.
+  const executeParts = mapArray(
+    () =>
+      input
+        .sessionMessages()
+        .flatMap((message) =>
+          message.type === "assistant"
+            ? message.content.filter(
+                (content): content is Extract<Content, { type: "tool" }> =>
+                  content.type === "tool" && content.name === "execute",
+              )
+            : [],
+        ),
+    (tool) => {
+      const signatureOf = () => executeFlattenedSignature(tool, scriptDiffs(), executeBlock())
+      const [signature, setSignature] = createSignal(untrack(signatureOf))
+      createComputed(() => setSignature(signatureOf()))
+
+      return [
+        tool,
+        () => (signature(), untrack(() => flattenExecuteParts(tool, scriptDiffs(), executeBlock()))),
+      ] as const
+    },
+  )
+
+  const executeByTool = createMemo(
+    () => new Map<Extract<Content, { type: "tool" }>, Accessor<FlattenedExecuteResult>>(executeParts()),
+  )
 
   const projection = createMemo(() => {
     const detail = input.timelineDetail()
     const place = placer(detail, "next", factOf)
+    const diffs = scriptDiffs()
+    const block = executeBlock()
+
+    const flatten = (tool: Extract<Content, { type: "tool" }>) =>
+      executeByTool().get(tool)?.() ?? flattenExecuteParts(tool, diffs, block)
 
     return constructRows({
       messages: input.sessionMessages(),
@@ -158,6 +214,7 @@ export function createNextTimelineProjection(input: {
       turnDiffs: input.turnDiffs?.() ?? false,
       place,
       factOf,
+      flatten,
       shows: (content) =>
         content.type === "tool"
           ? place(content).placement !== "hidden"
@@ -247,11 +304,13 @@ export function workedDuration(user: SessionMessageUser | undefined, steps: read
   return Math.max(0, end - start)
 }
 
-/** A part of an assistant message by its ID: a tool's own ID, or `<message>:<text|reasoning>:<n>`. */
+/** A part of an assistant message by its ID: a tool's own ID, a flattened execute call, or `<message>:<text|reasoning>:<n>`. */
 export function resolveContent(message: SessionMessageInfo | undefined, partID: string): Content | undefined {
   if (message?.type !== "assistant") return undefined
 
-  return contentEntries(message).find((entry) => entry.id === partID)?.content
+  return (
+    contentEntries(message).find((entry) => entry.id === partID)?.content ?? resolveExecutePart(message.content, partID)
+  )
 }
 
 export function contentEntries(message: SessionMessageAssistant) {
@@ -299,6 +358,20 @@ function constructRows(input: Input) {
   const visible = (content: Content) =>
     !(commentary.has(content) && input.place(content, true).placement === "hidden") && input.shows(content)
 
+  const contentVisible = (content: Content) => {
+    if (content.type === "tool" && content.name === "execute") {
+      const flat = input.flatten(content)
+
+      if (flat.flattened)
+        return (
+          flat.parts.some((part) => visible(part.content)) ||
+          (input.detail.edit.placement !== "hidden" && (input.factOf?.(content).changes ?? 0) > 0)
+        )
+    }
+
+    return visible(content)
+  }
+
   const noticeShows = (message: Notice) => placeNotice(message, input.detail, "next") !== "hidden"
 
   // Your messages and the commands you ran always show; any other turn shows when something in it does.
@@ -313,7 +386,7 @@ function constructRows(input: Input) {
             entry.type === "diff" ||
             !!entry.message.error ||
             !!entry.message.retry ||
-            entry.message.content.some(visible),
+            entry.message.content.some(contentVisible),
       ),
   )
 
@@ -347,6 +420,7 @@ function constructRows(input: Input) {
         visible,
         commentary,
         input.place,
+        input.flatten,
         input.factOf,
       )
     }),
@@ -370,7 +444,11 @@ function constructRows(input: Input) {
 
   const messageByID = new Map(input.messages.map((message) => [message.id, message]))
 
-  return { activeMessageID, turnPhaseByID, rows: groupNotices(rows, input.detail, messageByID) }
+  return {
+    activeMessageID,
+    turnPhaseByID,
+    rows: pairSwitches(groupNotices(rows, input.detail, messageByID), messageByID),
+  }
 }
 
 // Everything since the last idle marker is one turn, including prompts steered in meanwhile. Notices before the first
@@ -490,6 +568,7 @@ function turnRows(
   isVisible: (content: Content) => boolean,
   commentary: ReadonlySet<Content>,
   place: Input["place"],
+  flatten: Input["flatten"],
   factOf?: PlaceFactOf,
 ) {
   const rows: TimelineRow.TimelineRow[] = []
@@ -515,13 +594,33 @@ function turnRows(
   // segment so none of those rows cross it.
   const appendAssistantSegment = (messages: SessionMessageAssistant[]) => {
     const visibleRefs = messages.flatMap((message, messageIndex) =>
-      contentEntries(message).flatMap((entry) => [
-        ...(isVisible(entry.content) && !(thinking?.messageID === message.id && thinking.partID === entry.id)
-          ? [{ messageID: message.id, messageIndex, partID: entry.id, content: entry.content, script: false }]
-          : []),
-        // A script's changes follow it, placed by the Edits setting even where the script itself hides.
-        ...scriptChangeItems(message.id, messageIndex, entry.content, detail, factOf),
-      ]),
+      contentEntries(message).flatMap((entry) => {
+        if (entry.content.type === "tool" && entry.content.name === "execute") {
+          const flat = flatten(entry.content)
+
+          if (flat.flattened) {
+            const visibleParts = flat.parts.flatMap((part) =>
+              isVisible(part.content)
+                ? [{ messageID: message.id, messageIndex, partID: part.partID, content: part.content, script: false }]
+                : [],
+            )
+
+            const calls = visibleParts.filter((part) => !part.partID.endsWith(":error"))
+
+            const errors = visibleParts.filter((part) => part.partID.endsWith(":error"))
+
+            return [...calls, ...scriptChangeItems(message.id, messageIndex, entry.content, detail, factOf), ...errors]
+          }
+        }
+
+        return [
+          ...(isVisible(entry.content) && !(thinking?.messageID === message.id && thinking.partID === entry.id)
+            ? [{ messageID: message.id, messageIndex, partID: entry.id, content: entry.content, script: false }]
+            : []),
+          // A script's changes follow it, placed by the Edits setting even where the script itself hides.
+          ...scriptChangeItems(message.id, messageIndex, entry.content, detail, factOf),
+        ]
+      }),
     )
 
     // While the turn runs, the thoughts it ends on read as Thinking until something else shows, since the model may
@@ -680,6 +779,97 @@ function stepEvent(
         ? { interrupted: true }
         : { interrupted: false, info: errorInfo(message) },
   }
+}
+
+// Switches before one prompt, with nothing between, draw as one separator for the agent and the model, and one for a
+// move. Only the last switch of each kind runs, and a kind switched back to where the run started draws nothing.
+function pairSwitches(rows: TimelineRow.TimelineRow[], messageByID: ReadonlyMap<string, SessionMessageInfo>) {
+  const switchOf = (row: TimelineRow.TimelineRow) => {
+    const message = Predicate.isTagged(row, "Notice") ? messageByID.get(row.messageID) : undefined
+
+    return message?.type === "agent-switched" ||
+      message?.type === "model-switched" ||
+      message?.type === "location-switched"
+      ? message
+      : undefined
+  }
+
+  const entries = rows.reduce<(TimelineRow.TimelineRow | SwitchRun)[]>((result, row) => {
+    const value = switchOf(row)
+
+    const run = result.at(-1)
+
+    if (value && run && "switches" in run && run.userMessageID === row.userMessageID) {
+      run.switches.push(value)
+
+      return result
+    }
+
+    result.push(value ? { userMessageID: row.userMessageID, switches: [value] } : row)
+
+    return result
+  }, [])
+
+  return entries.flatMap((entry) => ("switches" in entry ? switchRows(entry) : [entry]))
+}
+
+type Switch = Extract<SessionMessageInfo, { type: "agent-switched" | "model-switched" | "location-switched" }>
+
+type SwitchRun = { userMessageID: string; switches: Switch[] }
+
+function switchRows(run: SwitchRun) {
+  const agent = netSwitch(
+    run.switches.filter((message) => message.type === "agent-switched"),
+    (first, last) => first.previous === last.agent,
+  )
+
+  const model = netSwitch(
+    run.switches.filter((message) => message.type === "model-switched"),
+    (first, last) =>
+      first.previous?.providerID === last.model.providerID &&
+      first.previous.id === last.model.id &&
+      first.previous.variant === last.model.variant,
+  )
+
+  const location = netSwitch(
+    run.switches.filter((message) => message.type === "location-switched"),
+    (first, last) => first.previous?.location.directory === last.location.directory,
+  )
+
+  const moved = location
+    ? [new TimelineRow.Notice({ userMessageID: run.userMessageID, messageID: location.last.id })]
+    : []
+
+  const first = (message: Switch | undefined) => (message ? run.switches.indexOf(message) : run.switches.length)
+
+  // Keyed by whichever of the two came first, so the row keeps its place as later switches arrive.
+  const kinds = [agent, model].filter(Predicate.isNotUndefined).toSorted((a, b) => first(a.first) - first(b.first))
+
+  const chose = kinds[0]
+    ? [
+        new TimelineRow.Notice({
+          userMessageID: run.userMessageID,
+          messageID: kinds[0].last.id,
+          alongside: kinds[1]?.last.id,
+          from: model && model.first !== model.last ? model.first.id : undefined,
+        }),
+      ]
+    : []
+
+  return first(location?.first) < Math.min(first(agent?.first), first(model?.first))
+    ? [...moved, ...chose]
+    : [...chose, ...moved]
+}
+
+// The first and last switch of one kind, unless the last one returns to where the first started.
+function netSwitch<T>(switches: T[], unchanged: (first: T, last: T) => boolean) {
+  const first = switches.at(0)
+
+  const last = switches.at(-1)
+
+  if (!first || !last || (switches.length > 1 && unchanged(first, last))) return undefined
+
+  return { first, last }
 }
 
 function isFailedIdle(message: SessionMessageInfo): message is FailedIdle {

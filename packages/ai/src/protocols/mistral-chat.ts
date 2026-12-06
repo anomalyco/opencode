@@ -1,18 +1,16 @@
 import { Effect, Schema } from "effect"
-import { Auth } from "../route/auth.js"
-import { Route } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
-import { HttpTransport } from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
 import {
   AIError,
   InvalidProviderOutputError,
-  LLMEvent,
+  StreamEvent,
   ProviderInternalError,
   UnknownProviderError,
   Usage,
-  type FinishReasonDetails,
+  type FinishDetails,
   type LLMRequest,
   type MediaPart,
   type ToolCallPart,
@@ -21,7 +19,7 @@ import {
   type UserMessage,
 } from "../schema/index.js"
 import { classifyProviderFailure } from "../provider-error.js"
-import { JsonObject, optionalArray, optionalNull, ProviderShared } from "./shared.js"
+import { JsonObject, optionalNull, ProviderShared } from "./shared.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { MistralToolID } from "./utils/mistral-tool-id.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -31,10 +29,7 @@ const DONE = "[DONE]" as const
 export const DEFAULT_BASE_URL = "https://api.mistral.ai/v1"
 export const PATH = "/chat/completions"
 
-const MistralTextContent = Schema.Struct({
-  type: Schema.Literal("text"),
-  text: Schema.String,
-})
+type MistralTextContent = { readonly type: "text"; readonly text: string }
 
 const MistralThinkingUnit = Schema.StructWithRest(
   Schema.Struct({
@@ -55,54 +50,42 @@ const MistralThinkingContent = Schema.StructWithRest(
 type MistralThinkingContent = Schema.Schema.Type<typeof MistralThinkingContent>
 const isMistralThinkingContent = Schema.is(MistralThinkingContent)
 
-const MistralUserContent = Schema.Union([
-  MistralTextContent,
-  Schema.Struct({ type: Schema.Literal("image_url"), image_url: Schema.String }),
-  Schema.Struct({ type: Schema.Literal("document_url"), document_url: Schema.String }),
-])
-type MistralUserContent = Schema.Schema.Type<typeof MistralUserContent>
+type MistralUserContent =
+  | MistralTextContent
+  | { readonly type: "image_url"; readonly image_url: string }
+  | { readonly type: "document_url"; readonly document_url: string }
 
-const MistralAssistantToolCall = Schema.Struct({
-  id: Schema.String,
-  type: Schema.Literal("function"),
-  function: Schema.Struct({ name: Schema.String, arguments: Schema.String }),
-})
-type MistralAssistantToolCall = Schema.Schema.Type<typeof MistralAssistantToolCall>
+type MistralAssistantToolCall = {
+  readonly id: string
+  readonly type: "function"
+  readonly function: { readonly name: string; readonly arguments: string }
+}
 
-const MistralMessage = Schema.Union([
-  Schema.Struct({
-    role: Schema.Literal("system"),
-    content: Schema.Union([Schema.String, Schema.Array(MistralTextContent)]),
-  }),
-  Schema.Struct({
-    role: Schema.Literal("user"),
-    content: Schema.Union([Schema.String, Schema.Array(MistralUserContent)]),
-  }),
-  Schema.Struct({
-    role: Schema.Literal("assistant"),
-    content: Schema.Union([Schema.String, Schema.Array(Schema.Union([MistralTextContent, MistralThinkingContent]))]),
-    tool_calls: optionalArray(MistralAssistantToolCall),
-    prefix: Schema.optional(Schema.Literal(true)),
-  }),
-  Schema.Struct({
-    role: Schema.Literal("tool"),
-    tool_call_id: Schema.String,
-    name: Schema.String,
-    content: Schema.Union([Schema.String, Schema.Array(MistralUserContent)]),
-  }),
-]).pipe(Schema.toTaggedUnion("role"))
-type MistralMessage = Schema.Schema.Type<typeof MistralMessage>
+type MistralMessage =
+  | { readonly role: "system"; readonly content: string | ReadonlyArray<MistralTextContent> }
+  | { readonly role: "user"; readonly content: string | ReadonlyArray<MistralUserContent> }
+  | {
+      readonly role: "assistant"
+      readonly content: string | ReadonlyArray<MistralTextContent | MistralThinkingContent>
+      readonly tool_calls?: ReadonlyArray<MistralAssistantToolCall>
+      readonly prefix?: true
+    }
+  | {
+      readonly role: "tool"
+      readonly tool_call_id: string
+      readonly name: string
+      readonly content: string | ReadonlyArray<MistralUserContent>
+    }
 
-const MistralTool = Schema.Struct({
-  type: Schema.Literal("function"),
-  function: Schema.Struct({
-    name: Schema.String,
-    description: Schema.String,
-    parameters: JsonObject,
-    strict: Schema.Literal(false),
-  }),
-})
-type MistralTool = Schema.Schema.Type<typeof MistralTool>
+type MistralTool = {
+  readonly type: "function"
+  readonly function: {
+    readonly name: string
+    readonly description: string
+    readonly parameters: JsonObject
+    readonly strict: false
+  }
+}
 
 const ReasoningEffort = ProviderShared.knownString<"none" | "minimal" | "low" | "medium" | "high" | "xhigh">()
 export type ReasoningEffort = typeof ReasoningEffort.Type
@@ -116,35 +99,33 @@ const MistralOptions = Schema.Struct({
   promptMode: Schema.optional(Schema.Literal("reasoning")),
   promptCacheKey: Schema.optional(Schema.String),
 })
-export type ProviderOptionsInput = typeof MistralOptions.Type & { readonly [key: string]: unknown }
+export type NativeOptionsInput = typeof MistralOptions.Type & { readonly [key: string]: unknown }
 
-export const MistralBody = Schema.Struct({
-  model: Schema.String,
-  messages: Schema.Array(MistralMessage),
-  tools: optionalArray(MistralTool),
-  tool_choice: Schema.optional(
-    Schema.Union([
-      Schema.Literals(["auto", "none", "any"]),
-      Schema.Struct({ type: Schema.Literal("function"), function: Schema.Struct({ name: Schema.String }) }),
-    ]),
-  ),
-  stream: Schema.Literal(true),
-  max_tokens: Schema.optional(Schema.Number),
-  random_seed: Schema.optional(Schema.Number),
-  temperature: Schema.optional(Schema.Number),
-  top_p: Schema.optional(Schema.Number),
-  frequency_penalty: Schema.optional(Schema.Number),
-  presence_penalty: Schema.optional(Schema.Number),
-  stop: optionalArray(Schema.String),
-  prompt_cache_key: Schema.optional(Schema.String),
-  safe_prompt: Schema.optional(Schema.Boolean),
-  document_image_limit: Schema.optional(Schema.Number),
-  document_page_limit: Schema.optional(Schema.Number),
-  parallel_tool_calls: Schema.optional(Schema.Boolean),
-  reasoning_effort: Schema.optional(Schema.String),
-  prompt_mode: Schema.optional(Schema.Literal("reasoning")),
-})
-export type MistralBody = Schema.Schema.Type<typeof MistralBody>
+export type MistralBody = {
+  readonly model: string
+  readonly messages: ReadonlyArray<MistralMessage>
+  readonly tools?: ReadonlyArray<MistralTool>
+  readonly tool_choice?:
+    | "auto"
+    | "none"
+    | "any"
+    | { readonly type: "function"; readonly function: { readonly name: string } }
+  readonly stream: true
+  readonly max_tokens?: number
+  readonly random_seed?: number
+  readonly temperature?: number
+  readonly top_p?: number
+  readonly frequency_penalty?: number
+  readonly presence_penalty?: number
+  readonly stop?: ReadonlyArray<string>
+  readonly prompt_cache_key?: string
+  readonly safe_prompt?: boolean
+  readonly document_image_limit?: number
+  readonly document_page_limit?: number
+  readonly parallel_tool_calls?: boolean
+  readonly reasoning_effort?: string
+  readonly prompt_mode?: "reasoning"
+}
 
 const MistralUsageDetails = Schema.StructWithRest(Schema.Struct({ cached_tokens: optionalNull(Schema.Number) }), [
   Schema.Record(Schema.String, Schema.Unknown),
@@ -257,9 +238,9 @@ const lowerAssistant = Effect.fnUntraced(function* (
   normalizeID: (id: string) => string,
 ) {
   const structured = message.content.some(
-    (part) => part.type === "reasoning" && isMistralThinkingContent(part.providerMetadata?.mistral?.thinking),
+    (part) => part.type === "reasoning" && isMistralThinkingContent(part.native?.mistral?.thinking),
   )
-  const content: Array<Schema.Schema.Type<typeof MistralTextContent> | MistralThinkingContent> = []
+  const content: Array<MistralTextContent | MistralThinkingContent> = []
   const text: string[] = []
   const toolCalls: MistralAssistantToolCall[] = []
   for (const part of message.content) {
@@ -269,7 +250,7 @@ const lowerAssistant = Effect.fnUntraced(function* (
       continue
     }
     if (part.type === "reasoning") {
-      const native = part.providerMetadata?.mistral?.thinking
+      const native = part.native?.mistral?.thinking
       if (structured && isMistralThinkingContent(native)) content.push(native)
       continue
     }
@@ -348,7 +329,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
     if (message.role === "assistant") {
       const hasToolCalls = message.content.some((part) => part.type === "tool-call")
       const hasNativeThinking = message.content.some(
-        (part) => part.type === "reasoning" && isMistralThinkingContent(part.providerMetadata?.mistral?.thinking),
+        (part) => part.type === "reasoning" && isMistralThinkingContent(part.native?.mistral?.thinking),
       )
       const text = message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("")
       if (!hasToolCalls && !hasNativeThinking && text.trim() === "") continue
@@ -370,16 +351,16 @@ const lowerTool = (tool: ToolDefinition): MistralTool => ({
 })
 
 /** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
-export const fromRequest = Effect.fn("MistralChat.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(MistralOptions))(
-    request.providerOptions ?? {},
-  )
+export const fromRequest = Effect.fn("MistralChat.fromRequest")(function* (
+  request: LLMRequest,
+): Effect.fn.Return<MistralBody, AIError> {
+  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(MistralOptions))(request.native ?? {})
   if (options.reasoningEffort !== undefined && options.promptMode !== undefined)
     return yield* ProviderShared.invalidRequest(
       "Mistral Chat reasoningEffort and promptMode provider options are mutually exclusive",
     )
   const toolChoice = request.toolChoice
-    ? yield* ProviderShared.matchToolChoice("Mistral Chat", request.toolChoice, {
+    ? ProviderShared.matchToolChoice(request.toolChoice, {
         auto: () => "auto" as const,
         none: () => "none" as const,
         required: () => "any" as const,
@@ -400,7 +381,7 @@ export const fromRequest = Effect.fn("MistralChat.fromRequest")(function* (reque
     presence_penalty: request.presencePenalty,
     stop: request.stop,
     prompt_cache_key: ProviderShared.sendsPromptCacheKey(request)
-      ? (options.promptCacheKey ?? request.promptCacheKey)
+      ? (options.promptCacheKey ?? request.affinity)
       : undefined,
     safe_prompt: options.safePrompt,
     document_image_limit: options.documentImageLimit,
@@ -431,14 +412,14 @@ export interface ParserState {
   readonly pendingTools: Partial<Record<ToolKey, PendingTool>>
   readonly toolIDs: ReadonlyMap<string, string>
   readonly usedToolIDs: ReadonlySet<string>
-  readonly completedTools: ReadonlyArray<LLMEvent>
+  readonly completedTools: ReadonlyArray<StreamEvent>
   readonly latestToolKey?: ToolKey
   readonly generatedTools: number
   readonly lifecycle: Lifecycle.State
   readonly active?: ActiveContent
   readonly nextContent: number
   readonly usage?: Usage
-  readonly finishReason?: FinishReasonDetails
+  readonly finish?: FinishDetails
 }
 
 const mapUsage = (usage: MistralEvent["usage"]): Usage | undefined => {
@@ -457,7 +438,7 @@ const mapUsage = (usage: MistralEvent["usage"]): Usage | undefined => {
     nonCachedInputTokens: ProviderShared.subtractTokens(input, cached),
     cacheReadInputTokens: cached,
     totalTokens: ProviderShared.totalTokens(input, output, usage.total_tokens ?? undefined),
-    providerMetadata: { mistral: usage },
+    native: { mistral: usage },
   })
 }
 
@@ -491,7 +472,7 @@ const thinkingText = (thinking: ReadonlyArray<MistralThinkingUnit>) =>
 
 const thinkingMetadata = (thinking: MistralThinkingContent) => ({ mistral: { thinking } })
 
-const closeActive = (state: ParserState, events: LLMEvent[]) => {
+const closeActive = (state: ParserState, events: StreamEvent[]) => {
   if (!state.active) return state
   const lifecycle =
     state.active.type === "text"
@@ -506,7 +487,7 @@ const closeActive = (state: ParserState, events: LLMEvent[]) => {
   return { ...state, lifecycle, active: undefined }
 }
 
-const appendText = (state: ParserState, events: LLMEvent[], text: string) => {
+const appendText = (state: ParserState, events: StreamEvent[], text: string) => {
   if (text.length === 0) return state
   const current = state.active?.type === "text" ? state : closeActive(state, events)
   const active = current.active ?? { type: "text" as const, id: `text-${current.nextContent}` }
@@ -518,7 +499,7 @@ const appendText = (state: ParserState, events: LLMEvent[], text: string) => {
   }
 }
 
-const appendThinking = (state: ParserState, events: LLMEvent[], part: MistralOutputContent) => {
+const appendThinking = (state: ParserState, events: StreamEvent[], part: MistralOutputContent) => {
   const current = state.active?.type === "reasoning" ? state : closeActive(state, events)
   const units = thinkingUnits(part.thinking)
   const active = current.active ?? { type: "reasoning" as const, id: `reasoning-${current.nextContent}` }
@@ -545,7 +526,7 @@ const appendThinking = (state: ParserState, events: LLMEvent[], part: MistralOut
 
 const appendContent = (
   state: ParserState,
-  events: LLMEvent[],
+  events: StreamEvent[],
   content: string | ReadonlyArray<MistralOutputContent>,
 ) => {
   if (typeof content === "string") return appendText(state, events, content)
@@ -582,7 +563,7 @@ const toolText = (tool: MistralToolDelta) => {
 
 const appendTools = Effect.fnUntraced(function* (
   initial: ParserState,
-  events: LLMEvent[],
+  events: StreamEvent[],
   deltas: ReadonlyArray<MistralToolDelta>,
 ) {
   if (deltas.length === 0) return initial
@@ -622,7 +603,7 @@ const appendTools = Effect.fnUntraced(function* (
       "Mistral Chat tool call delta is missing a name",
     )
     if (ToolStream.isError(result)) return yield* result
-    if (result.events.length > 0) state = { ...state, lifecycle: Lifecycle.stepStart(state.lifecycle, events) }
+    if (result.events.length > 0) state = { ...state, lifecycle: Lifecycle.start(state.lifecycle) }
     events.push(...result.events)
     const pendingTools = { ...state.pendingTools }
     delete pendingTools[key]
@@ -657,9 +638,9 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
       }),
     })
   }
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   const usage = mapUsage(event.usage) ?? state.usage
-  if (state.finishReason) {
+  if (state.finish) {
     if (hasLateContent(event))
       return yield* ProviderShared.eventError(
         ADAPTER,
@@ -673,21 +654,20 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
   const withTools = yield* appendTools(withContent, events, choice?.delta?.tool_calls ?? [])
   if (!choice?.finish_reason) return [{ ...withTools, usage }, events] as const
 
-  const finishReason = {
-    normalized: mapFinishReason(choice.finish_reason),
+  const finish = {
+    reason: mapFinishReason(choice.finish_reason),
     raw: choice.finish_reason,
   }
-  if (finishReason.normalized === "error") {
+  if (finish.reason === "error") {
     const details = {
-      message: `Mistral Chat stopped with ${finishReason.raw}`,
+      message: `Mistral Chat stopped with ${finish.raw}`,
       body: ProviderShared.encodeJson(event),
     }
     return yield* new AIError({
-      reason:
-        finishReason.raw === "network_error" ? new ProviderInternalError(details) : new UnknownProviderError(details),
+      reason: finish.raw === "network_error" ? new ProviderInternalError(details) : new UnknownProviderError(details),
     })
   }
-  const incomplete = finishReason.normalized === "length" || finishReason.normalized === "content-filter"
+  const incomplete = finish.reason === "length" || finish.reason === "content-filter"
   if (!incomplete && Object.keys(withTools.pendingTools).length > 0)
     return yield* ProviderShared.eventError(
       ADAPTER,
@@ -704,14 +684,14 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
       tools: finished?.tools ?? withTools.tools,
       completedTools: finished?.events ?? withTools.completedTools,
       usage,
-      finishReason,
+      finish,
     },
     events,
   ] as const
 })
 
 const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
-  if (!state.finishReason)
+  if (!state.finish)
     return yield* new AIError({
       reason: new InvalidProviderOutputError({
         message: "Mistral Chat stream ended without finish_reason",
@@ -719,21 +699,21 @@ const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
         route: ADAPTER,
       }),
     })
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   const closed = closeActive(state, events)
-  const lifecycle = closed.completedTools.length > 0 ? Lifecycle.stepStart(closed.lifecycle, events) : closed.lifecycle
+  const lifecycle = closed.completedTools.length > 0 ? Lifecycle.start(closed.lifecycle) : closed.lifecycle
   events.push(...closed.completedTools)
   const reason =
-    state.finishReason.normalized === "stop" && closed.completedTools.some(LLMEvent.is.toolCall)
-      ? { ...state.finishReason, normalized: "tool-calls" as const }
-      : state.finishReason
-  Lifecycle.finish(lifecycle, events, { reason, usage: closed.usage })
+    state.finish.reason === "stop" && closed.completedTools.some((event) => event.type === "tool-call")
+      ? "tool-calls"
+      : state.finish.reason
+  Lifecycle.finish(lifecycle, events, { ...state.finish, reason, usage: closed.usage })
   return events
 })
 
 export const protocol = Protocol.make({
   id: ADAPTER,
-  body: { schema: MistralBody, from: fromRequest },
+  body: { from: fromRequest },
   stream: {
     event: MistralStreamEvent,
     initial: (): ParserState => ({
@@ -755,13 +735,12 @@ export const protocol = Protocol.make({
 export const framing = Framing.sseWithDone
 export const httpTransport = HttpTransport.sseJson.with<MistralBody>().with({ framing })
 
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "mistral",
-  providerMetadataKey: "mistral",
+/** Mistral's Chat Completions dialect. */
+export const api = Api.http({
+  name: "mistral-chat",
+  kind: "language",
   protocol,
-  endpoint: Endpoint.path(PATH, { baseURL: DEFAULT_BASE_URL }),
-  auth: Auth.none,
+  path: PATH,
   transport: httpTransport,
 })
 

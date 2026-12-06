@@ -17,6 +17,8 @@ export default {
   "section.title": "Updates",
   "releaseNotes.title": "Release notes",
   "releaseNotes.description": "Show What's New popups after updates",
+  "autoCheck.title": "Check for updates automatically",
+  "autoCheck.description": "Check when OpenCode starts and every 10 minutes while it runs",
   "installOnQuit.title": "Install updates on quit",
   "installOnQuit.description": "Automatically install downloaded updates when you quit OpenCode",
   "installOnQuit.pendingMac": "The downloaded update will still install on this quit; future updates will not.",

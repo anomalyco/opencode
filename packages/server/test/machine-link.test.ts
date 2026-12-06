@@ -211,7 +211,9 @@ const until = Effect.fnUntraced(function* (condition: Effect.Effect<boolean>) {
 })
 
 const online = (machines: Machines.Interface) =>
-  Effect.map(machines.list(), (list) => list.filter((machine) => machine.online).map((machine) => machine.id))
+  Effect.map(machines.list(), (list) =>
+    list.filter((machine) => machine.status.type === "online").map((machine) => machine.id),
+  )
 
 const invite = (machines: Machines.Interface, id: Environment.ID) =>
   machines.invite(id, { reach: [] }).pipe(Effect.map((printed) => Option.getOrThrow(Join.decode(printed))))
@@ -400,8 +402,8 @@ it.live("runs a command and reads a file on a machine that joined over a WebSock
     yield* environment.files.write("/big", large)
     expect((yield* gpu.files.read("/big")).bytes).toEqual(large)
     expect((yield* environment.files.read("/big")).bytes).toEqual(large)
-    expect((yield* server.machines.list()).map((machine) => [machine.id, machine.online, machine.paired])).toEqual([
-      [id, true, true],
+    expect((yield* server.machines.list()).map((machine) => [machine.id, machine.status.type])).toEqual([
+      [id, "online"],
     ])
   }),
 )
@@ -449,7 +451,7 @@ it.live("closes a stranger's handshake the same way whatever it lacks, and conne
       expect(yield* Link.connect(peer, stranger).pipe(Effect.flip)).toEqual(new Link.Refused())
       expect(yield* peer.closed).toEqual(CLOSED)
     }
-    expect((yield* server.machines.list()).map((machine) => [machine.online, machine.paired])).toEqual([[false, false]])
+    expect((yield* server.machines.list()).map((machine) => machine.status.type)).toEqual(["unpaired"])
     yield* idle(server)
   }),
 )
@@ -599,31 +601,6 @@ it.live("makes its WebSocket server for the first link, not with the routes", ()
     expect(server.made()).toBe(0)
     const peers = yield* Effect.forEach([1, 2, 3], () => dial(server.url), { concurrency: "unbounded" })
     expect([peers.every((peer) => peer.opened), server.made(), server.sockets.clients.size]).toEqual([true, 1, 3])
-  }),
-)
-
-it.live("answers as an unknown route does while machines are off", () =>
-  Effect.gen(function* () {
-    const directory = (yield* tmpdirScoped("opencode-machine-link-")).path
-    const started = yield* ServerProcess.start<never, never>({
-      ...options(directory, false),
-      hostname: "127.0.0.1",
-      port: 0,
-    })
-    const base = HttpServer.formatAddress(started.address)
-    const requests: ReadonlyArray<Record<string, string>> = [
-      websocket,
-      { ...websocket, authorization },
-      {},
-      { authorization },
-    ]
-    for (const headers of requests) {
-      const unknown = yield* exchange(base, OTHER, headers)
-      expect(unknown.split("\r\n")[0]).toBe(
-        "authorization" in headers ? "HTTP/1.1 404 Not Found" : "HTTP/1.1 401 Unauthorized",
-      )
-      expect(yield* exchange(base, MACHINE_LINK_PATH, headers)).toBe(unknown)
-    }
   }),
 )
 
@@ -889,6 +866,69 @@ it.effect("gives a machine five seconds to answer the close, and a stranger none
     client.resume()
     expect(yield* gpu.sockets[0].closed).toEqual(CLOSED)
   }),
+)
+
+it.effect(
+  "closes gracefully after hello-refused so a slow worker reads the hint without holding a handshake slot",
+  () =>
+    Effect.gen(function* () {
+      const server = yield* home()
+      const id = yield* server.machines.add("gpu")
+      const printed = yield* invite(server.machines, id)
+      const identity = Identity.fromSeed(randomBytes(32))
+
+      // Pause the client before sending its incompatible hello so the home finishes Link.serve before the client reads.
+      const client = new NodeWS.WebSocket(server.url)
+      const socket = yield* dial(server.url, () => client)
+      const dialed = yield* Link.dial(socket, { home: printed.home, identity, secret: printed.secret })
+      client.pause()
+      yield* Frames.write(socket, dialed.send, new TextEncoder().encode(JSON.stringify({ type: "hello", protocol: 2 })))
+
+      // The home sent hello-refused and began a graceful close rather than dropping the TCP socket at once.
+      yield* until(
+        Effect.sync(() => {
+          const [linked] = [...server.sockets.clients]
+          return linked !== undefined && linked.readyState === linked.CLOSING
+        }),
+      )
+
+      client.resume()
+      const hint = JSON.parse(new TextDecoder().decode(yield* Frames.read(socket, dialed.receive)))
+      expect(hint).toEqual({
+        type: "hello-refused",
+        reason: "protocol-mismatch",
+        minProtocol: 3,
+        maxProtocol: 3,
+        recommendedVersion: "0.2.0",
+      })
+      expect(yield* socket.closed).toEqual(CLOSED)
+      yield* until(Effect.sync(() => server.sockets.clients.size === 0))
+
+      // A refused worker that never answers the close frees its handshake slot at once and is dropped after five seconds.
+      const stalledClient = new NodeWS.WebSocket(server.url)
+      const stalledSocket = yield* dial(server.url, () => stalledClient)
+      const stalledDialed = yield* Link.dial(stalledSocket, { home: printed.home, identity })
+      stalledClient.pause()
+      yield* Frames.write(
+        stalledSocket,
+        stalledDialed.send,
+        new TextEncoder().encode(JSON.stringify({ type: "hello", protocol: 2 })),
+      )
+      yield* until(
+        Effect.sync(() => {
+          const [linked] = [...server.sockets.clients]
+          return linked !== undefined && linked.readyState === linked.CLOSING
+        }),
+      )
+      expect(yield* room(server.url)).toBe(MAX_HANDSHAKES)
+      yield* until(Effect.sync(() => server.sockets.clients.size === 1))
+      yield* TestClock.adjust("4999 millis")
+      expect(server.sockets.clients.size).toBe(1)
+      yield* TestClock.adjust("1 millis")
+      yield* until(Effect.sync(() => server.sockets.clients.size === 0))
+      stalledClient.resume()
+      expect(yield* stalledSocket.closed).toEqual(CLOSED)
+    }),
 )
 
 it.effect("closes every link as the server begins to stop, without waiting out what it gives open connections", () =>

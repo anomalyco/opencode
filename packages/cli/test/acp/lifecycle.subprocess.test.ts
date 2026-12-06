@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { createAcpFixture, initialize } from "./subprocess"
 
-describe("acp lifecycle subprocess", () => {
+describe.concurrent("acp lifecycle subprocess", () => {
   test("stdin EOF exits cleanly", async () => {
     await using fixture = await createAcpFixture()
     const acp = fixture.spawn()

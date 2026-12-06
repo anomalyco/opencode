@@ -68,10 +68,12 @@
 }
 
 :root[data-motion="reduce"] {
-  [data-component="home-session-skeleton"],
+  [data-component="home-session-skeleton"] {
+    transition: none;
+  }
+
   [data-slot="home-sessions-list"][data-reveal] > :not([data-component="home-session-skeleton"]) {
     animation: none;
-    mask-image: none;
     transition: none;
   }
 }

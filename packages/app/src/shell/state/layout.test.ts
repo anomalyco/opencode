@@ -65,6 +65,14 @@ describe("layout persistence", () => {
     expect(current.fileTree).toEqual({ opened: true, width: 260, tab: "all" })
   })
 
+  test("keeps the vertical tabs sidebar's width apart from the legacy sidebar's", () => {
+    const value = decode({ sidebar: { width: 420 }, tabsSidebarWidth: 320 })
+    expect(value.tabsSidebarWidth).toBe(320)
+    expect(decode(Schema.encodeSync(schema)(value)).tabsSidebarWidth).toBe(320)
+    expect(decode({ sidebar: { width: 420 } }).tabsSidebarWidth).toBeUndefined()
+    expect(decode({ tabsSidebarWidth: "bad" }).tabsSidebarWidth).toBeUndefined()
+  })
+
   test("distinguishes an invalid panel field from an invalid review section", () => {
     const fileTree = { opened: true, tab: "all" }
     expect(decode({ review: { panelOpened: "bad" }, fileTree }).review.panelOpened).toBe(true)

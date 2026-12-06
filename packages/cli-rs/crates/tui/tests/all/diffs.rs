@@ -60,7 +60,7 @@ fn mount(route: Route) -> Diffs {
 }
 
 fn mount_with(route: Route, diff: Value, width: u16, height: u16) -> Diffs {
-    mount_routes(route, routes(diff), width, height)
+    mount_routes(route, routes(diff), width, height, true)
 }
 
 fn mount_config(route: Route, config: Value) -> Diffs {
@@ -82,13 +82,13 @@ fn mount_config(route: Route, config: Value) -> Diffs {
 /// The session diff's route, which a row may hold.
 const SESSION_DIFF: &str = "/api/session/ses_a/diff";
 
-fn mount_routes(route: Route, routes: Vec<MemoryRoute>, width: u16, height: u16) -> Diffs {
+fn mount_routes(route: Route, routes: Vec<MemoryRoute>, width: u16, height: u16, events: bool) -> Diffs {
     let memory = Memory::new(routes);
     let config = json!({ "animations": false, "session": { "sidebar": "hide" }, "diffs": { "source": "turn" } });
     let deps = Deps {
         config: support::config(support::decode(&config.to_string())),
         route,
-        events: true,
+        events,
         ..support::deps(Arc::new(memory.clone()))
     };
     let harness = support::mount(width, height, deps);
@@ -346,12 +346,25 @@ fn hunk_file(index: usize, lines: usize) -> Value {
 
 fn route(count: usize, lines: usize, width: u16, height: u16) -> Diffs {
     let files: Vec<Value> = (0..count).map(|index| hunk_file(index, lines)).collect();
-    let h = mount_with(Route::Home, Value::Array(files), width, height);
+    // No event connection: these rows send no events, and the reads a connection begins when it opens are ones that
+    // landed in a measured step.
+    let h = mount_routes(Route::Home, routes(Value::Array(files)), width, height, false);
     h.wait_for("/project");
     h.tui.keymap.dispatch("diff.open", None);
     h.wait_for("f0000.rs");
     h.settle();
-    h
+    // Every task the app and the store spawned has ended, so each has handed this thread what it had. The paint
+    // shows what a task the last one spawned left, and the revision says the paint changed nothing.
+    let tasks = h.app.runtime().metrics();
+    loop {
+        h.wait("the startup's tasks to end", || tasks.num_alive_tasks() == 0);
+        let revision = h.tui.data.revision();
+        h.app.render();
+        h.wait("the startup's tasks to end", || tasks.num_alive_tasks() == 0);
+        if !h.app.needs_frame() && h.tui.data.revision() == revision {
+            return h;
+        }
+    }
 }
 
 impl Diffs {
@@ -1273,7 +1286,7 @@ fn a_reload_holds_no_content_until_its_reply_lands() {
     });
     let routes =
         routes(diff).into_iter().map(|route| if route.path == SESSION_DIFF { route.held() } else { route }).collect();
-    let h = mount_routes(support::session_route("ses_a"), routes, 140, 30);
+    let h = mount_routes(support::session_route("ses_a"), routes, 140, 30, true);
     h.memory.release(SESSION_DIFF);
     h.wait_for("Review");
     h.tui.keymap.dispatch("diff.open", None);

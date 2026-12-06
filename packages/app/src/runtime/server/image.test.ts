@@ -52,6 +52,16 @@ describe("readLocalImage", () => {
     expect(requests[0].init?.signal).toBe(signal)
   })
 
+  test("reads a machine path through the machine file route with authentication", async () => {
+    const { api, requests } = setup()
+    const blob = await readLocalImage(api, "/repo", "win:C:/Users/me/screen #1.png", new AbortController().signal)
+
+    expect(blob?.type).toBe("image/png")
+    expect(requests[0].url.pathname).toBe("/api/experimental/machine/file/read")
+    expect([...requests[0].url.searchParams]).toEqual([["path", "win:C:/Users/me/screen #1.png"]])
+    expect(new Headers(requests[0].init?.headers).get("authorization")).toBe(`Basic ${btoa("opencode:secret")}`)
+  })
+
   test("preserves literal percent escapes and encodes the supplied relative location", async () => {
     const { api, requests } = setup()
     await readLocalImage(api, "C:/project #1 + 50%", "images/literal%20name.png", new AbortController().signal)
@@ -88,6 +98,8 @@ describe("readLocalImage", () => {
     "data:image/png;base64,image.png",
     "blob:https://example.com/image.png",
     "custom+scheme:image.png",
+    "gpu:image.png",
+    "gpu:~/image.txt",
     "C:image.png",
     "//server/share/image.png",
     "\\\\server\\share\\image.png",
@@ -164,8 +176,8 @@ describe("readLocalImage", () => {
   })
 
   test("createMediaCache fetches media:<hash> refs from /api/experimental/media/:hash with auth and checks disposed before createObjectURL", async () => {
-    const hashA = "a".repeat(64)
-    const hashB = "b".repeat(64)
+    const hashA = "e".repeat(64)
+    const hashB = "f".repeat(64)
     const { api, requests } = setup(() => new Response(new Uint8Array([137, 80, 78, 71])))
     const cache = createMediaCache(() => api)
 

@@ -4,7 +4,7 @@ use crate::support::{self, WAIT};
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use opencode_api::generated::V2Event;
@@ -12,6 +12,7 @@ use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
 use opencode_plugin::abi;
 use opencode_tui::{Deps, Tui};
+use opencode_ui::theme::TerminalColors;
 use opentui::prelude::*;
 use opentui::testing::TestApp;
 use serde_json::{Value, json};
@@ -150,11 +151,42 @@ fn mount_at(width: u16, id: &str, config: Value) -> Harness {
 
 fn mount_with(width: u16, id: &str, config: Value, routes: Vec<MemoryRoute>) -> Harness {
     let memory = Memory::new(routes);
+    mount_transport(width, id, config, memory.clone(), Arc::new(memory))
+}
+
+/// Holds the event stream until the test releases it, so the first `server.connected` lands after the reads it
+/// would invalidate have been answered.
+struct Deferred {
+    memory: Memory,
+    release: Semaphore,
+}
+
+impl Transport for Deferred {
+    fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, String>> {
+        let stream = request.url.path() == "/api/event";
+        Box::pin(async move {
+            if stream {
+                self.release.acquire().await.unwrap().forget();
+            }
+            self.memory.send(request).await
+        })
+    }
+}
+
+/// A mount whose event stream waits for the returned handle's release.
+fn mount_deferred(width: u16, id: &str, config: Value, routes: Vec<MemoryRoute>) -> (Harness, Arc<Deferred>) {
+    let memory = Memory::new(routes);
+    let deferred = Arc::new(Deferred { memory: memory.clone(), release: Semaphore::new(0) });
+    (mount_transport(width, id, config, memory, deferred.clone()), deferred)
+}
+
+/// A mount over a wrapped transport, with `memory` logging the requests the test reads.
+fn mount_transport(width: u16, id: &str, config: Value, memory: Memory, transport: Arc<dyn Transport>) -> Harness {
     let deps = Deps {
         config: support::config(support::decode(&config.to_string())),
         route: support::session_route(id),
         events: true,
-        ..support::deps(Arc::new(memory.clone()))
+        ..support::deps(transport)
     };
     let support::Harness { app, tui } = support::mount(width, 30, deps);
     let h = Harness { app, tui, memory };
@@ -454,12 +486,45 @@ fn a_failed_permission_read_is_read_again_on_the_next_session_change() {
     h.wait_for("Allow once");
 }
 
+/// Holds the limits read that replaces a stale one until the test releases it, then answers it as `$4 left`
+/// instead of `$5`, so the test can see the re-read itself rather than the quiet before it starts.
+struct Reread {
+    memory: Memory,
+    reads: AtomicUsize,
+    asked: AtomicBool,
+    release: Semaphore,
+}
+
+impl Transport for Reread {
+    fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, String>> {
+        if request.url.path() != LIMITS || self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
+            return self.memory.send(request);
+        }
+        self.asked.store(true, Ordering::SeqCst);
+        Box::pin(async move {
+            self.release.acquire().await.unwrap().forget();
+            // Ask the fixture too, so `limits()` counts this read, then replace its stale answer with a fresh one.
+            let _ = self.memory.send(request).await?.bytes().await?;
+            Ok(support::respond(200, &json!({ "location": location_at(DIRECTORY), "data": limits(6.0) })))
+        })
+    }
+}
+
 #[test]
-fn a_limits_read_made_stale_is_discarded_and_its_location_read_again() {
-    // Held, so the read the credential change invalidates is in flight every time: the store discards the stale
-    // answer and the footer reads that location again, which is why a location may be asked for more than once.
-    let routes = routes().into_iter().map(|route| if route.path == LIMITS { route.held() } else { route }).collect();
-    let h = mount_with(100, "ses_a", json!({ "animations": false }), routes);
+fn a_limits_read_made_stale_is_read_again() {
+    // Held, so the read the credential change invalidates is in flight every time: its answer still shows once it
+    // comes, but it does not settle the read, so the footer reads that location again. That read is held too and
+    // answered as `$4 left`, so the test sees the re-read and its answer, not the quiet before the read starts.
+    let memory = Memory::new(
+        routes().into_iter().map(|route| if route.path == LIMITS { route.held() } else { route }).collect(),
+    );
+    let reread = Arc::new(Reread {
+        memory: memory.clone(),
+        reads: AtomicUsize::new(0),
+        asked: AtomicBool::new(false),
+        release: Semaphore::new(0),
+    });
+    let h = mount_transport(100, "ses_a", json!({ "animations": false }), memory, reread.clone());
     h.wait("the held limits request", || h.reads(LIMITS) == 1);
     let event: V2Event = serde_json::from_value(json!({
         "id": "evt_credential", "created": 1, "type": "credential.updated",
@@ -469,19 +534,21 @@ fn a_limits_read_made_stale_is_discarded_and_its_location_read_again() {
     h.tui.data.apply(vec![event]);
     h.memory.release(LIMITS);
     h.wait_for("$5 left");
-    h.wait("the read after the stale one", || h.memory.in_flight() == 0);
+    h.wait("the read after the stale one", || reread.asked.load(Ordering::SeqCst));
+    reread.release.add_permits(1);
+    h.wait_for("$4 left");
     assert_eq!(h.limits().len(), 2);
     assert_eq!(h.location_reads(), [Some(DIRECTORY.to_owned())]);
 }
 
 #[test]
 fn usage_limits_are_kept_per_location() {
-    let h = mount("ses_a", json!({ "animations": false }));
-    // The first stream's `server.connected` invalidates what was read before it, so a limits read begun in that
-    // window is read again: wait for its catalogs' second read before counting any.
-    h.wait("the first connection's reads", || h.reads("/api/model") >= 2);
+    let (h, connection) = mount_deferred(100, "ses_a", json!({ "animations": false }), routes());
+    // The limits answer is in before the stream opens, so the first connection does not read the location again:
+    // let it land, then count.
     h.wait_for("$5 left");
-    h.wait("its limits read", || h.memory.in_flight() == 0);
+    connection.release.add_permits(1);
+    h.wait("the first connection's reads", || h.reads("/api/model") >= 2);
     assert_eq!(h.location_reads(), [Some(DIRECTORY.to_owned())]);
 
     h.tui.navigate(support::session_route("ses_wt"));
@@ -500,12 +567,12 @@ fn usage_limits_are_kept_per_location() {
 
 #[test]
 fn a_credential_change_reads_the_footer_limits_again() {
-    let h = mount("ses_a", json!({ "animations": false }));
-    // The first stream's `server.connected` invalidates what was read before it; wait for its catalogs' second read,
-    // then whatever it made the limits read is in the baseline, not the change's.
-    h.wait("the first connection's reads", || h.reads("/api/model") >= 2);
+    let (h, connection) = mount_deferred(100, "ses_a", json!({ "animations": false }), routes());
+    // The limits answer is in before the stream opens, so the change makes the next read; let the first connection
+    // land before taking the baseline.
     h.wait_for("$5 left");
-    h.wait("its limits read", || h.memory.in_flight() == 0);
+    connection.release.add_permits(1);
+    h.wait("the first connection's reads", || h.reads("/api/model") >= 2);
     let before = h.limits().len();
     let event: V2Event = serde_json::from_value(json!({
         "id": "evt_credential", "created": 1, "type": "credential.updated",
@@ -527,4 +594,173 @@ fn a_session_view_lets_go_of_its_settings_listeners() {
         h.settle();
     }
     assert_eq!(h.tui.settings.listener_count(), mounted);
+}
+
+/// A finished turn of 24 commands and an answer of `lines` paragraphs, if any, summarized at Low verbosity, after
+/// `earlier` prompts, in the system theme, whose page background is transparent, and with no toast on screen.
+fn mount_tall(earlier: usize, lines: usize, theme: Value) -> Harness {
+    let mut content: Vec<Value> = (0..24)
+        .map(|index| {
+            json!({
+                "type": "tool", "id": format!("shell-tall-{index}"), "name": "shell",
+                "time": { "created": 201, "completed": 202 },
+                "state": {
+                    "status": "completed",
+                    "input": { "command": format!("echo tall step {index}") },
+                    "content": [{ "type": "text", "text": format!("tall step {index} output") }],
+                    "metadata": {},
+                },
+            })
+        })
+        .collect();
+    if lines > 0 {
+        content.push(json!({ "type": "text", "text": vec!["Tall answer"; lines].join("\n\n") }));
+    }
+    let mut tall = vec![
+        json!({
+            "type": "assistant", "id": "assistant-tall", "agent": "build",
+            "model": { "providerID": "opencode", "id": "big" }, "finish": "stop",
+            "time": { "created": 201, "completed": 203 }, "content": content,
+        }),
+        json!({ "type": "user", "id": "user-tall", "text": "Tall prompt", "time": { "created": 200 } }),
+    ];
+    tall.extend((0..earlier).rev().map(|index| {
+        let id = format!("user-{index:02}");
+        json!({ "type": "user", "id": id, "text": format!("Earlier {index}"), "time": { "created": index } })
+    }));
+    let mut routes = location_routes("/a", None, 0.0);
+    routes.extend([
+        MemoryRoute::json(
+            "GET",
+            "/api/session",
+            200,
+            &json!({ "data": [session("ses_tall", "/a", "Tall")], "cursor": {} }),
+        ),
+        MemoryRoute::json("GET", "/api/session/ses_tall", 200, &json!({ "data": session("ses_tall", "/a", "Tall") })),
+        MemoryRoute::json("GET", "/api/session/ses_tall/message", 200, &json!({ "data": tall, "cursor": {} })),
+        MemoryRoute::json("GET", "/api/session/ses_tall/inbox", 200, &json!({ "data": [] })),
+        MemoryRoute::json("GET", "/api/session/ses_tall/permission", 200, &json!({ "data": [] })),
+        MemoryRoute::json("GET", "/api/experimental/migration/v1", 200, &json!({ "status": "completed" })),
+    ]);
+    let config = json!({ "animations": false, "theme": theme, "session": { "verbosity": "low" } });
+    let h = mount_with(100, "ses_tall", config, routes);
+    // The terminal's answer to the palette probe, which the system theme is built from.
+    let (background, foreground) = (Some("#101018".to_owned()), Some("#e0e0e0".to_owned()));
+    let colors =
+        TerminalColors { default_background: background, default_foreground: foreground, ..Default::default() };
+    h.tui.theme.borrow_mut().palette(colors);
+    h.tui.theme_changed();
+    h.wait_for(if lines > 0 { "Tall answer" } else { "Tall prompt" });
+    h.wait_for("24 commands");
+    h
+}
+
+/// Toggling the summary never moves it, wherever the view is: on the first line at the tail, where the window's start
+/// moves as the group opens, then a wheel step further down the screen each time. No position here clamps on closing.
+/// The one exception is a summary that ends the transcript: it opens at the bottom, still followed, and its header,
+/// ridden off the top, is pinned on the first line in that same frame.
+#[test]
+fn toggling_a_summary_never_moves_it() {
+    let h = mount_tall(48, 0, json!({ "name": "system" }));
+    let (x, y) = support::at(&h.app.text(), "+ 24 commands").unwrap();
+    h.app.click(x, y);
+    let text = h.app.render().text();
+    let pinned = text.lines().nth(1).is_some_and(|line| line.contains("− 24 commands") && line.ends_with('─'));
+    assert!(pinned && text.contains("tall step 23 output") && !text.contains("Jump to latest"), "{text}");
+    let h = mount_tall(48, 9, json!({ "name": "system" }));
+    for _ in 0..10 {
+        let Some(at) = support::at(&h.app.text(), "+ 24 commands") else { return };
+        for label in ["− 24 commands", "+ 24 commands"] {
+            h.app.click(at.0, at.1);
+            h.app.advance(Duration::from_millis(600));
+            assert_eq!(support::at(&h.app.text(), label), Some(at), "{}", h.app.text());
+        }
+        h.app.scroll(30, 10, false);
+    }
+    panic!("the summary never left the screen:\n{}", h.app.text());
+}
+
+/// Anywhere inside an open group whose header is above the view, the first line shows the header and a rule, nothing
+/// of the row beneath, on a background none of the rows below it has, also on a transparent page; and a click there or
+/// "Collapse group" closes the group with the header on that line. At the tail the header is on that line, and below
+/// it the rows fill the view exactly, so no offset here clamps on closing.
+#[test]
+fn an_open_group_shows_its_header_on_the_first_line() {
+    for theme in ["system", "opencode"] {
+        let h = mount_tall(48, 9, json!({ "name": theme }));
+        let (x, top) = support::at(&h.app.text(), "+ 24 commands").unwrap();
+        for (steps, command) in [1, 10, 30].into_iter().flat_map(|steps| [(steps, false), (steps, true)]) {
+            h.app.click(x, top);
+            h.app.render();
+            (0..steps).for_each(|_| h.app.scroll(30, 10, true));
+            h.app.advance(Duration::from_millis(600));
+            let frame = h.app.render();
+            let first = frame.row(u32::from(top)).trim_end().to_owned();
+            let bg =
+                |col: u16, row: u16| frame.cell(col.into(), row.into()).map(|cell| (cell.bg.r, cell.bg.g, cell.bg.b));
+            let line = x - 3..first.chars().count() as u16;
+            let below: Vec<_> = (top + 1..top + 5).flat_map(|row| line.clone().map(move |col| bg(col, row))).collect();
+            assert!(line.clone().all(|col| !below.contains(&bg(col, top))), "{theme}: {}", frame.text());
+            let label = format!("{:1$}− 24 commands ", "", usize::from(x));
+            assert!(first.strip_prefix(&label).is_some_and(|rule| rule.chars().all(|c| c == '─')), "{}", frame.text());
+            match command {
+                true => drop(h.tui.keymap.dispatch("session.group.collapse", None)),
+                false => h.app.click(x, top),
+            }
+            h.app.advance(Duration::from_millis(600));
+            let text = h.app.text();
+            assert!(support::at(&text, "+ 24 commands") == Some((x, top)) && !text.contains("tall step"), "{text}");
+        }
+    }
+}
+
+/// The pinned line follows the layout, not only the scroll: whatever changes the view's layout while the reader is
+/// inside an open group, the first frame after it shows the group's header on the first line, and the home screen
+/// shows none.
+#[test]
+fn a_layout_change_keeps_the_header_pinned() {
+    let h = mount_tall(48, 9, json!({ "name": "opencode" }));
+    let (x, top) = support::at(&h.app.text(), "+ 24 commands").unwrap();
+    h.app.click(x, top);
+    h.app.render();
+    (0..4).for_each(|_| h.app.scroll(30, 10, true));
+    let away = || {
+        h.tui.navigate(opencode_tui::Route::Home);
+        assert!(!h.app.text().contains("24 commands"), "{}", h.app.text());
+        h.tui.navigate(support::session_route("ses_tall"));
+        // The reader's place comes back once the session's first read lands, on another thread (`Controls::restore`);
+        // "Jump to latest" shows in the frame that restores it.
+        h.wait("the reader's place restored", || h.app.text().contains("Jump to latest"));
+    };
+    let changes: [&dyn Fn(); 3] = [&away, &|| h.app.resize(100, 20), &|| h.app.resize(70, 30)];
+    for change in changes {
+        change();
+        let line = h.app.render().row(u32::from(top));
+        assert!(line.contains("− 24 commands") && line.trim_end().ends_with('─'), "{}", h.app.text());
+    }
+}
+
+#[test]
+fn collapsing_details_that_no_longer_overflow_hides_jump_to_latest() {
+    let h = mount_tall(0, 1, json!({ "name": "system" }));
+    assert!(!h.app.text().contains("Jump to latest"), "{}", h.app.text());
+
+    let click_group = || {
+        h.app.advance(std::time::Duration::from_millis(600));
+        let (x, y) = support::at(&h.app.text(), "24 commands").unwrap();
+        h.app.click(x, y);
+    };
+    click_group();
+    h.wait_for("echo tall step 0");
+    h.wait("scrolled to top with Jump to latest", || {
+        h.app.scroll(30, 10, false);
+        let text = h.app.text();
+        text.contains("Tall prompt") && text.contains("Jump to latest")
+    });
+
+    click_group();
+    h.wait("Jump to latest clears after collapse", || {
+        let text = h.app.text();
+        text.contains("Tall answer") && !text.contains("Jump to latest")
+    });
 }

@@ -21,6 +21,8 @@ const MAX_HANDSHAKES = 32
 const DEADLINE = "10 seconds"
 /** As on the WebSocket route: how long a send waits on a peer that reads nothing before the connection is dropped. */
 const STALL = "60 seconds"
+/** As on the WebSocket route: how long `hello-refused` waits for the peer to acknowledge the stream before closing. */
+const CLOSING = "5 seconds"
 /** The WebSocket route's close: policy violation, no reason, for every connection the home ends. */
 const CLOSE = 1008n
 
@@ -71,35 +73,63 @@ export const listen = Effect.fn("Iroh.listen")(function* (admit: Effect.Effect<b
   return endpoint
 })
 
+const flush = (stream: BiStream) =>
+  Effect.tryPromise(async () => {
+    await stream.send.finish()
+    await stream.send.stopped()
+  }).pipe(Effect.timeoutOption(CLOSING), Effect.ignore)
+
 /** One connection, from its QUIC handshake to the end of its link, as the WebSocket route serves an upgrade. */
 const serve = (incoming: Incoming, handshakes: Semaphore.Semaphore, admit: Effect.Effect<boolean>) =>
   Effect.gen(function* () {
     const on = yield* admit
     if (!on) return yield* Effect.promise(() => incoming.refuse())
-    const admitted = yield* handshakes.withPermitsIfAvailable(1)(
-      Effect.gen(function* () {
-        const connection = yield* Effect.acquireRelease(
-          Effect.tryPromise(async (signal) => {
-            const connection = await (await incoming.accept()).connect()
-            // The native handshake keeps running after Effect abandons it.
-            if (signal.aborted) connection.close(CLOSE, [])
-            return connection
-          }).pipe(Effect.timeout(DEADLINE)),
-          (connection) => Effect.sync(() => connection.close(CLOSE, [])),
-        )
-        const stream = yield* Effect.tryPromise(() => connection.acceptBi()).pipe(Effect.timeout(DEADLINE))
-        return yield* Link.serve({
-          ...carrier(stream, () => connection.close(CLOSE, [])),
-          describe: () => {
-            const path = connection.paths().find((path) => path.isSelected)
-            return {
-              kind: "iroh",
-              ...(path ? { path: path.isRelay ? "relayed" : "direct", rtt: path.rttMs } : {}),
-            }
-          },
-        })
-      }),
-    )
+    const state: { refused?: BiStream } = {}
+    const admitted = yield* handshakes
+      .withPermitsIfAvailable(1)(
+        Effect.gen(function* () {
+          const connection = yield* Effect.acquireRelease(
+            Effect.tryPromise(async (signal) => {
+              const connection = await (await incoming.accept()).connect()
+              // The native handshake keeps running after Effect abandons it.
+              if (signal.aborted) connection.close(CLOSE, [])
+              return connection
+            }).pipe(Effect.timeout(DEADLINE)),
+            (connection) => Effect.sync(() => connection.close(CLOSE, [])),
+          )
+          const stream = yield* Effect.tryPromise(() => connection.acceptBi()).pipe(Effect.timeout(DEADLINE))
+          return yield* Link.serve(
+            {
+              ...carrier(stream, () => connection.close(CLOSE, [])),
+              describe: () => {
+                // Iroh selects one path per remote key, not per connection: when a worker dials again while its old
+                // connection is still open (a restart, or a redial before the idle timeout), the old connection's path
+                // stays selected and the home never selects one on the new connection. Fall back to direct before relayed,
+                // then the lowest round trip.
+                const paths = connection.paths()
+                const path =
+                  paths.find((path) => path.isSelected) ??
+                  paths.toSorted((a, b) => Number(a.isRelay) - Number(b.isRelay) || a.rttMs - b.rttMs)[0]
+                return {
+                  type: "iroh",
+                  ...(path ? { route: { path: path.isRelay ? "relayed" : "direct", rtt: path.rttMs } } : {}),
+                }
+              },
+            },
+            {},
+            {
+              helloRefused: () => {
+                state.refused = stream
+              },
+            },
+          )
+        }),
+      )
+      .pipe(
+        Effect.catch((error) =>
+          (state.refused ? flush(state.refused) : Effect.void).pipe(Effect.andThen(Effect.fail(error))),
+        ),
+      )
     if (Option.isNone(admitted)) return yield* Effect.promise(() => incoming.refuse())
     const machines = yield* Machines.Service
     yield* machines.connect(admitted.value.machine, admitted.value.connection)
