@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
+import { makeEventListener } from "@solid-primitives/event-listener"
 import {
   isPermissionNotFoundError,
   type FormInfo,
@@ -71,14 +72,24 @@ export function createSessionRequestModel() {
     { equals: (a, b) => a.join() === b.join() },
   )
 
-  createEffect(() => {
+  function syncRequests(refresh = false) {
     if (serverSDK.connection.status() !== "connected") return
     void Promise.all(
-      requestSessions().flatMap((sessionID) => [
-        data.session.permission.sync(sessionID),
-        data.session.form.sync(sessionID),
-      ]),
+      requestSessions().flatMap((sessionID) => {
+        if (refresh) {
+          data.session.permission.invalidate(sessionID)
+          data.session.form.invalidate(sessionID)
+        }
+
+        return [data.session.permission.sync(sessionID), data.session.form.sync(sessionID)]
+      }),
     ).catch(() => undefined)
+  }
+
+  createEffect(() => syncRequests())
+  makeEventListener(document, "visibilitychange", () => {
+    // The stream can stay connected without delivering a request made while the tab was hidden.
+    if (document.visibilityState === "visible") syncRequests(true)
   })
 
   const formRequest = createMemo((): FormInfo | undefined => {
