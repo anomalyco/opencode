@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Fiber, Layer } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Npm } from "@opencode/util/npm"
 import { PluginUpdate } from "@opencode/core/plugin/update"
@@ -50,6 +50,23 @@ describe("PluginUpdate", () => {
       // A later update, after the first finished, installs again.
       yield* updates.update("shared-plugin@latest")
       expect(npm.updates).toBe(2)
+    }),
+  )
+
+  it.live("keeps a shared update running when the caller that started it is interrupted", () =>
+    Effect.gen(function* () {
+      const updates = yield* PluginUpdate.Service
+      npm.updates = 0
+      npm.release = Deferred.makeUnsafe<void>()
+      const first = yield* updates.update("joined-plugin@latest").pipe(Effect.forkChild)
+      while (npm.updates === 0) yield* Effect.yieldNow
+      const second = yield* updates.update("joined-plugin@latest").pipe(Effect.exit, Effect.forkChild)
+      yield* Effect.repeat(Effect.yieldNow, { times: 10 })
+      yield* Fiber.interrupt(first)
+      yield* Deferred.succeed(npm.release, undefined)
+      const exit = yield* Fiber.join(second)
+      expect(Exit.isSuccess(exit)).toBe(true)
+      expect(npm.updates).toBe(1)
     }),
   )
 })

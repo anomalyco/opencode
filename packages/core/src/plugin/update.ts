@@ -1,6 +1,6 @@
 export * as PluginUpdate from "./update.js"
 
-import { Context, Deferred, Effect, Exit, Layer, Option, PubSub, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Option, PubSub, Scope, Stream } from "effect"
 import { Npm } from "@opencode/util/npm"
 import { EffectFlock } from "@opencode/util/effect-flock"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -29,6 +29,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const npm = yield* Npm.Service
+    const scope = yield* Scope.Scope
     const locks = KeyedMutex.makeUnsafe<string>()
     const running = new Map<string, Deferred.Deferred<void, Npm.InstallFailedError | EffectFlock.LockError>>()
     // A result stays fresh until its interval ends, however late in the interval it was checked. A fixed age from the
@@ -64,7 +65,9 @@ const layer = Layer.effect(
           }),
         ),
       // Callers that arrive while an update of the same target runs join it: every location sharing the target asks
-      // for the same release, so running it again after the first finished would only reinstall it.
+      // for the same release, so running it again after the first finished would only reinstall it. The update runs in
+      // the layer's scope, not in the fiber of whichever caller started it, so interrupting one caller only stops its
+      // own wait.
       update: (target) =>
         Effect.suspend(() => {
           const pending = running.get(target)
@@ -72,7 +75,7 @@ const layer = Layer.effect(
           const done = Deferred.makeUnsafe<void, Npm.InstallFailedError | EffectFlock.LockError>()
           running.set(target, done)
           // Serialize per target so a concurrent check cannot interleave with the update.
-          return locks
+          const run = locks
             .withLock(target)(
               Effect.gen(function* () {
                 const outdated = status.get(target)?.outdated ?? false
@@ -97,6 +100,7 @@ const layer = Layer.effect(
                 }),
               ),
             )
+          return run.pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.andThen(Deferred.await(done)))
         }),
       changes: () => Stream.fromPubSub(changes),
       intervals: () => Stream.fromPubSub(intervals),
