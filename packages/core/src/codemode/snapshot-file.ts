@@ -19,11 +19,11 @@ export const GRACE = Duration.hours(1)
 
 const EXTENSION = ".snapshot"
 const TEMPORARY = ".tmp"
-const MAGIC_BYTES = new TextEncoder().encode(MAGIC)
+const encoder = new TextEncoder()
+const MAGIC_BYTES = encoder.encode(MAGIC)
 const VERSION_OFFSET = MAGIC_BYTES.length
 const LENGTH_OFFSET = VERSION_OFFSET + 1
 const HEADER_OFFSET = LENGTH_OFFSET + 4
-const encoder = new TextEncoder()
 const decoder = new TextDecoder("utf-8", { fatal: true })
 
 const decodeHeader = Schema.decodeUnknownOption(Schema.fromJsonString(CodeModeSnapshots.Header))
@@ -117,9 +117,8 @@ const layer = Layer.effect(
         targets,
         (name) => {
           const target = path.join(directory, name)
-          if (name.endsWith(TEMPORARY)) return removeIfOlder(target, graceCutoff)
-          if (!keep.has(name.slice(0, -EXTENSION.length))) return removeIfOlder(target, graceCutoff)
-          return removeIfOlder(target, cutoff)
+          const kept = name.endsWith(EXTENSION) && keep.has(name.slice(0, -EXTENSION.length))
+          return removeIfOlder(target, kept ? cutoff : graceCutoff)
         },
         { concurrency: 8, discard: true },
       )
