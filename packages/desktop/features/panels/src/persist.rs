@@ -6,9 +6,9 @@ use std::hash::{Hash, Hasher};
 
 use serde_json::{Value, json};
 
-use crate::SessionPane;
+use crate::{SESSION_PANES, SessionPane};
 use crate::state::{SessionSideState, SideState, Visibility};
-use crate::tabs::{ClosedSideTab, SessionTabState, session_tab_pane};
+use crate::tabs::{ClosedSideTab, SessionTabState, SessionTabs, session_tab_pane};
 
 const LEGACY_PERF_KEY: &str = "perf:main";
 
@@ -88,26 +88,100 @@ impl SessionSideState {
     }
 }
 
+/// Hashes every field serialized by [`SessionSideState::to_json`] in a deterministic,
+/// zero-allocation order (exhaustive destructuring forces compilation to fail if a field is added).
+fn hash_session_side_entry(session_key: &str, st: &SessionSideState, h: &mut impl Hasher) {
+    let SessionSideState {
+        visibility,
+        bottom_open,
+        tab_state: SessionTabState {
+            tabs: SessionTabs { active, all, panes, selected },
+            preview,
+        },
+        closed,
+        session_width,
+        split_ratio,
+        bottom_height,
+    } = st;
+    session_key.hash(h);
+    visibility.open().hash(h);
+    bottom_open.hash(h);
+    active.hash(h);
+    all.hash(h);
+    panes.len().hash(h);
+    let (mut panes_sum_a, mut panes_sum_b, mut panes_xor) = (0u64, 0u64, 0u64);
+    for (pk, pane) in panes {
+        let mut ph = DefaultHasher::new();
+        pk.hash(&mut ph);
+        pane.name().hash(&mut ph);
+        let a = ph.finish();
+        1u8.hash(&mut ph);
+        let b = ph.finish();
+        panes_sum_a = panes_sum_a.wrapping_add(a);
+        panes_sum_b = panes_sum_b.wrapping_add(b);
+        panes_xor ^= a;
+    }
+    panes_sum_a.hash(h);
+    panes_sum_b.hash(h);
+    panes_xor.hash(h);
+    selected.len().hash(h);
+    for pane in SESSION_PANES {
+        selected.get(&pane).hash(h);
+    }
+    preview.hash(h);
+    closed.len().hash(h);
+    for c in closed {
+        let ClosedSideTab { key, title, icon_name, file, detail, data, closed_ms } = c;
+        key.hash(h);
+        title.hash(h);
+        icon_name.hash(h);
+        file.hash(h);
+        detail.hash(h);
+        data.hash(h);
+        closed_ms.hash(h);
+    }
+    session_width.map(f32::to_bits).hash(h);
+    split_ratio.map(f32::to_bits).hash(h);
+    bottom_height.map(f32::to_bits).hash(h);
+}
+
 impl SideState {
-    pub fn stamp_hash(&self, h: &mut impl Hasher) {
-        self.shared_open.hash(h);
-        self.sessions.len().hash(h);
-        let mut combined = 0u64;
+    /// Zero-allocation, order-independent 128-bit stamp over every persisted field of the sessions
+    /// matched by `keep` plus `shared_open`. Matches the logical output of
+    /// [`SideState::to_json_where`] so callers can skip building large `side.rest` JSON trees.
+    pub fn stamp_hash_where(&self, keep: impl Fn(&str) -> bool) -> (u64, u64) {
+        let mut count = 0usize;
+        let (mut sum_a, mut sum_b, mut xor_a, mut xor_b) = (0u64, 0u64, 0u64, 0u64);
         for (k, st) in &self.sessions {
+            if !keep(k) {
+                continue;
+            }
+            count += 1;
             let mut eh = DefaultHasher::new();
-            k.hash(&mut eh);
-            st.visibility.open().hash(&mut eh);
-            st.bottom_open.hash(&mut eh);
-            st.tab_state.tabs.active.hash(&mut eh);
-            st.tab_state.tabs.all.hash(&mut eh);
-            st.tab_state.preview.hash(&mut eh);
-            st.closed.len().hash(&mut eh);
-            st.session_width.map(f32::to_bits).hash(&mut eh);
-            st.split_ratio.map(f32::to_bits).hash(&mut eh);
-            st.bottom_height.map(f32::to_bits).hash(&mut eh);
-            combined ^= eh.finish();
+            hash_session_side_entry(k, st, &mut eh);
+            let a = eh.finish();
+            1u8.hash(&mut eh);
+            let b = eh.finish();
+            sum_a = sum_a.wrapping_add(a);
+            sum_b = sum_b.wrapping_add(b);
+            xor_a ^= a;
+            xor_b ^= b;
         }
-        combined.hash(h);
+        let mut out = DefaultHasher::new();
+        self.shared_open.hash(&mut out);
+        count.hash(&mut out);
+        sum_a.hash(&mut out);
+        sum_b.hash(&mut out);
+        xor_a.hash(&mut out);
+        xor_b.hash(&mut out);
+        let lo = out.finish();
+        1u8.hash(&mut out);
+        let hi = out.finish();
+        (lo, hi)
+    }
+
+    pub fn stamp_hash(&self, h: &mut impl Hasher) {
+        self.stamp_hash_where(|_| true).hash(h);
     }
 
     pub fn to_json(&self) -> Value {

@@ -274,6 +274,12 @@ pub struct Restore {
     pub(crate) versions: Cell<Option<RestoreVersions>>,
     /// Order-independent hash of the last open-tab + routed-session ID set used for `side`/`side.rest`.
     pub(crate) hot_side_hash: Cell<Option<u64>>,
+    /// Last verified 128-bit stamp of `side.rest`'s persisted non-hot sessions + `shared_open`
+    /// while hydrated (`None` before first hydrated diff or after invalidation).
+    pub(crate) side_rest_stamp: Cell<Option<(u64, u64)>>,
+    /// Last verified 128-bit canonical stamp of all non-empty drafts and their resolved tab keys
+    /// (`None` before first full sync, after an active-draft write, or after invalidation).
+    pub(crate) drafts_stamp: Cell<Option<(u64, u64)>>,
     /// Whether the window has what the boot didn't hold: its closed tabs and other drafts.
     pub(crate) hydration: Hydration,
     pub(crate) previews: preview::Previews,
@@ -302,11 +308,19 @@ impl Restore {
         &self.unread_closed
     }
 
+    /// Clears cached poll stamps via `Cell` so the next [`crate::poll_restore`] performs a full
+    /// rebuild and value diff (used on forced flush / shutdown without bumping `RESTORE`).
+    pub fn invalidate_cached_stamps(&self) {
+        self.versions.set(None);
+        self.hot_side_hash.set(None);
+        self.side_rest_stamp.set(None);
+        self.drafts_stamp.set(None);
+    }
+
     /// Forces the next [`crate::poll_restore`] to re-check every persistence group.
     pub(crate) fn invalidate_stamp(&mut self) {
         self.stamp = None;
-        self.versions.set(None);
-        self.hot_side_hash.set(None);
+        self.invalidate_cached_stamps();
     }
 
     /// The drafts whose blob files are still on their way from storage.

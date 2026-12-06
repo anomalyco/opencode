@@ -288,6 +288,9 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn restore_side_rest(&mut self, _value: &Value) {}
     /// Serializes side panel state for session keys matching `pred`.
     fn side_json_where(&self, _pred: &dyn Fn(&str) -> bool) -> Value { Value::Null }
+    /// Zero-allocation 128-bit content stamp over persisted side panel fields for session keys
+    /// matching `pred`. Returning `None` disables stamp-based skipping and always builds JSON.
+    fn side_stamp_where(&self, _pred: &dyn Fn(&str) -> bool) -> Option<(u64, u64)> { None }
     /// Hash/stamp of side panel state for change detection in `poll_restore`.
     fn side_stamp(&self) -> u64 { 0 }
 

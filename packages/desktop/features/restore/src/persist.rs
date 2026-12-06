@@ -7,15 +7,18 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 
+use opencode_kit::client::PathAttachment;
+use opencode_kit::model::{Attachment, PromptComment};
 use opencode_kit::servers::key::Route as Page;
-use opencode_servers::tabs::ClosedTab;
-use opencode_kit::servers::TabKey;
-use serde_json::{Value, json};
+use opencode_kit::servers::{ServerKey, TabKey};
 use opencode_runtime::composer_mode::Mode;
+use opencode_servers::tabs::ClosedTab;
+use serde_json::{Value, json};
 
 use crate::state::organize_expanded_sorted;
-use crate::{GLOBAL, RestoreHost, RestoreRoute, RestoreTab, RestoreVersions, doc, draft_doc, hydrated, parked, undo};
+use crate::{ContextFile, GLOBAL, Parked, RestoreHost, RestoreRoute, RestoreTab, RestoreVersions, doc, draft_doc, hydrated, parked, undo};
 
 /// The page as Desktop's last active URL keeps it (`route-storage.ts`): Settings, while open, is
 /// the page (`/settings?tab=`), whatever it was opened over.
@@ -57,18 +60,26 @@ fn tabs_recent_json(host: &dyn RestoreHost) -> Value {
     recent
 }
 
-/// Order-independent hash of the session/tab IDs classified as `hot` (stored in `side` instead
-/// of `side.rest`): switching between two already-open tabs leaves this unchanged.
-pub(crate) fn hot_side_hash(tabs: &[RestoreTab], route: &RestoreRoute) -> u64 {
+fn hot_side_ids<'a>(tabs: &'a [RestoreTab], route: &'a RestoreRoute) -> Vec<&'a str> {
     let mut ids: Vec<&str> = tabs.iter().map(|t| t.id.as_str()).collect();
     if let RestoreRoute::Session { id, .. } = route {
         ids.push(id.as_str());
     }
     ids.sort_unstable();
     ids.dedup();
+    ids
+}
+
+fn hash_hot_ids(ids: &[&str]) -> u64 {
     let mut h = DefaultHasher::new();
     ids.hash(&mut h);
     h.finish()
+}
+
+/// Order-independent hash of the session/tab IDs classified as `hot` (stored in `side` instead
+/// of `side.rest`): switching between two already-open tabs leaves this unchanged.
+pub(crate) fn hot_side_hash(tabs: &[RestoreTab], route: &RestoreRoute) -> u64 {
+    hash_hot_ids(&hot_side_ids(tabs, route))
 }
 
 /// The window's own rows (Desktop's `opencode.window.<id>.dat` keys) as they stand. The side
@@ -143,6 +154,275 @@ pub(crate) fn note_written(host: &mut dyn RestoreHost) {
     let r = host.restore_mut();
     r.written.keys = keys;
     r.written.drafts.extend(drafts);
+    r.side_rest_stamp.set(None);
+    r.drafts_stamp.set(None);
+}
+
+struct HashWriter<'a, H>(&'a mut H);
+
+impl<H: Hasher> std::io::Write for HashWriter<'_, H> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn hash_json<T: serde::Serialize + ?Sized>(v: &T, h: &mut impl Hasher) -> Option<()> {
+    0u8.hash(h);
+    serde_json::to_writer(HashWriter(h), v).ok()
+}
+
+fn hash_draft_tab_key(
+    host: &dyn RestoreHost,
+    key: &str,
+    route: &mut Option<RestoreRoute>,
+    server: &mut Option<ServerKey>,
+    h: &mut impl Hasher,
+) {
+    if let Some(tab_key) = host.tab_key_by_id(key) {
+        match &tab_key {
+            TabKey::Draft(id) => (0u8, id).hash(h),
+            TabKey::Session { server: s, session_id } => (1u8, s, session_id).hash(h),
+        }
+        return;
+    }
+    if key.starts_with("draft_") {
+        (0u8, key).hash(h);
+        return;
+    }
+    let r = route.get_or_insert_with(|| host.route());
+    let srv = match r {
+        RestoreRoute::Session { server: s, id } if id == key => s,
+        _ => server.get_or_insert_with(|| host.current_server()),
+    };
+    (1u8, srv, key).hash(h);
+}
+
+struct DraftEntry<'a, P, Q> {
+    key: &'a str,
+    text: &'a str,
+    shell: bool,
+    has_rich: bool,
+    caret: Option<usize>,
+    pills: P,
+    files: &'a [Attachment],
+    paths: &'a [PathAttachment],
+    context: &'a [ContextFile],
+    quotes: Q,
+    blobs: &'a draft_doc::Blobs,
+    pending: Option<&'a Vec<Value>>,
+}
+
+struct DraftStampAcc {
+    count: usize,
+    sum_a: u64,
+    sum_b: u64,
+    xor_a: u64,
+    xor_b: u64,
+    route: Option<RestoreRoute>,
+    server: Option<ServerKey>,
+}
+
+impl DraftStampAcc {
+    fn new() -> Self {
+        Self { count: 0, sum_a: 0, sum_b: 0, xor_a: 0, xor_b: 0, route: None, server: None }
+    }
+
+    /// Feeds one canonical draft entry matching `draft_doc::encode` identically whether live in
+    /// the composer (`shown`) or parked. Returns `None` on a `serde_json` write error to force a
+    /// full `sync_all_drafts` fallback.
+    fn push<'a, 'p, 'q, P, Q>(&mut self, host: &dyn RestoreHost, entry: DraftEntry<'a, P, Q>) -> Option<()>
+    where
+        P: Iterator<Item = (Range<usize>, &'p str)>,
+        Q: Iterator<Item = &'q PromptComment>,
+    {
+        let pending_slice = entry.pending.map_or(&[][..], Vec::as_slice);
+        let has_pending = !pending_slice.is_empty();
+        if !entry.has_rich && !has_pending && !entry.shell && entry.text.trim().is_empty() {
+            return Some(());
+        }
+        let mut eh = DefaultHasher::new();
+        hash_draft_tab_key(host, entry.key, &mut self.route, &mut self.server, &mut eh);
+        entry.text.hash(&mut eh);
+        entry.shell.hash(&mut eh);
+        let rich_or_pending = entry.has_rich || has_pending;
+        rich_or_pending.hash(&mut eh);
+        if rich_or_pending {
+            if entry.has_rich {
+                entry.caret.filter(|&c| c != entry.text.len()).hash(&mut eh);
+                let mut pill_count = 0usize;
+                for (r, id) in entry.pills {
+                    pill_count += 1;
+                    (r.start, r.end, id).hash(&mut eh);
+                }
+                pill_count.hash(&mut eh);
+                entry.paths.len().hash(&mut eh);
+                for p in entry.paths {
+                    hash_json(p, &mut eh)?;
+                }
+                entry.context.len().hash(&mut eh);
+                for c in entry.context {
+                    let ContextFile { path, start, end } = c;
+                    (path, start, end).hash(&mut eh);
+                }
+                let mut quote_count = 0usize;
+                for q in entry.quotes {
+                    quote_count += 1;
+                    hash_json(q, &mut eh)?;
+                }
+                quote_count.hash(&mut eh);
+                let mut file_count = 0usize;
+                for f in entry.files {
+                    let Attachment { mime, name, bytes, media } = f;
+                    match (media, entry.blobs.id(bytes)) {
+                        (Some(media), _) => {
+                            file_count += 1;
+                            (1u8, name, mime, media).hash(&mut eh);
+                        }
+                        (None, Some(id)) => {
+                            file_count += 1;
+                            (2u8, name, mime, bytes.len(), id).hash(&mut eh);
+                        }
+                        (None, None) => {}
+                    }
+                }
+                file_count.hash(&mut eh);
+            } else {
+                // Matches `draft_doc::encode`'s `rich.unwrap_or_default()` when only pending blobs exist.
+                (Option::<usize>::None, 0usize, 0usize, 0usize, 0usize, 0usize).hash(&mut eh);
+            }
+            pending_slice.len().hash(&mut eh);
+            for v in pending_slice {
+                hash_json(v, &mut eh)?;
+            }
+        }
+        let a = eh.finish();
+        1u8.hash(&mut eh);
+        let b = eh.finish();
+        self.count += 1;
+        self.sum_a = self.sum_a.wrapping_add(a);
+        self.sum_b = self.sum_b.wrapping_add(b);
+        self.xor_a ^= a;
+        self.xor_b ^= b;
+        Some(())
+    }
+
+    fn finish(self) -> (u64, u64) {
+        let mut out = DefaultHasher::new();
+        (self.count, self.sum_a, self.sum_b, self.xor_a, self.xor_b).hash(&mut out);
+        let lo = out.finish();
+        1u8.hash(&mut out);
+        let hi = out.finish();
+        (lo, hi)
+    }
+}
+
+/// Deterministic 128-bit stamp over every input to [`drafts_now`] (`r.drafts`, `r.parked`,
+/// `r.blobs` pending + resolved ids, `parked_composer_modes`, active composer/`shown`, and each
+/// non-empty draft's resolved [`draft_tab_key`]). Canonical across park/unpark swaps so route
+/// switches and unrelated `RESTORE` bumps skip `sync_all_drafts` without missing any change.
+fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
+    let r = host.restore();
+    let shown = r.shown.as_deref();
+    let parked_modes = host.parked_composer_modes();
+    let is_parked_shell = |k: &str| {
+        parked_modes.iter().rev().find(|(mk, _)| mk.as_str() == k).is_some_and(|(_, m)| *m == Mode::Shell)
+    };
+    let mut acc = DraftStampAcc::new();
+    let mut push_parked = |k: &str, text: &str| -> Option<()> {
+        let (has_rich, caret, pills, files, paths, context, quotes) = match r.parked.get(k) {
+            Some(Parked { pills, caret, files, paths, context, quotes }) => {
+                let rich = !files.is_empty()
+                    || !paths.is_empty()
+                    || !context.is_empty()
+                    || !quotes.is_empty()
+                    || (!text.trim().is_empty()
+                        && (!pills.is_empty() || caret.is_some_and(|c| c != text.len())));
+                (rich, *caret, pills.as_slice(), files.as_slice(), paths.as_slice(), context.as_slice(), quotes.as_slice())
+            }
+            None => (false, None, &[][..], &[][..], &[][..], &[][..], &[][..]),
+        };
+        acc.push(
+            host,
+            DraftEntry {
+                key: k,
+                text,
+                shell: is_parked_shell(k),
+                has_rich,
+                caret,
+                pills: pills.iter().map(|(range, id)| (range.clone(), id.as_str())),
+                files,
+                paths,
+                context,
+                quotes: quotes.iter(),
+                blobs: &r.blobs,
+                pending: r.blobs.pending_for(k),
+            },
+        )
+    };
+    for (k, text) in &r.drafts {
+        if shown != Some(k.as_str()) {
+            push_parked(k, text)?;
+        }
+    }
+    for k in r.parked.keys() {
+        if shown != Some(k.as_str()) && !r.drafts.contains_key(k) {
+            push_parked(k, "")?;
+        }
+    }
+    for k in r.blobs_pending() {
+        if shown != Some(k.as_str()) && !r.drafts.contains_key(k) && !r.parked.contains_key(k) {
+            push_parked(k, "")?;
+        }
+    }
+    for (i, (k, _)) in parked_modes.iter().enumerate() {
+        if shown != Some(k.as_str())
+            && !r.drafts.contains_key(k)
+            && !r.parked.contains_key(k)
+            && r.blobs.pending_for(k).is_none()
+            && !parked_modes[..i].iter().any(|(pk, _)| pk == k)
+        {
+            push_parked(k, "")?;
+        }
+    }
+    if let Some(k) = shown {
+        let composer = host.composer();
+        let text = composer.text.as_str();
+        let shell = host.composer_mode() == Mode::Shell;
+        let caret = composer.range().1.min(text.len());
+        let files = host.attach_files();
+        let paths = host.attach_paths();
+        let context = host.attach_context();
+        let has_quotes = host.quote_any();
+        let has_rich = !files.is_empty()
+            || !paths.is_empty()
+            || !context.is_empty()
+            || has_quotes
+            || (!text.trim().is_empty() && (composer.pills().next().is_some() || caret != text.len()));
+        let quotes = if has_quotes { host.quote_comments() } else { Vec::new() };
+        acc.push(
+            host,
+            DraftEntry {
+                key: k,
+                text,
+                shell,
+                has_rich,
+                caret: Some(caret),
+                pills: composer.pills(),
+                files,
+                paths,
+                context,
+                quotes: quotes.into_iter(),
+                blobs: &r.blobs,
+                pending: r.blobs.pending_for(k),
+            },
+        )?;
+    }
+    Some(acc.finish())
 }
 
 /// The document draft `key`'s words are kept in (none in a window without an id, which keeps
@@ -287,12 +567,16 @@ fn sync_active_draft(host: &mut dyn RestoreHost) {
         Some(draft) => {
             if host.restore().written.drafts.get(&encoded_key) != Some(&draft) {
                 doc::save_window_draft(host, &tab, Some(draft.clone()));
-                host.restore_mut().written.drafts.insert(encoded_key, draft);
+                let r = host.restore_mut();
+                r.written.drafts.insert(encoded_key, draft);
+                r.drafts_stamp.set(None);
             }
         }
         None => {
             if host.restore().written.drafts.contains_key(&encoded_key) {
-                host.restore_mut().written.drafts.remove(&encoded_key);
+                let r = host.restore_mut();
+                r.written.drafts.remove(&encoded_key);
+                r.drafts_stamp.set(None);
                 doc::save_window_draft(host, &tab, None);
                 undo::forget_undo(host, &tab);
             }
@@ -335,18 +619,30 @@ fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions) {
     if side_or_hydration || hot_inputs_changed {
         let tabs = host.tabs();
         let route = host.route();
-        let hash = hot_side_hash(&tabs, &route);
+        let ids = hot_side_ids(&tabs, &route);
+        let hash = hash_hot_ids(&ids);
         let hot_changed = host.restore().hot_side_hash.get() != Some(hash);
         if side_or_hydration || hot_changed {
-            let hot = |k: &str| {
-                tabs.iter().any(|t| t.id == k)
-                    || matches!(&route, RestoreRoute::Session { id, .. } if id == k)
-            };
-            let side = host.side_json_where(&hot);
+            let is_hot = |k: &str| ids.binary_search(&k).is_ok();
+            let side = host.side_json_where(&is_hot);
             save_window_if_changed(host, "side", side);
             if v.hydrated {
-                let side_rest = host.side_json_where(&|k| !hot(k));
-                save_window_if_changed(host, "side.rest", side_rest);
+                // `side_stamp_where(&is_rest)` filters `sessions` by `!is_hot(k)`, so any session
+                // with persisted panel state moving into or out of `hot` alters the kept count and
+                // digest; sessions absent from `sessions` do not affect `to_json_where(&is_rest)`.
+                let is_rest = |k: &str| !is_hot(k);
+                let rest_stamp = host.side_stamp_where(&is_rest);
+                let newly_hydrated = prev.is_none_or(|p| !p.hydrated);
+                let rest_matches = !newly_hydrated
+                    && rest_stamp.is_some()
+                    && host.restore().side_rest_stamp.get() == rest_stamp;
+                if !rest_matches {
+                    let side_rest = host.side_json_where(&is_rest);
+                    save_window_if_changed(host, "side.rest", side_rest);
+                    host.restore().side_rest_stamp.set(rest_stamp);
+                }
+            } else {
+                host.restore().side_rest_stamp.set(None);
             }
             host.restore().hot_side_hash.set(Some(hash));
         }
@@ -382,12 +678,21 @@ fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions) {
         save_global_if_changed(host, "sidebar.view", view);
         save_global_if_changed(host, "sidebar.recent", recent);
     }
-    let full_drafts = prev.is_none_or(|p| p.restore != v.restore || p.tabs != v.tabs || p.route != v.route || p.checkout != v.checkout);
+    // Force a full sync on hydration transitions (`Loading -> Done` calls `take_drafts` without
+    // calling `invalidate_stamp`, overwriting `written.drafts` for skipped in-memory keys).
+    let hydrated_changed = prev.is_none_or(|p| p.hydrated != v.hydrated);
+    let full_drafts = hydrated_changed
+        || prev.is_none_or(|p| p.restore != v.restore || p.tabs != v.tabs || p.route != v.route || p.checkout != v.checkout);
     let active_draft = prev.is_some_and(|p| {
         p.composer != v.composer || p.attach != v.attach || p.quote != v.quote || p.add_menu != v.add_menu
     });
     if full_drafts {
-        sync_all_drafts(host);
+        let stamp = drafts_stamp(host);
+        let matches = !hydrated_changed && stamp.is_some() && host.restore().drafts_stamp.get() == stamp;
+        if !matches {
+            sync_all_drafts(host);
+            host.restore().drafts_stamp.set(stamp);
+        }
     } else if active_draft {
         sync_active_draft(host);
     }

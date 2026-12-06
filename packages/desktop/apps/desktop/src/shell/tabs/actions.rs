@@ -394,8 +394,8 @@ impl App {
             self.composer.focused = false;
         } else if self.fixture_run.stage.is_none() {
             self.search.focused = false;
-            self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
-            self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+            if self.kernel.slots.untracked(&crate::find::FIND).input.focused { self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false; }
+            if self.kernel.slots.untracked(&crate::panels::SIDE).focus.is_focused() { self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur(); }
             crate::plugin_host::blur_fields(self);
             self.composer.focused = true;
             tx.focus("prompt", tx.focus_visible());

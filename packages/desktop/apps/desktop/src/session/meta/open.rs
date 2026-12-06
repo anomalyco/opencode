@@ -83,7 +83,9 @@ impl App {
         self.close_message_menu();
         self.close_fork_dialog(false);
         crate::subagents::shells::set_open(self, false);
-        *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+        if *self.kernel.slots.untracked(&crate::todos::TODO_OPEN) {
+            *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+        }
         if self.route != Route::here(id.to_owned()) {
             // Read scrolled up, it comes back where it was read; otherwise on its end.
             self.timeline_fx.ends.reopen(id);
@@ -108,8 +110,12 @@ impl App {
             self.composer.focused = false;
         } else if root == id && self.fixture_run.stage.is_none() && !self.dock_shown() {
             self.search.focused = false;
-            self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
-            self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+            if self.kernel.slots.untracked(&crate::find::FIND).input.focused {
+                self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
+            }
+            if self.kernel.slots.untracked(&crate::panels::SIDE).focus.is_focused() {
+                self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+            }
             crate::plugin_host::blur_fields(self);
             self.composer.focused = true;
             tx.focus("prompt", tx.focus_visible());

@@ -493,6 +493,9 @@ impl RestoreHost for App {
     fn side_json_where(&self, pred: &dyn Fn(&str) -> bool) -> Value {
         self.kernel.slots.get(&crate::panels::SIDE).to_json_where(pred)
     }
+    fn side_stamp_where(&self, pred: &dyn Fn(&str) -> bool) -> Option<(u64, u64)> {
+        Some(self.kernel.slots.untracked(&crate::panels::SIDE).stamp_hash_where(pred))
+    }
 
     fn side_stamp(&self) -> u64 { self.kernel.slots.version(&crate::panels::SIDE) }
 
@@ -661,6 +664,7 @@ impl App {
         crate::launch::saved_list::save(self);
         crate::launch::saved_catalog::save(self);
         crate::launch::saved_gutters::save(self);
+        self.kernel.slots.untracked(&RESTORE).invalidate_cached_stamps();
         save_on_close(self);
     }
 
@@ -672,6 +676,7 @@ impl App {
         crate::launch::saved_list::save(self);
         crate::launch::saved_catalog::save(self);
         crate::launch::saved_gutters::save(self);
+        self.kernel.slots.untracked(&RESTORE).invalidate_cached_stamps();
         save_on_quit(self);
     }
 
