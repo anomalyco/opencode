@@ -382,15 +382,15 @@ export const makeMachine = Effect.gen(function* () {
       Effect.provide(yield* Effect.context<Machines.Service | Identity.Service>()),
     ),
   )
-  yield* Effect.forkScoped(
-    Effect.gen(function* () {
-      // The list first: reading the flag starts the configuration's Location, which an idle server has not done.
-      const list = yield* machines.list()
-      if (list.length === 0) return
-      const on = yield* enabled
-      if (on) yield* iroh
-    }),
-  )
+  // Check known machines before forking so a freshly started empty server never races with later adds and boots Iroh.
+  if ((yield* machines.list()).length > 0) {
+    yield* Effect.forkScoped(
+      Effect.gen(function* () {
+        const on = yield* enabled
+        if (on) yield* iroh
+      }),
+    )
+  }
 
   const offline = (machine: string, error?: NotSent) =>
     new ServiceUnavailableError({

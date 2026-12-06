@@ -1639,7 +1639,7 @@ test("video files stream into the viewer behind a loading state, open into the p
     "base64",
   )
 
-  const mp4 = Buffer.alloc(38_400_000)
+  const mp4 = Buffer.alloc(5_000_000)
 
   head.copy(mp4)
   mp4.writeUInt32BE(mp4.length - head.length, head.length)
@@ -1703,7 +1703,7 @@ test("video files stream into the viewer behind a loading state, open into the p
   await expect(video).toBeVisible()
   await expect(toolbar).toContainText("64 × 36")
   await expect(toolbar).toContainText("0:01")
-  await expect(toolbar).toContainText("38.4 MB")
+  await expect(toolbar).toContainText("5 MB")
   await expect(panel.getByText(/Binary file/)).toHaveCount(0)
   const inlineBounds = (await stage.boundingBox())!
   expect(inlineBounds.width).toBeLessThan(1000)

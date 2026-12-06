@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "8053157b-ef92-4aaa-9efa-45e12a91125f",
-  "prevIds": ["5a81eade-f8b4-4702-8730-c0b0dc7196c7"],
+  "id": "85eba06c-04cc-45d8-88f4-38446981aa19",
+  "prevIds": ["8053157b-ef92-4aaa-9efa-45e12a91125f"],
   "ddl": [
     {
       "name": "account_state",
@@ -22,6 +22,18 @@
     },
     {
       "name": "blob_v2",
+      "entityType": "tables"
+    },
+    {
+      "name": "codemode_repl_blob_ref",
+      "entityType": "tables"
+    },
+    {
+      "name": "codemode_repl_blob",
+      "entityType": "tables"
+    },
+    {
+      "name": "codemode_repl_session",
       "entityType": "tables"
     },
     {
@@ -637,6 +649,126 @@
       "name": "time_updated",
       "entityType": "columns",
       "table": "blob_v2"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "session_id",
+      "entityType": "columns",
+      "table": "codemode_repl_blob_ref"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "hash",
+      "entityType": "columns",
+      "table": "codemode_repl_blob_ref"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "hash",
+      "entityType": "columns",
+      "table": "codemode_repl_blob"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "bytes",
+      "entityType": "columns",
+      "table": "codemode_repl_blob"
+    },
+    {
+      "type": "blob",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "data",
+      "entityType": "columns",
+      "table": "codemode_repl_blob"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "session_id",
+      "entityType": "columns",
+      "table": "codemode_repl_session"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "mode_key",
+      "entityType": "columns",
+      "table": "codemode_repl_session"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "visible_seq",
+      "entityType": "columns",
+      "table": "codemode_repl_session"
+    },
+    {
+      "type": "blob",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "root_blob",
+      "entityType": "columns",
+      "table": "codemode_repl_session"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "bytes",
+      "entityType": "columns",
+      "table": "codemode_repl_session"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "binding_names",
+      "entityType": "columns",
+      "table": "codemode_repl_session"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "time_updated",
+      "entityType": "columns",
+      "table": "codemode_repl_session"
     },
     {
       "type": "text",
@@ -2240,6 +2372,28 @@
       "table": "account_state"
     },
     {
+      "columns": ["session_id"],
+      "tableTo": "session_v2",
+      "columnsTo": ["id"],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "name": "fk_codemode_repl_blob_ref_session_id_session_v2_id_fk",
+      "entityType": "fks",
+      "table": "codemode_repl_blob_ref"
+    },
+    {
+      "columns": ["session_id"],
+      "tableTo": "session_v2",
+      "columnsTo": ["id"],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "name": "fk_codemode_repl_session_session_id_session_v2_id_fk",
+      "entityType": "fks",
+      "table": "codemode_repl_session"
+    },
+    {
       "columns": ["aggregate_id"],
       "tableTo": "event_sequence",
       "columnsTo": ["aggregate_id"],
@@ -2390,6 +2544,13 @@
       "table": "control_account"
     },
     {
+      "columns": ["session_id", "hash"],
+      "nameExplicit": false,
+      "name": "codemode_repl_blob_ref_pk",
+      "entityType": "pks",
+      "table": "codemode_repl_blob_ref"
+    },
+    {
       "columns": ["project_id", "directory"],
       "nameExplicit": false,
       "name": "project_directory_pk",
@@ -2457,6 +2618,20 @@
       "nameExplicit": false,
       "name": "blob_v2_pk",
       "table": "blob_v2",
+      "entityType": "pks"
+    },
+    {
+      "columns": ["hash"],
+      "nameExplicit": false,
+      "name": "codemode_repl_blob_pk",
+      "table": "codemode_repl_blob",
+      "entityType": "pks"
+    },
+    {
+      "columns": ["session_id"],
+      "nameExplicit": false,
+      "name": "codemode_repl_session_pk",
+      "table": "codemode_repl_session",
       "entityType": "pks"
     },
     {
@@ -2637,6 +2812,20 @@
       "name": "blob_v2_session_idx",
       "entityType": "indexes",
       "table": "blob_v2"
+    },
+    {
+      "columns": [
+        {
+          "value": "hash",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "codemode_repl_blob_ref_hash_idx",
+      "entityType": "indexes",
+      "table": "codemode_repl_blob_ref"
     },
     {
       "columns": [

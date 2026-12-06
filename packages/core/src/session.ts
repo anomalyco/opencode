@@ -48,6 +48,7 @@ import {
 } from "./session/error.js"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { CodeModeRepl } from "./codemode/repl.js"
 import { SessionEvent } from "./session/event.js"
 import { SessionInbox } from "./session/inbox.js"
 import { InstructionState } from "./session/instruction-state.js"
@@ -581,7 +582,12 @@ const layer = Layer.effect(
         return yield* retries.retry(input)
       }),
       revert: {
-        stage: (input) => sessions.forSession(input.sessionID).revert.stage(input),
+        stage: (input) =>
+          Effect.gen(function* () {
+            const backgroundRepl = CodeModeRepl.backgroundRun(input.sessionID)
+            if (backgroundRepl !== undefined) yield* jobs.cancel(backgroundRepl)
+            return yield* sessions.forSession(input.sessionID).revert.stage(input)
+          }),
         clear: (sessionID) => sessions.forSession(sessionID).revert.clear(),
         commit: (sessionID) => sessions.forSession(sessionID).revert.commit(),
       },

@@ -2869,6 +2869,7 @@ export type ConfigEntry =
           model_speeds?: boolean
           full_codemode?: boolean
           retry_now?: boolean
+          codemode_repl?: boolean
           codemode_agents?: boolean
           machines?: boolean
           home_memory?: boolean
