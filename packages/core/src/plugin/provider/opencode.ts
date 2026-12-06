@@ -252,7 +252,7 @@ export const OpencodePlugin = define<
               interval: maxAge,
               // A sign-in error is Console's answer for this sign-in, so it is shared like a config rather than
               // replaced by the last config, as a network failure is.
-              load: fetchConfig(http, credential).pipe(
+              load: fetchConfig(http, credential, snapshot.remote).pipe(
                 Effect.map((remote) => ({ remote })),
                 Effect.catch((cause) =>
                   connectionStatus(cause) ? Effect.succeed({ failed: cause }) : Effect.fail(cause),
@@ -568,17 +568,19 @@ export const OpencodePlugin = define<
     // Console config can change independently of local credential activity, so re-fetch
     // periodically and only rebuild the catalog and search providers when the snapshot differs.
     // Only while connected: a signed-out location runs no timer and no credential lookups.
-    // Additive jitter stays >= pollInterval so SharedCache never skips a wake-up as still fresh.
+    // Console says how often to poll; an older Console doesn't, and gets pollInterval.
+    // Additive jitter stays >= the interval so SharedCache never skips a wake-up as still fresh.
     const polling = yield* FiberHandle.make<void, never>()
-    const nextPoll = Effect.gen(function* () {
-      const jitter = yield* Random.nextIntBetween(0, Duration.toMillis(pollJitter))
-      return Duration.millis(Duration.toMillis(pollInterval) + jitter)
-    })
     const poll = Effect.fnUntraced(function* () {
       if (!snapshot.connection) return yield* FiberHandle.clear(polling)
       yield* FiberHandle.run(
         polling,
-        nextPoll.pipe(Effect.flatMap(Effect.sleep), Effect.andThen(check()), Effect.forever),
+        Effect.gen(function* () {
+          const interval = snapshot.remote?.poll ?? pollInterval
+          const jitter = yield* Random.nextIntBetween(0, Duration.toMillis(pollJitter))
+          yield* Effect.sleep(Duration.sum(interval, Duration.millis(jitter)))
+          yield* check(interval)
+        }).pipe(Effect.forever),
         { onlyIfMissing: true },
       )
     })
@@ -587,10 +589,15 @@ export const OpencodePlugin = define<
   }),
 })
 
-function fetchConfig(http: HttpClient.HttpClient, value: Credential.Key | Credential.OAuth) {
+// The ETag names the response's exact bytes and headers, so a 304 means `held` is still the config.
+function fetchConfig(
+  http: HttpClient.HttpClient,
+  value: Credential.Key | Credential.OAuth,
+  held?: ConfigIntegration.Remote & { readonly etag?: string },
+) {
   return ConsoleAccess.request(http, {
     url: `${ConsoleAccess.server(value)}/api/v2/config`,
-    headers: ConsoleAccess.headers(value),
+    headers: { ...ConsoleAccess.headers(value), ...(held?.etag ? { "if-none-match": held.etag } : {}) },
   }).pipe(
     Effect.flatMap((response) =>
       Effect.gen(function* () {
@@ -610,8 +617,20 @@ function fetchConfig(http: HttpClient.HttpClient, value: Credential.Key | Creden
         const watches = response.headers[OpencodeWatches.header] !== undefined
         const lists = response.headers[listsHeader] !== undefined
         const artifacts = response.headers[OpencodeArtifacts.header] !== undefined
+        const etag = response.headers.etag
+        const seconds = Number(response.headers["x-opencode-config-poll-seconds"])
+        const poll =
+          Number.isInteger(seconds) && seconds > 0 ? Duration.seconds(Math.min(Math.max(seconds, 60), 3600)) : undefined
+        if (held && response.status === 304) return { ...held, watches, lists, artifacts, etag, poll }
         const body = yield* HttpClientResponse.filterStatusOk(response).pipe(Effect.flatMap((ok) => ok.json))
-        return { ...(yield* Schema.decodeUnknownEffect(ConfigIntegration.Remote)(body)), watches, lists, artifacts }
+        return {
+          ...(yield* Schema.decodeUnknownEffect(ConfigIntegration.Remote)(body)),
+          watches,
+          lists,
+          artifacts,
+          etag,
+          poll,
+        }
       }),
     ),
     Effect.scoped,
