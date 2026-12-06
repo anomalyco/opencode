@@ -47,6 +47,37 @@ describe("labFields", () => {
   })
 })
 
+test("labels and groups each knob as its argType's name and table say", () => {
+  const entry = labEntry(
+    "rows.lab.tsx",
+    {
+      default: {
+        args: { gap: "2", dense: false },
+        argTypes: {
+          gap: {
+            options: ["1", "2"],
+            name: "Row gap",
+            table: { category: "Rows", subcategory: "Spacing" },
+            control: { type: "select", labels: { "1": "4px", "2": "8px" } },
+          },
+          dense: { name: "Dense", table: { category: "Rows" } },
+        },
+      },
+    },
+    "",
+  )
+
+  expect(labFields(entry)).toEqual({
+    gap: choice("2", ["1", "2"], {
+      label: "Row gap",
+      group: "Rows",
+      subsection: "Spacing",
+      labels: { "1": "4px", "2": "8px" },
+    }),
+    dense: toggle(false, { random: true, label: "Dense", group: "Rows" }),
+  })
+})
+
 test("starts each knob at the first state's value", () => {
   const entry = labEntry(
     "spinner.lab.tsx",
