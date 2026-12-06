@@ -202,7 +202,7 @@ export function scan(
               }
               return [{ type: "command_parameter", text, raw }]
             })
-          : item.rawWords.slice(directoryIndex).map((raw, offset): Part => {
+          : (directoryIndex === 0 ? item.rawWords : item.rawWords.slice(directoryIndex)).map((raw, offset): Part => {
               const word = item.words[directoryIndex + offset] ?? raw
               return {
                 type: "word",

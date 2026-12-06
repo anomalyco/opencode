@@ -20,6 +20,7 @@ import {
   Stream,
 } from "effect"
 import { ChildProcess } from "effect/process"
+import { produce } from "immer"
 import { Shell } from "@opencode/schema/shell"
 import { AppProcess } from "@opencode/util/process"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
@@ -365,13 +366,12 @@ const makeRunPool = <E, Extra = {}>(options: {
   ) {
     const id = run.info.id
     if (runs.get(id) !== run) return
-    run.info = {
-      ...run.info,
-      status: outcome.status,
-      ...(outcome.exit !== undefined ? { exit: outcome.exit } : {}),
-      ...(outcome.signal !== undefined ? { signal: outcome.signal } : {}),
-      time: { ...run.info.time, completed: outcome.completed },
-    }
+    run.info = produce(run.info, (draft) => {
+      draft.status = outcome.status
+      if (outcome.exit !== undefined) draft.exit = outcome.exit
+      if (outcome.signal !== undefined) draft.signal = outcome.signal
+      draft.time.completed = outcome.completed
+    })
     if (run.timeoutFiber) yield* Fiber.interrupt(run.timeoutFiber)
     run.timeoutFiber = undefined
     // Resolve waiters before retention eviction so an evicted command still reports its terminal Info.
@@ -482,11 +482,10 @@ const makeRunPool = <E, Extra = {}>(options: {
         )
         const run: Run = {
           ...pending,
-          info: {
-            ...input.info,
-            ...(created.pid !== undefined ? { pid: created.pid } : {}),
-            time: { ...input.info.time, started: created.startedAt },
-          },
+          info: produce(input.info, (draft) => {
+            if (created.pid !== undefined) draft.pid = created.pid
+            draft.time.started = created.startedAt
+          }),
           process: created,
         }
         runs.set(run.info.id, run)
@@ -1169,8 +1168,6 @@ const countNewlines = Effect.fnUntraced(function* (store: ShellCapture.OutputSto
   return count
 })
 
-const UTF8_DECODER = new TextDecoder()
-
 function emptyOutput(cursor: number, size = cursor) {
   return { output: "", cursor, size, truncated: false }
 }
@@ -1185,11 +1182,7 @@ function splitCharacter(bytes: Buffer, cut: number, running: boolean) {
     if (end <= cut) return
     const char = bytes.subarray(start, end)
     if (end <= bytes.length) return isUtf8(char) ? { start, end } : undefined
-    if (!running) return
-    const decoded = UTF8_DECODER.decode(char, { stream: true })
-    UTF8_DECODER.decode()
-    if (decoded === "") return { start, end: undefined }
-    return
+    if (running && new TextDecoder().decode(char, { stream: true }) === "") return { start, end: undefined }
   }
 }
 
