@@ -41,7 +41,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
 /// centred inside the 28 pt button.
 const BUTTON: rune::TextStyle = UI.lh(20.0).features("\"tnum\"");
 /// Badge inside the model trigger (`packages/ui/src/data-display/badge/badge.css`, `opencode#66845`).
-pub const TRIGGER_BADGE: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(11.0).tracking(0.05).features("\"tnum\"");
+pub const TRIGGER_BADGE: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(14.0).tracking(0.05).features("\"tnum\"");
 
 /// Formats a remaining budget for the model trigger (`packages/app/src/usage/format.ts`,
 /// `opencode#66845`): `auto` drops cents on whole amounts; a sliver below a cent reads `<$0.01`.

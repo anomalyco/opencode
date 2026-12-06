@@ -15,7 +15,7 @@ use crate::FindHost;
 const COUNT: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0).features("\"tnum\"");
 
 fn input_shell(s: &dyn FindHost, p: &Pal) -> El {
-    session_view::style::field(&s.find().input, UI)
+    session_view::style::field(&s.find().input, UI.lh(20.0))
         .key("find-input")
         .spellcheck(s.spellcheck())
         .single_line()

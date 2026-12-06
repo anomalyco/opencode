@@ -14,8 +14,8 @@ use crate::activity::{End, EndStatus, Event, Kind, Phase};
 use crate::jobs::Script;
 use crate::{ELAPSED, PANEL_PAD, SubagentsHost, elapsed, panel_clock, panel_row, run_time};
 
-/// The command in a row and the panel's header: the code face at 13/16 (`session-activity-shell-command`).
-pub const COMMAND: rune::TextStyle = session_view::style::TOOL_CODE.lh(16.0);
+/// The command in a row and the panel's header: the code face at 13/20 (`session-activity-shell-command`).
+pub const COMMAND: rune::TextStyle = session_view::style::TOOL_CODE.lh(20.0);
 /// The shell panel's width (`min(560px, 100vw - 56px)`) and height cap (`min(320px, …)`).
 const WIDE: f32 = 560.0;
 const MAX_H: f32 = 320.0;

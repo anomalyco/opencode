@@ -29,7 +29,7 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
     let id = format!("tool-{}", c.id);
     let title = name(c);
     let shell = matches!(c.name, "shell" | "bash");
-    let sub_font = if shell { TOOL_CODE.lh(16.0) } else { UI };
+    let sub_font = if shell { TOOL_CODE } else { UI };
     let sub = subtitle(s, session, c);
     // The Failed tag at the line's end.
     let tag = rune::text::measure(opencode_i18n::t!("ui.toolErrorCard.failed"), &[], UI_MED, None).0 + 12.0;
@@ -135,7 +135,7 @@ pub fn shut_width<S: TimelineHost>(s: &S, session: &str, c: &Call) -> f32 {
     let cleaned = raw.trim_start().strip_prefix("Error:").unwrap_or(raw).trim();
     let shell = matches!(c.name, "shell" | "bash");
     let measure = |t: &str, style| rune::text::measure(t, &[], style, None).0;
-    let sub = subtitle(s, session, c).map_or(0.0, |t| measure(t.lines().next().unwrap_or(""), if shell { TOOL_CODE.lh(16.0) } else { UI }) + 6.0);
+    let sub = subtitle(s, session, c).map_or(0.0, |t| measure(t.lines().next().unwrap_or(""), if shell { TOOL_CODE } else { UI }) + 6.0);
     16.0 + 8.0 + measure(&name(c), UI_MED) + sub + 6.0 + measure(&summary(c.name, cleaned), UI) + 6.0 + 14.0
 }
 

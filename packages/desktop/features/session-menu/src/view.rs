@@ -22,6 +22,7 @@ fn field_shell(host: &dyn SessionMenuHost, p: &Pal, target: &Target, style: Text
     if !host.menus().renames(target) {
         return None;
     }
+    let style = style.lh(style.line_px().max(20.0));
     let input = opencode_ui::style::field(&host.menus().edit, style)
         .key("rename")
         .spellcheck(host.spellcheck())

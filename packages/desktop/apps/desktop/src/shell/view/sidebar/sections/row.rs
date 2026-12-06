@@ -71,6 +71,8 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
+                .h(28.0)
+                .center_y()
                 .mr(END_CLEAR)
                 .clip_fade_linear(0.0, 0.0, TITLE_FADE, 0.0)
                 .child(label.truncate_fade_width(0.0).mr(-END_CLEAR))

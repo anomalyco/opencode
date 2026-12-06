@@ -150,7 +150,7 @@ pub fn scrim_with<S: 'static>(
 /// The search field's text input, bare (the row around it is [`search_row`]); add `.on_edit`
 /// and `.on_input_key` to it. It replaces the model picker's field rather than adding a style.
 pub fn search_field(p: &Pal, key: &str, edit: &TextEdit, placeholder: &str) -> El {
-    crate::style::field(edit, UI)
+    crate::style::field(edit, UI.lh(20.0))
         .key(key.to_owned())
         .single_line()
         .truncate_fade()
@@ -316,13 +316,14 @@ pub(crate) fn option_hover_tx<S: 'static>(p: &Pal, look: Look, o: Opt, hover: im
         let split = row()
             .key("label")
             .dir(rune::Direction::Ltr)
+            .h_full()
             .shrink()
             .min_w(0.0)
             .clip_soft(0.0)
             .center_y()
             .child(text(head.to_owned()).key("head").font(font).color(ink).shrink().min_w(0.0).truncate())
             .child(text(tail.to_owned()).key("tail").font(font).color(ink));
-        row().key("words").grow(1.0).shrink().min_w(0.0).gap(look.gap).center_y().child(split).children(o.after)
+        row().key("words").grow(1.0).shrink().min_w(0.0).h_full().gap(look.gap).center_y().child(split).children(o.after)
     } else {
         let label = match o.mark.filter(|r| r.end <= o.label.len() && o.label.is_char_boundary(r.start) && o.label.is_char_boundary(r.end)) {
             Some(r) => rich(o.label, vec![Span::new(r.start, r.end).color(p.accent)]),
