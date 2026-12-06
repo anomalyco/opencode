@@ -2713,9 +2713,6 @@ describe("SessionRunnerLLM", () => {
       request?.system.map((part) => part.text).find((text) => text.includes("# Code Mode")) ?? ""
     const updates = (request: LLMRequest | undefined) =>
       request ? systemTexts(request).filter((text) => text.startsWith("The Code Mode tool catalog has changed")) : []
-    const signature = (name: string, index: number) =>
-      `  - tools.${name}.${name}_${index}({\n  id: string,\n}): Promise<string> // ${name} tool ${index}`
-
     yield* register("alpha", 12)
     yield* s.runPrompt("First")
     expect(catalogOf(s.requests.at(-1))).toContain("- alpha (12 tools, none shown)")
@@ -2738,7 +2735,7 @@ describe("SessionRunnerLLM", () => {
     yield* register("alpha", 1, 12)
     yield* s.runPrompt("Fourth")
     expect(updates(s.requests.at(-1)).at(-1)).toBe(
-      `The Code Mode tool catalog has changed.\n\nNew tools are available in addition to those previously listed:\n${signature("alpha", 12)}`,
+      "The Code Mode tool catalog has changed.\n\nChanged namespace headers supersede the previous ones; tool listings already shown still apply:\n- alpha (13 tools, none shown)",
     )
 
     // Compaction restates the current catalog as the new baseline and has no update to send.

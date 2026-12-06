@@ -27,8 +27,15 @@ const update = (
   CodeModeInstructions.update(
     CodeModeCatalog.summarize({ tools: previous }, budget === undefined ? {} : { budget }),
     CodeModeCatalog.summarize({ tools: current }, budget === undefined ? {} : { budget }),
-    CodeModeCatalog.lookup({ tools: current }),
   )
+
+// Every tool's listing as the catalog renders it when shown.
+const listings = (inventory: CodeModeCatalog.Inventory) => {
+  const entries = CodeModeCatalog.summarize(inventory, { budget: Infinity }).namespaces.flatMap(
+    (namespace) => namespace.entries,
+  )
+  return (path: string) => entries.find((item) => item.path === path)
+}
 
 const shown = (catalog: CodeModeCatalog.Summary) =>
   catalog.namespaces.reduce((total, namespace) => total + namespace.entries.length, 0)
@@ -102,7 +109,7 @@ describe("CodeModeCatalog.summarize", () => {
   })
 
   test("limits inline descriptions to 2,000 characters", () => {
-    const listing = CodeModeCatalog.lookup({ tools: [entry("alpha.one", "x".repeat(2_001))] })
+    const listing = listings({ tools: [entry("alpha.one", "x".repeat(2_001))] })
     const description = listing("alpha.one")?.line.split(" // ")[1]
     expect(description).toHaveLength(2_000)
     expect(description).toEndWith("...")
@@ -168,7 +175,7 @@ describe("CodeModeCatalog.summarize", () => {
     const huge = entry("alpha.c", "Huge", `tools.alpha.c({\n  ${"long".repeat(80)}: string,\n}): Promise<string>`)
     const last = entry("alpha.d", "Last")
     const tools = [first, second, huge, last]
-    const find = CodeModeCatalog.lookup({ tools })
+    const find = listings({ tools })
     const headerCost = CodeModeCatalog.cost(
       CodeModeCatalog.namespaceLine({
         name: "alpha",
@@ -192,7 +199,7 @@ describe("CodeModeCatalog.summarize", () => {
     const second = entry("alpha.b", "Second")
     const third = entry("alpha.c", "Third")
     const tools = [huge, second, third]
-    const find = CodeModeCatalog.lookup({ tools })
+    const find = listings({ tools })
     const headerCost = CodeModeCatalog.cost(
       CodeModeCatalog.namespaceLine({
         name: "alpha",
@@ -211,7 +218,7 @@ describe("CodeModeCatalog.summarize", () => {
     const huge = entry("alpha.a", "Huge", `tools.alpha.a({\n  ${"long".repeat(200)}: string,\n}): Promise<string>`)
     const small = entry("alpha.b", "Small")
     const budget = 50
-    const find = CodeModeCatalog.lookup({ tools: [huge, small] })
+    const find = listings({ tools: [huge, small] })
     expect(CodeModeCatalog.cost(find("alpha.a")!.line)).toBeGreaterThan(budget)
 
     const onlyHuge = CodeModeCatalog.summarize({ tools: [huge] }, { budget })
@@ -235,7 +242,7 @@ describe("CodeModeCatalog.summarize", () => {
     const betaSecond = entry("beta.b", "Small")
     const betaThird = entry("beta.c", "Small")
     const tools = [alphaFirst, alphaHuge, alphaLast, betaFirst, betaSecond, betaThird]
-    const find = CodeModeCatalog.lookup({ tools })
+    const find = listings({ tools })
     const headerCost = [
       { name: "alpha", tools: ["alpha.a", "alpha.b", "alpha.c"], entries: [] },
       { name: "beta", tools: ["beta.a", "beta.b", "beta.c"], entries: [] },
@@ -359,7 +366,8 @@ describe("CodeModeInstructions.update", () => {
     expect(text).toBe(
       [
         "The Code Mode tool catalog has changed.",
-        `New tools are available in addition to those previously listed:\n  - ${added.signature} // List notes`,
+        "Changed namespace headers supersede the previous ones; tool listings already shown still apply:\n- notes (2 tools)",
+        `These tools are now listed in addition to those previously listed:\n  - ${added.signature} // List notes`,
         `Changed tool listings supersede the previously listed ones:\n  - ${changed.signature} // Echo text`,
         "The following tool namespaces are no longer available and must not be used: `orders`.",
       ].join("\n\n"),
@@ -374,21 +382,36 @@ describe("CodeModeInstructions.update", () => {
     )
   })
 
-  test("restates a namespace whose description changed", () => {
+  test("restates a namespace whose description changed and retracts its removed tools", () => {
+    const gone = { ...entry("gone", "Gone", "tools.notes.gone(): Promise<string>"), pinned: true }
     const text = update(
-      [{ type: "namespace", name: "notes", description: "Old description", tools: [echo] }],
+      [{ type: "namespace", name: "notes", description: "Old description", tools: [echo, gone] }],
       [{ type: "namespace", name: "notes", description: "New description", tools: [echo] }],
       Infinity,
     )
-    expect(text).toContain("New tools are available:\n- notes (1 tool) // New description")
-    expect(text).not.toContain("Old description")
+    expect(text).toBe(
+      [
+        "The Code Mode tool catalog has changed.",
+        "Changed namespace headers supersede the previous ones; tool listings already shown still apply:\n- notes (1 tool) // New description",
+        "The following tools are no longer available and must not be called: tools.notes.gone.",
+      ].join("\n\n"),
+    )
   })
 
-  test("says nothing when a new namespace leaves room for fewer listings", () => {
+  test("restates a namespace line when its count changes and points to search for tools no longer listed", () => {
     const alpha = Array.from({ length: 20 }, (_, index) => entry(`alpha.tool${index}`, `Tool ${index}`))
+    const before = CodeModeCatalog.summarize({ tools: alpha }, { budget: 120 }).namespaces[0]!.entries
+    const after = CodeModeCatalog.summarize({ tools: [...alpha, entry("beta.one", "One")] }, { budget: 120 })
+    const dropped = before.filter((item) => !after.namespaces[0]!.entries.some((kept) => kept.path === item.path))
+    expect(dropped).not.toHaveLength(0)
+
     const text = update(alpha, [...alpha, entry("beta.one", "One")], 120)
-    expect(text).toStartWith("The Code Mode tool catalog has changed.\n\nNew tools are available:\n- beta (1 tool")
-    expect(text).not.toContain("alpha")
+    expect(text).toContain(
+      `Changed namespace headers supersede the previous ones; tool listings already shown still apply:\n${CodeModeCatalog.namespaceLine(after.namespaces[0]!)}`,
+    )
+    expect(text).toContain(
+      `The following tools are still available but no longer listed, so find their current signatures with \`search\` before calling them: ${dropped.map((item) => `tools.${item.path}`).join(", ")}.`,
+    )
   })
 
   test("uses the summary selection for new namespaces without adding signatures or a search hint", () => {
@@ -421,43 +444,32 @@ describe("CodeModeInstructions.update", () => {
     expect(text).not.toContain("none shown")
   })
 
-  test("shows a new tool's signature even when the catalog would not", () => {
+  test("announces unpinned tools added to a namespace through its count, and lists pinned ones", () => {
     const alpha = Array.from({ length: 10 }, (_, index) => entry(`alpha.tool${index}`, `Tool ${index}`))
-    expect(update(alpha, [...alpha, entry("alpha.tool10", "Tool 10")], 0)).toContain(
-      "New tools are available in addition to those previously listed:\n  - tools.alpha.tool10({",
-    )
-  })
-
-  test("counts new tools past the update budget", () => {
-    const bulk = Array.from({ length: 300 }, (_, index) => entry(`bulk.tool${index}`, `Tool ${index}`))
-    expect(update([bulk[0]!], bulk, 2_000)).toMatch(/ {2}- \d+ more; search for them\n/)
-    const listings = CodeModeCatalog.summarize({ tools: bulk }, { budget: Infinity }).namespaces[0]!.entries.filter(
-      (item) => item.path !== "bulk.tool0",
-    )
-    const fits = listings.findIndex(
-      (_, index) =>
-        listings.slice(0, index + 1).reduce((total, item) => total + CodeModeCatalog.cost(item.line), 0) > 1_000,
-    )
-    expect(update([bulk[0]!], bulk, 2_000)).toContain(
+    const bulk = Array.from({ length: 40 }, (_, index) => entry(`alpha.more${index}`, `More ${index}`))
+    const pinned = entry("opencode.session_create", "Create a session", undefined, true)
+    const models = entry("opencode.models", "Search models", undefined, true)
+    expect(update([...alpha, models], [...alpha, ...bulk, models, pinned], 0)).toBe(
       [
-        "New tools are available in addition to those previously listed:",
-        ...listings.slice(0, fits).map((item) => item.line),
-        `  - ${listings.length - fits} more; search for them`,
-      ].join("\n"),
+        "The Code Mode tool catalog has changed.",
+        "Changed namespace headers supersede the previous ones; tool listings already shown still apply:\n- alpha (50 tools, none shown)\n- opencode (2 tools)",
+        `These tools are now listed in addition to those previously listed:\n  - ${pinned.signature} // Create a session`,
+      ].join("\n\n"),
     )
   })
 
-  test("shows a changed signature the model was shown even when the tool is no longer shown", () => {
-    const before = Array.from({ length: 200 }, (_, index) => entry(`ns.tool${String(index).padStart(3, "0")}`, "Tool"))
-    const last = CodeModeCatalog.summarize({ tools: before }, { budget: 2_000 }).namespaces[0]!.entries.at(-1)!.path
-    const signature = `tools.${last}({\n  key: string,\n}): Promise<string>`
-    // An arriving namespace takes the room the tool was shown in, in the same step its signature changes.
-    const arriving = Array.from({ length: 40 }, (_, index) => entry(`aa.tool${index}`, "Tool"))
-    const after = [...arriving, ...before.map((tool) => (tool.name === last ? { ...tool, signature } : tool))]
-    const current = CodeModeCatalog.summarize({ tools: after }, { budget: 2_000 }).namespaces.find((namespace) => namespace.name === "ns")
-    expect(current?.entries.map((item) => item.path)).not.toContain(last)
-    expect(update(before, after, 2_000)).toContain(
-      `Changed tool listings supersede the previously listed ones:\n  - ${signature} // Tool`,
+  test("retracts a tool that is no longer listed even when its signature changed", () => {
+    const pinned = entry("ns.tool", "Tool", undefined, true)
+    const text = update(
+      [pinned, entry("ns.other", "Other")],
+      [{ ...pinned, pinned: false, signature: "tools.ns.tool(): Promise<string>" }, entry("ns.other", "Other")],
+    )
+    expect(text).toBe(
+      [
+        "The Code Mode tool catalog has changed.",
+        "Changed namespace headers supersede the previous ones; tool listings already shown still apply:\n- ns (2 tools, none shown)",
+        "The following tools are still available but no longer listed, so find their current signatures with `search` before calling them: tools.ns.tool.",
+      ].join("\n\n"),
     )
   })
 

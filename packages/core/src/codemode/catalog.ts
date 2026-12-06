@@ -6,7 +6,7 @@ export type Tool = {
   readonly type: "tool"
   readonly name: string
   readonly description: string
-  /** Read only when the tool can still fit in the remaining inline budget or is looked up. */
+  /** Read only when the tool is pinned or can still fit in the remaining inline budget. */
   readonly signature: string
   readonly pinned?: boolean
 }
@@ -26,7 +26,6 @@ const Listing = Schema.Struct({
   path: Schema.String,
   line: Schema.String,
 })
-export type Listing = typeof Listing.Type
 
 const NamespaceSummary = Schema.Struct({
   name: Schema.String,
@@ -128,15 +127,6 @@ export function summarize(inventory: Inventory, options: Options = {}): Summary 
       tools: namespace.tools,
       entries: namespace.selectedListings,
     })),
-  }
-}
-
-/** Looks up any tool's listing as the catalog would show it. */
-export function lookup(inventory: Inventory) {
-  const tools = new Map(flatten(inventory.tools).tools.map((entry) => [entry.path, entry]))
-  return (path: string) => {
-    const entry = tools.get(path)
-    return entry === undefined ? undefined : listing(entry)
   }
 }
 

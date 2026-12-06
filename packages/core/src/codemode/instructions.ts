@@ -16,13 +16,11 @@ ${hasMoreTools ? `The catalog is partial. Before calling a tool that is not list
 
 ## Code Mode tools (call only inside \`execute\`)`
 
-// Sent once, when tools arrive that the catalog cannot list in full, so the model learns about `search`.
+// Sent when the catalog stops listing every tool, so the model learns about `search`.
 // prettier-ignore
 const searchNote = `You can also look up tools that aren't listed with the global \`search(...)\` function inside \`execute\`. Before calling a tool that is not listed, find it this way. Do not guess tool names. Each result's \`path\` is the complete call expression: write it out as code, for example \`await tools.ns.tool_name({ ... })\`. Do not use it as a key such as \`tools[path]\`.
 
 - ${searchSignature}`
-
-const UPDATE_BUDGET = 1_000
 
 export function render(catalog: CodeModeCatalog.Summary) {
   if (catalog.total === 0)
@@ -37,15 +35,10 @@ export function render(catalog: CodeModeCatalog.Summary) {
 ${tools.join("\n")}`
 }
 
-// An update names what changed for the model: namespaces and tools that came or went, signatures it was shown
-// that changed, even if they are no longer shown, and existing tools shown now but not before, such as newly pinned
-// ones. Shown tools dropping out because other namespaces came is left out.
-// Signatures for tools added to existing namespaces share a fixed budget while the catalog is partial, and the rest are counted.
-export function update(
-  previous: CodeModeCatalog.Summary,
-  current: CodeModeCatalog.Summary,
-  lookup: (path: string) => CodeModeCatalog.Listing | undefined,
-) {
+// An update describes exactly how the rendered catalog changed: namespaces that came or went, namespace lines whose
+// count, shown count or description changed, listings shown now that were not shown or read differently before,
+// listings no longer shown, and tools that are gone. Tools that are not shown arrive only through their namespace's count.
+export function update(previous: CodeModeCatalog.Summary, current: CodeModeCatalog.Summary) {
   const replacement = `The Code Mode tool catalog has changed. This catalog supersedes the previous Code Mode tool catalog.
 
 ${render(current)}`
@@ -55,60 +48,62 @@ ${render(current)}`
     previous.namespaces,
     current.namespaces,
     (namespace) => namespace.name,
-    (before, after) => before.description !== after.description,
+    (before, after) => CodeModeCatalog.namespaceLine(before) !== CodeModeCatalog.namespaceLine(after),
   )
-  // A namespace whose description changed is restated as if new.
-  const restated = [...namespaces.added, ...namespaces.changed.map((change) => change.current)]
-  const unchanged = new Set(
-    current.namespaces
-      .map((namespace) => namespace.name)
-      .filter((name) => !restated.some((item) => item.name === name)),
-  )
-  const kept = (path: string) => unchanged.has(path.split(".", 1)[0] ?? path)
-  const before = new Set(previous.namespaces.flatMap((namespace) => namespace.tools))
+  const added = new Set(namespaces.added.map((namespace) => namespace.name))
+  const gone = new Set(namespaces.removed.map((namespace) => namespace.name))
   const after = new Set(current.namespaces.flatMap((namespace) => namespace.tools))
-  const added = [...after].filter((path) => kept(path) && !before.has(path))
-  const removed = [...before].filter((path) => kept(path) && !after.has(path))
-  const shownBefore = new Set(previous.namespaces.flatMap((namespace) => namespace.entries.map((entry) => entry.path)))
-  const changed = [
-    ...previous.namespaces
-      .flatMap((namespace) => namespace.entries)
-      .filter((entry) => kept(entry.path) && after.has(entry.path))
-      .flatMap((entry) => {
-        const listing = lookup(entry.path)
-        return listing === undefined || listing.line === entry.line ? [] : [listing]
-      }),
-    ...current.namespaces
-      .flatMap((namespace) => namespace.entries)
-      .filter((entry) => kept(entry.path) && before.has(entry.path) && !shownBefore.has(entry.path)),
-  ]
+  const shownBefore = new Map(
+    previous.namespaces.flatMap((namespace) => namespace.entries.map((entry) => [entry.path, entry.line] as const)),
+  )
+  const shownNow = current.namespaces
+    .filter((namespace) => !added.has(namespace.name))
+    .flatMap((namespace) => namespace.entries)
+    .filter((entry) => shownBefore.get(entry.path) !== entry.line)
+  const listed = shownNow.filter((entry) => !shownBefore.has(entry.path))
+  const changed = shownNow.filter((entry) => shownBefore.has(entry.path))
+  const shownAfter = new Set(current.namespaces.flatMap((namespace) => namespace.entries.map((entry) => entry.path)))
+  const unlisted = [...shownBefore.keys()].filter((path) => after.has(path) && !shownAfter.has(path))
+  const removed = previous.namespaces
+    .filter((namespace) => !gone.has(namespace.name))
+    .flatMap((namespace) => namespace.tools)
+    .filter((path) => !after.has(path))
   const parts = ["The Code Mode tool catalog has changed."]
-  if (restated.length > 0) {
+  if (namespaces.added.length > 0) {
     parts.push(
       [
         "New tools are available:",
-        ...restated.flatMap((namespace) => [
+        ...namespaces.added.flatMap((namespace) => [
           CodeModeCatalog.namespaceLine(namespace),
           ...namespace.entries.map((entry) => entry.line),
         ]),
       ].join("\n"),
     )
   }
-  if (added.length > 0) {
-    const shown = fit(added, lookup, complete(current) ? Infinity : UPDATE_BUDGET)
-    const rest = added.length - shown.length
+  if (namespaces.changed.length > 0) {
     parts.push(
       [
-        "New tools are available in addition to those previously listed:",
-        ...shown.map((entry) => entry.line),
-        ...(rest === 0 ? [] : [`  - ${rest} more; search for them`]),
+        "Changed namespace headers supersede the previous ones; tool listings already shown still apply:",
+        ...namespaces.changed.map((change) => CodeModeCatalog.namespaceLine(change.current)),
       ].join("\n"),
+    )
+  }
+  if (listed.length > 0) {
+    parts.push(
+      ["These tools are now listed in addition to those previously listed:", ...listed.map((entry) => entry.line)].join(
+        "\n",
+      ),
     )
   }
   if (complete(previous) && !complete(current)) parts.push(searchNote)
   if (changed.length > 0) {
     parts.push(
       ["Changed tool listings supersede the previously listed ones:", ...changed.map((entry) => entry.line)].join("\n"),
+    )
+  }
+  if (unlisted.length > 0) {
+    parts.push(
+      `The following tools are still available but no longer listed, so find their current signatures with \`search\` before calling them: ${unlisted.map(toolExpression).join(", ")}.`,
     )
   }
   if (removed.length > 0) {
@@ -133,24 +128,6 @@ function complete(catalog: CodeModeCatalog.Summary) {
   return catalog.namespaces.every((namespace) => namespace.entries.length === namespace.tools.length)
 }
 
-/** The leading listings whose cost fits `budget`, looked up only until it is spent. */
-function fit(
-  paths: ReadonlyArray<string>,
-  lookup: (path: string) => CodeModeCatalog.Listing | undefined,
-  budget: number,
-) {
-  const listings: CodeModeCatalog.Listing[] = []
-  let total = 0
-  for (const path of paths) {
-    const listing = lookup(path)
-    if (listing === undefined) continue
-    total += CodeModeCatalog.cost(listing.line)
-    if (total > budget) break
-    listings.push(listing)
-  }
-  return listings
-}
-
 const key = Instructions.Key.make("core/codemode")
 const codec = Schema.toCodecJson(CodeModeCatalog.Summary)
 
@@ -162,9 +139,7 @@ export const make = (inventory?: CodeModeCatalog.Inventory): Instructions.List =
     read: Effect.succeed(catalog),
     render: {
       initial: render,
-      // Rendered once, against the inventory that produced `current`, and stored with the update.
-      changed: (previous, current) =>
-        update(previous, current, inventory === undefined ? () => undefined : CodeModeCatalog.lookup(inventory)),
+      changed: update,
       removed: () =>
         "The `execute` tool is no longer available. Permitted tools are now available as direct tool calls.",
     },
