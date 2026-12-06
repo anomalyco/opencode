@@ -1406,4 +1406,85 @@ describe("Bus", () => {
       }).pipe(Effect.provide(eventLayer))
     }),
   )
+
+  it.effect("rejects duplicate event IDs on publish and publishAll and rolls back the batch", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const database = yield* Database.Service
+      const aggregateID = Session.ID.create()
+      const duplicateID = Event.ID.create()
+      const projected = new Array<string>()
+      yield* bus.project(SyncMessage, (event) =>
+        Effect.sync(() => {
+          projected.push(event.data.text)
+        }),
+      )
+      yield* bus.publish(SyncMessage, { id: aggregateID, text: "initial" }, { id: duplicateID })
+
+      const singleExit = yield* bus
+        .publish(SyncMessage, { id: aggregateID, text: "reused-single" }, { id: duplicateID })
+        .pipe(Effect.exit)
+      expect(String(singleExit)).toContain(`Event ${duplicateID} already exists at aggregate ${aggregateID} sequence 0`)
+
+      const batchExit = yield* bus
+        .publishAll([
+          [SyncMessage, { id: aggregateID, text: "batch-first" }],
+          [SyncMessage, { id: aggregateID, text: "batch-dup" }, { id: duplicateID }],
+        ])
+        .pipe(Effect.exit)
+      expect(String(batchExit)).toContain(`Event ${duplicateID} already exists at aggregate ${aggregateID} sequence 0`)
+
+      const inBatchID = Event.ID.create()
+      const inBatchExit = yield* bus
+        .publishAll([
+          [SyncMessage, { id: aggregateID, text: "dup-a" }, { id: inBatchID }],
+          [SyncMessage, { id: aggregateID, text: "dup-b" }, { id: inBatchID }],
+        ])
+        .pipe(Effect.exit)
+      expect(String(inBatchExit)).toContain(`Event ${inBatchID} appears more than once in the batch`)
+
+      expect(projected).toEqual(["initial"])
+      expect(
+        yield* database.db.select({ seq: EventTable.seq }).from(EventTable).where(eq(EventTable.aggregate_id, aggregateID)).all(),
+      ).toEqual([{ seq: 0 }])
+      expect(
+        yield* database.db
+          .select({ seq: EventSequenceTable.seq })
+          .from(EventSequenceTable)
+          .where(eq(EventSequenceTable.aggregate_id, aggregateID))
+          .get(),
+      ).toEqual({ seq: 0 })
+    }),
+  )
+
+  it.effect("keeps delivering to remaining single-type subscribers after one unsubscribes", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const firstStarted = yield* Deferred.make<void>()
+      const secondStarted = yield* Deferred.make<void>()
+      const first = yield* bus
+        .subscribe(Message)
+        .pipe(
+          Stream.tap(() => Deferred.succeed(firstStarted, undefined)),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkScoped,
+        )
+      const second = yield* bus
+        .subscribe(Message)
+        .pipe(
+          Stream.tap(() => Deferred.succeed(secondStarted, undefined)),
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkScoped,
+        )
+      yield* Effect.yieldNow
+      yield* bus.publish(Message, { text: "one" })
+      yield* Deferred.await(firstStarted)
+      yield* Deferred.await(secondStarted)
+      expect((yield* Fiber.join(first)).map((event) => event.data.text)).toEqual(["one"])
+      yield* bus.publish(Message, { text: "two" })
+      expect((yield* Fiber.join(second)).map((event) => event.data.text)).toEqual(["one", "two"])
+    }),
+  )
 })
