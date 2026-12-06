@@ -1447,6 +1447,7 @@ declare module "opencode:plugin" {
       console_watches?: boolean
       model_speeds?: boolean
       full_codemode?: boolean
+      codemode_repl?: boolean
       codemode_agents?: boolean
       machines?: boolean
       home_memory?: boolean
