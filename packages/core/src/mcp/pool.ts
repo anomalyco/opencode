@@ -119,6 +119,7 @@ export const key = (input: RemoteKey | LocalKey) => {
               redirect_uri: oauth?.redirect_uri ?? null,
               auth_server_metadata_url: oauth?.auth_server_metadata_url ?? null,
             } satisfies Record<keyof Mcp.OAuthConfig, Schema.Json>),
+      identity: input.config.identity ?? null,
       // A remote server's URL gains ?codemode=false unless Code Mode is off.
       codemode: input.config.codemode !== false,
     } satisfies Record<keyof Mcp.RemoteConfig | "credential", Schema.Json>)

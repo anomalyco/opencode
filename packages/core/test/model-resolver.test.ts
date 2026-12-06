@@ -4,9 +4,11 @@ import { Api, RequestExecutor } from "@opencode/ai/internal"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { compileRequest } from "@opencode/ai/testing"
 import { ConfigProvider, Effect, Exit, Layer } from "effect"
+import { ConfigIdentity } from "@opencode/schema/config/identity"
 import type { HttpClientRequest } from "effect/http"
 import { AISDKNative } from "@opencode/core/aisdk-native"
 import { Credential } from "@opencode/core/credential"
+import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Compatibility, ID, Info, Model, VariantID } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
@@ -15,6 +17,7 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { AISDK } from "@opencode/core/aisdk"
 import { Npm } from "@opencode/util/npm"
 import { withEnv } from "./fixture/env"
+import { noIdentities } from "./fixture/identity"
 import { it } from "./lib/effect"
 
 // The request a model sends, captured before it leaves; fails when the request fails before it is sent.
@@ -464,7 +467,9 @@ describe("ModelResolver", () => {
       },
       model: () => Effect.die("unused"),
     })
-    const layer = ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)))
+    const layer = ModelResolver.layer.pipe(
+      Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
+    )
 
     return withConfigEnv({}, () =>
       Effect.gen(function* () {
@@ -483,6 +488,113 @@ describe("ModelResolver", () => {
           }),
         )
       }).pipe(Effect.provide(layer)),
+    )
+  })
+
+  it.effect("sends a provider's identity token as its bearer token, in place of any configured key", () => {
+    const selections = [
+      "@opencode/ai/providers/openai-compatible",
+      "@opencode/ai/providers/anthropic",
+      "@opencode/ai/providers/google",
+    ].map((name) =>
+      model(name, {
+        providerID: Provider.ID.make("acme-ai"),
+        settings: { apiKey: "configured-key", baseURL: `https://gateway.example.com/${name.split("/").at(-1)}` },
+        headers: { authorization: "Bearer stale", "x-gateway-key": "{identity:acme}" },
+      }),
+    )
+    const provider = Provider.Info.make({
+      ...Provider.Info.empty(Provider.ID.make("acme-ai")),
+      integrationID: Integration.ID.make("acme"),
+      activation: "enabled",
+    })
+    const tokens = ["token-1", "token-2", "token-3", "token-4", "token-5", "token-6"]
+    const identities = (signedIn: boolean) =>
+      Layer.mock(Identity.Service, {
+        get: (id) =>
+          Effect.succeed(
+            id === "acme"
+              ? new ConfigIdentity.Command({ type: "command", name: "Acme SSO", command: ["acme-auth"] })
+              : undefined,
+          ),
+        token: (id) =>
+          signedIn
+            ? Effect.sync(() => tokens.shift() ?? "")
+            : Effect.fail(new Identity.SignInRequiredError({ identity: id, name: "Acme SSO" })),
+        headers: (headers) =>
+          Effect.succeed(
+            headers &&
+              Object.fromEntries(
+                Object.entries(headers).map(([key, value]) => [key, value.replace("{identity:acme}", "header-token")]),
+              ),
+          ),
+      })
+    const layer = (signedIn: boolean) =>
+      ModelResolver.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(Provider.Service, { get: () => Effect.succeed(provider) }),
+            Layer.mock(Model.Service, {}),
+            // A provider with an identity never reads a connection of its own.
+            Layer.mock(Integration.Service, {
+              revision: () => 0,
+              connection: {
+                active: () => Effect.die("unused"),
+                resolve: () => Effect.die("unused"),
+                key: () => Effect.die("unused"),
+                external: () => Effect.die("unused"),
+                activate: () => Effect.die("unused"),
+                remove: () => Effect.die("unused"),
+                status: () => Effect.die("unused"),
+              },
+              oauth: {
+                connect: () => Effect.die("unused"),
+                status: () => Effect.die("unused"),
+                complete: () => Effect.die("unused"),
+                cancel: () => Effect.die("unused"),
+              },
+              command: {
+                connect: () => Effect.die("unused"),
+                status: () => Effect.die("unused"),
+                cancel: () => Effect.die("unused"),
+              },
+            }),
+            identities(signedIn),
+            Layer.mock(Npm.Service, { add: () => Effect.die("unused"), which: () => Effect.die("unused") }),
+            Layer.mock(AISDK.Service, {
+              hook: { sdk: () => Effect.die("unused"), language: () => Effect.die("unused") },
+              model: () => Effect.die("unused"),
+            }),
+          ),
+        ),
+      )
+
+    return withConfigEnv({}, () =>
+      Effect.gen(function* () {
+        const resolver = yield* ModelResolver.Service
+        // Each resolve asks the identity again, so a renewed token is used.
+        const sentHeaders = yield* Effect.forEach([...selections, ...selections], (selection) =>
+          resolver.resolveModel(selection).pipe(Effect.flatMap((resolved) => sent(resolved.model))),
+        ).pipe(Effect.map((requests) => requests.map((request) => request.headers)))
+        expect(sentHeaders.map((headers) => headers.authorization)).toEqual(
+          ["token-1", "token-2", "token-3", "token-4", "token-5", "token-6"].map((token) => `Bearer ${token}`),
+        )
+        for (const headers of sentHeaders) {
+          expect(headers["x-gateway-key"]).toBe("header-token")
+          expect(headers["x-api-key"]).toBeUndefined()
+          expect(headers["x-goog-api-key"]).toBeUndefined()
+        }
+      }).pipe(
+        Effect.provide(layer(true)),
+        Effect.andThen(
+          Effect.gen(function* () {
+            const resolver = yield* ModelResolver.Service
+            const refused = yield* Effect.flip(resolver.resolveModel(selections[0]))
+            expect(refused).toBeInstanceOf(Integration.AuthorizationError)
+            expect(refused.message).toBe("Sign in to Acme SSO in /connect.")
+          }).pipe(Effect.provide(layer(false))),
+        ),
+      ),
     )
   })
 
@@ -1645,6 +1757,7 @@ describe("ModelResolver", () => {
         settings,
       })
       const resolverLayer = ModelResolver.layer.pipe(
+        Layer.provide(noIdentities),
         Layer.provide(Layer.mock(Provider.Service, { get: () => Effect.succeed(provider) })),
         Layer.provide(
           Layer.mock(Model.Service, {

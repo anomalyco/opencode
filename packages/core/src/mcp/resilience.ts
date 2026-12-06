@@ -75,7 +75,8 @@ export const savedKey = (input: {
             oauth: null,
             disabled: null,
             pool: null,
-          } satisfies Record<keyof Mcp.RemoteConfig | "workspaceID" | "credential", Schema.Json>)
+            // Left out so keys saved before identities existed still match; the credential names the account.
+          } satisfies Record<Exclude<keyof Mcp.RemoteConfig, "identity"> | "workspaceID" | "credential", Schema.Json>)
         : ({
             workspaceID: input.workspaceID ?? null,
             type: input.config.type,
