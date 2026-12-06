@@ -711,9 +711,12 @@ const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
   return events
 })
 
+export const nativeKeys = Object.keys(MistralOptions.fields)
+
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: { from: fromRequest },
+  nativeKeys,
   stream: {
     event: MistralStreamEvent,
     initial: (): ParserState => ({

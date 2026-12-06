@@ -852,6 +852,8 @@ export const fromRequestWithAdapter = Effect.fn("OpenResponses.fromRequestWithAd
 /** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
 export const fromRequest = (request: LLMRequest) => fromRequestWithAdapter(request, BASE_ADAPTER)
 
+export const nativeKeys = Object.keys(OpenResponsesOptions.Options.fields)
+
 // =============================================================================
 // Stream Parsing
 // =============================================================================
@@ -1563,6 +1565,7 @@ export const protocol = Protocol.make({
   body: {
     from: fromRequest,
   },
+  nativeKeys,
   stream: {
     event: Protocol.jsonEvent(Event),
     initial,

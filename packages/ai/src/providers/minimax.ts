@@ -36,6 +36,7 @@ export type ChatOptionsInput = typeof ChatOptions.Encoded
 
 const chatProtocol = Protocol.make({
   id: "minimax-chat",
+  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(ChatOptions.fields)],
   body: {
     from: Effect.fn("MiniMax.chatFromRequest")(function* (request: LLMRequest) {
       const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})

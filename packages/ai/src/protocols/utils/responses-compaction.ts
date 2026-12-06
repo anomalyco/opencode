@@ -13,6 +13,7 @@ import {
   mergeJsonRecords,
 } from "../../schema/index.js"
 import { endpoint, type CompactOperation } from "../../route/client.js"
+import { Protocol } from "../../route/protocol.js"
 import { stripEffortUpdates } from "../../effort-updates.js"
 import { foldToolUpdates } from "../../tool-updates.js"
 import { Endpoint } from "../../route/endpoint.js"
@@ -101,7 +102,7 @@ export const make = (
     const native = yield* OpenResponses.lowerConversation(folded, adapter)
     const generation = OpenResponses.lowerGeneration(request)
     const tools = folded.tools.length === 0 ? undefined : yield* lowerTools(folded)
-    const body = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Body))(
+    const decoded = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Body))(
       mergeJsonRecords(
         {
           ...native,
@@ -116,6 +117,7 @@ export const make = (
         request.http?.body,
       ),
     )
+    const body = Protocol.withNative(api.protocol, request, decoded)
     const url = Endpoint.render(endpoint(api), { request, body: native })
     url.pathname = `${url.pathname.replace(/\/$/, "")}/compact`
     const parts = yield* HttpTransport.jsonRequestParts({
@@ -126,7 +128,7 @@ export const make = (
       body,
       endpoint: Endpoint.path(url.toString()),
       auth: resolve(api.auth, request.model.auth, request.apiKey),
-      encodeBody: Schema.encodeSync(Schema.fromJsonString(Body)),
+      encodeBody: ProviderShared.encodeJson,
     })
     const post = yield* ProviderShared.jsonPostEffect({
       url: parts.url,
