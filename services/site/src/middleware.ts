@@ -38,7 +38,7 @@ export default [
   ...docsMiddleware,
   ...createMiddleware({
     async onRequest(event) {
-      // The OAuth client document and the Apple app association, before anything else (lib/meta.ts).
+      // The OAuth client document and the app association files, before anything else (lib/meta.ts).
       const meta = metaResponse(event.request)
       if (meta) return meta
       // Every other response, pages and redirects included (lib/security-headers.ts).
