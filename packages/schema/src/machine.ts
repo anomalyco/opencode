@@ -163,6 +163,8 @@ const isRelayUrl = (value: string) => {
 /** An `http://` or `https://` URL for an Iroh relay server. */
 export const RelayUrl = Schema.String.check(
   Schema.makeFilter(isRelayUrl, {
+    // Provide portable metadata for httpapi-codegen's `checksPortable`; `isRelayUrl` enforces the full rule set.
+    ...Schema.isPattern(/^https?:\/\/[^/?#\\@\x00-\x20\x7f]+(?:[/?#][^\\\x00-\x20\x7f]*)?$/).annotations,
     expected: "an http:// or https:// relay URL",
   }),
 )

@@ -26,6 +26,7 @@ import { location } from "./fixture/location"
 import { permissionLayer } from "./lib/permission"
 import { makePeers, makeWorker, type Peers } from "./fixture/machine-worker"
 import { withTempDir } from "./fixture/tmpdir"
+import { drain } from "./lib/clock"
 import { testEffect } from "./lib/effect"
 import { codeModeListings, executeTool, registerToolPlugin, toolIdentity, toolNodeReplacements } from "./lib/tool"
 
@@ -841,9 +842,10 @@ describe("MachineTools", () => {
         }),
         { startImmediately: true },
       )
-      // Wait deterministically until copyPro has finished its stat RPCs and read its first chunk.
+      // Wait until copyPro reads its first chunk, then let its fiber run all the way up to the relay gate.
       yield* Deferred.await(proChunkRead)
-      // The home-global relay gate blocks pro's first bulk write until gpu's chunk settles.
+      yield* drain
+      // Without the home-global relay gate, copyPro's in-memory write would already have entered proWriteSizes.
       expect(proWriteSizes).toEqual([])
 
       yield* Deferred.succeed(releaseGpu, undefined)
