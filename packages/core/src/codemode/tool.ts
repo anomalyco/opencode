@@ -189,9 +189,6 @@ export type Inventory = {
   readonly definitions?: ReadonlyMap<string, ToolDefinition>
 }
 
-/** With the `codemode_agents` flag, the session's agent() and llm(): see `CodeModeAgents`. */
-export type Agents = CodeModeAgents.Service
-
 const runExtensions = (mode: Mode) => [
   CodeModeFetch.extension,
   ...(mode.full ? [CodeModePath.extension, CodeModeBun.extension] : []),
@@ -205,13 +202,14 @@ const executionServices = (
   mode: Mode,
   services?: Context.Context<Services>,
   api?: Context.Context<Api>,
-  agents?: Context.Context<Agents>,
+  agents?: CodeModeAgents.Interface,
   runID?: string,
 ) =>
   Effect.map(Effect.abortSignal, (signal) =>
-    Context.merge(
+    Context.add(
       Context.merge((mode.full && services) || Context.empty(), api ?? Context.empty()),
-      (mode.agents && agents) || Context.make(CodeModeAgents.Service, CodeModeAgents.unavailable),
+      CodeModeAgents.Service,
+      (mode.agents && agents) || CodeModeAgents.unavailable,
     ).pipe(
       Context.add(CodeModeExecution.Service, { ...context, signal, ...(runID === undefined ? {} : { runID }) }),
       Context.add(Permission.Service, permission),
@@ -644,41 +642,41 @@ const nestedPhases = (durable: Durable, context: ToolContext) => ({
     durable.cancel(name, tool, data, context).pipe(Effect.provideService(Parent, context.id)),
 })
 
-export const create = (
-  inventory: Inventory,
-  mode: Mode,
-  executeTool: (
+export const create = (options: {
+  readonly inventory: Inventory
+  readonly mode: Mode
+  readonly executeTool: (
     name: string,
     tool: Info,
     input: unknown,
     context: ToolContext & { readonly before?: Before },
-  ) => Effect.Effect<Result, Error>,
-  permission: Permission.Interface,
+  ) => Effect.Effect<Result, Error>
+  readonly permission: Permission.Interface
   /** The session's services, which full Code Mode's `path` and `Bun` globals act through. */
-  services?: Context.Context<Services>,
+  readonly services?: Context.Context<Services>
   /** What `opencode://` fetch sends requests through. Without it, `opencode://` fails as unavailable. */
-  api?: Context.Context<Api>,
+  readonly api?: Context.Context<Api>
   /** What runs agent() and llm() with `mode.agents`. */
-  agents?: Context.Context<Agents>,
+  readonly agents?: CodeModeAgents.Interface
   /** The registry's runner for durable tools; without it, calling one fails. */
-  durable?: Durable,
+  readonly durable?: Durable
   /** The process's handoff signal: while a handoff is in flight, no new full script starts. */
-  handoff?: ServerHandoff.Interface,
+  readonly handoff?: ServerHandoff.Interface
   /** Database for persisting session REPL state when `mode.repl` is enabled. */
-  db?: Database.Interface["db"],
+  readonly db?: Database.Interface["db"]
   /** Scoped REPL service when `mode.repl` is enabled. */
-  repl?: CodeModeRepl.Interface,
-) => {
+  readonly repl?: CodeModeRepl.Interface
+}) => {
   const locationInfo =
-    (services && Option.getOrUndefined(Context.getOption(services, Location.Service))) ??
-    (api && Option.getOrUndefined(Context.getOption(api, Location.Service)))
+    (options.services && Option.getOrUndefined(Context.getOption(options.services, Location.Service))) ??
+    (options.api && Option.getOrUndefined(Context.getOption(options.api, Location.Service)))
   const location = locationInfo
     ? { directory: locationInfo.directory, workspaceID: locationInfo.workspaceID }
     : undefined
   // Stops the inner durable work a saved run still had in flight, as its own abort would: through the registry runner,
   // so the tool's cancel runs with the call's ID and span. A failure is dropped, since the run is gone either way.
   const cancelSaved = (state: RunState, context: ToolContext) =>
-    cancelWork({ state, context, tools: inventory.tools, durable })
+    cancelWork({ state, context, tools: options.inventory.tools, durable: options.durable })
 
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
   const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
@@ -731,7 +729,8 @@ export const create = (
       )
       // Durable phases run as nested calls of the execute call. The registry's runner sets their ID, progress and
       // cancel itself, so only the execute call's context is passed on.
-      const phases = durable === undefined ? undefined : nestedPhases(durable, { ...context, codemode: true })
+      const phases =
+        options.durable === undefined ? undefined : nestedPhases(options.durable, { ...context, codemode: true })
       const collect = (index: number, executed: Result) => {
         const outputFileParts = outputFiles(resultContent(executed))
         return outputFileParts.length > 0
@@ -759,10 +758,10 @@ export const create = (
                 // Its own ID, so plugin hooks and traces can tell the program's calls apart. It has no row, so
                 // until the program ends its permission requests show on this call's.
                 const id = recorded?.callID ?? CallID.make(`call_${Identifier.ascending()}`)
-                yield* permission.nested(id, context.id).pipe(Scope.provide(scope))
+                yield* options.permission.nested(id, context.id).pipe(Scope.provide(scope))
                 const call = nestedCall(
                   context.id,
-                  executeTool(name, tool, input, {
+                  options.executeTool(name, tool, input, {
                     ...context,
                     id,
                     codemode: true,
@@ -839,7 +838,17 @@ export const create = (
             lock.withPermit(Ref.get(trailing).pipe(Effect.flatMap((pending) => (pending ? publish : Effect.void)))),
           ),
           // Readers outlive the fetch call that returned them, up to the end of this program's scope.
-          Effect.provide(yield* executionServices(context, permission, mode, services, api, agents, runID)),
+          Effect.provide(
+            yield* executionServices(
+              context,
+              options.permission,
+              options.mode,
+              options.services,
+              options.api,
+              options.agents,
+              runID,
+            ),
+          ),
           Effect.provideService(CodeModeDiffs.Service, diffs),
         )
         if (executed.ok === "suspended") return undefined
@@ -883,10 +892,16 @@ export const create = (
       const local: LiveRun = {
         status: "live",
         sessionID: context.sessionID,
-        full: mode.full,
-        cancel: discard({ runID, context, tools: inventory.tools, durable, repl }),
+        full: options.mode.full,
+        cancel: discard({
+          runID,
+          context,
+          tools: options.inventory.tools,
+          durable: options.durable,
+          repl: options.repl,
+        }),
         program: run,
-        repl,
+        repl: options.repl,
         fiber: yield* Effect.forkDetach(settled),
         state,
       }
@@ -939,26 +954,26 @@ export const create = (
         return yield* join(runID, resumed, data)
       // Register the resumed run before the snapshot goes, so a restart between the two still finds one of them. It
       // takes the saved entry's place, which is spent along with its snapshot.
-      const selected = runExtensions(mode)
+      const selected = runExtensions(options.mode)
       const bytes = saved.value.saved.bytes
       const launched = yield* launch(
         runID,
         context,
-        repl !== undefined && CodeModeRepl.isSuspendedSession(bytes)
-          ? repl.resume({
-              db,
+        options.repl !== undefined && CodeModeRepl.isSuspendedSession(bytes)
+          ? options.repl.resume({
+              db: options.db,
               sessionID: context.sessionID,
               messageID: context.messageID,
               runID,
-              runtime: runtime(inventory),
+              runtime: runtime(options.inventory),
               extensions: selected,
-              modeKey: CodeModeRepl.modeKey(mode.agents),
+              modeKey: CodeModeRepl.modeKey(options.mode.agents),
               location,
-              subagent: mode.subagent,
+              subagent: options.mode.subagent,
               state: bytes,
               onBeforeSuspend: checkLiveFetchResponses,
             })
-          : runtime(inventory).resume(bytes, { extensions: selected }),
+          : runtime(options.inventory).resume(bytes, { extensions: selected }),
         saved.value.state,
       )
       // The snapshot is spent once resumed; a later suspend saves a new one.
@@ -971,13 +986,19 @@ export const create = (
   const cancelRun = (data: RunData, context: ToolContext) =>
     data.failed !== undefined || detached.delete(data)
       ? Effect.void
-      : discard({ runID: data.runID, context, tools: inventory.tools, durable, repl })
+      : discard({
+          runID: data.runID,
+          context,
+          tools: options.inventory.tools,
+          durable: options.durable,
+          repl: options.repl,
+        })
 
   // Start runs the program in this process; wait settles it, or resumes it from its snapshot in a fresh process.
   const phases: DurableExecute<CodeMode.Input, typeof ExecuteOutput, RunData> = durableExecute({
     start: ({ code }: CodeMode.Input, context) =>
       Effect.gen(function* () {
-        if (mode.full && handoff?.active() === true)
+        if (options.mode.full && options.handoff?.active() === true)
           return yield* new ToolError({
             message:
               "The server is restarting, so this Code Mode script was not started. Run it again after the restart.",
@@ -985,22 +1006,22 @@ export const create = (
         // Inside a Code Mode job the run is the job, so a handoff's snapshot is found again by its ID. Another
         // blocking job (a subagent, say) still gets a fresh run ID.
         const runID = (yield* CodeModeJob.RunID) ?? `cmr_${Identifier.ascending()}`
-        if (mode.full && mode.repl === true && repl !== undefined) {
+        if (options.mode.full && options.mode.repl === true && options.repl !== undefined) {
           const blocks = CodeModeInputBlocks.parse(code)
           if (!blocks.ok) return { runID, failed: formatResult({ ok: false, error: blocks.error, toolCalls: [] }, []) }
           yield* launch(
             runID,
             context,
-            repl.program({
-              db,
+            options.repl.program({
+              db: options.db,
               sessionID: context.sessionID,
               messageID: context.messageID,
               runID,
-              runtime: runtime(inventory),
-              extensions: runExtensions(mode),
-              modeKey: CodeModeRepl.modeKey(mode.agents),
+              runtime: runtime(options.inventory),
+              extensions: runExtensions(options.mode),
+              modeKey: CodeModeRepl.modeKey(options.mode.agents),
               location,
-              subagent: mode.subagent,
+              subagent: options.mode.subagent,
               code: blocks.code,
               bindings: blocks.inputs && { inputs: blocks.inputs },
               onParseError: (error) => CodeModeInputBlocks.explain(blocks, error),
@@ -1014,8 +1035,8 @@ export const create = (
         yield* launch(
           runID,
           context,
-          runtime(inventory).program(program.script, program.inputs && { inputs: program.inputs }, {
-            extensions: runExtensions(mode),
+          runtime(options.inventory).program(program.script, program.inputs && { inputs: program.inputs }, {
+            extensions: runExtensions(options.mode),
             runId: runID,
           }),
         )
@@ -1027,8 +1048,8 @@ export const create = (
 
   const created = {
     name: "execute",
-    description: description(mode.full, mode.full && mode.repl === true),
-    input: mode.full ? FullInput : CodeMode.Input,
+    description: description(options.mode.full, options.mode.full && options.mode.repl === true),
+    input: options.mode.full ? FullInput : CodeMode.Input,
     freeform: { type: "text", field: "code" },
     output: ExecuteOutput,
     // Typed by what wait settles, which the phases' generic result type widens.
