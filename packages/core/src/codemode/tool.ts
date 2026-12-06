@@ -821,7 +821,7 @@ export const create = (
                       }),
                     cancel: phases.cancel,
                   },
-            hooks: durableHooks(progressHooks(record, keys), (call, result) =>
+            hooks: progressHooks(record, keys, (call, result) =>
               Effect.gen(function* () {
                 const settled = settledCalls.get(call.key)
                 settledCalls.delete(call.key)
@@ -1091,23 +1091,13 @@ export function jsonClone(value: unknown): Schema.Json {
   return jsonValue(value) ?? null
 }
 
-// Runs `settle` when a call really ends: psychoscript skips `tool.after` for a call a suspend detached.
-function durableHooks(
-  hooks: CodeMode.Hooks,
-  settle: (call: { readonly key: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
-): CodeMode.Hooks {
-  const after = hooks["tool.after"]
-  return {
-    ...hooks,
-    "tool.after": (call, result) => Effect.andThen(settle(call, result), after?.(call, result) ?? Effect.void),
-  }
-}
-
 // Rows appear in start order; the same call object arrives at both hooks, so a call finds its row again.
 // A call resumed after a suspend arrives as another object with the same key, and finds its row by the key.
 function progressHooks(
   record: (update: (items: Array<ExecuteCall>) => void) => Effect.Effect<unknown>,
   keys: Map<string, number>,
+  // psychoscript skips `tool.after` for a call a suspend detached, so a durable call settles from here.
+  settled: (call: { readonly key: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
 ) {
   const shown = { chars: 0 }
   const start = (call: { readonly key: string }, entry: ExecuteCall) =>
@@ -1133,7 +1123,7 @@ function progressHooks(
       const input = displayInput(call.input)
       return start(call, { tool: call.name, status: "running", ...(input ? { input } : {}) })
     },
-    "tool.after": settle,
+    "tool.after": (call, result) => Effect.andThen(settled(call, result), settle(call, result)),
     // Only listed extension functions get a row; anything else stays out of the TUI.
     "extension.before": (call) => {
       switch (call.name) {
