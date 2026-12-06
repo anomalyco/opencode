@@ -347,7 +347,7 @@ export const Plugin = {
                 replacements > 0 && (replacements === 1 || input.replaceAll === true)
                   ? fileDiff(target.resource, source, replaced)
                   : undefined
-              yield* fileWrite.authorize(target, context, preview)
+              yield* fileWrite.authorize(target, context, preview ? { ...preview } : undefined)
               if (replacements === 0) {
                 // The hint shows file contents, so only when reading this file is already allowed.
                 const readable = yield* permission.allows({
@@ -375,13 +375,10 @@ export const Plugin = {
               }
               const result = yield* fileWrite.commit(target, replaced)
               const formatted =
-                result.formatted ??
-                (replaced.startsWith("\uFEFF")
-                  ? (yield* FileMutation.readText(target.environment.files, target.absolute)).text
-                  : replaced)
+                result.formatted ?? (yield* FileMutation.readText(target.environment.files, target.absolute)).text
               const diff =
                 preview && result.resource === target.resource && formatted === replaced
-                  ? { ...preview }
+                  ? preview
                   : fileDiff(result.resource, source, formatted)
               return {
                 output: `Edited ${result.resource} (${replacements} replacement${replacements === 1 ? "" : "s"})`,
