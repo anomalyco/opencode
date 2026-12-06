@@ -506,7 +506,11 @@ export function fromPromise(plugin: Plugin) {
                                 if (authorization.mode === "code")
                                   return {
                                     ...authorization,
-                                    callback: (code: string) => Effect.promise(() => authorization.callback(code)),
+                                    callback: (code: string) =>
+                                      Effect.tryPromise({
+                                        try: () => authorization.callback(code),
+                                        catch: (error) => error,
+                                      }),
                                   }
                                 const submit = authorization.submit
                                 return {
