@@ -1086,10 +1086,14 @@ describe("ModelsDev Service", () => {
       const context = yield* Layer.build(buildLayer(state, cache, { fetch: true, snapshot: false }))
       const result = yield* ModelsDev.Service.use((s) => s.get()).pipe(Effect.provide(context))
       expect(result).toEqual(fixture2Snapshot)
-      expect(cache.values.get(cacheKey)).toMatchObject({
-        body: JSON.stringify(fixture2),
-        digest: bodyDigest(JSON.stringify(fixture2)),
-      })
+      const stored = cache.values.get(cacheKey) as {
+        digest?: string
+        compiled?: ModelsDev.CompiledSnapshot
+        body?: string
+      }
+      expect(stored.digest).toBe(bodyDigest(JSON.stringify(fixture2)))
+      expect(stored.body).toBeUndefined()
+      expect(typeof stored.compiled?.base).toBe("string")
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBe(1)
     }),
@@ -1176,10 +1180,14 @@ describe("ModelsDev Service", () => {
       )
       expect(result.before).toEqual(fixtureSnapshot)
       expect(result.after).toEqual(fixture2Snapshot)
-      expect(cache.values.get(cacheKey)).toMatchObject({
-        body: JSON.stringify(fixture2),
-        digest: bodyDigest(JSON.stringify(fixture2)),
-      })
+      const stored = cache.values.get(cacheKey) as {
+        digest?: string
+        compiled?: ModelsDev.CompiledSnapshot
+        body?: string
+      }
+      expect(stored.digest).toBe(bodyDigest(JSON.stringify(fixture2)))
+      expect(stored.body).toBeUndefined()
+      expect(typeof stored.compiled?.base).toBe("string")
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBe(1)
       expect(final.calls[0].url).toContain(ModelsDev.catalogPath)
@@ -1232,10 +1240,14 @@ describe("ModelsDev Service", () => {
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBe(1)
       expect(after).toEqual(fixture2Snapshot)
-      expect(cache.values.get(cacheKey)).toMatchObject({
-        body: JSON.stringify(fixture2),
-        digest: bodyDigest(JSON.stringify(fixture2)),
-      })
+      const stored = cache.values.get(cacheKey) as {
+        digest?: string
+        compiled?: ModelsDev.CompiledSnapshot
+        body?: string
+      }
+      expect(stored.digest).toBe(bodyDigest(JSON.stringify(fixture2)))
+      expect(stored.body).toBeUndefined()
+      expect(typeof stored.compiled?.base).toBe("string")
     }),
   )
 
@@ -1585,6 +1597,103 @@ describe("ModelsDev Service", () => {
         expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined])
         expect(yield* svc.get()).toEqual(fixture2Snapshot)
       }).pipe(Effect.provide(buildLayer(state, cache)))
+    }),
+  )
+
+  it.live("caches normalized gzipped snapshot in KV and round-trips speeds and dateCosts across cold boots", () =>
+    Effect.gen(function* () {
+      const catalog = {
+        acme: {
+          ...fixture.acme,
+          models: {
+            "acme-1": sourceModel("acme-1", {
+              capabilities: {
+                tools: { supported: true },
+                reasoning: { supported: false },
+                temperature: true,
+                service_tier: ["priority"],
+              },
+              cost: {
+                text: { input: { price: 2 }, output: { price: 10 } },
+                multipliers: [
+                  { when: { service_tier: { equals: "priority" }, date: { lt: "2099-01-01" } }, factor: { text: 3 } },
+                ],
+              },
+            }),
+          },
+        },
+      }
+      const cache = makeCache()
+      const state = yield* Ref.make({ ...initialState, body: JSON.stringify(catalog) })
+      yield* provided(
+        state,
+        cache,
+        ModelsDev.Service.use((svc) => svc.refresh(true)),
+      )
+
+      const entry = cache.values.get(cacheKey) as { compiled: ModelsDev.CompiledSnapshot; body?: string }
+      expect(entry.body).toBeUndefined()
+      expect(entry.compiled.base.length).toBeGreaterThan(0)
+      expect(entry.compiled.speeds.length).toBeGreaterThan(0)
+      expect(entry.compiled.dateCosts.speeds).toHaveLength(1)
+
+      // Fresh layer simulates a cold boot reading directly from the compiled KV entry without network.
+      const coldState = yield* Ref.make({ ...initialState, body: "{}" })
+      const cold = yield* provided(
+        coldState,
+        cache,
+        Effect.gen(function* () {
+          const svc = yield* ModelsDev.Service
+          return { base: yield* svc.get(false), withSpeeds: yield* svc.get(true) }
+        }),
+      )
+      expect((yield* Ref.get(coldState)).calls).toEqual([])
+      expect(cold.base[0]?.models.map((model) => model.id)).toEqual([Model.ID.make("acme-1")])
+      expect(cold.withSpeeds[0]?.models.map((model) => model.id)).toEqual([
+        Model.ID.make("acme-1"),
+        Model.ID.make("acme-1-fast"),
+      ])
+      expect(cold.withSpeeds[0]?.models.find((model) => model.id === "acme-1-fast")?.cost[0]?.input).toBe(
+        Money.USDPerMillionTokens.make(6),
+      )
+    }),
+  )
+
+  it.live("recovers from a corrupted compiled KV entry by removing it and fetching fresh", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      cache.values.set(cacheKey, {
+        updatedAt: Date.now(),
+        digest: "bad",
+        compiled: { base: "not-valid-gzip!!!", speeds: "", dateCosts: { base: [], speeds: [] } },
+      })
+      const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
+      const result = yield* ModelsDev.Service.use((svc) => svc.get()).pipe(
+        Effect.provide(buildLayer(state, cache, { fetch: true, snapshot: false })),
+      )
+      expect(result).toEqual(fixture2Snapshot)
+      expect((yield* Ref.get(state)).calls).toHaveLength(1)
+    }),
+  )
+
+  it.live("skips writing KV catalog when refreshed digest matches the bundled snapshot", () =>
+    Effect.gen(function* () {
+      const snapshotText = yield* Effect.promise(() =>
+        Bun.file(new URL("../src/models-dev/snapshot.txt", import.meta.url)).text(),
+      )
+      const cache = makeCache()
+      writeCache(cache, fixture, 0)
+      const state = yield* Ref.make<MockState>({ ...initialState, body: snapshotText, etag: 'W/"bundled"' })
+      yield* provided(
+        state,
+        cache,
+        ModelsDev.Service.use((svc) => svc.refresh(true)),
+      )
+      expect(cache.values.has(cacheKey)).toBe(false)
+      expect(cache.values.get(metaKey)).toMatchObject({
+        digest: bodyDigest(snapshotText),
+        etag: 'W/"bundled"',
+      })
     }),
   )
 })

@@ -71,7 +71,9 @@ async function compile(text: string) {
     Effect.runPromise(ModelsDev.decodeSnapshotForCompile(text, true)),
   ])
   const baseByID = new Map(base.snapshots.map((snapshot) => [snapshot.info.id, JSON.stringify(snapshot)]))
-  const speedDiff = withSpeeds.snapshots.filter((snapshot) => baseByID.get(snapshot.info.id) !== JSON.stringify(snapshot))
+  const speedDiff = withSpeeds.snapshots.filter(
+    (snapshot) => baseByID.get(snapshot.info.id) !== JSON.stringify(snapshot),
+  )
   const compiled: ModelsDev.CompiledSnapshot = {
     base: gzipSync(JSON.stringify(base.snapshots), { level: 9 }).toString("base64"),
     speeds: speedDiff.length > 0 ? gzipSync(JSON.stringify(speedDiff), { level: 9 }).toString("base64") : "",
@@ -79,6 +81,7 @@ async function compile(text: string) {
       base: base.dateCosts,
       speeds: withSpeeds.dateCosts,
     },
+    digest: ModelsDev.bodyDigest(text),
   }
   return { compiled, providers: base.snapshots.length }
 }
