@@ -48,6 +48,27 @@ Download the latest OpenCode Desktop build for your platform.
 - **Linux (.rpm):** [x64](https://opencode.ai/update/api/latest/desktop/opencode/opencode-desktop-linux-x86_64.rpm) · [ARM64](https://opencode.ai/update/api/latest/desktop/opencode/opencode-desktop-linux-aarch64.rpm)
 - **Linux (AppImage):** [x64](https://opencode.ai/update/api/latest/desktop/opencode/opencode-desktop-linux-x86_64.AppImage) · [ARM64](https://opencode.ai/update/api/latest/desktop/opencode/opencode-desktop-linux-arm64.AppImage)
 
+Older Desktop RPMs on Fedora and Nobara share the `opencode` package name with the distribution's CLI. Download the
+RPM for your architecture. Check its name and the owner of the installed Desktop binary.
+
+```bash
+rpm -qf --queryformat '%{NAME}\n' /opt/OpenCode/ai.opencode
+rpm -qp --queryformat '%{NAME}\n' ./opencode-desktop-linux-x86_64.rpm
+```
+
+If the installed Desktop is owned by `opencode` and the downloaded RPM is named `opencode-desktop`, remove the old
+Desktop package.
+
+```bash
+sudo dnf remove --no-autoremove opencode
+```
+
+Install the downloaded RPM. Desktop can now coexist with the distribution's `opencode` CLI.
+
+```bash
+sudo dnf install ./opencode-desktop-linux-x86_64.rpm
+```
+
 
 ## Web
 
