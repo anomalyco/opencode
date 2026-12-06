@@ -58,6 +58,8 @@ export class MessageNotFoundError extends Schema.TaggedError<MessageNotFoundErro
   }
 }
 
+export type Error = IndexUnavailableError | SessionNotFoundError | MessageNotFoundError
+
 export const SessionSummary = Schema.Struct({
   sessionID: Session.ID,
   title: Schema.String,
