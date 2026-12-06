@@ -2,9 +2,8 @@ export * as DecideTool from "./decide.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { DecisionAnswer, DecisionJsonPart, DecisionQuestion, DecisionTextPart } from "@opencode/schema/generate"
+import { DecisionAnswer, DecisionJsonPart, DecisionTextPart } from "@opencode/schema/generate"
 import { Model } from "@opencode/schema/model"
-import { Money } from "@opencode/schema/money"
 import { Effect, Schema, Stream } from "effect"
 import { toolFailure } from "../runtime.js"
 import { SessionSchema } from "../../session/schema.js"
@@ -12,37 +11,75 @@ import { SessionSchema } from "../../session/schema.js"
 export const name = "decide"
 
 export const description = [
-  "Asks a decision model questions about some content and returns probabilities instead of text.",
-  "A decision model is a small, fast, cheap classifier. It doesn't reason, write, browse or call tools: it only weighs the answers you allow.",
-  'Question types: "predicate" (how likely a statement is true), "choice" (one value from a fixed set) and "score" (a place on ordered levels, lowest first).',
-  'Ask atomic, observable questions (a predicate like "The reply apologizes.") rather than broad judgments, and combine the answers in code.',
-  "Ask every question about the same content in one call instead of one call per question; for many items, run the calls in parallel.",
-  'Answers are keyed by question name. A question the model couldn\'t answer comes back with type "error" while the rest still answer.',
+  "Asks a small, fast decision model questions about some content and returns probabilities, not text. It can't reason or write.",
+  '"predicate": how likely a statement is true. "choice": one value from a fixed set. "score": ordered levels, lowest first.',
+  "Ask atomic questions and combine the answers in code. Ask every question about one input in one call; run inputs in parallel.",
 ].join("\n")
+
+// Local copies of the shared decision schemas without their API docs, which a model doesn't need to call this.
+const ChoiceValue = Schema.Union([Schema.String, Schema.Boolean])
 
 export const Input = Schema.Struct({
   input: Schema.Union([
     Schema.String,
     Schema.Array(Schema.Union([DecisionTextPart, DecisionJsonPart])).check(Schema.isMinLength(1)),
-  ]).annotate({
-    description:
-      'The content every question is about: a string, or parts in order, each { type: "text", text } or { type: "json", value }.',
-  }),
-  questions: Schema.Array(DecisionQuestion).check(Schema.isMinLength(1)).annotate({
-    description: "The questions to answer about the input. Names must be unique.",
-  }),
+  ]).annotate({ description: "The content the questions are about." }),
+  questions: Schema.Array(
+    Schema.Union([
+      Schema.Struct({
+        type: Schema.Literal("predicate"),
+        name: Schema.String,
+        instructions: Schema.String,
+        criteria: Schema.optionalKey(
+          Schema.Struct({ true: Schema.optionalKey(Schema.String), false: Schema.optionalKey(Schema.String) }),
+        ),
+      }),
+      Schema.Struct({
+        type: Schema.Literal("choice"),
+        name: Schema.String,
+        instructions: Schema.String,
+        choices: Schema.Array(
+          Schema.Struct({ value: ChoiceValue, description: Schema.optionalKey(Schema.String) }),
+        ).check(Schema.isMinLength(1)),
+      }),
+      Schema.Struct({
+        type: Schema.Literal("score"),
+        name: Schema.String,
+        instructions: Schema.String,
+        levels: Schema.Array(
+          Schema.Struct({ label: Schema.String, description: Schema.optionalKey(Schema.String) }),
+        ).check(Schema.isMinLength(1)),
+      }),
+    ]),
+  )
+    .check(Schema.isMinLength(1))
+    .annotate({ description: "Unique names; answers are keyed by name." }),
   model: Schema.optionalKey(Schema.String).annotate({
-    description:
-      'Only set this when the user asks for a particular decision model, as "providerID/modelID". Look it up with the models tool using type: "decision".',
+    description: 'Omit unless the user names a decision model ("providerID/modelID").',
   }),
 })
 
-export const Output = Schema.Struct({
-  model: Schema.String,
-  answers: Schema.Record(Schema.String, DecisionAnswer),
-  cost: Schema.optionalKey(Money.USD),
-})
-
+export const Output = Schema.Record(
+  Schema.String,
+  Schema.Union([
+    Schema.Struct({ type: Schema.Literal("predicate"), probability: Schema.Finite }),
+    Schema.Struct({
+      type: Schema.Literal("choice"),
+      choice: ChoiceValue,
+      probabilities: Schema.Array(Schema.Struct({ value: ChoiceValue, probability: Schema.Finite })),
+      confidence: Schema.Finite,
+    }),
+    Schema.Struct({
+      type: Schema.Literal("score"),
+      score: Schema.Finite.annotate({ description: "Weighted level index from 0" }),
+      probabilities: Schema.Array(
+        Schema.Struct({ value: Schema.Finite, label: Schema.String, probability: Schema.Finite }),
+      ),
+      confidence: Schema.Finite,
+    }),
+    Schema.Struct({ type: Schema.Literal("error"), reason: Schema.String, message: Schema.optionalKey(Schema.String) }),
+  ]),
+)
 export const Plugin = {
   id: "opencode.tool.decide",
   effect: Effect.fn("DecideTool.Plugin")(function* (ctx: Context) {
@@ -110,16 +147,43 @@ export const Plugin = {
                 questions: input.questions,
               })
               return {
-                output: {
+                output: Object.fromEntries(result.answers.map(({ name, ...answer }) => [name, answer])),
+                // Code Mode scripts get the structured output; a direct call shows the model this text instead.
+                content: result.answers.map(line).join("\n"),
+                metadata: {
                   model: ref,
-                  answers: Object.fromEntries(result.answers.map((answer) => [answer.name, answer])),
                   ...(result.cost === undefined ? {} : { cost: result.cost }),
+                  ...(result.tokens ? { tokens: result.tokens } : {}),
                 },
-                metadata: { model: ref, ...(result.tokens ? { tokens: result.tokens } : {}) },
               }
             }).pipe(Effect.mapError(toolFailure("Unable to decide"))),
         })
       })
       .pipe(Effect.orDie)
   }),
+}
+
+// One line per answer, with other options only when they're close: "area: payments 0.94 (ui 0.31)".
+function line(answer: DecisionAnswer) {
+  const p = (value: number) => Number(value.toFixed(2))
+  if (answer.type === "error")
+    return `${answer.name}: error ${answer.reason}${answer.message ? `: ${answer.message}` : ""}`
+  if (answer.type === "predicate")
+    return `${answer.name}: ${answer.probability >= 0.5} ${p(Math.max(answer.probability, 1 - answer.probability))}`
+  const options = answer.probabilities.map((option) => ({
+    label: "label" in option ? option.label : String(option.value),
+    probability: option.probability,
+  }))
+  const top =
+    options.length === 0
+      ? {
+          label: answer.type === "choice" ? String(answer.choice) : String(answer.score),
+          probability: answer.confidence,
+        }
+      : options.reduce((best, option) => (option.probability > best.probability ? option : best))
+  const close = options
+    .filter((option) => option !== top && option.probability >= 0.1)
+    .toSorted((left, right) => right.probability - left.probability)
+    .map((option) => `${option.label} ${p(option.probability)}`)
+  return `${answer.name}: ${top.label} ${p(top.probability)}${close.length > 0 ? ` (${close.join(", ")})` : ""}`
 }

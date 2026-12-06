@@ -405,10 +405,9 @@ describe("decide", () => {
           },
         },
       })
-      expect(result.output).toEqual({
-        model: "test/judge",
-        answers: { apology: { type: "predicate", name: "apology", probability: 0.9 } },
-      })
+      expect(result.output).toEqual({ apology: { type: "predicate", probability: 0.9 } })
+      expect(result.content).toEqual([{ type: "text", text: "apology: true 0.9" }])
+      expect(result.metadata).toMatchObject({ model: "test/judge" })
       expect(fixture.decisions).toMatchObject([
         {
           model: { providerID: "test", id: "judge" },
