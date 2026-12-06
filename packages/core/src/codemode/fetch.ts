@@ -178,12 +178,21 @@ const watchedResponse = (response: Response, redirected: boolean, runID: string 
  * program dropped, whose body may still be alive in the host.
  */
 type Tracked = { readonly ref: WeakRef<object>; readonly target: Response; read: boolean }
+type RunTracked = { readonly entries: Set<Tracked>; readonly cleanup: () => void }
 
-const liveResponses = new Map<string, Set<Tracked>>()
+const liveResponses = new Map<string, RunTracked>()
 
 const liveBody = (target: Response, read: boolean) => {
   const body = target.body
   return body !== null && !read && (!target.bodyUsed || body.locked)
+}
+
+const releaseEntry = (runID: string, bucket: RunTracked, entry: Tracked) => {
+  bucket.entries.delete(entry)
+  if (bucket.entries.size === 0 && liveResponses.get(runID) === bucket) {
+    liveResponses.delete(runID)
+    bucket.cleanup()
+  }
 }
 
 /**
@@ -191,25 +200,34 @@ const liveBody = (target: Response, read: boolean) => {
  * and keeps `owner` reachable. A reader or iterator a script holds therefore keeps the response it came from
  * tracked, which a proxy around the stream alone cannot do: Bun's reader points at the raw stream.
  */
-const retain = (obj: object, owner: object, entry: Tracked, clone?: (copy: Response) => Response): object =>
+const retain = (
+  obj: object,
+  owner: object,
+  entry: Tracked,
+  onRead: () => void,
+  clone?: (copy: Response) => Response,
+): object =>
   new Proxy(obj, {
     get(_, key) {
       // oxlint-disable-next-line no-restricted-globals -- Stream and response getters throw when the receiver is the proxy.
       const value = Reflect.get(obj, key, obj)
       if (typeof value !== "function") {
         if (key !== "body" || typeof value !== "object" || value === null || clone === undefined) return value
-        return retain(value, owner, entry, clone)
+        return retain(value, owner, entry, onRead, clone)
       }
       if (key === "clone" && clone !== undefined) return () => clone(value.call(obj) as Response)
       if (key === "getReader" || key === "values")
-        return (...args: unknown[]) => retain(value.apply(obj, args) as object, owner, entry)
+        return (...args: unknown[]) => retain(value.apply(obj, args) as object, owner, entry, onRead)
       // A body method consumes the whole body, which some Bun versions leave locked. Record that the body is spent
-      // only when the call could read it: a locked stream rejects without consuming it, so its reader keeps the run live.
+      // and release the strong tracking entry only when the call could read it: a locked stream rejects without
+      // consuming it, so its reader keeps the run live.
       if (key === "text" || key === "json" || key === "bytes" || key === "arrayBuffer")
         return (...args: unknown[]) => {
           const unlocked = (obj as Response).body?.locked !== true
           return Promise.resolve(value.apply(obj, args)).finally(() => {
-            if (unlocked && (obj as Response).bodyUsed) entry.read = true
+            if (!unlocked || !(obj as Response).bodyUsed) return
+            entry.read = true
+            onRead()
           })
         }
       return value.bind(obj)
@@ -223,28 +241,37 @@ const watch = (runID: string | undefined, target: Response, signal: AbortSignal)
   // response, its body, or a reader or iterator it took from either.
   const owner = {}
   const entry: Tracked = { ref: new WeakRef(owner), target, read: false }
-  const watched = retain(target, owner, entry, (copy) => watch(runID, copy, signal)) as Response
   const known = liveResponses.get(runID)
-  const tracked = known ?? new Set<Tracked>()
-  if (known === undefined) {
-    liveResponses.set(runID, tracked)
-    // The run ended: a resume in this process tracks its own responses.
-    signal.addEventListener(
-      "abort",
-      () => {
-        if (liveResponses.get(runID) === tracked) liveResponses.delete(runID)
-      },
-      { once: true },
-    )
-  }
-  tracked.add(entry)
+  const bucket =
+    known ??
+    (() => {
+      const onAbort = () => {
+        if (liveResponses.get(runID) === created) liveResponses.delete(runID)
+      }
+      const created: RunTracked = {
+        entries: new Set(),
+        cleanup: () => signal.removeEventListener("abort", onAbort),
+      }
+      liveResponses.set(runID, created)
+      // The run ended: a resume in this process tracks its own responses.
+      signal.addEventListener("abort", onAbort, { once: true })
+      return created
+    })()
+  const watched = retain(
+    target,
+    owner,
+    entry,
+    () => releaseEntry(runID, bucket, entry),
+    (copy) => watch(runID, copy, signal),
+  ) as Response
+  bucket.entries.add(entry)
   return watched
 }
 
 /** Whether any run still watches a response whose body can deliver data, whether or not the script still holds it. */
 export const hasWatchedResponse = () => {
-  for (const tracked of liveResponses.values()) {
-    for (const entry of tracked) {
+  for (const bucket of liveResponses.values()) {
+    for (const entry of bucket.entries) {
       if (entry.ref.deref() !== undefined && liveBody(entry.target, entry.read)) return true
     }
   }
@@ -253,15 +280,17 @@ export const hasWatchedResponse = () => {
 
 /** Whether a run holds a fetch response whose body can still deliver data, which a snapshot cannot keep. */
 export const holdsLiveResponse = (runID: string) => {
-  const tracked = liveResponses.get(runID)
-  if (tracked === undefined) return false
-  const holding = new Set<Tracked>()
-  for (const entry of tracked) {
-    if (entry.ref.deref() !== undefined && liveBody(entry.target, entry.read)) holding.add(entry)
+  const bucket = liveResponses.get(runID)
+  if (bucket === undefined) return false
+  for (const entry of bucket.entries) {
+    if (entry.ref.deref() === undefined || !liveBody(entry.target, entry.read)) bucket.entries.delete(entry)
   }
-  if (holding.size === 0) liveResponses.delete(runID)
-  else liveResponses.set(runID, holding)
-  return holding.size > 0
+  if (bucket.entries.size === 0) {
+    liveResponses.delete(runID)
+    bucket.cleanup()
+    return false
+  }
+  return true
 }
 
 export const extension = Extension.make({
