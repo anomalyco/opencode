@@ -408,15 +408,22 @@ export function backgroundShell(sessionID: string, shellID: string) {
 
 /** A finished shell's notice. A background job's carries its job ID; a user's shell command's has none. */
 export function shellNotice(sessionID: string, inboxID: string, shellID: string, options = { job: true }) {
+  return syntheticNotice(sessionID, inboxID, {
+    source: "shell",
+    shellID,
+    ...(options.job ? { jobID: `job_${shellID}` } : {}),
+    state: "completed",
+    exit: 0,
+  })
+}
+
+export function syntheticNotice(sessionID: string, inboxID: string, metadata: Record<string, unknown>) {
   return durableEvent("session.inbox.enqueued", {
     sessionID,
     inboxID,
     item: {
       type: "synthetic",
-      payload: {
-        text: `<shell id="${shellID}" state="completed">`,
-        metadata: { source: "shell", shellID, ...(options.job ? { jobID: shellID } : {}) },
-      },
+      payload: { text: "Background result", metadata },
       delivery: "steer",
     },
   })
@@ -847,6 +854,9 @@ function startServer(options: WireOptions, changed: () => void) {
       },
       "/api/session/:sessionID/message": {
         GET: route((req, query) => Response.json(page(fake.messages.get(req.params.sessionID) ?? [], query, 200))),
+      },
+      "/api/session/:sessionID/inbox": {
+        GET: route(() => Response.json({ data: [] })),
       },
       "/api/session/:sessionID/prompt": {
         POST: body(PromptBody, async (req, input) => {
