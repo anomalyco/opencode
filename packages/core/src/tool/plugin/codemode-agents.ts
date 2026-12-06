@@ -72,6 +72,11 @@ export const Plugin = {
         Effect.orElseSucceed(() => undefined),
       )
 
+    const lastAssistant = (sessionID: SessionSchema.ID) =>
+      sessions
+        .messages({ sessionID, limit: 1, order: "desc", type: "assistant" })
+        .pipe(Effect.map(([message]) => (message?.type === "assistant" ? message : undefined)))
+
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
@@ -299,9 +304,8 @@ export const Plugin = {
             sessions.resume(childID).pipe(Effect.catchTag("Session.ClosedError", () => Effect.void)),
           )
           const background = fullCodemode ? yield* awaitScripts() : undefined
-          const [last] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "assistant" })
-          if (last?.type === "assistant" && last.error !== undefined)
-            return yield* failed(assistantCallError(childID, last.error))
+          const last = yield* lastAssistant(childID)
+          if (last?.error !== undefined) return yield* failed(assistantCallError(childID, last.error))
           if (Result.isFailure(resumed)) return yield* Effect.fail(resumed.failure)
           if (background !== undefined) return yield* Effect.fail(background)
           if (output === undefined) return SubagentCompletion.text(last)
@@ -316,14 +320,8 @@ export const Plugin = {
           const reminded = yield* recordedOutput(childID, output)
           if (reminded !== undefined) return reminded.value
           if (Result.isFailure(reminder)) {
-            const [lastReminder] = yield* sessions.messages({
-              sessionID: childID,
-              limit: 1,
-              order: "desc",
-              type: "assistant",
-            })
-            if (lastReminder?.type === "assistant" && lastReminder.error !== undefined)
-              return yield* failed(assistantCallError(childID, lastReminder.error))
+            const lastReminder = yield* lastAssistant(childID)
+            if (lastReminder?.error !== undefined) return yield* failed(assistantCallError(childID, lastReminder.error))
             return yield* Effect.fail(reminder.failure)
           }
           return yield* schemaMiss()
@@ -393,12 +391,7 @@ export const Plugin = {
           // Runs one turn until idle, admitting the prompt with resume: false so execution runs through sessions.resume.
           const drainTurn = (text: string): Effect.Effect<SessionMessage.Info | undefined, CodeModeAgents.CallError> =>
             Effect.gen(function* () {
-              const [before] = yield* sessions.messages({
-                sessionID: child.id,
-                limit: 1,
-                order: "desc",
-                type: "assistant",
-              })
+              const before = yield* lastAssistant(child.id)
               yield* sessions.prompt({ sessionID: child.id, text, resume: false })
               yield* sessions
                 .resume(child.id)
@@ -407,18 +400,9 @@ export const Plugin = {
                     sessions.interrupt(child.id).pipe(Effect.andThen(sessions.wait(child.id).pipe(Effect.ignore))),
                   ),
                 )
-              const [last] = yield* sessions.messages({
-                sessionID: child.id,
-                limit: 1,
-                order: "desc",
-                type: "assistant",
-              })
+              const last = yield* lastAssistant(child.id)
               if (last === undefined || last.id === before?.id) return undefined
-              if (last.type === "assistant" && last.error !== undefined)
-                return yield* new CodeModeAgents.CallError({
-                  message: `${last.error.message} (session ${child.id})`,
-                  limit: isLimit(last.error.type),
-                })
+              if (last.error !== undefined) return yield* assistantCallError(child.id, last.error)
               return last
             }).pipe(Effect.mapError(callError))
 
@@ -428,13 +412,7 @@ export const Plugin = {
           ): Effect.Effect<unknown, CodeModeAgents.CallError> =>
             Effect.gen(function* () {
               const output = askInput.output
-              const [beforeAsk] = yield* sessions.messages({
-                sessionID: child.id,
-                limit: 1,
-                order: "desc",
-                type: "assistant",
-              })
-              const askAfterID = beforeAsk?.id
+              const askAfterID = (yield* lastAssistant(child.id))?.id
               const firstTurn = (yield* sessions.messages({ sessionID: child.id, limit: 1, type: "user" })).length === 0
               const promptText = firstTurn
                 ? frame(askInput.message, output !== undefined)
