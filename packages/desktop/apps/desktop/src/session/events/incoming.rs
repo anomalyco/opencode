@@ -200,9 +200,8 @@ fn settled(s: &mut App, ticket: Ticket, result: Result<Option<SessionInfo>, open
 
 /// One reply to this window's own reads and writes.
 fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
-    if !matches!(m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_) | Incoming::SendFailed { .. }) {
-        reconnect::heard(s);
-    }
+    let link_changed = !matches!(m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_) | Incoming::SendFailed { .. })
+        && reconnect::heard(s);
     match m {
         Incoming::Sessions(list) => {
             let promoted: Vec<SessionInfo> = if s.queue.starts.is_empty() {
@@ -230,9 +229,9 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let parent = info.parent.clone();
             let root = s.root_of(&info.id).to_owned();
             let tab_before = s.tab_status(&root);
-            let (changed, visible_meta) = match s.sessions.iter().position(|x| x.id == info.id) {
+            let (changed, visible_meta) = match s.session_index(&info.id) {
                 Some(idx) => {
-                    let old = &s.sessions[idx];
+                    let old = &rune::Tracked::untracked(&s.sessions)[idx];
                     info.viewed = info.viewed.max(old.viewed);
                     let meta = old.title != info.title
                         || old.directory != info.directory
@@ -243,21 +242,14 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                         || old.cost.to_bits() != info.cost.to_bits()
                         || old.model != info.model
                         || old.agent != info.agent;
-                    let any = meta
-                        || old.updated != info.updated
-                        || old.idle != info.idle
-                        || old.viewed != info.viewed
-                        || old.busy != info.busy
-                        || old.created != info.created
-                        || old.archived != info.archived
-                        || old.metadata != info.metadata;
+                    let any = meta || !crate::session_cost::session_info_eq(old, &info);
                     if any {
-                        s.sessions[idx] = info.clone();
+                        s.sessions[idx] = info;
                     }
                     (any, meta)
                 }
                 None => {
-                    s.sessions.push(info.clone());
+                    s.sessions.push(info);
                     (true, true)
                 }
             };
@@ -278,7 +270,7 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 || matches!(&*s.route, crate::Route::Session { id, .. } if s.root_of(id) == root);
             return promoted || recent_changed || visible_meta || tab_before != tab_after || (changed && shown_here);
         }
-        Incoming::Children { sessions, .. } => s.children_listed(sessions),
+        Incoming::Children { sessions, .. } => return s.children_listed(sessions) || link_changed,
         Incoming::Messages { session, messages } => {
             s.pages.sync.server_read(&session);
             if s.queue.starts.has(&session) {
@@ -295,9 +287,11 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let t = s.transcripts.entry(session.clone()).or_insert_with(|| Transcript { session: session.clone(), messages: vec![] });
             attachments::reconcile(&mut s.composer_ext.attach.echoes, t, &messages);
             let delivered: Vec<String> = messages.iter().map(|m| m.id().to_owned()).collect();
-            match s.kernel.slots.get_mut(&crate::events::STREAM_GAPS).0.get_mut(&session) {
-                Some(gapped) => t.merge_caught(messages, gapped),
-                None => t.merge(messages),
+            let has_gap = s.kernel.slots.untracked(&crate::events::STREAM_GAPS).0.contains_key(&session);
+            if has_gap && let Some(gapped) = s.kernel.slots.get_mut(&crate::events::STREAM_GAPS).0.get_mut(&session) {
+                t.merge_caught(messages, gapped);
+            } else {
+                t.merge(messages);
             }
             reconnect::page_in(s, &session);
             s.settle_inbox(&session, &delivered);
