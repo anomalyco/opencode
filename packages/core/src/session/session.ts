@@ -342,7 +342,7 @@ export const make = Effect.fn("Session.make")(function* () {
     return yield* SessionRevert.commit(bus, session)
   })
   const revert = { stage, clear, commit }
-  const methods = {
+  const operations = {
     get,
     message,
     view,
@@ -365,26 +365,66 @@ export const make = Effect.fn("Session.make")(function* () {
     cancelInbox,
     steerInbox,
     queueInbox,
+    revert,
   }
-  const operations = { ...methods, revert }
-  const forSession = (sessionID: SessionSchema.ID) => ({
-    id: sessionID,
-    ...bindFirst(methods, sessionID),
-    revert: bindFirst(revert, sessionID),
-  })
+
+  const forSession = (sessionID: SessionSchema.ID) => {
+    const get = operations.get.bind(undefined, sessionID)
+    const message = operations.message.bind(undefined, sessionID)
+    const view = operations.view.bind(undefined, sessionID)
+    const rename = operations.rename.bind(undefined, sessionID)
+    const archive = operations.archive.bind(undefined, sessionID)
+    const unarchive = operations.unarchive.bind(undefined, sessionID)
+    const setMetadata = operations.setMetadata.bind(undefined, sessionID)
+    const setPermissions = operations.setPermissions.bind(undefined, sessionID)
+    const switchAgent = operations.switchAgent.bind(undefined, sessionID)
+    const switchModel = operations.switchModel.bind(undefined, sessionID)
+    const inbox = operations.inbox.bind(undefined, sessionID)
+    const prompt = operations.prompt.bind(undefined, sessionID)
+    const synthetic = operations.synthetic.bind(undefined, sessionID)
+    const shell = operations.shell.bind(undefined, sessionID)
+    const skill = operations.skill.bind(undefined, sessionID)
+    const compact = operations.compact.bind(undefined, sessionID)
+    const wait = operations.wait.bind(undefined, sessionID)
+    const resume = operations.resume.bind(undefined, sessionID)
+    const interrupt = operations.interrupt.bind(undefined, sessionID)
+    const cancelInbox = operations.cancelInbox.bind(undefined, sessionID)
+    const steerInbox = operations.steerInbox.bind(undefined, sessionID)
+    const queueInbox = operations.queueInbox.bind(undefined, sessionID)
+    const stage = operations.revert.stage.bind(undefined, sessionID)
+    const clear = operations.revert.clear.bind(undefined, sessionID)
+    const commit = operations.revert.commit.bind(undefined, sessionID)
+    const revert = { stage, clear, commit }
+
+    return {
+      id: sessionID,
+      get,
+      message,
+      view,
+      rename,
+      archive,
+      unarchive,
+      setMetadata,
+      setPermissions,
+      switchAgent,
+      switchModel,
+      inbox,
+      prompt,
+      synthetic,
+      shell,
+      skill,
+      compact,
+      wait,
+      resume,
+      interrupt,
+      cancelInbox,
+      steerInbox,
+      queueInbox,
+      revert,
+    }
+  }
   return { forSession, operations }
 })
-
-type SessionFn = (sessionID: SessionSchema.ID, ...args: ReadonlyArray<never>) => unknown
-
-type Bound<T extends Record<string, SessionFn>> = {
-  [K in keyof T]: T[K] extends (sessionID: SessionSchema.ID, ...args: infer Args) => infer Out
-    ? (...args: Args) => Out
-    : never
-}
-
-const bindFirst = <T extends Record<string, SessionFn>>(fns: T, sessionID: SessionSchema.ID) =>
-  Object.fromEntries(Object.entries(fns).map(([key, fn]) => [key, fn.bind(undefined, sessionID)])) as Bound<T>
 
 export type Handle = ReturnType<Effect.Success<ReturnType<typeof make>>["forSession"]>
 

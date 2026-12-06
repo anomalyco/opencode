@@ -34,7 +34,10 @@ import { CodeModeRepl } from "../codemode/repl.js"
 import { ProjectTable } from "../project/sql.js"
 
 type DatabaseService = Database.Interface["db"]
-type MessageEvent = SessionMessageUpdater.Event
+type MessageEvent = Exclude<
+  SessionEvent.DurableEvent,
+  typeof SessionEvent.Forked.Type | typeof SessionEvent.Deleted.Type
+>
 
 const encodeMessage = Schema.encodeSync(SessionMessage.Info)
 const encodeStoredUser = Schema.encodeSync(SessionStored.User)
@@ -100,7 +103,7 @@ function applyUsage(db: DatabaseService, sessionID: SessionSchema.ID, value: Usa
   })
 }
 
-function touch(db: DatabaseService, event: SessionEvent.DurableEvent) {
+function touch(db: DatabaseService, event: MessageEvent) {
   return setSession(db, event.data.sessionID, { time_updated: event.created })
 }
 
@@ -304,14 +307,16 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
         Effect.gen(function* () {
           const data = media ? SessionBlob.split(part.data) : undefined
           if (data?.moved) yield* SessionBlob.save(db, data.blobs)
-          return partRow(
-            event.data.sessionID,
-            idMap.get(part.message_id)!,
-            part.ordinal,
-            data?.data ?? part.data,
-            part.time_updated,
-            part.time_created,
-          )
+          return {
+            message_id: idMap.get(part.message_id)!,
+            session_id: event.data.sessionID,
+            ordinal: part.ordinal,
+            type: part.type,
+            call_id: part.call_id,
+            time_created: part.time_created,
+            time_updated: part.time_updated,
+            data: data?.data ?? part.data,
+          }
         }),
       )
       yield* insertParts(db, partValues)

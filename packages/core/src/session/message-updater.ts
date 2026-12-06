@@ -3,31 +3,6 @@ import { absurd, DateTime, Effect, Schema } from "effect"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
 
-export type Event = Exclude<
-  SessionEvent.DurableEvent,
-  {
-    readonly type:
-      | "session.created"
-      | "session.viewed"
-      | "session.archived"
-      | "session.unarchived"
-      | "session.usage.recorded"
-      | "session.renamed"
-      | "session.metadata.updated"
-      | "session.permissions"
-      | "session.deleted"
-      | "session.forked"
-      | "session.inbox.delivered"
-      | "session.inbox.enqueued"
-      | "session.inbox.cancelled"
-      | "session.inbox.delivery.changed"
-      | "session.execution.started"
-      | "session.revert.staged"
-      | "session.revert.cleared"
-      | "session.revert.committed"
-  }
->
-
 export interface Adapter {
   readonly getAgent: () => Effect.Effect<SessionMessage.AgentSelected["agent"] | undefined>
   readonly getModel: () => Effect.Effect<SessionMessage.ModelSelected["model"] | undefined>
@@ -81,7 +56,7 @@ const projectTerminalSnapshot = (draft: DraftAssistant, event: SessionEvent.Step
     }
 }
 
-export function update(adapter: Adapter, event: Event): Effect.Effect<void> {
+export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effect.Effect<void> {
   const created = DateTime.makeUnsafe(event.created)
 
   const updateOwnedAssistant = (messageID: SessionMessage.ID, recipe: (draft: DraftAssistant) => void) =>
@@ -499,6 +474,25 @@ export function update(adapter: Adapter, event: Event): Effect.Effect<void> {
         if (current?.status === "running") return yield* adapter.updateCompaction(failed)
         yield* adapter.appendMessage(failed)
       })
+    case "session.created":
+    case "session.viewed":
+    case "session.archived":
+    case "session.unarchived":
+    case "session.usage.recorded":
+    case "session.renamed":
+    case "session.metadata.updated":
+    case "session.permissions":
+    case "session.deleted":
+    case "session.forked":
+    case "session.inbox.delivered":
+    case "session.inbox.enqueued":
+    case "session.inbox.cancelled":
+    case "session.inbox.delivery.changed":
+    case "session.execution.started":
+    case "session.revert.staged":
+    case "session.revert.cleared":
+    case "session.revert.committed":
+      return Effect.void
     default:
       return absurd(event)
   }
