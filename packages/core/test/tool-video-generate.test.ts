@@ -20,9 +20,11 @@ import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { Tool } from "@opencode/core/tool"
 import { OpenCodeTools } from "@opencode/core/tool/plugin/opencode"
+import { DecideTool } from "@opencode/core/tool/plugin/decide"
 import { VideoGenerateTool } from "@opencode/core/tool/plugin/video-generate"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
+import type { DecisionRequest } from "@opencode/schema/generate"
 import { Effect, Layer, Schedule, Stream } from "effect"
 import { makeWorker } from "./fixture/machine-worker"
 import { advance } from "./lib/clock"
@@ -36,6 +38,7 @@ const MP4 = Uint8Array.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 
 
 const fixture = {
   starts: [] as Generate.VideoInput[],
+  decisions: [] as DecisionRequest[],
   reads: [] as { model: Model.Ref; id: string }[],
   assertions: [] as Permission.AssertInput[],
   denyAction: undefined as string | undefined,
@@ -68,7 +71,17 @@ const it = testEffect(
       Generate.Service.of({
         text: () => Effect.succeed(""),
         image: () => Effect.die("unused"),
-        decisions: () => Effect.die("unused"),
+        decisions: (input) =>
+          Effect.sync(() => {
+            fixture.decisions.push(input)
+            return {
+              answers: input.questions.map((question) => ({
+                type: "predicate" as const,
+                name: question.name,
+                probability: 0.9,
+              })),
+            }
+          }),
         video: {
           start: (input) =>
             Effect.suspend(() => {
@@ -107,6 +120,7 @@ const videoModel = (providerID: string, id: string) =>
 const setup = (providerID = "test") =>
   Effect.gen(function* () {
     fixture.starts.length = 0
+    fixture.decisions.length = 0
     fixture.reads.length = 0
     fixture.assertions.length = 0
     fixture.denyAction = undefined
@@ -353,6 +367,53 @@ describe("generate_video", () => {
       expect(fixture.assertions.filter((item) => item.action === "edit").map((item) => item.resources)).toEqual([
         ["take.mp4"],
         ["take-1.mp4"],
+      ])
+    }),
+  )
+})
+
+describe("decide", () => {
+  it.live("registers once a decision model is available and returns answers by name", () =>
+    Effect.gen(function* () {
+      const { session } = yield* setup()
+      yield* DecideTool.Plugin.effect(yield* PluginHost.make(yield* Plugin.Service, "test"))
+      const decide = Tool.Service.use((registry) => registry.list()).pipe(
+        Effect.map((tools) => tools.some((tool) => tool.name === DecideTool.name && tool.options?.codemode === true)),
+      )
+      expect(yield* decide).toBe(false)
+      const catalog = yield* Provider.Service
+      yield* catalog.transform((editor) =>
+        editor.models.update(Provider.ID.make("test"), Model.ID.make("judge"), (model) => {
+          model.type = "decision"
+        }),
+      )
+      yield* decide.pipe(
+        Effect.repeat({ until: (value) => value, schedule: Schedule.spaced("5 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+
+      const result = yield* executeTool(yield* Tool.Service, {
+        sessionID: session.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-decide",
+          name: DecideTool.name,
+          input: {
+            input: "Sorry about that, refunding you now.",
+            questions: [{ type: "predicate", name: "apology", instructions: "The reply apologizes." }],
+          },
+        },
+      })
+      expect(result.output).toEqual({
+        model: "test/judge",
+        answers: { apology: { type: "predicate", name: "apology", probability: 0.9 } },
+      })
+      expect(fixture.decisions).toMatchObject([
+        {
+          model: { providerID: "test", id: "judge" },
+          input: [{ type: "text", text: "Sorry about that, refunding you now." }],
+        },
       ])
     }),
   )
