@@ -242,6 +242,45 @@ describe("FileSystemSearch", () => {
     }),
   )
 
+  it.live("finds a root-level ignored file from a bare name", () =>
+    Effect.gen(function* () {
+      const directory = (yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-rg-root-")))).path
+      yield* Effect.promise(() => mkdir(path.join(directory, "docs"), { recursive: true }))
+      yield* Effect.promise(() => Bun.write(path.join(directory, ".gitignore"), "root-ignored.md\n"))
+      yield* Effect.promise(() => Bun.write(path.join(directory, "root-ignored.md"), "notes"))
+      yield* Effect.promise(() => Bun.write(path.join(directory, "docs", "kept.md"), "kept"))
+      expect(Bun.spawnSync(["git", "init", "-q"], { cwd: directory }).exitCode).toBe(0)
+
+      const layer = AppNodeBuilder.build(FileSystem.node, [
+        Location.node.replace(
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of(
+              location({ directory: AbsolutePath.make(directory) }, {
+                vcs: { type: "git", store: AbsolutePath.make(path.join(directory, ".git")) },
+              }),
+            ),
+          ),
+        ),
+        FileSystemSearch.node.replace(FileSystemSearch.configured({ fff: false })),
+      ])
+      yield* Effect.gen(function* () {
+        const filesystem = yield* FileSystem.Service
+        // The Desktop renderer sends root-level links as a bare name; the probe must cover it.
+        expect(yield* filesystem.find({ query: "root-ignored.md", type: "file" })).toContainEqual({
+          path: RelativePath.make("root-ignored.md"),
+          type: "file",
+        })
+        expect(yield* filesystem.find({ query: "./root-ignored.md", type: "file" })).toContainEqual({
+          path: RelativePath.make("root-ignored.md"),
+          type: "file",
+        })
+        // Anything that is not an exact path stays index-only.
+        expect(yield* filesystem.find({ query: "ignored", type: "file" })).toEqual([])
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
   it.live("keeps find resilient when an exact query passes through a file", () =>
     Effect.gen(function* () {
       const directory = (yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-find-probe-")))).path

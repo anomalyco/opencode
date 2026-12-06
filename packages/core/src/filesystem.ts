@@ -170,9 +170,13 @@ const baseLayer = Layer.effect(
     return Service.of({
       find: Effect.fn("FileSystem.find")(function* (input) {
         const entries = yield* search.find(input)
-        // Both search backends omit ignored files. Probe only exact relative paths, never fuzzy queries.
-        if (!input.query.includes("/") || path.isAbsolute(input.query)) return entries
-        const exact = input.query.replace(/\/$/, "")
+        // Both search backends omit ignored files and serve a stale index for a few seconds after a
+        // file appears. Resolve an exact relative path on a miss: a path-like query, or a bare name at
+        // the project root, which is how the Desktop renderer sends root-level links. Ordinary fuzzy
+        // queries simply miss the probe and stay index-only.
+        if (path.isAbsolute(input.query)) return entries
+        const trimmed = input.query.replace(/\/$/, "")
+        const exact = trimmed.startsWith("./") ? trimmed.slice(2) : trimmed
         if (entries.some((entry) => entry.path === exact || entry.path === `${exact}${path.sep}`)) return entries
         const found = yield* resolve(RelativePath.make(exact)).pipe(
           Effect.flatMap((target) => fs.stat(target.real)),
