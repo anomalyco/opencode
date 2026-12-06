@@ -1,10 +1,12 @@
 import { describe, expect } from "bun:test"
+import path from "path"
 import { eq, sql } from "drizzle-orm"
-import { Effect } from "effect"
+import { Context, Effect, Layer } from "effect"
 import { Bus } from "@opencode/core/bus"
 import { Credential } from "@opencode/core/credential"
 import { CredentialTable } from "@opencode/core/credential/sql"
 import { Database } from "@opencode/core/database/database"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Workspace } from "@opencode/core/workspace"
@@ -12,6 +14,7 @@ import { Event } from "@opencode/schema/event"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Integration } from "@opencode/core/integration"
 import { location } from "./fixture/location"
+import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(LayerNode.compile(LayerNode.group([Credential.node, Bus.node, Database.node])))
@@ -266,6 +269,91 @@ describe("Credential", () => {
         { type: Credential.Event.Switched.type, data: { integrationID, credentialID: legacy.id } },
         { type: Credential.Event.Updated.type, data: { integrationID, credentialID: imported.id } },
       ])
+    }),
+  )
+
+  it.effect("reloads cached snapshot and bumps revision on external SQLite writes", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const file = path.join(dir.path, "credentials.db")
+      const makeLayer = () =>
+        AppNodeBuilder.build(Credential.node, [Database.node.replace(Database.configured({ path: file }))])
+      const first = Context.get(yield* Layer.build(makeLayer()), Credential.Service)
+      const second = Context.get(yield* Layer.build(makeLayer()), Credential.Service)
+      const integrationID = Integration.ID.make("openai")
+
+      const initial = yield* second.all()
+      expect(initial).toEqual([])
+      const rev0 = second.revision?.() ?? 0
+      expect(yield* second.all()).toBe(initial)
+      expect(second.revision?.()).toBe(rev0)
+
+      const created = yield* first.create({
+        integrationID,
+        label: "Other Process",
+        value: Credential.Key.make({ type: "key", key: "k1" }),
+      })
+
+      expect(yield* second.all()).toEqual([created])
+      const rev1 = second.revision?.() ?? 0
+      expect(rev1).toBeGreaterThan(rev0)
+      expect(yield* second.get(created.id)).toEqual(created)
+
+      yield* first.remove(created.id)
+      expect(yield* second.get(created.id)).toBeUndefined()
+      expect(second.revision?.() ?? 0).toBeGreaterThan(rev1)
+    }),
+  )
+
+  it.effect("invalidates cache when update finds a cached row missing or refresh observes metadata change", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const database = yield* Database.Service
+      const integrationID = Integration.ID.make("openai")
+      const created = yield* credentials.create({
+        integrationID,
+        label: "OAuth",
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("oauth"),
+          access: "a1",
+          refresh: "r1",
+          expires: 9_999_999_999_999,
+          metadata: { region: "us" },
+        }),
+      })
+      expect(yield* credentials.get(created.id)).toEqual(created)
+
+      yield* database.db
+        .update(CredentialTable)
+        .set({
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID: Integration.MethodID.make("oauth"),
+            access: "a1",
+            refresh: "r1",
+            expires: 9_999_999_999_999,
+            metadata: { region: "eu" },
+          }),
+        })
+        .where(eq(CredentialTable.id, created.id))
+        .run()
+        .pipe(Effect.orDie)
+
+      const revBeforeRefresh = credentials.revision?.() ?? 0
+      const refreshed = yield* credentials.refresh(created.id, {
+        stale: () => false,
+        refresh: () => Effect.die("should not refresh"),
+      })
+      expect(refreshed?.metadata).toEqual({ region: "eu" })
+      expect(credentials.revision?.() ?? 0).toBeGreaterThan(revBeforeRefresh)
+      expect((yield* credentials.get(created.id))?.value.metadata).toEqual({ region: "eu" })
+
+      yield* database.db.delete(CredentialTable).where(eq(CredentialTable.id, created.id)).run().pipe(Effect.orDie)
+      const revBeforeUpdate = credentials.revision?.() ?? 0
+      yield* credentials.update(created.id, { label: "Removed" })
+      expect(credentials.revision?.() ?? 0).toBeGreaterThan(revBeforeUpdate)
+      expect(yield* credentials.get(created.id)).toBeUndefined()
     }),
   )
 })
