@@ -1049,11 +1049,14 @@ function progressHooks(
   } satisfies CodeMode.Hooks
 }
 
-const isPinned = (registration: Info) => {
-  const codemode = registration.options?.codemode
-  const pinned = typeof codemode === "object" && codemode !== null ? codemode.pinned : undefined
-  return (pinned ?? registration.options?.pinned) === true
+// A registration's `codemode` option when it holds Code Mode overrides rather than a plain switch.
+const codemodeOverrides = (tool: Info) => {
+  const codemode = tool.options?.codemode
+  return typeof codemode === "object" && codemode !== null ? codemode : undefined
 }
+
+const isPinned = (registration: Info) =>
+  (codemodeOverrides(registration)?.pinned ?? registration.options?.pinned) === true
 
 export const catalog = (inventory: Inventory) => {
   const pinned = new Set(Array.from(inventory.tools.values()).filter(isPinned).map(qualifiedName))
@@ -1160,22 +1163,17 @@ export const check = (
 }
 
 /** Whether a registered tool's Code Mode call may run again after a suspend. */
-export const codeModeIdempotent = (tool: Info): boolean => {
-  const codemode = tool.options?.codemode
-  return (
-    isIdempotent(tool.execute) || (typeof codemode === "object" && codemode !== null && codemode.idempotent === true)
-  )
-}
+export const codeModeIdempotent = (tool: Info): boolean =>
+  isIdempotent(tool.execute) || codemodeOverrides(tool)?.idempotent === true
 
 export function inventoryTools(inventory: Inventory) {
   // A path may carry namespace metadata, a callable tool, child tools, or all three.
   const root: ToolNode = { children: new Map() }
   for (const namespace of inventory.namespaces?.values() ?? []) getNode(root, namespace.name).namespace = namespace
   for (const [name, registration] of inventory.tools) {
-    const codemode = registration.options?.codemode
     // Without Code Mode overrides, the Code Mode definition is the direct one.
     const child =
-      (typeof codemode === "object" && codemode !== null ? undefined : inventory.definitions?.get(name)) ??
+      (codemodeOverrides(registration) === undefined ? inventory.definitions?.get(name) : undefined) ??
       definition(registration, true)
     const execute = (input: unknown, context: Tool.ToolContext) =>
       Run.use((run) => run.executeTool(name, registration, input, context))
