@@ -169,10 +169,53 @@ describe("CodeModeRepl", () => {
       expect(forkRead).toMatchObject({ ok: true, value: 20002 })
       expect(blobsBeforeFork).toBeGreaterThan(0)
 
-      // Revert past visible_seq resets REPL state and deletes now-unreferenced blobs.
+      // Mid-history fork (before latest visible_seq) records a reset notice with zero copied blobs.
+      const earlyForkID = Session.ID.make("ses_repl_early_fork")
+      yield* insertSession(earlyForkID)
+      yield* CodeModeRepl.fork(db, forkID, earlyForkID, -1)
+      let earlyFooter: string | undefined
+      const earlyRead = yield* CodeModeRepl.program({
+        db,
+        sessionID: earlyForkID,
+        messageID: undefined,
+        runID: "ref1",
+        runtime: rt2,
+        extensions: [],
+        modeKey: "full:plain",
+        code: "typeof old",
+        bindings: undefined,
+        onFooter: (text) => {
+          earlyFooter = text
+        },
+      }).run()
+      expect(earlyRead).toMatchObject({ ok: true, value: "undefined" })
+      expect(earlyFooter).toContain("[repl reset: forked before latest REPL state")
+      expect(earlyFooter).toContain("old")
+
+      // Revert past visible_seq deletes unreferenced blobs AND reports a reset notice on the next call.
       yield* CodeModeRepl.releaseFrom(db, forkID, 0)
       const remainingBlobs = yield* db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)
       expect(remainingBlobs).toHaveLength(0)
+      let revertFooter: string | undefined
+      const afterRevert = yield* CodeModeRepl.program({
+        db,
+        sessionID: forkID,
+        messageID: undefined,
+        runID: "rf_after_revert",
+        runtime: rt2,
+        extensions: [],
+        modeKey: "full:plain",
+        code: "typeof old",
+        bindings: undefined,
+        onFooter: (text) => {
+          revertFooter = text
+        },
+      }).run()
+      expect(afterRevert).toMatchObject({ ok: true, value: "undefined" })
+      expect(revertFooter).toContain("[repl reset: session reverted")
+      expect(revertFooter).toContain("old")
+      yield* CodeModeRepl.releaseSession(db, forkID)
+      yield* CodeModeRepl.releaseSession(db, earlyForkID)
     }).pipe(Effect.scoped),
   )
 

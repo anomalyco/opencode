@@ -21,6 +21,7 @@ export const MAX_WARM_SESSIONS = 64
 /** Soft byte budget (sum of latest serialized root snapshot sizes) for warm live interpreters. */
 export const MAX_WARM_BYTES = 256 * 1024 * 1024
 
+const RESET_PREFIX = "reset:"
 const zstdOptions = { params: { [constants.ZSTD_c_compressionLevel]: 1 } }
 const compress = (bytes: Uint8Array) => Buffer.from(zstdCompressSync(bytes, zstdOptions))
 const decompress = (bytes: Uint8Array) => new Uint8Array(zstdDecompressSync(bytes))
@@ -72,10 +73,9 @@ function touchWarm(sessionID: SessionSchema.ID, entry: WarmEntry) {
 export function forget(sessionID: SessionSchema.ID) {
   warm.delete(sessionID)
   const lock = locks.get(sessionID)
-  if (lock !== undefined) {
-    lock.epoch++
-    if (lock.activeRunID === undefined) locks.delete(sessionID)
-  }
+  if (lock === undefined) return
+  lock.epoch++
+  if (lock.activeRunID === undefined) locks.delete(sessionID)
 }
 
 /** Marks the currently running REPL cell for `sessionID` as moved to background so new cells fail fast. */
@@ -89,21 +89,11 @@ export function backgroundRun(sessionID: SessionSchema.ID): string | undefined {
   return locks.get(sessionID)?.backgroundRunID
 }
 
-/** Formats a single prompt-cache-safe footer line describing reset state and live bindings. */
-export function formatFooter(bindings: ReadonlyArray<CodeMode.SessionBinding>, resetNotice?: string): string {
-  const parts: Array<string> = []
-  if (resetNotice !== undefined) parts.push(resetNotice)
-  if (bindings.length > 0) {
-    const names = bindings
-      .slice(0, 12)
-      .map((item) => item.name)
-      .join(", ")
-    const more = bindings.length > 12 ? `, +${bindings.length - 12} more` : ""
-    const unloaded = bindings.filter((item) => !item.loaded).length
-    const suffix = unloaded > 0 ? `, ${unloaded} unloaded` : ""
-    parts.push(`[repl: ${bindings.length} ${bindings.length === 1 ? "binding" : "bindings"} (${names}${more})${suffix}]`)
-  }
-  return parts.join("\n")
+function resetMessage(reason: string, names: ReadonlyArray<string>): string {
+  if (names.length === 0) return `[repl reset: ${reason}]`
+  const shown = names.slice(0, 12).join(", ")
+  const more = names.length > 12 ? `, +${names.length - 12} more` : ""
+  return `[repl reset: ${reason}; lost bindings: ${shown}${more}]`
 }
 
 function makeStore(db: DB | undefined): TrackedStore {
@@ -196,26 +186,66 @@ const deletePersisted = Effect.fnUntraced(function* (db: DB, sessionID: SessionS
   if (released.length > 0) yield* deleteOrphanBlobs(db, released.map((row) => row.hash))
 })
 
+const writeResetTombstone = Effect.fnUntraced(function* (
+  db: DB,
+  sessionID: SessionSchema.ID,
+  reason: string,
+  names: ReadonlyArray<string>,
+  visibleSeq: number,
+) {
+  const values = {
+    session_id: sessionID,
+    mode_key: `${RESET_PREFIX}${reason}`,
+    visible_seq: visibleSeq,
+    root_blob: Buffer.alloc(0),
+    bytes: 0,
+    binding_names: names,
+    time_updated: Date.now(),
+  }
+  yield* db
+    .insert(CodeModeReplSessionTable)
+    .values(values)
+    .onConflictDoUpdate({
+      target: CodeModeReplSessionTable.session_id,
+      set: {
+        mode_key: values.mode_key,
+        visible_seq: values.visible_seq,
+        root_blob: values.root_blob,
+        bytes: 0,
+        binding_names: values.binding_names,
+        time_updated: values.time_updated,
+      },
+    })
+    .run()
+    .pipe(Effect.orDie)
+})
+
 /** Removes persisted REPL state and releases any blob refs owned exclusively by `sessionID`. */
 export const releaseSession = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID) {
   forget(sessionID)
   yield* deletePersisted(db, sessionID)
 })
 
-/** Resets persisted REPL state if its latest cell lives at or after `seq` (for revert commit). */
+/** Resets persisted REPL state if its latest cell lives at or after `seq`, leaving a reset notice for the next call. */
 export const releaseFrom = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID, seq: number) {
   forget(sessionID)
   const row = yield* db
-    .select({ visible_seq: CodeModeReplSessionTable.visible_seq })
+    .select({
+      mode_key: CodeModeReplSessionTable.mode_key,
+      visible_seq: CodeModeReplSessionTable.visible_seq,
+      binding_names: CodeModeReplSessionTable.binding_names,
+    })
     .from(CodeModeReplSessionTable)
     .where(eq(CodeModeReplSessionTable.session_id, sessionID))
     .get()
     .pipe(Effect.orDie)
   if (row === undefined || row.visible_seq < seq) return
-  yield* releaseSession(db, sessionID)
+  yield* deletePersisted(db, sessionID)
+  if (row.mode_key.startsWith(RESET_PREFIX) || row.binding_names.length === 0) return
+  yield* writeResetTombstone(db, sessionID, "session reverted", row.binding_names, Math.max(0, seq - 1))
 })
 
-/** Shares the parent's persisted REPL snapshot and blob refs with `targetID` when at or before `throughSeq`. */
+/** Shares the parent's persisted REPL snapshot and blob refs with `targetID`, or records a reset notice if mid-history. */
 export const fork = Effect.fnUntraced(function* (
   db: DB,
   sourceID: SessionSchema.ID,
@@ -229,7 +259,13 @@ export const fork = Effect.fnUntraced(function* (
     .where(eq(CodeModeReplSessionTable.session_id, sourceID))
     .get()
     .pipe(Effect.orDie)
-  if (row === undefined || row.visible_seq > throughSeq) return
+  if (row === undefined) return
+  if (row.visible_seq > throughSeq) {
+    if (!row.mode_key.startsWith(RESET_PREFIX) && row.binding_names.length > 0) {
+      yield* writeResetTombstone(db, targetID, "forked before latest REPL state", row.binding_names, throughSeq)
+    }
+    return
+  }
   yield* db
     .insert(CodeModeReplSessionTable)
     .values({ ...row, session_id: targetID })
@@ -246,13 +282,13 @@ export const fork = Effect.fnUntraced(function* (
     })
     .run()
     .pipe(Effect.orDie)
+  if (row.mode_key.startsWith(RESET_PREFIX)) return
   const refs = yield* db
     .select({ hash: CodeModeReplBlobRefTable.hash })
     .from(CodeModeReplBlobRefTable)
     .where(eq(CodeModeReplBlobRefTable.session_id, sourceID))
     .all()
     .pipe(Effect.orDie)
-  if (refs.length === 0) return
   for (const batch of DatabaseBatch.batches(refs, 2)) {
     yield* db
       .insert(CodeModeReplBlobRefTable)
@@ -263,95 +299,87 @@ export const fork = Effect.fnUntraced(function* (
   }
 })
 
-const persist = Effect.fnUntraced(function* (
+const saveRow = Effect.fnUntraced(function* (
   db: DB,
   input: {
     readonly sessionID: SessionSchema.ID
-    readonly messageID: SessionMessage.ID | undefined
     readonly modeKey: string
-    readonly snapshot: CodeMode.Snapshot
+    readonly visibleSeq: number
+    readonly raw: Uint8Array
     readonly bindings: ReadonlyArray<CodeMode.SessionBinding>
     readonly written: Set<string>
   },
 ) {
-  const raw = CodeMode.toBytes(input.snapshot)
-  const compressed = compress(raw)
-  const message =
-    input.messageID === undefined
-      ? undefined
-      : yield* db
-          .select({ seq: SessionMessageTable.seq })
-          .from(SessionMessageTable)
-          .where(and(eq(SessionMessageTable.session_id, input.sessionID), eq(SessionMessageTable.id, input.messageID)))
-          .get()
-          .pipe(Effect.orDie)
-  const visibleSeq = message?.seq ?? 0
+  const compressed = compress(input.raw)
   const bindingNames = input.bindings.map((item) => item.name)
-  const nextKeys = new Set(
-    input.bindings.flatMap((item) => (item.storeKey === undefined ? [] : [item.storeKey])),
-  )
+  const nextKeys = new Set(input.bindings.flatMap((item) => (item.storeKey === undefined ? [] : [item.storeKey])))
   const now = Date.now()
-  yield* db.transaction(
-    Effect.fnUntraced(function* (tx) {
-      yield* tx
-        .insert(CodeModeReplSessionTable)
-        .values({
-          session_id: input.sessionID,
-          mode_key: input.modeKey,
-          visible_seq: visibleSeq,
-          root_blob: compressed,
-          bytes: raw.byteLength,
-          binding_names: bindingNames,
-          time_updated: now,
-        })
-        .onConflictDoUpdate({
-          target: CodeModeReplSessionTable.session_id,
-          set: {
+  yield* db
+    .transaction(
+      Effect.fnUntraced(function* (tx) {
+        yield* tx
+          .insert(CodeModeReplSessionTable)
+          .values({
+            session_id: input.sessionID,
             mode_key: input.modeKey,
-            visible_seq: visibleSeq,
+            visible_seq: input.visibleSeq,
             root_blob: compressed,
-            bytes: raw.byteLength,
+            bytes: input.raw.byteLength,
             binding_names: bindingNames,
             time_updated: now,
-          },
-        })
-        .run()
-        .pipe(Effect.orDie)
-
-      const existing = yield* tx
-        .select({ hash: CodeModeReplBlobRefTable.hash })
-        .from(CodeModeReplBlobRefTable)
-        .where(eq(CodeModeReplBlobRefTable.session_id, input.sessionID))
-        .all()
-        .pipe(Effect.orDie)
-      const prevKeys = new Set(existing.map((row) => row.hash))
-      const added = [...nextKeys].filter((hash) => !prevKeys.has(hash))
-      const removed = [...prevKeys].filter((hash) => !nextKeys.has(hash))
-
-      for (const batch of DatabaseBatch.batches(added, 2)) {
-        yield* tx
-          .insert(CodeModeReplBlobRefTable)
-          .values(batch.map((hash) => ({ session_id: input.sessionID, hash })))
-          .onConflictDoNothing()
+          })
+          .onConflictDoUpdate({
+            target: CodeModeReplSessionTable.session_id,
+            set: {
+              mode_key: input.modeKey,
+              visible_seq: input.visibleSeq,
+              root_blob: compressed,
+              bytes: input.raw.byteLength,
+              binding_names: bindingNames,
+              time_updated: now,
+            },
+          })
           .run()
           .pipe(Effect.orDie)
-      }
-      for (const batch of DatabaseBatch.batches(removed, 1)) {
-        yield* tx
-          .delete(CodeModeReplBlobRefTable)
-          .where(
-            and(eq(CodeModeReplBlobRefTable.session_id, input.sessionID), inArray(CodeModeReplBlobRefTable.hash, batch)),
-          )
-          .run()
+
+        const existing = yield* tx
+          .select({ hash: CodeModeReplBlobRefTable.hash })
+          .from(CodeModeReplBlobRefTable)
+          .where(eq(CodeModeReplBlobRefTable.session_id, input.sessionID))
+          .all()
           .pipe(Effect.orDie)
-      }
-      const candidates = [...removed]
-      for (const hash of input.written) if (!nextKeys.has(hash)) candidates.push(hash)
-      if (candidates.length > 0) yield* deleteOrphanBlobs(tx as unknown as DB, candidates)
-      input.written.clear()
-    }),
-  ).pipe(Effect.orDie)
-  return raw.byteLength
+        const prevKeys = new Set(existing.map((row) => row.hash))
+        const added = [...nextKeys].filter((hash) => !prevKeys.has(hash))
+        const removed = [...prevKeys].filter((hash) => !nextKeys.has(hash))
+
+        for (const batch of DatabaseBatch.batches(added, 2)) {
+          yield* tx
+            .insert(CodeModeReplBlobRefTable)
+            .values(batch.map((hash) => ({ session_id: input.sessionID, hash })))
+            .onConflictDoNothing()
+            .run()
+            .pipe(Effect.orDie)
+        }
+        for (const batch of DatabaseBatch.batches(removed, 1)) {
+          yield* tx
+            .delete(CodeModeReplBlobRefTable)
+            .where(
+              and(
+                eq(CodeModeReplBlobRefTable.session_id, input.sessionID),
+                inArray(CodeModeReplBlobRefTable.hash, batch),
+              ),
+            )
+            .run()
+            .pipe(Effect.orDie)
+        }
+        const candidates = [...removed]
+        for (const hash of input.written) if (!nextKeys.has(hash)) candidates.push(hash)
+        if (candidates.length > 0) yield* deleteOrphanBlobs(tx as unknown as DB, candidates)
+        input.written.clear()
+      }),
+    )
+    .pipe(Effect.orDie)
+  return input.raw.byteLength
 })
 
 const unloadCold = (session: CodeMode.Session<never>) =>
@@ -378,86 +406,30 @@ const evictIfNeeded = (db: DB | undefined, keep: SessionSchema.ID) =>
       warm.delete(id)
       totalBytes -= entry.bytes
       if (db === undefined) continue
-      // Spill remaining loaded bindings before dropping so the next cold restore is tiny and lazy.
+      // Spill remaining loaded bindings before dropping so the next cold restore stays small and lazy.
       yield* entry.session.unload().pipe(Effect.ignore)
       const saved = yield* entry.session.save().pipe(Effect.option)
-      if (saved._tag === "Some") {
-        const existing = yield* db
-          .select({ visible_seq: CodeModeReplSessionTable.visible_seq })
-          .from(CodeModeReplSessionTable)
-          .where(eq(CodeModeReplSessionTable.session_id, id))
-          .get()
-          .pipe(Effect.orDie)
-        if (existing !== undefined) {
-          const raw = CodeMode.toBytes(saved.value)
-          const bindings = entry.session.bindings()
-          yield* persistWithSeq(db, id, entry.modeKey, existing.visible_seq, raw, bindings)
-        }
-      }
+      if (saved._tag !== "Some") continue
+      const existing = yield* db
+        .select({
+          mode_key: CodeModeReplSessionTable.mode_key,
+          visible_seq: CodeModeReplSessionTable.visible_seq,
+        })
+        .from(CodeModeReplSessionTable)
+        .where(eq(CodeModeReplSessionTable.session_id, id))
+        .get()
+        .pipe(Effect.orDie)
+      if (existing === undefined || existing.mode_key.startsWith(RESET_PREFIX)) continue
+      yield* saveRow(db, {
+        sessionID: id,
+        modeKey: entry.modeKey,
+        visibleSeq: existing.visible_seq,
+        raw: CodeMode.toBytes(saved.value),
+        bindings: entry.session.bindings(),
+        written: entry.store.written,
+      })
     }
   })
-
-const persistWithSeq = Effect.fnUntraced(function* (
-  db: DB,
-  sessionID: SessionSchema.ID,
-  modeKey: string,
-  visibleSeq: number,
-  raw: Uint8Array,
-  bindings: ReadonlyArray<CodeMode.SessionBinding>,
-) {
-  const compressed = compress(raw)
-  const bindingNames = bindings.map((item) => item.name)
-  const nextKeys = new Set(bindings.flatMap((item) => (item.storeKey === undefined ? [] : [item.storeKey])))
-  yield* db.transaction(
-    Effect.fnUntraced(function* (tx) {
-      yield* tx
-        .update(CodeModeReplSessionTable)
-        .set({
-          mode_key: modeKey,
-          visible_seq: visibleSeq,
-          root_blob: compressed,
-          bytes: raw.byteLength,
-          binding_names: bindingNames,
-          time_updated: Date.now(),
-        })
-        .where(eq(CodeModeReplSessionTable.session_id, sessionID))
-        .run()
-        .pipe(Effect.orDie)
-      const existing = yield* tx
-        .select({ hash: CodeModeReplBlobRefTable.hash })
-        .from(CodeModeReplBlobRefTable)
-        .where(eq(CodeModeReplBlobRefTable.session_id, sessionID))
-        .all()
-        .pipe(Effect.orDie)
-      const prevKeys = new Set(existing.map((row) => row.hash))
-      const added = [...nextKeys].filter((hash) => !prevKeys.has(hash))
-      const removed = [...prevKeys].filter((hash) => !nextKeys.has(hash))
-      for (const batch of DatabaseBatch.batches(added, 2)) {
-        yield* tx
-          .insert(CodeModeReplBlobRefTable)
-          .values(batch.map((hash) => ({ session_id: sessionID, hash })))
-          .onConflictDoNothing()
-          .run()
-          .pipe(Effect.orDie)
-      }
-      for (const batch of DatabaseBatch.batches(removed, 1)) {
-        yield* tx
-          .delete(CodeModeReplBlobRefTable)
-          .where(and(eq(CodeModeReplBlobRefTable.session_id, sessionID), inArray(CodeModeReplBlobRefTable.hash, batch)))
-          .run()
-          .pipe(Effect.orDie)
-      }
-      if (removed.length > 0) yield* deleteOrphanBlobs(tx as unknown as DB, removed)
-    }),
-  ).pipe(Effect.orDie)
-})
-
-function resetMessage(reason: string, names: ReadonlyArray<string>): string {
-  if (names.length === 0) return `[repl reset: ${reason}]`
-  const shown = names.slice(0, 12).join(", ")
-  const more = names.length > 12 ? `, +${names.length - 12} more` : ""
-  return `[repl reset: ${reason}; lost bindings: ${shown}${more}]`
-}
 
 /**
  * Wraps one REPL cell execution as a `CodeMode.Program` so `CodeModeTool.launch` runs it with the
@@ -489,9 +461,7 @@ export function program<R>(input: {
           const acquire = Effect.gen(function* () {
             const cached = warm.get(input.sessionID)
             if (cached !== undefined && cached.epoch === startEpoch) {
-              if (cached.runtime === input.runtime && cached.modeKey === input.modeKey) {
-                return cached
-              }
+              if (cached.runtime === input.runtime && cached.modeKey === input.modeKey) return cached
               const priorNames = cached.session.bindings().map((item) => item.name)
               if (cached.modeKey === input.modeKey) {
                 // Tool inventory changed (e.g. MCP added/removed): transfer state onto the new runtime.
@@ -528,30 +498,38 @@ export function program<R>(input: {
                 .get()
                 .pipe(Effect.orDie)
               if (row !== undefined) {
-                const raw = decompress(row.root_blob)
-                const restored =
-                  row.mode_key === input.modeKey
-                    ? yield* input.runtime.experimental
-                        .restore(raw, { extensions: input.extensions, store: tracked.store })
-                        .pipe(Effect.option)
-                    : { _tag: "None" as const }
-                if (restored._tag === "Some") {
-                  const next: WarmEntry = {
-                    session: restored.value as unknown as CodeMode.Session<never>,
-                    runtime: input.runtime,
-                    modeKey: input.modeKey,
-                    store: tracked,
-                    bytes: row.bytes,
-                    epoch: startEpoch,
+                if (row.mode_key.startsWith(RESET_PREFIX)) {
+                  yield* deletePersisted(input.db, input.sessionID)
+                  resetNotice = resetMessage(row.mode_key.slice(RESET_PREFIX.length), row.binding_names)
+                } else {
+                  const raw = yield* Effect.try(() => decompress(row.root_blob)).pipe(Effect.option)
+                  const restored =
+                    raw._tag === "Some" && row.mode_key === input.modeKey
+                      ? yield* input.runtime.experimental
+                          .restore(raw.value, { extensions: input.extensions, store: tracked.store })
+                          .pipe(Effect.option)
+                      : { _tag: "None" as const }
+                  if (restored._tag === "Some") {
+                    const next: WarmEntry = {
+                      session: restored.value as unknown as CodeMode.Session<never>,
+                      runtime: input.runtime,
+                      modeKey: input.modeKey,
+                      store: tracked,
+                      bytes: row.bytes,
+                      epoch: startEpoch,
+                    }
+                    touchWarm(input.sessionID, next)
+                    return next
                   }
-                  touchWarm(input.sessionID, next)
-                  return next
+                  yield* deletePersisted(input.db, input.sessionID)
+                  const reason =
+                    raw._tag !== "Some"
+                      ? "saved state unreadable"
+                      : row.mode_key === input.modeKey
+                        ? "runtime updated"
+                        : "runtime configuration changed"
+                  resetNotice = resetMessage(reason, row.binding_names)
                 }
-                yield* deletePersisted(input.db, input.sessionID)
-                resetNotice = resetMessage(
-                  row.mode_key === input.modeKey ? "runtime updated" : "runtime configuration changed",
-                  row.binding_names,
-                )
               }
             }
 
@@ -583,19 +561,34 @@ export function program<R>(input: {
           if (lock.epoch === startEpoch) {
             yield* unloadCold(entry.session)
             const snapshot = yield* entry.session.save().pipe(Effect.option)
-            const liveBindings = entry.session.bindings()
             if (snapshot._tag === "Some") {
-              entry.bytes =
-                input.db === undefined
-                  ? CodeMode.toBytes(snapshot.value).byteLength
-                  : yield* persist(input.db, {
-                      sessionID: input.sessionID,
-                      messageID: input.messageID,
-                      modeKey: input.modeKey,
-                      snapshot: snapshot.value,
-                      bindings: liveBindings,
-                      written: entry.store.written,
-                    })
+              const raw = CodeMode.toBytes(snapshot.value)
+              if (input.db === undefined) {
+                entry.bytes = raw.byteLength
+              } else {
+                const message =
+                  input.messageID === undefined
+                    ? undefined
+                    : yield* input.db
+                        .select({ seq: SessionMessageTable.seq })
+                        .from(SessionMessageTable)
+                        .where(
+                          and(
+                            eq(SessionMessageTable.session_id, input.sessionID),
+                            eq(SessionMessageTable.id, input.messageID),
+                          ),
+                        )
+                        .get()
+                        .pipe(Effect.orDie)
+                entry.bytes = yield* saveRow(input.db, {
+                  sessionID: input.sessionID,
+                  modeKey: input.modeKey,
+                  visibleSeq: message?.seq ?? 0,
+                  raw,
+                  bindings: entry.session.bindings(),
+                  written: entry.store.written,
+                })
+              }
             }
             touchWarm(input.sessionID, entry)
             if (resetNotice !== undefined) input.onFooter?.(resetNotice)
