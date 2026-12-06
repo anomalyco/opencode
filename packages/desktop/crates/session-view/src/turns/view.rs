@@ -550,7 +550,7 @@ fn closing_step<S: TimelineHost>(s: &S, group: &str, steps: &[Step], output_afte
 
 /// Whether the model hasn't finished one of the thoughts in `steps`.
 fn unfinished(steps: &[Step]) -> bool {
-    steps.iter().any(|st| matches!(st, Step::Thought { secs: None, .. }))
+    steps.iter().any(|st| matches!(st, Step::Thought { took_ms: None, .. }))
 }
 
 /// Thoughts one after another (`ThoughtRow`, anomalyco/opencode#66349): "Thought" and how long
@@ -571,12 +571,12 @@ fn thoughts_in_row<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], live: bool, 
     let parts: Vec<ThoughtPart> = steps
         .iter()
         .filter_map(|st| match st {
-            Step::Thought { body, secs, .. } => Some(ThoughtPart { body, streaming: live && secs.is_none() }),
+            Step::Thought { body, took_ms, .. } => Some(ThoughtPart { body, streaming: live && took_ms.is_none() }),
             _ => None,
         })
         .collect();
-    // What they took together, added up before it's rounded (`thought.tsx:24-31`); none until
-    // every one is finished.
+    // What they took together, added up before it's rounded (`thought.tsx:24-31`); sub-second
+    // runs (`< 1000 ms`) omit a `"0s"` subtitle.
     let took: Option<i64> = steps
         .iter()
         .map(|st| match st {
@@ -584,7 +584,7 @@ fn thoughts_in_row<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], live: bool, 
             _ => None,
         })
         .sum();
-    let secs = took.filter(|_| !thinking).map(|ms| (ms as f64 / 1000.0).round() as i64);
+    let secs = took.filter(|&ms| !thinking && ms >= 1000).map(|ms| (ms as f64 / 1000.0).round() as i64);
     let open = crate::disclosure::is_open(s, &key, s.timeline_detail().expanded(Category::Thinking));
     reasoning_in_row::<S>(s, p, &key, row_key, &parts, secs, thinking, open, fade, sticky).key(key)
 }

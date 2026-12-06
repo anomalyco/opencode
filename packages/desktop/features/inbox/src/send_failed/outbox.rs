@@ -542,30 +542,54 @@ pub(super) fn run_outbox_action(host: &mut dyn SendFailedHost, id: &str, action:
     remove_from_outbox(host, id, action);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutboxAction {
+    Retry,
+    Edit,
+    Delete,
+}
+
+impl OutboxAction {
+    fn parse(action: &str) -> Option<Self> {
+        match action {
+            "outbox-retry" => Some(Self::Retry),
+            "outbox-edit" => Some(Self::Edit),
+            "outbox-delete" => Some(Self::Delete),
+            _ => None,
+        }
+    }
+}
+
 /// The bubble's or its menu's Retry now, Edit in composer or Delete.
 pub fn outbox_action(host: &mut dyn SendFailedHost, id: &str, action: &str) {
+    let Some(kind) = OutboxAction::parse(action) else {
+        return;
+    };
     let Some(s) = host.unsent().get(id).filter(|s| s.journaled).cloned() else {
         return;
     };
-    if action == "outbox-retry" {
-        if s.state() == State::Failed {
-            super::step_send(host, id, Event::Retry);
-            if matches!(s.phase, Phase::Failed { restored: true, .. }) && matches_restored(host, &s) {
-                host.composer_mut().clear();
-                host.clear_composer_attachments_and_quotes();
+    match kind {
+        OutboxAction::Retry => {
+            if s.state() == State::Failed {
+                super::step_send(host, id, Event::Retry);
+                if matches!(s.phase, Phase::Failed { restored: true, .. }) && matches_restored(host, &s) {
+                    host.composer_mut().clear();
+                    host.clear_composer_attachments_and_quotes();
+                }
             }
+            if let Retry::Backoff { attempts, .. } = host.unsent().retry {
+                host.unsent_mut().retry = Retry::Backoff { attempts, until: 0.0 };
+            }
+            pump_outbox(host);
         }
-        if let Retry::Backoff { attempts, .. } = host.unsent().retry {
-            host.unsent_mut().retry = Retry::Backoff { attempts, until: 0.0 };
+        OutboxAction::Edit | OutboxAction::Delete => {
+            let act = if kind == OutboxAction::Edit { AfterCheck::Edit } else { AfterCheck::Delete };
+            if act == AfterCheck::Edit && matches!(s.phase, Phase::Waiting { .. } | Phase::Failed { .. }) && !host.is_session_here(&s.session) {
+                return;
+            }
+            super::step_send(host, id, Event::Act(act));
         }
-        pump_outbox(host);
-        return;
     }
-    let act = if action == "outbox-edit" { AfterCheck::Edit } else { AfterCheck::Delete };
-    if act == AfterCheck::Edit && matches!(s.phase, Phase::Waiting { .. } | Phase::Failed { .. }) && !host.is_session_here(&s.session) {
-        return;
-    }
-    super::step_send(host, id, Event::Act(act));
 }
 
 /// Takes prompt `id` out of the outbox and the timeline; an Edit puts its words in the

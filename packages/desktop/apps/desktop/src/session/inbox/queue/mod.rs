@@ -130,6 +130,26 @@ impl QueueHost for App {
         self.composer_ext.attach.paths = paths;
     }
 
+    fn composer_context(&self) -> &[opencode_runtime::ContextFile] {
+        &self.composer_ext.attach.context
+    }
+
+    fn set_composer_context(&mut self, context: Vec<opencode_runtime::ContextFile>) {
+        self.composer_ext.attach.context = context;
+    }
+
+    fn composer_quotes(&self) -> Vec<PromptComment> {
+        self.kernel.slots.get(&crate::quote::QUOTE).quotes()
+    }
+
+    fn set_composer_quotes(&mut self, quotes: Vec<PromptComment>) {
+        let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
+        let _ = q.take();
+        for c in quotes {
+            q.push(c);
+        }
+    }
+
     fn composer_shell(&self) -> bool {
         self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()
     }
@@ -147,6 +167,30 @@ impl QueueHost for App {
 
     fn clear_line_comments(&mut self, session: &str) {
         App::clear_line_comments(self, session);
+    }
+
+    fn composer_holds_session(&self, session: &str) -> bool {
+        crate::restore::composer_holds(self, session)
+    }
+
+    fn set_parked_draft(&mut self, session: &str, draft: machine::Draft) {
+        if let Some(key) = crate::restore::draft_key(&Route::here(session.into())) {
+            let mode = if draft.shell {
+                session_view::composer::mode::Mode::Shell
+            } else {
+                session_view::composer::mode::Mode::Normal
+            };
+            self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(key.clone(), mode);
+            let parked = crate::restore::Parked::from_parts(
+                draft.entry.pills,
+                Some(draft.caret.min(draft.entry.text.len())),
+                draft.files,
+                draft.paths,
+                draft.context,
+                draft.quotes,
+            );
+            self.park_draft(key, draft.entry.text, parked);
+        }
     }
 
     fn merge_parked_draft(&mut self, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>) {
@@ -337,8 +381,54 @@ impl App {
         confirm_edit(self, alternate);
     }
 
+    pub(crate) fn park_queue_edit(&mut self, session: &str) {
+        park_edit(self, session);
+    }
+
+    pub(crate) fn resume_queue_edit(&mut self, session: &str) {
+        resume_edit(self, session);
+    }
+
+    pub(crate) fn leave_session_queue_edit(&mut self, session: &str) {
+        leave_edit(self, session);
+    }
+
     pub(crate) fn leave_queue_edits(&mut self) {
         leave_edits(self);
+    }
+
+    pub(crate) fn active_queue_edit_stash(
+        &self,
+        session: &str,
+    ) -> Option<(
+        opencode_runtime::SavedDraft,
+        Vec<opencode_runtime::ContextFile>,
+        session_view::composer::mode::Mode,
+    )> {
+        if !crate::restore::composer_holds(self, session) {
+            return None;
+        }
+        let edit = self.queue_ops().get(session)?.edit()?;
+        let stash = &edit.stash;
+        let mode = if stash.shell {
+            session_view::composer::mode::Mode::Shell
+        } else {
+            session_view::composer::mode::Mode::Normal
+        };
+        Some((
+            opencode_runtime::SavedDraft {
+                entry: opencode_runtime::Entry {
+                    text: stash.entry.text.clone(),
+                    pills: stash.entry.pills.clone(),
+                },
+                caret: stash.caret,
+                files: stash.files.clone(),
+                paths: stash.paths.clone(),
+                quotes: stash.quotes.clone(),
+            },
+            stash.context.clone(),
+            mode,
+        ))
     }
 
     pub(crate) fn queue_edit_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {

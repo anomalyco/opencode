@@ -244,37 +244,65 @@ pub(crate) fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
         }
     }
     if let Some(k) = shown {
-        let composer = host.composer();
-        let text = composer.text.as_str();
-        let shell = host.composer_mode() == Mode::Shell;
-        let caret = composer.range().1.min(text.len());
-        let files = host.attach_files();
-        let paths = host.attach_paths();
-        let context = host.attach_context();
-        let has_quotes = host.quote_any();
-        let has_rich = !files.is_empty()
-            || !paths.is_empty()
-            || !context.is_empty()
-            || has_quotes
-            || (!text.trim().is_empty() && (composer.pills().next().is_some() || caret != text.len()));
-        let quotes = if has_quotes { host.quote_comments() } else { Vec::new() };
-        acc.push(
-            host,
-            DraftEntry {
-                key: k,
-                text,
-                shell,
-                has_rich,
-                caret: Some(caret),
-                pills: composer.pills(),
-                files,
-                paths,
-                context,
-                quotes: quotes.into_iter(),
-                blobs: &r.blobs,
-                pending: r.blobs.pending_for(k),
-            },
-        )?;
+        if let Some((stash, context, mode)) = host.active_queue_edit_stash(k) {
+            let text = stash.entry.text.as_str();
+            let shell = mode == Mode::Shell;
+            let caret = stash.caret.min(text.len());
+            let has_rich = !stash.files.is_empty()
+                || !stash.paths.is_empty()
+                || !context.is_empty()
+                || !stash.quotes.is_empty()
+                || (!text.trim().is_empty() && (!stash.entry.pills.is_empty() || caret != text.len()));
+            acc.push(
+                host,
+                DraftEntry {
+                    key: k,
+                    text,
+                    shell,
+                    has_rich,
+                    caret: Some(caret),
+                    pills: stash.entry.pills.iter().map(|(r, id)| (r.clone(), id.as_str())),
+                    files: &stash.files,
+                    paths: &stash.paths,
+                    context: &context,
+                    quotes: stash.quotes.iter(),
+                    blobs: &r.blobs,
+                    pending: r.blobs.pending_for(k),
+                },
+            )?;
+        } else {
+            let composer = host.composer();
+            let text = composer.text.as_str();
+            let shell = host.composer_mode() == Mode::Shell;
+            let caret = composer.range().1.min(text.len());
+            let files = host.attach_files();
+            let paths = host.attach_paths();
+            let context = host.attach_context();
+            let has_quotes = host.quote_any();
+            let has_rich = !files.is_empty()
+                || !paths.is_empty()
+                || !context.is_empty()
+                || has_quotes
+                || (!text.trim().is_empty() && (composer.pills().next().is_some() || caret != text.len()));
+            let quotes = if has_quotes { host.quote_comments() } else { Vec::new() };
+            acc.push(
+                host,
+                DraftEntry {
+                    key: k,
+                    text,
+                    shell,
+                    has_rich,
+                    caret: Some(caret),
+                    pills: composer.pills(),
+                    files,
+                    paths,
+                    context,
+                    quotes: quotes.into_iter(),
+                    blobs: &r.blobs,
+                    pending: r.blobs.pending_for(k),
+                },
+            )?;
+        }
     }
     Some(acc.finish())
 }

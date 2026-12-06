@@ -21,7 +21,7 @@ use opencode_ui::inline::InlineSwap;
 use opencode_ui::roll::SLIDE;
 use rune::{Edge, Effect, El, Reveal, SpringPair, Transition, row, text};
 
-use super::Label;
+use super::Step;
 use crate::TimelineHost;
 use crate::activity::label::{self as activity, Car, Clause};
 use crate::palette::Pal;
@@ -286,7 +286,74 @@ pub(super) fn activity_words<S: TimelineHost>(s: &S, p: &Pal, session: &str, key
     }
 }
 
-/// "Used 2 Thoughts" or "Updates" (`UsedTitle`).
+/// The label of a group with no calls and no work that runs on (`usedLabel`):
+/// `ui.messagePart.tools.used` ("Used {count} {title}") over its thoughts,
+/// `ui.messagePart.context.notice` ("{count} Notice(s)") over folded notices, or "Updates" for
+/// commentary alone.
+#[derive(Debug, PartialEq)]
+pub struct Label {
+    pub count: Option<usize>,
+    pub title: String,
+    /// The words before the count, between it and the title, and after the title.
+    pub before: String,
+    pub between: String,
+    pub after: String,
+    /// The whole label, as its button names it.
+    pub text: String,
+}
+
+impl Label {
+    pub fn text(&self) -> String {
+        self.text.clone()
+    }
+
+    /// `ui.messagePart.tools.used` for `count` and `title`, cut where its count and title stand.
+    fn used(count: usize, title: String) -> Label {
+        let text = opencode_i18n::plural!("ui.messagePart.tools.used", count, tools = title);
+        let at = text.find(&title).unwrap_or(text.len());
+        let before = text[..at].trim();
+        let after = text.get(at + title.len()..).unwrap_or("").trim().to_owned();
+        let digits = count.to_string();
+        match before.find(&digits) {
+            Some(n) => Label { count: Some(count), before: before[..n].trim().to_owned(), between: before[n + digits.len()..].trim().to_owned(), after, title, text },
+            None => Label { count: None, before: before.to_owned(), between: String::new(), after, title, text },
+        }
+    }
+
+    /// A plural string containing `{{count}}` (`ui.messagePart.context.notice`), split at `count`.
+    fn counted(count: usize, text: String) -> Label {
+        let digits = count.to_string();
+        match text.find(&digits) {
+            Some(n) => Label {
+                count: Some(count),
+                before: text[..n].trim().to_owned(),
+                between: String::new(),
+                title: text[n + digits.len()..].trim().to_owned(),
+                after: String::new(),
+                text,
+            },
+            None => Label { count: None, title: String::new(), before: text.clone(), between: String::new(), after: String::new(), text },
+        }
+    }
+}
+
+/// "Used 2 Thoughts", "1 Notice" / "2 Notices", or "Updates" (`usedLabel`). Thoughts one after
+/// another count as one, as they show (`activity-label.ts:23-25`).
+pub fn label(steps: &[Step]) -> Label {
+    let is_thought = |s: &Step| matches!(s, Step::Thought { .. });
+    let thoughts = steps.iter().enumerate().filter(|(i, s)| is_thought(s) && !(*i > 0 && is_thought(&steps[i - 1]))).count();
+    if thoughts > 0 {
+        return Label::used(thoughts, opencode_i18n::plural!("ui.messagePart.context.thought", thoughts));
+    }
+    let notices = steps.iter().filter(|s| matches!(s, Step::Notice(_))).count();
+    if notices > 0 {
+        return Label::counted(notices, opencode_i18n::plural!("ui.messagePart.context.notice", notices));
+    }
+    let updates = opencode_i18n::t!("ui.messagePart.context.updates");
+    Label { count: None, title: String::new(), before: updates.into(), between: String::new(), after: String::new(), text: updates.into() }
+}
+
+/// "Used 2 Thoughts", "1 Notice", or "Updates" (`UsedTitle`).
 pub(super) fn used_words<S: TimelineHost>(s: &S, p: &Pal, key: &str, l: &Label) -> El {
     let words = |key: &'static str, words: &str| (!words.is_empty()).then(|| text(words.to_owned()).key(key).font(UI).color(p.muted));
     let count = |n: usize| {

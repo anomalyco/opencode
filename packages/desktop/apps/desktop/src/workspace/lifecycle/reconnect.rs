@@ -271,10 +271,10 @@ pub fn back(s: &mut App) {
     step_link(s, &server, Event::StreamUp, &mut Tx::default());
 }
 
-/// The server answered something: a suspect link is fine. True when the header changed.
+/// The server answered something: a suspect or slow link is fine. True when the header changed.
 pub fn heard(s: &mut App) -> bool {
     let Some(server) = server_of(s) else { return false };
-    if !matches!(s.services.server_links.state(&server), Link::Suspect { .. }) {
+    if !matches!(s.services.server_links.state(&server), Link::Suspect { .. } | Link::Slow { .. }) {
         return false;
     }
     step_link(s, &server, Event::Heard, &mut Tx::default())

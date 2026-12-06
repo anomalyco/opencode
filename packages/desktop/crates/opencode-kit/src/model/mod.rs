@@ -177,6 +177,18 @@ pub fn capitalize(s: &str) -> String {
     c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
 }
 
+/// Display label for a model effort/variant ID (`"xhigh"` -> `"XHigh"`, `"high-reasoning"` -> `"High Reasoning"`).
+pub fn effort_label(s: &str) -> String {
+    if s.eq_ignore_ascii_case("xhigh") {
+        return "XHigh".into();
+    }
+    s.split(['-', '_'])
+        .filter(|w| !w.is_empty())
+        .map(capitalize)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SessionInfo {
     pub id: String,

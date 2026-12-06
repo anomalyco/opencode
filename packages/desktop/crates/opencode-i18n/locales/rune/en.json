@@ -262,6 +262,8 @@
   "rune.message.quote": "Quote",
   "rune.model.favorited": "Favorited",
   "rune.notice.backgroundShell": "Background shell",
+  "rune.notice.effortDefault": "Switched effort to Default",
+  "rune.notice.effortSwitched": "Switched effort to {{effort}}",
   "rune.openIn.failed": "Couldn't open",
   "rune.openIn.powershell7": "PowerShell 7",
   "rune.queue.changeFailed": "Couldn't change the queue",

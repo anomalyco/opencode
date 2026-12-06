@@ -368,6 +368,7 @@ pub fn save_on_close(host: &mut dyn RestoreHost) {
     // A delete waiting on this window's toast goes now: the toast goes with the window.
     host.commit_pending_undos();
     if host.persists() {
+        host.leave_queue_edits();
         let _ = show_draft(host);
         hydrate_restore(host);
         poll_restore_now(host);
@@ -385,6 +386,7 @@ pub fn save_on_quit(host: &mut dyn RestoreHost) {
     // A delete waiting on this window's toast goes now.
     host.commit_pending_undos();
     if host.persists() {
+        host.leave_queue_edits();
         let _ = show_draft(host);
         hydrate_restore(host);
         poll_restore_now(host);
@@ -412,8 +414,10 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
         host.restore_mut().shown = key;
         return false;
     }
-    host.leave_queue_edits();
     let old_shown = host.restore().shown.clone();
+    if let Some(old) = old_shown.as_deref() {
+        host.park_queue_edit(old);
+    }
     host.swap_composer_mode_draft(old_shown.as_deref(), key.as_deref());
     // The field itself (its undo history) waits for the draft to show again when non-empty.
     let edit = parked::snapshot_edit(host.composer());
@@ -426,6 +430,9 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
     // Another draft replaces this one: no list or recalled prompt applies to it (`history.reset`).
     host.suggest_drop();
     parked::put_composer_draft(host, key.as_deref());
-    host.restore_mut().shown = key;
+    host.restore_mut().shown = key.clone();
+    if let Some(next) = key.as_deref() {
+        host.resume_queue_edit(next);
+    }
     true
 }

@@ -7,14 +7,64 @@
 //! back, with what was typed into the edit after it.
 
 use opencode_kit::client::rewrite::{edited_admission, is_composer_file, queued_text};
-use opencode_kit::client::{Prompt, message_id};
-use opencode_kit::model::{self, Delivery};
+use opencode_kit::client::{PathAttachment, Prompt, message_id};
+use opencode_kit::model::{self, Attachment, Delivery, PromptComment};
+use opencode_runtime::ContextFile;
 use rune::{Key, KeyEvent, Tx};
 use opencode_ui::prompt_history::Entry;
 
 use super::QueueHost;
-use super::machine::{Draft, Effect, Event, Queue, Row, merged_text};
+use super::machine::{Effect, Event, Queue, Row};
 use super::view::row_label;
+
+/// What the composer holds, or held before an edit opened (`EditStash`): its words and pills,
+/// caret, files, paths, context, quotes and mode.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Draft {
+    pub entry: Entry,
+    pub caret: usize,
+    pub files: Vec<Attachment>,
+    pub paths: Vec<PathAttachment>,
+    pub context: Vec<ContextFile>,
+    pub quotes: Vec<PromptComment>,
+    pub shell: bool,
+}
+
+impl Draft {
+    /// Nothing to send: no words, files or paths.
+    pub fn is_empty(&self) -> bool {
+        self.entry.text.trim().is_empty() && self.files.is_empty() && self.paths.is_empty()
+    }
+}
+
+/// The queued prompt open in the composer (`ActiveEdit`). `stash` is the draft the composer held
+/// before the first row opened; `draft` keeps typed edits across tab switches; `loaded` is what
+/// the row originally put in the composer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edit {
+    pub id: String,
+    pub loaded: Draft,
+    pub draft: Draft,
+    pub stash: Draft,
+}
+
+/// A failed edit's words join the draft an open edit stashed (`mergePrompt`).
+pub(super) fn merge(into: &mut Draft, prompt: Draft) {
+    into.entry.text = merged_text(&into.entry.text, &prompt.entry.text);
+    into.caret = into.entry.text.len();
+    into.files.extend(prompt.files);
+    into.paths.extend(prompt.paths);
+}
+
+/// `appendPrompt`: a paragraph break between two prompts with words; a prompt of only files adds
+/// none.
+pub fn merged_text(draft: &str, prompt: &str) -> String {
+    match (draft.trim_end().is_empty(), prompt.trim().is_empty()) {
+        (true, _) => prompt.to_owned(),
+        (false, true) => draft.to_owned(),
+        (false, false) => format!("{}\n\n{prompt}", draft.trim_end()),
+    }
+}
 
 /// The queued prompt open in the composer of the open session.
 pub fn editing(host: &dyn QueueHost) -> Option<&str> {
@@ -93,13 +143,13 @@ pub fn edit_queued(host: &mut dyn QueueHost, session: &str, id: &str) -> bool {
                 }
             }
             pills.sort_by_key(|(r, _)| r.start);
-            Draft { caret: text.len(), entry: Entry { text, pills }, files, paths, shell: false }
+            Draft { caret: text.len(), entry: Entry { text, pills }, files, paths, ..Default::default() }
         }
         None => {
             let files = model::user_files(id);
             let files = if files.is_empty() { item.files.clone() } else { files.to_vec() };
             let paths = opencode_kit::mention::user_path_attachments(id).to_vec();
-            Draft { caret: item.text.len(), entry: Entry { text: item.text.clone(), pills: Vec::new() }, files, paths, shell: false }
+            Draft { caret: item.text.len(), entry: Entry { text: item.text.clone(), pills: Vec::new() }, files, paths, ..Default::default() }
         }
     };
     let event = Event::EditStart { id: id.to_owned(), reverted: host.has_staged_revert(session), draft: composer_draft(host), loaded };
@@ -155,28 +205,59 @@ pub fn confirm_edit(host: &mut dyn QueueHost, alternate: bool) {
     super::step_queue(host, &session, event);
 }
 
-/// The composer's draft is about to swap for another page's: an edit open in a session the
-/// route left gives the composer its draft back first, so that draft is what's kept.
+/// Parks an open edit in `session` when its composer swaps out (`show_draft`): saves the user's
+/// typed edit in `Edit.draft` and puts `Edit.stash` back into the composer so `Restore` parks the
+/// session's real unsent draft.
+pub fn park_edit(host: &mut dyn QueueHost, session: &str) {
+    if host.queue_ops().get(session).and_then(|q| q.editing()).is_none() {
+        return;
+    }
+    let current = rows(host, session);
+    let base = base_rows(host, session);
+    let draft = composer_draft(host);
+    let Some(queue) = host.queue_ops_mut().get_mut(session) else { return };
+    for effect in queue.step(Event::EditPark { draft }, &current, &base) {
+        if let Effect::Park(stash) = effect {
+            put_draft(host, stash, false);
+        }
+    }
+}
+
+/// Resumes a parked edit in `session` after its draft swaps into the composer (`show_draft`).
+pub fn resume_edit(host: &mut dyn QueueHost, session: &str) {
+    if host.queue_ops().get(session).and_then(|q| q.editing()).is_none() {
+        return;
+    }
+    let current = rows(host, session);
+    let base = base_rows(host, session);
+    let stash = composer_draft(host);
+    let Some(queue) = host.queue_ops_mut().get_mut(session) else { return };
+    for effect in queue.step(Event::EditResume { stash }, &current, &base) {
+        if let Effect::Resume(draft) = effect {
+            put_draft(host, draft, false);
+        }
+    }
+}
+
+/// Closes an open edit in `session` (e.g. when its tab closes), restoring `Edit.stash` to the
+/// composer or parked draft.
+pub fn leave_edit(host: &mut dyn QueueHost, session: &str) {
+    if host.queue_ops().get(session).and_then(|q| q.editing()).is_some() {
+        super::step_queue(host, session, Event::Leave);
+    }
+}
+
+/// Closes every open edit across all sessions (window close or app quit), restoring each session's
+/// real unsent draft before persistence flushes.
 pub fn leave_edits(host: &mut dyn QueueHost) {
-    let active = host.active_session_id().map(str::to_owned);
-    let leaving: Vec<String> = host
+    let editing_sessions: Vec<String> = host
         .queue_ops()
         .iter()
-        .filter(|(s, q)| q.editing().is_some() && active.as_deref() != Some(s.as_str()))
+        .filter(|(_, q)| q.editing().is_some())
         .map(|(s, _)| s.clone())
         .collect();
-    for session in leaving {
-        let current = rows(host, &session);
-        let base = base_rows(host, &session);
-        let effects = match host.queue_ops_mut().get_mut(&session) {
-            Some(queue) => queue.step(Event::Leave, &current, &base),
-            None => continue,
-        };
-        for effect in effects {
-            if let Effect::Restore { stash, .. } = effect {
-                put_draft(host, stash, false);
-            }
-        }
+    for session in editing_sessions {
+        super::step_queue(host, &session, Event::Leave);
     }
 }
 
@@ -203,6 +284,8 @@ pub fn composer_draft(host: &dyn QueueHost) -> Draft {
         caret: host.composer().range().1,
         files: host.composer_files().to_vec(),
         paths: host.composer_paths().to_vec(),
+        context: host.composer_context().to_vec(),
+        quotes: host.composer_quotes(),
         shell: host.composer_shell(),
     }
 }
@@ -215,37 +298,55 @@ fn put_draft(host: &mut dyn QueueHost, draft: Draft, focus: bool) {
     let caret = draft.caret.min(draft.entry.text.len());
     draft.entry.put(host.composer_mut(), caret);
     host.set_composer_attachments(draft.files, draft.paths);
+    host.set_composer_context(draft.context);
+    host.set_composer_quotes(draft.quotes);
     if focus && !opencode_ui::style::touch_controls() {
         host.composer_mut().focused = true;
     }
 }
 
+fn restored_draft(stash: Draft, current: Draft, keep: Option<Draft>) -> Draft {
+    let changed = keep.is_some_and(|k| {
+        current.entry.text.trim() != k.entry.text.trim()
+            || current.files != k.files
+            || current.paths != k.paths
+    });
+    if changed {
+        let text = merged_text(&stash.entry.text, &current.entry.text);
+        Draft {
+            caret: text.len(),
+            entry: Entry { text, pills: Vec::new() },
+            files: [stash.files, current.files].concat(),
+            paths: [stash.paths, current.paths].concat(),
+            context: stash.context,
+            quotes: stash.quotes,
+            shell: stash.shell,
+        }
+    } else {
+        stash
+    }
+}
+
 /// Carries out the queue's composer effects for `session`; the others go back to the caller.
 pub(super) fn apply_draft_effect(host: &mut dyn QueueHost, session: &str, effect: Effect) -> Option<Effect> {
-    let shown = host.active_session_id() == Some(session);
+    let shown = host.composer_holds_session(session);
     match effect {
         Effect::Load(draft) if shown => {
             put_draft(host, draft, true);
             host.composer_mut().focused = true;
         }
-        Effect::Restore { stash, focus, keep } if shown => {
+        Effect::Park(stash) if shown => {
+            put_draft(host, stash, false);
+        }
+        Effect::Resume(draft) if shown => {
+            put_draft(host, draft, false);
+        }
+        Effect::Restore(r) if shown => {
             let current = composer_draft(host);
-            // What was typed into the edit of a prompt the server took meanwhile joins the
-            // draft it gave back.
-            let changed = keep.is_some_and(|k| current.entry.text.trim() != k.entry.text.trim() || current.files != k.files || current.paths != k.paths);
-            let draft = if changed {
-                let text = merged_text(&stash.entry.text, &current.entry.text);
-                Draft {
-                    caret: text.len(),
-                    entry: Entry { text, pills: Vec::new() },
-                    files: [stash.files, current.files].concat(),
-                    paths: [stash.paths, current.paths].concat(),
-                    shell: stash.shell,
-                }
-            } else {
-                stash
-            };
-            put_draft(host, draft, focus);
+            put_draft(host, restored_draft(r.stash, current, r.keep), r.focus);
+        }
+        Effect::Restore(r) => {
+            host.set_parked_draft(session, restored_draft(r.stash, r.edited, r.keep));
         }
         Effect::Merge { text, files, paths } if shown => {
             let merged = merged_text(&host.composer().text, &text);
@@ -262,7 +363,7 @@ pub(super) fn apply_draft_effect(host: &mut dyn QueueHost, session: &str, effect
         Effect::Merge { text, files, paths } => {
             host.merge_parked_draft(session, text, files, paths);
         }
-        Effect::Load(_) | Effect::Restore { .. } => {}
+        Effect::Load(_) | Effect::Park(_) | Effect::Resume(_) => {}
         other => return Some(other),
     }
     None

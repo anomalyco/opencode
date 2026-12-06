@@ -317,7 +317,7 @@ impl Settings {
             "wrapCodeBlocks": self.wrap_code_blocks,
             "scrollToBottomOnSubmit": self.scroll_to_bottom_on_submit,
             "fileLinks": self.file_links.name(),
-            "navigation": self.new_navigation.to_json(),
+            "newNavigation": self.new_navigation.to_json(),
         })
     }
 
@@ -418,7 +418,9 @@ impl Settings {
             wrap_code_blocks: v["wrapCodeBlocks"].as_bool().unwrap_or(false),
             scroll_to_bottom_on_submit: v["scrollToBottomOnSubmit"].as_bool().unwrap_or(d.scroll_to_bottom_on_submit),
             file_links: FileLinks::parse(v["fileLinks"].as_str()),
-            new_navigation: new_navigation::NavigationSettings::from_json(&v["navigation"]),
+            new_navigation: new_navigation::NavigationSettings::from_json(
+                if v["newNavigation"].is_object() { &v["newNavigation"] } else { &v["navigation"] },
+            ),
         }
     }
 

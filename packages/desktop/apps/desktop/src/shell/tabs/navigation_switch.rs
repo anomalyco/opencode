@@ -58,10 +58,17 @@ impl ListSnapshot {
     }
 }
 
-#[derive(Default)]
-pub struct NavSwitchState {
-    pub snapshot: ListSnapshot,
-    pub last: Option<Navigation>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NavSwitchState {
+    Unreconciled { snapshot: ListSnapshot },
+    Tabs,
+    List { snapshot: ListSnapshot },
+}
+
+impl Default for NavSwitchState {
+    fn default() -> Self {
+        Self::Unreconciled { snapshot: ListSnapshot::default() }
+    }
 }
 
 fn save(s: &App, snap: &ListSnapshot) {
@@ -70,51 +77,58 @@ fn save(s: &App, snap: &ListSnapshot) {
     }
 }
 
-/// Restores any saved `navigation.list-snapshot` at window launch. Restarting while still in List
-/// preserves the snapshot taken when List was first enabled.
-pub fn restore(s: &mut App) {
-    let snapshot = crate::storage::json(GLOBAL, KEY).map(|v| ListSnapshot::from_json(&v)).unwrap_or_default();
-    let mode = s.settings.navigation();
-    let st = s.kernel.slots.get_mut(&NAV_SWITCH);
-    st.snapshot = snapshot;
-    st.last = Some(mode);
+fn capture_tabs(s: &App) -> ListSnapshot {
+    ListSnapshot {
+        keys: s.tabs.iter().map(|t| t.key().encode()).collect(),
+        sessions: s
+            .tabs
+            .iter()
+            .filter(|t| !t.is_draft())
+            .map(|t| (t.server.clone(), t.id.clone()))
+            .collect(),
+    }
 }
 
-/// Reconciles `navigation.list-snapshot` whenever `Settings::navigation()` transitions.
+/// Restores any saved `navigation.list-snapshot` at window launch; [`sync`] reconciles it once
+/// tabs and live persistence are ready.
+pub fn restore(s: &mut App) {
+    let snapshot = crate::storage::json(GLOBAL, KEY).map(|v| ListSnapshot::from_json(&v)).unwrap_or_default();
+    *s.kernel.slots.get_mut(&NAV_SWITCH) = NavSwitchState::Unreconciled { snapshot };
+}
+
+/// Reconciles `navigation.list-snapshot` at launch and whenever `Settings::navigation()` transitions.
 pub fn sync(s: &mut App, tx: &mut Tx) {
     let next = s.settings.navigation();
-    let prev = s.kernel.slots.untracked(&NAV_SWITCH).last;
-    if prev == Some(next) {
+    let settled = matches!(
+        (s.kernel.slots.untracked(&NAV_SWITCH), next),
+        (NavSwitchState::Tabs, Navigation::Tabs) | (NavSwitchState::List { .. }, Navigation::List)
+    );
+    if settled {
         return;
     }
-    s.kernel.slots.get_mut(&NAV_SWITCH).last = Some(next);
-    if next == Navigation::List {
-        // Already holding a saved snapshot across restart: keep it intact.
-        if prev.is_none() && !s.kernel.slots.untracked(&NAV_SWITCH).snapshot.keys.is_empty() {
-            return;
+    let prev = std::mem::replace(s.kernel.slots.get_mut(&NAV_SWITCH), NavSwitchState::Tabs);
+    match (prev, next) {
+        (NavSwitchState::Unreconciled { snapshot }, Navigation::List) if !snapshot.keys.is_empty() => {
+            *s.kernel.slots.get_mut(&NAV_SWITCH) = NavSwitchState::List { snapshot };
         }
-        let snap = ListSnapshot {
-            keys: s.tabs.iter().map(|t| t.key().encode()).collect(),
-            sessions: s
-                .tabs
-                .iter()
-                .filter(|t| !t.is_draft())
-                .map(|t| (t.server.clone(), t.id.clone()))
-                .collect(),
-        };
-        s.kernel.slots.get_mut(&NAV_SWITCH).snapshot = snap.clone();
-        save(s, &snap);
-        return;
+        (NavSwitchState::Unreconciled { .. } | NavSwitchState::Tabs, Navigation::List) => {
+            let snap = capture_tabs(s);
+            *s.kernel.slots.get_mut(&NAV_SWITCH) = NavSwitchState::List { snapshot: snap.clone() };
+            save(s, &snap);
+        }
+        (NavSwitchState::List { .. }, Navigation::List) | (NavSwitchState::Tabs, Navigation::Tabs) => {}
+        (NavSwitchState::Unreconciled { snapshot }, Navigation::Tabs) => {
+            if !snapshot.keys.is_empty() && !s.window.fresh {
+                save(s, &ListSnapshot::default());
+            }
+        }
+        (NavSwitchState::List { snapshot }, Navigation::Tabs) => {
+            if !snapshot.keys.is_empty() {
+                restore_tabs(s, &snapshot, tx);
+                save(s, &ListSnapshot::default());
+            }
+        }
     }
-    if prev != Some(Navigation::List) {
-        return;
-    }
-    let snap = std::mem::take(&mut s.kernel.slots.get_mut(&NAV_SWITCH).snapshot);
-    if snap.keys.is_empty() {
-        return;
-    }
-    restore_tabs(s, &snap, tx);
-    save(s, &ListSnapshot::default());
 }
 
 fn restore_tabs(s: &mut App, snap: &ListSnapshot, tx: &mut Tx) {

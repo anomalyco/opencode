@@ -123,14 +123,22 @@ fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
     for (k, mode) in host.parked_composer_modes() {
         drafts.entry(k).or_insert_with(|| (String::new(), Mode::Normal)).1 = mode;
     }
+    let shown_stash = r.shown.as_deref().and_then(|k| host.active_queue_edit_stash(k));
     if let Some(k) = &r.shown {
-        drafts.insert(k.clone(), (host.composer().text.clone(), host.composer_mode()));
+        let entry = match &shown_stash {
+            Some((stash, _, mode)) => (stash.entry.text.clone(), *mode),
+            None => (host.composer().text.clone(), host.composer_mode()),
+        };
+        drafts.insert(k.clone(), entry);
     }
     drafts
         .into_iter()
         .filter_map(|(k, (text, mode))| {
             let parts = if r.shown.as_deref() == Some(k.as_str()) {
-                parked::composer_parts(host)
+                match &shown_stash {
+                    Some((stash, context, _)) => parked::stash_parts(stash, context),
+                    None => parked::composer_parts(host),
+                }
             } else {
                 r.parked.get(&k).map(draft_doc::Parts::of)
             };
@@ -184,13 +192,19 @@ pub(crate) fn restore_stamp(host: &dyn RestoreHost) -> u64 {
     let mut h = DefaultHasher::new();
     let r = host.restore();
     let composer = host.composer();
+    let shown_stash = r.shown.as_deref().and_then(|k| host.active_queue_edit_stash(k));
+    let (shown_text, shown_mode) = match &shown_stash {
+        Some((stash, _, mode)) => (stash.entry.text.as_str(), *mode),
+        None => (composer.text.as_str(), host.composer_mode()),
+    };
     host.last_project().hash(&mut h);
     (
         host.route(),
         host.sidebar_open(),
         host.sidebar_width().to_bits(),
-        &composer.text,
-        host.composer_mode(),
+        shown_text,
+        shown_mode,
+        shown_stash.is_some(),
         host.closed_tabs_stamp(),
         r.inbox,
         &r.inbox_server_cutoffs,
@@ -293,8 +307,13 @@ fn sync_active_draft(host: &mut dyn RestoreHost) {
     let encoded_key = tab.encode();
     let next = {
         let r = host.restore();
-        let parts = parked::composer_parts(host);
-        draft_doc::encode(&host.composer().text, host.composer_mode() == Mode::Shell, parts, &r.blobs, r.blobs.pending_for(&k))
+        if let Some((stash, context, mode)) = host.active_queue_edit_stash(&k) {
+            let parts = parked::stash_parts(&stash, &context);
+            draft_doc::encode(&stash.entry.text, mode == Mode::Shell, parts, &r.blobs, r.blobs.pending_for(&k))
+        } else {
+            let parts = parked::composer_parts(host);
+            draft_doc::encode(&host.composer().text, host.composer_mode() == Mode::Shell, parts, &r.blobs, r.blobs.pending_for(&k))
+        }
     };
     match next {
         Some(draft) => {

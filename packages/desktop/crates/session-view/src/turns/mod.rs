@@ -20,6 +20,7 @@ pub mod codemode;
 mod view;
 
 pub use codemode::{output_after_from_script, script_output_for_blocks, script_output_for_steps, script_placement_locs};
+pub use labels::{Label, label};
 pub use view::{block_row, calls, calls_row, events as events_row, file_run_head_is_card, group, group_disclosure_key, subagent as subagent_row, thought_row, thoughts};
 
 use opencode_kit::model::{Assistant, Attachment, Notice, Part, ToolStatus};
@@ -66,7 +67,8 @@ pub enum Step<'a> {
 impl<'a> Step<'a> {
     fn thought(msg: &'a str, index: usize, body: &'a str, started: i64, completed: Option<i64>) -> Self {
         let took_ms = completed.filter(|_| started > 0).map(|c| (c - started).max(0));
-        let secs = took_ms.map(|ms| (ms as f64 / 1000.0).round() as i64);
+        // Omit sub-second durations instead of rounding `< 1000 ms` to `"0s"` (`thought.tsx:28-31`).
+        let secs = took_ms.filter(|&ms| ms >= 1000).map(|ms| (ms as f64 / 1000.0).round() as i64);
         Step::Thought { msg, index, body, secs, took_ms, started }
     }
 
@@ -687,52 +689,7 @@ pub fn tool_title(name: &str) -> &str {
     }
 }
 
-/// The label of a group with no calls and no work that runs on (`usedLabel`):
-/// `ui.messagePart.tools.used` ("Used {count} {title}") over its thoughts, split around its
-/// count and title as Desktop splits it, or "Updates" alone for notices and commentary (in
-/// `before`).
-#[derive(Debug, PartialEq)]
-pub struct Label {
-    pub count: Option<usize>,
-    pub title: String,
-    /// The words before the count, between it and the title, and after the title.
-    pub before: String,
-    pub between: String,
-    pub after: String,
-    /// The whole label, as its button names it.
-    pub text: String,
-}
 
-impl Label {
-    pub fn text(&self) -> String {
-        self.text.clone()
-    }
-
-    /// `ui.messagePart.tools.used` for `count` and `title`, cut where its count and title stand.
-    fn used(count: usize, title: String) -> Label {
-        let text = opencode_i18n::plural!("ui.messagePart.tools.used", count, tools = title);
-        let at = text.find(&title).unwrap_or(text.len());
-        let before = text[..at].trim();
-        let after = text.get(at + title.len()..).unwrap_or("").trim().to_owned();
-        let digits = count.to_string();
-        match before.find(&digits) {
-            Some(n) => Label { count: Some(count), before: before[..n].trim().to_owned(), between: before[n + digits.len()..].trim().to_owned(), after, title, text },
-            None => Label { count: None, before: before.to_owned(), between: String::new(), after, title, text },
-        }
-    }
-}
-
-/// "Used 2 Thoughts", or "Updates" (`usedLabel`). Thoughts one after another count as one, as
-/// they show (`activity-label.ts:23-25`).
-pub fn label(steps: &[Step]) -> Label {
-    let is_thought = |s: &Step| matches!(s, Step::Thought { .. });
-    let thoughts = steps.iter().enumerate().filter(|(i, s)| is_thought(s) && !(*i > 0 && is_thought(&steps[i - 1]))).count();
-    if thoughts == 0 {
-        let updates = opencode_i18n::t!("ui.messagePart.context.updates");
-        return Label { count: None, title: String::new(), before: updates.into(), between: String::new(), after: String::new(), text: updates.into() };
-    }
-    Label::used(thoughts, opencode_i18n::plural!("ui.messagePart.context.thought", thoughts))
-}
 
 /// How long something took, as Desktop counts it (`ui.message.duration.*`): "3s",
 /// "1m 5s", "1h 2m".

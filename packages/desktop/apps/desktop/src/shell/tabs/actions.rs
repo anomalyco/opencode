@@ -491,6 +491,7 @@ impl App {
             let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
                 || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &id);
             if !still_open {
+                self.leave_session_queue_edit(&id);
                 self.hibernate_browser_tabs_for_session(&id);
             }
         }

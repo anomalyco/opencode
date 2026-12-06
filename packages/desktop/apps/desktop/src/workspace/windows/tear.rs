@@ -111,6 +111,7 @@ impl App {
                     return;
                 }
                 let Some((frame, _)) = self.torn_frame(point, [0.0, 0.0]) else { return };
+                self.leave_session_queue_edit(&tab.id);
                 let seed = Seed::from(self, vec![tab.clone()], tab.route());
                 if open(self, seeded(seed), Some(frame), false).is_some() {
                     self.tab_moved_out(&tab.uid(), tx);
@@ -170,6 +171,7 @@ impl App {
         let lone = self.tabs.len() == 1;
         let Some(tab) = self.tab(&m.id).cloned() else { return };
         let Some((frame, offset)) = self.torn_frame(point, m.grab) else { return };
+        self.leave_session_queue_edit(&tab.id);
         let seed = Seed::from(self, vec![tab.clone()], tab.route());
         let mut w = seeded(seed);
         w.life = super::life::Life::Torn;
@@ -201,6 +203,7 @@ impl App {
 
     /// Sends `tab` to the window under the pointer, where it joins the strip, and drops it here.
     fn move_tab_to(&mut self, tab: Tab, target: Target, tx: &mut Tx) {
+        self.leave_session_queue_edit(&tab.id);
         let draft = (self.draft_text(&tab.id), self.draft_parked(&tab.id));
         let id = tab.uid();
         let at = target.at;
@@ -291,6 +294,7 @@ impl App {
             }
         }
         let id = self.tabs.remove(i).id;
+        self.leave_session_queue_edit(&id);
         let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
         r.drafts.remove(&id);
         r.parked.remove(&id);

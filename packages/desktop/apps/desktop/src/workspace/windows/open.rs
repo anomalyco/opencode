@@ -74,16 +74,22 @@ impl App {
         });
     }
 
-    /// Draft `id`'s mode, the open one's from the composer.
+    /// Draft `id`'s mode, the open one's from the composer (or its stashed queue-edit mode).
     pub(crate) fn draft_mode(&self, id: &str) -> Mode {
+        if let Some((_, _, mode)) = self.active_queue_edit_stash(id) {
+            return mode;
+        }
         if self.kernel.slots.get(&crate::restore::RESTORE).shown.as_deref() == Some(id) {
             return self.kernel.slots.get(&crate::add_menu::ADD_MENU).mode;
         }
         self.kernel.slots.get(&crate::add_menu::ADD_MENU).parked().find(|(k, _)| *k == id).map_or(Mode::Normal, |(_, m)| m)
     }
 
-    /// The composer words kept for tab `id`, the open one's from the composer.
+    /// The composer words kept for tab `id`, the open one's from the composer (or its stashed queue-edit draft).
     pub(crate) fn draft_text(&self, id: &str) -> Option<String> {
+        if let Some((stash, _, _)) = self.active_queue_edit_stash(id) {
+            return Some(stash.entry.text).filter(|t| !t.trim().is_empty());
+        }
         let r = self.kernel.slots.get(&crate::restore::RESTORE);
         let text = if r.shown.as_deref() == Some(id) { Some(self.composer.text.clone()) } else { r.drafts.get(id).cloned() };
         text.filter(|t| !t.trim().is_empty())

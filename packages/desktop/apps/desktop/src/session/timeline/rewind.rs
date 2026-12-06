@@ -170,6 +170,9 @@ impl RewindHost for App {
 impl App {
     /// Captures `session`'s current composer draft, attachments and quotes.
     pub fn capture_draft(&self, session: &str) -> SavedDraft {
+        if let Some((stash, _, _)) = self.active_queue_edit_stash(session) {
+            return SavedDraft { entry: Entry { text: stash.entry.text, pills: stash.entry.pills }, caret: stash.caret, files: stash.files, paths: stash.paths, quotes: stash.quotes };
+        }
         if self.composer_holds(session) {
             return SavedDraft {
                 entry: Entry::of(&self.composer),

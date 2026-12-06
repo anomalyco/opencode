@@ -20,7 +20,7 @@ pub mod restore;
 pub mod run;
 pub mod view;
 
-pub use edit::{base_rows, composer_draft, confirm_edit, edit_queued, editing, key, leave_edits, rows};
+pub use edit::{base_rows, composer_draft, confirm_edit, edit_queued, editing, key, leave_edit, leave_edits, park_edit, resume_edit, rows};
 pub use restore::{Removed, RestoreTask, execute_restore, unwithdraw};
 pub use run::{QueueJob, QueueReply, RewriteTask, Run, Runs, apply_reply, execute_rewrite};
 pub use view::{alternate_hint, panel, pending_label, row_key};
@@ -131,6 +131,22 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn extend_composer_attachments(&mut self, files: Vec<Attachment>, paths: Vec<PathAttachment>);
     /// Replaces staged composer file and path attachments (e.g. edit load/restore).
     fn set_composer_attachments(&mut self, files: Vec<Attachment>, paths: Vec<PathAttachment>);
+    /// Selection context items currently staged on the composer.
+    fn composer_context(&self) -> &[opencode_runtime::ContextFile] {
+        &[]
+    }
+    /// Replaces staged selection context items on the composer (edit load/restore).
+    fn set_composer_context(&mut self, context: Vec<opencode_runtime::ContextFile>) {
+        let _ = context;
+    }
+    /// Quote comments currently staged on the composer.
+    fn composer_quotes(&self) -> Vec<PromptComment> {
+        Vec::new()
+    }
+    /// Replaces staged quote comments on the composer (edit load/restore).
+    fn set_composer_quotes(&mut self, quotes: Vec<PromptComment>) {
+        let _ = quotes;
+    }
     /// Whether the composer is currently in shell mode.
     fn composer_shell(&self) -> bool {
         false
@@ -146,6 +162,14 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// Clears pending code/diff line comments for `session` on admission.
     fn clear_line_comments(&mut self, session: &str) {
         let _ = session;
+    }
+    /// Whether the active composer currently holds `session`'s draft (even mid-close before `show_draft` swaps).
+    fn composer_holds_session(&self, session: &str) -> bool {
+        self.active_session_id() == Some(session)
+    }
+    /// Replaces the saved/parked draft of a non-shown `session` (e.g. restoring an edit stash).
+    fn set_parked_draft(&mut self, session: &str, draft: machine::Draft) {
+        let _ = (session, draft);
     }
     /// Merges text and attachments into the saved/parked draft of a non-shown `session`.
     fn merge_parked_draft(&mut self, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>) {
@@ -387,7 +411,7 @@ pub fn step_queue(host: &mut dyn QueueHost, session: &str, event: Event) {
             ),
             Effect::Reverted => host.toast_say(opencode_i18n::t!("session.queue.reverted").into(), String::new()),
             Effect::UndoShell => host.toast_say(opencode_i18n::t!("session.queue.undoShell").into(), String::new()),
-            Effect::Load(_) | Effect::Restore { .. } | Effect::Merge { .. } => {}
+            Effect::Load(_) | Effect::Park(_) | Effect::Resume(_) | Effect::Restore(_) | Effect::Merge { .. } => {}
         }
     }
     let now_busy = host.queue_ops().get(session).is_some_and(machine::Queue::busy);

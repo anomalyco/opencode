@@ -57,7 +57,7 @@ impl RestoreHost for App {
             route: rune::Tracked::version(&self.route),
             tabs: rune::Tracked::version(&self.tabs),
             home_return: rune::Tracked::version(&self.gestures.home_return_tab),
-            composer: rune::Tracked::version(&self.composer),
+            composer: rune::Tracked::version(&self.composer).wrapping_add(slots.version(&crate::queue::QUEUE_OPS)),
             attach: rune::Tracked::version(self.composer_ext.attach.queue_tracked()),
             sidebar_open: rune::Tracked::version(&self.sidebar_open),
             sidebar_w: rune::Tracked::version(&self.sidebar_w),
@@ -259,21 +259,15 @@ impl RestoreHost for App {
         self.kernel.slots.get(&crate::quote::QUOTE).items.iter().map(|q| &q.comment).collect()
     }
 
-    fn take_quotes(&mut self) -> Vec<PromptComment> {
-        self.kernel.slots.get_mut(&crate::quote::QUOTE).take()
+    fn take_quotes(&mut self) -> Vec<PromptComment> { self.kernel.slots.get_mut(&crate::quote::QUOTE).take() }
+    fn push_quote(&mut self, comment: PromptComment) { self.kernel.slots.get_mut(&crate::quote::QUOTE).push(comment); }
+    fn park_queue_edit(&mut self, session: &str) { App::park_queue_edit(self, session); }
+    fn resume_queue_edit(&mut self, session: &str) { App::resume_queue_edit(self, session); }
+    fn leave_queue_edits(&mut self) { App::leave_queue_edits(self); }
+    fn active_queue_edit_stash(&self, session: &str) -> Option<(opencode_runtime::SavedDraft, Vec<ContextFile>, Mode)> {
+        App::active_queue_edit_stash(self, session)
     }
-
-    fn push_quote(&mut self, comment: PromptComment) {
-        self.kernel.slots.get_mut(&crate::quote::QUOTE).push(comment);
-    }
-
-    fn leave_queue_edits(&mut self) {
-        App::leave_queue_edits(self);
-    }
-
-    fn suggest_drop(&mut self) {
-        App::suggest_drop(self);
-    }
+    fn suggest_drop(&mut self) { App::suggest_drop(self); }
 
     fn last_project(&self) -> Option<(&ServerKey, &str)> {
         self.kernel.slots.get(&crate::projects::HOME_STATE).last_project.as_ref().map(|(s, d)| (s, d.as_str()))

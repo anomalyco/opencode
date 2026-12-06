@@ -15,6 +15,8 @@ use opencode_kit::wire_error::{WireError, WireKind};
 use rune::machine::{Attempt, Effects, Seq};
 use opencode_ui::prompt_history::Entry;
 
+pub use super::edit::{Draft, Edit, merged_text};
+use super::edit::merge;
 pub use super::view::Row;
 use super::view::RowLabel;
 
@@ -25,34 +27,6 @@ pub const MUTATION_TIMEOUT_SECS: f64 = 60.0;
 pub const GONE_SECS: f64 = 30.0;
 /// How long an undo whose cancel failed waits for the server to say it cancelled the prompt.
 pub const UNDO_DOUBT_SECS: f64 = 60.0;
-
-/// What the composer holds, or held before an edit opened (`EditStash`): its words and pills,
-/// caret, files, paths and mode.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Draft {
-    pub entry: Entry,
-    pub caret: usize,
-    pub files: Vec<Attachment>,
-    pub paths: Vec<PathAttachment>,
-    pub shell: bool,
-}
-
-impl Draft {
-    /// Nothing to send: no words, files or paths.
-    pub fn is_empty(&self) -> bool {
-        self.entry.text.trim().is_empty() && self.files.is_empty() && self.paths.is_empty()
-    }
-}
-
-/// The queued prompt open in the composer (`ActiveEdit`). `stash` is the draft the composer held
-/// before the first row opened; every way out of the edit puts it back. `loaded` is what the row
-/// put in the composer.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Edit {
-    pub id: String,
-    pub loaded: Draft,
-    pub stash: Draft,
-}
 
 /// An edit confirmed from the composer (`EditOperation`). `moved` maps each inbox id the edit
 /// replaces to the id admitted in its place: the original's and, for a queued edit, the prompts
@@ -198,6 +172,8 @@ pub enum Event {
     /// prompt reached the transcript; `show`: a prompt the server just confirmed queued.
     Synced { ids: Vec<String>, delivered: bool, show: Option<String> },
     EditStart { id: String, reverted: bool, draft: Draft, loaded: Draft },
+    EditPark { draft: Draft },
+    EditResume { stash: Draft },
     EditCancel,
     /// `ids`: fresh ids, one per queued prompt, for the replacements an edit admits.
     EditConfirm { delivery: Delivery, reverted: bool, prompt: Draft, admission: serde_json::Value, ids: Vec<String>, now: f64 },
@@ -232,12 +208,24 @@ struct Confirm {
 }
 
 #[derive(Debug, PartialEq)]
+pub struct RestoreEdit {
+    pub stash: Draft,
+    pub edited: Draft,
+    pub focus: bool,
+    pub keep: Option<Draft>,
+}
+
+#[derive(Debug, PartialEq)]
 pub enum Effect {
     /// The composer takes the queued prompt, in normal mode, with the caret at its end.
     Load(Draft),
+    /// Swapping away from this session: put `stash` into the composer before `Restore` parks it.
+    Park(Draft),
+    /// Swapping back to this session: put the saved `draft` of the open edit into the composer.
+    Resume(Draft),
     /// The composer gets its earlier draft back; with `keep`, what was typed into the edit of
-    /// that prompt joins it.
-    Restore { stash: Draft, focus: bool, keep: Option<Draft> },
+    /// that prompt joins it (`edited` when the session was parked).
+    Restore(Box<RestoreEdit>),
     /// Words join what the composer holds: an undone prompt's, or a failed edit's.
     Merge { text: String, files: Vec<Attachment>, paths: Vec<PathAttachment> },
     Run { attempt: Attempt, operation: Operation },
@@ -249,6 +237,12 @@ pub enum Effect {
     Reverted,
     /// "Leave shell mode before undoing a queued prompt".
     UndoShell,
+}
+
+impl Effect {
+    fn restore(edit: Edit, focus: bool, keep: Option<Draft>) -> Self {
+        Self::Restore(Box::new(RestoreEdit { stash: edit.stash, edited: edit.draft, focus, keep }))
+    }
 }
 
 impl Queue {
@@ -269,6 +263,13 @@ impl Queue {
 
     pub fn edit(&self) -> Option<&Edit> {
         match &self.state {
+            State::Editing { edit } | State::EditingWhileMutating { edit, .. } => Some(edit),
+            _ => None,
+        }
+    }
+
+    fn edit_mut(&mut self) -> Option<&mut Edit> {
+        match &mut self.state {
             State::Editing { edit } | State::EditingWhileMutating { edit, .. } => Some(edit),
             _ => None,
         }
@@ -400,12 +401,26 @@ impl Queue {
                 effects
             }
             Event::EditStart { id, reverted, draft, loaded } => self.start_edit(id, reverted, draft, loaded, rows),
+            Event::EditPark { draft } => match self.edit_mut() {
+                Some(edit) => {
+                    edit.draft = draft;
+                    Effects::one(Effect::Park(edit.stash.clone()))
+                }
+                None => Effects::none(),
+            },
+            Event::EditResume { stash } => match self.edit_mut() {
+                Some(edit) => {
+                    edit.stash = stash;
+                    Effects::one(Effect::Resume(edit.draft.clone()))
+                }
+                None => Effects::none(),
+            },
             Event::EditCancel => match self.close_edit() {
-                Some(edit) => Effects::one(Effect::Restore { stash: edit.stash, focus: true, keep: None }),
+                Some(edit) => Effects::one(Effect::restore(edit, true, None)),
                 None => Effects::none(),
             },
             Event::Leave => match self.close_edit() {
-                Some(edit) => Effects::one(Effect::Restore { stash: edit.stash, focus: false, keep: None }),
+                Some(edit) => Effects::one(Effect::restore(edit, false, None)),
                 None => Effects::none(),
             },
             Event::EditConfirm { delivery, reverted, prompt, admission, ids, now } => self.confirm(Confirm { delivery, reverted, prompt, admission, ids }, rows, base_rows, now),
@@ -490,7 +505,7 @@ impl Queue {
         // earlier draft back, and keeps whatever was typed into the edit.
         let keep = Some(edit.loaded.clone());
         let Some(edit) = self.close_edit() else { return Effects::none() };
-        Effects::one(Effect::Restore { stash: edit.stash, focus: true, keep })
+        Effects::one(Effect::restore(edit, true, keep))
     }
 
     fn start_edit(&mut self, id: String, reverted: bool, draft: Draft, loaded: Draft, rows: &[Row]) -> Effects<Effect> {
@@ -508,7 +523,7 @@ impl Queue {
             return Effects::none();
         }
         let stash = self.edit().map_or(draft, |e| e.stash.clone());
-        let edit = Edit { id, loaded: loaded.clone(), stash };
+        let edit = Edit { id, loaded: loaded.clone(), draft: loaded.clone(), stash };
         self.state = match std::mem::take(&mut self.state) {
             State::Idle | State::Editing { .. } => State::Editing { edit },
             State::Mutating { active, pending } | State::EditingWhileMutating { active, pending, .. } => State::EditingWhileMutating { edit, active, pending },
@@ -538,7 +553,7 @@ impl Queue {
         self.close_edit();
         // The composer returns to the draft it held before the edit and the strip shows the
         // edited prompt as pending; a failure hands the edit back.
-        let mut effects = Effects::one(Effect::Restore { stash: edit.stash.clone(), focus: true, keep: None });
+        let mut effects = Effects::one(Effect::restore(edit.clone(), true, None));
         if prompt.is_empty() {
             return effects;
         }
@@ -616,7 +631,7 @@ impl Queue {
         if self.editing() == Some(operation.id())
             && let Some(edit) = self.close_edit()
         {
-            effects.push(Effect::Restore { stash: edit.stash, focus: true, keep: None });
+            effects.push(Effect::restore(edit, true, None));
         }
         effects.extend(self.enqueue(operation, base_rows, now));
         effects
@@ -649,7 +664,8 @@ impl Queue {
                 State::EditingWhileMutating { edit, active, pending }
             }
             State::Editing { edit } | State::EditingWhileMutating { edit, .. } => {
-                effects.push(Effect::Restore { stash: edit.stash, focus: true, keep: Some(edit.loaded) });
+                let keep = Some(edit.loaded.clone());
+                effects.push(Effect::restore(edit, true, keep));
                 State::Mutating { active, pending }
             }
             State::Idle | State::Mutating { .. } => State::Mutating { active, pending },
@@ -777,20 +793,4 @@ fn activate(operation: Operation, base_rows: &[Row]) -> Operation {
     Operation::Reorder { kind: ReorderKind::First { id, after }, rows, moved: Vec::new() }
 }
 
-/// A failed edit's words join the draft an open edit stashed (`mergePrompt`).
-fn merge(into: &mut Draft, prompt: Draft) {
-    into.entry.text = merged_text(&into.entry.text, &prompt.entry.text);
-    into.caret = into.entry.text.len();
-    into.files.extend(prompt.files);
-    into.paths.extend(prompt.paths);
-}
 
-/// `appendPrompt`: a paragraph break between two prompts with words; a prompt of only files adds
-/// none.
-pub fn merged_text(draft: &str, prompt: &str) -> String {
-    match (draft.trim_end().is_empty(), prompt.trim().is_empty()) {
-        (true, _) => prompt.to_owned(),
-        (false, true) => draft.to_owned(),
-        (false, false) => format!("{}\n\n{prompt}", draft.trim_end()),
-    }
-}

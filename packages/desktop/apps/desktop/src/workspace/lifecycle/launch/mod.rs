@@ -778,6 +778,7 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
     match result {
         Ok(first) => {
             s.apply_first(first);
+            crate::reconnect::heard(s);
             rune::marks::mark("server.first_reads");
             step(s, LaunchEvent::Landed { reached, now, health_version: crate::servers::health::version() }, tx);
             s.show_outbox();

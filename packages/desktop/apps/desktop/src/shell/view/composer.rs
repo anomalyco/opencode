@@ -512,7 +512,7 @@ fn toolbar_items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     let effort = if model.variant.is_empty() {
         t!("common.default").into()
     } else {
-        model::capitalize(&model.variant)
+        model::effort_label(&model.variant)
     };
     let agent = (s.settings.show_agent || s.subagent_page().is_some()).then(|| model::capitalize(&selected.agent));
     let model_name = s.composer_ext.pickers.model_name(&model);

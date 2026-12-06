@@ -155,8 +155,19 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     /// Pushes a restored quote comment into the composer.
     fn push_quote(&mut self, _comment: PromptComment) {}
 
-    /// Leaves any active queued-prompt edit before switching drafts (`leave_queue_edits`).
+    /// Parks an open queued-prompt edit for `session` before its composer swaps out (`show_draft`).
+    fn park_queue_edit(&mut self, _session: &str) {}
+    /// Resumes a parked queued-prompt edit for `session` after its draft swaps in (`show_draft`).
+    fn resume_queue_edit(&mut self, _session: &str) {}
+    /// Closes all open queued-prompt edits, restoring each session's unsent draft (`save_on_close` / `save_on_quit`).
     fn leave_queue_edits(&mut self) {}
+    /// Stashed unsent `(SavedDraft, Vec<ContextFile>, Mode)` when `session` is editing a queued prompt in the active composer.
+    fn active_queue_edit_stash(
+        &self,
+        _session: &str,
+    ) -> Option<(opencode_runtime::SavedDraft, Vec<ContextFile>, Mode)> {
+        None
+    }
     /// Resets composer suggestion popovers and prompt recall when switching drafts (`suggest_drop`).
     fn suggest_drop(&mut self) {}
 
