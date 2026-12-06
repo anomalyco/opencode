@@ -26,6 +26,8 @@ const generate = makeLocationNode({
           ),
         image: () => Effect.die("unused"),
         decisions: () => Effect.die("unused"),
+        transcription: (input) =>
+          Effect.succeed({ text: `${input.audio.mime} ${input.model.id}`, language: input.language, duration: 1.5 }),
         video: {
           start: () => Effect.die("unused"),
           status: () => Effect.die("unused"),
@@ -78,7 +80,39 @@ it.live("uses base configuration without depending on process.cwd()", () =>
   }),
 )
 
-it.live("rejects unknown image and decision models and duplicate question names", () =>
+it.live("transcribes through the Generate service and wraps the result in data", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-generate-transcription-")))
+    const handler = yield* ServerFetch.make(
+      {
+        database: { path: ":memory:" },
+        config: { directory: tmp.path },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      },
+      { overrides: [Generate.node.replace(generate)] },
+    )
+    const transcription = yield* Effect.promise(() =>
+      handler(
+        new Request("http://opencode.local/api/experimental/generate/transcription", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            model: { providerID: "opencode", id: "grok-voice-transcribe-2.0" },
+            audio: { data: "UklGRg==", mime: "audio/wav" },
+            language: "en",
+          }),
+        }),
+      ),
+    )
+    expect(transcription.status).toBe(200)
+    expect(yield* Effect.promise(() => transcription.json())).toEqual({
+      data: { text: "audio/wav grok-voice-transcribe-2.0", language: "en", duration: 1.5 },
+    })
+  }),
+)
+
+it.live("rejects unknown image, decision and transcription models and duplicate question names", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-generate-media-")))
     const handler = yield* ServerFetch.make({
@@ -102,6 +136,7 @@ it.live("rejects unknown image and decision models and duplicate question names"
     for (const [path, body] of [
       ["image", { model, prompt: "a red square" }],
       ["decisions", { model, input: [{ type: "text", text: "I was charged twice." }], questions: [question] }],
+      ["transcription", { model, audio: { data: "UklGRg==", mime: "audio/wav" }, language: "en" }],
     ] as const) {
       const response = yield* post(path, body)
       expect(response.status).toBe(404)

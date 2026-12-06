@@ -36,6 +36,7 @@ const imageProvider = (requests: ImageRequest[]) =>
         return Effect.sync(() => void requests.push(input)).pipe(Effect.as(result))
       },
       decisions: () => Effect.die("unused"),
+      transcription: () => Effect.die("unused"),
       video: {
         start: () => Effect.die("unused"),
         status: () => Effect.die("unused"),
@@ -52,6 +53,7 @@ const videoProvider = (starts: Generate.VideoInput[]) =>
       text: () => Effect.succeed(""),
       image: () => Effect.die("unused"),
       decisions: () => Effect.die("unused"),
+      transcription: () => Effect.die("unused"),
       video: {
         start: (input) =>
           Effect.suspend(() => {
