@@ -150,6 +150,11 @@ const TRANSCRIPT_LEVELS = [0, OUTPUTS_CLIPPED, OUTPUTS_REMOVED, USER_ONLY, OMITT
 const TRANSCRIPT_CLIP = 2_000
 const IMAGE_TOKEN_ESTIMATE = 1_500
 const PDF_TOKEN_ESTIMATE = 2_000
+// Gemini spends about 300 tokens a second on video and 32 on audio. A 1 Mbit/s video is about 167 KB of base64 a
+// second, and 128 kbit/s audio about 21 KB, so each token is about 500 or 650 base64 characters. Uncompressed audio
+// estimates high, which only compacts early; a request past the window fails.
+const VIDEO_BASE64_PER_TOKEN = 500
+const AUDIO_BASE64_PER_TOKEN = 650
 /**
  * Tokens before the ceiling at which a background summary starts. Writing one takes 30–60 s, and in that time the
  * conversation grows by a few thousand tokens at the median but by 25k or more one time in twenty, when large file
@@ -1306,21 +1311,26 @@ const estimatePart = (part: ContentPart): number => {
   if (part.type === "compaction") return Token.estimate(part.text ?? "")
   if (part.type === "effort") return 0
   if (part.type === "text" || part.type === "reasoning") return Token.estimate(part.text)
-  if (part.type === "media") return estimateMedia(part.media.mediaType)
+  if (part.type === "media") return estimateMedia(part.media.mediaType, SessionModelRequest.mediaBytes(part.media))
   if (part.type === "tool-call") return Token.estimate(part.name + (JSON.stringify(part.input) ?? ""))
 
   if (part.result.type === "content")
     return part.result.value.reduce(
-      (sum, content) => sum + (content.type === "text" ? Token.estimate(content.text) : estimateMedia(content.mime)),
+      (sum, content) =>
+        sum +
+        (content.type === "text" ? Token.estimate(content.text) : estimateMedia(content.mime, content.uri.length)),
       0,
     )
   const value = part.result.value
   return Token.estimate(typeof value === "string" ? value : (JSON.stringify(value) ?? ""))
 }
 
-const estimateMedia = (mime: string) => {
+// Audio and video are counted by their size; a video costs at least what one frame, an image, does.
+const estimateMedia = (mime: string, base64Length: number) => {
   const type = mime.toLowerCase()
   if (type.startsWith("image/")) return IMAGE_TOKEN_ESTIMATE
   if (type === "application/pdf") return PDF_TOKEN_ESTIMATE
+  if (type.startsWith("video/")) return Math.max(IMAGE_TOKEN_ESTIMATE, Math.ceil(base64Length / VIDEO_BASE64_PER_TOKEN))
+  if (type.startsWith("audio/")) return Math.ceil(base64Length / AUDIO_BASE64_PER_TOKEN)
   return 0
 }
