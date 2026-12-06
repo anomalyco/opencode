@@ -5,6 +5,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use rune_psychoscript::{JsFn, JsVal};
 
@@ -35,6 +37,8 @@ pub struct Half {
     pub events: RefCell<Vec<(u64, String, Option<String>, JsVal)>>,
     /// Fires a script signal, by VM: `(signal, ...args) => signal.Fire(...args)`.
     pub fire: RefCell<HashMap<u64, JsFn>>,
+    /// Per-VM count of unsettled host async Promises (`async_method` / `tracked_async_fn`).
+    pub in_flight_async: RefCell<HashMap<u64, Arc<AtomicU32>>>,
     /// Optional `ctx.BindHotState` save hook for the active VM.
     pub hot_save: RefCell<Option<JsFn>>,
     /// Optional `ctx.BindHotState` load hook for the active VM.
@@ -136,6 +140,7 @@ impl Half {
             signal_mask: Cell::new(0),
             events: RefCell::default(),
             fire: RefCell::default(),
+            in_flight_async: RefCell::default(),
             hot_save: RefCell::default(),
             hot_load: RefCell::default(),
             editors_made: Cell::new(0),
@@ -159,6 +164,12 @@ impl Half {
         })
     }
 
+    /// Whether the currently adopted VM has any unsettled host async Promises in flight.
+    pub fn has_in_flight_async(&self) -> bool {
+        let Some(vm) = self.adopted_vm.get() else { return false };
+        self.in_flight_async.borrow().get(&vm).is_some_and(|c| c.load(Ordering::Relaxed) > 0)
+    }
+
     /// Whether this half belongs to the genuinely bundled built-in plugin `id` (`Tier::Bundled`,
     /// never a user, override, or dev plugin replacing that id).
     pub fn is_builtin(&self, id: &str) -> bool {
@@ -177,6 +188,7 @@ impl Half {
                 self.recompute_signal_mask(Some(vm));
                 self.events.borrow_mut().retain(|(v, _, _, _)| *v == vm);
                 self.fire.borrow_mut().retain(|v, _| *v == vm);
+                self.in_flight_async.borrow_mut().retain(|v, _| *v == vm);
                 self.hot_save.borrow_mut().take_if(|f| f.vm_id() != vm);
                 self.hot_load.borrow_mut().take_if(|f| f.vm_id() != vm);
                 self.resources.borrow_mut().retain(|_, r| {

@@ -61,6 +61,18 @@ impl Blobs {
     pub fn pending_keys(&self) -> impl Iterator<Item = &String> + '_ {
         self.pending.keys()
     }
+
+    /// Lock-free check whether storage answers are queued (avoids atomic writes on idle frames).
+    pub(crate) fn has_arrived(&self) -> bool {
+        self.has_arrived.load(Ordering::Acquire)
+    }
+
+    fn insert_id(&mut self, at: usize, weak: Weak<[u8]>, id: String) {
+        if self.ids.len() >= 64 {
+            self.ids.retain(|_, (w, _)| w.strong_count() > 0);
+        }
+        self.ids.insert(at, (weak, id));
+    }
 }
 
 /// A draft's pieces besides its words, borrowed where they live (the composer's own for the
@@ -265,7 +277,7 @@ pub fn poll_draft_files(host: &mut dyn RestoreHost) -> bool {
             }));
         }
     }
-    if !host.restore().blobs.has_arrived.swap(false, Ordering::AcqRel) {
+    if !host.restore().blobs.has_arrived() || !host.restore().blobs.has_arrived.swap(false, Ordering::AcqRel) {
         return false;
     }
     let arrived = std::mem::take(&mut *host.restore().blobs.arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
@@ -279,7 +291,7 @@ pub fn poll_draft_files(host: &mut dyn RestoreHost) -> bool {
             Arrival::Stored { at, bytes, id } => {
                 let blobs = &mut host.restore_mut().blobs;
                 blobs.asked.remove(&at);
-                blobs.ids.insert(at, (bytes, id));
+                blobs.insert_id(at, bytes, id);
             }
             Arrival::Read { draft, entry, file } => {
                 {
@@ -293,7 +305,7 @@ pub fn poll_draft_files(host: &mut dyn RestoreHost) -> bool {
                 }
                 let Some(file) = file else { continue };
                 let id = entry["blob"]["id"].as_str().unwrap_or_default().to_owned();
-                host.restore_mut().blobs.ids.insert(address(&file.bytes), (Arc::downgrade(&file.bytes), id));
+                host.restore_mut().blobs.insert_id(address(&file.bytes), Arc::downgrade(&file.bytes), id);
                 if crate::parked::composer_holds(host, &draft) {
                     host.push_attach_file(file);
                     shown = true;

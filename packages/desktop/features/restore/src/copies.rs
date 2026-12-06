@@ -105,7 +105,8 @@ pub fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
     {
         ask_copy(host, &server, &id);
     }
-    if !host.restore().copies.has_arrived.swap(false, Ordering::AcqRel) {
+    let has_arrived = &host.restore().copies.has_arrived;
+    if !has_arrived.load(Ordering::Acquire) || !has_arrived.swap(false, Ordering::AcqRel) {
         return false;
     }
     let arrived = std::mem::take(&mut *host.restore().copies.arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
@@ -165,7 +166,8 @@ pub(crate) fn queue_encode(
 
 /// Hands any background-encoded copies that are still current to storage.
 pub(crate) fn flush_encoded(host: &mut dyn RestoreHost) {
-    if !host.restore().copies.has_encoded.swap(false, Ordering::AcqRel) {
+    let has_encoded = &host.restore().copies.has_encoded;
+    if !has_encoded.load(Ordering::Acquire) || !has_encoded.swap(false, Ordering::AcqRel) {
         return;
     }
     let ready = std::mem::take(

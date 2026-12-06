@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub use rune_psychoscript::bridge::{DirectArgs, FnHandle, HostCtx, Key, Session, Val, ValHandle};
 pub use rune_psychoscript::{Completer, Data, Host, JsError, JsFn, JsObj, JsResult, JsVal, Record};
@@ -64,6 +66,83 @@ pub fn method(
     ctx.obj_set_str(obj, name, func);
 }
 
+const ASYNC_TRACK_JS: &str = r#"
+return (function(inner, begin, end) {
+  return function() {
+    begin();
+    let settled = false;
+    function finish() {
+      if (!settled) { settled = true; end(); }
+    }
+    try {
+      const p = inner.apply(this, arguments);
+      if (p && typeof p.then === "function") {
+        p.then(finish, finish);
+      } else {
+        finish();
+      }
+      return p;
+    } catch (e) {
+      finish();
+      throw e;
+    }
+  };
+});
+"#;
+
+#[derive(Clone)]
+struct AsyncTracker {
+    wrap: JsFn,
+    begin: JsFn,
+    end: JsFn,
+}
+
+/// Installs a per-VM counter tracking in-flight host async Promises created via
+/// [`tracked_async_fn`] / [`async_method`] until they settle.
+pub fn install_async_tracker(ctx: &mut HostCtx<'_>, count: Arc<AtomicU32>) -> JsResult<()> {
+    let wrap_val = crate::chunk::eval(ctx, "=opencode.async_track", ASYNC_TRACK_JS)?;
+    let wrap = JsFn::pin(ctx, wrap_val)
+        .ok_or_else(|| JsError::runtime("failed to pin async tracker wrapper"))?;
+    let inc = count.clone();
+    let begin_val = ctx.new_local_fn("async_track.begin", move |_, _| {
+        inc.fetch_add(1, Ordering::Relaxed);
+        Ok(Val::UNDEFINED)
+    });
+    let begin = JsFn::pin(ctx, begin_val)
+        .ok_or_else(|| JsError::runtime("failed to pin async tracker begin"))?;
+    let end_val = ctx.new_local_fn("async_track.end", move |_, _| {
+        let mut cur = count.load(Ordering::Relaxed);
+        while cur > 0 {
+            match count.compare_exchange_weak(cur, cur - 1, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(next) => cur = next,
+            }
+        }
+        Ok(Val::UNDEFINED)
+    });
+    let end = JsFn::pin(ctx, end_val)
+        .ok_or_else(|| JsError::runtime("failed to pin async tracker end"))?;
+    ctx.set_user_data(AsyncTracker { wrap, begin, end });
+    Ok(())
+}
+
+/// Creates a host async function wrapped with the VM's in-flight Promise tracker when installed.
+pub fn tracked_async_fn(
+    ctx: &mut HostCtx<'_>,
+    name: &str,
+    f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, Completer) -> JsResult<()> + 'static,
+) -> JsResult<Val> {
+    let raw = ctx.async_fn(name, move |ctx, args, done| f(ctx, args, done).map_err(|e| e.to_val(ctx)));
+    if !ctx.is_fn(raw) {
+        return Err(JsError::runtime("failed to wrap async host function"));
+    }
+    let Some(tracker) = ctx.get_user_data::<AsyncTracker>() else {
+        return Ok(raw);
+    };
+    let args = [raw, tracker.begin.val(ctx), tracker.end.val(ctx)];
+    call_fn_val(ctx, tracker.wrap.val(ctx), Val::UNDEFINED, &args)
+}
+
 /// Attaches an async Promise-returning host method `name` directly onto JS object `obj`.
 pub fn async_method(
     ctx: &mut HostCtx<'_>,
@@ -71,10 +150,7 @@ pub fn async_method(
     name: &str,
     f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, Completer) -> JsResult<()> + 'static,
 ) -> JsResult<()> {
-    let func = ctx.async_fn(name, move |ctx, args, done| f(ctx, args, done).map_err(|e| e.to_val(ctx)));
-    if !ctx.is_fn(func) {
-        return Err(JsError::runtime("failed to wrap async host function"));
-    }
+    let func = tracked_async_fn(ctx, name, f)?;
     ctx.obj_set_str(obj, name, func);
     Ok(())
 }

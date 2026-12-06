@@ -25,6 +25,7 @@
 //! whose record doesn't match (an update that changed it, another language, a first launch) starts
 //! after the first frame as before, and records itself.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -32,12 +33,17 @@ pub use opencode_plugin_runtime::dormant::{Asleep, Record, Wait, Why};
 use opencode_plugin_runtime::dormant::{Records, RecordsEffect, RecordsEvent, contribs_of, parse_records, record_kinds};
 use rune::Tx;
 
+pub(crate) use super::dormant_sweep::poll_active_sleep;
+pub use super::dormant_sweep::{note_in_use, sleep_unused};
+use super::dormant_sweep::ActiveSleep;
 use super::plugin::Contribs;
 use crate::App;
-use crate::plugin_host::{Life, LifeEvent, Overlay, PluginHost, Tier, bump, drive, tasks};
+use crate::plugin_host::{Life, LifeEvent, PluginHost, Tier, bump, drive, tasks};
 
 /// Server events kept for one dormant plugin; the oldest go first past it.
 const KEPT_EVENTS: usize = 256;
+/// Defensive cap on interned `plugin.<id>.woke` perf-mark labels.
+const MAX_WAKE_MARKS: usize = 128;
 
 /// The window's dormant plugins and the records file as this window read it.
 #[derive(Default)]
@@ -48,9 +54,11 @@ pub struct Dormant {
     /// Events kept for a plugin that started, handed to it at the next poll: `(server_id, ty, data)`.
     pub catch_up: BTreeMap<String, Vec<(String, String, serde_json::Value)>>,
     /// Wake requests queued by views of this window since the last poll.
-    asked: std::cell::RefCell<Vec<(String, Wait)>>,
+    asked: RefCell<Vec<(String, Wait)>>,
     /// Count of settings-open retries for bundled settings plugins killed by a startup watchdog.
     watchdog_retries: BTreeMap<String, u8>,
+    /// Periodic active-window dormancy cadence and per-plugin warmth table.
+    pub(super) active: ActiveSleep,
 }
 
 impl Dormant {
@@ -88,7 +96,7 @@ fn panel_rows(record: &Record) -> impl Iterator<Item = &opencode_plugin_runtime:
 /// plugin with no entry there needn't, nor one whose entries are all in its record: of fifteen
 /// built-ins a side panel restored on New tab started before its first frame, four have such an
 /// entry (strobe `rec_7ecdd3`, `rec_5a45c9`, `rec_2fd572`: 18.5 ms of plugin starts).
-fn is_new_tab_slot(e: &opencode_plugin_runtime::dormant::Entry) -> bool {
+pub(super) fn is_new_tab_slot(e: &opencode_plugin_runtime::dormant::Entry) -> bool {
     matches!(e.spec.get("at").and_then(|v| v.as_str()), Some("session.panel.new" | "session.panel.new.list"))
 }
 
@@ -142,7 +150,9 @@ pub fn note_started(app: &mut App, i: usize) {
         events: p.half.events.borrow().iter().map(|(_, prefix, _, _)| prefix.clone()).collect(),
         signals,
     };
+    let now = *app.clock;
     let d = &mut app.plugins.dormant;
+    d.active.note_started(&id, now);
     d.ensure_read();
     d.records.step(RecordsEvent::Note { id, record });
 }
@@ -177,51 +187,6 @@ pub fn doze(app: &mut App, i: usize, record: Record, background: bool) {
     APP_HALVES.with_borrow_mut(|a| a.push((id, app_half)));
 }
 
-/// A window at rest showing no session (`App::rest`): each built-in a use started goes back to
-/// sleep with the record that start wrote, as it is at launch, so its commands, keys and menus stay
-/// listed and its next use starts it again. Not one with work of its own (`background`), nor one
-/// busy now: a process or run of it, power or a prompt it holds, its dialog or popover open. Not
-/// with another window open either, which may show it and shares its app half.
-pub fn sleep_unused(app: &mut App) {
-    if app.other_windows() || app.settings_open() {
-        return;
-    }
-    let running: Vec<(usize, String)> = app.plugins.list.iter().enumerate()
-        .filter(|(_, p)| p.tier == Tier::Bundled && matches!(p.life, Life::Running(_)) && !super::boot::background(&p.manifest.id))
-        .map(|(i, p)| (i, p.manifest.id.clone()))
-        .collect();
-    for (i, id) in running {
-        if busy(app, i, &id) {
-            continue;
-        }
-        let p = &app.plugins.list[i];
-        let Some(hash) = super::sources::files_hash(&id, &p.origin, p.tier) else { continue };
-        let Some(record) = app.plugins.dormant.record(&id, &hash) else { continue };
-        drive(app, i, LifeEvent::Sleep);
-        super::app_half::stop(&id);
-        doze(app, i, record, false);
-        eprintln!("plugins: {id} sleeps again (nothing shows it)");
-    }
-}
-
-/// Whether plugin i is doing something a stop would end.
-fn busy(app: &App, i: usize, id: &str) -> bool {
-    let half = &app.plugins.list[i].half;
-    let overlay = match &app.plugins.overlay {
-        Overlay::Popover { plugin, .. } | Overlay::PillMenu { plugin, .. } => &**plugin == id,
-        Overlay::Closed => false,
-    };
-    half.procs.is_busy() || half.sockets.is_busy() || half.watchers.is_busy() || !half.held.borrow().is_empty()
-        || app.plugins.shared.audio.borrow().is_busy_for(id)
-        || (id == "perf" && crate::shell::perf::is_slot_open(app))
-        || app.plugins.dialog.as_ref().is_some_and(|d| &*d.plugin == id) || overlay
-        || super::app_half::each(|a| {
-            (&*a.half.id == id).then(|| {
-                a.half.procs.is_busy() || a.half.sockets.is_busy() || a.half.watchers.is_busy() || !a.half.held.borrow().is_empty()
-            })
-        }).into_iter().any(|b| b)
-}
-
 /// One window's dormant app half `id` is gone (it started, was turned off, or its window closed).
 fn release_app_half(id: &str) {
     APP_HALVES.with_borrow_mut(|a| {
@@ -241,7 +206,23 @@ pub fn close(host: &PluginHost) {
 thread_local! {
     /// The app halves of dormant plugins, as their records list them: their app menu rows and MCP
     /// tools, which the app lists without a window (`commands::menubar_items`).
-    static APP_HALVES: std::cell::RefCell<Vec<(String, Contribs)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static APP_HALVES: RefCell<Vec<(String, Contribs)>> = const { RefCell::new(Vec::new()) };
+    /// Interned `plugin.<id>.woke` perf-mark labels (at most one allocation per plugin id).
+    static WAKE_MARKS: RefCell<BTreeMap<String, &'static str>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+fn wake_mark(id: &str) -> &'static str {
+    WAKE_MARKS.with_borrow_mut(|m| {
+        if let Some(&s) = m.get(id) {
+            return s;
+        }
+        if m.len() >= MAX_WAKE_MARKS {
+            return "plugin.woke";
+        }
+        let s: &'static str = Box::leak(format!("plugin.{id}.woke").into_boxed_str());
+        m.insert(id.to_owned(), s);
+        s
+    })
 }
 
 /// Runs `f` on each dormant app half's recorded contributions, once per plugin, but for those whose
@@ -298,7 +279,7 @@ pub fn wake(app: &mut App, id: &str, why: Why) -> bool {
     let running = app.plugins.list[i].running();
     let when = match why { Why::Use => "first use", Why::Near => "next turn (a session near, or a surface showing it)", Why::Idle => "idle time" };
     eprintln!("plugins: started {id} at its {when} in {} us; {caught} server events kept while it slept go to it", started.elapsed().as_micros());
-    rune::marks::mark(Box::leak(format!("plugin.{id}.woke").into_boxed_str()));
+    rune::marks::mark(wake_mark(id));
     bump();
     running
 }
@@ -306,6 +287,7 @@ pub fn wake(app: &mut App, id: &str, why: Why) -> bool {
 /// Plugin `id` was turned off or replaced while dormant: its recorded contributions go with it.
 pub fn forget(app: &mut App, id: &str) {
     app.plugins.dormant.catch_up.remove(id);
+    app.plugins.dormant.active.forget(id);
     if app.plugins.dormant.asleep.remove(id).is_some() {
         if let Some(half) = app.plugins.half(id) {
             *half.contribs.borrow_mut() = Contribs::default();

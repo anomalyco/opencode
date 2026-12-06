@@ -48,9 +48,9 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     // Wrap Workspace.ReadBytesAsync so the stashed Vec<u8> returns as a native JS `Uint8Array`.
     let stash = vmx.half.bytes_stash.clone();
     let v_vm = vmx.clone();
-    let raw_read = ctx.async_fn("Workspace.ReadBytesAsync", move |ctx, args, done| {
-        read_bytes(ctx, args, done, &stash, v_vm.vm.get()).map_err(|e| e.to_val(ctx))
-    });
+    let raw_read = opencode_plugin_runtime::js::tracked_async_fn(ctx, "Workspace.ReadBytesAsync", move |ctx, args, done| {
+        read_bytes(ctx, args, done, &stash, v_vm.vm.get())
+    })?;
 
     let stash = vmx.half.bytes_stash.clone();
     let take = ctx.new_local_fn("take_ws_bytes", move |ctx, args| {

@@ -260,6 +260,11 @@ thread_local! {
     static LOG: RefCell<MemoryLog> = const { RefCell::new(MemoryLog::Off) };
 }
 
+/// Whether continuous memory diagnostics logging is currently active (`"on"` or `"env"`).
+pub(crate) fn memory_log_active() -> bool {
+    debug_build() && LOG.with_borrow(|l| matches!(l, MemoryLog::On { .. }))
+}
+
 /// `OPENCODE_DESKTOP_MEMORY_LOG=<seconds>`, read once: invalid values disable diagnostics rather
 /// than turning a bad interval into a hot timer.
 fn env_interval() -> Option<Duration> {

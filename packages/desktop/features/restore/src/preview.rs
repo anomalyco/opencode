@@ -122,6 +122,9 @@ fn write_preview(host: &mut dyn RestoreHost, server: &str, id: &str, msg_stamp: 
     host.restore_mut().previews.0.insert(id.to_owned(), (msg_stamp, turn));
     // Kept for the sessions that have a tab: a closed one's preview goes with it.
     let tabs = host.session_tab_ids();
+    if host.restore().previews.0.len() > 64 {
+        host.restore_mut().previews.0.retain(|session, _| session == id || tabs.contains(session));
+    }
     host.storage_update_json(crate::GLOBAL, OLDER, &mut |map| {
         map.retain(|session, _| session == id || tabs.contains(session));
         if older {

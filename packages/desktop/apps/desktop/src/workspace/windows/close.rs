@@ -47,6 +47,24 @@ impl App {
         OPEN.with(|o| o.borrow().iter().any(|w| w.id != *id && w.life.saved()))
     }
 
+    /// Whether any other live window (main, popped-out Settings, torn, or closing) exists beside
+    /// this one, sharing process-wide plugin `app_half` instances.
+    pub(crate) fn any_other_live_window(&self) -> bool {
+        let id = &rune::Tracked::untracked(&self.window).id;
+        OPEN.with(|o| {
+            o.borrow().iter().any(|w| {
+                w.id != *id
+                    && matches!(
+                        w.life,
+                        super::life::Life::Open
+                            | super::life::Life::Torn
+                            | super::life::Life::Settings
+                            | super::life::Life::Closing
+                    )
+            })
+        })
+    }
+
     /// ⌘W and File › Close Tab.
     pub(crate) fn close_tab_key(&mut self, tx: &mut Tx) {
         // Popped-out Settings window: ⌘W closes the window (`shell.tsx` `settings.window.close`, `opencode#67759`).

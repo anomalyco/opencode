@@ -319,9 +319,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     cookies::service_methods(ctx, obj)?;
     extensions::service_methods(ctx, obj)?;
 
-    let raw_open = ctx.async_fn("Browser.OpenAsync", |ctx, args, done| {
-        open(ctx, args, done).map_err(|e| e.to_val(ctx))
-    });
+    let raw_open = opencode_plugin_runtime::js::tracked_async_fn(ctx, "Browser.OpenAsync", open)?;
     let open_wrapped = opencode_plugin_runtime::chunk::eval_call(
         ctx,
         "=Browser.OpenAsync",

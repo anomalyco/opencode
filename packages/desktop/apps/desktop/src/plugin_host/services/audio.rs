@@ -102,13 +102,13 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     // Reuse one StartCapture and StopCapture async fn per VM so repeated StartCaptureAsync calls
     // allocate zero new Rust closures and zero evals.
     let v_cap = vmx.clone();
-    let raw_start = ctx.async_fn("Audio.StartCaptureAsync", move |ctx, args, done| {
-        start_capture(ctx, args, done, &v_cap).map_err(|e| e.to_val(ctx))
-    });
+    let raw_start = opencode_plugin_runtime::js::tracked_async_fn(ctx, "Audio.StartCaptureAsync", move |ctx, args, done| {
+        start_capture(ctx, args, done, &v_cap)
+    })?;
     let v_stop = vmx.clone();
-    let raw_stop = ctx.async_fn("AudioCaptureHandle.StopAsync", move |ctx, args, done| {
-        stop_capture(ctx, args, done, &v_stop).map_err(|e| e.to_val(ctx))
-    });
+    let raw_stop = opencode_plugin_runtime::js::tracked_async_fn(ctx, "AudioCaptureHandle.StopAsync", move |ctx, args, done| {
+        stop_capture(ctx, args, done, &v_stop)
+    })?;
 
     let plugin_take = vmx.half.id.clone();
     let take_buf = ctx.new_local_fn("take_capture_buf", move |ctx, args| {

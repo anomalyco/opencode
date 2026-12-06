@@ -182,7 +182,8 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
 /// Stores the histories workers finished, each unless its draft was dropped or written again
 /// since it was sent.
 fn store_done_histories(host: &mut dyn RestoreHost) {
-    if !host.restore().undo.has_done.swap(false, Ordering::AcqRel) {
+    let has_done = &host.restore().undo.has_done;
+    if !has_done.load(Ordering::Acquire) || !has_done.swap(false, Ordering::AcqRel) {
         return;
     }
     let done = std::mem::take(&mut *host.restore().undo.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner));

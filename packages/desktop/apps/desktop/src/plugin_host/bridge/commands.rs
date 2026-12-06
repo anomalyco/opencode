@@ -22,7 +22,9 @@ use crate::plugin_host::{app_half, dormant, panels, plugin};
 
 /// Runs `f(...args)` of plugin `i` as a task, then carries out what it asked for.
 pub fn spawn(app: &mut App, i: usize, f: &JsFn, args: &[Data], tx: &mut Tx) {
-    let Some(script) = app.plugins.list.get(i).and_then(|p| p.adopted_script()) else { return };
+    let Some(p) = app.plugins.list.get(i) else { return };
+    dormant::note_in_use(app, &p.manifest.id);
+    let Some(script) = p.adopted_script() else { return };
     cx::enter(app, || script.spawn_fn(f, args, Some(&mut *tx)).ok());
     super::requests::carry_out(app, tx);
 }
@@ -132,6 +134,7 @@ pub fn run(app: &mut App, id: &str, input: Option<&str>, tx: &mut Tx) -> bool {
     let Some((i, f)) = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().commands.iter().find(|c| c.key == id)?.f("run")?.clone()))) else {
         return false;
     };
+    dormant::note_in_use(app, &app.plugins.list[i].manifest.id);
     let Some(script) = app.plugins.list[i].adopted_script() else { return false };
     let Some(Ok(wrap)) = script.with_ctx(command_wrapper) else { return false };
     struct RestoreDeclined(bool);
@@ -580,6 +583,7 @@ pub fn mcp_call(app: &mut App, call: McpCall, session: &str, directory: &str, tx
     dormant::wake_owners(app, |c| c.mcp_tools.iter().any(|t| t.spec.name == call.name));
     let found = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().mcp_tools.iter().find(|c| c.spec.name == call.name)?.f("call")?.clone())));
     let Some((i, f)) = found else { return Some(call) };
+    dormant::note_in_use(app, &app.plugins.list[i].manifest.id);
     let Some(script) = app.plugins.list[i].adopted_script() else { return Some(call) };
     let wrap = match script.with_ctx(tool_wrapper) {
         Some(Ok(w)) => w,
@@ -722,6 +726,7 @@ pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
     .into_iter()
     .next();
     let Some((plugin_id, f)) = found else { return false };
+    dormant::note_in_use(app, &plugin_id);
     if let Some(target) = app_half::find(&plugin_id) {
         cx::enter(app, || target.script.spawn_fn(&f, &[], Some(&mut *tx)).ok());
     }

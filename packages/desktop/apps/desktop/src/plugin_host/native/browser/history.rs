@@ -310,9 +310,7 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
         Ok(data_to_val(ctx, &out))
     });
 
-    let raw_import = ctx.async_fn("Browser.HistoryImportProfileAsync", |ctx, args, done| {
-        import_profile_async(ctx, args, done).map_err(|e| e.to_val(ctx))
-    });
+    let raw_import = opencode_plugin_runtime::js::tracked_async_fn(ctx, "Browser.HistoryImportProfileAsync", import_profile_async)?;
     let wrapped = opencode_plugin_runtime::chunk::eval_call(
         ctx,
         "=Browser.HistoryImportProfileAsync",

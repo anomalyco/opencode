@@ -203,6 +203,78 @@ pub fn parse_inbox_server_cutoffs(v: &Value) -> Option<BTreeMap<String, i64>> {
     Some(map)
 }
 
+/// Trailing quiet delay before live `restore.persist` serializes and diffs dirty state.
+pub(crate) const PERSIST_SETTLE_SECS: f64 = 1.0;
+/// Maximum delay from the first unpersisted change during continuous drag, typing, or streaming.
+pub(crate) const PERSIST_MAX_WAIT_SECS: f64 = 2.0;
+
+/// Explicit debounce state machine for scheduled `restore.persist` version changes.
+/// Stored in a `Cell` on [`Restore`] so tracking dirty windows never bumps the tracked slot.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum PersistDebounce {
+    #[default]
+    Clean,
+    Pending { seen: RestoreVersions, first_dirty: f64, due: f64, wake_armed: f64 },
+}
+
+pub(crate) enum PersistDebounceEvent {
+    Poll { current: RestoreVersions, persisted: Option<RestoreVersions>, deferred_ready: bool, now: f64 },
+    Flushed,
+}
+
+pub(crate) enum PersistDebounceEffect {
+    Skip,
+    WakeAt(f64),
+    FlushNow,
+}
+
+impl PersistDebounce {
+    pub(crate) fn step(&mut self, event: PersistDebounceEvent) -> PersistDebounceEffect {
+        match (*self, event) {
+            (_, PersistDebounceEvent::Flushed) => {
+                *self = Self::Clean;
+                PersistDebounceEffect::Skip
+            }
+            (_, PersistDebounceEvent::Poll { current, persisted: Some(prev), deferred_ready: false, .. })
+                if current == prev =>
+            {
+                *self = Self::Clean;
+                PersistDebounceEffect::Skip
+            }
+            // Initial poll, hydration transitions, and post-drag deferred side flush run immediately.
+            (_, PersistDebounceEvent::Poll { current, persisted, deferred_ready, .. })
+                if deferred_ready || persisted.is_none_or(|p| p.hydrated != current.hydrated) =>
+            {
+                *self = Self::Clean;
+                PersistDebounceEffect::FlushNow
+            }
+            (Self::Clean, PersistDebounceEvent::Poll { current, now, .. }) => {
+                let due = now + PERSIST_SETTLE_SECS;
+                *self = Self::Pending { seen: current, first_dirty: now, due, wake_armed: due };
+                PersistDebounceEffect::WakeAt(due)
+            }
+            (Self::Pending { seen, first_dirty, due, wake_armed }, PersistDebounceEvent::Poll { current, now, .. }) => {
+                let origin = first_dirty.min(now);
+                let next_due = if current == seen && now >= first_dirty {
+                    due
+                } else {
+                    (now + PERSIST_SETTLE_SECS).min(origin + PERSIST_MAX_WAIT_SECS)
+                };
+                if now + 1e-6 >= next_due {
+                    *self = Self::Clean;
+                    PersistDebounceEffect::FlushNow
+                } else if wake_armed > now + 1e-6 && wake_armed <= next_due + 1e-6 {
+                    *self = Self::Pending { seen: current, first_dirty: origin, due: next_due, wake_armed };
+                    PersistDebounceEffect::Skip
+                } else {
+                    *self = Self::Pending { seen: current, first_dirty: origin, due: next_due, wake_armed: next_due };
+                    PersistDebounceEffect::WakeAt(next_due)
+                }
+            }
+        }
+    }
+}
+
 /// Cheap monotonic version tuple read per poll so [`crate::poll_restore`] skips hashing and
 /// sorting on idle frames and rebuilds only the dirty persistence groups when something changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -272,6 +344,12 @@ pub struct Restore {
     /// Last seen monotonic version tuple from `RestoreHost::restore_versions` (`Cell` so recording
     /// post-write versions never bumps the `RESTORE` tracked slot).
     pub(crate) versions: Cell<Option<RestoreVersions>>,
+    /// Debounce phase for per-frame scheduled `restore.persist` ticks (`Cell`: zero slot bumps).
+    pub(crate) debounce: Cell<PersistDebounce>,
+    /// Last `route` version forwarded to `set_active_exit_session` immediately on route switch.
+    pub(crate) exit_route_ver: Cell<Option<u64>>,
+    /// Last `(restore, tabs, route, checkout, hydrated)` tuple checked by immediate draft journaling.
+    pub(crate) full_drafts_ver: Cell<Option<(u64, u64, u64, u64, bool)>>,
     /// Order-independent hash of the last open-tab + routed-session ID set used for `side`/`side.rest`.
     pub(crate) hot_side_hash: Cell<Option<u64>>,
     /// Last verified 128-bit stamp of `side.rest`'s persisted non-hot sessions + `shared_open`
@@ -317,6 +395,9 @@ impl Restore {
     /// rebuild and value diff (used on forced flush / shutdown without bumping `RESTORE`).
     pub fn invalidate_cached_stamps(&self) {
         self.versions.set(None);
+        self.debounce.set(PersistDebounce::Clean);
+        self.exit_route_ver.set(None);
+        self.full_drafts_ver.set(None);
         self.hot_side_hash.set(None);
         self.side_rest_stamp.set(None);
         self.side_rest_ver.set(None);
