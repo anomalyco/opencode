@@ -617,7 +617,7 @@ impl StorageConfig {
 
     /// The native open's early cache read; the browser keeps no cache rows yet, so nothing is
     /// offered.
-    pub fn early_cache(self, _key: &'static str, _version: i64, _offer: impl FnOnce(std::sync::Arc<[u8]>) + Send + 'static) -> StorageConfig {
+    pub fn early_cache(self, _key: &'static str, _version: i64, _offer: impl FnOnce(&[u8]) + Send + 'static) -> StorageConfig {
         self
     }
 }

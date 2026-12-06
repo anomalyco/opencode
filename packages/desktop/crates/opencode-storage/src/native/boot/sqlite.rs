@@ -243,17 +243,27 @@ pub(super) fn stage_b(
     Ok((conn, cache, deferred))
 }
 
-/// Reads each early cache row and offers its bytes, here on the open's thread; returns their
-/// sums for the write-behind's unchanged-write check.
+/// Reads each early cache row and borrows its bytes straight from SQLite's statement buffer
+/// (avoiding transient `Vec<u8>` + `Arc::from(bytes)` double copies during launch), here on the
+/// open's thread; returns their sums for the write-behind's unchanged-write check.
 fn offer_early(conn: &Connection, early: &mut Vec<EarlyCache>, report: &mut BootReport, t0: Instant) -> Vec<(String, (i64, u64))> {
     use rusqlite::OptionalExtension;
     let mut sums = Vec::new();
     for e in early.drain(..) {
-        let row: Option<Vec<u8>> = conn.query_row("SELECT data FROM cache WHERE key = ?1 AND version = ?2", rusqlite::params![e.key, e.version], |r| r.get(0)).optional().ok().flatten();
-        let Some(bytes) = row else { continue };
-        report.early_cache_bytes += bytes.len();
-        sums.push((e.key.to_owned(), (e.version, twox_hash::XxHash3_64::oneshot(&bytes))));
-        (e.offer)(Arc::from(bytes));
+        let hit = conn
+            .query_row("SELECT data FROM cache WHERE key = ?1 AND version = ?2", rusqlite::params![e.key, e.version], |r| {
+                let bytes = r.get_ref(0)?.as_blob()?;
+                let len = bytes.len();
+                let hash = twox_hash::XxHash3_64::oneshot(bytes);
+                (e.offer)(bytes);
+                Ok((len, hash))
+            })
+            .optional()
+            .ok()
+            .flatten();
+        let Some((len, hash)) = hit else { continue };
+        report.early_cache_bytes += len;
+        sums.push((e.key.to_owned(), (e.version, hash)));
         report.early_cache_ns = ns(t0);
     }
     sums

@@ -47,11 +47,13 @@ pub struct StorageConfig {
     pub(crate) on_packet: Option<fn()>,
 }
 
+pub(crate) type EarlyOffer = Box<dyn FnOnce(&[u8]) + Send>;
+
 /// A `cache` row wanted before the first frame, off the UI thread.
 pub(crate) struct EarlyCache {
     pub(crate) key: &'static str,
     pub(crate) version: i64,
-    pub(crate) offer: Box<dyn FnOnce(Arc<[u8]>) + Send>,
+    pub(crate) offer: EarlyOffer,
 }
 
 impl StorageConfig {
@@ -76,9 +78,11 @@ impl StorageConfig {
     /// Reads `cache` row `key` at `version` on the open's thread right after SQLite opens (once
     /// the boot packet is out, when the open owes it), and hands its bytes to `offer` there: for
     /// a cache the first frame uses if it's in time (Rune's glyph masks) and does without if not.
-    /// No row, another version, or an open that fails: no call. Never on the UI thread, never in
-    /// the boot record.
-    pub fn early_cache(mut self, key: &'static str, version: i64, offer: impl FnOnce(Arc<[u8]>) + Send + 'static) -> StorageConfig {
+    /// `offer` borrows SQLite's column buffer directly while the read statement is active (zero
+    /// intermediate `Vec<u8>` / `Arc<[u8]>` copy), so it must decode what it keeps without
+    /// re-entering storage. No row, another version, or an open that fails: no call. Never on the
+    /// UI thread, never in the boot record.
+    pub fn early_cache(mut self, key: &'static str, version: i64, offer: impl FnOnce(&[u8]) + Send + 'static) -> StorageConfig {
         self.early.push(EarlyCache { key, version, offer: Box::new(offer) });
         self
     }
