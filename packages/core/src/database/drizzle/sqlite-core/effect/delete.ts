@@ -1,71 +1,30 @@
 /* oxlint-disable */
-import type * as Effect from "effect/Effect"
+import type { Effect } from "effect"
 import { applyEffectWrapper, type QueryEffectHKTBase } from "drizzle-orm/effect-core/query-effect"
 import { entityKind } from "drizzle-orm/entity"
-import type { SelectResultFields } from "drizzle-orm/query-builders/select.types"
 import type { RunnableQuery } from "drizzle-orm/runnable-query"
-import { SelectionProxyHandler } from "drizzle-orm/selection-proxy"
-import type { Placeholder, Query, SQL, SQLWrapper } from "drizzle-orm/sql/sql"
-import type { SQLiteDialect } from "drizzle-orm/sqlite-core/dialect"
-import type { SQLiteDeleteConfig } from "drizzle-orm/sqlite-core/query-builders/delete"
-import type { SelectedFieldsFlat } from "drizzle-orm/sqlite-core/query-builders/select.types"
+import type { SQLWrapper } from "drizzle-orm/sql/sql"
+import {
+  SQLiteDeleteBase,
+  type SQLiteDeleteConfig,
+  type SQLiteDeleteHKTBase,
+} from "drizzle-orm/sqlite-core/query-builders/delete"
 import type { PreparedQueryConfig } from "drizzle-orm/sqlite-core/session"
-import { SQLiteTable } from "drizzle-orm/sqlite-core/table"
-import { type DrizzleTypeError, type ValueOrArray } from "drizzle-orm/utils"
-import type { SQLiteColumn } from "drizzle-orm/sqlite-core/columns/common"
-import { getTableColumnsRuntime, orderSelectedFields } from "../../internal/drizzle-utils.js"
+import type { SQLiteTable } from "drizzle-orm/sqlite-core/table"
+import type { Assume, DrizzleTypeError } from "drizzle-orm/utils"
 import type { SQLiteEffectPreparedQuery, SQLiteEffectSession } from "./session.js"
 
-export type SQLiteEffectDeleteWithout<
-  T extends AnySQLiteEffectDelete,
-  TDynamic extends boolean,
-  K extends keyof T & string,
-> = TDynamic extends true
-  ? T
-  : Omit<
-      SQLiteEffectDeleteBase<
-        T["_"]["table"],
-        T["_"]["runResult"],
-        T["_"]["returning"],
-        TDynamic,
-        T["_"]["excludedMethods"] | K,
-        T["_"]["effectHKT"]
-      >,
-      T["_"]["excludedMethods"] | K
-    >
-
-export type SQLiteEffectDeleteReturningAll<
-  T extends AnySQLiteEffectDelete,
-  TDynamic extends boolean,
-> = SQLiteEffectDeleteWithout<
-  SQLiteEffectDeleteBase<
-    T["_"]["table"],
-    T["_"]["runResult"],
-    T["_"]["table"]["$inferSelect"],
-    T["_"]["dynamic"],
-    T["_"]["excludedMethods"],
-    T["_"]["effectHKT"]
-  >,
-  TDynamic,
-  "returning"
->
-
-export type SQLiteEffectDeleteReturning<
-  T extends AnySQLiteEffectDelete,
-  TDynamic extends boolean,
-  TSelectedFields extends SelectedFieldsFlat,
-> = SQLiteEffectDeleteWithout<
-  SQLiteEffectDeleteBase<
-    T["_"]["table"],
-    T["_"]["runResult"],
-    SelectResultFields<TSelectedFields>,
-    T["_"]["dynamic"],
-    T["_"]["excludedMethods"],
-    T["_"]["effectHKT"]
-  >,
-  TDynamic,
-  "returning"
->
+export interface SQLiteEffectDeleteHKT<TEffectHKT extends QueryEffectHKTBase = QueryEffectHKTBase>
+  extends SQLiteDeleteHKTBase {
+  _type: SQLiteEffectDeleteBase<
+    Assume<this["table"], SQLiteTable>,
+    this["runResult"],
+    Assume<this["returning"], Record<string, unknown> | undefined>,
+    this["dynamic"],
+    this["excludedMethods"],
+    TEffectHKT
+  >
+}
 
 export type SQLiteEffectDeleteExecute<T extends AnySQLiteEffectDelete> = T["_"]["returning"] extends undefined
   ? T["_"]["runResult"]
@@ -85,17 +44,10 @@ export type SQLiteEffectDeletePrepare<
       : T["_"]["returning"] | undefined
     values: T["_"]["returning"] extends undefined
       ? DrizzleTypeError<".values() cannot be used without .returning()">
-      : any[][]
+      : unknown[][]
     execute: SQLiteEffectDeleteExecute<T>
   },
   TEffectHKT
->
-
-export type SQLiteEffectDeleteDynamic<T extends AnySQLiteEffectDelete> = SQLiteEffectDelete<
-  T["_"]["table"],
-  T["_"]["runResult"],
-  T["_"]["returning"],
-  T["_"]["effectHKT"]
 >
 
 export type SQLiteEffectDelete<
@@ -114,7 +66,15 @@ export interface SQLiteEffectDeleteBase<
   out TDynamic extends boolean = false,
   _TExcludedMethods extends string = never,
   out TEffectHKT extends QueryEffectHKTBase = QueryEffectHKTBase,
-> extends RunnableQuery<TReturning extends undefined ? TRunResult : TReturning[], "sqlite">,
+> extends SQLiteDeleteBase<
+      SQLiteEffectDeleteHKT<TEffectHKT>,
+      TTable,
+      TRunResult,
+      TReturning,
+      TDynamic,
+      _TExcludedMethods
+    >,
+    RunnableQuery<TReturning extends undefined ? TRunResult : TReturning[], "sqlite">,
     SQLWrapper,
     Effect.Effect<
       TReturning extends undefined ? TRunResult : TReturning[],
@@ -122,9 +82,9 @@ export interface SQLiteEffectDeleteBase<
       TEffectHKT["context"]
     > {
   readonly _: {
-    dialect: "sqlite"
+    readonly dialect: "sqlite"
+    readonly hkt: SQLiteEffectDeleteHKT<TEffectHKT>
     readonly table: TTable
-    readonly resultType: "async"
     readonly runResult: TRunResult
     readonly returning: TReturning
     readonly dynamic: TDynamic
@@ -142,82 +102,30 @@ export class SQLiteEffectDeleteBase<
     _TExcludedMethods extends string = never,
     out TEffectHKT extends QueryEffectHKTBase = QueryEffectHKTBase,
   >
+  extends SQLiteDeleteBase<
+    SQLiteEffectDeleteHKT<TEffectHKT>,
+    TTable,
+    TRunResult,
+    TReturning,
+    TDynamic,
+    _TExcludedMethods
+  >
   implements RunnableQuery<TReturning extends undefined ? TRunResult : TReturning[], "sqlite">, SQLWrapper
 {
-  static readonly [entityKind]: string = "SQLiteEffectDelete"
+  static override readonly [entityKind]: string = "SQLiteEffectDelete"
 
-  /** @internal */
-  config: SQLiteDeleteConfig
-
-  constructor(
-    private table: TTable,
-    private effectSession: SQLiteEffectSession<TEffectHKT, TRunResult>,
-    private effectDialect: SQLiteDialect,
-  ) {
-    this.config = { table }
-  }
-
-  where(where: SQL | undefined): SQLiteEffectDeleteWithout<this, TDynamic, "where"> {
-    this.config.where = where
-    return this as any
-  }
-
-  orderBy(
-    builder: (deleteTable: TTable) => ValueOrArray<SQLiteColumn | SQL | SQL.Aliased>,
-  ): SQLiteEffectDeleteWithout<this, TDynamic, "orderBy">
-  orderBy(...columns: (SQLiteColumn | SQL | SQL.Aliased)[]): SQLiteEffectDeleteWithout<this, TDynamic, "orderBy">
-  orderBy(
-    ...columns:
-      | [(deleteTable: TTable) => ValueOrArray<SQLiteColumn | SQL | SQL.Aliased>]
-      | (SQLiteColumn | SQL | SQL.Aliased)[]
-  ): SQLiteEffectDeleteWithout<this, TDynamic, "orderBy"> {
-    if (typeof columns[0] === "function") {
-      const orderBy = columns[0](
-        new Proxy(
-          getTableColumnsRuntime(this.config.table),
-          new SelectionProxyHandler({ sqlAliasedBehavior: "alias", sqlBehavior: "sql" }),
-        ) as any,
-      )
-
-      this.config.orderBy = Array.isArray(orderBy) ? orderBy : [orderBy]
-      return this as any
-    }
-
-    this.config.orderBy = columns as (SQLiteColumn | SQL | SQL.Aliased)[]
-    return this as any
-  }
-
-  limit(limit: number | Placeholder): SQLiteEffectDeleteWithout<this, TDynamic, "limit"> {
-    this.config.limit = limit
-    return this as any
-  }
-
-  returning(): SQLiteEffectDeleteReturningAll<this, TDynamic>
-  returning<TSelectedFields extends SelectedFieldsFlat>(
-    fields: TSelectedFields,
-  ): SQLiteEffectDeleteReturning<this, TDynamic, TSelectedFields>
-  returning(
-    fields: SelectedFieldsFlat = getTableColumnsRuntime(this.table),
-  ): SQLiteEffectDeleteReturning<this, TDynamic, any> | SQLiteEffectDeleteReturningAll<this, TDynamic> {
-    this.config.returning = orderSelectedFields<SQLiteColumn>(fields)
-    return this as any
-  }
-
-  /** @internal */
-  getSQL(): SQL {
-    return this.effectDialect.buildDeleteQuery(this.config)
-  }
-
-  toSQL(): Query {
-    return this.effectDialect.sqlToQuery(this.getSQL())
+  private get effectConfig() {
+    return (this as unknown as { config: SQLiteDeleteConfig }).config
   }
 
   /** @internal */
   _prepare(): SQLiteEffectDeletePrepare<this, TEffectHKT> {
-    return this.effectSession.prepareQuery(
-      this.effectDialect.sqlToQuery(this.getSQL()),
-      this.config.returning,
-      this.config.returning ? "all" : "run",
+    const session = this.session as unknown as SQLiteEffectSession<TEffectHKT, TRunResult>
+    const returning = this.effectConfig.returning
+    return session.prepareQuery(
+      this.dialect.sqlToQuery(this.getSQL()),
+      returning ? this.dialect.mapperGenerators.rows(returning, undefined) : undefined,
+      returning ? "all" : "run",
     ) as SQLiteEffectDeletePrepare<this, TEffectHKT>
   }
 
@@ -225,28 +133,28 @@ export class SQLiteEffectDeleteBase<
     return this._prepare()
   }
 
-  run: ReturnType<this["prepare"]>["run"] = (placeholderValues) => {
+  run(placeholderValues?: Record<string, unknown>): ReturnType<SQLiteEffectDeletePrepare<this, TEffectHKT>["run"]> {
     return this._prepare().run(placeholderValues)
   }
 
-  all: ReturnType<this["prepare"]>["all"] = (placeholderValues) => {
+  all(placeholderValues?: Record<string, unknown>): ReturnType<SQLiteEffectDeletePrepare<this, TEffectHKT>["all"]> {
     return this._prepare().all(placeholderValues)
   }
 
-  get: ReturnType<this["prepare"]>["get"] = (placeholderValues) => {
+  get(placeholderValues?: Record<string, unknown>): ReturnType<SQLiteEffectDeletePrepare<this, TEffectHKT>["get"]> {
     return this._prepare().get(placeholderValues)
   }
 
-  values: ReturnType<this["prepare"]>["values"] = (placeholderValues) => {
+  values(
+    placeholderValues?: Record<string, unknown>,
+  ): ReturnType<SQLiteEffectDeletePrepare<this, TEffectHKT>["values"]> {
     return this._prepare().values(placeholderValues)
   }
 
-  execute: ReturnType<this["prepare"]>["execute"] = (placeholderValues) => {
+  execute(
+    placeholderValues?: Record<string, unknown>,
+  ): ReturnType<SQLiteEffectDeletePrepare<this, TEffectHKT>["execute"]> {
     return this._prepare().execute(placeholderValues)
-  }
-
-  $dynamic(): SQLiteEffectDeleteDynamic<this> {
-    return this as any
   }
 }
 

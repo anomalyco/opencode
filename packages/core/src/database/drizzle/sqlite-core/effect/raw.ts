@@ -1,48 +1,36 @@
 /* oxlint-disable */
-import type * as Effect from "effect/Effect"
-import { applyEffectWrapper, type QueryEffectHKTBase } from "drizzle-orm/effect-core/query-effect"
+import { applyEffectWrapper, type QueryEffectHKTBase, type QueryEffectKind } from "drizzle-orm/effect-core/query-effect"
 import { entityKind } from "drizzle-orm/entity"
 import type { RunnableQuery } from "drizzle-orm/runnable-query"
-import type { PreparedQuery } from "drizzle-orm/session"
 import type { Query, SQL, SQLWrapper } from "drizzle-orm/sql/sql"
-import type { SQLiteDialect } from "drizzle-orm/sqlite-core/dialect"
-
-type SQLiteEffectRawAction = "all" | "get" | "values" | "run"
+import { SQLiteRaw } from "drizzle-orm/sqlite-core/query-builders/raw"
+import type { PreparedQueryConfig, SQLitePreparedQuery } from "drizzle-orm/sqlite-core/session"
+import type { SQLiteEffectPreparedQuery } from "./session.js"
 
 export interface SQLiteEffectRaw<TResult, TEffectHKT extends QueryEffectHKTBase = QueryEffectHKTBase>
-  extends Effect.Effect<TResult, TEffectHKT["error"], TEffectHKT["context"]>,
+  extends SQLiteRaw<TResult>,
+    QueryEffectKind<TEffectHKT, TResult>,
     RunnableQuery<TResult, "sqlite">,
     SQLWrapper {}
 
 export class SQLiteEffectRaw<TResult, TEffectHKT extends QueryEffectHKTBase = QueryEffectHKTBase>
-  implements RunnableQuery<TResult, "sqlite">, SQLWrapper, PreparedQuery
+  extends SQLiteRaw<TResult>
+  implements RunnableQuery<TResult, "sqlite">, SQLWrapper
 {
-  static readonly [entityKind]: string = "SQLiteEffectRaw"
-
-  declare readonly _: {
-    readonly dialect: "sqlite"
-    readonly result: TResult
-  }
+  static override readonly [entityKind]: string = "SQLiteEffectRaw"
 
   constructor(
-    public execute: () => Effect.Effect<TResult, TEffectHKT["error"], TEffectHKT["context"]>,
-    /** @internal */
-    public getSQL: () => SQL,
-    private action: SQLiteEffectRawAction,
-    private dialect: SQLiteDialect,
-    private mapBatchResult: (result: unknown) => unknown,
-  ) {}
-
-  getQuery(): Query & { method: SQLiteEffectRawAction } {
-    return { ...this.dialect.sqlToQuery(this.getSQL()), method: this.action }
+    prepared: SQLiteEffectPreparedQuery<PreparedQueryConfig & { execute: TResult }, TEffectHKT>,
+    sql: SQL,
+    query: Query,
+  ) {
+    super(prepared as unknown as SQLitePreparedQuery, sql, query)
   }
 
-  mapResult(result: unknown, isFromBatch?: boolean) {
-    return isFromBatch ? this.mapBatchResult(result) : result
-  }
-
-  _prepare(): PreparedQuery {
-    return this
+  execute(placeholderValues?: Record<string, unknown>): QueryEffectKind<TEffectHKT, TResult> {
+    return (
+      this.prepared as unknown as SQLiteEffectPreparedQuery<PreparedQueryConfig & { execute: TResult }, TEffectHKT>
+    ).execute(placeholderValues)
   }
 }
 

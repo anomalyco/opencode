@@ -1,95 +1,38 @@
 /* oxlint-disable */
-import type * as Effect from "effect/Effect"
+import type { Effect } from "effect"
 import { applyEffectWrapper, type QueryEffectHKTBase } from "drizzle-orm/effect-core/query-effect"
-import { entityKind, is } from "drizzle-orm/entity"
-import type { SelectResultFields } from "drizzle-orm/query-builders/select.types"
-import type { TypedQueryBuilder } from "drizzle-orm/query-builders/query-builder"
+import { entityKind } from "drizzle-orm/entity"
 import type { RunnableQuery } from "drizzle-orm/runnable-query"
-import type { Query, SQLWrapper } from "drizzle-orm/sql/sql"
-import { SQL, sql } from "drizzle-orm/sql/sql"
-import type { SQLiteDialect } from "drizzle-orm/sqlite-core/dialect"
-import type { IndexColumn } from "drizzle-orm/sqlite-core/indexes"
-import type {
-  SQLiteInsertConfig,
-  SQLiteInsertSelection,
-  SQLiteInsertValue,
+import type { SQLWrapper } from "drizzle-orm/sql/sql"
+import {
+  SQLiteInsertBase,
+  type SQLiteInsertBuilder,
+  type SQLiteInsertConfig,
+  type SQLiteInsertHKTBase,
 } from "drizzle-orm/sqlite-core/query-builders/insert"
-import type { SelectedFieldsFlat } from "drizzle-orm/sqlite-core/query-builders/select.types"
 import type { PreparedQueryConfig } from "drizzle-orm/sqlite-core/session"
-import { SQLiteTable } from "drizzle-orm/sqlite-core/table"
-import { type DrizzleTypeError, haveSameKeys } from "drizzle-orm/utils"
-import type { SQLiteColumn } from "drizzle-orm/sqlite-core/columns/common"
-import { QueryBuilder } from "drizzle-orm/sqlite-core/query-builders/query-builder"
-import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core/query-builders/update"
-import { getTableColumnsRuntime, mapUpdateSet, orderSelectedFields } from "../../internal/drizzle-utils.js"
+import type { SQLiteTable } from "drizzle-orm/sqlite-core/table"
+import type { Assume, DrizzleTypeError } from "drizzle-orm/utils"
 import type { SQLiteEffectPreparedQuery, SQLiteEffectSession } from "./session.js"
 
-export type SQLiteEffectInsertWithout<
-  T extends AnySQLiteEffectInsert,
-  TDynamic extends boolean,
-  K extends keyof T & string,
-> = TDynamic extends true
-  ? T
-  : Omit<
-      SQLiteEffectInsertBase<
-        T["_"]["table"],
-        T["_"]["runResult"],
-        T["_"]["returning"],
-        TDynamic,
-        T["_"]["excludedMethods"] | K,
-        T["_"]["effectHKT"]
-      >,
-      T["_"]["excludedMethods"] | K
-    >
-
-export type SQLiteEffectInsertReturning<
-  T extends AnySQLiteEffectInsert,
-  TDynamic extends boolean,
-  TSelectedFields extends SelectedFieldsFlat,
-> = SQLiteEffectInsertWithout<
-  SQLiteEffectInsertBase<
-    T["_"]["table"],
-    T["_"]["runResult"],
-    SelectResultFields<TSelectedFields>,
-    TDynamic,
-    T["_"]["excludedMethods"],
-    T["_"]["effectHKT"]
-  >,
-  TDynamic,
-  "returning"
->
-
-export type SQLiteEffectInsertReturningAll<
-  T extends AnySQLiteEffectInsert,
-  TDynamic extends boolean,
-> = SQLiteEffectInsertWithout<
-  SQLiteEffectInsertBase<
-    T["_"]["table"],
-    T["_"]["runResult"],
-    T["_"]["table"]["$inferSelect"],
-    TDynamic,
-    T["_"]["excludedMethods"],
-    T["_"]["effectHKT"]
-  >,
-  TDynamic,
-  "returning"
->
-
-export type SQLiteEffectInsertDynamic<T extends AnySQLiteEffectInsert> = SQLiteEffectInsert<
-  T["_"]["table"],
-  T["_"]["runResult"],
-  T["_"]["returning"],
-  T["_"]["effectHKT"]
->
-
-export type SQLiteEffectInsertOnConflictDoUpdateConfig<T extends AnySQLiteEffectInsert> = {
-  target: IndexColumn | IndexColumn[]
-  /** @deprecated - use either `targetWhere` or `setWhere` */
-  where?: SQL
-  targetWhere?: SQL
-  setWhere?: SQL
-  set: SQLiteUpdateSetSource<T["_"]["table"]>
+export interface SQLiteEffectInsertHKT<TEffectHKT extends QueryEffectHKTBase = QueryEffectHKTBase>
+  extends SQLiteInsertHKTBase {
+  _type: SQLiteEffectInsertBase<
+    Assume<this["table"], SQLiteTable>,
+    this["runResult"],
+    this["returning"],
+    this["dynamic"],
+    this["excludedMethods"],
+    TEffectHKT
+  >
 }
+
+export type SQLiteEffectInsertBuilder<
+  TTable extends SQLiteTable,
+  TRunResult,
+  TEffectHKT extends QueryEffectHKTBase = QueryEffectHKTBase,
+  TColumnList extends string[] | "all" = "all",
+> = SQLiteInsertBuilder<TTable, TRunResult, TColumnList, SQLiteEffectInsertHKT<TEffectHKT>>
 
 export type SQLiteEffectInsertExecute<T extends AnySQLiteEffectInsert> = T["_"]["returning"] extends undefined
   ? T["_"]["runResult"]
@@ -109,7 +52,7 @@ export type SQLiteEffectInsertPrepare<
       : T["_"]["returning"]
     values: T["_"]["returning"] extends undefined
       ? DrizzleTypeError<".values() cannot be used without .returning()">
-      : any[][]
+      : unknown[][]
     execute: SQLiteEffectInsertExecute<T>
   },
   TEffectHKT
@@ -124,63 +67,6 @@ export type SQLiteEffectInsert<
 
 export type AnySQLiteEffectInsert = SQLiteEffectInsertBase<any, any, any, any, any, any>
 
-export class SQLiteEffectInsertBuilder<
-  in out TTable extends SQLiteTable,
-  out TRunResult,
-  out TEffectHKT extends QueryEffectHKTBase = QueryEffectHKTBase,
-> {
-  static readonly [entityKind]: string = "SQLiteEffectInsertBuilder"
-
-  constructor(
-    protected table: TTable,
-    protected session: SQLiteEffectSession<TEffectHKT, TRunResult>,
-    protected dialect: SQLiteDialect,
-  ) {}
-
-  values(
-    value: SQLiteInsertValue<TTable>,
-  ): SQLiteEffectInsertBase<TTable, TRunResult, undefined, false, never, TEffectHKT>
-  values(
-    values: SQLiteInsertValue<TTable>[],
-  ): SQLiteEffectInsertBase<TTable, TRunResult, undefined, false, never, TEffectHKT>
-  values(
-    values: SQLiteInsertValue<TTable> | SQLiteInsertValue<TTable>[],
-  ): SQLiteEffectInsertBase<TTable, TRunResult, undefined, false, never, TEffectHKT> {
-    values = Array.isArray(values) ? values : [values]
-    if (values.length === 0) {
-      throw new Error("values() must be called with at least one value")
-    }
-    return new SQLiteEffectInsertBase(this.table, values, this.session, this.dialect)
-  }
-
-  select(
-    selectQuery: (qb: QueryBuilder) => TypedQueryBuilder<SQLiteInsertSelection<TTable>>,
-  ): SQLiteEffectInsertBase<TTable, TRunResult, undefined, false, never, TEffectHKT>
-  select(
-    selectQuery: (qb: QueryBuilder) => SQL,
-  ): SQLiteEffectInsertBase<TTable, TRunResult, undefined, false, never, TEffectHKT>
-  select(selectQuery: SQL): SQLiteEffectInsertBase<TTable, TRunResult, undefined, false, never, TEffectHKT>
-  select(
-    selectQuery: TypedQueryBuilder<SQLiteInsertSelection<TTable>>,
-  ): SQLiteEffectInsertBase<TTable, TRunResult, undefined, false, never, TEffectHKT>
-  select(
-    selectQuery:
-      | SQL
-      | TypedQueryBuilder<SQLiteInsertSelection<TTable>>
-      | ((qb: QueryBuilder) => TypedQueryBuilder<SQLiteInsertSelection<TTable>> | SQL),
-  ): SQLiteEffectInsertBase<TTable, TRunResult, undefined, false, never, TEffectHKT> {
-    const select = typeof selectQuery === "function" ? selectQuery(new QueryBuilder()) : selectQuery
-
-    if (!is(select, SQL) && !haveSameKeys(getTableColumnsRuntime(this.table), select._.selectedFields)) {
-      throw new Error(
-        "Insert select error: selected fields are not the same or are in a different order compared to the table definition",
-      )
-    }
-
-    return new SQLiteEffectInsertBase(this.table, select, this.session, this.dialect, true)
-  }
-}
-
 export interface SQLiteEffectInsertBase<
   in out TTable extends SQLiteTable,
   out TRunResult,
@@ -188,7 +74,15 @@ export interface SQLiteEffectInsertBase<
   out TDynamic extends boolean = false,
   _TExcludedMethods extends string = never,
   out TEffectHKT extends QueryEffectHKTBase = QueryEffectHKTBase,
-> extends SQLWrapper,
+> extends SQLiteInsertBase<
+      SQLiteEffectInsertHKT<TEffectHKT>,
+      TTable,
+      TRunResult,
+      TReturning,
+      TDynamic,
+      _TExcludedMethods
+    >,
+    SQLWrapper,
     RunnableQuery<TReturning extends undefined ? TRunResult : TReturning[], "sqlite">,
     Effect.Effect<
       TReturning extends undefined ? TRunResult : TReturning[],
@@ -197,8 +91,8 @@ export interface SQLiteEffectInsertBase<
     > {
   readonly _: {
     readonly dialect: "sqlite"
+    readonly hkt: SQLiteEffectInsertHKT<TEffectHKT>
     readonly table: TTable
-    readonly resultType: "async"
     readonly runResult: TRunResult
     readonly returning: TReturning
     readonly dynamic: TDynamic
@@ -216,86 +110,30 @@ export class SQLiteEffectInsertBase<
     _TExcludedMethods extends string = never,
     out TEffectHKT extends QueryEffectHKTBase = QueryEffectHKTBase,
   >
+  extends SQLiteInsertBase<
+    SQLiteEffectInsertHKT<TEffectHKT>,
+    TTable,
+    TRunResult,
+    TReturning,
+    TDynamic,
+    _TExcludedMethods
+  >
   implements RunnableQuery<TReturning extends undefined ? TRunResult : TReturning[], "sqlite">, SQLWrapper
 {
-  static readonly [entityKind]: string = "SQLiteEffectInsert"
+  static override readonly [entityKind]: string = "SQLiteEffectInsert"
 
-  /** @internal */
-  config: SQLiteInsertConfig<TTable>
-
-  constructor(
-    table: TTable,
-    values: SQLiteInsertConfig["values"],
-    private effectSession: SQLiteEffectSession<TEffectHKT, TRunResult>,
-    private effectDialect: SQLiteDialect,
-    select?: boolean,
-  ) {
-    this.config = { table, values: values as any, select }
-  }
-
-  returning(): SQLiteEffectInsertReturningAll<this, TDynamic>
-  returning<TSelectedFields extends SelectedFieldsFlat>(
-    fields: TSelectedFields,
-  ): SQLiteEffectInsertReturning<this, TDynamic, TSelectedFields>
-  returning(
-    fields: SelectedFieldsFlat = getTableColumnsRuntime(this.config.table),
-  ): SQLiteEffectInsertWithout<AnySQLiteEffectInsert, TDynamic, "returning"> {
-    this.config.returning = orderSelectedFields<SQLiteColumn>(fields)
-    return this as any
-  }
-
-  onConflictDoNothing(config: { target?: IndexColumn | IndexColumn[]; where?: SQL } = {}): this {
-    if (!this.config.onConflict) this.config.onConflict = []
-
-    if (config.target === undefined) {
-      this.config.onConflict.push(sql` on conflict do nothing`)
-      return this
-    }
-
-    const targetSql = Array.isArray(config.target) ? sql`${config.target}` : sql`${[config.target]}`
-    const whereSql = config.where ? sql` where ${config.where}` : sql``
-    this.config.onConflict.push(sql` on conflict ${targetSql} do nothing${whereSql}`)
-    return this
-  }
-
-  onConflictDoUpdate(config: SQLiteEffectInsertOnConflictDoUpdateConfig<this>): this {
-    if (config.where && (config.targetWhere || config.setWhere)) {
-      throw new Error(
-        'You cannot use both "where" and "targetWhere"/"setWhere" at the same time - "where" is deprecated, use "targetWhere" or "setWhere" instead.',
-      )
-    }
-
-    if (!this.config.onConflict) this.config.onConflict = []
-
-    const whereSql = config.where ? sql` where ${config.where}` : undefined
-    const targetWhereSql = config.targetWhere ? sql` where ${config.targetWhere}` : undefined
-    const setWhereSql = config.setWhere ? sql` where ${config.setWhere}` : undefined
-    const targetSql = Array.isArray(config.target) ? sql`${config.target}` : sql`${[config.target]}`
-    const setSql = this.effectDialect.buildUpdateSet(
-      this.config.table,
-      mapUpdateSet(this.config.table, config.set as SQLiteUpdateSetSource<TTable>),
-    )
-    this.config.onConflict.push(
-      sql` on conflict ${targetSql}${targetWhereSql} do update set ${setSql}${whereSql}${setWhereSql}`,
-    )
-    return this
-  }
-
-  /** @internal */
-  getSQL(): SQL {
-    return this.effectDialect.buildInsertQuery(this.config)
-  }
-
-  toSQL(): Query {
-    return this.effectDialect.sqlToQuery(this.getSQL())
+  private get effectConfig() {
+    return (this as unknown as { config: SQLiteInsertConfig<TTable> }).config
   }
 
   /** @internal */
   _prepare(): SQLiteEffectInsertPrepare<this, TEffectHKT> {
-    return this.effectSession.prepareQuery(
-      this.effectDialect.sqlToQuery(this.getSQL()),
-      this.config.returning,
-      this.config.returning ? "all" : "run",
+    const session = this.session as unknown as SQLiteEffectSession<TEffectHKT, TRunResult>
+    const returning = this.effectConfig.returning
+    return session.prepareQuery(
+      this.dialect.sqlToQuery(this.getSQL()),
+      returning ? this.dialect.mapperGenerators.rows(returning, undefined) : undefined,
+      returning ? "all" : "run",
     ) as SQLiteEffectInsertPrepare<this, TEffectHKT>
   }
 
@@ -303,28 +141,28 @@ export class SQLiteEffectInsertBase<
     return this._prepare()
   }
 
-  run: ReturnType<this["prepare"]>["run"] = (placeholderValues) => {
+  run(placeholderValues?: Record<string, unknown>): ReturnType<SQLiteEffectInsertPrepare<this, TEffectHKT>["run"]> {
     return this._prepare().run(placeholderValues)
   }
 
-  all: ReturnType<this["prepare"]>["all"] = (placeholderValues) => {
+  all(placeholderValues?: Record<string, unknown>): ReturnType<SQLiteEffectInsertPrepare<this, TEffectHKT>["all"]> {
     return this._prepare().all(placeholderValues)
   }
 
-  get: ReturnType<this["prepare"]>["get"] = (placeholderValues) => {
+  get(placeholderValues?: Record<string, unknown>): ReturnType<SQLiteEffectInsertPrepare<this, TEffectHKT>["get"]> {
     return this._prepare().get(placeholderValues)
   }
 
-  values: ReturnType<this["prepare"]>["values"] = (placeholderValues) => {
+  values(
+    placeholderValues?: Record<string, unknown>,
+  ): ReturnType<SQLiteEffectInsertPrepare<this, TEffectHKT>["values"]> {
     return this._prepare().values(placeholderValues)
   }
 
-  execute: ReturnType<this["prepare"]>["execute"] = (placeholderValues) => {
+  execute(
+    placeholderValues?: Record<string, unknown>,
+  ): ReturnType<SQLiteEffectInsertPrepare<this, TEffectHKT>["execute"]> {
     return this._prepare().execute(placeholderValues)
-  }
-
-  $dynamic(): SQLiteEffectInsertDynamic<this> {
-    return this as any
   }
 }
 

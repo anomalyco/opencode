@@ -1,5 +1,6 @@
 /* oxlint-disable */
-import type * as Effect from "effect/Effect"
+import type { Effect } from "effect"
+import { Column, getColumnTable } from "drizzle-orm/column"
 import { applyEffectWrapper, type QueryEffectHKTBase } from "drizzle-orm/effect-core/query-effect"
 import { entityKind, is } from "drizzle-orm/entity"
 import type {
@@ -12,21 +13,54 @@ import type {
 } from "drizzle-orm/query-builders/select.types"
 import { SQL } from "drizzle-orm/sql/sql"
 import type { ColumnsSelection, SQLWrapper } from "drizzle-orm/sql/sql"
-import type { SQLiteColumn } from "drizzle-orm/sqlite-core/columns"
 import type { SQLiteDialect } from "drizzle-orm/sqlite-core/dialect"
 import { SQLiteSelectBase } from "drizzle-orm/sqlite-core/query-builders/select"
 import type {
   CreateSQLiteSelectFromBuilderMode,
   SelectedFields,
+  SelectedFieldsOrdered,
   SQLiteSelectConfig,
   SQLiteSelectHKTBase,
 } from "drizzle-orm/sqlite-core/query-builders/select.types"
 import type { SQLiteTable } from "drizzle-orm/sqlite-core/table"
 import { SQLiteViewBase } from "drizzle-orm/sqlite-core/view-base"
 import { Subquery } from "drizzle-orm/subquery"
-import { type Assume, getTableColumns } from "drizzle-orm/utils"
-import { getViewSelectedFieldsRuntime, orderSelectedFields } from "../../internal/drizzle-utils.js"
+import { getTableName } from "drizzle-orm/table"
+import { type Assume, getTableColumns, getViewSelectedFields } from "drizzle-orm/utils"
 import type { SQLiteEffectPreparedQuery, SQLiteEffectSession } from "./session.js"
+
+function resolveNullableObjectPaths(
+  columns: SelectedFieldsOrdered,
+  joinsNotNullableMap: Record<string, boolean> | undefined,
+): string[] | undefined {
+  if (!joinsNotNullableMap) return undefined
+  const tableOf = new Map<string, string | false>()
+  const seen = new Set<string>()
+  const order: string[] = []
+  for (const column of columns) {
+    if (column.path.length < 2) continue
+    const key = column.path[0]
+    if (!key) continue
+    if (!seen.has(key)) {
+      seen.add(key)
+      order.push(key)
+    }
+    if (!is(column.field, Column)) continue
+    const tableName = getTableName(getColumnTable(column.field))
+    const current = tableOf.get(key)
+    if (current === undefined) {
+      tableOf.set(key, tableName)
+      continue
+    }
+    if (current !== false && current !== tableName) {
+      tableOf.set(key, false)
+    }
+  }
+  return order.filter((key) => {
+    const table = tableOf.get(key)
+    return typeof table === "string" && !joinsNotNullableMap[table]
+  })
+}
 
 export type SQLiteEffectSelectPrepare<
   T extends AnySQLiteEffectSelect,
@@ -37,7 +71,7 @@ export type SQLiteEffectSelectPrepare<
     run: T["_"]["runResult"]
     all: T["_"]["result"]
     get: T["_"]["result"][number] | undefined
-    values: any[][]
+    values: unknown[][]
     execute: T["_"]["result"]
   },
   TEffectHKT
@@ -101,23 +135,20 @@ export class SQLiteEffectSelectBuilder<
       > {
     const isPartialSelect = !!this.fields
 
-    let fields: SelectedFields
-    if (this.fields) {
-      fields = this.fields
-    } else if (is(source, Subquery)) {
-      fields = Object.fromEntries(
-        Object.keys(source._.selectedFields).map((key) => [
-          key,
-          source[key as unknown as keyof typeof source] as unknown as SelectedFields[string],
-        ]),
-      )
-    } else if (is(source, SQLiteViewBase)) {
-      fields = getViewSelectedFieldsRuntime(source).selectedFields as SelectedFields
-    } else if (is(source, SQL)) {
-      fields = {}
-    } else {
-      fields = getTableColumns<SQLiteTable>(source)
-    }
+    const fields: SelectedFields = this.fields
+      ? this.fields
+      : is(source, Subquery)
+        ? Object.fromEntries(
+            Object.keys(source._.selectedFields).map((key) => [
+              key,
+              source[key as unknown as keyof typeof source] as unknown as SelectedFields[string],
+            ]),
+          )
+        : is(source, SQLiteViewBase)
+          ? (getViewSelectedFields(source) as SelectedFields)
+          : is(source, SQL)
+            ? {}
+            : getTableColumns<SQLiteTable>(source)
 
     return new SQLiteEffectSelectBase({
       table: source,
@@ -209,46 +240,46 @@ export class SQLiteEffectSelectBase<
   }
 
   /** @internal */
-  override getSQL(): SQL {
-    return this.dialect.buildSelectQuery(this.effectConfig)
-  }
-
-  /** @internal */
   _prepare(): SQLiteEffectSelectPrepare<this, TEffectHKT> {
     if (!this.session) {
       throw new Error("Cannot execute a query on a query builder. Please use a database instance instead.")
     }
     const session = this.session as unknown as SQLiteEffectSession<TEffectHKT, TRunResult>
-    const query = session.prepareQuery(
-      this.dialect.sqlToQuery(this.getSQL()),
-      orderSelectedFields<SQLiteColumn>(this.effectConfig.fields),
-      "all",
+    // Call getSQL() before reading fieldsFlat — SQLiteSelectBase.getSQL() populates it.
+    const query = this.dialect.sqlToQuery(this.getSQL())
+    const fieldsList = this.effectConfig.fieldsFlat!
+    const mapper = this.dialect.mapperGenerators.rows(
+      fieldsList,
+      resolveNullableObjectPaths(fieldsList, this.joinsNotNullableMap),
     )
-    query.joinsNotNullableMap = this.joinsNotNullableMap
-    return query as ReturnType<this["prepare"]>
+    return session.prepareQuery(query, mapper, "all") as ReturnType<this["prepare"]>
   }
 
   prepare(): SQLiteEffectSelectPrepare<this, TEffectHKT> {
     return this._prepare()
   }
 
-  run: ReturnType<this["prepare"]>["run"] = (placeholderValues) => {
+  run(placeholderValues?: Record<string, unknown>): ReturnType<SQLiteEffectSelectPrepare<this, TEffectHKT>["run"]> {
     return this._prepare().run(placeholderValues)
   }
 
-  all: ReturnType<this["prepare"]>["all"] = (placeholderValues) => {
+  all(placeholderValues?: Record<string, unknown>): ReturnType<SQLiteEffectSelectPrepare<this, TEffectHKT>["all"]> {
     return this._prepare().all(placeholderValues)
   }
 
-  get: ReturnType<this["prepare"]>["get"] = (placeholderValues) => {
+  get(placeholderValues?: Record<string, unknown>): ReturnType<SQLiteEffectSelectPrepare<this, TEffectHKT>["get"]> {
     return this._prepare().get(placeholderValues)
   }
 
-  values: ReturnType<this["prepare"]>["values"] = (placeholderValues) => {
+  values(
+    placeholderValues?: Record<string, unknown>,
+  ): ReturnType<SQLiteEffectSelectPrepare<this, TEffectHKT>["values"]> {
     return this._prepare().values(placeholderValues)
   }
 
-  execute: ReturnType<this["prepare"]>["execute"] = (placeholderValues) => {
+  execute(
+    placeholderValues?: Record<string, unknown>,
+  ): ReturnType<SQLiteEffectSelectPrepare<this, TEffectHKT>["execute"]> {
     return this._prepare().execute(placeholderValues)
   }
 }
