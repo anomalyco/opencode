@@ -1,17 +1,19 @@
+import { Database } from "@opencode/core/database/database"
 import { Instance } from "@opencode/core/instance/service"
 import { Session } from "@opencode/core/session"
+import type { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionStats } from "@opencode/core/session/stats"
 import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { Form } from "@opencode/core/form"
-import { DateTime, Effect, Stream } from "effect"
+import { DateTime, Effect, Schema, Stream } from "effect"
 import { HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { SessionMediaMessageResponse } from "@opencode/protocol/groups/message"
-import { SessionMediaInboxResponse } from "@opencode/protocol/groups/session"
 import { Api } from "../api"
 import { wantsMediaRefs } from "../media-uri"
+import { type RawMessageRow, serializeMessageRows, sessionExists } from "./message"
 import {
   ConflictError,
   CommandExecutionError,
@@ -30,6 +32,45 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { locationErrors } from "../location"
 import { failedMessageDecode, failedSnapshot, missingMessage, missingSession, skillLoadFailed } from "./session-error"
 
+const encodeMediaMessage = HttpServerResponse.schemaJson(SessionMediaMessageResponse)
+const encodeLogFailureCause = Schema.encodeUnknownEffect(
+  Schema.fromJsonString(Schema.toCodecJson(Schema.Cause(Schema.Never, Schema.Defect()))),
+)
+
+interface RawOwnedMessageRow extends RawMessageRow {
+  readonly session_id: Session.ID
+}
+
+function encodePublicSessionInfo(info: Session.Info) {
+  return {
+    ...info,
+    location: { directory: info.location.directory },
+    time: {
+      created: DateTime.toEpochMillis(info.time.created),
+      updated: DateTime.toEpochMillis(info.time.updated),
+      busy: info.time.busy === undefined ? undefined : DateTime.toEpochMillis(info.time.busy),
+      idle: info.time.idle === undefined ? undefined : DateTime.toEpochMillis(info.time.idle),
+      viewed: info.time.viewed === undefined ? undefined : DateTime.toEpochMillis(info.time.viewed),
+      archived: info.time.archived === undefined ? undefined : DateTime.toEpochMillis(info.time.archived),
+    },
+  }
+}
+
+function encodePublicInboxItem(item: SessionInbox.Info | SessionInbox.MediaInfo) {
+  const time = { created: DateTime.toEpochMillis(item.time.created) }
+  if (item.type === "move") {
+    return {
+      ...item,
+      time,
+      payload: {
+        ...item.payload,
+        location: { directory: item.payload.location.directory },
+      },
+    }
+  }
+  return { ...item, time }
+}
+
 function missingForm(id: Form.ID) {
   return new FormNotFoundError({ id, message: `Form not found: ${id}` })
 }
@@ -37,9 +78,11 @@ function missingForm(id: Form.ID) {
 export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handlers) =>
   Effect.gen(function* () {
     const session = yield* Session.Service
+    const database = yield* Database.Service
     const transfer = yield* SessionTransfer.Service
     const instructions = yield* InstructionEntry.Service
     const instances = yield* Instance.Service
+    const client = database.db.$client
     const requireSession = (sessionID: Session.ID) =>
       session.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
     const requireOwnedForm = Effect.fnUntraced(function* (sessionID: Form.Info["sessionID"], formID: Form.ID) {
@@ -72,7 +115,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.list",
         Effect.fnUntraced(function* (ctx) {
-          return yield* session
+          const result = yield* session
             .list(ctx.query)
             .pipe(
               Effect.catchTag(
@@ -80,6 +123,13 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 (error) => new InvalidCursorError({ message: error.message }),
               ),
             )
+          return HttpServerResponse.jsonUnsafe({
+            data: result.data.map(encodePublicSessionInfo),
+            cursor: {
+              previous: result.cursor.previous ?? null,
+              next: result.cursor.next ?? null,
+            },
+          })
         }),
       )
       .handle(
@@ -180,11 +230,10 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.get",
         Effect.fnUntraced(function* (ctx) {
-          return {
-            data: yield* session
-              .get(ctx.params.sessionID)
-              .pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
-          }
+          const info = yield* session
+            .get(ctx.params.sessionID)
+            .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+          return HttpServerResponse.jsonUnsafe({ data: encodePublicSessionInfo(info) })
         }),
       )
       .handle(
@@ -548,17 +597,14 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.inbox.list",
         Effect.fnUntraced(function* (ctx) {
-          if (wantsMediaRefs(ctx.request))
-            return yield* HttpServerResponse.schemaJson(SessionMediaInboxResponse)({
-              data: yield* session
+          const items = wantsMediaRefs(ctx.request)
+            ? yield* session
                 .inboxWithRefs(ctx.params.sessionID)
-                .pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
-            }).pipe(Effect.orDie)
-          return {
-            data: yield* session
-              .inbox(ctx.params.sessionID)
-              .pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
-          }
+                .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+            : yield* session
+                .inbox(ctx.params.sessionID)
+                .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+          return HttpServerResponse.jsonUnsafe({ data: items.map(encodePublicInboxItem) })
         }),
       )
       .handle(
@@ -624,9 +670,25 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         "session.log",
         Effect.fnUntraced(function* (ctx) {
           yield* session.get(ctx.params.sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
-          return session
+          const stream = session
             .log({ sessionID: ctx.params.sessionID, after: ctx.query.after, follow: ctx.query.follow })
-            .pipe(Stream.orDie)
+            .pipe(
+              Stream.orDie,
+              Stream.map((item) => `data: ${JSON.stringify(item)}\n\n`),
+              Stream.catchCause((cause) =>
+                Stream.fromEffect(
+                  encodeLogFailureCause(cause).pipe(
+                    Effect.orDie,
+                    Effect.map((data) => `event: effect/http-api/stream/failure\ndata: ${data}\n\n`),
+                  ),
+                ),
+              ),
+              Stream.encodeText,
+            )
+          return HttpServerResponse.stream(stream, {
+            status: 200,
+            contentType: "text/event-stream",
+          })
         }),
       )
       .handle(
@@ -646,14 +708,38 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.message",
         Effect.fnUntraced(function* (ctx) {
-          yield* session.get(ctx.params.sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
-          if (wantsMediaRefs(ctx.request)) {
+          const rows = yield* client
+            .unsafe<RawOwnedMessageRow>(
+              "select id, session_id, type, data from session_message where id = ? limit 1",
+              [ctx.params.messageID],
+            )
+            .withoutTransform.pipe(Effect.withTracerEnabled(false), Effect.orDie)
+          const row = rows[0]
+          if (row === undefined || row.session_id !== ctx.params.sessionID) {
+            if (!(yield* sessionExists(client, ctx.params.sessionID)))
+              return yield* missingSession(new Session.NotFoundError({ sessionID: ctx.params.sessionID }))
+            return yield* new MessageNotFoundError({
+              sessionID: ctx.params.sessionID,
+              messageID: ctx.params.messageID,
+              message: `Message not found: ${ctx.params.messageID}`,
+            })
+          }
+          const mediaRefs = wantsMediaRefs(ctx.request)
+          const serialized = yield* serializeMessageRows(
+            client,
+            instances,
+            session,
+            ctx.params.sessionID,
+            [row],
+            mediaRefs,
+          ).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+          if (serialized !== undefined)
+            return HttpServerResponse.text(`{"data":${serialized[0]!}}`, { contentType: "application/json" })
+          if (mediaRefs) {
             const message = yield* session.messageWithRefs(ctx.params)
-            if (message)
-              return yield* HttpServerResponse.schemaJson(SessionMediaMessageResponse)({ data: message }).pipe(
-                Effect.orDie,
-              )
-          } else {
+            if (message) return yield* encodeMediaMessage({ data: message }).pipe(Effect.orDie)
+          }
+          if (!mediaRefs) {
             const message = yield* session.message(ctx.params)
             if (message) return { data: message }
           }
