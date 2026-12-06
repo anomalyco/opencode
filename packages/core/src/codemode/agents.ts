@@ -214,7 +214,7 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/CodeModeAgents") {}
 
-export const layer = Layer.effect(
+const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const current = yield* Ref.make<Implementation | undefined>(undefined)

@@ -96,7 +96,7 @@ const ask = (permission: Permission.Interface, url: string, request: Parameters<
       ),
     )
 
-export const MAX_REDIRECTS = 20
+const MAX_REDIRECTS = 20
 const redirectStatuses = new Set([301, 302, 303, 307, 308])
 
 // No timeout: the request runs in this process and ends with the execute call.
