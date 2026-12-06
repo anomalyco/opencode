@@ -18,7 +18,7 @@ import {
   UserMessage,
   TextPart,
 } from "@opencode/ai/effect"
-import { Api, ProviderShared, type StreamOptions } from "@opencode/ai/internal"
+import { ProviderShared, type StreamOptions } from "@opencode/ai/internal"
 import type {
   SessionCompaction,
   SessionContext,
@@ -116,7 +116,7 @@ export const baseTranscript = (input: {
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
 }) => {
-  const metadataKey = Api.record(input.model.model.api).metadataKey ?? input.model.model.provider
+  const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
   return {
     metadataKey,
     system: [

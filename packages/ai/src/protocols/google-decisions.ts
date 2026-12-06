@@ -111,7 +111,7 @@ const mediaPart = (request: DecisionRequest, asset: Media.Asset, resolution: str
         reason: new UnsupportedOperationError({
           operation: "decision.media",
           provider: request.model.provider,
-          route: request.model.route.id,
+          route: request.model.api.name,
           message: `${NAME} takes images, audio, video and PDFs; got ${asset.mediaType}`,
         }),
       }),

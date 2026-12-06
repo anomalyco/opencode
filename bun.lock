@@ -221,7 +221,7 @@
       "dependencies": {
         "acorn": "8.15.0",
         "effect": "catalog:",
-        "psychoscript": "0.11.0",
+        "psychoscript": "0.14.2",
       },
       "devDependencies": {
         "@tsconfig/bun": "catalog:",
@@ -834,6 +834,7 @@
         "@tsconfig/bun": "catalog:",
         "@types/bun": "catalog:",
         "@typescript/native": "catalog:",
+        "fast-check": "catalog:",
       },
     },
     "packages/ui": {
@@ -3921,7 +3922,7 @@
 
     "proxy-from-env": ["proxy-from-env@1.1.0", "", {}, "sha512-D+zkORCbA9f1tdWRK0RaCR3GPv50cMxcrz4X8k5LTSUD1Dkw47mKJEZQNunItRTkWwgtaUSo1RVFRIG9ZXiFYg=="],
 
-    "psychoscript": ["psychoscript@0.11.0", "", { "dependencies": { "acorn": "8.16.0" }, "peerDependencies": { "effect": "^4.1.0" }, "optionalPeers": ["effect"] }, "sha512-xebSMopUdQQPXMruONBdrDczTZNru+Y2MKJecus3/f7INmB1mUzmXl59ydkszV5BebUOzeQYzLMDH/2P5Ygt+A=="],
+    "psychoscript": ["psychoscript@0.14.2", "", { "dependencies": { "acorn": "8.16.0" }, "peerDependencies": { "effect": "^4.1.0" }, "optionalPeers": ["effect"] }, "sha512-S0Ej6TwKP3FU7aCtw3mJ5Vi9BZJLGamCQPTnmP2NilNBBTKVcKwPJZofWPEqS4T6T1zgwiI+kzIHFipFGiXFpg=="],
 
     "pump": ["pump@3.0.4", "", { "dependencies": { "end-of-stream": "^1.1.0", "once": "^1.3.1" } }, "sha512-VS7sjc6KR7e1ukRFhQSY5LM2uBWAUPiOPa/A3mkKmiMwSmRFUITt0xuj+/lesgnCv+dPIEYlkzrcyXgquIHMcA=="],
 

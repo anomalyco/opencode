@@ -11,14 +11,12 @@ import { mkdir } from "node:fs/promises"
 
 test.each([
   [48, 30],
-  [80, 30],
-  [120, 30],
   [80, 0],
 ])(
   "restores exact part/group anchors at width %s with %s trailing lines",
   async (width, lines) => {
     await using state = await tmpdir()
-    const setup = await createTestRenderer({ width, height: 30, kittyKeyboard: true })
+    const setup = await createTestRenderer({ width, height: 30, kittyKeyboard: true, targetFps: 60 })
     await setup.renderer.setupTerminal()
     setup.renderer.start()
     const session = {

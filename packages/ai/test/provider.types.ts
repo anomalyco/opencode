@@ -1,13 +1,12 @@
 import { Config } from "effect"
 import { ChatCompletions } from "../src/apis.js"
-import { routeOf } from "../src/media-model.js"
 import { Auth } from "../src/route/auth.js"
-import { DecisionModel, DecisionModelCompatibility, type DecisionModelRoute } from "../src/decision.js"
-import { EmbeddingModel } from "../src/embedding.js"
+import { DecisionModelCompatibility, type DecisionModel } from "../src/decision.js"
+import type { EmbeddingModel } from "../src/embedding.js"
 import type { ImageModel } from "../src/image.js"
 import type { SpeechModel } from "../src/speech.js"
 import type { TranscriptionModel } from "../src/transcription.js"
-import type { VideoModel, VideoRoute } from "../src/video.js"
+import type { VideoModel } from "../src/video.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { Provider } from "../src/provider.js"
 import * as Anthropic from "../src/providers/anthropic.js"
@@ -58,8 +57,6 @@ local().apis.language.protocol
 // @ts-expect-error
 chat.api.transport
 // @ts-expect-error
-chat.api.metadataKey
-// @ts-expect-error
 ChatCompletions.path
 ChatCompletions.with({ baseURL: "https://example.test", auth: Provider.apiKey("EXAMPLE_API_KEY") })
 // @ts-expect-error cache marker placement is internal.
@@ -104,28 +101,12 @@ const served: Provider.Provider = Google.google()
 // @ts-expect-error the plain type doesn't promise any kind.
 served.video("model")
 
-// A decision or embedding model's route is only ever a built one; a hand-written `{ id }` is not a route.
+// Models are plain records: a spread copies one, and its kind keeps it from standing in for another kind's.
 const decision = OpenAI.openai().decision("gpt-6-luna")
-new DecisionModel({ ...decision, compatibility: DecisionModelCompatibility.make({ mediaInput: "state" }) })
+const adapted: DecisionModel = { ...decision, compatibility: DecisionModelCompatibility.make({ mediaInput: "state" }) }
 // @ts-expect-error
-new DecisionModel({ id: decision.id, provider: decision.provider, route: { id: "x" } })
-// @ts-expect-error
-EmbeddingModel.make({ id: "m", provider: "p", route: { id: "x" } })
+const misused: DecisionModel = OpenAI.openai().embedding("text-embedding-3-small")
+const routeID: string = gptImage.api.name
+const routeKind: "image" = gptImage.kind
 
-// A media model's route shows its name and how it runs; how it encodes requests and reaches its host stays internal.
-const routeID: string = gptImage.route.id
-const routeKind: "inline" | "stream" | "queued" = gptImage.route.kind
-// @ts-expect-error
-gptImage.route.generate
-// @ts-expect-error
-OpenAI.openai().transcription("gpt-4o-transcribe").route.stream
-// @ts-expect-error
-Google.google().video("veo-3.1-generate-preview").route.start
-// @ts-expect-error
-OpenAI.openai().decision("gpt-6-luna").route.generate
-// @ts-expect-error
-OpenAI.openai().embedding("text-embedding-3-small").route.generate
-routeOf(Google.google().video("veo-3.1-generate-preview")).start satisfies VideoRoute["start"]
-routeOf(OpenAI.openai().decision("gpt-6-luna")).generate satisfies DecisionModelRoute["generate"]
-
-export { anyVideo, chat, gptImage, image, name, providers, routeID, routeKind }
+export { adapted, anyVideo, chat, gptImage, image, misused, name, providers, routeID, routeKind }

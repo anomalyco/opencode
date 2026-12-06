@@ -1,3 +1,4 @@
+import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import {
@@ -343,7 +344,7 @@ describe("protocol wrappers", () => {
     expect(wrapped.toolUpdates).toBe(AnthropicMessages.protocol.toolUpdates)
 
     const vertex = GoogleVertex.googleVertex({ accessToken: "test", location: "global", project: "test" })
-    expect(vertex.model("claude-opus-5", { api: "messages" }).api.protocol.toolUpdates).toBe(
+    expect(internal(vertex.model("claude-opus-5", { api: "messages" }).api).protocol.toolUpdates).toBe(
       AnthropicMessages.protocol.toolUpdates,
     )
   })
@@ -548,7 +549,7 @@ describe("Anthropic Messages tool updates", () => {
       ] as const) {
         const request = ai.request({ model: opus5, tools: [read, edit], messages })
         const compiled = yield* compileRequest(request)
-        const prepared = yield* prepareTransport(compiled.model.api, compiled.body, request)
+        const prepared = yield* prepareTransport(internal(compiled.model.api), compiled.body, request)
         expect(prepared.request.headers["anthropic-beta"]!.split(",").includes("inline-tools-2026-09-15")).toBe(
           expected,
         )

@@ -9,10 +9,15 @@ use crate::prelude::*;
 
 const VISIBLE: usize = 3;
 
+/// The draft's media tiles, with the items, width and height they show.
+type DraftStrip = (crate::media::tile::Strip, Vec<crate::media::model::MediaItem>, u16, u16);
+
 pub struct Previews {
     root: View,
     rendered: std::cell::RefCell<Option<Shown>>,
     paints: Paints,
+    /// The draft's media tiles under the `rich_media` flag, and what they last showed.
+    strip: RefCell<Option<DraftStrip>>,
 }
 
 /// Files, height, and option used by the preview cache.
@@ -30,6 +35,7 @@ impl Previews {
                 .visible(false),
             rendered: std::cell::RefCell::default(),
             paints: Paints::default(),
+            strip: RefCell::default(),
         }
     }
 
@@ -39,9 +45,19 @@ impl Previews {
 
     pub fn restyle(&self, theme: &Theme) {
         self.paints.restyle(theme);
+        if let Some((strip, ..)) = &*self.strip.borrow() {
+            strip.restyle(theme);
+        }
     }
 
     pub fn update(&self, tui: &Tui, prompt: &Inner) {
+        if tui.rich_media() {
+            return self.update_media(tui, prompt);
+        }
+        if self.strip.borrow_mut().take().is_some() {
+            self.root.clear();
+            self.rendered.take();
+        }
         let enabled = tui.settings.info().prompt.and_then(|prompt| prompt.image_preview).unwrap_or(false);
         let height = (tui.app.size().1 / 4).clamp(4, 8);
         let next = (fingerprint(&prompt.prompt.borrow()), height, enabled);
@@ -113,12 +129,108 @@ impl Previews {
     }
 }
 
-/// `prompt.images.view`: the preview dialog from the first image.
+impl Previews {
+    /// The draft's images and videos as media tiles, unless `prompt.image_preview` is off.
+    fn update_media(&self, tui: &Tui, prompt: &Inner) {
+        let enabled = tui.settings.info().prompt.and_then(|prompt| prompt.image_preview) != Some(false);
+        let items = if enabled { draft_media(&prompt.prompt.borrow(), tui.startup.args.local) } else { Vec::new() };
+        let height = (tui.app.size().1 / 4).clamp(4, 8);
+        let laid = self.root.element().rect().width as u16;
+        let width = if laid > 0 { laid } else { tui.app.size().0.saturating_sub(6) };
+        let mut slot = self.strip.borrow_mut();
+        if slot.is_none() {
+            self.root.clear();
+            self.paints.clear();
+            self.rendered.take();
+            let strip = crate::media::tile::Strip::new(tui);
+            self.root.add(strip.root());
+            *slot = Some((strip, Vec::new(), 0, 0));
+        }
+        let Some((strip, shown, shown_width, shown_height)) = slot.as_mut() else { return };
+        if *shown == items && *shown_width == width && *shown_height == height {
+            return;
+        }
+        self.root.visible(!items.is_empty());
+        self.root.height(height + 1);
+        let opened = items.clone();
+        strip.update(
+            &items,
+            width,
+            height,
+            Rc::new(move |tui, index| {
+                crate::media::viewer::open(tui, opened.clone(), index, Default::default());
+            }),
+        );
+        (*shown, *shown_width, *shown_height) = (items, width, height);
+    }
+}
+
+/// The draft's images and videos (`draftMedia`), each image pasted twice under one label once. A `file://` uri names
+/// a file this terminal can read only when the server runs on this machine.
+pub fn draft_media(prompt: &Value, local: bool) -> Vec<crate::media::model::MediaItem> {
+    use crate::media::model::{MediaItem, MediaKind, media_kind, media_mime};
+    let files = prompt["files"].as_array().cloned().unwrap_or_default();
+    let mut seen = Vec::new();
+    files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| {
+            let uri = file["uri"].as_str().unwrap_or_default();
+            let mention = file["mention"]["text"].as_str().filter(|text| !text.is_empty());
+            let Some(mention) = mention.filter(|_| files.len() >= 2 && uri.starts_with("data:image/")) else {
+                return true;
+            };
+            let key = (file["name"].clone(), file["description"].clone(), mention.to_owned(), uri.to_owned());
+            if seen.contains(&key) {
+                return false;
+            }
+            seen.push(key);
+            true
+        })
+        .filter_map(|(index, file)| {
+            let uri = file["uri"].as_str()?.to_owned();
+            let path = file["path"].as_str().filter(|path| !path.is_empty()).map(str::to_owned);
+            let name = file["name"].as_str().map(str::to_owned);
+            let typed =
+                uri.strip_prefix("data:").map(|rest| rest[..rest.find([';', ',']).unwrap_or(rest.len())].to_owned());
+            let named =
+                media_mime(path.as_deref().unwrap_or(&uri), opencode_util::path::Flavor::NATIVE).map(str::to_owned);
+            let mime = typed.or(named).unwrap_or_default();
+            let kind = media_kind(&mime, name.as_deref());
+            let readable = uri.starts_with("data:") || path.is_some() || (uri.starts_with("file:") && local);
+            if kind == MediaKind::Other || !readable {
+                return None;
+            }
+            let id =
+                format!("draft:{}", file["mention"]["text"].as_str().map_or_else(|| index.to_string(), str::to_owned));
+            Some(MediaItem { id, kind, mime, uri, name, path, source: None, location: None })
+        })
+        .collect()
+}
+
+/// `prompt.images.view`: the preview dialog from the first image, or under rich media the viewer over the draft's
+/// media.
 pub fn view(tui: &Tui, prompt: &Inner) {
+    if tui.rich_media() {
+        let items = draft_media(&prompt.prompt.borrow(), tui.startup.args.local);
+        if let Some(tui) = tui.weak().upgrade().filter(|_| !items.is_empty()) {
+            tui.dialogs.clear();
+            crate::media::viewer::open(&tui, items, 0, Default::default());
+        }
+        return;
+    }
     let images = images(&prompt.prompt.borrow());
     if !images.is_empty() {
         crate::dialogs::image_preview::show(tui, images, 0);
     }
+}
+
+/// Whether `prompt.images.view` has something to show: the draft's media under rich media, else its images.
+pub fn has_media(tui: &Tui, prompt: &Inner) -> bool {
+    if tui.rich_media() {
+        return !draft_media(&prompt.prompt.borrow(), tui.startup.args.local).is_empty();
+    }
+    has_images(prompt)
 }
 
 pub fn has_images(prompt: &Inner) -> bool {

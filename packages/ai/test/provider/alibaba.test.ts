@@ -1,3 +1,5 @@
+import { resolve } from "../../src/route/credential.js"
+import { internal } from "../../src/api-internal.js"
 import { expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
@@ -124,7 +126,7 @@ it.effect("Alibaba resolves explicit auth, API keys, and regional environment cr
         const base = provider.model("qwen3.8-max", { api })
         const model = "auth" in item ? LanguageModel.update(base, { api: base.api.with({ auth: item.auth }) }) : base
         const request = ai.request({ model, prompt: "Hello" })
-        const headers = yield* request.model.api.auth
+        const headers = yield* resolve(internal(request.model.api).auth, request.model.auth)
           .apply({ request, method: "POST", url: "https://fixture", body: "{}", headers: Headers.empty })
           .pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: item.env }))))
         expect(headers).toEqual(expect.objectContaining(item.headers))

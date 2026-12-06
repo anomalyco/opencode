@@ -45,6 +45,8 @@ import { CodeModeJob } from "./job.js"
 import type { ServerHandoff } from "./handoff-signal.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
 import { CodeModePath } from "./path.js"
+import type { Database } from "../database/database.js"
+import { CodeModeRepl } from "./repl.js"
 import { CodeModeSnapshots } from "./snapshots.js"
 
 const ExecuteFile = Schema.Struct({
@@ -143,7 +145,7 @@ export const Parent = Context.Reference<CallID | undefined>("@opencode/CodeModeT
  * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `path` and `Bun` globals
  * and the `timeout` and `background` inputs, `agents` (`codemode_agents`) adds agent() and llm().
  */
-export type Mode = { readonly full: boolean; readonly agents: boolean }
+export type Mode = { readonly full: boolean; readonly agents: boolean; readonly repl?: boolean }
 
 export const plain: Mode = { full: false, agents: false }
 
@@ -212,13 +214,15 @@ const executionServices = (
 
 // Invariant model-facing guidance; the changing tool catalog is delivered through Instructions. With `full_codemode`,
 // the runtime also has Bun's file APIs.
-const description = (full: boolean) =>
+const description = (full: boolean, repl: boolean) =>
   [
     full
       ? "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose their results."
       : "Run JavaScript in a confined Code Mode runtime to script tool calls and HTTP requests and compose their results.",
     "Write plain JavaScript and send it exactly as written: no code fence, and no JSON or other wrapper around it.",
-    "Each call is a fresh program; nothing carries over from earlier calls.",
+    repl
+      ? "This is a persistent JavaScript REPL: top-level variables, functions, and classes persist across calls (and can be redeclared), so keep data you'll reuse in variables instead of re-reading files or re-running commands."
+      : "Each call is a fresh program; nothing carries over from earlier calls.",
     full
       ? "`fetch` is available for HTTP requests, and Bun's file APIs (`Bun.file`, `Bun.write`, `Bun.Glob`) for files, in place of Node's `fs`. Imports and timers are unavailable: there is no `setTimeout` or sleep. All other external access goes through `tools`."
       : "`fetch` is available for HTTP requests. Imports, direct filesystem access, and timers are unavailable: there is no `setTimeout` or sleep. All other external access goes through `tools`.",
@@ -598,6 +602,8 @@ export const create = (
   durable?: Durable,
   /** The process's handoff signal: while a handoff is in flight, no new full script starts. */
   handoff?: ServerHandoff.Interface,
+  /** Database for persisting session REPL state when `mode.repl` is enabled. */
+  db?: Database.Interface["db"],
 ) => {
   // Stops the inner durable work a saved run still had in flight, as its own abort would: through the registry runner,
   // so the tool's cancel runs with the call's ID and span. A failure is dropped, since the run is gone either way.
@@ -605,7 +611,12 @@ export const create = (
     cancelWork({ state, context, tools: inventory.tools, durable })
 
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
-  const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
+  const launch = <E>(
+    runID: string,
+    context: ToolContext,
+    run: CodeMode.Program<RunServices, E>,
+    restored?: RunState,
+  ) =>
     Effect.gen(function* () {
       const callIndex = yield* Ref.make(restored?.callIndex ?? 0)
       const files = yield* Ref.make<Array<CollectedFiles>>(
@@ -774,9 +785,8 @@ export const create = (
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
           .flatMap((item) => item.files)
-        const output = formatResult(executed, toolCalls)
         const value: typeof ExecuteOutput.Type = {
-          output,
+          output: formatResult(executed, toolCalls),
           toolCalls,
           files: collected,
           ...(executed.ok ? {} : { error: true }),
@@ -866,10 +876,23 @@ export const create = (
         return yield* join(runID, resumed, data)
       // Register the resumed run before the snapshot goes, so a restart between the two still finds one of them. It
       // takes the saved entry's place, which is spent along with its snapshot.
+      const selected = runExtensions(mode)
+      const bytes = saved.value.saved.bytes
       const launched = yield* launch(
         runID,
         context,
-        runtime(inventory).resume(saved.value.saved.bytes, { extensions: runExtensions(mode) }),
+        CodeModeRepl.isSuspendedSession(bytes)
+          ? CodeModeRepl.resume({
+              db,
+              sessionID: context.sessionID,
+              messageID: context.messageID,
+              runID,
+              runtime: runtime(inventory),
+              extensions: selected,
+              modeKey: CodeModeRepl.modeKey(mode.agents),
+              state: bytes,
+            })
+          : runtime(inventory).resume(bytes, { extensions: selected }),
         saved.value.state,
       )
       // The snapshot is spent once resumed; a later suspend saves a new one.
@@ -896,6 +919,33 @@ export const create = (
         // Inside a Code Mode job the run is the job, so a handoff's snapshot is found again by its ID. Another
         // blocking job (a subagent, say) still gets a fresh run ID.
         const runID = (yield* CodeModeJob.RunID) ?? `cmr_${Identifier.ascending()}`
+        if (mode.full && mode.repl === true) {
+          const busy = CodeModeRepl.backgroundRun(context.sessionID)
+          if (busy !== undefined && busy !== runID) {
+            return yield* new ToolError({
+              message: `The session REPL is busy running background job ${busy}. Wait for it to finish or cancel it before running another script.`,
+            })
+          }
+          const blocks = CodeModeInputBlocks.parse(code)
+          if (!blocks.ok) return { runID, failed: formatResult({ ok: false, error: blocks.error, toolCalls: [] }, []) }
+          yield* launch(
+            runID,
+            context,
+            CodeModeRepl.program({
+              db,
+              sessionID: context.sessionID,
+              messageID: context.messageID,
+              runID,
+              runtime: runtime(inventory),
+              extensions: runExtensions(mode),
+              modeKey: CodeModeRepl.modeKey(mode.agents),
+              code: blocks.code,
+              bindings: blocks.inputs && { inputs: blocks.inputs },
+              onParseError: (error) => CodeModeInputBlocks.explain(blocks, error),
+            }),
+          )
+          return { runID }
+        }
         const program = prepare(code)
         if (!program.ok) return { runID, failed: formatResult({ ok: false, error: program.error, toolCalls: [] }, []) }
         yield* launch(
@@ -914,7 +964,7 @@ export const create = (
 
   const created = {
     name: "execute",
-    description: description(mode.full),
+    description: description(mode.full, mode.full && mode.repl === true),
     input: mode.full ? FullInput : CodeMode.Input,
     freeform: { type: "text", field: "code" },
     output: ExecuteOutput,

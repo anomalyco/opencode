@@ -576,6 +576,35 @@ impl Inner {
         parts::restore(self);
         self.set_mode(mode);
         self.parts_changed();
+        self.read_kept();
+    }
+
+    /// Reads again, on a worker, the files history or the stash kept as local paths, so sending has their bytes; a
+    /// file that cannot be read is left out when the prompt is sent.
+    fn read_kept(&self) {
+        let prompt = self.prompt.borrow().clone();
+        let kept = prompt["files"].as_array().is_some_and(|files| {
+            files.iter().any(|file| {
+                file["uri"].as_str().is_some_and(|uri| uri.starts_with("file:")) && file["path"].is_string()
+            })
+        });
+        if !kept {
+            return;
+        }
+        let weak = self.this.clone();
+        self.app.spawn(
+            async move { tokio::task::spawn_blocking(move || super::media::read_kept(&prompt)).await.unwrap_or_default() },
+            move |_, read| {
+                let Some(inner) = weak.upgrade() else { return };
+                let mut prompt = inner.prompt.borrow_mut();
+                for (index, uri, data) in read {
+                    let file = &mut prompt["files"][index];
+                    if file["uri"].as_str() == Some(uri.as_str()) {
+                        file["uri"] = Value::String(data);
+                    }
+                }
+            },
+        );
     }
 
     pub(crate) fn set_text(&self, text: &str) {
@@ -620,7 +649,8 @@ impl Inner {
             .any(|key| prompt.get(*key).and_then(Value::as_array).is_some_and(|items| !items.is_empty()));
         let text = prompt.get("text").and_then(Value::as_str).unwrap_or_default();
         if text.trim().chars().count() >= CLEAR_RETENTION_CHARS || rich {
-            tui.prompt.history.append(&tui.app, prompt);
+            let server = super::media::prompt_server(tui.data.client().base_url());
+            tui.prompt.history.append(&tui.app, prompt, server);
         }
         self.reset();
     }
@@ -1101,7 +1131,7 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
                 true
             })
             .palette()
-            .enabled(when(|prompt, _| super::attach::has_images(prompt))),
+            .enabled(when(|prompt, tui| super::attach::has_media(tui, prompt))),
             command("session.interrupt", "Interrupt session", "Session", |prompt, tui| {
                 if prompt.focused() {
                     prompt.interrupt(tui);

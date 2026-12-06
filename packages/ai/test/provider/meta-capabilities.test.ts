@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
@@ -16,7 +17,7 @@ it.effect("Meta selects Messages and lowers native search alongside ordinary fun
     const model = Meta.meta({ apiKey: "fixture", baseURL: "https://gateway.example/v1" }).model("muse-spark-1.3", {
       api: "messages",
     })
-    expect(model.api).toMatchObject({ baseURL: "https://gateway.example/v1", path: "/messages" })
+    expect(internal(model.api)).toMatchObject({ baseURL: "https://gateway.example/v1", path: "/messages" })
     expect(MetaMessages.protocol.stream).toBe(AnthropicMessages.protocol.stream)
     const compiled = yield* compileRequest(
       ai.request({

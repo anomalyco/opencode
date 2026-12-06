@@ -390,7 +390,6 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
       namespaces: true,
       sanitizer: "none",
       body: {
-        schema: Schema.Unknown,
         from: (request) =>
           Effect.try({
             try: () => callOptions(request, packageName, info.modelID ?? info.id, optionKey),

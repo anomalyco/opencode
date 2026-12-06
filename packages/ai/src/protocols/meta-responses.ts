@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
 import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
-import { AssistantMessage, StreamEvent, type LLMRequest, ToolResultPart } from "../schema/index.js"
+import { type AIError, AssistantMessage, StreamEvent, type LLMRequest, ToolResultPart } from "../schema/index.js"
 import { OpenResponses } from "./open-responses.js"
 import { JsonObject, optionalArray, optionalNull, ProviderShared } from "./shared.js"
 import { ResponsesHostedTools } from "./utils/responses-hosted-tools.js"
@@ -60,8 +60,10 @@ const adapter = {
   restoreHostedToolItem: (item: unknown) => (Schema.is(ImageItem)(item) ? item : undefined),
 } satisfies OpenResponses.ProviderAdapter
 
-const fromRequest = Effect.fn("MetaResponses.fromRequest")(function* (request: LLMRequest) {
-  const key = Api.record(request.model.api).metadataKey ?? String(request.model.provider)
+const fromRequest = Effect.fn("MetaResponses.fromRequest")(function* (
+  request: LLMRequest,
+): Effect.fn.Return<OpenResponses.OpenResponsesBody, AIError> {
+  const key = request.model.api.metadataKey ?? String(request.model.provider)
   const body = yield* OpenResponses.fromRequestWithAdapter(
     {
       ...request,
@@ -121,7 +123,7 @@ const fromRequest = Effect.fn("MetaResponses.fromRequest")(function* (request: L
   return { ...body, input }
 })
 
-type InputItem = OpenResponses.OpenResponsesBody["input"][number]
+type InputItem = OpenResponses.InputItem
 
 // Hosted replay items have an open `type`, so a plain tag check does not narrow the union.
 const isFunctionCallOutput = (
@@ -236,7 +238,7 @@ const step = Effect.fnUntraced(function* (state: ParserState, input: OpenRespons
 
 export const protocol = Protocol.make({
   id: ADAPTER,
-  body: { schema: OpenResponses.OpenResponsesBody, from: fromRequest },
+  body: { from: fromRequest },
   stream: {
     event: OpenResponses.protocol.stream.event,
     initial: (request): ParserState => ({ ...OpenResponses.initial(request, adapter), completedItems: new Set() }),

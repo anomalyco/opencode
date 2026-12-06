@@ -2973,7 +2973,7 @@ describe("ShellTool", () => {
                 ),
             )
           }),
-        )
+        ).pipe(Effect.provideService(Shell.StopGrace, Duration.millis(50)))
       }),
     { timeout: 30_000 },
   )
@@ -3507,7 +3507,7 @@ describe("ShellTool stopped", () => {
             // The stop still ends it.
             expect((yield* shell.wait(shellID)).status).toBe("killed")
           }),
-        )
+        ).pipe(Effect.provideService(Shell.StopGrace, Duration.millis(750)))
       }),
     { timeout: 15_000 },
   )
