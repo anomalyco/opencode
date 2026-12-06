@@ -21,6 +21,7 @@ import { useData } from "../context/data"
 import { useClient } from "../context/client"
 import { Keymap } from "../context/keymap"
 import { useLocation } from "../context/location"
+import { useTuiTerminalEnvironment } from "../context/runtime"
 import { useTheme } from "../context/theme"
 import {
   DIALOG_INSET,
@@ -674,6 +675,10 @@ function OAuthAuto(props: {
   const clipboard = useClipboard()
   const newDesigns = useNewDesigns()
   const theme = useTheme().surface("dialog")
+  // On this machine the browser can reach the sign-in's callback, so it opens straight away and the paste fallback
+  // waits behind an action. A remote server's callback is out of the browser's reach, so its paste prompt shows first.
+  const local = useTuiTerminalEnvironment().localServer === true
+  const [pasting, setPasting] = createSignal(props.attempt.paste === true && !local)
   let timer: ReturnType<typeof setTimeout> | undefined
   let settled = false
 
@@ -708,15 +713,26 @@ function OAuthAuto(props: {
       .catch((cause) => setError(errorMessage(cause)))
   }
 
+  const showPaste = props.attempt.paste ? () => setPasting(true) : undefined
+
   Keymap.createLayer(() => ({
     mode: "modal",
     // The paste prompt owns typing and Enter.
-    enabled: !props.attempt.paste,
+    enabled: !pasting(),
     commands: [
       { bind: newDesigns() ? "return" : "o", title: "Open authorization URL", group: "Dialog", run: open },
       { bind: "c", title: "Copy authorization details", group: "Dialog", run: copy },
+      ...(showPaste ? [{ bind: "p", title: "Paste redirect URL", group: "Dialog", run: showPaste }] : []),
     ],
   }))
+
+  onMount(() => {
+    if (!local) return
+    openUrl(props.attempt.url).catch(() => {
+      if (showPaste) return showPaste()
+      toast.show({ message: "Could not open the browser. Copy the URL and continue manually.", variant: "error" })
+    })
+  })
 
   const poll = () => {
     void client.api.integration.oauth
@@ -759,15 +775,16 @@ function OAuthAuto(props: {
 
   return (
     <Show
-      when={props.attempt.paste}
+      when={pasting()}
       fallback={
         <OAuthView
           title={props.title}
           url={props.attempt.url}
           instructions={props.attempt.instructions}
-          message="Waiting for authorization…"
+          message={local ? "Opening your browser… finish signing in there." : "Waiting for authorization…"}
           onCopy={copy}
           onOpen={open}
+          onPaste={showPaste}
         />
       }
     >
@@ -786,7 +803,7 @@ function OAuthAuto(props: {
         description={() => (
           <box gap={1}>
             <text fg={theme.text.muted}>{props.attempt.instructions}</text>
-            <Link href={props.attempt.url} fg={theme.markdown.link} />
+            <Link href={props.attempt.url} fg={theme.markdown.link} wrapMode="none" />
             <text fg={theme.text.muted}>
               Waiting for authorization… Press enter to open the link. If the browser can't reach this machine, paste
               the URL it was redirected to.
@@ -860,6 +877,7 @@ function OAuthView(props: {
   message: string
   onCopy?: () => void
   onOpen?: () => void
+  onPaste?: () => void
 }) {
   const theme = useTheme().surface("dialog")
   return (
@@ -878,6 +896,7 @@ function OAuthView(props: {
                 ]
               : []),
             ...(props.onOpen ? [{ title: "open link", key: "enter", onTrigger: props.onOpen }] : []),
+            ...(props.onPaste ? [{ title: "paste URL", key: "p", onTrigger: props.onPaste }] : []),
           ],
         },
       }}
@@ -887,6 +906,7 @@ function OAuthView(props: {
             secondary: [
               ...(props.onOpen ? [{ title: "open", key: "o" }] : []),
               ...(props.onCopy ? [{ title: "copy", key: "c" }] : []),
+              ...(props.onPaste ? [{ title: "paste URL", key: "p" }] : []),
             ],
           }}
         />
@@ -896,7 +916,8 @@ function OAuthView(props: {
         <Show when={props.url}>
           {(url) => (
             <box gap={1}>
-              <Link href={url()} fg={theme.markdown.link} />
+              {/* An authorize URL can run to hundreds of characters; one row keeps it clickable and out of the way. */}
+              <Link href={url()} fg={theme.markdown.link} wrapMode="none" />
               <Show when={props.instructions}>
                 {(instructions) => <text fg={theme.text.muted}>{instructions()}</text>}
               </Show>
