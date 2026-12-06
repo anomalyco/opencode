@@ -7,6 +7,15 @@ TypeScript: `packages/cli/src/index.ts` deletes `OSC7577_TOKEN` at startup, so t
 shell tool, and the session environment from `Env.session()` never get it. The TS TUI does not report a resume
 command.
 
+Known gap in the TypeScript removal, under Bun (checked with 1.4.4): `Bun.spawn` and `Bun.spawnSync` called without an
+`env` option give the child the environment the process started with, not `process.env`, so they still pass the token
+on. No first-party code in the CLI, the TUI or the server calls them without `env`, and no direct dependency calls them
+at all. Every first-party spawn (`node:child_process`, the Effect `ChildProcess` spawner in `cross-spawn-spawner.ts`,
+the shell tool, PTYs, MCP servers, the service start, `$EDITOR`) and `Bun.$` see the removal. What remains is
+plugin code that runs in the TypeScript server or TUI process and calls `Bun.spawn` or `Bun.spawnSync` without `env`.
+This matters only when a terminal that sets the token starts the TypeScript CLI directly. Through the Rust client,
+`main` has already removed the token before it execs the TypeScript binary.
+
 Rust: `env::take_resume_token` takes the token out of the environment in `main`, before any thread starts, so
 nothing the client starts gets it: the service, the standalone server, delegated TypeScript commands, `$EDITOR`,
 links, the pager, plugins and the session environment uploaded to the server. `main` keeps the value for the TUI,
