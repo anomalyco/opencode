@@ -23,18 +23,18 @@ import { unzip } from "./zip"
 // The OpenTUI releases the client can pin: the commit the tag names, the FNV-1a 64 of its `opentui.h`, and the sha256
 // of `opentui-native-<tag>-<platform>.zip` for each platform.
 const releases: Record<string, { commit: string; header: string; zips: Record<string, string> }> = {
-  "v0.9.13": {
-    commit: "81983f305f5300dbd906ccdb05cd4161128acfbe",
-    header: "0x387f0301f5d554a7",
+  "v0.9.15": {
+    commit: "fcafd6fbdfe864d3b414becef2da134a6e8c8c97",
+    header: "0xc5a63b9a0c654658",
     zips: {
-      "darwin-arm64": "818b13757d5d9f4bb745b19323146ca3eff79597f788779c09f5d6ea8460194e",
-      "darwin-x64": "4bbe78362640447cd1902220a31d0ec2bf6c5c2ce009b017e10ad26f7ee27f3c",
-      "linux-arm64": "b885b8d8401f034ede8c182c207f289b13918423d91c2d54eca2a1e2d620bdb9",
-      "linux-arm64-musl": "65aeb42fdae3be50a43c56d38ed79617020b4baa5162f7cc80b6d8f7479fe581",
-      "linux-x64": "39e17c19cfbe8b20f1f01c459fd15e02f92f9228d5fc5839c7b2d87176c4d124",
-      "linux-x64-musl": "77d6ae221820c97691b2f2fc422ff668c2035d9b29abb1d42be5dc9d4c6eb8d0",
-      "windows-arm64": "dfc935058dca1f24b42e3aff3acb5c9c157c48a974f256968fb8d683de70735c",
-      "windows-x64": "192cadf2ff732d28ebac55be91b7ae02bfa5f542fa8f912f9f5d3bbd1f82d13d",
+      "darwin-arm64": "e1536f981b9645ea385bbd5b415e72156f6f4e67c69a4dddffd0ea63e1ad1f29",
+      "darwin-x64": "02cf927dbba933d7a5830b11bb9f6d5d32d4f4780d81e4067e4a9d9ab6218f4f",
+      "linux-arm64": "457612bf41fad42fbe47826e0642a9e4beb2b6ad05d55c4b7e8a6dcc8dc369b2",
+      "linux-arm64-musl": "ff6202d76665e6f752bcdeefda6ae6aae34f2f9bb78d326a439e730a64cec2c9",
+      "linux-x64": "76a4dfc0ff2bd877e1e821a91843da6c4c5ee4d3b40adc3b626f7750d321c3b0",
+      "linux-x64-musl": "978793896da3fa5ef0d080f999dab0365093212ca80c68c9b2af5630f28faea1",
+      "windows-arm64": "9aeac2d36826459fef282be8038ac318505330df2b05b3c3109492fbb82847a6",
+      "windows-x64": "13d3bc884c3dff6c851c3a9c6daf80b4a36362b6b861719f782f7b25558a068f",
     },
   },
 }
