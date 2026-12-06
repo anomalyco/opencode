@@ -103,7 +103,7 @@ export function createPagePrompts(input: {
   const contents = input.contents
   let state = initialPrompts
   // The tab's visit: its navigation in flight, the user's last navigation, its sign-ins (see `transitionVisit`).
-  let visit = createVisit(contents.mainFrame.origin)
+  let visit = createVisit(mainOrigin(contents))
   // The callbacks each waiting item answers, by its id; a joined request adds its own.
   const permissionCallbacks = new Map<number, ((granted: boolean) => void)[]>()
   const authCallbacks = new Map<number, ((username?: string, password?: string) => void)[]>()
@@ -295,7 +295,8 @@ export function createPagePrompts(input: {
     void input.system.ask(device, origin).then(
       () => {
         // The page may have gone or moved on while macOS asked.
-        if (disposed || contents.isDestroyed() || originOf(contents.mainFrame.origin) !== originOf(origin)) return callback(false)
+        if (disposed || contents.isDestroyed() || originOf(mainOrigin(contents)) !== originOf(origin))
+          return callback(false)
         allowed(origin, kinds, callback, gated)
       },
       () => callback(false),
@@ -432,7 +433,7 @@ export function createPagePrompts(input: {
     if (event.isMainFrame) dispatchVisit({ type: "redirected", url: event.url })
   }
 
-  const committed = () => dispatchVisit({ type: "committed", origin: contents.mainFrame.origin })
+  const committed = () => dispatchVisit({ type: "committed", origin: mainOrigin(contents) })
   const stopped = () => dispatchVisit({ type: "stopped" })
 
   const intend = (action: LeaveAction) => dispatchVisit({ type: "intended", action, at: Date.now() })
@@ -447,13 +448,15 @@ export function createPagePrompts(input: {
   const permissions: PagePermissions = {
     request(permission, details, callback) {
       const once = onceCallback(callback)
+      if (disposed || contents.isDestroyed()) return once(false)
       const origin = requestOrigin(details, contents)
-      const request = { origin, top: contents.mainFrame.origin, mainFrame: details.isMainFrame }
+      const request = { origin, top: mainOrigin(contents), mainFrame: details.isMainFrame }
 
       if (permission === "clipboard-sanitized-write") return once(clipboardWrite(request, input.agentDriven()))
       decide(request, permissionKinds(permission, details.mediaTypes), once, false)
     },
     check(permission, requesting, details) {
+      if (disposed || contents.isDestroyed()) return false
       // Electron passes Chromium's origin of the asking frame as a URL with a trailing slash; the frame at the asking
       // address must agree with it, as for a request.
       const origin =
@@ -461,7 +464,7 @@ export function createPagePrompts(input: {
           ? originOf(requesting)
           : "null"
 
-      const request = { origin, top: contents.mainFrame.origin, mainFrame: details.isMainFrame }
+      const request = { origin, top: mainOrigin(contents), mainFrame: details.isMainFrame }
 
       const agent = input.agentDriven()
 
@@ -539,7 +542,7 @@ export function createPagePrompts(input: {
     gate(ask: MediaAsk) {
       if (systemAccess(ask.kinds) === "granted") return Promise.resolve(true)
       const answer = Promise.withResolvers<boolean>()
-      decide({ origin: ask.origin, top: contents.mainFrame.origin, mainFrame: ask.mainFrame }, ask.kinds, onceCallback(answer.resolve), true)
+      decide({ origin: ask.origin, top: mainOrigin(contents), mainFrame: ask.mainFrame }, ask.kinds, onceCallback(answer.resolve), true)
 
       return answer.promise
     },
@@ -728,15 +731,46 @@ export const RESTORE_PROMPT = `(() => {
   Object.defineProperty(window, "prompt", { value: prompt, writable: true, configurable: true, enumerable: true })
 })()`
 
+/** Reads a frame's URL and origin safely, returning undefined if the frame is missing, detached, or destroyed. */
+function readableFrame(
+  frame: Electron.WebFrameMain | null | undefined,
+): { readonly url: string; readonly origin: string } | undefined {
+  if (!frame) return undefined
+  if (typeof frame.isDestroyed === "function" && frame.isDestroyed()) return undefined
+  if (frame.detached) return undefined
+  return { url: frame.url, origin: frame.origin }
+}
+
+function subtreeFrames(
+  main: Electron.WebFrameMain | null | undefined,
+): readonly (Electron.WebFrameMain | null | undefined)[] {
+  return main?.framesInSubtree ?? []
+}
+
+/** The tab's current top-level origin, or `"null"` once the contents or main frame is gone. */
+function mainOrigin(contents: WebContents) {
+  if (contents.isDestroyed()) return "null"
+  return readableFrame(contents.mainFrame)?.origin ?? "null"
+}
+
 /** The asking frame's own origin (`requesterOrigin`); a media request's security origin must agree with it. */
 function requestOrigin(details: Details, contents: WebContents) {
+  if (contents.isDestroyed()) return "null"
   const main = contents.mainFrame
+  const top = readableFrame(main)
+  if (!top) return "null"
+
+  const frames: { readonly url: string; readonly origin: string }[] = []
+  for (const frame of subtreeFrames(main)) {
+    const entry = readableFrame(frame)
+    if (entry) frames.push(entry)
+  }
 
   const origin = requesterOrigin({
     mainFrame: details.isMainFrame,
     requestingUrl: details.requestingUrl,
-    main: { url: main.url, origin: main.origin },
-    frames: main.framesInSubtree.map((frame) => ({ url: frame.url, origin: frame.origin })),
+    main: top,
+    frames,
   })
 
   return details.securityOrigin === undefined || originOf(details.securityOrigin) === origin ? origin : "null"
