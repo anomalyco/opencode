@@ -8,7 +8,6 @@ import {
   type LLMRequest,
   type ToolCall,
 } from "@opencode/ai/effect"
-import { Api } from "@opencode/ai/internal"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
@@ -98,7 +97,7 @@ export const make = Effect.gen(function* () {
       "gen_ai.agent.name": input.agent,
       ...(input.retryAttempt === undefined ? {} : { "opencode.retry.attempt": input.retryAttempt }),
     })
-    const metadataKey = Api.record(input.model.model.api).metadataKey ?? input.model.model.provider
+    const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
     const publisher = createStreamEventPublisher(bus, {
       sessionID: input.sessionID,
       assistantMessageID: input.assistantMessageID,

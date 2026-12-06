@@ -1,5 +1,5 @@
 import type { Stream } from "effect"
-import { Speech, SpeechModel, type SpeechEvent, type SpeechOptions } from "../src/speech.js"
+import { Speech, type SpeechModel, type SpeechEvent, type SpeechOptions } from "../src/speech.js"
 import { ElevenLabs } from "../src/providers/elevenlabs.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { XAI } from "../src/providers/xai.js"

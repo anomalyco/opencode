@@ -60,45 +60,6 @@ const Options = Schema.Struct({
 })
 export type OptionsInput = typeof Options.Type
 
-const ToolCall = Schema.Struct({
-  ...OpenAIChat.OpenAIChatAssistantToolCall.fields,
-  thought_signature: Schema.optional(Schema.String),
-})
-const Assistant = Schema.StructWithRest(
-  Schema.Struct({
-    ...OpenAIChat.OpenAIChatMessage.cases.assistant.schema.fields,
-    tool_calls: optionalArray(Schema.Union([ToolCall, OpenAIChat.OpenAIChatAssistantCustomToolCall])),
-    thought_signature: Schema.optional(Schema.String),
-  }),
-  [JsonObject],
-)
-const Messages = Schema.Array(
-  Schema.Union([
-    OpenAIChat.OpenAIChatMessage.cases.system,
-    OpenAIChat.OpenAIChatMessage.cases.user,
-    Assistant,
-    OpenAIChat.OpenAIChatMessage.cases.tool,
-  ]),
-)
-const Body = Schema.Struct({
-  ...OpenAIChat.bodyFields,
-  messages: Messages,
-  reasoning: Schema.optional(Reasoning),
-  venice_parameters: Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Boolean])),
-  prompt_cache_retention: Options.fields.promptCacheRetention,
-  parallel_tool_calls: Options.fields.parallelToolCalls,
-  min_p: Options.fields.minP,
-  top_k: Schema.optional(Schema.Number),
-  repetition_penalty: Options.fields.repetitionPenalty,
-  stop_token_ids: Options.fields.stopTokenIds,
-  logprobs: Options.fields.logprobs,
-  top_logprobs: Options.fields.topLogprobs,
-  max_temp: Options.fields.maxTemp,
-  min_temp: Options.fields.minTemp,
-  response_format: Options.fields.responseFormat,
-  user: Options.fields.user,
-})
-
 // ---------------------------------------------------------------------------
 // Streaming schemas and state
 // ---------------------------------------------------------------------------
@@ -338,7 +299,7 @@ export const capabilities = { cache: { affinity: true } } satisfies Capabilities
 
 export const protocol = Protocol.make({
   id: "venice-chat",
-  body: { schema: Body, from: fromRequest },
+  body: { from: fromRequest },
   stream: {
     event: Schema.Union([Schema.Literal("[DONE]"), Protocol.jsonEvent(Event)]),
     initial: (request): State => ({

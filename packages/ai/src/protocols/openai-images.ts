@@ -1,7 +1,7 @@
 import { Effect, Schema, SchemaGetter, Stream } from "effect"
 import {
   ImageFinishEvent,
-  ImageModel,
+  type ImageModel,
   ImageOutputEvent,
   ImagePartialEvent,
   type ImageEvent,

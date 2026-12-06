@@ -1,15 +1,19 @@
-import { Effect, type Config, type Redacted } from "effect"
+import { Config, Effect, Redacted } from "effect"
 import { Api } from "./api.js"
-import type { DecisionModel } from "./decision.js"
-import type { EmbeddingModel } from "./embedding.js"
+import { internal, view } from "./api-internal.js"
+import { DecisionModelCompatibility } from "./decision.js"
+import { custom, sourceOf, type AuthSource } from "./auth-source.js"
+import type { Model } from "./model.js"
 import type { ProviderPackage } from "./provider-package.js"
 import { Auth } from "./route/auth.js"
+import { Secret } from "./secret.js"
 import {
   AIError,
   type Capabilities,
   type Cost,
   LanguageModel,
   type LanguageModelCompatibility,
+  ModelID,
   type Limits,
   mergeCapabilities,
   mergeRequestOptions,
@@ -23,21 +27,8 @@ import {
 /** An API key read from `env` when none is passed, sent as `Authorization: Bearer` unless the options say otherwise. */
 export const apiKey = Auth.apiKey
 
-// Lists of APIs erase the request type once an API is built.
-type OfKind<K extends Api.Kind> = K extends "language"
-  ? // oxlint-disable-next-line typescript-eslint/no-explicit-any
-    Api.LanguageApi<string, any, any>
-  : K extends Api.MediaKind
-    ? // oxlint-disable-next-line typescript-eslint/no-explicit-any
-      Api.MediaApi<string, K, any>
-    : K extends "decision"
-      ? // oxlint-disable-next-line typescript-eslint/no-explicit-any
-        Api.DecisionApi<string, any>
-      : // oxlint-disable-next-line typescript-eslint/no-explicit-any
-        Api.EmbeddingApi<string, any>
-
 /** The APIs a provider serves, by kind. The first listed for a kind is that kind's default. */
-export type Apis = { readonly [K in Api.Kind]?: OfKind<K> | ReadonlyArray<OfKind<K>> }
+export type Apis = { readonly [K in Api.Kind]?: Api.KindMap[K]["view"] | ReadonlyArray<Api.KindMap[K]["view"]> }
 
 type Listed<L> = L extends ReadonlyArray<infer E> ? E : L
 
@@ -83,24 +74,23 @@ type BundleOf<C extends Catalog> = {
 }
 
 // The API a bundled model defaults to; the provider's first language API for any other ID.
-type Bundled<A extends Apis, B extends Bundle, ID> = ID extends keyof B
-  ? Extract<KindApi<A, "language">, { readonly name: B[ID] }>
-  : First<NonNullable<A["language"]>>
+type Bundled<A extends Apis, B extends Bundle, ID> = NamedOfKind<A, "language", ID extends keyof B ? B[ID] : never>
 
 /** The accessor each kind's models are built with: `model` for language, the kind's name for every other. */
-export type AccessorName<K extends Api.Kind> = K extends "language" ? "model" : K
+export type AccessorName<K extends Api.Kind> = Api.KindMap[K]["accessor"]
 
-const KINDS: ReadonlyArray<Api.Kind> = [
-  "image",
-  "video",
-  "embedding",
-  "decision",
-  "speech",
-  "transcription",
-  "language",
-]
+// Every kind's accessor, in the order a provider lists them.
+const ACCESSORS: { readonly [K in Api.Kind]: AccessorName<K> } = {
+  image: "image",
+  video: "video",
+  embedding: "embedding",
+  decision: "decision",
+  speech: "speech",
+  transcription: "transcription",
+  language: "model",
+}
 
-const accessorName = <K extends Api.Kind>(kind: K) => (kind === "language" ? "model" : kind) as AccessorName<K>
+const KINDS = Object.keys(ACCESSORS) as ReadonlyArray<Api.Kind>
 
 type KindApi<A extends Apis, K extends Api.Kind> = Listed<NonNullable<A[K]>>
 
@@ -161,17 +151,15 @@ export type ModelOf<T, Options extends NativeOptions = OptionsOf<T>> =
     : T extends Api.MediaApi<string, Api.MediaKind, infer Request>
       ? Request["model"]
       : T extends Api.DecisionApi<string, infer DecisionOptions>
-        ? DecisionModel<DecisionOptions>
+        ? Model<"decision", DecisionOptions>
         : T extends Api.EmbeddingApi<string, infer EmbeddingOptions>
-          ? EmbeddingModel<EmbeddingOptions>
+          ? Model<"embedding", EmbeddingOptions>
           : never
 
 /** The APIs a provider shows: each one's name, kind and `with`. */
-export type Shown<A extends Apis> = {
-  readonly [K in keyof A]: A[K] extends ReadonlyArray<unknown> ? ShownList<A[K]> : Api.Public<A[K]>
-}
+export type Shown<A extends Apis> = { readonly [K in keyof A]: ShownOf<A[K]> }
 
-type ShownList<L> = { readonly [I in keyof L]: Api.Public<L[I]> }
+type ShownOf<T> = T extends ReadonlyArray<unknown> ? { readonly [I in keyof T]: Api.Public<T[I]> } : Api.Public<T>
 
 /** `false` sends no credential: a keyless host. */
 export type ApiKey = string | Redacted.Redacted<string> | Config.Config<string | Redacted.Redacted<string>> | false
@@ -250,21 +238,54 @@ type Without<T, K> = { [P in keyof T as P extends K ? never : P]: T[P] }
 export const make =
   <const A extends Apis, const C extends Catalog = {}>(input: Input<A, C>) =>
   (settings?: Settings<OptionsOf<DefaultApi<A>>>): Provider<A, BundleOf<C>> => {
+    const auth = credential(input, settings ?? {})
     const model = (kind: Api.Kind) => (modelID: string, definition?: Definition) => {
       const resolved =
         kind === "language" && definition === undefined ? bundled(input.catalog ?? {}, modelID) : definition
-      return bind(input, settings ?? {}, select(input, kind, resolved?.api), modelID, resolved)
+      const api = select(input, kind, resolved?.api)
+      return bind(input, settings ?? {}, kind, api, auth(api.auth ?? input.auth), modelID, resolved)
     }
-    // Each accessor's types narrow `api` to its kind's names and the model to its API's; the runtime is one `bind`.
-    return {
+    const provider: Provider = {
       ...Object.fromEntries(
-        KINDS.filter((kind) => input.apis[kind] !== undefined).map((kind) => [accessorName(kind), model(kind)]),
+        KINDS.filter((kind) => input.apis[kind] !== undefined).map((kind) => [ACCESSORS[kind], model(kind)]),
       ),
       id: ProviderID.make(input.id),
-      apis: input.apis as Shown<A>,
+      apis: input.apis,
       models: Object.values(input.catalog ?? {}).flatMap((models) => Object.keys(models)),
-    } as Provider<A, BundleOf<C>>
+    }
+    // Each accessor's types narrow `api` to its kind's names and the model to its API's; the runtime is one `bind`.
+    return provider as Provider<A, BundleOf<C>>
   }
+
+/**
+ * The credential each API's models get from one provider call: the `authToken` or `apiKey` setting, one value shared by
+ * every model, else the API's environment variables. An API whose auth is a definition (signing, OAuth) keeps it.
+ */
+const credential = <A extends Apis>(input: Input<A>, settings: Settings & ProviderPackage.Settings) => {
+  const token = input.auth?.authToken === true ? settings.authToken : undefined
+  const bearer = token === undefined ? undefined : custom(Auth.bearer(token as string))
+  const key = keySource(settings.apiKey)
+  const env = new Map<ReadonlyArray<string>, AuthSource>()
+  return (auth: Auth.Authentication | undefined): AuthSource => {
+    if (bearer !== undefined) return bearer
+    if (auth === undefined || !Auth.isApiKey(auth)) return sourceOf(auth)
+    if (settings.apiKey === false) return NONE
+    if (key !== undefined) return key
+    // A key from Effect `Config` is read when a request is sent, like the environment.
+    if (Config.isConfig(settings.apiKey)) return custom(Auth.fromAuthentication(auth, settings.apiKey))
+    const vars = env.get(auth.env) ?? sourceOf(auth)
+    env.set(auth.env, vars)
+    return vars
+  }
+}
+
+const NONE: AuthSource = { type: "none" }
+
+// An empty key reads the environment instead, as no key does.
+const keySource = (apiKey: Settings["apiKey"]): AuthSource | undefined => {
+  const value = typeof apiKey === "string" ? apiKey : Redacted.isRedacted(apiKey) ? Redacted.value(apiKey) : ""
+  return value === "" ? undefined : { type: "key", key: Secret.make(value) }
+}
 
 // Generated data, so it is trusted as a definition without decoding.
 const bundled = (catalog: Catalog, modelID: string): Definition | undefined => {
@@ -288,7 +309,7 @@ export const entrypoint =
   ): ModelOf<Named<A, Name>, Options> => {
     // Optional exactly when the provider's settings are.
     const built = provider(settings[0] as S)
-    const apis = listed(built.apis as Apis)
+    const apis = listed(built.apis)
     const api =
       options?.api === undefined
         ? (apis.find((item) => item.kind === "language") ?? apis[0])
@@ -298,17 +319,16 @@ export const entrypoint =
     const accessors = built as Record<string, (modelID: string, definition: Definition) => unknown>
     // Hosts that load package paths bring their own catalog, so the definition is always explicit and the bundled one
     // is never read.
-    return accessors[accessorName(api.kind)](modelID, { api: api.name }) as ModelOf<Named<A, Name>, Options>
+    return accessors[ACCESSORS[api.kind]](modelID, { api: api.name }) as ModelOf<Named<A, Name>, Options>
   }
 
-const listed = (apis: Apis): ReadonlyArray<Api.AnyApi> =>
-  Object.values(apis).flatMap((value: Apis[Api.Kind]) =>
-    value === undefined ? [] : Array.isArray(value) ? value : [value as Api.AnyApi],
-  )
+const listed = (apis: Apis): ReadonlyArray<Api.AnyApi> => Object.values(apis).flatMap(list)
+
+const list = <T>(value: T | ReadonlyArray<T> | undefined): ReadonlyArray<T> => Array<T>().concat(value ?? [])
 
 // Every accessor picks from its own kind's APIs only, so a model is never built on an API of another kind.
-const select = <A extends Apis>(input: Input<A>, kind: Api.Kind, name: string | undefined): Api.AnyApi => {
-  const apis = listed({ [kind]: input.apis[kind] })
+const select = <K extends Api.Kind>(input: Input<Apis>, kind: K, name: string | undefined): Api.KindMap[K]["api"] => {
+  const apis = list(input.apis[kind])
   const selected = name === undefined ? apis[0] : apis.find((api) => api.name === name)
   // A name outside the kind's APIs is a type error; only untyped callers reach this.
   if (selected === undefined)
@@ -317,7 +337,7 @@ const select = <A extends Apis>(input: Input<A>, kind: Api.Kind, name: string | 
       kind,
       `${input.name ?? input.id} serves no ${kind} API${name === undefined ? "" : ` named ${name}`}`,
     )
-  return selected
+  return internal<K>(selected)
 }
 
 const unsupported = (provider: string, operation: string, message: string) =>
@@ -326,14 +346,15 @@ const unsupported = (provider: string, operation: string, message: string) =>
   })
 
 // Package paths pass provider options flat, so every key that isn't a connection setting is one.
-const bind = <A extends Apis>(
+const bind = <A extends Apis, K extends Api.Kind>(
   input: Input<A>,
   settings: Settings & ProviderPackage.Settings,
-  shown: Api.AnyApi,
+  kind: K,
+  api: Api.KindMap[K]["api"],
+  auth: AuthSource,
   modelID: string,
   definition: Definition | undefined,
-): unknown => {
-  const api = Api.record(shown)
+): Model<K> => {
   // `providerOptions` is the earlier name for `native`; config files may still set it, so it spreads the same way.
   const { apiKey, baseURL, headers, body, native: named, providerOptions: earlier, ...flat } = settings
   // Only a provider that takes an `authToken` reads it; anywhere else it is a provider option like any other key.
@@ -348,35 +369,51 @@ const bind = <A extends Apis>(
         : input.requireBaseURL
           ? baseURL || invalid(input, "providers require a baseURL")
           : (baseURL ?? Api.baseURL(api.baseURL, modelID) ?? input.baseURL),
-    auth: token === undefined ? Auth.fromAuthentication(api.auth ?? input.auth, apiKey) : Auth.bearer(token as string),
+    // How the API sends a key; the key itself is the model's `auth`.
+    auth: api.auth ?? input.auth,
     metadataKey: api.metadataKey ?? input.metadataKey ?? input.id,
   }
   // Empty overlays send nothing, so they are left off the model like absent ones.
   const http = isEmpty(headers) && isEmpty(body) ? undefined : { headers: nonEmpty(headers), body: nonEmpty(body) }
   const options = Object.keys(native).length === 0 ? undefined : native
-  if (api.kind === "language")
-    return LanguageModel.make({
-      id: modelID,
-      provider: input.id,
-      api: api.with(connection),
-      options: mergeRequestOptions({ http, native: options }),
-      // A definition's facts go over what the API sets for every model on this host.
-      capabilities: definition?.capabilities
-        ? mergeCapabilities(api.capabilities, definition.capabilities)
-        : api.capabilities,
-      compatibility: definition?.compatibility
-        ? { ...Api.byModel(api.compatibility, modelID), ...definition.compatibility }
-        : Api.byModel(api.compatibility, modelID),
-      limits: definition?.limits,
-      cost: definition?.cost,
-      modalities: definition?.modalities,
-    })
-  const transport = http === undefined ? undefined : { http }
-  if (api.kind === "decision")
-    return Api.bind(api.with(connection), input.id).model({ id: modelID, transport, native: options })
-  if (api.kind === "embedding")
-    return Api.bind(api.with(connection), input.id).model({ id: modelID, transport, native: options })
-  return Api.bind(api.with(connection), input.id).model({ id: modelID, transport, native: options })
+  const deployment = {
+    id: ModelID.make(modelID),
+    provider: ProviderID.make(input.id),
+    auth,
+    transport: http === undefined ? undefined : { http },
+    native: options,
+  }
+  return Api.matchKind<K, { readonly [P in Api.Kind]: Model<P> }>(kind, api, {
+    language: (api) =>
+      LanguageModel.make({
+        id: modelID,
+        provider: input.id,
+        api: api.with(connection),
+        auth,
+        options: mergeRequestOptions({ http, native: options }),
+        // A definition's facts go over what the API sets for every model on this host.
+        capabilities: definition?.capabilities
+          ? mergeCapabilities(api.capabilities, definition.capabilities)
+          : api.capabilities,
+        compatibility: definition?.compatibility
+          ? { ...Api.byModel(api.compatibility, modelID), ...definition.compatibility }
+          : Api.byModel(api.compatibility, modelID),
+        limits: definition?.limits,
+        cost: definition?.cost,
+        modalities: definition?.modalities,
+      }),
+    image: (api) => ({ ...deployment, kind: "image", api: view(api.with(connection), modelID) }),
+    speech: (api) => ({ ...deployment, kind: "speech", api: view(api.with(connection), modelID) }),
+    transcription: (api) => ({ ...deployment, kind: "transcription", api: view(api.with(connection), modelID) }),
+    video: (api) => ({ ...deployment, kind: "video", api: view(api.with(connection), modelID) }),
+    decision: (api) => ({
+      ...deployment,
+      kind: "decision",
+      api: view(api.with(connection), modelID),
+      compatibility: api.compatibility === undefined ? undefined : DecisionModelCompatibility.make(api.compatibility),
+    }),
+    embedding: (api) => ({ ...deployment, kind: "embedding", api: view(api.with(connection), modelID) }),
+  })
 }
 
 // Fails when a request is sent, like every other check of a provider's settings.

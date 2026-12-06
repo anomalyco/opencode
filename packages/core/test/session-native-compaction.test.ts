@@ -141,8 +141,9 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
       }),
   )
   const native = openai({ apiKey: "fixture", baseURL: server.url.toString() }).model("gpt-5.4-mini")
-  const record = Api.record(native.api)
-  const endpointOnly: Api.Language = { ...record, compact: { endpoint: record.compact.endpoint } }
+  // The model's API record, read the way a resolved model reads it.
+  const record = yield* Api.resolveBaseURL(native)
+  const endpointOnly: Api.Language = { ...record, compact: { endpoint: record.compact?.endpoint } }
   const model = SessionRunnerModel.resolved(endpoint ? LanguageModel.update(native, { api: endpointOnly }) : native, {
     capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
     cost: [],

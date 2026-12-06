@@ -226,6 +226,8 @@ impl FormPrompt {
         });
         *inner.mode.borrow_mut() =
             Some(tui.keymap.push_mode(FORM_MODE, Condition::when(bind!(tui, |tui| !tui.dialogs.is_open()))));
+        // The form takes the keys from the media viewer, which steps aside.
+        crate::media::viewer::yield_keys(tui);
         inner.install(tui);
         inner.render();
         Self(inner)

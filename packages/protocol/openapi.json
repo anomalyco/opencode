@@ -20401,6 +20401,9 @@
               "full_codemode": {
                 "type": "boolean"
               },
+              "codemode_repl": {
+                "type": "boolean"
+              },
               "codemode_agents": {
                 "type": "boolean"
               },
@@ -20429,6 +20432,9 @@
                 "type": "boolean"
               },
               "browser_stream_tunnel": {
+                "type": "boolean"
+              },
+              "rich_media": {
                 "type": "boolean"
               },
               "video_generate": {
@@ -20521,6 +20527,20 @@
                 "anyOf": [
                   {
                     "type": "string"
+                  },
+                  {
+                    "type": "boolean",
+                    "enum": [false]
+                  }
+                ]
+              },
+              "machine_relays": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
                   },
                   {
                     "type": "boolean",
@@ -24322,6 +24342,12 @@
                     "type": {
                       "type": "string",
                       "enum": ["iroh"]
+                    },
+                    "relays": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": ["type"],

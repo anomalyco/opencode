@@ -51,81 +51,72 @@ export type NativeOptionsInput = OptionsInput
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
 
 // =============================================================================
-// Request Body Schema
+// Request Body
 // =============================================================================
 const Text = Schema.Struct({ type: Schema.Literal("text"), text: Schema.String })
-const MediaContent = Schema.Struct({
-  type: Schema.Literals(["image", "audio", "video", "document"]),
-  data: Schema.optional(Schema.String),
-  uri: Schema.optional(Schema.String),
-  mime_type: Schema.String,
-})
-const Content = Schema.Union([Text, MediaContent])
-const FunctionTool = Schema.Struct({
-  type: Schema.Literal("function"),
-  name: Schema.String,
-  description: Schema.String,
-  parameters: JsonObject,
-})
-const SystemInputStep = Schema.Struct({
-  type: Schema.Literal("system_input"),
-  content: Schema.optional(Schema.Array(Text)),
-  removed_tools: Schema.optional(
-    Schema.Array(Schema.Struct({ type: Schema.Literal("function"), name: Schema.String })),
-  ),
-  added_tools: Schema.optional(Schema.Array(FunctionTool)),
-})
-type SystemInputStep = typeof SystemInputStep.Type
-const InputStep = Schema.Union([
-  Schema.Struct({ type: Schema.Literals(["user_input", "model_output"]), content: Schema.Array(Content) }),
-  Schema.Struct({
-    type: Schema.Literal("thought"),
-    signature: Schema.optional(Schema.String),
-    summary: Schema.optional(Schema.Array(Text)),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("function_call"),
-    id: Schema.String,
-    name: Schema.String,
-    arguments: Schema.Unknown,
-    signature: Schema.optional(Schema.String),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("function_result"),
-    call_id: Schema.String,
-    name: Schema.String,
-    result: Schema.Unknown,
-    is_error: Schema.optional(Schema.Boolean),
-  }),
-  SystemInputStep,
-])
-type InputStep = typeof InputStep.Type
-const ToolChoice = Schema.Union([
-  Schema.Literals(["auto", "any", "none"]),
-  Schema.Struct({ allowed_tools: Schema.Struct({ mode: Schema.Literal("any"), tools: Schema.Array(Schema.String) }) }),
-])
-const Body = Schema.Struct({
-  model: Schema.String,
-  input: Schema.optional(Schema.Array(InputStep)),
-  stream: Schema.Literal(true),
-  store: Schema.Boolean,
-  previous_interaction_id: Schema.optional(Schema.String),
-  continuation_token: Schema.optional(Schema.String),
-  system_instruction: Schema.optional(Schema.String),
-  service_tier: Schema.optional(Schema.String),
-  safety_settings: Schema.optional(Schema.Array(Schema.Struct({ type: Schema.String, threshold: Schema.String }))),
-  tools: Schema.optional(Schema.Array(FunctionTool)),
-  generation_config: Schema.Struct({
-    max_output_tokens: Schema.optional(Schema.Number),
-    temperature: Schema.optional(Schema.Number),
-    top_p: Schema.optional(Schema.Number),
-    seed: Schema.optional(Schema.Number),
-    stop_sequences: Schema.optional(Schema.Array(Schema.String)),
-    thinking_level: Schema.optional(ThinkingLevel),
-    thinking_summaries: Schema.optional(Schema.String),
-    tool_choice: Schema.optional(ToolChoice),
-  }),
-})
+type MediaContent = {
+  readonly type: "image" | "audio" | "video" | "document"
+  readonly data?: string
+  readonly uri?: string
+  readonly mime_type: string
+}
+type Content = typeof Text.Type | MediaContent
+type FunctionTool = {
+  readonly type: "function"
+  readonly name: string
+  readonly description: string
+  readonly parameters: JsonObject
+}
+type SystemInputStep = {
+  readonly type: "system_input"
+  readonly content?: ReadonlyArray<typeof Text.Type>
+  readonly removed_tools?: ReadonlyArray<{ readonly type: "function"; readonly name: string }>
+  readonly added_tools?: ReadonlyArray<FunctionTool>
+}
+type InputStep =
+  | { readonly type: "user_input" | "model_output"; readonly content: ReadonlyArray<Content> }
+  | { readonly type: "thought"; readonly signature?: string; readonly summary?: ReadonlyArray<typeof Text.Type> }
+  | {
+      readonly type: "function_call"
+      readonly id: string
+      readonly name: string
+      readonly arguments: unknown
+      readonly signature?: string
+    }
+  | {
+      readonly type: "function_result"
+      readonly call_id: string
+      readonly name: string
+      readonly result: unknown
+      readonly is_error?: boolean
+    }
+  | SystemInputStep
+type Body = {
+  readonly model: string
+  readonly input?: ReadonlyArray<InputStep>
+  readonly stream: true
+  readonly store: boolean
+  readonly previous_interaction_id?: string
+  readonly continuation_token?: string
+  readonly system_instruction?: string
+  readonly service_tier?: string
+  readonly safety_settings?: ReadonlyArray<{ readonly type: string; readonly threshold: string }>
+  readonly tools?: ReadonlyArray<FunctionTool>
+  readonly generation_config: {
+    readonly max_output_tokens?: number
+    readonly temperature?: number
+    readonly top_p?: number
+    readonly seed?: number
+    readonly stop_sequences?: ReadonlyArray<string>
+    readonly thinking_level?: typeof ThinkingLevel.Type
+    readonly thinking_summaries?: string
+    readonly tool_choice?:
+      | "auto"
+      | "any"
+      | "none"
+      | { readonly allowed_tools: { readonly mode: "any"; readonly tools: ReadonlyArray<string> } }
+  }
+}
 
 // =============================================================================
 // Streaming Event Schema
@@ -281,7 +272,7 @@ export const mediaContent = Effect.fnUntraced(function* (asset: Media.Asset) {
     return yield* ProviderShared.invalidRequest(
       `Google Interactions does not support ${asset.mediaType} document input`,
     )
-  const type: (typeof MediaContent.Type)["type"] =
+  const type: MediaContent["type"] =
     asset.kind === "image" || asset.kind === "audio" || asset.kind === "video" ? asset.kind : "document"
   const uri =
     asset.kind === "video" && asset.source.type === "url" && /^https?:\/\//i.test(asset.source.url)
@@ -299,7 +290,7 @@ const signature = (metadata: NativeMetadata | undefined, key: string) => {
 
 const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
   const steps: InputStep[] = []
-  const key = Api.record(request.model.api).metadataKey ?? request.model.provider
+  const key = request.model.api.metadataKey ?? request.model.provider
   const native = supportsSystemUpdates(request)
   // Updates since the last model step go out as one `system_input`, since Google accepts only one per turn.
   const held: SystemMessage[] = []
@@ -323,7 +314,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
     if (message.role === "assistant" && message.content.length > 0) yield* release()
     const start = steps.length
     // Consecutive ordinary content remains one native message; tools and thoughts retain their chronology.
-    const append = (content: typeof Content.Type) => {
+    const append = (content: Content) => {
       const type = message.role === "assistant" ? "model_output" : "user_input"
       const last = steps.at(-1)
       if (steps.length > start && last?.type === type)
@@ -456,13 +447,15 @@ const lowerToolResult = Effect.fnUntraced(function* (part: ToolResultPart) {
   if (part.result.type === "json" && ProviderShared.isRecord(part.result.value)) return part.result.value
   if (part.result.type !== "content") return ProviderShared.toolResultText(part)
 
-  return yield* Effect.forEach(part.result.value, (item): Effect.Effect<typeof Content.Type, AIError> => {
+  return yield* Effect.forEach(part.result.value, (item): Effect.Effect<Content, AIError> => {
     if (item.type === "text") return Effect.succeed({ type: "text", text: item.text })
     return mediaContent(GeminiGenerateContent.toolMedia(item))
   })
 })
 
-const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (request: LLMRequest) {
+const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (
+  request: LLMRequest,
+): Effect.fn.Return<Body, AIError> {
   const options = yield* decodeOptions(request.native ?? {})
   const definitions = ProviderShared.flattenTools(request.tools)
   if (definitions.some((tool) => tool.native !== undefined))
@@ -785,7 +778,6 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: Event | Nex
 // =============================================================================
 // Transport
 // =============================================================================
-type Body = typeof Body.Type
 export interface Prepared {
   readonly http: HttpTransport.HttpPrepared<string>
   readonly input: TransportPrepareInput<Body>
@@ -959,13 +951,13 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
 export const protocol = Protocol.make({
   id: ADAPTER,
   sanitizer: "gemini",
-  body: { schema: Body, from: fromRequest },
+  body: { from: fromRequest },
   toolUpdates,
   stream: {
     event: Schema.Union([Schema.instanceOf(NextRequest), Schema.toType(Event), WireEvent]),
     initial: (request): ParserState => ({
       route: `${request.model.provider}/${request.model.api.name}`,
-      metadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
+      metadataKey: request.model.api.metadataKey ?? request.model.provider,
       lifecycle: Lifecycle.initial(),
       hop: 0,
       hasToolCalls: false,

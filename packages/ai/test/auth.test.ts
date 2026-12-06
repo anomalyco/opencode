@@ -5,6 +5,7 @@ import { ai } from "../src/effect.js"
 import { Auth } from "../src/route/auth.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { LanguageModel } from "../src/schema/index.js"
+import { Secret } from "../src/secret.js"
 import { it } from "./lib/effect.js"
 
 const request = ai.request({
@@ -23,6 +24,18 @@ const input = {
 const withEnv = (env: Record<string, string>) => Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env })))
 
 describe("Auth", () => {
+  it.effect("a secret prints as <redacted> and only Secret.value reads it", () =>
+    Effect.sync(() => {
+      const secret = Secret.make("sk-fixture")
+      expect([String(secret), JSON.stringify({ secret }), Bun.inspect(secret)]).toEqual([
+        "<redacted>",
+        '{"secret":"<redacted>"}',
+        "<redacted>",
+      ])
+      expect(Secret.value(secret)).toBe("sk-fixture")
+    }),
+  )
+
   it.effect("renders a config credential as bearer auth", () =>
     Effect.gen(function* () {
       const headers = yield* Auth.config("OPENAI_API_KEY")

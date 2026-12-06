@@ -3,7 +3,6 @@ import { Deferred, Effect, Fiber, Layer, Redacted, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { AI, ai, type AIError, LanguageModel, Media, Message } from "../src/effect.js"
 import { Realtime } from "../src/experimental.js"
-import { Api } from "../src/api.js"
 import { Auth } from "../src/route/auth.js"
 import { RequestExecutor } from "../src/route/executor.js"
 import { mergeTransport } from "../src/schema/index.js"
@@ -20,6 +19,7 @@ import { dynamicResponse, handlerLayer } from "./lib/http.js"
 import { deltaChunk, finishChunk } from "./lib/openai-chunks.js"
 import { sseEvents, sseRaw } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
+import { bind } from "./lib/model.js"
 
 const openai = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" })
 const model = openai.model("gpt-4.1-mini", { api: "chat-completions" })
@@ -192,26 +192,28 @@ describe("HTTP transport timeouts", () => {
         baseURL: "https://api.openai.test/v1/",
         auth: Auth.fromAuthentication(Provider.apiKey("OPENAI_API_KEY"), "test"),
       }
-      const timedVideo = Api.bind(
+      const timedVideo = bind(
         SeedanceVideo.api.with({
           baseURL: "https://api.byteplus.test/v3",
           auth: Auth.fromAuthentication(Provider.apiKey("BYTEPLUS_API_KEY"), "test"),
         }),
         "byteplus",
-      ).model({ id: "seedance-1-5", transport })
-      const timedTranscription = Api.bind(
+        { id: "seedance-1-5", transport },
+      )
+      const timedTranscription = bind(
         AssemblyAITranscription.api.with({
           baseURL: "https://assemblyai.test",
           auth: Auth.fromAuthentication(Provider.apiKey("ASSEMBLYAI_API_KEY", { prefix: "" }), "test"),
         }),
         "assemblyai",
-      ).model({ id: "universal-2", transport })
-      const timedSpeech = Api.bind(OpenAISpeech.api.with(openaiConnection), "openai").model({
+        { id: "universal-2", transport },
+      )
+      const timedSpeech = bind(OpenAISpeech.api.with(openaiConnection), "openai", {
         id: "gpt-4o-mini-tts",
         transport,
       })
       const audio = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3]), "audio/mpeg")
-      const image = Api.bind(OpenAIImages.api.with(openaiConnection), "openai").model({ id: "gpt-image-2", transport })
+      const image = bind(OpenAIImages.api.with(openaiConnection), "openai", { id: "gpt-image-2", transport })
       const chat = {
         model: LanguageModel.update(timedOpenAI.model("gpt-4.1-mini", { api: "chat-completions" }), {
           options: { http: { timeout } },
@@ -241,12 +243,12 @@ describe("HTTP transport timeouts", () => {
         "image.result": ai.image.result(image, "job"),
         "image.cancel": ai.image.cancel(image, "job"),
         "decision.generate": ai.decision.generate({
-          model: Api.bind(OpenAIDecisions.api.with(openaiConnection), "openai").model({ id: "gpt-6-luna", transport }),
+          model: bind(OpenAIDecisions.api.with(openaiConnection), "openai", { id: "gpt-6-luna", transport }),
           input: "hello",
           questions: [{ name: "greeting", type: "choice", instructions: "Greeting?", choices: [{ value: true }] }],
         }),
         "embedding.generate": ai.embedding.generate({
-          model: Api.bind(OpenAIEmbeddings.api.with(openaiConnection), "openai").model({
+          model: bind(OpenAIEmbeddings.api.with(openaiConnection), "openai", {
             id: "text-embedding-3-small",
             transport,
           }),

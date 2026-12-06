@@ -43,7 +43,7 @@ const fromRequest = Effect.fn("OpenAIEmbeddings.fromRequest")(function* (request
       reason: new UnsupportedOperationError({
         operation: "embedding.media",
         provider: request.model.provider,
-        route: request.model.route.id,
+        route: request.model.api.name,
         message: `${NAME} embeds text only; pass media values to a host with a multimodal embedding API`,
       }),
     })

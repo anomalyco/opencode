@@ -110,7 +110,7 @@ ai.compact(
     model: LanguageModel.make({
       id: "fixture",
       provider: "openai",
-      api: Api.http({ ...responses, compact: { endpoint: Api.record(model.api).compact.endpoint } }),
+      api: Api.http({ ...responses, compact: { endpoint: OpenAIResponses.api.compact.endpoint } }),
     }),
     prompt: "Hello",
   }),

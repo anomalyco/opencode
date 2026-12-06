@@ -30,6 +30,7 @@ import { Project } from "@opencode/schema/project"
 import { AbsolutePath, RelativePath } from "../schema.js"
 import type { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
+import { CodeModeRepl } from "../codemode/repl.js"
 import { ProjectTable } from "../project/sql.js"
 import { KVTable } from "../kv/sql.js"
 import { legacyMappingKey, mappingPrefix } from "./acp/mapping.js"
@@ -320,6 +321,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
     cursor = rows.at(-1)!.seq
   }
   if (copiedSeq !== undefined) yield* Bus.reserveSequence(db, event.data.sessionID, copiedSeq)
+  yield* CodeModeRepl.fork(db, event.data.parentID, event.data.sessionID, copiedSeq)
   if (event.data.instructions)
     yield* InstructionState.initialize(db, event.data.sessionID, event.durable.seq, event.data.instructions)
 })
@@ -1039,6 +1041,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
         const prefix = mappingPrefix(event.data.sessionID)
         const end = prefixEnd(prefix)
         yield* SessionBlob.releaseSession(db, event.data.sessionID)
+        yield* CodeModeRepl.releaseSession(db, event.data.sessionID)
         yield* db
           .delete(KVTable)
           .where(
@@ -1182,8 +1185,10 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
         yield* InstructionState.advanceEpoch(db, event.data.sessionID, event.durable.seq)
       })
     case SessionEvent.RevertEvent.Staged.type:
+      CodeModeRepl.forget(event.data.sessionID)
       return setSession(db, event.data.sessionID, { revert: event.data.revert, time_updated: event.created })
     case SessionEvent.RevertEvent.Cleared.type:
+      CodeModeRepl.forget(event.data.sessionID)
       return setSession(db, event.data.sessionID, { revert: null, time_updated: event.created })
     case SessionEvent.RevertEvent.Committed.type:
       return Effect.gen(function* () {
@@ -1222,6 +1227,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
         })
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
+        yield* CodeModeRepl.releaseFrom(db, event.data.sessionID, boundary.seq)
       })
     case SessionEvent.MessageContentUpdated.type:
     case SessionEvent.Synthetic.type:

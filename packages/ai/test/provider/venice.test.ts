@@ -1,3 +1,5 @@
+import { resolve } from "../../src/route/credential.js"
+import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
@@ -23,14 +25,14 @@ it.effect("Venice owns its endpoint, environment auth, aliases, and SDK-compatib
     expect(selected.api.name).toBe("chat-completions")
     const request = ai.request({ model: selected, prompt: "Hello", affinity: "session-123" })
     const compiled = yield* compileRequest(request)
-    const url = Endpoint.render(selected.api, { request, body: compiled.body }).toString()
+    const url = Endpoint.render(internal(selected.api), { request, body: compiled.body }).toString()
     expect(url).toBe("https://api.venice.ai/api/v1/chat/completions")
     expect(selected.provider).toBe("venice")
     expect(compiled.body.venice_parameters).toEqual({ include_venice_system_prompt: false })
     expect(compiled.body.prompt_cache_key).toBe("session-123")
     expect(compiled.body.store).toBeUndefined()
     expect(compiled.body.stream_options).toEqual({ include_usage: true })
-    const headers = yield* selected.api.auth.apply({
+    const headers = yield* resolve(internal(selected.api).auth, selected.auth).apply({
       request,
       method: "POST",
       url,
@@ -43,7 +45,7 @@ it.effect("Venice owns its endpoint, environment auth, aliases, and SDK-compatib
       queryParams: { deployment: "private" },
     }).model("qwen3-6-27b")
     const custom = LanguageModel.update(base, { api: base.api.with({ auth: Auth.header("x-key", "fixture") }) })
-    expect(Endpoint.render(custom.api, { request, body: compiled.body }).toString()).toBe(
+    expect(Endpoint.render(internal(custom.api), { request, body: compiled.body }).toString()).toBe(
       "https://gateway.example/v1/chat/completions?deployment=private",
     )
   }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { VENICE_API_KEY: "fixture" } })))),

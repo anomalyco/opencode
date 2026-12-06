@@ -1,8 +1,8 @@
 import { Effect, Schema, Stream } from "effect"
-import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./generation.js"
+import { ProgressEvent, type AwaitOptions, type Job, type JobOptions, type Status } from "./generation.js"
 import { Media } from "./media.js"
-import { MediaModel, composeQueuedRoute, tryRequest } from "./media-model.js"
-import { MediaRoute } from "./route/media.js"
+import { requestParser } from "./media-model.js"
+import { isModel, type Model } from "./model.js"
 import { AIError, NativeMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
 import { AI } from "./ai.js"
 
@@ -10,30 +10,12 @@ import { AI } from "./ai.js"
 // Model
 // ---------------------------------------------------------------------------
 
-export type VideoOptions = MediaModel.Options
+export type VideoOptions = NativeOptions
 
-/** Video generation is always a queued job: submit, then read its status and result by the provider's job ID. */
-export type VideoRoute = MediaRoute.QueuedRoute<VideoRequest, VideoResponse>
+/** A model on a video API: the plain `Model` record of kind `video`. */
+export type VideoModel<Options extends VideoOptions = VideoOptions> = Model<"video", Options>
 
-export class VideoModel<Options extends VideoOptions = VideoOptions> extends MediaModel<VideoRoute, Options> {
-  declare protected readonly _VideoModel: void
-
-  /** A video route's token is the provider's job ID, so `VideoJob.id` is exactly what `status` and `result` take. */
-  static fromRoute<Options extends VideoOptions>(
-    route: MediaModel.QueuedRouteInput<VideoRequest<VideoModel<Options>>, VideoResponse, string>,
-    input: MediaRoute.ModelInput,
-  ) {
-    return new VideoModel<Options>({
-      id: input.id,
-      provider: route.protocol.provider,
-      transport: input.transport,
-      native: input.native,
-      route: composeQueuedRoute(route, input) as VideoRoute,
-    })
-  }
-}
-
-export const VideoModelSchema = Schema.declare((value): value is VideoModel => value instanceof VideoModel, {
+export const VideoModelSchema = Schema.declare((value): value is VideoModel => isModel(value, "video"), {
   expected: "Video.Model",
 })
 
@@ -131,14 +113,9 @@ export const request = <const Model extends VideoModel>(input: VideoRequestInput
   references: input.references?.map((reference) => Media.make(reference)),
 })
 
-const validate = Schema.decodeUnknownSync(VideoRequestSchema)
+const parseRequest = requestParser(VideoRequestSchema)
 
-const requestEffect = (input: VideoRequestInput) =>
-  tryRequest(() => {
-    const normalized = request(input)
-    validate(normalized)
-    return normalized
-  })
+const requestEffect = (input: VideoRequestInput) => parseRequest(() => request(input))
 
 /** Submit a generation, poll it until it finishes, and return the videos. */
 export function generate<const Model extends VideoModel>(
@@ -173,16 +150,22 @@ export function start(input: VideoRequestInput) {
 }
 
 /** One status read for a job ID. */
-export const status = (model: VideoModel, id: string): Effect.Effect<VideoStatus, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.video.status(model, id))
+export const status = (
+  model: VideoModel,
+  id: string,
+  options?: JobOptions,
+): Effect.Effect<VideoStatus, AIError, AI.Service> => AI.Service.use((ai) => ai.video.status(model, id, options))
 
-/** The finished videos; fails while the job is still running, or with the provider's reason when it failed. */
-export const result = (model: VideoModel, id: string): Effect.Effect<VideoResponse, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.video.result(model, id))
+/** The finished result; fails while the job is still running, or with the provider's reason when it failed. */
+export const result = (
+  model: VideoModel,
+  id: string,
+  options?: JobOptions,
+): Effect.Effect<VideoResponse, AIError, AI.Service> => AI.Service.use((ai) => ai.video.result(model, id, options))
 
 /** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
-export const cancel = (model: VideoModel, id: string): Effect.Effect<void, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.video.cancel(model, id))
+export const cancel = (model: VideoModel, id: string, options?: JobOptions): Effect.Effect<void, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.video.cancel(model, id, options))
 
 export const Video = {
   request,

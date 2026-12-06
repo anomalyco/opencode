@@ -96,6 +96,27 @@ const baseConfigMachinesEnabled = Effect.gen(function* () {
   )
 })
 
+const baseConfigMachineRelays = Effect.gen(function* () {
+  const global = yield* Global.Service
+  const locations = yield* LocationServiceMap.Service
+  return Config.Service.use((config) =>
+    Effect.map(
+      config.entries(),
+      (entries) =>
+        entries.findLast(
+          (entry): entry is Extract<typeof entry, { readonly type: "document" }> =>
+            entry.type === "document" && entry.info.experimental?.machine_relays !== undefined,
+        )?.info.experimental?.machine_relays,
+    ),
+  ).pipe(
+    Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))),
+    Effect.tapError((error) =>
+      Effect.logWarning("Failed to read experimental.machine_relays config; using default relays", error),
+    ),
+    Effect.orElseSucceed(() => undefined),
+  )
+})
+
 /**
  * Server-level `machines` flag provider. Defaults to reading `Flag.enabled("machines")` from the server's base
  * configuration Location; workerd replaces it with `MachinesFlag.inline` so waking a Durable Object with hibernated
@@ -104,6 +125,7 @@ const baseConfigMachinesEnabled = Effect.gen(function* () {
 export namespace MachinesFlag {
   export interface Interface {
     readonly enabled: Effect.Effect<boolean>
+    readonly relays?: Effect.Effect<ReadonlyArray<string> | false | undefined>
   }
 
   export class Service extends Context.Service<Service, Interface>()("@opencode/MachineLink/MachinesFlag") {}
@@ -112,7 +134,9 @@ export namespace MachinesFlag {
     service: Service,
     layer: Layer.effect(
       Service,
-      Effect.map(baseConfigMachinesEnabled, (enabled) => Service.of({ enabled })),
+      Effect.all([baseConfigMachinesEnabled, baseConfigMachineRelays]).pipe(
+        Effect.map(([enabled, relays]) => Service.of({ enabled, relays })),
+      ),
     ),
     deps: [Global.node, LocationServiceMap.node],
   })
@@ -126,11 +150,13 @@ export namespace MachinesFlag {
           const app = yield* App.Service
           const document = content !== undefined ? Config.parseInline(content) : Option.none()
           const entries = Option.isSome(document) ? [document.value] : []
+          const relays = Option.isSome(document) ? document.value.info.experimental?.machine_relays : undefined
           return Service.of({
             enabled: Effect.map(
               Flag.Overrides,
               (overrides) => Flag.resolve({ entries, channel: app.channel, overrides }).machines.enabled,
             ),
+            relays: Effect.succeed(relays),
           })
         }),
       ),
@@ -143,6 +169,12 @@ export const machinesEnabled = Effect.gen(function* () {
   const flag = Option.getOrUndefined(yield* Effect.serviceOption(MachinesFlag.Service))
   if (flag) return flag.enabled
   return yield* baseConfigMachinesEnabled
+})
+
+const machineRelays = Effect.gen(function* () {
+  const flag = Option.getOrUndefined(yield* Effect.serviceOption(MachinesFlag.Service))
+  if (flag?.relays) return flag.relays
+  return yield* baseConfigMachineRelays
 })
 
 /** Sends the close and drops the connection at once, without the time a machine has to answer it. */
@@ -365,6 +397,7 @@ export const makeMachineLink = Effect.gen(function* () {
  */
 export const makeMachine = Effect.gen(function* () {
   const enabled = yield* machinesEnabled
+  const relays = yield* machineRelays
   const machines = yield* Machines.Service
   const environments = yield* Environments.Service
   const auth = yield* ServerAuth.Config
@@ -373,7 +406,14 @@ export const makeMachine = Effect.gen(function* () {
     return yield* new ForbiddenError({ message: "Machines are disabled; enable experimental.machines" })
   })
   const iroh = yield* Effect.cached(
-    Iroh.listen(enabled).pipe(
+    Effect.flatMap(relays, (configured) =>
+      Iroh.listen(enabled, { relays: configured }).pipe(
+        Effect.map((endpoint) => ({
+          endpoint,
+          relays: Array.isArray(configured) && configured.length > 0 ? configured : undefined,
+        })),
+      ),
+    ).pipe(
       Effect.tapError((error) =>
         Effect.logWarning("Machines connect over WebSockets only: Iroh is unavailable", error),
       ),
@@ -382,15 +422,15 @@ export const makeMachine = Effect.gen(function* () {
       Effect.provide(yield* Effect.context<Machines.Service | Identity.Service>()),
     ),
   )
-  yield* Effect.forkScoped(
-    Effect.gen(function* () {
-      // The list first: reading the flag starts the configuration's Location, which an idle server has not done.
-      const list = yield* machines.list()
-      if (list.length === 0) return
-      const on = yield* enabled
-      if (on) yield* iroh
-    }),
-  )
+  // Check known machines before forking so a freshly started empty server never races with later adds and boots Iroh.
+  if ((yield* machines.list()).length > 0) {
+    yield* Effect.forkScoped(
+      Effect.gen(function* () {
+        const on = yield* enabled
+        if (on) yield* iroh
+      }),
+    )
+  }
 
   const offline = (machine: string, error?: NotSent) =>
     new ServiceUnavailableError({
@@ -643,8 +683,12 @@ export const makeMachine = Effect.gen(function* () {
         )
       }
       yield* ensureJoinFits(payload.reach)
-      // Prefer Iroh first so laptops moving off a home LAN don't wait for a stale LAN URL timeout; URLs remain as fallback.
-      const reach = Option.isSome(yield* iroh) ? [{ type: "iroh" as const }, ...payload.reach] : payload.reach
+      // Explicit URLs come first (direct LAN/tunnel/wss) with Iroh appended; roaming laptops don't hang on stale LAN
+      // URLs because opencode-worker's dial() opens all candidates concurrently in FuturesUnordered.
+      const bound = yield* iroh
+      const reach = Option.isSome(bound)
+        ? [...payload.reach, { type: "iroh" as const, ...(bound.value.relays ? { relays: bound.value.relays } : {}) }]
+        : payload.reach
       if (reach !== payload.reach) yield* ensureJoinFits(reach)
       const id = yield* machines.add(payload.name).pipe(
         Effect.catchTag("Machines.AlreadyExists", (error) => Effect.succeed(error.machine)),

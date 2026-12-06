@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Cause, Deferred, Duration, Effect, Exit, Fiber } from "effect"
+import { TestClock } from "effect/testing"
 import { it } from "../../core/test/lib/effect"
 import { makePersistentPtyHandoff } from "../src/handlers/persistent-pty-handoff"
 
@@ -140,11 +141,13 @@ describe("persistent PTY handoff endpoint", () => {
     }),
   )
 
-  it.live("caps the daemon handoff by default when Code Mode prepared scripts", () =>
+  it.effect("caps the daemon handoff by default when Code Mode prepared scripts", () =>
     Effect.gen(function* () {
       const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })
       const endpoint = yield* make(() => Effect.never, signal, { prepare: () => Effect.succeed(true) })
-      const exit = yield* Effect.exit(endpoint.handoff)
+      const fiber = yield* Effect.exit(endpoint.handoff).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("1 second")
+      const exit = yield* Fiber.join(fiber)
       expect(Exit.isFailure(exit)).toBe(true)
       if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("handoff preparation timed out")
       expect(signal.active()).toBe(false)
