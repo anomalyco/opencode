@@ -5,6 +5,7 @@ import { Tooltip } from "@opencode/ui/tooltip"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { ExternalLink } from "@/runtime/platform/external-link"
+import { openIosAppDialog } from "@/shell/ios-dialog"
 import { showToast } from "@/shell/notifications/toast"
 import legal from "./legal.svg"
 import anomalyBrush from "./anomaly-brush.svg"
@@ -80,7 +81,9 @@ export function SettingsAbout(props: { active: boolean }) {
     const attempt = effect.attempt
     // Plain-HTTP LAN origins have no `navigator.clipboard`; `writeClipboard` falls back to a selected textarea there.
     void Promise.try(() =>
-      platform.writeClipboardText ? platform.writeClipboardText(effect.text).then(() => true) : writeClipboard(effect.text),
+      platform.writeClipboardText
+        ? platform.writeClipboardText(effect.text).then(() => true)
+        : writeClipboard(effect.text),
     ).then(
       (written) => dispatchCopy({ type: written ? "copy.succeeded" : "copy.failed", attempt }),
       () => dispatchCopy({ type: "copy.failed", attempt }),
@@ -163,11 +166,15 @@ export function SettingsAbout(props: { active: boolean }) {
         <p>{language.t("settings.about.firstIllustrated")}</p>
       </div>
 
-      <p class="settings-about-faint">
+      <div class="settings-about-links settings-about-faint">
         <ExternalLink href="https://opencode.ai">
           <bdi dir="ltr">{language.t("settings.about.website")}</bdi>
         </ExternalLink>
-      </p>
+        <span aria-hidden="true">·</span>
+        <button type="button" class="settings-about-link" onClick={() => openIosAppDialog(dialog)}>
+          {language.t("settings.about.ios")}
+        </button>
+      </div>
 
       <div class="settings-about-details">
         <p>{language.t("settings.about.description")}</p>

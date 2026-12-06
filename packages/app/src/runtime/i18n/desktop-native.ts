@@ -286,6 +286,7 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.menu.maximize": "Maximize",
   "desktop.menu.documentation": "OpenCode Documentation",
   "desktop.menu.supportForum": "Support Forum",
+  "desktop.menu.ios": "Get OpenCode for iOS",
   "desktop.menu.shareFeedback": "Share Feedback",
   "desktop.menu.reportBug": "Report a Bug",
   "desktop.menu.ariaLabel": "OpenCode menu",

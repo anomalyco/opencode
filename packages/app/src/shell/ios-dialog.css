@@ -1,0 +1,33 @@
+.ios-dialog-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 16px 20px;
+}
+
+.ios-dialog-qr-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid var(--v2-border-border-subtle);
+}
+
+.ios-dialog-qr {
+  display: block;
+  width: 180px;
+  height: 180px;
+}
+
+.ios-dialog-url {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--v2-text-text-faint);
+  user-select: all;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
