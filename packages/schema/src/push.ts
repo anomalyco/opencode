@@ -82,5 +82,58 @@ export const Info = Schema.Struct({
   sessions: Schema.Record(Schema.String, Bell),
 }).annotate({ identifier: "Push.Info" })
 
+/** A reply sends `value`, or `label` when there is no value. */
+interface Choice {
+  readonly label: string
+  readonly value?: string
+  readonly description?: string
+}
+
+/** One field of a form, under the form's own key names. */
+export interface Field {
+  readonly key: string
+  readonly type: string
+  readonly title?: string
+  readonly description?: string
+  /** True when a typed answer is accepted. */
+  readonly custom?: true
+  readonly options?: ReadonlyArray<Choice>
+}
+
+export interface Data {
+  readonly requestID?: string
+  readonly formID?: string
+  /** The session that asked, which replies name; it may be a subagent's. */
+  readonly replySessionID?: string
+  readonly action?: string
+  readonly resources?: ReadonlyArray<string>
+  /** How many resources the request has, when some were left out. */
+  readonly resourceCount?: number
+  readonly save?: ReadonlyArray<string>
+  readonly decisions?: ReadonlyArray<string>
+  readonly message?: string
+  readonly source?: { readonly type: "tool"; readonly messageID: string; readonly id: string }
+  readonly kind?: string
+  readonly fieldCount?: number
+  /** A reply can be built from the message alone. Left out as soon as the message is too big. */
+  readonly inlineReply?: true
+  /** The form's first field. */
+  readonly fields?: ReadonlyArray<Field>
+  readonly outcome?: "succeeded" | "failed"
+  readonly messageID?: string
+  readonly idleMessageID?: string
+  readonly text?: string
+  readonly error?: {
+    readonly type: string
+    readonly message?: string
+    readonly status?: number
+    readonly retryAfterMs?: number
+  }
+  /** How many background jobs are still running under the session, by kind. */
+  readonly background?: Readonly<Record<string, number>>
+  /** Something in `data` was cut or left out; the full version can be read by id. */
+  readonly truncated?: true
+}
+
 const Updated = ephemeral({ type: "experimental.push.updated", schema: {} })
 export const Event = { Updated, Definitions: inventory(Updated) }

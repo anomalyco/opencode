@@ -135,7 +135,7 @@ export function persistStore<T extends object>(input: {
   }
 
   input.sync?.[0]((data) => {
-    if (data.key !== input.name || (data.url ?? location.href) !== location.href) return
+    if (data.key !== input.name || !sameOrigin(data.url)) return
 
     if (!data.newValue) return
     dispatch({ type: "remote.received", raw: data.newValue })
@@ -156,4 +156,16 @@ export function persistStore<T extends object>(input: {
   const ready = createMemo(() => isPersistReady(persistState()))
 
   return { setStore, init, flush, state: persistState, ready }
+}
+
+function sameOrigin(url: string | undefined) {
+  if (!url || typeof location === "undefined") return true
+
+  if (!location.origin || location.origin === "null") return url === location.href
+
+  try {
+    return new URL(url, location.href).origin === location.origin
+  } catch {
+    return false
+  }
 }

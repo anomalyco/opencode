@@ -1,4 +1,5 @@
 import { Effect, Option } from "effect"
+import { isIP } from "node:net"
 
 export function parseServerURL(value: string) {
   const url = new URL(value)
@@ -16,7 +17,8 @@ export const serverURLs = Effect.fnUntraced(function* (
 })
 
 export function isLoopback(hostname: string) {
-  return (
-    hostname === "localhost" || hostname.endsWith(".localhost") || hostname.startsWith("127.") || hostname === "[::1]"
-  )
+  const normalized = hostname.replace(/\.$/, "")
+  if (normalized === "localhost" || normalized.endsWith(".localhost") || normalized === "::1" || normalized === "[::1]")
+    return true
+  return isIP(normalized) === 4 && normalized.startsWith("127.")
 }

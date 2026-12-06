@@ -5,6 +5,7 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
+import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
@@ -105,42 +106,37 @@ export const SnowflakeCortexPlugin = define({
             const account = normalizeAccount(answer.account)
             if (!account) return yield* Effect.fail(new Error("Snowflake account is required"))
             const role = typeof answer.role === "string" ? answer.role.trim() : ""
-            const verifier = Buffer.from(crypto.getRandomValues(new Uint8Array(48))).toString("base64url")
-            const challenge = Buffer.from(
-              yield* Effect.promise(() => crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))),
-            ).toString("base64url")
+            const { verifier, challenge } = yield* OauthLoopback.pkce(48)
             const state = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")
             const code = yield* Deferred.make<string, Error>()
-            const { createServer } = yield* Effect.promise(() => import("node:http"))
-            const { EventEmitter } = yield* Effect.promise(() => import("node:events"))
-            const server = createServer((request, response) => {
-              const url = new URL(request.url ?? "/", "http://127.0.0.1")
-              if (url.pathname !== "/") {
-                response.writeHead(404).end()
-                return
-              }
-              const value = url.searchParams.get("code")
-              const error =
-                url.searchParams.get("state") !== state
-                  ? "Invalid OAuth state"
-                  : url.searchParams.get("error_description") ||
-                    url.searchParams.get("error") ||
-                    (!value ? "Missing authorization code" : undefined)
-              Deferred.doneUnsafe(code, error ? Exit.fail(new Error(error)) : Exit.succeed(value ?? ""))
-              response
-                .writeHead(error ? 400 : 200, { "Content-Type": "text/html" })
-                .end(
-                  error
-                    ? OauthCallbackPage.error(error, { provider: "Snowflake" })
-                    : OauthCallbackPage.success({ provider: "Snowflake" }),
-                )
+            const { port } = yield* OauthLoopback.listenLoopback({
+              port: 0,
+              handler: (request, response) => {
+                const url = new URL(request.url ?? "/", "http://127.0.0.1")
+                if (url.pathname !== "/") {
+                  response.writeHead(404).end()
+                  return
+                }
+                const value = url.searchParams.get("code")
+                const error =
+                  url.searchParams.get("state") !== state
+                    ? "Invalid OAuth state"
+                    : url.searchParams.get("error_description") ||
+                      url.searchParams.get("error") ||
+                      (!value ? "Missing authorization code" : undefined)
+                Deferred.doneUnsafe(code, error ? Exit.fail(new Error(error)) : Exit.succeed(value ?? ""))
+                response
+                  .writeHead(error ? 400 : 200, { "Content-Type": "text/html" })
+                  .end(
+                    !error
+                      ? OauthCallbackPage.success({ provider: "Snowflake" })
+                      : url.searchParams.get("state") === state && url.searchParams.get("error") === "access_denied"
+                        ? OauthCallbackPage.cancelled({ provider: "Snowflake" })
+                        : OauthCallbackPage.error(error, { provider: "Snowflake" }),
+                  )
+              },
             })
-            yield* Effect.addFinalizer(() => Effect.sync(() => server.close()))
-            yield* Effect.tryPromise(() => EventEmitter.once(server.listen(0, "127.0.0.1"), "listening"))
-            const address = server.address()
-            if (!address || typeof address === "string")
-              return yield* Effect.fail(new Error("Missing OAuth callback port"))
-            const redirect = `http://127.0.0.1:${address.port}/`
+            const redirect = `http://127.0.0.1:${port}/`
             return {
               mode: "auto" as const,
               url: `${issuer(account)}/oauth/authorize?${new URLSearchParams({

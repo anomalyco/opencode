@@ -4,7 +4,7 @@ import { createMemo } from "solid-js"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useData } from "@/runtime/server/current"
 import { same } from "@/runtime/persistence/equality"
-import { containsDirectory } from "@opencode/util/path"
+import { containsDirectory, sameDirectory } from "@opencode/util/path"
 import { isProjectDirectory, isWorkspaceDirectory } from "@/workspaces/paths"
 import { projectForSession } from "@/shell/layout/helpers"
 import { selectSessionUserMessages, selectVisibleSessionUserMessages } from "./session-domain"
@@ -127,9 +127,12 @@ export type SessionModel = ReturnType<typeof useSessionModel>
  * Global sync's enriched project replaces it once listed.
  */
 export function sessionProject(data: ServerCtx["data"], info: SessionInfo | undefined, directory: string) {
-  const value = info?.projectID
-    ? data.project.get(info.projectID)
-    : data.project.list().find((item) => containsDirectory(item.canonical, directory))
+  const byID = info?.projectID ? data.project.get(info.projectID) : undefined
+
+  const value =
+    byID && (byID.id !== "global" || sameDirectory(byID.canonical, directory))
+      ? byID
+      : data.project.list().find((item) => item.id !== "global" && containsDirectory(item.canonical, directory))
 
   if (!value) return
 

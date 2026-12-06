@@ -551,18 +551,17 @@ const unsupported = (what: string, pkg: string) =>
     }),
   )
 
-export const unsupportedLayer = Layer.succeed(
-  Service,
-  Service.of({
-    add: (pkg) => unsupported("Npm.add", pkg),
-    resolve: (name) => Effect.succeed({ directory: "", name }),
-    check: () => Effect.succeed(false),
-    update: (pkg) => unsupported("Npm.update", pkg),
-    follows: () => Effect.succeed(false),
-    reject: () => Effect.succeed(false),
-    which: () => Effect.undefined,
-  }),
-)
+export const unsupportedService = Service.of({
+  add: (pkg) => unsupported("Npm.add", pkg),
+  resolve: (name) => Effect.succeed({ directory: "", name }),
+  check: () => Effect.succeed(false),
+  update: (pkg) => unsupported("Npm.update", pkg),
+  follows: () => Effect.succeed(false),
+  reject: () => Effect.succeed(false),
+  which: () => Effect.undefined,
+})
+
+export const unsupportedLayer = Layer.succeed(Service, unsupportedService)
 
 export const node = makeGlobalNode({
   service: Service,

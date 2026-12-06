@@ -17,7 +17,7 @@ use crate::help;
 use crate::output::Exit;
 
 pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
-    // Unlike `run` and `mini`, TS changes directory only for an explicit one and ignores `PWD`.
+    // TS changes directory only for an explicit one.
     let directory = match &args.directory {
         // `opencode login` reads as a mistyped command more often than a directory, so answer with help, not ENOENT.
         Some(directory) if !std::path::Path::new(directory).is_dir() => return not_a_directory(directory),
@@ -97,6 +97,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
         auto: args.permissions.auto(),
         environment: local.then(opencode_store::environment::session_environment),
         no_plugins: args.no_plugins,
+        flags: std::env::var("OPENCODE_FLAGS").ok(),
         ..Args::default()
     };
     let plugins = External { config_dir: paths.config.clone(), cwd: directory.clone() };

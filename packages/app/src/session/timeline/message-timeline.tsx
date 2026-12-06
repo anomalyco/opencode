@@ -4,6 +4,7 @@ import { abort } from "@opencode/util/abort"
 import { createAnimatedPresence } from "@/runtime/animated-presence"
 import type { SessionMessageUser } from "@opencode/client/promise"
 import type { SessionUserActions } from "@opencode/session-ui/actions"
+import { useData } from "@opencode/session-ui/context"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
@@ -29,7 +30,6 @@ import { containsDirectory } from "@opencode/util/path"
 import { isWorkspaceDirectory } from "@/workspaces/paths"
 import { parseCommentNote, readPromptPresentation } from "@/composer/comment-note"
 import { parseVoiceDelegation } from "./voice-delegation"
-import { inlineQuotes } from "./inline-quotes"
 import { useCommand } from "@/shell/commands/command"
 import { usePluginScoped } from "@/runtime/plugin/commands"
 import {
@@ -107,19 +107,28 @@ type MessageTimelineProps = {
 export function MessageTimeline(props: MessageTimelineProps) {
   const settings = useSettings()
 
-  // The New timeline experiment builds its own projection and rows, so turning it on or off mounts the timeline again.
+  // The New timeline experiment (and its flattened Code Mode layout) builds its own projection and rows, so toggling
+  // either mounts the timeline again.
   return (
-    <Show when={settings.general.newTimeline()} fallback={<MountedTimeline {...props} next={false} />}>
-      <MountedTimeline {...props} next />
+    <Show
+      when={settings.general.newTimeline() ? (settings.general.newCodeModeTimeline() ? "flatten" : "next") : false}
+      keyed
+      fallback={<MountedTimeline {...props} next={false} flattenCodeMode={false} />}
+    >
+      {(mode) => <MountedTimeline {...props} next flattenCodeMode={mode === "flatten"} />}
     </Show>
   )
 }
 
-function MountedTimeline(props: MessageTimelineProps & { next: boolean }) {
+function MountedTimeline(props: MessageTimelineProps & { next: boolean; flattenCodeMode: boolean }) {
+  const data = useData()
+
   const controller = createTimelineController({
     session: props.session,
     active: () => props.active !== false,
     next: props.next,
+    scriptDiffs: () => data.flag("full_codemode"),
+    flattenCodeMode: () => props.flattenCodeMode,
   })
 
   const tail = props.follow.following() ? controller.data.projection.rows().at(-1) : undefined
@@ -145,6 +154,7 @@ function MountedTimeline(props: MessageTimelineProps & { next: boolean }) {
 function MessageTimelineView(
   props: MessageTimelineProps & {
     next: boolean
+    flattenCodeMode: boolean
     data: TimelineController["data"]
     action: TimelineController["action"]
     title: TimelineController["title"]
@@ -212,7 +222,8 @@ function MessageTimelineView(
     active: () => props.active !== false,
     sessionKey: () => `${server.key}/${props.data.sessionID()}`,
     // Each timeline measures and opens its own rows, so they keep separate caches.
-    presentationKey: () => `${props.next ? "next:" : ""}${JSON.stringify(props.data.timelineDetail())}`,
+    presentationKey: () =>
+      `${props.next ? (props.flattenCodeMode ? "next-cm:" : "next:") : ""}${JSON.stringify(props.data.timelineDetail())}`,
     keepsDisclosure: props.next,
     projection,
     showHeader,
@@ -305,7 +316,7 @@ function MessageTimelineView(
             keybind: "ctrl+r",
             slash: "rename",
             slashArguments: true,
-            disabled: !sessionID() || !!parentID() || title().editing,
+            disabled: !sessionID() || !!parentID() || title().editing || props.title.generating(),
             skip: (event) => pluginScoped(event.target),
             onSelect: (source, input) => (source === "slash" ? props.title.set(input ?? "") : props.title.edit()),
           },
@@ -335,7 +346,6 @@ function MessageTimelineView(
 
   const rowInput = {
     foldUserMessages: settings.general.foldUserMessages,
-    inlineQuotes: () => inlineQuotes,
     sessionID: () => sessionID()!,
     status: sessionStatus,
     projection,
@@ -360,7 +370,12 @@ function MessageTimelineView(
     revealPart: virtualized.revealPart,
   }
 
-  const nextRenderer = props.next ? createNextTimelineRowRenderer(rowInput) : undefined
+  const nextRenderer = props.next
+    ? createNextTimelineRowRenderer({
+        ...rowInput,
+        flattenCodeMode: () => props.flattenCodeMode,
+      })
+    : undefined
 
   const rowRenderer =
     nextRenderer ??
@@ -696,11 +711,14 @@ function MessageTimelineView(
                         type="button"
                         dir="auto"
                         data-slot="session-title-child"
+                        aria-busy={props.title.generating() || undefined}
                         class="truncate hover:bg-v2-overlay-simple-overlay-hover"
-                        onClick={props.title.edit}
+                        onClick={() => {
+                          if (!props.title.generating()) props.title.edit()
+                        }}
                       >
                         <Show when={props.title.generating()} fallback={childTitle()}>
-                          <TextShimmer text={childTitle() ?? ""} active />
+                          <TextShimmer class="max-w-full overflow-hidden" text={childTitle() ?? ""} active />
                         </Show>
                       </button>
                     </h1>
@@ -767,7 +785,15 @@ function MessageTimelineView(
                           props.title.menuClosed()
                         }}
                       >
-                        <Menu.Item onSelect={props.title.chooseRename}>{language.t("common.rename")}</Menu.Item>
+                        <Menu.Item disabled={props.action.regeneratingTitle(id)} onSelect={props.title.chooseRename}>
+                          {language.t("common.rename")}
+                        </Menu.Item>
+                        <Menu.Item
+                          disabled={title().editing || props.action.regeneratingTitle(id)}
+                          onSelect={() => props.action.regenerateTitle(id)}
+                        >
+                          {language.t("common.regenerateTitle")}
+                        </Menu.Item>
                         <Menu.Item disabled={props.action.exporting(id)} onSelect={() => props.action.export(id)}>
                           {language.t("common.export")}…
                         </Menu.Item>

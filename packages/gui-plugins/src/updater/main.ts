@@ -30,6 +30,13 @@ const setup: Plugin.MainSetup = async (ctx) => {
     from: { settings: "ready", file: "opencode.updater" },
   })
 
+  // Opt-out preference: check for updates at launch and every 10 minutes. Networks that block the update service
+  // would otherwise see a failed connection every 10 minutes; the menu and Settings still check on request.
+  const autoCheck = ctx.storage.store("autoCheck", {
+    schema: Schema.Boolean,
+    initial: true,
+  })
+
   // Opt-in preference: install a downloaded update automatically when the app quits.
   const installOnQuit = ctx.storage.store("installOnQuit", {
     schema: Schema.Boolean,
@@ -57,9 +64,14 @@ const setup: Plugin.MainSetup = async (ctx) => {
 
   const preferences = ctx.provide(UpdaterPreferences, {
     state: () => ({
+      autoCheck: autoCheck.value,
       installOnQuit: installOnQuit.value,
       pendingQuitInstall: platform?.isPendingQuitInstall() ?? false,
     }),
+    setAutoCheck: (value) => {
+      autoCheck.set(value)
+      preferences.changed()
+    },
     setInstallOnQuit: (value) => {
       installOnQuit.set(value)
       platform?.setInstallOnQuit(value)
@@ -73,6 +85,7 @@ const setup: Plugin.MainSetup = async (ctx) => {
     make({
       currentVersion: build.version,
       platform,
+      automaticChecks: () => autoCheck.value,
       // The updater stays active through the handoff, so a failed install returns to a state the user can retry.
       restart: (handoff) =>
         Effect.tryPromise({

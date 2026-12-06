@@ -82,10 +82,13 @@ openclaw config set agents.defaults.model.primary "opencode-go/kimi-k3"
 
 ## Console MCP
 
-Add the [Console MCP](/console/harnesses#console-mcp) server with OAuth, then sign in from the browser while the Gateway
-runs.
+Add the [Console MCP](/console/harnesses#console-mcp) server with OAuth. `openclaw mcp login` only runs while the
+Gateway is stopped, so stop it first and start it again afterwards. You can also sign in from **Settings › MCP** while
+the Gateway runs.
 
 ```bash
 openclaw mcp set opencode-console '{"url":"https://opencode.ai/console/mcp","transport":"streamable-http","auth":"oauth"}'
+openclaw gateway stop
 openclaw mcp login opencode-console
+openclaw gateway start
 ```

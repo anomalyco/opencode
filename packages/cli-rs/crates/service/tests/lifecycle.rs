@@ -775,6 +775,21 @@ async fn a_restart_hands_persistent_terminals_to_the_next_service() {
     assert!(!handoff::sidecar(&fixture.registration).exists());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_handoff_that_suspends_code_mode_scripts_is_published() {
+    needs_bun!();
+    let mut fixture = Fixture::new();
+    let old = fixture.spawn("slow-handoff", &[]);
+    fixture.wait_for_file(&fixture.registration).await;
+    stop::stop(transport(), &fixture.registration, Pty::Handoff, fast().stop).await.unwrap();
+    fixture.exited(old).await;
+    let prepared: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture.file(".prepared")).unwrap()).unwrap();
+    let published: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(handoff::sidecar(&fixture.registration)).unwrap()).unwrap();
+    assert_eq!(published["handoff"], prepared);
+}
+
 const STANDALONE: &str = r#"
 const server = Bun.serve({ port: 0, fetch: () => new Response("ok") })
 await Bun.write(process.argv[1], process.env.OPENCODE_PASSWORD ?? "")
@@ -901,6 +916,9 @@ async fn connect_restarts_nothing_else() {
 
 // A restart through the binary the service already runs starts the same version again, so every launch would restart
 // it. Whatever its `--version` does (here it hangs), the service is used as it is.
+// Only Linux tells which binary a process runs (`discover::process_executable`); elsewhere the restart goes ahead and
+// the fake registers as `./serve`, the `serve --service` it was started with.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn connect_never_restarts_through_the_binary_the_service_runs() {
     needs_bun!();

@@ -1,20 +1,25 @@
-// `opencode://` links opened with the desktop app. Both open on the app's own server, the one on this computer:
-// - `open-project?directory=<folder>` opens the folder as a project, in a new session.
+// `opencode://` links opened with the desktop app:
+// - `open-project?directory=<folder>` opens the folder as a project on the app's own server, in a new session.
 // - `new-session?directory=<folder>&prompt=<text>` does the same with the prompt typed in, not sent.
-// Each link shows its folder and opens once the user accepts. Links are asked about one at a time, in the order they came.
-// A link accepted before that server can open projects (one that started the app) waits for it.
+// - `session/<id>` opens the session from the app's own server, else the first other server that has it.
+// Folder links show their folder and open once the user accepts, one at a time in the order they came.
+// A link ready to open before the app can open it (one that started the app) waits until it can.
 
-export type DeepLink =
+export type FolderDeepLink =
   | { readonly type: "open-project"; readonly directory: string }
   | { readonly type: "new-session"; readonly directory: string; readonly prompt: string | undefined }
+
+export type SessionDeepLink = { readonly type: "session"; readonly sessionID: string }
+
+export type DeepLink = FolderDeepLink | SessionDeepLink
 
 type DeepLinkConfirm =
   | { readonly status: "idle"; readonly attempt: number }
   | {
       readonly status: "asking"
       readonly attempt: number
-      readonly link: DeepLink
-      readonly queued: readonly DeepLink[]
+      readonly link: FolderDeepLink
+      readonly queued: readonly FolderDeepLink[]
     }
 
 type DeepLinkServer =
@@ -31,7 +36,7 @@ export type DeepLinkEvent =
   | { readonly type: "server.lost" }
 
 export type DeepLinkEffect =
-  | { readonly type: "ask"; readonly attempt: number; readonly link: DeepLink }
+  | { readonly type: "ask"; readonly attempt: number; readonly link: FolderDeepLink }
   | { readonly type: "open"; readonly link: DeepLink }
 
 export type DeepLinkTransition = { readonly state: DeepLinkState; readonly effects: readonly DeepLinkEffect[] }
@@ -48,13 +53,28 @@ export function transitionDeepLinks(state: DeepLinkState, event: DeepLinkEvent):
 
     if (links.length === 0) return { state, effects: [] }
 
-    if (state.confirm.status === "asking") {
-      const confirm = { ...state.confirm, queued: [...state.confirm.queued, ...links] }
+    const folders = links.filter((link): link is FolderDeepLink => link.type !== "session")
+    const sessions = links.filter((link): link is SessionDeepLink => link.type === "session")
 
-      return { state: { ...state, confirm }, effects: [] }
+    const next =
+      folders.length === 0
+        ? { state, effects: [] }
+        : state.confirm.status === "asking"
+          ? {
+              state: { ...state, confirm: { ...state.confirm, queued: [...state.confirm.queued, ...folders] } },
+              effects: [],
+            }
+          : ask(state, state.confirm.attempt, folders)
+
+    if (sessions.length === 0) return next
+
+    if (next.state.server.status === "ready") {
+      return { state: next.state, effects: [...next.effects, ...sessions.map(open)] }
     }
 
-    return ask(state, state.confirm.attempt, links)
+    const server = { status: "waiting" as const, accepted: [...next.state.server.accepted, ...sessions] }
+
+    return { state: { ...next.state, server }, effects: next.effects }
   }
 
   if (event.type === "link.accepted" || event.type === "link.declined") {
@@ -89,6 +109,8 @@ export function parseDeepLink(value: string): DeepLink | undefined {
   const url = new URL(value)
 
   if (url.protocol !== "opencode:") return
+
+  if (url.hostname === "session") return parseSessionLink(url)
   const directory = url.searchParams.get("directory")
 
   if (!directory || !isLocalDirectory(directory)) return
@@ -101,7 +123,7 @@ export function parseDeepLink(value: string): DeepLink | undefined {
 }
 
 // Asks about the first of `links`, or goes idle when there are none.
-function ask(state: DeepLinkState, attempt: number, links: readonly DeepLink[]): DeepLinkTransition {
+function ask(state: DeepLinkState, attempt: number, links: readonly FolderDeepLink[]): DeepLinkTransition {
   const link = links[0]
 
   if (!link) return { state: { ...state, confirm: { status: "idle", attempt } }, effects: [] }
@@ -128,6 +150,22 @@ function isLocalDirectory(directory: string) {
   if (directory.startsWith("/") && segments[1]?.toLowerCase() === "net") return false
 
   return true
+}
+
+const MAX_SESSION_ID_LENGTH = 256
+
+// One id and nothing else: no traversal (`..`), extra segments or separators, and nothing a link could hide —
+// whitespace, control and bidirectional characters are not in the set.
+const SESSION_ID_PATTERN = /^ses[A-Za-z0-9._-]+$/
+
+function parseSessionLink(url: URL): SessionDeepLink | undefined {
+  const sessionID = url.pathname.slice(1)
+
+  if (sessionID.length > MAX_SESSION_ID_LENGTH) return
+
+  if (sessionID.includes("..") || !SESSION_ID_PATTERN.test(sessionID)) return
+
+  return { type: "session", sessionID }
 }
 
 function open(link: DeepLink): DeepLinkEffect {
