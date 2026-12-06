@@ -1141,14 +1141,44 @@ const flattenMessage = (message: Message, level: number) => {
     .join("\n")
 }
 
+const HIGH_SURROGATE_RE = /[\uD800-\uDBFF]/
+
 /** `value` cut to `TRANSCRIPT_CLIP` characters from its start and end, never splitting a surrogate pair. */
 const clip = (value: string) => {
   if (value.length <= TRANSCRIPT_CLIP) return value
-  const chars = Array.from(value)
-  if (chars.length <= TRANSCRIPT_CLIP) return value
   const half = TRANSCRIPT_CLIP / 2
-  const omitted = chars.length - TRANSCRIPT_CLIP
-  return `${chars.slice(0, half).join("")}\n[… ${omitted} characters omitted …]\n${chars.slice(-half).join("")}`
+  if (!HIGH_SURROGATE_RE.test(value)) {
+    return `${value.slice(0, half)}\n[… ${value.length - TRANSCRIPT_CLIP} characters omitted …]\n${value.slice(-half)}`
+  }
+  let headEnd = 0
+  let headCount = 0
+  while (headCount < half && headEnd < value.length) {
+    const code = value.charCodeAt(headEnd)
+    const next = headEnd + 1 < value.length ? value.charCodeAt(headEnd + 1) : 0
+    headEnd += code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff ? 2 : 1
+    headCount++
+  }
+  let tailStart = value.length
+  let tailCount = 0
+  while (tailCount < half && tailStart > headEnd) {
+    const code = value.charCodeAt(tailStart - 1)
+    const prev = tailStart - 2 >= headEnd ? value.charCodeAt(tailStart - 2) : 0
+    tailStart -= code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff ? 2 : 1
+    tailCount++
+  }
+  if (tailCount < half || tailStart === headEnd) return value
+  let pairs = 0
+  for (let i = headEnd; i < tailStart - 1; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        pairs++
+        i++
+      }
+    }
+  }
+  return `${value.slice(0, headEnd)}\n[… ${tailStart - headEnd - pairs} characters omitted …]\n${value.slice(tailStart)}`
 }
 
 /** The newest whole, real user messages within `keep` tokens: no synthetic guidance, no half of an attachment. */
