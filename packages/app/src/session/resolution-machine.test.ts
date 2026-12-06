@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { ClientError } from "@opencode/client"
 import type { ServerHealth } from "@/runtime/server/health-machine"
 import {
   createSessionResolutionState,
@@ -121,6 +122,66 @@ test("a replaced session store is a new target", () => {
 
   const stale: Event = { type: "cache.changed", target: target("ses_a"), session: undefined }
   expect(transitionSessionResolution(replaced.state, stale).state).toBe(replaced.state)
+})
+
+test("a transport failure leaves the current session available for manual retry", () => {
+  const failed = replay([
+    open("ses_a"),
+    { type: "sync.failed", target: target("ses_a"), attempt: 1, error: new ClientError("Transport") },
+  ])
+
+  expect(sessionRouteView(failed.state, undefined)).toEqual({ type: "unreachable", sessionID: "ses_a" })
+
+  const retried = transitionSessionResolution(failed.state, {
+    type: "retry.requested",
+    target: target("ses_a"),
+  })
+
+  expect(retried.state).toMatchObject({ status: "retrying", attempt: 2 })
+  expect(types(retried.effects)).toEqual(["sync.transcript", "sync.metadata", "timer.start"])
+
+  const result = { type: "sync.settled", target: target("ses_a"), session: info("ses_a") } as const
+  expect(transitionSessionResolution(retried.state, { ...result, attempt: 1 }).state).toBe(retried.state)
+  expect(transitionSessionResolution(retried.state, { ...result, attempt: 2 }).state).toMatchObject({
+    status: "ready",
+    session: info("ses_a"),
+  })
+})
+
+test("a gateway failure keeps retry available while the server is unreachable", () => {
+  const retried = replay([open("ses_a"), { type: "retry.requested", target: target("ses_a") }])
+
+  const failed = transitionSessionResolution(retried.state, {
+    type: "sync.failed",
+    target: target("ses_a"),
+    attempt: 2,
+    error: new ClientError("UnexpectedStatus", { cause: { status: 503 } }),
+  })
+
+  expect(sessionRouteView(failed.state, undefined)).toEqual({ type: "unreachable", sessionID: "ses_a" })
+})
+
+test.each(["in progress", "timed out"] as const)("reconnecting replaces a manual retry that is %s", (phase) => {
+  const current = target("ses_a")
+  const retry = replay([open("ses_a", { connected: false }), { type: "retry.requested", target: current }])
+  const state = phase === "timed out" ? replay([{ type: "resolve.timed-out", attempt: 2 }], retry.state).state : retry.state
+  const connected = transitionSessionResolution(state, { type: "connected", target: current, refresh: true })
+
+  expect(connected.state).toEqual({
+    status: phase === "timed out" ? "resolving" : "retrying",
+    target: current,
+    attempt: 3,
+  })
+  expect(connected.effects).toEqual([
+    { type: "sync.transcript", target: current, retry: true },
+    { type: "sync.metadata", target: current, attempt: 3, retry: true },
+    timer(3),
+  ])
+
+  const result = { type: "sync.settled", target: current, session: info("ses_a") } as const
+
+  expect(transitionSessionResolution(connected.state, { ...result, attempt: 2 }).state).toBe(connected.state)
+  expect(transitionSessionResolution(connected.state, { ...result, attempt: 3 }).state).toMatchObject({ status: "ready" })
 })
 
 test.each<{ name: string; event: Event; effects: SessionResolutionEffect<string>["type"][] }>([
