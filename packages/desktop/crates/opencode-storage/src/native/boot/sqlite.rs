@@ -18,7 +18,13 @@ use crate::native::writer::OpenJournal;
 use crate::native::{EarlyCache, StorageConfig, journal, sql};
 use crate::WindowFrame;
 
-const MMAP_SIZE: i64 = 64 * 1024 * 1024;
+/// Cap memory-mapped SQLite I/O at 4 MiB so small/fresh profiles stay fully mapped while larger
+/// databases (`opencode.sqlite` > 10–40 MiB) rely on the OS file cache instead of inflating
+/// process RSS with cold preview/FTS5/terminal pages. Hot reads live in the in-memory `Cache`.
+const MMAP_SIZE: i64 = 4 * 1024 * 1024;
+/// SQLite private page cache limit in KiB (negative = KiB): 2 MiB (128 × 16 KiB pages), down from
+/// 8 MiB because hot reads hit the Rust `Cache` rather than SQLite's pager.
+const CACHE_SIZE_KIB: i64 = -2048;
 
 /// How stage B meets another process's lock: wait `busy_timeout`, or answer busy at once.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -224,6 +230,9 @@ pub(super) fn stage_b(
         if report.journal_written > 0 && owe.journal == OpenJournal::Settled { owe.journal = OpenJournal::Reserved; }
     }
     let mut cache = read(&conn, report)?;
+    // Release transient page buffers faulted during stage B hydration and `offer_early`
+    // (`rune.text.masks` overflow pages) once the in-memory `Cache` holds every boot row.
+    conn.execute_batch("PRAGMA shrink_memory").ok();
     // What was offered is what's stored: putting the same bytes back writes nothing.
     cache.cache_sums.extend(sums);
     cache.complete = report.created && report.import.rows == 0 && report.import.seeded_rows == 0;
@@ -289,7 +298,7 @@ fn connect(path: &Path) -> rusqlite::Result<(Connection, bool)> {
 fn configure(conn: &Connection, wait: bool) -> rusqlite::Result<()> {
     let busy = if wait { "PRAGMA busy_timeout = 5000;" } else { "" };
     conn.execute_batch(&format!(
-        "{busy} PRAGMA locking_mode = EXCLUSIVE; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -8000; \
+        "{busy} PRAGMA locking_mode = EXCLUSIVE; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = {CACHE_SIZE_KIB}; \
          PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_size_limit = 0; PRAGMA mmap_size = {MMAP_SIZE};"
     ))
 }

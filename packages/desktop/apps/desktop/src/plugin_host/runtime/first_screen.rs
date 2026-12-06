@@ -53,8 +53,12 @@ pub fn plugins(app: &App, record: impl Fn(&str) -> Option<opencode_plugin_runtim
     let draws_block = |id: &str| match (&saved, sources::code_languages(id)) {
         (None, _) => false,
         (Some(Some(bytes)), Some(languages)) => languages.iter().any(|language| fenced(bytes, language)),
-        // Turns this can't read, or languages the build doesn't know: it starts, as it did.
-        (Some(_), _) => true,
+        (Some(Some(bytes)), None) => record(id).is_none_or(|rec| {
+            super::dormant::code_block_languages(&rec)
+                .is_none_or(|languages| languages.iter().any(|language| fenced(bytes, language)))
+        }),
+        // Turns this can't read: it starts, as it did.
+        (Some(None), _) => true,
     };
     // The debug plugin's one slot is its bar (`window.bottom`), counted above: hidden, it draws nothing.
     // The perf plugin's slots (`window.bottom` / `window.right`) always start closed on launch and wake only on `perf.toggle`.
@@ -69,24 +73,33 @@ pub fn plugins(app: &App, record: impl Fn(&str) -> Option<opencode_plugin_runtim
     } else {
         side.is_some_and(|st| st.visibility.open())
     };
-    let with_tabs: Vec<&str> = side
+    let shown_tabs: Vec<(&str, &str)> = side
         .map(|side| {
             let tabs = &side.tab_state.tabs;
             let shown = |key: &String| match tabs.panes.get(key).copied().unwrap_or(SessionPane::Side) {
                 SessionPane::Bottom => side.bottom_open,
                 _ => side_open,
             };
-            tabs.all.iter().filter(|k| shown(k)).filter_map(|k| crate::panels::tabs::split_panel_key(k).map(|(plugin, _)| plugin)).collect()
+            tabs.all.iter().filter(|k| shown(k)).filter_map(|k| crate::panels::tabs::split_panel_key(k)).collect()
         })
         .unwrap_or_default();
-    let files = with_tabs.contains(&"file");
+    let with_tabs: Vec<&str> = shown_tabs.iter().map(|&(plugin, _)| plugin).collect();
+    let file_instances: Vec<&str> = shown_tabs.iter().filter_map(|&(plugin, inst)| (plugin == "file").then_some(inst)).collect();
+    let has_file_path = file_instances.iter().any(|inst| inst.starts_with("//") && inst.len() > 2);
     let has_side_tab = side.is_some_and(|side| {
         side.tab_state.tabs.all.iter().any(|k| side.tab_state.tabs.panes.get(k).copied().unwrap_or(SessionPane::Side) != SessionPane::Bottom)
     });
     let empty_side = side_open && !has_side_tab;
     if !with_tabs.is_empty() || empty_side {
         let launcher = |id: &str| (has(id, &["Panel", "MenuItem"]) || id == "browser") && record(id).is_none_or(|record| super::dormant::launcher_needs(&record));
-        out.extend(sources::builtin_ids().filter(|id| with_tabs.contains(id) || (files && has(id, &["FileViewer"])) || (empty_side && launcher(id))));
+        // Only wake FileViewer plugins (e.g. `microsoft-office`) when a shown `file://` tab matches
+        // their recorded extensions; opening another file later wakes via `surfaces::file_viewer`.
+        let needs_viewer = |id: &str| {
+            has_file_path
+                && has(id, &["FileViewer"])
+                && record(id).is_none_or(|rec| super::dormant::needs_file_viewer(&rec, &file_instances))
+        };
+        out.extend(sources::builtin_ids().filter(|id| with_tabs.contains(id) || needs_viewer(id) || (empty_side && launcher(id))));
     }
     out.sort_unstable();
     out.dedup();
@@ -97,7 +110,7 @@ pub fn plugins(app: &App, record: impl Fn(&str) -> Option<opencode_plugin_runtim
 /// as written) holds the opening fence of a `language` code block: three or more backticks or
 /// tildes, then the language, any case, ending the word. A longer language that starts with it
 /// doesn't count; text that only quotes such a fence does, and then the plugin starts as it did.
-fn fenced(saved: &[u8], language: &str) -> bool {
+pub(super) fn fenced(saved: &[u8], language: &str) -> bool {
     let language = language.as_bytes();
     let mut at = 0;
     while let Some(found) = saved[at..].windows(3).position(|w| w == b"```" || w == b"~~~") {
@@ -116,16 +129,26 @@ fn fenced(saved: &[u8], language: &str) -> bool {
     false
 }
 
-/// Whether the debug bar is up at launch: the debug plugin's `bar` value says so, or it isn't in
-/// memory to say otherwise.
+/// Whether the debug bar is up at launch: `true` only when `plugin.debug`'s saved `bar` value is
+/// loaded and sets `visible: true`. Its default is hidden (`plugins/debug/init.js`), so returning
+/// `false` while `Lookup::Pending` avoids falsely waking the `debug` VM between stage B dropping
+/// the boot packet and `stores::load` hydrating `plugin.debug` (which wakes `debug` in
+/// `boot::start_later` if `visible: true` was saved).
 pub(super) fn debug_bar_shown() -> bool {
+    if crate::plugin_host::services::diag::memory_log_active() {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if std::env::var_os("OPENCODE_DESKTOP_MEMORY_LOG").is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
     let ns = opencode_storage::plugin_namespace("debug");
     let value = match crate::storage::plugin_value(&ns, "bar") {
         Lookup::Pending => crate::storage::boot_packet().map_or(Lookup::Pending, |boot| boot.plugin_value(&ns, "bar")),
         ready => ready,
     };
     match value {
-        Lookup::Pending => true,
+        Lookup::Pending => false,
         Lookup::Ready(v) => v.and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok()).and_then(|v| v.get("visible")?.as_bool()).unwrap_or(false),
     }
 }

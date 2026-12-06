@@ -106,6 +106,56 @@ pub(super) fn launcher_needs(record: &Record) -> bool {
     let new_tab_slot = record.window.get("slots").is_some_and(|es| es.iter().any(is_new_tab_slot));
     panel || new_tab_slot || panel_rows(record).any(|e| asks(e, "when"))
 }
+
+/// Whether `record`'s recorded `file_viewers` match any open `file://<path>` tab instance.
+/// Returns `true` conservatively when a viewer entry lacks a plain non-empty `extensions` list
+/// and at least one file path tab is open.
+pub(super) fn needs_file_viewer(record: &Record, file_instances: &[&str]) -> bool {
+    let Some(viewers) = record.window.get("file_viewers").filter(|es| !es.is_empty()) else {
+        return false;
+    };
+    let paths: Vec<&str> = file_instances.iter().filter_map(|inst| inst.strip_prefix("//").filter(|p| !p.is_empty())).collect();
+    if paths.is_empty() {
+        return false;
+    }
+    for entry in viewers {
+        let Some(exts) = entry.spec.get("extensions").and_then(serde_json::Value::as_array).filter(|a| !a.is_empty()) else {
+            return true;
+        };
+        for ext_val in exts {
+            let Some(wanted) = ext_val.as_str().map(|s| s.trim_start_matches('.')).filter(|s| !s.is_empty()) else {
+                return true;
+            };
+            if paths.iter().any(|path| {
+                std::path::Path::new(path)
+                    .extension()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(wanted))
+            }) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Recorded `code_blocks` languages in `record`. Returns `Some(empty)` when the plugin registers
+/// no code blocks, and `None` when any entry lacks a static non-empty string list (callers fall
+/// back to treating the plugin as active).
+pub(super) fn code_block_languages(record: &Record) -> Option<Vec<&str>> {
+    let Some(blocks) = record.window.get("code_blocks").filter(|es| !es.is_empty()) else {
+        return Some(Vec::new());
+    };
+    let mut out = Vec::new();
+    for entry in blocks {
+        let langs = entry.spec.get("languages").and_then(serde_json::Value::as_array).filter(|a| !a.is_empty())?;
+        for lang in langs {
+            let name = lang.as_str().filter(|s| !s.is_empty())?;
+            out.push(name);
+        }
+    }
+    Some(out)
+}
 /// The records as written last: none when there are none yet, they don't read, or are of another
 /// version. Before the first frame this is the boot packet's, so it reads no file.
 fn read_file() -> Option<BTreeMap<String, Record>> {
@@ -486,8 +536,11 @@ pub(super) fn shows_launchers(app: &App, session: &str) -> bool {
 /// it as it shows ([`want_now`]); a link handler answers when a link is opened.
 fn for_session(app: &App, session: &str) -> Vec<String> {
     let side = app.kernel.slots.get(&crate::panels::SIDE).sessions.get(app.panel_root(session));
-    let with_tabs: Vec<&str> = side.map(|side| side.tab_state.tabs.all.iter().filter_map(|k| crate::panels::tabs::split_panel_key(k).map(|(plugin, _)| plugin)).collect()).unwrap_or_default();
-    let files = with_tabs.contains(&"file");
+    let split_tabs: Vec<(&str, &str)> = side
+        .map(|side| side.tab_state.tabs.all.iter().filter_map(|k| crate::panels::tabs::split_panel_key(k)).collect())
+        .unwrap_or_default();
+    let with_tabs: Vec<&str> = split_tabs.iter().map(|&(plugin, _)| plugin).collect();
+    let file_instances: Vec<&str> = split_tabs.iter().filter_map(|&(plugin, inst)| (plugin == "file").then_some(inst)).collect();
     let on_new_tab = shows_launchers(app, session);
     let has = |a: &Asleep, kind: &str| a.record.window.get(kind).is_some_and(|es| !es.is_empty());
 
@@ -499,7 +552,7 @@ fn for_session(app: &App, session: &str) -> Vec<String> {
             let non_new_tab_slot = a.record.window.get("slots").is_some_and(|es| es.iter().any(|e| !is_new_tab_slot(e)));
             let slot = non_new_tab_slot && id.as_str() != "perf" && (id.as_str() != "debug" || super::first_screen::debug_bar_shown());
             let launcher = on_new_tab && launcher_needs(&a.record);
-            slot || has(a, "composer_pills") || with_tabs.contains(&id.as_str()) || (files && has(a, "file_viewers")) || launcher
+            slot || has(a, "composer_pills") || with_tabs.contains(&id.as_str()) || needs_file_viewer(&a.record, &file_instances) || launcher
         })
         .map(|(id, _)| id.clone())
         .collect()

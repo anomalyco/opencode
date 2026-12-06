@@ -320,6 +320,9 @@ impl Writer {
     pub(super) fn flush(&mut self, reason: FlushReason, started: Instant) -> FlushReport {
         let quit = matches!(reason, FlushReason::Quit | FlushReason::SessionEnd | FlushReason::UpdateRestart);
         if !self.has_pending() && (!quit || self.wal.is_clean()) {
+            if reason == FlushReason::Hide {
+                self.conn.execute_batch("PRAGMA shrink_memory").ok();
+            }
             return FlushReport { clean: true, micros: super::super::micros(started), ..FlushReport::default() };
         }
         self.written = 0;
@@ -337,6 +340,8 @@ impl Writer {
         self.quit_checkpoint(reason);
         if quit {
             rune::marks::mark("writer.checkpointed");
+        } else if reason == FlushReason::Hide {
+            self.conn.execute_batch("PRAGMA shrink_memory").ok();
         }
         let checkpointed = quit && had_wal && self.wal.is_clean();
         FlushReport { clean: false, rows: self.written, micros: super::super::micros(started), checkpointed, timed_out: false }
@@ -496,6 +501,7 @@ impl Writer {
                             Ok((0, log, ckpt)) if log >= 0 && ckpt >= log
                         );
                     let event = if complete {
+                        self.conn.execute_batch("PRAGMA shrink_memory").ok();
                         WalEvent::Checkpointed
                     } else {
                         WalEvent::CheckpointFailed { boot_rebuilt: rebuild_boot && rebuilt, now: Instant::now() }

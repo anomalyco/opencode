@@ -161,17 +161,29 @@ pub(super) fn save_record(
 /// Starts the plugins waiting for their values: one read for all of them on the storage thread,
 /// then one per turn ([`start_one_later`]).
 fn start_later(app: &mut App) {
-    let ids: Vec<String> = app
-        .plugins
-        .list
-        .iter()
+    // Hydrate non-bundled plugins unconditionally (`plugin.schema.json:116`); for bundled plugins,
+    // skip store-less/lazy namespaces unless a restored session holds an open `terminal:*` tab.
+    let has_terminal_tab = app.kernel.slots.get(&crate::panels::SIDE).sessions.values().any(|st| {
+        st.tab_state.tabs.all.iter().any(|k| k.starts_with("terminal:"))
+    });
+    let needs_store = |tier: Tier, id: &str, m: &Manifest| {
+        tier != Tier::Bundled
+            || (id == "terminal" && has_terminal_tab)
+            || (!m.stores.is_empty() && !opencode_storage::is_lazy_plugin_namespace(&opencode_storage::plugin_namespace(id)))
+    };
+    let ids: Vec<String> = app.plugins.list.iter()
+        .filter(|p| needs_store(p.tier, &p.manifest.id, &p.manifest))
         .map(|p| p.manifest.id.clone())
-        .chain(app.plugins.boot.later().iter().map(|f| f.manifest.id.clone()))
+        .chain(app.plugins.boot.later().iter().filter(|f| needs_store(f.tier, &f.manifest.id, &f.manifest)).map(|f| f.manifest.id.clone()))
         .collect();
     stores::load(app, ids, true, |app, tx| {
         // Stage B is in: what the record couldn't say about overrides and trust, it does now.
         refresh_records(app);
         settle_later(app);
+        if first_screen::debug_bar_shown() {
+            adopt_later_id(app, "debug");
+            dormant::wake(app, "debug", dormant::Why::Use);
+        }
         if app.kernel.slots.get(&crate::switcher::SWITCHER).is_open() {
             adopt_later_kinds(app, &["Command"]);
         }
@@ -179,12 +191,13 @@ fn start_later(app: &mut App) {
             dormant::wake_settings(app);
         }
         if let Some(sid) = app.active_session_id().map(str::to_owned) {
+            let root = app.panel_root(&sid).to_owned();
             let tab_plugins: Vec<String> = app
                 .kernel
                 .slots
                 .get(&crate::panels::SIDE)
                 .sessions
-                .get(&sid)
+                .get(&root)
                 .map(|st| {
                     st.tab_state
                         .tabs
@@ -446,12 +459,19 @@ fn start_one_later(app: &mut App, tx: &mut Tx) {
         return;
     }
     let Some(found) = app.plugins.boot.pop_front_later() else { return };
+    let (id, bundled) = (found.manifest.id.clone(), found.tier == Tier::Bundled);
     adopt(app, vec![found]);
+    if bundled {
+        super::dormant_sweep::sleep_recorded(app, &id);
+    }
     if !app.plugins.boot.later().is_empty() {
         #[cfg(target_arch = "wasm32")]
         next_later(app, std::time::Duration::ZERO);
         #[cfg(not(target_arch = "wasm32"))]
         app.later(Box::new(start_one_later));
+    } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::purge_free_pages_soft();
     }
     tx.instant();
 }

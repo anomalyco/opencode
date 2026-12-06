@@ -278,7 +278,10 @@ impl Writer {
                                 continue;
                             }
                             Ok(Step::Yielded) => continue,
-                            Ok(Step::Empty) => self.search = super::search::State::Ready(super::search::Work::Drained),
+                            Ok(Step::Empty) => {
+                                self.search = super::search::State::Ready(super::search::Work::Drained);
+                                self.conn.execute_batch("PRAGMA shrink_memory").ok();
+                            }
                             Err(e) => self.search = super::search::State::Unavailable(e.to_string()),
                         }
                         // A still-open query whose answer was partial gets a final answer (or
@@ -543,6 +546,9 @@ impl Writer {
             },
             Cmd::LoadState { names, done } => {
                 for name in names {
+                    if self.cache().is_loaded(&name) {
+                        continue;
+                    }
                     if let Ok(rows) = sql::read_namespace(&self.conn, &name) {
                         self.cache().hydrate(&name, rows);
                     }
@@ -624,7 +630,11 @@ impl Writer {
                 Err(e) => super::search::State::Unavailable(e.to_string()),
             };
         }
-        if !self.deferred.pending() { ran(done); return }
+        if !self.deferred.pending() {
+            ran(done);
+            self.conn.execute_batch("PRAGMA shrink_memory").ok();
+            return;
+        }
         let seeded = import::after_first_frame(&mut self.conn, &mut self.deferred, now);
         let boot = seeded.iter().any(|(name, key, _)| crate::in_boot_record(name, key));
         // The import commits on its own (and may rebuild the record): what the record carries
@@ -647,6 +657,7 @@ impl Writer {
         }
         self.wal_unsynced(boot);
         ran(done);
+        self.conn.execute_batch("PRAGMA shrink_memory").ok();
     }
 }
 

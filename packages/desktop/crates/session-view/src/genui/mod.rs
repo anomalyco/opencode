@@ -159,11 +159,16 @@ pub(crate) fn hits_in(hits: Hits<'_>, r: &Range<usize>) -> Vec<(usize, Vec<Range
 /// files (`TimelineHost::code_links`).
 #[allow(clippy::too_many_arguments)]
 pub fn reply<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f32, streaming: bool, hits: Hits<'_>, chips: &[(String, String)], links: Option<std::rc::Rc<std::collections::HashSet<String>>>) -> Option<El> {
+    // Reject replies without a real `ui` outline before querying `code_block_lang("ui")`, which
+    // wakes dormant `rune-ui` via `want_now` on the host (matches `timeline/row_build.rs:107`).
+    if !may_have_ui(src, streaming) {
+        return None;
+    }
+    let segs = split(src, streaming)?;
     // Outlines draw as parts only while a plugin renders `ui` blocks (Rune UI); else as code.
     if !s.code_block_lang("ui") {
         return None;
     }
-    let segs = split(src, streaming)?;
     let width = width(s);
     let mut root: Option<El> = None;
     let mut below = 0.0f32;
