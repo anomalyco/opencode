@@ -6,7 +6,7 @@ import { useWorkspaceLocation } from "@/workspaces/location"
 import { useServerSDK } from "@/runtime/server/client"
 import { base64Encode } from "@opencode/util/encode"
 import { ServerConnection } from "@/runtime/server/registry"
-import { tabKey, useTabs } from "@/shell/tabs/tabs"
+import { sessionRegionKey, tabKey, useTabs } from "@/shell/tabs/tabs"
 
 const useSessionKey = () => {
   const params = useParams()
@@ -43,18 +43,27 @@ export const useSessionLayout = () => {
     )
   })
 
+  // The Inbox layout opens sessions without a shell tab, so state uses the key the session's tab would have.
+  const regionOwner = createMemo(() => {
+    const tab = currentTab()
+
+    if (tab) return tabKey(tab)
+
+    return params.id ? sessionRegionKey(ServerConnection.key(serverSDK.server), params.id) : undefined
+  })
+
   const regions = {
-    sideOpened: () => tabs.region(currentTab(), "side"),
-    setSideOpened: (opened: boolean) => tabs.setRegion(currentTab(), "side", opened),
+    sideOpened: () => tabs.region(regionOwner(), "side"),
+    setSideOpened: (opened: boolean) => tabs.setRegion(regionOwner(), "side", opened),
     // The bottom pane shows whenever it holds tabs until the user hides it.
-    bottomOpened: () => tabs.region(currentTab(), "bottom", true),
-    setBottomOpened: (opened: boolean) => tabs.setRegion(currentTab(), "bottom", opened),
-    sessionWidth: () => tabs.regionSize(currentTab(), "sessionWidth"),
-    setSessionWidth: (width: number) => tabs.setRegionSize(currentTab(), "sessionWidth", width),
-    bottomHeight: () => tabs.regionSize(currentTab(), "bottomHeight"),
-    setBottomHeight: (height: number) => tabs.setRegionSize(currentTab(), "bottomHeight", height),
-    splitRatio: () => tabs.regionSize(currentTab(), "splitRatio"),
-    setSplitRatio: (ratio: number) => tabs.setRegionSize(currentTab(), "splitRatio", ratio),
+    bottomOpened: () => tabs.region(regionOwner(), "bottom", true),
+    setBottomOpened: (opened: boolean) => tabs.setRegion(regionOwner(), "bottom", opened),
+    sessionWidth: () => tabs.regionSize(regionOwner(), "sessionWidth"),
+    setSessionWidth: (width: number) => tabs.setRegionSize(regionOwner(), "sessionWidth", width),
+    bottomHeight: () => tabs.regionSize(regionOwner(), "bottomHeight"),
+    setBottomHeight: (height: number) => tabs.setRegionSize(regionOwner(), "bottomHeight", height),
+    splitRatio: () => tabs.regionSize(regionOwner(), "splitRatio"),
+    setSplitRatio: (ratio: number) => tabs.setRegionSize(regionOwner(), "splitRatio", ratio),
   }
 
   return {

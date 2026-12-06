@@ -45,7 +45,7 @@ import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { isServerIncompatible } from "@/runtime/server/health-machine"
 import { useDirectoryPicker } from "@/workspaces/selection/picker"
 import { SessionRouteKey, SessionStateKey, type ServerScope } from "@/runtime/server/scope"
-import { findSessionTab, tabKey, useTabs, type Tab } from "@/shell/tabs/tabs"
+import { findSessionTab, sessionRegionKey, tabKey, useTabs, type Tab } from "@/shell/tabs/tabs"
 import { openNotificationSession } from "@/shell/notifications/notification"
 import { playSoundById } from "@/shell/notifications/sound"
 import { showToast } from "@/shell/notifications/toast"
@@ -713,16 +713,34 @@ export function createPluginAttachment(apis: HostApis) {
   const shellTab = (session: SessionRef) =>
     findSessionTab(tabs.store, ServerConnection.Key.make(session.server.id), session.id)
 
-  const sideOpened = (session: SessionRef) => !!tabs.region(shellTab(session), "side")
+  // The Inbox layout opens sessions without a shell tab, so state uses the key the session's tab would have.
+  const regionOwner = (session: SessionRef) => {
+    const tab = shellTab(session)
+
+    return tab
+      ? tabKey(tab)
+      : sessionRegionKey(ServerConnection.Key.make(session.server.id), session.id)
+  }
+
+  // A side region effect is keyed by session, which may have no tab.
+  const regionOwnerOf = (session: string) => {
+    const index = session.indexOf("\n")
+
+    if (index === -1) return
+
+    return sessionRegionKey(ServerConnection.Key.make(session.slice(0, index)), session.slice(index + 1))
+  }
+
+  const sideOpened = (session: SessionRef) => !!tabs.region(regionOwner(session), "side")
 
   // The side and split panes show with the side region; the bottom pane until the user hides it.
   const paneOpened = (session: SessionRef, pane: SessionPane) =>
-    pane === "bottom" ? tabs.region(shellTab(session), "bottom", true) : sideOpened(session)
+    pane === "bottom" ? tabs.region(regionOwner(session), "bottom", true) : sideOpened(session)
 
   // Shows the pane a stored tab landed in.
   const reveal = (session: SessionRef, value: string, key: string) =>
     tabs.setRegion(
-      shellTab(session),
+      regionOwner(session),
       sessionTabPane(layout.panel.state(value), key) === "bottom" ? "bottom" : "side",
       true,
     )
@@ -741,17 +759,20 @@ export function createPluginAttachment(apis: HostApis) {
     const next = transitionSideRegion(sideRegion.state, event)
 
     sideRegion.state = next.state
-    next.effects.forEach((effect) =>
-      tabs.setRegion(
-        tabs.store.find((tab) => tabSessions(tab).includes(effect.session)),
-        "side",
-        false,
-      ),
-    )
+    next.effects.forEach((effect) => {
+      const tab = tabs.store.find((item) => tabSessions(item).includes(effect.session))
+
+      tabs.setRegion(tab ? tabKey(tab) : regionOwnerOf(effect.session), "side", false)
+    })
   }
 
   createComputed(() => {
-    const opened = new Set(tabs.store.flatMap((tab) => (tabs.region(tab, "side") ? tabSessions(tab) : [])))
+    const opened = new Set(tabs.store.flatMap((tab) => (tabs.region(tabKey(tab), "side") ? tabSessions(tab) : [])))
+    const current = route()
+
+    // A tabless session is not in the tab store, but the region it opened lives under the key its tab would have.
+    if (current.type === "session" && tabs.region(sessionRegionKey(current.server, current.sessionId), "side"))
+      opened.add(`${current.server}\n${current.sessionId}`)
 
     untrack(() => dispatchSide({ type: "sync", opened }))
   })
@@ -939,7 +960,7 @@ export function createPluginAttachment(apis: HostApis) {
       layout.panel.close(value, key)
 
       // Closing the last tab closes the side region, which opens with a new tab next time.
-      if (all.length === 1 && all[0] === key) tabs.setRegion(shellTab(session), "side", false)
+      if (all.length === 1 && all[0] === key) tabs.setRegion(regionOwner(session), "side", false)
     })
 
     if (view && tab && currentScreen) item?.value.close?.({ tab, session: view, screen: currentScreen })
@@ -979,7 +1000,7 @@ export function createPluginAttachment(apis: HostApis) {
     withLocated(session, (value) => {
       if (state(key, session) !== "visible") return
       const pane = mountedSession(session) ? region()?.paneOf(key) : sessionTabPane(layout.panel.state(value), key)
-      tabs.setRegion(shellTab(session), pane === "bottom" ? "bottom" : "side", false)
+      tabs.setRegion(regionOwner(session), pane === "bottom" ? "bottom" : "side", false)
     })
 
   // An open-project request waits until its server is listed (e.g. an SSH server that just connected), for at most
@@ -1223,7 +1244,7 @@ export function createPluginAttachment(apis: HostApis) {
       },
       side: {
         opened: sideOpened,
-        toggle: (session) => tabs.setRegion(shellTab(session), "side", !sideOpened(session)),
+        toggle: (session) => tabs.setRegion(regionOwner(session), "side", !sideOpened(session)),
         menu,
         width: layout.panelWidth.get,
         resize: layout.panelWidth.set,
