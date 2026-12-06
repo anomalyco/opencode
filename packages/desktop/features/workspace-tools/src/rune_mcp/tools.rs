@@ -45,6 +45,27 @@ pub fn generation() -> u64 {
     (PROVIDER.get().map_or(DEFAULT_PROVIDER, |p| *p).generation)()
 }
 
+/// Lazily loads `catalog()` and its `browser_*`-filtered variant at most once per reconcile,
+/// avoiding both allocations on no-op reconciles and skipping the filtered copy when local-only.
+#[derive(Default)]
+pub(super) struct LazyCatalog {
+    all: Option<Vec<McpTool>>,
+    filtered: Option<Vec<McpTool>>,
+}
+
+impl LazyCatalog {
+    pub(super) fn get(&mut self, suppress_browser: bool) -> Vec<McpTool> {
+        let all = self.all.get_or_insert_with(catalog);
+        if suppress_browser {
+            self.filtered
+                .get_or_insert_with(|| all.iter().filter(|t| !super::is_browser_tool(&t.name)).cloned().collect())
+                .clone()
+        } else {
+            all.clone()
+        }
+    }
+}
+
 /// Routes `call` to the plugin whose tool it names, in this window.
 pub(super) fn execute(host: &mut dyn RuneMcpHost, sid: &str, call: McpCall, tx: &mut Tx) {
     let name = call.name.clone();

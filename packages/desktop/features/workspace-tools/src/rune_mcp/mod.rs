@@ -9,6 +9,7 @@
 //! `tools/call` is routed by `_meta["ai.opencode/sessionID"]` (and its parent chain) to the
 //! window and session tab showing it.
 
+mod parents;
 pub mod tools;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -152,7 +153,7 @@ struct WindowEntry {
     routed_exact: Option<String>,
     routed_root: Option<String>,
     open_roots: HashSet<String>,
-    known_parents: HashMap<String, Option<String>>,
+    known_parents: parents::KnownParents,
     tx: Sender<RoutedCall>,
     waker: Waker,
 }
@@ -240,34 +241,37 @@ impl RuneMcpHub {
     /// (`keep`) stay, routing nothing, so a tab switch between servers keeps every server's
     /// connections open (Desktop's TUI holds its one connection until what it serves changes); an
     /// entry for a server the window no longer has tabs on goes, and its connections with it.
-    fn update_window(self: &Arc<Self>, window_id: u64, entry: WindowEntry, keep: &HashSet<ServerKey>) {
-        let to_drop = {
+    fn update_window(self: &Arc<Self>, window_id: u64, entry: WindowEntry, keep: &HashSet<ServerKey>, retired: Vec<parents::ParentsMap>) {
+        let (to_drop, old_entry, dropped) = {
             let mut inner = lock(&self.inner);
-            let Some(key) = entry.server.as_ref().map(Server::endpoint_key) else { return };
-            inner.windows.retain(|(w, _), win| *w != window_id || keep.contains(&win.runtime));
+            let Some(key) = entry.server.as_ref().map(Server::endpoint_key) else {
+                drop(inner);
+                return close_later(Vec::new(), [entry], retired);
+            };
+            let dropped = take_windows(&mut inner.windows, |w, win| w == window_id && !keep.contains(&win.runtime));
             for win in inner.windows.iter_mut().filter_map(|((w, k), win)| (*w == window_id && *k != key).then_some(win)) {
                 win.routed_exact = None;
                 win.routed_root = None;
                 win.open_roots.clear();
             }
-            inner.windows.insert((window_id, key), entry);
-            Self::reconcile_locked(self, &mut inner)
+            let old_entry = inner.windows.insert((window_id, key), entry);
+            (Self::reconcile_locked(self, &mut inner), old_entry, dropped)
         };
-        close_later(to_drop);
+        close_later(to_drop, old_entry.into_iter().chain(dropped), retired);
     }
 
-    fn remove_window(self: &Arc<Self>, window_id: u64) {
-        let to_drop = {
+    fn remove_window(self: &Arc<Self>, window_id: u64, retired: Vec<parents::ParentsMap>) {
+        let (to_drop, dropped) = {
             let mut inner = lock(&self.inner);
-            let before_w = inner.windows.len();
-            inner.windows.retain(|(w, _), _| *w != window_id);
             inner.browser_rpc_attached.retain(|(w, _), _| *w != window_id);
-            if inner.windows.len() == before_w {
-                return;
+            let dropped = take_windows(&mut inner.windows, |w, _| w == window_id);
+            if dropped.is_empty() {
+                drop(inner);
+                return close_later(Vec::new(), dropped, retired);
             }
-            Self::reconcile_locked(self, &mut inner)
+            (Self::reconcile_locked(self, &mut inner), dropped)
         };
-        close_later(to_drop);
+        close_later(to_drop, dropped, retired);
     }
 
     fn reconcile_locked(hub: &Arc<Self>, inner: &mut HubInner) -> Vec<ClientMcp> {
@@ -291,12 +295,7 @@ impl RuneMcpHub {
         let mut removed = Vec::new();
         let generation = tools::generation();
         let retool = std::mem::replace(&mut inner.tools_generation, generation) != generation;
-        let all_tools = tools::catalog();
-        let filtered_tools: Vec<_> = all_tools
-            .iter()
-            .filter(|t| !is_browser_tool(&t.name))
-            .cloned()
-            .collect();
+        let mut catalog = tools::LazyCatalog::default();
         // Drop legacy `browser_*` from `tools/list` on remote servers (security boundary: no local
         // network access without tunnel confinement). Keep them listed on local servers so
         // unattached sessions (unopened tabs, subagents, failed attaches) can fall back to them,
@@ -314,12 +313,7 @@ impl RuneMcpHub {
             }
             let want_suppressed = suppress_for(&k.0);
             if retool || *was_suppressed != want_suppressed {
-                let next_tools = if want_suppressed {
-                    filtered_tools.clone()
-                } else {
-                    all_tools.clone()
-                };
-                if conn.set_tools(next_tools) {
+                if conn.set_tools(catalog.get(want_suppressed)) {
                     *was_suppressed = want_suppressed;
                 } else {
                     stale.push(k.clone());
@@ -356,8 +350,7 @@ impl RuneMcpHub {
             };
 
             let suppress = suppress_for(&key.0);
-            let catalog = if suppress { filtered_tools.clone() } else { all_tools.clone() };
-            let mut opts = ClientMcpOptions::new(MCP_NAME, dir, catalog).with_instructions(MCP_INSTRUCTIONS);
+            let mut opts = ClientMcpOptions::new(MCP_NAME, dir, catalog.get(suppress)).with_instructions(MCP_INSTRUCTIONS);
             opts.reconnect_min = inner.reconnect_min;
             opts.reconnect_max = inner.reconnect_max;
             opts.unsupported_retry = inner.unsupported_retry;
@@ -445,7 +438,7 @@ fn match_window(
     }
     for win in inner.windows.values() {
         if win.server.as_ref().is_some_and(|s| s.same_target(server)) {
-            for (k, v) in &win.known_parents {
+            for (k, (_, v)) in win.known_parents.iter() {
                 merged_parents.insert(k.as_str(), v.as_deref());
             }
         }
@@ -566,6 +559,7 @@ pub struct WindowMcp {
     tx: Sender<RoutedCall>,
     rx: Receiver<RoutedCall>,
     registration: Registration,
+    parents: parents::ParentsCache,
     force_enabled: bool,
 }
 
@@ -581,6 +575,12 @@ impl WindowMcp {
     pub fn set_force_enabled(&mut self, enabled: bool) {
         self.force_enabled = enabled;
     }
+
+    fn remove_from_hub(&mut self) {
+        let mut retired = Vec::new();
+        self.parents.clear(&mut retired);
+        self.hub.remove_window(self.window_id, retired);
+    }
 }
 
 impl Default for WindowMcp {
@@ -593,6 +593,7 @@ impl Default for WindowMcp {
             tx,
             rx,
             registration: Registration::Absent,
+            parents: parents::ParentsCache::default(),
             force_enabled: false,
         }
     }
@@ -600,7 +601,7 @@ impl Default for WindowMcp {
 
 impl Drop for WindowMcp {
     fn drop(&mut self) {
-        self.hub.remove_window(self.window_id);
+        self.remove_from_hub();
     }
 }
 
@@ -633,7 +634,7 @@ pub fn setup_rune_mcp(host: &mut dyn RuneMcpHost, waker: Waker) {
 
 pub fn close_rune_mcp(host: &mut dyn RuneMcpHost) {
     let mcp = host.rune_mcp_mut();
-    mcp.hub.remove_window(mcp.window_id);
+    mcp.remove_from_hub();
     mcp.registration = Registration::Absent;
 }
 
@@ -699,8 +700,7 @@ fn sync_window(host: &mut dyn RuneMcpHost) {
     match host.rune_mcp_mut().registration.step(stamp) {
         Publish::Keep => return,
         Publish::Remove => {
-            let mcp = host.rune_mcp();
-            mcp.hub.remove_window(mcp.window_id);
+            host.rune_mcp_mut().remove_from_hub();
             return;
         }
         Publish::Update => (),
@@ -751,12 +751,11 @@ fn sync_window(host: &mut dyn RuneMcpHost) {
         _ => (None, None),
     };
 
-    let known_parents: HashMap<String, Option<String>> =
-        host.sessions().iter().map(|i| (i.id.clone(), i.parent.clone())).collect();
-
     // The servers the window has tabs on keep their entries (and connections) while it shows another.
     let mut keep: HashSet<ServerKey> = (0..tab_count).filter_map(|i| host.tab_at(i).map(|t| t.server.clone())).collect();
     keep.insert(active.clone());
+    let mut retired = Vec::new();
+    let known_parents = parents::resolve(host, &active, server.endpoint_key(), &keep, &mut retired);
     let mcp = host.rune_mcp();
     let entry = WindowEntry {
         runtime: active,
@@ -769,20 +768,27 @@ fn sync_window(host: &mut dyn RuneMcpHost) {
         tx: mcp.tx.clone(),
         waker: mcp.waker.clone(),
     };
-    mcp.hub.update_window(mcp.window_id, entry, &keep);
+    mcp.hub.update_window(mcp.window_id, entry, &keep, retired);
 }
 
-/// Closes connections a window no longer wants on a thread of their own: a close joins the
-/// connection's thread after its WebSocket close, which took 330-820 ms on the UI thread for every
-/// tab switch to another server (the window's folders move to that server's connections).
-fn close_later(conns: Vec<ClientMcp>) {
-    if conns.is_empty() {
+/// Closes connections and frees retired large parent maps off the UI thread so WebSocket joins
+/// (330-820 ms on cross-server tab switch) and bulk string frees do not stall interactive frames.
+fn close_later(conns: Vec<ClientMcp>, entries: impl IntoIterator<Item = WindowEntry>, mut retired: Vec<parents::ParentsMap>) {
+    for e in entries {
+        parents::collect_retirable(e.known_parents, &mut retired);
+    }
+    if conns.is_empty() && retired.is_empty() {
         return;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    drop(std::thread::Builder::new().name("desktop-rune-mcp-close".into()).spawn(move || drop(conns)));
+    drop(std::thread::Builder::new().name("desktop-rune-mcp-close".into()).spawn(move || drop((conns, retired))));
     #[cfg(target_arch = "wasm32")]
-    drop(conns);
+    drop((conns, retired));
+}
+
+fn take_windows(windows: &mut HashMap<(u64, EndpointKey), WindowEntry>, mut pred: impl FnMut(u64, &WindowEntry) -> bool) -> Vec<WindowEntry> {
+    let keys: Vec<_> = windows.iter().filter(|((w, _), win)| pred(*w, win)).map(|(k, _)| k.clone()).collect();
+    keys.into_iter().filter_map(|k| windows.remove(&k)).collect()
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
