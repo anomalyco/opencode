@@ -19,7 +19,8 @@ export const resolve = (api: Auth.Authentication | undefined, source: AuthSource
 }
 
 const keyed = (format: Auth.ApiKey, key: Secret) =>
-  Secret.isPlaceholder(key)
+  // A key that went through JSON comes back as the "<redacted>" string, not a `Secret`.
+  !(key instanceof Secret) || Secret.isPlaceholder(key)
     ? failing('The API key is the "<redacted>" placeholder a printed key leaves')
     : Auth.fromAuthentication({ ...format, env: [] }, Secret.value(key))
 
