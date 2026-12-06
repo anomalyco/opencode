@@ -1,5 +1,5 @@
 import { Effect, Schema, Stream } from "effect"
-import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./generation.js"
+import { ProgressEvent, type AwaitOptions, type Job, type JobOptions, type Status } from "./generation.js"
 import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
@@ -160,16 +160,22 @@ export function start(input: ImageRequestInput) {
 }
 
 /** One status read for a job ID. */
-export const status = (model: ImageModel, id: string): Effect.Effect<ImageStatus, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.image.status(model, id))
+export const status = (
+  model: ImageModel,
+  id: string,
+  options?: JobOptions,
+): Effect.Effect<ImageStatus, AIError, AI.Service> => AI.Service.use((ai) => ai.image.status(model, id, options))
 
-/** The finished images; fails while the job is still running, or with the provider's reason when it failed. */
-export const result = (model: ImageModel, id: string): Effect.Effect<ImageResponse, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.image.result(model, id))
+/** The finished result; fails while the job is still running, or with the provider's reason when it failed. */
+export const result = (
+  model: ImageModel,
+  id: string,
+  options?: JobOptions,
+): Effect.Effect<ImageResponse, AIError, AI.Service> => AI.Service.use((ai) => ai.image.result(model, id, options))
 
 /** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
-export const cancel = (model: ImageModel, id: string): Effect.Effect<void, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.image.cancel(model, id))
+export const cancel = (model: ImageModel, id: string, options?: JobOptions): Effect.Effect<void, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.image.cancel(model, id, options))
 
 export const Image = {
   request,

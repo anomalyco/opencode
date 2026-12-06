@@ -96,7 +96,10 @@ describe("ai.image.start / status / result / cancel", () => {
   it.effect("status reads one status per call by job ID", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
-      const statuses = yield* Effect.all([ai.image.status(model, "job/1"), ai.image.status(model, "job/1")]).pipe(
+      const statuses = yield* Effect.all([
+        ai.image.status(model, "job/1"),
+        ai.image.status(model, "job/1", { apiKey: "call-key" }),
+      ]).pipe(
         Effect.provide(
           layer((input) =>
             observe(calls, input).pipe(
@@ -112,6 +115,8 @@ describe("ai.image.start / status / result / cancel", () => {
         "GET https://queued.test/jobs/job%2F1",
         "GET https://queued.test/jobs/job%2F1",
       ])
+      // A call's own key wins over the provider's credential.
+      expect(calls.map((call) => call.headers.get("authorization"))).toEqual(["Bearer test", "Bearer call-key"])
     }),
   )
 

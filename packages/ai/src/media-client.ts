@@ -1,5 +1,13 @@
 import { Effect, Stream } from "effect"
-import { resultEvents, wait, type AwaitOptions, type Job, type Observation, type Status } from "./generation.js"
+import {
+  resultEvents,
+  wait,
+  type AwaitOptions,
+  type Job,
+  type JobOptions,
+  type Observation,
+  type Status,
+} from "./generation.js"
 import type { Api } from "./api.js"
 import { routeOf } from "./media-model.js"
 import type { Model } from "./model.js"
@@ -16,9 +24,9 @@ export interface Interface<Req extends ModelRequest, Event, Response> {
   readonly generate: (request: Req, options?: AwaitOptions) => Effect.Effect<Response, AIError>
   readonly stream: (request: Req, options?: AwaitOptions) => Stream.Stream<Event | Observation, AIError>
   readonly start: (request: Req) => Effect.Effect<Job, AIError>
-  readonly status: (model: Req["model"], id: string) => Effect.Effect<Status, AIError>
-  readonly result: (model: Req["model"], id: string) => Effect.Effect<Response, AIError>
-  readonly cancel: (model: Req["model"], id: string) => Effect.Effect<void, AIError>
+  readonly status: (model: Req["model"], id: string, options?: JobOptions) => Effect.Effect<Status, AIError>
+  readonly result: (model: Req["model"], id: string, options?: JobOptions) => Effect.Effect<Response, AIError>
+  readonly cancel: (model: Req["model"], id: string, options?: JobOptions) => Effect.Effect<void, AIError>
 }
 
 export interface Input<Event, Response> {
@@ -57,8 +65,8 @@ export const operations = <Req extends ModelRequest, Event, Response>(
     return route.start(request, execute)
   }
   const generation = `${/^[aeiou]/.test(input.modality) ? "an" : "a"} ${input.modality} generation`
-  const attach = (model: Req["model"], id: string, operation: string) => {
-    const route = routeFor(model)
+  const attach = (model: Req["model"], id: string, operation: string, options: JobOptions | undefined) => {
+    const route = routeFor(model, options?.apiKey)
     if (route.kind !== "queued") return Effect.fail(notQueued(input.modality, route, operation))
     return route.attach(model, id, execute)
   }
@@ -78,10 +86,10 @@ export const operations = <Req extends ModelRequest, Event, Response>(
       return Stream.fromIterableEffect(Effect.map(route.generate(request, execute), input.responseEvents))
     },
     start: (request) => start(request).pipe(Effect.map((started) => ({ id: started.id }))),
-    status: (model, id) => attach(model, id, "status").pipe(Effect.flatMap((route) => route.status)),
-    result: (model, id) => attach(model, id, "result").pipe(Effect.flatMap((route) => route.result)),
-    cancel: (model, id) =>
-      attach(model, id, "cancel").pipe(
+    status: (model, id, options) => attach(model, id, "status", options).pipe(Effect.flatMap((route) => route.status)),
+    result: (model, id, options) => attach(model, id, "result", options).pipe(Effect.flatMap((route) => route.result)),
+    cancel: (model, id, options) =>
+      attach(model, id, "cancel", options).pipe(
         Effect.flatMap(
           (route) =>
             route.cancel ??
