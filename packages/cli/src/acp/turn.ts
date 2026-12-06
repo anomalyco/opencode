@@ -49,6 +49,11 @@ export const CancelDrainTimeout = Context.Reference<Duration.Input>("@opencode/c
   defaultValue: () => "5 seconds",
 })
 
+/** How long a slash command gets to show its first sign of spawned work before the turn returns. */
+export const CommandIdleTimeout = Context.Reference<Duration.Input>("@opencode/cli/acp/Turn/CommandIdleTimeout", {
+  defaultValue: () => "1 second",
+})
+
 type Subscription = {
   readonly scope: Scope.Closeable
   readonly events: Queue.Dequeue<OpenCodeEvent, unknown>
@@ -61,6 +66,7 @@ type Turn = {
   readonly state: Ref.Ref<ACPTranslate.TurnState>
   readonly subscription: Subscription
   readonly cancelled: Deferred.Deferred<void>
+  readonly workSeen: Deferred.Deferred<void>
 }
 
 type Background = {
@@ -77,6 +83,7 @@ export const make = Effect.fnUntraced(function* (input: {
 }) {
   const scope = yield* Effect.scope
   const drainTimeout = yield* CancelDrainTimeout
+  const idleTimeout = yield* CommandIdleTimeout
   const turns = yield* FiberMap.make<string, PromptResponse, ACPError.Failure>()
   const backgrounds = new WeakMap<Attached, Background>()
 
@@ -115,7 +122,7 @@ export const make = Effect.fnUntraced(function* (input: {
       Effect.forever,
       Effect.forkIn(subscriptionScope),
     )
-    return { ctx, state, subscription, cancelled: yield* Deferred.make<void>() } satisfies Turn
+    return { ctx, state, subscription, cancelled: yield* Deferred.make<void>(), workSeen: yield* Deferred.make<void>() } satisfies Turn
   })
 
   const take = (subscription: Subscription) =>
@@ -226,6 +233,10 @@ export const make = Effect.fnUntraced(function* (input: {
       return [next, next.state]
     })
     yield* Effect.forEach(folded.outputs, (output) => interpret(turn, output), { discard: true })
+    // Command turns carry no anchor for spawned work; the first session event for the session marks it.
+    const data = (event as { data?: { sessionID?: string } }).data
+    if (turn.ctx.command && event.type.startsWith("session.") && data?.sessionID === turn.ctx.sessionID)
+      yield* Deferred.succeed(turn.workSeen, undefined)
     return folded
   })
 
@@ -322,7 +333,19 @@ export const make = Effect.fnUntraced(function* (input: {
       const events = yield* consume(turn).pipe(Effect.forkScoped)
       return yield* Effect.gen(function* () {
         yield* submit(attached, prompt)
-        if (prompt.command) return "succeeded" as const
+        if (prompt.command) {
+          // A command may spawn turns (kickoffs) whose events must reach the client, or complete
+          // silently. Wait briefly for spawned work; none → return now. Work → follow the turn to
+          // its terminal like a prompt, so kickoff output streams and cancel semantics apply.
+          const spawned = yield* Effect.race(
+            Deferred.await(turn.workSeen),
+            Fiber.await(events).pipe(
+              Effect.flatMap((result) => (Exit.isFailure(result) ? Effect.failCause(result.cause) : Effect.never)),
+            ),
+          ).pipe(Effect.timeoutOption(idleTimeout))
+          if (Option.isNone(spawned)) return "succeeded" as const
+          return yield* Fiber.join(events)
+        }
         return yield* Fiber.join(events)
       }).pipe(Effect.onInterrupt(() => windDown(turn, events)))
     }).pipe(Effect.scoped)
@@ -415,6 +438,7 @@ export const make = Effect.fnUntraced(function* (input: {
           start: prompt.start,
           childUpdates: capabilities.childSessionUpdates,
           compaction: capabilities.compaction,
+          command: prompt.command !== undefined,
         },
         state,
       ),
