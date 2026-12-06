@@ -20,6 +20,7 @@ import {
   NotFoundError,
   PromptConflictError,
   ShellStartError,
+  SyntheticConflictError,
 } from "./error.js"
 import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"
@@ -111,7 +112,8 @@ export const make = Effect.fn("Session.make")(function* () {
     const session = yield* get(sessionID)
     // Without a stored agent the Session runs as its Location's default, which its last step records.
     const current =
-      session.agent ?? (yield* store.lastAssistantAfter({ sessionID }).pipe(Effect.orElseSucceed(() => undefined)))?.agent
+      session.agent ??
+      (yield* store.lastAssistantAfter({ sessionID }).pipe(Effect.orElseSucceed(() => undefined)))?.agent
     if (current === input.agent) return
     yield* bus.publish(SessionEvent.AgentSelected, { sessionID, agent: input.agent, previous: session.agent })
   })
@@ -309,6 +311,54 @@ export const make = Effect.fn("Session.make")(function* () {
   const admitSynthetic = SessionSynthetic.make(store, admission, execution.wake)
   const synthetic = (sessionID: SessionSchema.ID, input: Omit<Parameters<typeof admitSynthetic>[0], "sessionID">) =>
     admitSynthetic({ ...input, sessionID })
+  const syntheticConditional = (
+    sessionID: SessionSchema.ID,
+    input: {
+      id?: SessionMessage.ID
+      text: string
+      description?: string
+      metadata?: Record<string, unknown>
+      delivery?: SessionInbox.Delivery
+      agent: Agent.ID
+    },
+  ) =>
+    execution.serialized(
+      sessionID,
+      Effect.gen(function* () {
+        const id = input.id ?? SessionMessage.ID.create()
+        const existing = yield* admission
+          .reconcile({
+            id,
+            sessionID,
+            type: "synthetic",
+            delivery: input.delivery ?? "steer",
+          })
+          .pipe(
+            Effect.catchTag(
+              "SessionInbox.LifecycleConflict",
+              () => new SyntheticConflictError({ sessionID, inputID: id }),
+            ),
+          )
+        if (existing)
+          return { admitted: existing, wake: { started: false as const, reason: "already_admitted" as const } }
+        const admitted = yield* admitSynthetic({ ...input, id, sessionID, resume: false })
+        const session = yield* get(sessionID)
+        if (session.revert) return { admitted, wake: { started: false as const, reason: "revert_staged" as const } }
+        // An unrecorded selection means the Location default the last step ran as.
+        const current =
+          session.agent ??
+          (yield* store.lastAssistantAfter({ sessionID }).pipe(Effect.orElseSucceed(() => undefined)))?.agent
+        if (current !== input.agent)
+          return { admitted, wake: { started: false as const, reason: "agent_mismatch" as const } }
+        // The call is the linearization point: admission is durable, and an agent switch cannot
+        // interleave with this check. The drain itself runs outside the serialization.
+        const started = yield* execution.wakeIfIdle(sessionID)
+        return {
+          admitted,
+          wake: started ? { started: true as const } : { started: false as const, reason: "busy" as const },
+        }
+      }),
+    )
   const interrupt = Effect.fn("Session.interrupt")(
     (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) =>
       Effect.uninterruptible(execution.interrupt(sessionID, options)),
@@ -340,7 +390,6 @@ export const make = Effect.fn("Session.make")(function* () {
     if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
     return yield* SessionRevert.commit(bus, session)
   })
-  const revert = { stage, clear, commit }
   const operations = {
     get,
     message,
@@ -350,11 +399,13 @@ export const make = Effect.fn("Session.make")(function* () {
     unarchive,
     setMetadata,
     setPermissions,
-    switchAgent,
+    switchAgent: (sessionID: SessionSchema.ID, input: { agent: Agent.ID }) =>
+      execution.serialized(sessionID, switchAgent(sessionID, input)),
     switchModel,
     inbox,
     prompt,
     synthetic,
+    syntheticConditional,
     shell,
     skill,
     compact,
@@ -364,7 +415,12 @@ export const make = Effect.fn("Session.make")(function* () {
     cancelInbox,
     steerInbox,
     queueInbox,
-    revert,
+    revert: {
+      stage: (sessionID: SessionSchema.ID, input: { messageID: SessionMessage.ID; files?: boolean }) =>
+        execution.serialized(sessionID, stage(sessionID, input)),
+      clear,
+      commit,
+    },
   }
 
   const forSession = (sessionID: SessionSchema.ID) => {
@@ -381,6 +437,7 @@ export const make = Effect.fn("Session.make")(function* () {
     const inbox = operations.inbox.bind(undefined, sessionID)
     const prompt = operations.prompt.bind(undefined, sessionID)
     const synthetic = operations.synthetic.bind(undefined, sessionID)
+    const syntheticConditional = operations.syntheticConditional.bind(undefined, sessionID)
     const shell = operations.shell.bind(undefined, sessionID)
     const skill = operations.skill.bind(undefined, sessionID)
     const compact = operations.compact.bind(undefined, sessionID)
@@ -410,6 +467,7 @@ export const make = Effect.fn("Session.make")(function* () {
       inbox,
       prompt,
       synthetic,
+      syntheticConditional,
       shell,
       skill,
       compact,

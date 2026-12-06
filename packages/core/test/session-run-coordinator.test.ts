@@ -61,6 +61,115 @@ describe("SessionRunCoordinator", () => {
     }),
   )
 
+  it.effect("conditionally wakes an idle key with the requested scope", () =>
+    Effect.gen(function* () {
+      const scopes: SessionInbox.Promotable[] = []
+      const coordinator = yield* SessionRunCoordinator.make({
+        drain: (_key, _force, scope) => Effect.sync(() => void scopes.push(scope)),
+      })
+
+      expect(yield* coordinator.wakeIfIdle("session")).toBeTrue()
+      yield* coordinator.awaitIdle("session")
+      expect(yield* coordinator.wakeIfIdle("session", "steer")).toBeTrue()
+      yield* coordinator.awaitIdle("session")
+      expect(scopes).toEqual(["input", "steer"])
+    }),
+  )
+
+  it.effect("only one parallel conditional wake claims an idle key", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const scopes: SessionInbox.Promotable[] = []
+      const coordinator = yield* SessionRunCoordinator.make({
+        drain: (_key, _force, scope) =>
+          Effect.sync(() => void scopes.push(scope)).pipe(
+            Effect.andThen(Deferred.succeed(started, undefined)),
+            Effect.andThen(Deferred.await(release)),
+          ),
+      })
+
+      const results = yield* Effect.all(
+        [coordinator.wakeIfIdle("session", "steer"), coordinator.wakeIfIdle("session", "input")],
+        { concurrency: "unbounded" },
+      )
+      expect(results.filter(Boolean)).toHaveLength(1)
+      yield* Deferred.await(started)
+      yield* Deferred.succeed(release, undefined)
+      yield* coordinator.awaitIdle("session")
+      expect(scopes).toEqual([results[0] ? "steer" : "input"])
+    }),
+  )
+
+  it.effect("rejects a busy conditional wake without ringing the doorbell", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const scopes: SessionInbox.Promotable[] = []
+      const coordinator = yield* SessionRunCoordinator.make({
+        drain: (_key, _force, scope) =>
+          Effect.sync(() => void scopes.push(scope)).pipe(
+            Effect.andThen(Deferred.succeed(started, undefined)),
+            Effect.andThen(Deferred.await(release)),
+          ),
+      })
+
+      expect(yield* coordinator.wakeIfIdle("session", "steer")).toBeTrue()
+      yield* Deferred.await(started)
+      expect(yield* coordinator.wakeIfIdle("session", "input")).toBeFalse()
+      yield* Deferred.succeed(release, undefined)
+      yield* coordinator.awaitIdle("session")
+      expect(scopes).toEqual(["steer"])
+    }),
+  )
+
+  it.effect("rejects a conditional wake during terminal settlement without a successor", () =>
+    Effect.gen(function* () {
+      const settling = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const scopes: SessionInbox.Promotable[] = []
+      const coordinator = yield* SessionRunCoordinator.make({
+        drain: (_key, _force, scope) => Effect.sync(() => void scopes.push(scope)),
+        settled: () => Deferred.succeed(settling, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      })
+
+      expect(yield* coordinator.wakeIfIdle("session", "steer")).toBeTrue()
+      yield* Deferred.await(settling)
+      expect(yield* coordinator.wakeIfIdle("session", "input")).toBeFalse()
+      yield* Deferred.succeed(release, undefined)
+      yield* coordinator.awaitIdle("session")
+      expect(scopes).toEqual(["steer"])
+    }),
+  )
+
+  it.effect("rejects a conditional wake while stopping without restarting", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const cleanupStarted = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const scopes: SessionInbox.Promotable[] = []
+      const coordinator = yield* SessionRunCoordinator.make({
+        drain: (_key, _force, scope) =>
+          Effect.sync(() => void scopes.push(scope)).pipe(
+            Effect.andThen(Deferred.succeed(started, undefined)),
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() =>
+              Deferred.succeed(cleanupStarted, undefined).pipe(Effect.andThen(Deferred.await(release))),
+            ),
+          ),
+      })
+
+      expect(yield* coordinator.wakeIfIdle("session", "steer")).toBeTrue()
+      yield* Deferred.await(started)
+      expect(yield* coordinator.interrupt("session")).toBeTrue()
+      yield* Deferred.await(cleanupStarted)
+      expect(yield* coordinator.wakeIfIdle("session", "input")).toBeFalse()
+      yield* Deferred.succeed(release, undefined)
+      yield* coordinator.awaitIdle("session")
+      expect(scopes).toEqual(["steer"])
+    }),
+  )
+
   it.effect("snapshots only active executions", () =>
     Effect.gen(function* () {
       const firstStarted = yield* Deferred.make<void>()

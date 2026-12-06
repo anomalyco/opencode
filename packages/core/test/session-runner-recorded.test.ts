@@ -129,6 +129,8 @@ const execution = (aiClient: Layer.Layer<AI.Service>) =>
         active: coordinator.active,
         isActive: coordinator.isActive,
         resume: coordinator.run,
+        wakeIfIdle: coordinator.wakeIfIdle,
+        serialized: (_sessionID, effect) => effect,
         wake: coordinator.wake,
         interrupt: (sessionID) => coordinator.interrupt(sessionID),
         awaitIdle: coordinator.awaitIdle,
