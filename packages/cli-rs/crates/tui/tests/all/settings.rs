@@ -256,6 +256,52 @@ fn experiments_toggle_and_new_designs_graduated() {
     assert!(!tui.settings.experiment("client-mcp"));
 }
 
+/// Toggling the Rich media entry writes the config unless `OPENCODE_FLAGS` decides the flag, which no setting
+/// overrides: then it says so and leaves the config alone, whatever the config held.
+#[test]
+fn opencode_flags_keeps_an_experiment_from_changing() {
+    // `OPENCODE_FLAGS`, and whether it decides `rich_media`.
+    let lists = [
+        (None, false),
+        (Some("rich_media"), true),
+        (Some("-rich_media"), true),
+        (Some("all"), true),
+        (Some(" all , -rich_media "), true),
+        (Some("-all"), false),
+        (Some("todo"), false),
+    ];
+    for (flags, decides) in lists {
+        for configured in [None, Some(true), Some(false)] {
+            let info = match configured {
+                Some(on) => json!({ "experimental": { "rich_media": on } }),
+                None => json!({}),
+            };
+            let deps = opencode_tui::Deps {
+                config: support::config(support::component_info(info)),
+                roots: None,
+                route: opencode_tui::Route::Home,
+                ..support::deps(std::sync::Arc::new(support::empty()))
+            };
+            let args = opencode_tui::Args { flags: flags.map(str::to_owned), ..opencode_tui::Args::default() };
+            let h = support::mount_on(TestApp::new(100, 24), deps, args);
+            let before = h.tui.settings.info().experimental.and_then(|flags| flags.get("rich_media").copied());
+            experiments::show(&h.tui);
+            wait_for(&h.app, "Rich media");
+            h.app.type_text("Rich media");
+            h.app.press("return");
+            let after = h.tui.settings.info().experimental.and_then(|flags| flags.get("rich_media").copied());
+            let case = format!("OPENCODE_FLAGS={flags:?}, experimental.rich_media={configured:?}");
+            let warned = h.app.text().contains("OPENCODE_FLAGS sets Rich media");
+            assert_eq!(warned, decides, "{case}:\n{}", h.app.text());
+            if decides {
+                assert_eq!(after, before, "{case} wrote the config");
+            } else {
+                assert!(after.is_some() && after != before, "{case} did not write the config: {after:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn debug_names_the_model_and_plugin_copies_drop_nul() {
     let fake = support::Fake::new(|seen| support::base(seen, support::DIRECTORY));

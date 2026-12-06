@@ -142,7 +142,7 @@ impl Tui {
         &self.flag_channel
     }
 
-    /// `OPENCODE_FLAGS`, read once at startup.
+    /// `OPENCODE_FLAGS`, read once at startup (`Args::flags`).
     pub fn flag_overrides(&self) -> Option<&str> {
         self.flag_overrides.as_deref()
     }
@@ -495,7 +495,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     let _guard = runtime.enter();
     let proxy = app.proxy();
     let flag_channel = deps.roots.as_ref().map_or_else(|| "test".to_owned(), |roots| roots.storage_channel.clone());
-    let flag_overrides = std::env::var("OPENCODE_FLAGS").ok();
+    let flag_overrides = args.flags.clone();
     let rich_media = crate::media::rich_media(&deps.config.info, &flag_channel, flag_overrides.as_deref());
     let data = Data::new(
         deps.client.clone(),

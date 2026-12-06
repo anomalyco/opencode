@@ -10,8 +10,8 @@
 //   bun F.5-config.ts <ts-root> model <file>     stdin: [op]; the model.json repository
 //   bun F.5-config.ts <ts-root> storage <state> <channel>  stdin: [op]; TUI storage
 //   bun F.5-config.ts <ts-root> jsonl            stdin: {history, stash, frecency}; the three parsers
-//   bun F.5-config.ts <ts-root> flag             stdin: [{key, experimental, channel, overrides}]; the TUI's flagEnabled,
-//                                                with OPENCODE_FLAGS set to overrides
+//   bun F.5-config.ts <ts-root> flag             stdin: [{key, experimental, channel, overrides}]; the TUI's flagState,
+//                                                with OPENCODE_FLAGS set to overrides, as {enabled, source}
 //
 // A config op is {get: true} or {update: [[path, value | null]]}, where null deletes. Every command
 // prints one JSON array of results.
@@ -205,11 +205,11 @@ if (command === "jsonl") {
 }
 
 if (command === "flag") {
-  const { flagEnabled } = await load("./config/flag.ts", "packages/tui/src")
+  const { flagState } = await load("./config/flag.ts", "packages/tui/src")
   for (const item of input) {
     if (item.overrides === null) delete process.env.OPENCODE_FLAGS
     else process.env.OPENCODE_FLAGS = item.overrides
-    output.push(flagEnabled(item.key, item.experimental, item.channel))
+    output.push(flagState(item.key, item.experimental, item.channel))
   }
 }
 

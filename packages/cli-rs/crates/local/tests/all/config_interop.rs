@@ -381,8 +381,8 @@ fn jsonl_parsers_match_typescript() {
     assert_eq!(text(&Value::Array(jsonl::parse_frecency(frecency))), text(&expected[2]));
 }
 
-/// The TUI resolves every feature flag as TypeScript's `flagEnabled` does, for every combination of channel,
-/// `OPENCODE_FLAGS` entry and `experimental` setting.
+/// The TUI resolves every feature flag as TypeScript's `flagState` does, its value and what decided it, for every
+/// combination of channel, `OPENCODE_FLAGS` entry and `experimental` setting.
 #[test]
 fn flag_resolution_matches_typescript() {
     if !available() {
@@ -423,13 +423,13 @@ fn flag_resolution_matches_typescript() {
     for (case, expected) in cases.iter().zip(&expected) {
         let experimental: indexmap::IndexMap<String, bool> =
             serde_json::from_value(case["experimental"].clone()).unwrap();
-        let actual = opencode_local::flag::enabled(
+        let (enabled, source) = opencode_local::flag::state(
             case["key"].as_str().unwrap(),
             Some(&experimental),
             case["channel"].as_str().unwrap(),
             case["overrides"].as_str(),
         );
-        assert_eq!(Value::Bool(actual), *expected, "{case}");
+        assert_eq!(json!({ "enabled": enabled, "source": source.as_str() }), *expected, "{case}");
     }
 }
 
