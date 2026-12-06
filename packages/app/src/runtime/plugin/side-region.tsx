@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createRenderEffect, createSignal, onCleanup, type Accessor, type JSX } from "solid-js"
+import { For, Show, createEffect, createMemo, createRenderEffect, createSignal, on, onCleanup, type Accessor, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { createEventListener } from "@solid-primitives/event-listener"
@@ -30,8 +30,7 @@ import { RegionContent, type Region, type RegionPane } from "./panels"
 import { PluginSlot } from "./render"
 import { createTabStripScroll } from "./tab-strip-scroll"
 import { createTabStripWidths } from "./tab-strip-widths"
-import { closedTabsModifier, type ClosedSideTab } from "./closed-tabs"
-import { ClosedTabsSection, createDeferredMenu, NewTabButton } from "./closed-tabs-view"
+import { createDeferredMenu } from "./closed-tabs-view"
 import { selectDeferredMenuOpen } from "./deferred-menu-machine"
 import type { PaneDrag } from "./pane-drag"
 
@@ -207,18 +206,35 @@ export function PaneTabs(props: {
   const menu = createSessionPanelMenuEntries()
   const primary = createMemo(() => menu().find((entry) => entry.item.primary))
   const launchers = createMemo(() => menu().filter((entry) => !entry.item.primary && !entry.item.opened))
+  const addItems = createMemo(() => (launchers().length > 0 ? launchers() : menu()))
+  const solo = createMemo(() => primary() ?? (menu().length === 1 ? menu()[0] : undefined))
 
   // The next tab of the chosen entry's plugin lands in this pane. Menu entries and tabs are both keyed `${plugin}:…`.
   const target = (key: string) => tabs().target(props.pane.id, key.slice(0, key.indexOf(":")))
 
-  const closed = {
-    get entries() {
-      return props.region.recent()
-    },
-    onReopen: (key: string) => props.region.reopen(key, props.pane.id),
-  }
+  let addTrigger: HTMLButtonElement | undefined
 
-  const modifier = closedTabsModifier()
+  createEffect(
+    on(
+      () => props.region.addMenuRequest(),
+      (request) => {
+        if (!request || request.pane !== props.pane.id) return
+
+        const single = solo()
+
+        if (single) {
+          target(single.key)
+          single.item.run()
+
+          return
+        }
+
+        // Kobalte opens Menu.Trigger on keydown (ArrowDown focuses the first menu item), not synthetic click().
+        addTrigger?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }))
+      },
+      { defer: true },
+    ),
+  )
 
   // The tab a right click opened the tab menu on, and where. One menu serves the strip: a menu around each trigger
   // would register the tab in the menu's item collection instead of the strip's.
@@ -241,42 +257,7 @@ export function PaneTabs(props: {
     return keys.slice(index + 1).filter((key) => closable().includes(key))
   })
 
-  // Without a new tab item, "+" opens a host-owned new tab view listing the launchers, as ⌘T does inside the region.
   const current = createMemo(() => props.region.shownNewTab(props.pane.id))
-
-  // The control a plugin draws in the New tab view to take the keyboard, such as the browser's address field.
-  const [newTabField, setNewTabField] = createSignal<{ focus(): void }>()
-
-  // A New tab the person asked for gives the keyboard to that control once it renders and the region stops moving: a
-  // region that slides open takes no focus until it lands. Without such a control, focus stays.
-  createEffect(() => {
-    const field = newTabField()
-
-    if (!field || current() === undefined || !props.region.newTabFocus(props.pane.id)) return
-    props.region.settled(() => {
-      if (newTabField() !== field || !props.region.newTabFocus(props.pane.id)) return
-      field.focus()
-      props.region.newTabFocused()
-    })
-  })
-
-  // What the New tab view's plugin slots get: a tab a plugin opens from there lands in this pane.
-  const newTab = {
-    get session() {
-      return props.view
-    },
-    get screen() {
-      return props.screen
-    },
-    target: (plugin: string) => tabs().target(props.pane.id, plugin),
-    autofocus(control: { focus(): void }) {
-      setNewTabField(() => control)
-
-      return () => setNewTabField((field) => (field === control ? undefined : field))
-    },
-  }
-
-  const add = () => props.region.openNewTab(props.pane.id)
 
   let selectionEvent: Event | undefined
 
@@ -376,39 +357,16 @@ export function PaneTabs(props: {
           </For>
           <div class="h-full shrink-0 sticky end-0 z-10 flex items-center justify-center bg-v2-background-bg-base">
             <Show
-              when={primary() ?? (launchers().length === 0 && menu().length === 1 ? menu()[0] : undefined)}
+              when={solo()}
               fallback={
-                <Show
-                  when={launchers().length > 0}
-                  fallback={
-                    <Show when={menu().length > 1}>
-                      <AddMenu items={menu()} onChoose={target} />
-                    </Show>
-                  }
-                >
-                  <Show
-                    when={modifier}
-                    fallback={
-                      <Tooltip value={language.t("session.tab.add")} placement="bottom" class="flex items-center">
-                        <IconButton
-                          icon={<Icon name="plus" />}
-                          variant="ghost-muted"
-                          size="large"
-                          onClick={add}
-                          aria-label={language.t("session.tab.add")}
-                        />
-                      </Tooltip>
-                    }
-                  >
-                    {(key) => (
-                      <NewTabButton
-                        modifier={key()}
-                        entries={closed.entries}
-                        onReopen={closed.onReopen}
-                        onNewTab={add}
-                      />
-                    )}
-                  </Show>
+                <Show when={addItems().length > 0}>
+                  <AddMenu
+                    items={addItems()}
+                    onChoose={target}
+                    triggerRef={(el) => {
+                      addTrigger = el
+                    }}
+                  />
                 </Show>
               }
             >
@@ -474,27 +432,27 @@ export function PaneTabs(props: {
       <Show when={current()}>
         {(id) => (
           <Tabs.Content value={id()} class="flex flex-col h-full overflow-hidden contain-strict">
-            <Launchers
-              items={launchers()}
-              onChoose={target}
-              closed={closed}
-              top={<PluginSlot at="session.panel.new" input={newTab} />}
-              list={<PluginSlot at="session.panel.new.list" input={newTab} />}
-            />
+            <Launchers items={launchers()} onChoose={target} />
           </Tabs.Content>
         )}
       </Show>
       <Show when={props.placeholder && !current() && props.pane.active() === undefined}>
         <Tabs.Content value="empty" class="flex flex-col h-full overflow-hidden contain-strict">
-          {/* After + runs a primary item, its tab owns the empty pane until it arrives. The launchers list only in a
-              New tab, not in a pane with no tabs. */}
+          {/* True 0-tab empty state shows the flat launcher stack; after + runs a primary item its tab arrives in place. */}
           <Show when={!primary()}>
-            <div class="relative pt-2 flex-1 min-h-0 overflow-hidden">
-              <div class="h-full px-6 pb-42 -mt-4 flex flex-col items-center justify-center text-center gap-6">
-                <Mark class="w-14 opacity-10" />
-                <div class="text-14-regular text-text-weak max-w-56">{language.t("session.files.selectToOpen")}</div>
-              </div>
-            </div>
+            <Show
+              when={launchers().length > 0}
+              fallback={
+                <div class="relative pt-2 flex-1 min-h-0 overflow-hidden">
+                  <div class="h-full px-6 pb-42 -mt-4 flex flex-col items-center justify-center text-center gap-6">
+                    <Mark class="w-14 opacity-10" />
+                    <div class="text-14-regular text-text-weak max-w-56">{language.t("session.files.selectToOpen")}</div>
+                  </div>
+                </div>
+              }
+            >
+              <Launchers items={launchers()} onChoose={target} />
+            </Show>
           </Show>
         </Tabs.Content>
       </Show>
@@ -549,7 +507,11 @@ function AddButton(props: { item: SessionPanelMenuItem; onChoose: () => void }):
   )
 }
 
-function AddMenu(props: { items: readonly SessionPanelMenuEntry[]; onChoose: (key: string) => void }): JSX.Element {
+function AddMenu(props: {
+  items: readonly SessionPanelMenuEntry[]
+  onChoose: (key: string) => void
+  triggerRef: (el: HTMLButtonElement | undefined) => void
+}): JSX.Element {
   const language = useLanguage()
   const command = useCommand()
   const keys = createMemo(() => props.items.map((entry) => entry.key), [], { equals: same })
@@ -558,21 +520,35 @@ function AddMenu(props: { items: readonly SessionPanelMenuEntry[]; onChoose: (ke
   const menu = createDeferredMenu<SessionPanelMenuEntry>({
     onChoose: (entry) => {
       props.onChoose(entry.key)
-      entry.item.run()    },
+      entry.item.run()
+    },
   })
 
+  const open = () => selectDeferredMenuOpen(menu.state())
+
+  onCleanup(() => props.triggerRef(undefined))
+
   return (
-    <Tooltip value={language.t("session.tab.add")} placement="bottom" class="flex items-center">
+    <Tooltip
+      value={language.t("session.tab.add")}
+      placement="bottom"
+      class="flex items-center"
+      // Suppress the tooltip while the menu is open so it doesn't sit on top of the first item (#60831).
+      forceOpen={open() ? false : undefined}
+    >
       <Menu
         appearance="standard"
         modal={false}
         placement="bottom-start"
         gutter={4}
-        open={selectDeferredMenuOpen(menu.state())}
-        onOpenChange={(open) => menu.dispatch({ type: "open.change", open, available: true, defaultIntent: "menu" })}
+        open={open()}
+        onOpenChange={(next) =>
+          menu.dispatch({ type: "open.change", open: next, available: true, defaultIntent: "menu" })
+        }
       >
         <Menu.Trigger
           as={IconButton}
+          ref={(el: HTMLButtonElement) => props.triggerRef(el)}
           icon={<Icon name="plus" />}
           variant="ghost-muted"
           size="large"
@@ -580,9 +556,27 @@ function AddMenu(props: { items: readonly SessionPanelMenuEntry[]; onChoose: (ke
           // The tablist redirects focus entering it to the selected
           // tab, which counts as focus-outside and closes the menu.
           onPointerDown={(event: PointerEvent) => event.preventDefault()}
+          onContextMenu={(event: MouseEvent) => {
+            event.preventDefault()
+            menu.dispatch({ type: "context.menu", available: true })
+          }}
         />
         <Menu.Portal>
-          <Menu.Content onCloseAutoFocus={() => menu.dispatch({ type: "close.autofocus" })}>
+          <Menu.Content
+            onCloseAutoFocus={() => menu.dispatch({ type: "close.autofocus" })}
+            onKeyDown={(event: KeyboardEvent) => {
+              if (
+                (event.metaKey || event.ctrlKey) &&
+                !event.altKey &&
+                !event.shiftKey &&
+                event.key.toLowerCase() === "t"
+              ) {
+                event.preventDefault()
+                event.stopPropagation()
+                menu.dispatch({ type: "open.change", open: false, available: true, defaultIntent: "menu" })
+              }
+            }}
+          >
             <For each={keys()}>
               {(key) => (
                 <Show when={byKey().get(key)}>
@@ -620,37 +614,26 @@ function AddMenu(props: { items: readonly SessionPanelMenuEntry[]; onChoose: (ke
   )
 }
 
-/**
- * The new tab view: what plugins draw across its top, the + menu items as rows, what plugins list under them, then the
- * session's recently closed tabs.
- */
+/** The flat launcher card stack shown in the empty 0-tab side panel. */
 function Launchers(props: {
   items: readonly SessionPanelMenuEntry[]
   onChoose: (key: string) => void
-  closed: { entries: readonly ClosedSideTab[]; onReopen: (key: string) => void }
-  top: JSX.Element
-  list: JSX.Element
 }): JSX.Element {
   const keys = createMemo(() => props.items.map((entry) => entry.key), [], { equals: same })
   const byKey = createMemo(() => new Map(props.items.map((entry) => [entry.key, entry.item])))
 
   return (
-    <>
-      {props.top}
-      <div data-scrollable class="flex-1 min-h-0 overflow-y-auto px-6">
-        <div class="mx-auto flex max-w-[560px] flex-col gap-3 pt-12 pb-10">
-          <For each={keys()}>
-            {(key) => (
-              <Show when={byKey().get(key)}>
-                {(item) => <LauncherRow item={item()} onChoose={() => props.onChoose(key)} />}
-              </Show>
-            )}
-          </For>
-          {props.list}
-          <ClosedTabsSection entries={props.closed.entries} onReopen={props.closed.onReopen} />
-        </div>
+    <div data-scrollable class="flex-1 min-h-0 overflow-y-auto px-6">
+      <div class="mx-auto flex max-w-[560px] flex-col gap-3 pt-12 pb-10">
+        <For each={keys()}>
+          {(key) => (
+            <Show when={byKey().get(key)}>
+              {(item) => <LauncherRow item={item()} onChoose={() => props.onChoose(key)} />}
+            </Show>
+          )}
+        </For>
       </div>
-    </>
+    </div>
   )
 }
 
