@@ -956,7 +956,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode-ը միացված է",
   "provider.connect.console.noModels":
     "Ձեր հաշիվը միացված է, բայց Console-ի այս աշխատանքային տարածքում հասանելի մոդելներ չկան։ Ստուգեք դրա կարգավորումը Console-ում, ապա թարմացրեք։",
-  "provider.connect.console.modelsLoading": "Ձեր մոդելները դեռ բեռնվում են։ Թարմացրեք՝ կրկին ստուգելու համար։",
   "provider.connect.console.refresh": "Թարմացնել մոդելները",
   "provider.connect.console.openingBrowser": "Դիտարկիչը բացվում է",
   "provider.connect.remote.label": "{{server}}-ում",
@@ -1376,8 +1375,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Այժմ օգտագործվում է {{account}}-ը։",
   "settings.providers.account.removed.title": "{{account}}-ը հեռացվեց",
   "settings.providers.account.removed.description": "{{provider}}-ն այլևս չի օգտագործի այս հաշիվը։",
-  "settings.providers.console.available.one": "Հասանելի է {{count}} մատակարար",
-  "settings.providers.console.available.other": "Հասանելի է {{count}} մատակարար",
   "settings.providers.tag.account": "Հաշիվ",
   "settings.models.enableAll": "Միացնել բոլոր մոդելները",
   "settings.models.disableAll": "Անջատել բոլոր մոդելները",

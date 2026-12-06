@@ -1,7 +1,8 @@
+import { TestAI } from "@opencode/ai/testing"
 import type { FileSystem } from "@opencode/core/filesystem"
 import { describe, expect } from "bun:test"
-import { LLMClient, LLMEvent, LanguageModel, type LLMRequest } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { StreamEvent, LanguageModel, type LLMRequest } from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -29,13 +30,13 @@ const location = Location.Ref.make({ directory: AbsolutePath.make("/project") })
 const model = LanguageModel.make({
   id: "summary-model",
   provider: "test",
-  route: OpenAIChat.route,
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 let requests: LLMRequest[] = []
-const client = Layer.mock(LLMClient.Service)({
+const client = TestAI.layer({
   stream: (request: LLMRequest) => {
     requests.push(request)
-    return Stream.make(LLMEvent.textDelta({ id: "summary", text: "manual session summary" }))
+    return Stream.make(StreamEvent.textDelta({ id: "summary", text: "manual session summary" }))
   },
   generate: () => Effect.die("unused"),
 })

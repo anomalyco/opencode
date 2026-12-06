@@ -16,6 +16,7 @@ import {
 } from "effect"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Instance } from "./instance.js"
 import { Location } from "./location.js"
 import { LocationLifecycle } from "./location-lifecycle.js"
@@ -95,6 +96,7 @@ export function buildLocationServiceMap(
         // Fork into globalScope so one cancelled Location boot cannot interrupt the shared Stage-1 build,
         // while closing the host cleanly interrupts it.
         return build.pipe(
+          withoutParentSpan,
           Effect.forkIn(globalScope, { startImmediately: true }),
           Effect.andThen(Deferred.await(pending)),
         )
@@ -132,7 +134,7 @@ export function buildLocationServiceMap(
                   Effect.sync(() => live.delete(tracked)),
                 )
               }
-              return yield* Layer.buildWithMemoMap(boot(key, yield* host), memoMap, scope)
+              return yield* Layer.buildWithMemoMap(boot(key, yield* host), memoMap, scope).pipe(withoutParentSpan)
             }).pipe(
               Effect.onExit((exit) => {
                 const finish = Effect.suspend(() => {

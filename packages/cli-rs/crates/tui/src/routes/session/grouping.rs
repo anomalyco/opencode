@@ -507,6 +507,9 @@ fn execute_calls(tool: &SessionMessageAssistantTool) -> Vec<String> {
         .collect()
 }
 
+/// The cells before a group header's icon.
+const INDENT: u16 = 3;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Normal,
@@ -515,6 +518,7 @@ enum Mode {
 }
 
 /// A group row's view: its header, and its children while open or not grouped.
+#[derive(Clone)]
 pub struct GroupView(Rc<Inner>);
 
 struct Inner {
@@ -534,6 +538,8 @@ struct Inner {
     hover: Cell<bool>,
     /// The header that is mounted, so a hover only recolors it.
     painted: RefCell<Option<(Header, Painted)>>,
+    /// The header shows and the body below it is open.
+    open: Cell<bool>,
     children: RefCell<Vec<(ChildKey, Child)>>,
     outside_children: RefCell<Vec<(ChildKey, Child)>>,
     /// The latest thought's title (`latest`), kept while the next thought has none yet.
@@ -586,7 +592,7 @@ enum Child {
 
 impl GroupView {
     pub fn new(cx: &Context<'_>, level: usize) -> Self {
-        let header = View::new(cx.app).padding_edge(Edge::Left, 3);
+        let header = View::new(cx.app).padding_edge(Edge::Left, INDENT);
         let body = View::new(cx.app).column().shrink(0.0);
         let outside = View::new(cx.app).column().shrink(0.0);
         let root = View::new(cx.app).column().shrink(0.0).child(&header).child(&body).child(&outside);
@@ -604,6 +610,7 @@ impl GroupView {
             kind: Cell::default(),
             hover: Cell::new(false),
             painted: RefCell::default(),
+            open: Cell::new(false),
             children: RefCell::default(),
             outside_children: RefCell::default(),
             latest: RefCell::default(),
@@ -612,11 +619,16 @@ impl GroupView {
             if cx.app().selected_text().is_some_and(|text| !text.is_empty()) {
                 return;
             }
-            let (Some((_, id)), Some(kind)) = (inner.id.borrow().clone(), inner.kind.get()) else { return };
+            let (Some((group, id)), Some(kind)) = (inner.id.borrow().clone(), inner.kind.get()) else { return };
             let open = inner.settings.expanded(&id, kind);
             inner.settings.expanded.borrow_mut().insert(id, !open);
-            inner.events.send(RowEvent::Toggled);
+            // Only the Low summary keeps its line, as in TS (`toggle(event.currentTarget)`).
+            inner.events.send(RowEvent::Toggled((kind == Kind::Activity).then_some(group)));
         }));
+        if level == 0 {
+            // Later than the header's, so both have this layout round's places.
+            inner.body.on_resize(bind!(inner, |inner, _, _| inner.events.send(RowEvent::Placed)));
+        }
         inner.header.on_hover(bind!(inner, |inner, _, hovered| {
             inner.hover.set(hovered);
             inner.paint_color();
@@ -626,6 +638,27 @@ impl GroupView {
 
     pub fn root(&self) -> &View {
         &self.0.root
+    }
+
+    /// The open group's header and where it is: its top and the bottom of its body, on screen.
+    pub fn open(&self) -> Option<Open> {
+        let inner = &self.0;
+        if !inner.open.get() {
+            return None;
+        }
+        let group = inner.id.borrow().as_ref()?.0;
+        let header = inner.painted.borrow().as_ref()?.0.clone();
+        let (top, body) = (inner.header.rect(), inner.body.rect());
+        let (end, x) = (body.screen_y + f64::from(body.height), top.screen_x + f64::from(INDENT));
+        Some(Open { group, header, top: top.screen_y, end, x })
+    }
+
+    /// Closes the group, as a click on its header does, without holding its line.
+    pub fn close(&self) {
+        let inner = &self.0;
+        let Some((_, id)) = inner.id.borrow().clone() else { return };
+        inner.settings.expanded.borrow_mut().insert(id, false);
+        inner.events.send(RowEvent::Toggled(None));
     }
 
     pub fn restyle(&self, cx: &Context<'_>) {
@@ -662,6 +695,7 @@ impl GroupView {
             Kind::Activity => self.activity(cx, group, completed, expanded, pending),
             Kind::Instructions => self.instructions(cx, group, expanded),
         };
+        inner.open.set(header.is_some() && mode.is_some());
         inner.paint(header);
         let children = mode.map_or(&[][..], |_| &group.children[..]);
         inner.body.margin_edge(Edge::Top, if group.kind == Kind::Activity && mode.is_some() { 1 } else { 0 });
@@ -871,46 +905,11 @@ impl Inner {
             *self.painted.borrow_mut() = None;
             return;
         };
-        if self.painted.borrow().as_ref().is_some_and(|(painted, _)| *painted == header) {
-            self.paint_color();
-            return;
-        }
-        self.header.clear();
-        let fg = self.color(header.color);
-        let painted = if header.spinner {
-            let spinner = Spinner::new(&self.app).color(fg).label(header.label.clone());
-            self.header.add(&View::new(&self.app).row().child(&spinner));
-            Painted::Spinner(spinner)
-        } else {
-            let icon = Text::new(&self.app, header.icon).width(2).shrink(0.0).fg(fg);
-            let label = Text::new(&self.app, header.label.clone()).grow(1.0).fg(fg);
-            self.header.add(&View::new(&self.app).row().child(&icon).child(&label));
-            Painted::Done(vec![icon, label])
-        };
-        *self.painted.borrow_mut() = Some((header, painted));
-    }
-
-    fn color(&self, color: HeaderColor) -> Color {
-        let hover = self.hover.get();
-        match color {
-            HeaderColor::Muted if hover => self.theme.get().text.base,
-            HeaderColor::Muted => self.theme.get().text.muted,
-            HeaderColor::Base => self.theme.get().text.base,
-            HeaderColor::Warning { open } if hover || open => self.theme.get().text.feedback.warning.base,
-            HeaderColor::Warning { .. } => self.theme.get().text.feedback.warning.base.with_alpha(153),
-        }
+        paint_header(&self.app, &self.header, &self.painted, header, (&self.theme.get(), self.hover.get()), true);
     }
 
     fn paint_color(&self) {
-        let painted = self.painted.borrow();
-        let Some((header, painted)) = painted.as_ref() else { return };
-        let fg = self.color(header.color);
-        match painted {
-            Painted::Done(texts) => texts.iter().for_each(|text| {
-                text.fg(fg);
-            }),
-            Painted::Spinner(spinner) => spinner.set_color(fg),
-        }
+        recolor(&self.painted, &self.theme.get(), self.hover.get());
     }
 
     /// Mounts `nodes` in `target` in order, reusing the children in `store` that are still there, and leaves out
@@ -981,6 +980,172 @@ impl Inner {
         for (_, child) in children.iter() {
             target.add(child_root(child));
         }
+    }
+}
+
+/// Paints `header` into `view` for the hover state, unless `painted` holds it already, when only its color changes.
+/// With `fill` the label takes the rest of the row; without, it is as wide as its text.
+fn paint_header(
+    app: &App,
+    view: &View,
+    painted: &RefCell<Option<(Header, Painted)>>,
+    header: Header,
+    look: (&Theme, bool),
+    fill: bool,
+) {
+    if painted.borrow().as_ref().is_some_and(|(shown, _)| *shown == header) {
+        return recolor(painted, look.0, look.1);
+    }
+    let fg = header_color(look.0, header.color, look.1);
+    view.clear();
+    let shown = if header.spinner {
+        let spinner = Spinner::new(app).color(fg).label(header.label.clone());
+        view.add(&View::new(app).row().child(&spinner));
+        Painted::Spinner(spinner)
+    } else {
+        let icon = Text::new(app, header.icon).width(2).shrink(0.0).fg(fg);
+        let label = Text::new(app, header.label.clone()).grow(if fill { 1.0 } else { 0.0 }).fg(fg);
+        view.add(&View::new(app).row().child(&icon).child(&label));
+        Painted::Done(vec![icon, label])
+    };
+    *painted.borrow_mut() = Some((header, shown));
+}
+
+/// Paints what `painted` holds again in its color for the hover state.
+fn recolor(painted: &RefCell<Option<(Header, Painted)>>, theme: &Theme, hover: bool) {
+    let painted = painted.borrow();
+    let Some((header, painted)) = painted.as_ref() else { return };
+    let fg = header_color(theme, header.color, hover);
+    match painted {
+        Painted::Done(texts) => texts.iter().for_each(|text| {
+            text.fg(fg);
+        }),
+        Painted::Spinner(spinner) => spinner.set_color(fg),
+    }
+}
+
+fn header_color(theme: &Theme, color: HeaderColor, hover: bool) -> Color {
+    match color {
+        HeaderColor::Muted if hover => theme.text.base,
+        HeaderColor::Muted => theme.text.muted,
+        HeaderColor::Base => theme.text.base,
+        HeaderColor::Warning { open } if hover || open => theme.text.feedback.warning.base,
+        HeaderColor::Warning { .. } => theme.text.feedback.warning.base.with_alpha(153),
+    }
+}
+
+/// `color`, opaque, so the row beneath the line does not show through. A theme that follows the terminal (`system`)
+/// can leave a surface transparent, and a transparent cell keeps the glyph under it; the line then takes the terminal's
+/// own background, which hides what is under it as a solid colour does.
+fn opaque(color: Color) -> Color {
+    if color.a == u8::MAX { color } else { Color::default_with(color.r, color.g, color.b) }
+}
+
+/// The pinned line's surface: raised above the rows, whose blocks sit on `raised.base`, and a step higher on hover.
+fn stuck_surface(theme: &Theme, hover: bool) -> Color {
+    opaque(if hover { theme.background.raised.max } else { theme.background.raised.high })
+}
+
+/// An open group's header and where it is on screen ([`GroupView::open`]).
+pub struct Open {
+    pub group: GroupId,
+    header: Header,
+    /// The header's top line, and where its icon starts.
+    pub top: f64,
+    pub x: f64,
+    /// The line after the body.
+    pub end: f64,
+}
+
+/// A one-line copy of an open group's header over the transcript's first line, while the real header is above the
+/// view and its body reaches into it. It paints what the header paints, on a raised surface with a rule after the
+/// label, so it reads as pinned above the rows; the whole line hovers as one.
+pub struct Stuck(Rc<StuckInner>);
+
+struct StuckInner {
+    app: App,
+    theme: Live,
+    root: View,
+    /// The header's icon and label.
+    line: View,
+    /// From the label to the right edge.
+    rule: View,
+    painted: RefCell<Option<(Header, Painted)>>,
+    hover: Cell<bool>,
+    group: Cell<Option<GroupId>>,
+    /// The left padding that lines the copy up with the header.
+    indent: Cell<f64>,
+}
+
+impl Stuck {
+    pub fn new(app: &App, theme: Live) -> Self {
+        let line = View::new(app).shrink(0.0);
+        let rule = View::new(app).height(1).grow(1.0).margin_edge(Edge::Left, 1).border_sides(Sides::TOP);
+        let root = View::new(app)
+            .absolute()
+            .position(Edge::Top, 0)
+            .position(Edge::Left, 0)
+            .position(Edge::Right, 0)
+            .height(1)
+            .row()
+            .z_index(1)
+            .mouse_pointer(MousePointer::POINTER)
+            .visible(false)
+            .child(&line)
+            .child(&rule);
+        let inner = Rc::new(StuckInner {
+            app: app.clone(),
+            theme,
+            root,
+            line,
+            rule,
+            painted: RefCell::default(),
+            hover: Cell::new(false),
+            group: Cell::new(None),
+            indent: Cell::new(-1.0),
+        });
+        inner.root.on_hover(bind!(inner, |inner, _, hovered| {
+            inner.hover.set(hovered);
+            inner.root.bg(stuck_surface(&inner.theme.get(), hovered));
+            recolor(&inner.painted, &inner.theme.get(), hovered);
+        }));
+        let stuck = Self(inner);
+        stuck.restyle();
+        stuck
+    }
+
+    pub fn root(&self) -> &View {
+        &self.0.root
+    }
+
+    /// The group whose header the line shows.
+    pub fn group(&self) -> Option<GroupId> {
+        self.0.group.get()
+    }
+
+    /// Shows `open`'s header, its left edge `indent` cells into the line, or hides the line.
+    pub fn show(&self, open: Option<(Open, f64)>) {
+        let inner = &self.0;
+        inner.group.set(open.as_ref().map(|(open, _)| open.group));
+        inner.root.visible(open.is_some());
+        let Some((open, indent)) = open else { return };
+        if inner.indent.replace(indent) != indent {
+            inner.root.padding_edge(Edge::Left, indent.max(0.0) as f32);
+        }
+        // A scroll calls this on every move; only a changed header paints.
+        if inner.painted.borrow().as_ref().is_some_and(|(shown, _)| *shown == open.header) {
+            return;
+        }
+        let look = (&inner.theme.get(), inner.hover.get());
+        paint_header(&inner.app, &inner.line, &inner.painted, open.header, look, false);
+    }
+
+    pub fn restyle(&self) {
+        let inner = &self.0;
+        let theme = inner.theme.get();
+        inner.root.bg(stuck_surface(&theme, inner.hover.get()));
+        inner.rule.border_color(theme.border.base);
+        recolor(&inner.painted, &theme, inner.hover.get());
     }
 }
 

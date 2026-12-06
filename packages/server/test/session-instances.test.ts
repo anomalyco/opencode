@@ -1,8 +1,9 @@
+import { TestAI } from "../../ai/src/testing"
 import { expect } from "bun:test"
 import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Form } from "@opencode/core/form"
 import { Instance } from "@opencode/core/instance"
@@ -22,7 +23,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
 import { Context, Duration, Effect, Layer, LayerMap, Schema } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
-import { LanguageModel, LLMClient } from "../../ai/src/effect"
+import { LanguageModel } from "../../ai/src/effect"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
 import { tempGlobalLayer } from "../../core/test/fixture/global"
@@ -44,7 +45,11 @@ it.live(
       const commands: Session.ID[] = []
       const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
       const model = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "instance-model", provider: "test", route: OpenAIChat.route }),
+        LanguageModel.make({
+          id: "instance-model",
+          provider: "test",
+          api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+        }),
         {
           capabilities: { tools: true, input: ["text"], output: ["text"] },
           cost: [],
@@ -59,9 +64,12 @@ it.live(
         App.node.replace(App.node),
         ModelsDev.node.replace(ModelsDev.configured({ fetch: false })),
         Watcher.node.replace(Watcher.configured({ enabled: false })),
-        llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
+        aiClient.replace(TestAI.layer(llm)),
         SessionRunnerModel.node.replace(
-          Layer.succeed(SessionRunnerModel.Service, { select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })), resolve: () => Effect.succeed(model) }),
+          Layer.succeed(SessionRunnerModel.Service, {
+            select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
+            resolve: () => Effect.succeed(model),
+          }),
         ),
         Instance.node.replace(
           makeGlobalNode({
@@ -216,7 +224,9 @@ it.live(
 
       for (const config of configs) {
         yield* llm.push(TestLLM.text(`generated ${config.id}`, config.tool))
-        expect((yield* sessions.generate({ sessionID: config.id, prompt: "summarize" })).text).toBe(`generated ${config.id}`)
+        expect((yield* sessions.generate({ sessionID: config.id, prompt: "summarize" })).text).toBe(
+          `generated ${config.id}`,
+        )
         yield* sessions.command({ sessionID: config.id, command: "instance-check", text: "" })
         expect(yield* sessions.inbox(config.id)).toMatchObject([
           { type: "user", payload: { text: `command ${config.tool} [${config.tool}]` } },

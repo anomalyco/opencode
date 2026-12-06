@@ -5,6 +5,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Hash } from "@opencode/util/hash"
+import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Clock, DateTime, Duration, Effect, Exit, Fiber, Option, Predicate, Schema, Scope, Stream } from "effect"
 import { type HttpClient, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
@@ -464,7 +465,7 @@ function join(member: Member) {
       const hub: Hub = { members: [member] }
       hubs.set(member.console.key, hub)
       // Detached so the connection outlives the Location that opened it while other Locations still use it.
-      hub.fiber = yield* Effect.forkDetach(run(hub), { startImmediately: true })
+      hub.fiber = yield* Effect.forkDetach(withoutParentSpan(run(hub)), { startImmediately: true })
     }),
     () =>
       Effect.gen(function* () {

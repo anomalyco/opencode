@@ -948,7 +948,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode ühendatud",
   "provider.connect.console.noModels":
     "Sinu konto on ühendatud, kuid selles Console'i tööruumis pole saadaolevaid mudeleid. Kontrolli selle seadistust Console'is ja seejärel värskenda.",
-  "provider.connect.console.modelsLoading": "Mudelid alles laadivad. Uuesti kontrollimiseks värskenda.",
   "provider.connect.console.refresh": "Värskenda mudeleid",
   "provider.connect.console.openingBrowser": "Brauseri avamine",
   "provider.connect.remote.label": "serveris {{server}}",
@@ -1356,8 +1355,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Nüüd kasutatakse kontot {{account}}.",
   "settings.providers.account.removed.title": "{{account}} eemaldatud",
   "settings.providers.account.removed.description": "{{provider}} ei kasuta enam seda kontot.",
-  "settings.providers.console.available.one": "{{count}} pakkuja saadaval",
-  "settings.providers.console.available.other": "{{count}} pakkujat saadaval",
   "settings.providers.tag.account": "Konto",
   "settings.models.enableAll": "Luba kõik mudelid",
   "settings.models.disableAll": "Keela kõik mudelid",

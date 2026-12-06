@@ -332,7 +332,7 @@ it.effect("degrades Snapshot, Vcs, and Worktree cleanly on workerd through Envir
   }),
 )
 
-it.effect("wires Pty.unsupportedLayer in ServerWorkerd.replacements", () =>
+it.effect("gates Pty on EnvironmentHost in ServerWorkerd.replacements", () =>
   Effect.gen(function* () {
     const pty = yield* Pty.Service
     const id = Pty.ID.make("pty_workerd")
@@ -343,7 +343,14 @@ it.effect("wires Pty.unsupportedLayer in ServerWorkerd.replacements", () =>
       message: "PTY sessions are not available in this runtime",
     })
   }).pipe(
-    Effect.provide(AppNodeBuilder.build(Pty.node, ServerWorkerd.replacements({ storage: makeDurableObjectStorage() }))),
+    Effect.provide(
+      AppNodeBuilder.build(Pty.node, [
+        ...ServerWorkerd.replacements({ storage: makeDurableObjectStorage() }),
+        Location.node.replace(
+          Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make("/") }))),
+        ),
+      ]),
+    ),
   ),
 )
 

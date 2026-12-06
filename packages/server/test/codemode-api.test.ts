@@ -58,6 +58,7 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
       )
       return yield* CodeModeTool.create(
         { tools: new Map() },
+        CodeModeTool.plain,
         () => Effect.die("The program calls no tools."),
         permission,
         undefined,

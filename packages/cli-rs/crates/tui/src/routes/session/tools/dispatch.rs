@@ -107,7 +107,7 @@ impl Tool {
 
     pub fn update(&self, cx: &Context<'_>, message: &SessionMessageAssistant, part: &SessionMessageAssistantTool) {
         if self.claimed(cx, message, part) {
-            self.images.update(cx, tool_images(part));
+            self.update_images(cx, message, part);
             return;
         }
         // `toolDisplay`: every tool without a view of its own shares the generic one.
@@ -140,7 +140,17 @@ impl Tool {
             *view = Some((display, body));
         }
         view.as_ref().expect("tool view").1.update(cx, &Props::new(cx, part));
-        self.images.update(cx, tool_images(part));
+        drop(view);
+        self.update_images(cx, message, part);
+    }
+
+    /// `ToolImages`: the call's images, or with rich media its images and videos as tiles.
+    fn update_images(&self, cx: &Context<'_>, message: &SessionMessageAssistant, part: &SessionMessageAssistantTool) {
+        if cx.rich_media {
+            self.images.update_media(cx, crate::media::model::tool_media(&message.id.0, part));
+        } else {
+            self.images.update(cx, tool_images(part));
+        }
     }
 
     /// Shows the call with the plugin that claims its tool, while the claim accepts it; false when the view must.

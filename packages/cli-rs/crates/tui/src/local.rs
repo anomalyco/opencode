@@ -289,6 +289,11 @@ impl Local {
         }
     }
 
+    /// Whether the TUI's `experimental.<name>` setting is on; off without a TUI.
+    pub(crate) fn experiment(&self, name: &str) -> bool {
+        self.tui.upgrade().is_some_and(|tui| tui.settings.experiment(name))
+    }
+
     pub(crate) fn route(&self) -> Option<Routed> {
         let route = self.tui.upgrade()?.route();
         matches!(*route, Route::Session { .. }).then(|| Routed(route))

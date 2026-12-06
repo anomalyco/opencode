@@ -1,10 +1,11 @@
+import { TestAI } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
-import { LanguageModel, LLMClient, LLMEvent } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { LanguageModel, StreamEvent } from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { Flag } from "@opencode/core/flag"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionEvent } from "@opencode/core/session/event"
@@ -28,7 +29,7 @@ import { host } from "../plugin/host"
 const model = LanguageModel.make({
   id: "test-model",
   provider: "test-provider",
-  route: OpenAIChat.route,
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const limit = { context: 100_000, output: 1_000 }
 const resolved = SessionRunnerModel.resolved(model, {
@@ -43,9 +44,9 @@ const it = testEffect(
     AppNodeBuilder.build(
       LayerNode.group([SessionCompaction.node, SessionModelRequest.node, Config.node, Flag.node, Bus.node]),
       [
-        llmClient.replace(
-          Layer.mock(LLMClient.Service)({
-            stream: () => Stream.make(LLMEvent.textDelta({ id: "summary", text: "## Objective\n- summary" })),
+        aiClient.replace(
+          TestAI.layer({
+            stream: () => Stream.make(StreamEvent.textDelta({ id: "summary", text: "## Objective\n- summary" })),
           }),
         ),
         Config.node.replace(config),

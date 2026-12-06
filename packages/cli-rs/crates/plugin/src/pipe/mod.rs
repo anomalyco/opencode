@@ -477,6 +477,9 @@ enum Waiting {
     /// A mount's or an input's view.
     View(Weak<Guest>),
     Ping,
+    /// A ping sent as the first tree of opening dialog `token` showed with no focus taken: the focus that view asked
+    /// for comes before its answer ([`Scripts::await_opening`]).
+    Opening(u64),
 }
 
 /// A handler's call as the host sent it.
@@ -1029,7 +1032,8 @@ impl Scripts {
         self.waiting.borrow().contains_key(&seq)
     }
 
-    /// Whether nothing waits for the JS host: no load, setup, handler or view is unanswered (a ping is left out).
+    /// Whether nothing waits for the JS host: no load, setup, handler, view or opening dialog's focus is unanswered (a
+    /// test's ping is left out).
     pub fn idle(&self) -> bool {
         self.waiting.borrow().values().all(|waiting| matches!(waiting, Waiting::Ping))
     }
@@ -1843,7 +1847,7 @@ impl Scripts {
                         // effects, which are deferred. A key whose deadline passed went on then.
                         self.answered(seq, declined || error_seen);
                     }
-                    Some(Waiting::View(_) | Waiting::Ping) | None => {}
+                    Some(Waiting::View(_) | Waiting::Ping | Waiting::Opening(_)) | None => {}
                 }
             }
             up @ (Up::Effects { .. }
@@ -1854,7 +1858,9 @@ impl Scripts {
             | Up::Manifest { .. }) => self.from_plugin(up),
             Up::Pong { seq, waiting, retiring } => {
                 self.retiring.set(retiring);
-                self.take_waiting(seq);
+                if let Some(Waiting::Opening(token)) = self.take_waiting(seq) {
+                    self.opened_later(token);
+                }
                 self.pong.set(Some((seq, waiting)));
             }
             Up::Log { id, level, message } => {
@@ -2098,7 +2104,7 @@ impl Scripts {
                         guest.fail(format!("its new version ended the JS host: {why}"));
                     }
                 }
-                Some(Waiting::Ping) => {}
+                Some(Waiting::Ping | Waiting::Opening(_)) => {}
                 // No sequenced work ran: the plugin whose code ran for another message, if any.
                 None => {
                     let entered = self.entered.borrow().clone().and_then(|id| self.guest(&id));
@@ -2492,18 +2498,28 @@ impl Scripts {
             }
         });
         self.hold.borrow_mut().opening = Some((token, timer));
-        let (focused, owner_host) = (self.this.clone(), self.host.clone());
-        owner.when_focused(Box::new(move || {
-            // After the focus applied, in the order of what the effects did.
-            if let Some(host) = owner_host.upgrade() {
-                host.app().defer(move |_| {
-                    if let Some(scripts) = focused.upgrade() {
-                        scripts.opened(token);
-                    }
-                });
+        let focused = self.this.clone();
+        owner.when_focused(Box::new(move |shown| {
+            let Some(scripts) = focused.upgrade() else { return };
+            // Its first tree showed and took no focus yet: the JS host sends the focus that view asks for after the tree,
+            // which a loaded machine reads a turn later. The answer to a ping sent now comes after that focus.
+            if shown {
+                let seq = scripts.next();
+                return scripts.send(Down::Ping { seq }, Some(Waiting::Opening(token)));
             }
+            scripts.opened_later(token);
         }));
         true
+    }
+
+    /// [`Scripts::opened`] after the turn: after the focus applied, in the order of what the effects did.
+    fn opened_later(&self, token: u64) {
+        let (Some(host), this) = (self.host.upgrade(), self.this.clone()) else { return };
+        host.app().defer(move |_| {
+            if let Some(scripts) = this.upgrade() {
+                scripts.opened(token);
+            }
+        });
     }
 
     /// The wait for an opening dialog `token` ended: the input goes on.

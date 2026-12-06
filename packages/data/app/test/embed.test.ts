@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { defaultShareOptions, type ShareCard } from "../src/share/card"
-import { embedSize, embedSnippet, embedUrl, packCard, readEmbed, unpackCard } from "../src/share/embed"
+import { embedSize, embedSnippet, embedUrl, readEmbed } from "../src/share/embed"
 
 const card: ShareCard & { view: { period: "daily"; leaderboard: "weekly" } } = {
   id: "top-models",
@@ -32,6 +32,22 @@ describe("embed urls", () => {
     expect(read.view).toEqual({ period: "daily", leaderboard: "weekly" })
   })
 
+  test("a Model Speed embed keeps its metric and weights, not a period", () => {
+    const url = embedUrl(
+      "https://opencode.ai/data/",
+      {
+        ...card,
+        id: "model-speed",
+        view: { period: "weekly", leaderboard: "weekly", metric: "ttft", weights: "open" },
+      },
+      defaultShareOptions,
+    )
+    expect(url.searchParams.has("period")).toBe(false)
+    const read = readEmbed("model-speed", url.searchParams)
+    expect(read.section).toBe("model-speed")
+    expect(read.view).toEqual({ period: "weekly", leaderboard: "weekly", metric: "ttft", weights: "open" })
+  })
+
   test("unknown sections and values fall back instead of failing", () => {
     const read = readEmbed("nope", new URLSearchParams("size=3:2&style=neon&period=yearly"))
     expect(read.section).toBeUndefined()
@@ -44,13 +60,5 @@ describe("embed urls", () => {
     expect(html).toContain("aspect-ratio:1080/1920")
     expect(html).toContain("max-width:405px")
     expect(embedSize("16:9", 480)).toEqual({ width: 480, height: 270 })
-  })
-})
-
-describe("fixed embeds", () => {
-  test("a card survives the trip through the URL fragment", async () => {
-    const packed = await packCard(card)
-    expect(packed).toMatch(/^[\w-]+$/)
-    expect(await unpackCard(packed)).toEqual(card)
   })
 })

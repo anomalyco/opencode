@@ -267,6 +267,27 @@ fn integrations_match_typescript() {
 }
 
 #[test]
+fn search_matches_integrations_by_id_as_well_as_name() {
+    let kit = Kit::with(
+        json!([
+            { "id": "acme", "name": "Acme", "methods": [{ "type": "key" }], "connections": [] },
+            { "id": "google", "name": "Gemini API key", "methods": [{ "type": "key" }], "connections": [] },
+            {
+                "id": "google-ai-plan", "name": "Google AI Ultra plan",
+                "methods": [{ "type": "oauth", "id": "google", "label": "Sign in with Google (AI Ultra)" }],
+                "connections": [],
+            },
+        ]),
+        "auto",
+    );
+    kit.connect();
+    kit.wait_for("Acme");
+    kit.app.type_text("google");
+    kit.wait_gone("Acme");
+    kit.wait_for_all(&["Gemini API key", "Google AI Ultra plan"]);
+}
+
+#[test]
 fn an_api_key_connects_and_opens_the_provider_models() {
     let kit = Kit::new();
     kit.connect();
@@ -593,6 +614,74 @@ fn form_steps_open_a_link_take_an_own_answer_and_a_multiselect() {
             })
         )]
     );
+}
+
+#[test]
+fn a_google_ai_plan_sign_in_selects_hydrogen_at_high_instead_of_the_picker() {
+    let with_variants = |id: &str, name: &str| {
+        let mut model = support::model("google-ai-plan", id, name);
+        model["variants"] = json!([{ "id": "low" }, { "id": "high" }]);
+        model
+    };
+    let fake = Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
+        ("GET", "/api/location") => (200, support::location(DIRECTORY)),
+        ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
+        ("GET", "/api/integration") => (
+            200,
+            list(
+                DIRECTORY,
+                json!([{
+                    "id": "google-ai-plan", "name": "Google AI Ultra plan",
+                    "methods": [{ "type": "key", "id": "key", "label": "API key" }],
+                    "connections": [],
+                }]),
+            ),
+        ),
+        ("GET", "/api/provider") => (
+            200,
+            list(
+                DIRECTORY,
+                json!([{
+                    "id": "google-ai-plan", "name": "Google AI Ultra plan", "integrationID": "google-ai-plan",
+                    "activation": "enabled", "package": "google",
+                }]),
+            ),
+        ),
+        // Neon first: without the sign-in default, it would be the first choice.
+        ("GET", "/api/model") => (
+            200,
+            list(
+                DIRECTORY,
+                json!([
+                    with_variants("gemini-4-neon", "Gemini 4 Neon"),
+                    with_variants("gemini-4-hydrogen", "Gemini 4 Hydrogen")
+                ]),
+            ),
+        ),
+        ("POST", "/api/integration/google-ai-plan/connect/key") => (204, Value::Null),
+        _ => support::base(seen, DIRECTORY),
+    });
+    let home = opencode_util::temp::tempdir().unwrap();
+    let deps = Deps {
+        directory: DIRECTORY.into(),
+        roots: support::roots(support::home_paths(home.path()), "test"),
+        route: Route::Home,
+        ..support::deps(Arc::new(fake))
+    };
+    let h = support::mount(100, 34, deps);
+    let local = h.tui.local.clone();
+    assert!(h.app.wait_until(WAIT, || local.ready() && local.catalog_ready()));
+    h.tui.keymap.dispatch("provider.connect", None);
+    h.wait_for("Connect an integration");
+    h.app.press("return");
+    h.wait_for("Submit");
+    h.app.type_text("key");
+    h.app.press("return");
+    h.wait("Hydrogen is selected", || {
+        local.current().is_some_and(|model| model.model_id == "gemini-4-hydrogen") && local.dialogs.is_empty()
+    });
+    assert_eq!(local.variant().as_deref(), Some("high"));
+    assert!(!h.app.text().contains("Search models"), "{}", h.app.text());
 }
 
 #[test]

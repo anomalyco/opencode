@@ -3,9 +3,11 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Database } from "@opencode/core/database/database"
 import { sqliteLayer } from "@opencode/core/database/sqlite.workerd"
 import { Failed, makeFiles, makeMemoryDriver, NotFound } from "@opencode/core/environment/index"
+import { KV } from "@opencode/core/kv"
 import { Identity } from "@opencode/core/machine/identity"
 import { Workspace } from "@opencode/core/workspace"
 import { WorkspaceDriver } from "@opencode/core/workspace/driver"
+import { WorkspaceProvider } from "@opencode/core/workspace/provider"
 import { WorkspaceTable } from "@opencode/core/workspace/sql"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { eq } from "drizzle-orm"
@@ -1087,5 +1089,184 @@ bareIt.effect("schedules suspend-failure backoff from the failure timestamp rath
         expect(harness.activeAlarm.value).toBe(21 * 60 * 1000)
       }),
     )
+  }),
+)
+
+bareIt.effect("WorkspaceProvider receives narrow hostIdentity without Identity.Service in R", () =>
+  Effect.gen(function* () {
+    const sharedDb = Database.configuredClient(sqliteLayer({ storage: makeDurableObjectStorage() }))
+    const keys: Uint8Array[] = []
+    const payload = new TextEncoder().encode("workspace-provider-handshake")
+    const verified: boolean[] = []
+    const hasSeed: boolean[] = []
+
+    const provider = WorkspaceProvider.define({
+      create: ({ workspaceID, hostIdentity }) =>
+        Effect.gen(function* () {
+          hasSeed.push("seed" in hostIdentity)
+          const pub = yield* hostIdentity.publicKey().pipe(Effect.orDie)
+          const sig = yield* hostIdentity.sign(payload).pipe(Effect.orDie)
+          keys.push(pub)
+          verified.push(Identity.verify(pub, payload, sig))
+          return { binding: { workspaceID } }
+        }),
+      connect: ({ hostIdentity }) =>
+        Effect.gen(function* () {
+          hasSeed.push("seed" in hostIdentity)
+          const pub = yield* hostIdentity.publicKey().pipe(Effect.orDie)
+          const sig = yield* hostIdentity.sign(payload).pipe(Effect.orDie)
+          keys.push(pub)
+          verified.push(Identity.verify(pub, payload, sig))
+          return memory
+        }),
+      suspendForIdle: () => Effect.void,
+      destroy: () => Effect.void,
+    })
+
+    const build = () =>
+      AppNodeBuilder.build(Workspace.configured({ keepWarm: 0, pollInterval: null }), [
+        Database.node.replace(sharedDb),
+        Identity.node.replace(Identity.kvNode),
+        WorkspaceProvider.node.replace(WorkspaceProvider.registryNode({ native: provider })),
+      ])
+
+    const id = yield* Workspace.Service.use((workspace) =>
+      Effect.gen(function* () {
+        const workspaceID = yield* workspace.create({ provider: "native" })
+        yield* makeFiles(yield* workspace.connect(workspaceID)).mkdir("/provider-identity")
+        return workspaceID
+      }),
+    ).pipe(Effect.provide(build()))
+
+    yield* Workspace.Service.use((workspace) =>
+      Effect.flatMap(workspace.connect(id), (driver) => makeFiles(driver).mkdir("/provider-identity-2")),
+    ).pipe(Effect.provide(build()))
+
+    expect(keys).toHaveLength(3)
+    expect(keys[0]?.length).toBe(32)
+    expect(keys[1]).toEqual(keys[0])
+    expect(keys[2]).toEqual(keys[0])
+    expect(verified).toEqual([true, true, true])
+    expect(hasSeed).toEqual([false, false, false])
+  }),
+)
+
+bareIt.effect(
+  "schedules intermediate keepWarm drops on external alarms (pollInterval: null) before idleThreshold",
+  () =>
+    Effect.gen(function* () {
+      const gate = yield* makeGate()
+      const harness = makeAlarmHarness({
+        keepWarm: "30 seconds",
+        pollInterval: null,
+        connect: () => Effect.succeed(gatedReadDriver(gate.wait, 7)),
+      })
+
+      yield* harness.run((workspace) =>
+        Effect.gen(function* () {
+          const id = yield* workspace.attach({ provider: "fake", binding: { name: "warm-alarm" } })
+          const files = makeFiles(yield* workspace.connect(id))
+
+          // While the first op is still in flight (active === 1), only the 5m crash-recovery idle deadline is armed.
+          const op = yield* files.read("/in-flight").pipe(Effect.forkScoped({ startImmediately: true }))
+          yield* Deferred.await(gate.started)
+          expect(harness.activeAlarm.value).toBe(5 * 60 * 1000)
+
+          // Op finishes at t = 10s: alarm tightens to t + keepWarm (10s + 30s = 40s).
+          yield* TestClock.adjust("10 seconds")
+          yield* Deferred.succeed(gate.release, undefined)
+          yield* Fiber.join(op)
+          expect(yield* workspace.connected(id)).toBe(true)
+          expect(harness.activeAlarm.value).toBe(40 * 1000)
+
+          // Alarm fires at t = 40s: warm connection drops without suspending, and alarm advances to t = 10s + 5m.
+          yield* TestClock.adjust("30 seconds")
+          expect(yield* workspace.suspendIdle()).toEqual([])
+          expect(yield* workspace.connected(id)).toBe(false)
+          expect(harness.suspended).toEqual([])
+          expect(harness.activeAlarm.value).toBe(10 * 1000 + 5 * 60 * 1000)
+
+          // Alarm fires at t = 5m10s: workspace suspends and alarm clears.
+          yield* TestClock.adjust("270 seconds")
+          expect(yield* workspace.suspendIdle()).toEqual([id])
+          expect(harness.suspended).toEqual([id])
+          expect(harness.activeAlarm.value).toBeNull()
+          expect(harness.cleared.count).toBe(1)
+        }),
+      )
+    }),
+)
+
+bareIt.effect("drops the newly opened connection when arming its idle deadline fails", () =>
+  Effect.gen(function* () {
+    const sharedDb = Database.configuredClient(sqliteLayer({ storage: makeDurableObjectStorage() }))
+    const closed = { count: 0 }
+    const provider = WorkspaceProvider.define({
+      create: ({ workspaceID }) => Effect.succeed({ binding: { workspaceID } }),
+      connect: () =>
+        Effect.acquireRelease(Effect.succeed(memory), () =>
+          Effect.sync(() => {
+            closed.count += 1
+          }),
+        ),
+      suspendForIdle: () => Effect.void,
+      destroy: () => Effect.void,
+    })
+
+    const failingKv = Layer.succeed(
+      KV.Service,
+      KV.Service.of({
+        get: () => Effect.succeed(undefined),
+        set: () => Effect.die(new Error("kv storage unavailable")),
+        remove: () => Effect.void,
+        scan: () => Effect.succeed({ entries: [] }),
+      }),
+    )
+
+    const layer = AppNodeBuilder.build(Workspace.configured({ keepWarm: "30 seconds", pollInterval: null }), [
+      Database.node.replace(sharedDb),
+      KV.node.replace(failingKv),
+      Identity.node.replace(Identity.kvNode),
+      WorkspaceProvider.node.replace(WorkspaceProvider.registryNode({ native: provider })),
+    ])
+
+    yield* Workspace.Service.use((workspace) =>
+      Effect.gen(function* () {
+        const id = yield* workspace.attach({ provider: "native", binding: { host: "box" } })
+        const files = makeFiles(yield* workspace.connect(id))
+        const exit = yield* files.mkdir("/boom").pipe(Effect.exit)
+        expect(exit._tag).toBe("Failure")
+        // Connection must not be stranded in memory with active: 1 after open() fails.
+        expect(yield* workspace.connected(id)).toBe(false)
+        expect(closed.count).toBe(1)
+      }),
+    ).pipe(Effect.provide(layer))
+  }),
+)
+
+bareIt.effect("falls back to a directly provided legacy WorkspaceDriver.RegistryService", () =>
+  Effect.gen(function* () {
+    const sharedDb = Database.configuredClient(sqliteLayer({ storage: makeDurableObjectStorage() }))
+    const legacyDriver = WorkspaceDriver.make({
+      create: ({ workspaceID }) => Effect.succeed({ binding: { workspaceID } }),
+      connect: () => Effect.succeed(memory),
+      suspendForIdle: () => Effect.void,
+      destroy: () => Effect.void,
+    })
+
+    const layer = AppNodeBuilder.build(Workspace.configured({ keepWarm: 0, pollInterval: null }), [
+      Database.node.replace(sharedDb),
+      Identity.node.replace(Identity.kvNode),
+    ]).pipe(
+      Layer.provide(Layer.succeed(WorkspaceDriver.RegistryService, WorkspaceDriver.registry({ legacy: legacyDriver }))),
+    )
+
+    yield* Workspace.Service.use((workspace) =>
+      Effect.gen(function* () {
+        const id = yield* workspace.create({ provider: "legacy" })
+        yield* makeFiles(yield* workspace.connect(id)).mkdir("/legacy-registry")
+        expect(yield* workspace.exists(id)).toBe(true)
+      }),
+    ).pipe(Effect.provide(layer))
   }),
 )

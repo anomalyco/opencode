@@ -16,6 +16,11 @@ use crate::prelude::*;
 const VISIBLE: usize = 3;
 
 pub struct Images {
+    /// The media tiles that replace the images under the `rich_media` flag (`SessionMedia`).
+    strip: Box<crate::media::tile::Strip>,
+    /// Whether the root holds the strip rather than images.
+    tiles: Cell<bool>,
+    padding_left: u16,
     app: App,
     data: Data,
     tui: std::rc::Weak<crate::app::Tui>,
@@ -38,6 +43,9 @@ impl Images {
             .padding_edge(Edge::Bottom, 1)
             .visible(false);
         Self {
+            strip: Box::new(crate::media::tile::Strip::new(cx.tui)),
+            tiles: Cell::new(false),
+            padding_left,
             app: cx.app.clone(),
             data: cx.tui.data.clone(),
             tui: cx.tui.weak(),
@@ -53,12 +61,40 @@ impl Images {
     }
 
     pub fn restyle(&self, theme: &Theme) {
+        self.strip.restyle(theme);
         for text in self.texts.borrow().iter() {
             text.fg(theme.text.base);
         }
     }
 
+    /// `SessionMedia`: the session's media `items` in tiles. A tile opens the viewer over the whole session's gallery
+    /// at that item, while the transcript shows media.
+    pub fn update_media(&self, cx: &Context<'_>, items: Vec<crate::media::model::MediaItem>) {
+        if !self.tiles.replace(true) {
+            self.root.clear();
+            self.texts.borrow_mut().clear();
+            self.rendered.take();
+            self.root.add(self.strip.root());
+        }
+        let items = if cx.image_preview { items } else { Vec::new() };
+        self.root.visible(!items.is_empty());
+        let (_, rows) = cx.app.size();
+        let height = (rows / 4).clamp(4, 8);
+        // The left border of a user message takes one more cell.
+        let width = cx.content.saturating_sub(self.padding_left + 3);
+        let (session, shown) = (cx.session.clone(), items.clone());
+        self.strip.update(
+            &items,
+            width,
+            height,
+            Rc::new(move |tui, index| crate::media::open_gallery(tui, &session, shown.get(index))),
+        );
+    }
+
     pub fn update(&self, cx: &Context<'_>, uris: Vec<String>) {
+        if self.tiles.replace(false) {
+            self.root.clear();
+        }
         let uris = if cx.image_preview { uris } else { Vec::new() };
         let (_, rows) = cx.app.size();
         let height = (rows / 4).clamp(4, 8);

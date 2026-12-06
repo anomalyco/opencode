@@ -3,19 +3,13 @@ export * as WorkerdMachineLink from "./workerd-machine-link"
 import type { Identity } from "@opencode/core/machine/identity"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
+import { WorkerClient } from "@opencode/core/machine/worker-client"
 import { MACHINE_LINK_PATH } from "@opencode/protocol/groups/machine"
-import { type Cause, Effect, Option, Queue, Schema, Semaphore, Struct } from "effect"
+import { Effect, Option, Schema, Semaphore, Struct } from "effect"
 import { HttpServerRequest } from "effect/http"
 import type { CorsOptions } from "./cors"
-import { CLOSE, MAX_FRAME, MAX_HANDSHAKES, MIN_FRAME, machinesEnabled } from "./handlers/machine"
+import { CLOSE, MAX_HANDSHAKES, machinesEnabled } from "./handlers/machine"
 import { RequestSite } from "./request-site"
-
-/**
- * The most that may wait unread. workerd cannot stop reading a socket as `ws` can, so a peer that sends faster than the
- * link reads would grow the isolate without end; past this the carrier ends. The bound `WorkerClient.fromWebSocket`
- * keeps, well under an isolate's 128 MB.
- */
-const MAX_WAITING = 8 * 1024 * 1024
 /** Message too big: the close `ws` gives a message over `MAX_FRAME` on Node. */
 const TOO_BIG = 1009
 const OPEN = 1
@@ -152,7 +146,7 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
     const state = options.state
     const claims = state ? claimsOf(state) : new WeakSet<HibernatableSocket>()
     /** The inbox of every hibernatable socket a link holds, for the Durable Object's methods to hand its messages to. */
-    const inboxes = new Map<HibernatableSocket, Inbox>()
+    const inboxes = new Map<HibernatableSocket, WorkerClient.WebSocketInbox>()
     // workerd does not hibernate an object with a timer pending, so one is held while any link here has work in flight:
     // that work lives only in this memory, and a machine woken without it would never hear of it again.
     const busy = new Set<HibernatableSocket>()
@@ -176,7 +170,7 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
     const hibernating = (socket: HibernatableSocket) =>
       Effect.acquireRelease(
         Effect.gen(function* () {
-          const held = yield* inbox(socket)
+          const held = yield* WorkerClient.createWebSocketInbox(socket, { closeCode: CLOSE, tooBigCode: TOO_BIG })
           claims.add(socket)
           inboxes.set(socket, held)
           return { ...held, keeper: keeper(socket, hold) }
@@ -360,10 +354,10 @@ export const serve = (socket: Socket, release: Effect.Effect<unknown>, fixed: Li
  * An accepted workerd socket as the link's carrier, for the scope: closing the scope closes the socket with `CLOSE`.
  * Binary messages are handed over in order. The carrier ends and closes the socket when the peer closes it or it fails,
  * and on what no link sends: a text message, one too short to be a frame or, with 1009 as `ws` gives, too long to be
- * one, and more than `MAX_WAITING` unread. Messages that came before the end are still handed over, as they are on Node.
+ * one, and more than 8 MiB unread. Messages that came before the end are still handed over, as they are on Node.
  */
 export const carrier = Effect.fnUntraced(function* (socket: Socket) {
-  const held = yield* inbox(socket)
+  const held = yield* WorkerClient.createWebSocketInbox(socket, { closeCode: CLOSE, tooBigCode: TOO_BIG })
   yield* Effect.acquireRelease(
     Effect.sync(() => {
       // workerd hands binary messages over as Blobs from its 2026 compatibility dates unless told otherwise.
@@ -375,46 +369,6 @@ export const carrier = Effect.fnUntraced(function* (socket: Socket) {
     () => Effect.sync(() => held.end(CLOSE)),
   )
   return held.carrier
-})
-
-type Inbox = Effect.Success<ReturnType<typeof inbox>>
-
-/**
- * The carrier of one socket, fed by `message` and ended by `end`, however its messages arrive: from its listeners, or
- * from the Durable Object's methods once it hibernates. See `carrier` for what it refuses.
- */
-const inbox = Effect.fnUntraced(function* (socket: Sender) {
-  const inbound = yield* Queue.unbounded<Uint8Array, Cause.Done>()
-  const held = { bytes: 0 }
-  const end = (code: number) => {
-    // The socket first: ending the queue resumes the reader at once, and the link it fails closes the socket too. A
-    // peer's close workerd answers itself, which leaves the socket closed.
-    if (socket.readyState === OPEN) closeQuietly(socket, code)
-    Queue.endUnsafe(inbound)
-  }
-  const message = (data: unknown) => {
-    // Text, and a Blob on a socket whose binary type was not set.
-    if (!(data instanceof ArrayBuffer)) return end(CLOSE)
-    if (data.byteLength > MAX_FRAME) return end(TOO_BIG)
-    if (data.byteLength < MIN_FRAME || held.bytes + data.byteLength > MAX_WAITING) return end(CLOSE)
-    if (Queue.offerUnsafe(inbound, new Uint8Array(data))) held.bytes += data.byteLength
-  }
-  const carrier = {
-    describe: () => ({ type: "websocket" }),
-    send: (bytes) =>
-      // `send` can throw if the peer dropped the connection before workerd delivered the queued close event.
-      Effect.try(() => {
-        if (socket.readyState === OPEN) socket.send(bytes)
-      }).pipe(Effect.catch(() => Effect.sync(() => end(CLOSE)))),
-    receive: Queue.take(inbound).pipe(
-      Effect.map((bytes) => {
-        held.bytes -= bytes.byteLength
-        return bytes
-      }),
-      Effect.mapError(() => new Link.Closed()),
-    ),
-  } satisfies Link.Carrier
-  return { message, end, carrier }
 })
 
 /**

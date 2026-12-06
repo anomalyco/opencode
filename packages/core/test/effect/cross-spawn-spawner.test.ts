@@ -3,7 +3,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { inspect } from "node:util"
-import { Cause, Deferred, Effect, Exit, PlatformError, Redacted, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Layer, PlatformError, Redacted, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -11,7 +11,9 @@ import { Teardown } from "@opencode/util/teardown"
 import { appExecutionAlias } from "../fixture/app-execution-alias"
 import { testEffect } from "../lib/effect"
 
-const live = LayerNode.compile(CrossSpawnSpawner.node)
+const live = LayerNode.compile(CrossSpawnSpawner.node).pipe(
+  Layer.provideMerge(Layer.succeed(CrossSpawnSpawner.CaptureDeadline, "300 millis")),
+)
 const fx = testEffect(live)
 const pwsh = appExecutionAlias("pwsh.exe")
 

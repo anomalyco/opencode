@@ -31,8 +31,3 @@
   color: inherit;
   flex-shrink: 0;
 }
-
-:root[data-motion="reduce"] [data-slot="spinner-dots"]::before {
-  mask-image: var(--spinner-still);
-  mask-size: 100% 100%;
-}

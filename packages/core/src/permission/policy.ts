@@ -1,24 +1,51 @@
 export * as PermissionPolicy from "./policy.js"
 
+import { Machine } from "@opencode/schema/machine"
 import type { Permission } from "@opencode/schema/permission"
+import { Workspace } from "@opencode/schema/workspace"
+import { Schema } from "effect"
 import { Wildcard } from "../util/wildcard.js"
 
 /** Actions whose resources are file paths. */
 export const pathActions = ["external_directory", "read", "edit"] as const
 
-/** macOS and Windows volumes ignore case by default, so `.OPENCODE/x` opens `.opencode/x`; rules for file paths must match it too. */
-export function ignoresCase(action: string, resource?: string) {
-  if (!pathActions.some((item) => item === action)) return false
-  // Windows paths ignore case on any host: local server paths (`C:/…`, `//server/…`, `\\server\…`)
-  // and machine/local-prefixed paths (`win:C:/…`, `win:\\server\…`, `win://server/…`, `local:C:/…`).
-  return (
-    process.platform === "darwin" ||
-    process.platform === "win32" ||
-    (resource !== undefined && WINDOWS_PATH.test(resource))
-  )
+export interface EvaluateOptions {
+  /** Whether unprefixed and `local:` file paths in the current Location ignore case by default. */
+  readonly caseInsensitive?: boolean
+  /** Whether file paths on a paired machine ignore case by default, when known from its worker's hello. */
+  readonly machineCaseInsensitive?: (machine: string) => boolean | undefined
 }
 
-const WINDOWS_PATH = /^(?:[a-z][a-z0-9-]{1,62}:)?(?:[A-Za-z]:[\\/]|\/\/|\\\\)/
+/** macOS and Windows volumes ignore case by default, so `.OPENCODE/x` opens `.opencode/x`; rules for file paths must match it too. */
+export function ignoresCase(action: string, resource?: string, options?: EvaluateOptions) {
+  if (!pathActions.some((item) => item === action)) return process.platform === "win32"
+  if (resource !== undefined) {
+    // Windows paths ignore case on any host: local server paths (`C:/…`, `//server/…`, `\\server\…`),
+    // machine/local-prefixed paths (`win:C:/…`, `win:\\server\…`, `win://server/…`, `local:C:/…`), and `wrk_…:C:/…`.
+    if (WINDOWS_REST.test(resource)) return true
+    const colon = resource.indexOf(":")
+    if (colon > 1) {
+      const prefix = resource.slice(0, colon)
+      const rest = resource.slice(colon + 1)
+      if ((prefix === "local" || isMachineName(prefix) || isWorkspaceID(prefix)) && WINDOWS_REST.test(rest)) return true
+      // POSIX workspace sandboxes (`wrk_…:/…`, after `WINDOWS_REST` handled `wrk_…:C:/…`) are case-sensitive on every host.
+      if (isWorkspaceID(prefix)) return false
+      if (isMachineName(prefix) && MACHINE_REST.test(rest))
+        return (
+          options?.machineCaseInsensitive?.(prefix) ??
+          options?.caseInsensitive ??
+          (process.platform === "darwin" || process.platform === "win32")
+        )
+    }
+  }
+  if (options?.caseInsensitive !== undefined) return options.caseInsensitive
+  return process.platform === "darwin" || process.platform === "win32"
+}
+
+const isMachineName = Schema.is(Machine.Name)
+const isWorkspaceID = Schema.is(Workspace.ID)
+const WINDOWS_REST = /^(?:[A-Za-z]:[\\/]|\/\/|\\\\)/
+const MACHINE_REST = /^(?:\/(?!\/)|~|[A-Za-z]:[\\/]|\\|\*$)/
 
 /**
  * True when `pattern` matches every possible string under `Wildcard.match`:
@@ -63,34 +90,49 @@ export function fallback(base: Policy, secondary: Policy): Policy {
   return { _tag: "fallback", base, secondary }
 }
 
-function matchLast(rules: Permission.Ruleset, action: string, resource: string): Permission.Rule | undefined {
-  const ignoreCase = ignoresCase(action, resource)
+function matchLast(
+  rules: Permission.Ruleset,
+  action: string,
+  resource: string,
+  options?: EvaluateOptions,
+): Permission.Rule | undefined {
+  const ignoreCase = ignoresCase(action, resource, options)
   return rules.findLast(
     (rule) => Wildcard.match(action, rule.action) && Wildcard.match(resource, rule.resource, ignoreCase),
   )
 }
 
-function evaluateRule(policy: Policy, action: string, resource: string): Permission.Rule | undefined {
+function evaluateRule(
+  policy: Policy,
+  action: string,
+  resource: string,
+  options?: EvaluateOptions,
+): Permission.Rule | undefined {
   switch (policy._tag) {
     case "rules":
-      return matchLast(policy.rules, action, resource)
+      return matchLast(policy.rules, action, resource, options)
     case "override":
-      return matchLast(policy.next, action, resource) ?? evaluateRule(policy.base, action, resource)
+      return matchLast(policy.next, action, resource, options) ?? evaluateRule(policy.base, action, resource, options)
     case "fallback": {
-      const primary = evaluateRule(policy.base, action, resource)
+      const primary = evaluateRule(policy.base, action, resource, options)
       if (primary !== undefined && primary.effect !== "ask") return primary
-      return evaluateRule(policy.secondary, action, resource) ?? primary
+      return evaluateRule(policy.secondary, action, resource, options) ?? primary
     }
   }
 }
 
-export function evaluate(policy: Policy, action: string, resource: string): Permission.Rule {
-  return evaluateRule(policy, action, resource) ?? { action, resource: "*", effect: "ask" }
+export function evaluate(policy: Policy, action: string, resource: string, options?: EvaluateOptions): Permission.Rule {
+  return evaluateRule(policy, action, resource, options) ?? { action, resource: "*", effect: "ask" }
 }
 
 /** Combines resource evaluations under the effect lattice (`deny > ask > allow`). */
-export function evaluateAll(policy: Policy, action: string, resources: ReadonlyArray<string>): Permission.Effect {
-  const effects = resources.map((resource) => evaluate(policy, action, resource).effect)
+export function evaluateAll(
+  policy: Policy,
+  action: string,
+  resources: ReadonlyArray<string>,
+  options?: EvaluateOptions,
+): Permission.Effect {
+  const effects = resources.map((resource) => evaluate(policy, action, resource, options).effect)
   if (effects.includes("deny")) return "deny"
   if (effects.includes("ask")) return "ask"
   return "allow"

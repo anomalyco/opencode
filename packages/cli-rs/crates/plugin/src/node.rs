@@ -33,7 +33,9 @@ pub(crate) struct Mount {
     mount: Option<MountFn>,
     /// The slot it renders in.
     path: String,
-    slot_input: SlotInput,
+    slot_input: RefCell<SlotInput>,
+    /// The slot it renders into, which the slots its node nests mount inside.
+    within: Option<crate::WeakSlot>,
     /// What its render gets: the slot's input, and the size the last frame laid the claim out at.
     input: RefCell<abi::SlotInput>,
     /// What it shows: `None` before the first render, `Some(None)` while hidden.
@@ -42,8 +44,6 @@ pub(crate) struct Mount {
     tree: RefCell<reconcile::Tree>,
     /// The layout of its node, which the root takes.
     layout: Cell<Option<abi::Layout>>,
-    /// The mounted slots, once it nests one: a slot that mounts or goes moves the claims that degrade onto it.
-    live: RefCell<Option<Rc<crate::slot::Live>>>,
     watch: RefCell<Option<Disposer>>,
     /// The renders for a new size in the current frame.
     resized: Cell<u8>,
@@ -63,20 +63,14 @@ impl Mount {
         host: &dyn Host,
         owner: Weak<dyn Host>,
         path: &str,
-        slot_input: &SlotInput,
+        (slot_input, within): (&SlotInput, Option<crate::WeakSlot>),
         render: SlotRender,
         on_mount: Option<MountFn>,
         sized: bool,
         charge: Charge,
     ) -> Rc<Self> {
-        let input = abi::SlotInput {
-            session_id: slot_input.session_id.clone(),
-            prompt: slot_input
-                .prompt
-                .as_ref()
-                .map(|prompt| abi::PromptInput { shell: prompt.shell, show_details: prompt.show_details }),
-            ..abi::SlotInput::default()
-        };
+        let mut input = abi::SlotInput::default();
+        take_input(&mut input, slot_input);
         if let Some(on_mount) = &on_mount {
             on_mount(host, &input, true);
         }
@@ -86,12 +80,12 @@ impl Mount {
             render,
             mount: on_mount,
             path: path.to_owned(),
-            slot_input: slot_input.clone(),
+            slot_input: RefCell::new(slot_input.clone()),
+            within,
             input: RefCell::new(input),
             shown: RefCell::new(None),
             tree: RefCell::default(),
             layout: Cell::new(None),
-            live: RefCell::new(None),
             watch: RefCell::new(None),
             resized: Cell::new(0),
             charge,
@@ -193,16 +187,19 @@ impl Mount {
                 }
                 let owner = self.owner.clone();
                 let act: Act = Rc::new(move |action| act(&owner, action));
-                let slot = |parent: &View, path: &str| {
-                    if !nests(&self.path, path) {
-                        log::warn!("a claim in slot {} cannot show slot {path}: it is not a slot inside it", self.path);
-                        return None;
+                let slot = |path: &str| {
+                    let within = self.within.as_ref().filter(|_| slot::PATHS.contains(&path));
+                    let mounted = within.map(|within| within.mount(path, self.slot_input.borrow().clone()));
+                    match mounted {
+                        Some(Ok(mounted)) => Some(crate::SlotMount(mounted)),
+                        _ => {
+                            log::warn!(
+                                "a claim in slot {} cannot show slot {path}: it is not a slot inside it",
+                                self.path
+                            );
+                            None
+                        }
                     }
-                    let mounted = host.slot(parent, path, &self.slot_input)?;
-                    if let Some(live) = mounted.live() {
-                        *self.live.borrow_mut() = Some(live.clone());
-                    }
-                    Some(mounted)
                 };
                 let source = |source: &v2::Source| match source {
                     v2::Source::Text(text) => Some(Rc::from(text.as_str())),
@@ -236,15 +233,9 @@ impl Mount {
                 }
             }
         }
-        let slots_changed = tree.slots_changed();
         drop(tree);
         self.root.visible(node.is_some());
         *self.shown.borrow_mut() = Some(node);
-        // The slots it nests may have mounted or gone, which moves the claims that degrade onto their ancestors.
-        let live = self.live.borrow().clone();
-        if let (true, Some(live)) = (slots_changed, live) {
-            crate::settle(host, &live);
-        }
         host.app().request_redraw();
     }
 }
@@ -255,6 +246,13 @@ impl Drop for Mount {
             on_mount(&*host, &self.input.borrow(), false);
         }
     }
+}
+
+/// Puts what the plugin ABI passes of `slot` in `input`.
+pub(crate) fn take_input(input: &mut abi::SlotInput, slot: &SlotInput) {
+    input.session_id.clone_from(&slot.session_id);
+    input.prompt =
+        slot.prompt.as_ref().map(|prompt| abi::PromptInput { shell: prompt.shell, show_details: prompt.show_details });
 }
 
 /// Takes from a claim's node the layout its slot root takes instead: its width and growth, its heights, so a percent
@@ -291,11 +289,6 @@ pub(crate) fn root_layout(root: &View, layout: &abi::Layout) {
     lay_out(root, layout);
 }
 
-/// Whether a claim in slot `path` may show slot `nested`: a published slot inside it.
-fn nests(path: &str, nested: &str) -> bool {
-    slot::PATHS.contains(&nested) && slot::contains(path, nested)
-}
-
 impl Claimed for Rc<Mount> {
     fn root(&self) -> View {
         self.root.clone()
@@ -304,6 +297,15 @@ impl Claimed for Rc<Mount> {
     fn sync(&self, host: &dyn Host, changed: &abi::Changed) {
         self.draw(host, changed);
         self.tree.borrow().each_slot(&mut |slots| slots.sync(host, Some(changed)));
+    }
+
+    /// It renders again with the slot's new input, and keeps its mount.
+    fn set_input(&self, input: &SlotInput) -> bool {
+        let Some(host) = self.owner.upgrade() else { return false };
+        *self.slot_input.borrow_mut() = input.clone();
+        take_input(&mut self.input.borrow_mut(), input);
+        self.sync(&*host, &abi::Changed::everything());
+        true
     }
 
     /// A render reads its colors from the host, so it renders again, and its widgets take the new theme in

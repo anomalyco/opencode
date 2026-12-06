@@ -5,7 +5,7 @@ import { Effect, Layer } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { Environments } from "@opencode/core/environment/environments"
+import { Environments } from "@opencode/core/environments"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
@@ -138,17 +138,7 @@ const buildLayer = (options: {
             ),
           ]
         : []),
-      WorkspaceDriver.node.replace(
-        Layer.succeed(
-          WorkspaceDriver.RegistryService,
-          WorkspaceDriver.RegistryService.of({
-            get: (provider) =>
-              provider === "fake"
-                ? Effect.succeed(options.driver)
-                : Effect.fail(new WorkspaceDriver.ProviderNotFound({ provider })),
-          }),
-        ),
-      ),
+      WorkspaceDriver.node.replace(WorkspaceDriver.registryNode({ fake: options.driver })),
     ],
   )
 
@@ -313,6 +303,7 @@ describe("CdTool", () => {
         const cd = yield* registerCd
         if (!cd) throw new Error("expected cd tool")
         const corrected = yield* execute(cd, { path: outside.path }, makeContext(sessionID)).pipe(Effect.flip)
+        expect(corrected.message).toBe("Stay inside this repo.")
         expect(toSessionError(corrected)).toEqual({
           type: "permission.rejected",
           message: "Stay inside this repo.",

@@ -66,6 +66,19 @@ describe("MCP tools", () => {
         output: "rendered chart",
         content: [text("rendered chart"), { type: "file", mime: "image/png", uri: "data:image/png;base64,aGVsbG8=" }],
       })
+      // Media type parameters are dropped: request lowering only recognizes the bare type.
+      expect(
+        yield* result({
+          content: [
+            {
+              type: "resource",
+              resource: { uri: "docs://report", mimeType: "application/pdf;name=Report.PDF", blob: "JVBERg==" },
+            },
+          ],
+        }),
+      ).toMatchObject({
+        content: [{ type: "file", mime: "application/pdf", uri: "data:application/pdf;base64,JVBERg==" }],
+      })
       // JSON text from a tool without an output schema is parsed for the model's output; the content keeps the text.
       expect(yield* result({ content: [text('{"issues":[{"id":1}]}')] })).toMatchObject({
         output: { issues: [{ id: 1 }] },
@@ -122,6 +135,19 @@ describe("MCP tools", () => {
     }),
   )
 
+  it.live("mark read-only and idempotent tools as idempotent in Code Mode", () =>
+    Effect.gen(function* () {
+      const { tools } = yield* setup
+      const listed = yield* tools.list()
+      const codemode = (namespace: string, name: string) =>
+        listed.find((tool) => tool.options?.namespace === namespace && tool.name === name)?.options?.codemode
+      expect(codemode("fixture", "echo")).toEqual({ idempotent: true })
+      expect(codemode("fixture", "typed")).toEqual({ idempotent: true })
+      expect(codemode("fixture", "result")).toBe(true)
+      expect(codemode("direct", "echo")).toBe(false)
+    }),
+  )
+
   it.live("ask permission before calling, and call nothing when it is refused", () =>
     Effect.gen(function* () {
       const { server, call, run, asked, decision } = yield* setup
@@ -152,7 +178,7 @@ describe("MCP tools", () => {
           reason: "Search is disabled",
         }),
       )
-      expect((yield* run("return await tools.fixture.echo({})")).content).toEqual([text("Search is disabled")])
+      expect((yield* run("return await tools.fixture.echo({})")).content).toEqual([text("Error: Search is disabled\n    at <program>:1:14")])
       expect(yield* call("direct_echo")).toEqual({
         status: "error",
         error: { type: "permission.rejected", message: "Search is disabled" },

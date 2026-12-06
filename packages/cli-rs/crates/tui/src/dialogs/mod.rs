@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod automations;
 pub mod debug;
 pub mod error_details;
 pub mod execute;
@@ -17,6 +18,7 @@ pub mod message;
 pub mod model;
 pub mod open;
 pub mod pair;
+pub mod palette;
 pub mod pending_steer;
 pub mod queued;
 pub mod rename;

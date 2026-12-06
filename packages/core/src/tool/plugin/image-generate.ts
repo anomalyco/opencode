@@ -158,7 +158,7 @@ export const Plugin = {
       source: string,
       context: FileAccess.Invocation,
     ) {
-      const bytes = /^https?:\/\//i.test(source)
+      const loaded = /^https?:\/\//i.test(source)
         ? yield* Effect.gen(function* () {
             // Downloads follow the same rule as the webfetch tool, so denying web access also covers image URLs.
             yield* permission.assert({
@@ -168,7 +168,7 @@ export const Plugin = {
               metadata: { url: source },
               ...Permission.invocation(context),
             })
-            return yield* Effect.gen(function* () {
+            const bytes = yield* Effect.gen(function* () {
               const response = yield* http
                 .execute(HttpClientRequest.get(source))
                 .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk))
@@ -184,6 +184,7 @@ export const Plugin = {
               }),
               Effect.mapError(toolFailure(`Unable to download ${source}`)),
             )
+            return { bytes, name: path.basename(source) }
           })
         : yield* Effect.gen(function* () {
             const target = yield* access.authorizeRead(source, context)
@@ -197,12 +198,15 @@ export const Plugin = {
               )
             if (info.size > MAX_INPUT_BYTES)
               return yield* new ToolFailure({ message: `${source} is larger than 20 MiB.` })
-            return (yield* target.environment.files.read(target.absolute)).bytes
+            return {
+              bytes: (yield* target.environment.files.read(target.absolute)).bytes,
+              name: target.environment.path.basename(target.absolute),
+            }
           })
-      const mime = Mime.detectMedia(bytes)
+      const mime = Mime.detectMedia(loaded.bytes)
       if (!mime || !INPUT_TYPES.includes(mime))
         return yield* new ToolFailure({ message: `${source} is not a PNG, JPEG, WebP or GIF image.` })
-      return { data: Buffer.from(bytes).toString("base64"), mime, name: path.basename(source) }
+      return { data: Buffer.from(loaded.bytes).toString("base64"), mime, name: loaded.name }
     })
 
     const notifyWhenDone = Effect.fn("ImageGenerateTool.notifyWhenDone")(
@@ -270,8 +274,14 @@ export const Plugin = {
               const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
               // The extension the image is saved with follows its real format, whatever the requested path ends in.
               const stem = target
-                ? target.absolute.slice(0, target.absolute.length - path.extname(target.absolute).length)
+                ? target.absolute.slice(
+                    0,
+                    target.absolute.length - target.environment.path.extname(target.absolute).length,
+                  )
                 : path.join(global.tmp, "images", context.sessionID, `image_${Identifier.create(false)}`)
+              const base = target ? FileAccess.parent(target) : undefined
+              const stemProbe =
+                target && base ? yield* access.resolve({ path: `${stem}.png`, base, kind: "file" }) : undefined
               const files = target?.environment.files ?? environment.files
 
               yield* permission.assert({
@@ -281,8 +291,8 @@ export const Plugin = {
                 metadata: { ...input, model: ref },
                 ...Permission.invocation(context),
               })
-              if (target) {
-                yield* access.authorizeExternal([target], context)
+              if (target && stemProbe) {
+                yield* access.authorizeExternal([target, stemProbe], context)
                 yield* permission.assert({
                   action: "edit",
                   resources: [target.resource],
@@ -318,25 +328,39 @@ export const Plugin = {
                 const bytes = Buffer.from(image.data, "base64")
                 const mime = Mime.detectMedia(bytes)
                 const file = stem + (EXTENSIONS[mime ?? "image/png"] ?? ".png")
-                // The edit prompt covered the requested path. Replacing a different existing file needs its own
-                // approval; a new file only has to pass the deny rules.
-                if (target && file !== target.absolute) {
-                  const actual = yield* access.resolve({ path: file, kind: "file" })
-                  const replaces = yield* files.stat(file).pipe(
-                    Effect.as(true),
-                    Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
-                  )
-                  const request = {
-                    action: "edit",
-                    resources: [actual.resource],
-                    ...Permission.invocation(context),
-                  }
-                  yield* replaces
-                    ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
-                    : permission.assertNotDenied(request)
-                }
-                yield* files.write(file, bytes)
-                return `Image request finished. Saved image: ${file} (${ref}).\nUse the read tool on this path to view the image.`
+                // The edit prompt covered the requested path. Re-check deny rules before writing once the background
+                // call finishes, and ask before replacing a different existing file.
+                const saved = target
+                  ? yield* Effect.gen(function* () {
+                      const changed = file !== target.absolute
+                      const actual =
+                        changed && base ? yield* access.resolve({ path: file, base, kind: "file" }) : target
+                      if (actual.externalDirectory) {
+                        yield* permission.assertNotDenied({
+                          action: "external_directory",
+                          resources: [actual.externalDirectory.resource],
+                          ...Permission.invocation(context),
+                        })
+                      }
+                      const replaces =
+                        changed &&
+                        (yield* files.stat(actual.absolute).pipe(
+                          Effect.as(true),
+                          Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
+                        ))
+                      const request = {
+                        action: "edit",
+                        resources: [actual.resource],
+                        ...Permission.invocation(context),
+                      }
+                      yield* replaces
+                        ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
+                        : permission.assertNotDenied(request)
+                      return actual.absolute
+                    })
+                  : file
+                yield* files.write(saved, bytes)
+                return `Image request finished. Saved image: ${saved} (${ref}).\nUse the read tool on this path to view the image.`
               }).pipe(
                 // The job keeps this text, so a restart can still deliver the outcome.
                 Effect.mapError((error) => new Error(`Image request failed for ${stem}: ${error.message}`)),

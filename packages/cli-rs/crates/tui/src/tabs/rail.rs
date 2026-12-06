@@ -90,6 +90,8 @@ pub struct Rail {
     titles: RefCell<HashMap<String, (String, usize)>>,
     /// The mode of the last paint: switching it ends the marquee.
     was_compact: Cell<Option<bool>>,
+    /// The active tab and viewport last revealed, so wheel scrolling is not pulled back to the active tab.
+    revealed: Cell<(Option<usize>, usize, i32, bool)>,
 }
 
 pub fn new(app: &App, tui: Weak<Tui>) -> Custom<Rail> {
@@ -117,6 +119,7 @@ pub fn new(app: &App, tui: Weak<Tui>) -> Custom<Rail> {
             marquee: Marquee::default(),
             titles: RefCell::default(),
             was_compact: Cell::new(None),
+            revealed: Cell::new((None, 0, 0, false)),
         },
     )
     .shrink(0.0)
@@ -128,7 +131,10 @@ pub fn new(app: &App, tui: Weak<Tui>) -> Custom<Rail> {
         if event.kind == MouseEventKind::Moved {
             let rect = hover.element().rect();
             let y = i32::from(event.y) - rect.screen_y.floor() as i32;
-            let clickable = hover.with(|rail| rail.row_at(y).is_some() || (rail.compact(rect.width as u32) && y == 1));
+            let clickable = hover.with(|rail| {
+                let compact = rail.compact(rect.width as u32);
+                rail.row_at(compact, y).is_some() || (compact && y == 1)
+            });
             hover.mouse_pointer(opencode_ui::click_pointer(clickable));
         }
     })
@@ -154,7 +160,9 @@ pub fn forget(app: &App, rail: &Custom<Rail>, tooltip: &Custom<Tooltip>) {
         rail.spins.borrow_mut().clear();
         rail.marquee.reset(app);
         rail.hovered = None;
+        rail.scroll.set(0);
         rail.was_compact.set(None);
+        rail.revealed.set((None, 0, 0, false));
     });
     set_tooltip(tooltip, None);
 }
@@ -214,28 +222,38 @@ impl Rail {
         }
     }
 
-    fn active_index(&self, tui: &Tui) -> Option<usize> {
-        let tabs = self.ordered_tabs(tui);
-        if tui.tabs.new_tab() {
-            return Some(tabs.len());
-        }
-        let active = tui.tabs.current(tui)?;
-        tabs.iter().position(|tab| tab.session_id == active)
+    fn viewport_top(&self, compact: bool) -> i32 {
+        if compact { 2 } else { 1 }
     }
 
-    fn clamp_scroll(
+    fn viewport(&self, height: i32, compact: bool) -> i32 {
+        (height - self.viewport_top(compact)).max(0)
+    }
+
+    fn clamp_scroll(&self, scroll: i32, height: i32, count: usize, compact: bool) -> usize {
+        let viewport = self.viewport(height, compact);
+        if viewport == 0 {
+            return 0;
+        }
+        let content = count as i32 * self.stride(compact) + if compact { 3 } else { 1 };
+        scroll.clamp(0, (content - viewport).max(0)) as usize
+    }
+
+    fn reveal_scroll(
         &self,
         scroll: i32,
         height: i32,
+        count: usize,
         compact: bool,
         new_tab: bool,
         active_index: Option<usize>,
     ) -> usize {
-        let mut scroll = scroll.max(0);
-        if let Some(index) = active_index {
-            let stride = self.stride(compact);
-            let viewport = (height - self.top(compact)).max(1);
-            let row = index as i32 * stride;
+        let mut scroll = self.clamp_scroll(scroll, height, count, compact) as i32;
+        let viewport = self.viewport(height, compact);
+        if viewport > 0
+            && let Some(index) = active_index
+        {
+            let row = index as i32 * self.stride(compact);
             let rows = if compact {
                 3
             } else if new_tab {
@@ -249,7 +267,7 @@ impl Rail {
                 scroll = (row + rows - viewport).max(0);
             }
         }
-        scroll as usize
+        self.clamp_scroll(scroll, height, count, compact)
     }
 
     fn items(&self, tui: &Tui) -> Vec<Item> {
@@ -284,7 +302,10 @@ impl Rail {
         }
     }
 
-    fn row_at(&self, y: i32) -> Option<Option<String>> {
+    fn row_at(&self, compact: bool, y: i32) -> Option<Option<String>> {
+        if y < self.viewport_top(compact) {
+            return None;
+        }
         self.rows
             .borrow()
             .iter()
@@ -316,7 +337,7 @@ impl Rail {
     }
 
     fn hover(&mut self, app: &App, tui: &Tui, compact: bool, y: i32, screen_y: i32, on_close: bool) {
-        let row = self.row_at(y);
+        let row = self.row_at(compact, y);
         self.search_hovered = compact && y == 1;
         let hovered = row.clone().flatten();
         if hovered.is_some() {
@@ -412,7 +433,12 @@ impl Component for Rail {
         let stride = self.stride(compact);
         let top = self.top(compact);
         let active_index = if new_tab { Some(items.len()) } else { items.iter().position(|item| item.selected) };
-        let scroll = self.clamp_scroll(self.scroll.get() as i32, height, compact, new_tab, active_index);
+        let revealed = (active_index, items.len(), self.viewport(height, compact), compact);
+        let scroll = if self.revealed.replace(revealed) != revealed {
+            self.reveal_scroll(self.scroll.get() as i32, height, items.len(), compact, new_tab, active_index)
+        } else {
+            self.clamp_scroll(self.scroll.get() as i32, height, items.len(), compact)
+        };
         self.scroll.set(scroll);
         let offset = top - scroll as i32;
         let number_width = items.len().to_string().len().max(2);
@@ -431,30 +457,6 @@ impl Component for Rail {
         let mut spins = self.spins.borrow_mut();
         let mut spinning = Vec::new();
         let now = tui.app.now();
-
-        if compact {
-            let below = items
-                .get(self.scroll.get() / stride as usize)
-                .map_or(add_highlighted, |item| highlighted(Some(&item.tab.session_id)));
-            let control = if self.search_hovered { hovered_bg } else { background };
-            painter.text(
-                0,
-                0,
-                &"▄".repeat(width as usize),
-                Style::new().fg(if self.search_hovered { highlight } else { background }).bg(background),
-            );
-            painter.fill(0, 1, width, 1, control);
-            painter.text((width as i32 - 1) / 2, 1, "⌕", Style::new().fg(theme.text.action.secondary.base));
-            let glyph = if self.search_hovered {
-                "▀"
-            } else if below {
-                "▄"
-            } else {
-                " "
-            };
-            let bg = if self.search_hovered && below { highlight } else { background };
-            painter.text(0, 2, &glyph.repeat(width as usize), Style::new().fg(highlight).bg(bg));
-        }
 
         let mut titles = HashMap::new();
         for (index, item) in items.iter().enumerate() {
@@ -790,6 +792,32 @@ impl Component for Rail {
             }
         }
         rows.push((y, 1, None));
+        // Paint the fixed top rows after the list so scrolled tabs never bleed into the header or padding.
+        if compact {
+            let below = items
+                .get(self.scroll.get() / stride as usize)
+                .map_or(add_highlighted, |item| highlighted(Some(&item.tab.session_id)));
+            let control = if self.search_hovered { hovered_bg } else { background };
+            painter.text(
+                0,
+                0,
+                &"▄".repeat(width as usize),
+                Style::new().fg(if self.search_hovered { highlight } else { background }).bg(background),
+            );
+            painter.fill(0, 1, width, 1, control);
+            painter.text((width as i32 - 1) / 2, 1, "⌕", Style::new().fg(theme.text.action.secondary.base));
+            let glyph = if self.search_hovered {
+                "▀"
+            } else if below {
+                "▄"
+            } else {
+                " "
+            };
+            let bg = if self.search_hovered && below { highlight } else { background };
+            painter.text(0, 2, &glyph.repeat(width as usize), Style::new().fg(highlight).bg(bg));
+        } else {
+            painter.fill(0, 0, width, 1, background);
+        }
         *self.rows.borrow_mut() = rows;
         *self.titles.borrow_mut() = titles;
     }
@@ -812,30 +840,26 @@ impl Component for Rail {
                 let step = if matches!(event.kind, MouseEventKind::ScrollUp) { -1 } else { 1 };
                 let previous = self.scroll.get();
                 let height = tui.frame.rail.element().rect().height.floor() as i32;
-                let next = self.clamp_scroll(
-                    previous as i32 + step,
-                    height,
-                    compact,
-                    tui.tabs.new_tab(),
-                    self.active_index(&tui),
-                );
-                self.scroll.set(next);
+                let count = tui.tabs.tabs(&tui).len();
+                let next = self.clamp_scroll(previous as i32 + step, height, count, compact);
                 let delta = next as i32 - previous as i32;
-                if delta != 0 {
-                    for (top, _, _) in self.rows.borrow_mut().iter_mut() {
-                        *top -= delta;
-                    }
+                if delta == 0 {
+                    return false;
+                }
+                self.scroll.set(next);
+                for (top, _, _) in self.rows.borrow_mut().iter_mut() {
+                    *top -= delta;
                 }
                 self.hover(cx.app(), &tui, compact, y, i32::from(event.y), on_close);
                 true
             }
             MouseEventKind::Down(MouseButton::Middle) => {
-                let Some(Some(session)) = self.row_at(y) else { return false };
+                let Some(Some(session)) = self.row_at(compact, y) else { return false };
                 defer(cx, Box::new(move |tui| super::close(tui, Some(&session))));
                 true
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                let row = self.row_at(y);
+                let row = self.row_at(compact, y);
                 self.dragged = false;
                 self.search_pressed = compact && y == 1;
                 self.add_pressed = row.as_ref().is_some_and(Option::is_none);
@@ -865,7 +889,9 @@ impl Component for Rail {
                     defer(cx, Box::new(crate::dialogs::session_list::show));
                     return true;
                 }
-                if std::mem::take(&mut self.add_pressed) && self.row_at(y).as_ref().is_some_and(Option::is_none) {
+                if std::mem::take(&mut self.add_pressed)
+                    && self.row_at(compact, y).as_ref().is_some_and(Option::is_none)
+                {
                     let close = !compact && on_close && tui.tabs.new_tab();
                     defer(
                         cx,

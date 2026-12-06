@@ -11,6 +11,7 @@ mod animations;
 mod app;
 mod attach;
 mod attention;
+mod automations;
 mod click_focus;
 mod cold_catalogs;
 mod complete;
@@ -25,6 +26,7 @@ mod home_footer;
 mod hover_pointer;
 mod integrations;
 mod mcp;
+mod media;
 mod messages;
 mod models;
 mod navigate;
@@ -43,8 +45,6 @@ mod plugin_field_echo;
 mod plugin_flood;
 pub mod plugin_input;
 mod plugin_limits;
-#[cfg(luau)]
-mod plugin_luau;
 mod plugin_machines;
 mod plugin_mail;
 mod plugin_manager;
@@ -59,8 +59,12 @@ mod plugin_pipe;
 mod plugin_reads;
 mod plugin_reconcile;
 mod plugin_routing;
+#[cfg(script)]
+mod plugin_script;
 mod plugin_surface;
 mod plugin_timers;
+#[cfg(script)]
+mod plugin_twins;
 mod plugins;
 mod prompt;
 mod prompt_footer;

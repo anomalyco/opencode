@@ -1,4 +1,4 @@
-//! The plugin contract and its Rust SDK: what the built-in plugins link against, and the messages the Luau and pipe
+//! The plugin contract and its Rust SDK: what the built-in plugins link against, and the messages the script and pipe
 //! carriers exchange with the host. JSON readers ignore unknown fields. The wire schema is `schema/v2.json`.
 //!
 //! A Rust plugin registers renderers and handlers through [`Setup`]. Renderers receive a [`Read`] and return data for
@@ -2801,8 +2801,14 @@ pub trait Read {
         Vec::new()
     }
     /// The user's setting `name`, one of the host's named settings ([`SETTINGS`]), as the TUI config (`tui.json`)
-    /// holds it; `None` when it holds none, and for a name the host does not name. A change of it is a change of the
-    /// host's own state ([`Changed::local`]).
+    /// holds it; `None` when it holds none, and for a name the host does not name. The host also answers
+    /// `experimental.<id>` with whether its experiment `id` is on, for each experiment it lists, and
+    /// `session.footer_cost` with whether the user's setting shows the session's cost in the prompt footer. For the
+    /// built-in footer it answers `session.context_ring` with how this terminal can draw the context ring, and
+    /// `session.context_ring.image.<percent>.<#rrggbbaa>` with the id of the ring image it has sent to the terminal
+    /// for a Unicode placeholder, to the built-in footer only (a stopgap: that read sends the image). These are
+    /// read-only: [`Host::set_setting`] still refuses them. A change of any of them is a change of the host's own
+    /// state ([`Changed::local`]).
     fn setting(&self, _name: &str) -> Option<serde_json::Value> {
         None
     }
@@ -2829,8 +2835,9 @@ pub trait Read {
 }
 
 /// The user's settings a plugin reads ([`Read::setting`]) and writes ([`Host::set_setting`]), by name: the diff
-/// viewer's.
-pub const SETTINGS: [&str; 5] = ["diffs.source", "diffs.view", "diffs.fullscreen", "diffs.tree", "diffs.single"];
+/// viewer's and the prompt footer's.
+pub const SETTINGS: [&str; 6] =
+    ["diffs.source", "diffs.view", "diffs.fullscreen", "diffs.tree", "diffs.single", "prompt.hints"];
 
 /// What a command or an event handler reads and asks of the host. An effect waits until the outermost plugin
 /// callback has returned, and effects run in the order they were asked for.

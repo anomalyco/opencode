@@ -161,11 +161,11 @@ fn run(recording: &Recording) -> (bool, String) {
     let starting = || {
         tui.plugins.entries().iter().any(|entry| match &entry.status {
             opencode_plugin::Status::Skipped(reason) => {
-                #[cfg(luau)]
-                let luau = reason == opencode_plugin::luau::STARTING;
-                #[cfg(not(luau))]
-                let luau = false;
-                luau || reason == opencode_plugin::loader::STARTING
+                #[cfg(script)]
+                let script = reason == opencode_plugin::script::STARTING;
+                #[cfg(not(script))]
+                let script = false;
+                script || reason == opencode_plugin::loader::STARTING
             }
             _ => false,
         })

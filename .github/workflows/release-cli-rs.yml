@@ -1,8 +1,9 @@
 name: cli-rs release
 
-# Builds opencode-native, the Rust client in packages/cli-rs, natively on each runner below and keeps each archive as an
-# artifact. A cli-rs-v<version> tag also publishes them as a GitHub release. It never becomes Latest: the monorepo's
-# Latest release drives OpenCode's own update paths.
+# Builds opencode-native (packages/cli-rs) and the TypeScript opencode server (packages/cli) from the same commit,
+# natively on each runner below, and keeps each archive as an artifact. A cli-rs-v<version> tag also publishes them as
+# a GitHub release. It never becomes Latest: the monorepo's Latest release drives OpenCode's own update paths. It is
+# also a prerelease, so it stays apart from OpenCode's own v2.x releases in the release list.
 on:
   push:
     tags:
@@ -28,15 +29,17 @@ jobs:
           # Zig links Linux against glibc 2.17, OpenTUI's floor. zig_sha is the archive's, from ziglang.org.
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+            ts: linux-x64-baseline
             zig: x86_64-linux-gnu.2.17
             zig_sha: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+            ts: linux-arm64
             zig: aarch64-linux-gnu.2.17
             zig_sha: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
-          - { runner: macos-15-intel, target: x86_64-apple-darwin }
-          - { runner: macos-15, target: aarch64-apple-darwin }
-          - { runner: windows-2025, target: x86_64-pc-windows-msvc, exe: .exe }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, ts: darwin-x64-baseline }
+          - { runner: macos-15, target: aarch64-apple-darwin, ts: darwin-arm64 }
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc, ts: windows-x64-baseline, exe: .exe }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     defaults:
@@ -53,10 +56,8 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: package.json
-      # The version opencode-native --version prints: the tag's, or 0.0.0-<commit> for any other run.
+      - uses: ./.github/actions/setup-bun
+      # The version opencode-native and opencode --version print: the tag's, or 0.0.0-<commit> for any other run.
       - name: Version
         run: |
           version=0.0.0-$GITHUB_SHA
@@ -88,11 +89,22 @@ jobs:
       - name: Check glibc 2.17 and no libstdc++
         if: matrix.zig
         run: "! readelf -dV target/dist/opencode-native | grep -E 'GLIBC_2\\.(1[89]|[2-9][0-9])|libstdc\\+\\+'"
+      # The TypeScript opencode server at the same version, built for this runner's target only. Channel `latest`
+      # matches the client's default so both share service.json.
+      - name: Build TypeScript server
+        working-directory: packages/cli
+        env:
+          OPENCODE_TARGET: ${{ matrix.ts }}
+          OPENCODE_CHANNEL: latest
+          GH_TOKEN: ${{ github.token }} # read-only; raises the rate limit for Bun release downloads
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: BUN_COMPILE_RELEASE="bun-v$(bun --version | tr -d '\r')" bun run build --skip-install
       - name: Package
         run: |
           name=opencode-native-$OPENCODE_VERSION-${{ matrix.target }}
           mkdir -p "dist/$name"
-          cp "target/dist/opencode-native${{ matrix.exe }}" "dist/$name/"
+          cp "target/dist/opencode-native${{ matrix.exe }}" "../cli/dist/cli-${{ matrix.ts }}/bin/opencode${{ matrix.exe }}" "dist/$name/"
+          if [[ $RUNNER_OS == macOS ]]; then codesign --force --sign - "dist/$name/opencode"; fi
           # Our licence, and OpenTUI's licences (FFmpeg's among them) from its native release zip.
           cp ../../LICENSE "dist/$name/"
           cp -r .opentui/*/host/licenses "dist/$name/"
@@ -121,6 +133,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum ./*.tar.gz > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
-            --title "opencode-native ${GITHUB_REF_NAME#cli-rs-v}" --notes "The Rust client (packages/cli-rs) at $GITHUB_SHA." \
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
+            --title "opencode-native ${GITHUB_REF_NAME#cli-rs-v}" \
+            --notes "The Rust client (packages/cli-rs) and its bundled TypeScript server at $GITHUB_SHA." \
             ./*.tar.gz SHA256SUMS

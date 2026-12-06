@@ -138,7 +138,11 @@ impl User {
             return;
         }
         let files = message.files.as_deref().unwrap_or_default();
-        self.images.update(cx, images::user_images(files));
+        if cx.rich_media {
+            self.images.update_media(cx, crate::media::model::user_media(message));
+        } else {
+            self.images.update(cx, images::user_images(files));
+        }
         let skills = message.skills.as_deref().unwrap_or_default();
         self.root.visible(!message.text.trim().is_empty() || !files.is_empty() || !skills.is_empty());
         self.find_state.take();
