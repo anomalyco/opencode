@@ -24,17 +24,25 @@ const searchNote = `You can also look up tools that aren't listed with the globa
 
 const UPDATE_BUDGET = 1_000
 
+const rendered = new WeakMap<CodeModeCatalog.Summary, string>()
+
 export function render(catalog: CodeModeCatalog.Summary) {
   if (catalog.total === 0)
     return "No Code Mode tools are currently available. Later Code Mode catalog updates may add or remove tools. Do not call `execute` unless there is at least one available Code Mode tool."
 
-  const tools = catalog.namespaces.flatMap((namespace) => {
-    return [CodeModeCatalog.namespaceLine(namespace), ...namespace.entries.map((entry) => entry.line)]
-  })
+  const cached = rendered.get(catalog)
+  if (cached !== undefined) return cached
 
-  return `${prompt(!complete(catalog))}
+  const tools = catalog.namespaces.flatMap((namespace) => [
+    CodeModeCatalog.namespaceLine(namespace),
+    ...namespace.entries.map((entry) => entry.line),
+  ])
+
+  const text = `${prompt(!complete(catalog))}
 
 ${tools.join("\n")}`
+  rendered.set(catalog, text)
+  return text
 }
 
 // An update names what changed for the model: namespaces and tools that came or went, and signatures it was shown
@@ -58,10 +66,9 @@ ${render(current)}`
   )
   // A namespace whose description changed is restated as if new.
   const restated = [...namespaces.added, ...namespaces.changed.map((change) => change.current)]
+  const restatedNames = new Set(restated.map((item) => item.name))
   const unchanged = new Set(
-    current.namespaces
-      .map((namespace) => namespace.name)
-      .filter((name) => !restated.some((item) => item.name === name)),
+    current.namespaces.map((namespace) => namespace.name).filter((name) => !restatedNames.has(name)),
   )
   const kept = (path: string) => unchanged.has(path.split(".", 1)[0] ?? path)
   const before = new Set(previous.namespaces.flatMap((namespace) => namespace.tools))
@@ -147,19 +154,38 @@ function fit(
 const key = Instructions.Key.make("core/codemode")
 const codec = Schema.toCodecJson(CodeModeCatalog.Summary)
 
+const removedText = () =>
+  "The `execute` tool is no longer available. Permitted tools are now available as direct tool calls."
+
+const removedList = Instructions.make({
+  key,
+  codec,
+  read: Effect.succeed(Instructions.removed),
+  render: {
+    initial: render,
+    changed: (previous, current) => update(previous, current, () => undefined),
+    removed: removedText,
+  },
+})
+
+const instructionLists = new WeakMap<CodeModeCatalog.Inventory, Instructions.List>()
+
 export const make = (inventory?: CodeModeCatalog.Inventory): Instructions.List => {
-  const catalog = inventory === undefined ? Instructions.removed : CodeModeCatalog.summarize(inventory)
-  return Instructions.make({
+  if (inventory === undefined) return removedList
+  const cached = instructionLists.get(inventory)
+  if (cached !== undefined) return cached
+  const catalog = CodeModeCatalog.summarize(inventory)
+  const list = Instructions.make({
     key,
     codec,
     read: Effect.succeed(catalog),
     render: {
       initial: render,
       // Rendered once, against the inventory that produced `current`, and stored with the update.
-      changed: (previous, current) =>
-        update(previous, current, inventory === undefined ? () => undefined : CodeModeCatalog.lookup(inventory)),
-      removed: () =>
-        "The `execute` tool is no longer available. Permitted tools are now available as direct tool calls.",
+      changed: (previous, current) => update(previous, current, CodeModeCatalog.lookup(inventory)),
+      removed: removedText,
     },
   })
+  instructionLists.set(inventory, list)
+  return list
 }
