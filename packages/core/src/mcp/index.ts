@@ -683,7 +683,13 @@ export const layer = (options?: Options) =>
         yield* switchCredential(name, entry)
       })
 
-      const savedKeys = (entry: ServerEntry, credentialID?: string) => {
+      const resolveCwd = async (directory: string, cwd: string | undefined) => {
+        if (!cwd) return directory
+        const { FileAccess } = await import("../file-access.js")
+        return FileAccess.resolvePath(directory, cwd)
+      }
+
+      const savedKeys = Effect.fnUntraced(function* (entry: ServerEntry, credentialID?: string) {
         const key = (cwd?: string) =>
           McpResilience.savedKey({
             workspaceID: location.workspaceID,
@@ -692,13 +698,15 @@ export const layer = (options?: Options) =>
             cwd,
           })
         if (entry.config.type !== "local") return [key()]
-        return [key(McpTarget.resolveCwd(location.directory, entry.config.cwd)), key()]
-      }
+        const configuredCwd = entry.config.cwd
+        const cwd = yield* Effect.promise(() => resolveCwd(location.directory, configuredCwd))
+        return [key(cwd), key()]
+      })
 
       const readSaved = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         if (entry.config.disabled) return undefined
         const credential = yield* selectCredential(name, entry, false)
-        for (const key of savedKeys(entry, credential?.id)) {
+        for (const key of yield* savedKeys(entry, credential?.id)) {
           const saved = Option.getOrUndefined(McpResilience.decodeSaved(yield* kv.get(key)))
           if (!saved) continue
           // Saved skills are checked with the SDK's skill schema, so the SDK loads only when there are some to use.
@@ -726,7 +734,7 @@ export const layer = (options?: Options) =>
           instructions: entry.connection.client?.instructions,
           skills: entry.connection.skills ?? McpLifecycle.retained(entry.phase)?.skills ?? [],
         })
-        const keys = savedKeys(entry, entry.credentialID ?? undefined)
+        const keys = yield* savedKeys(entry, entry.credentialID ?? undefined)
         // Connection callbacks are ordered. Awaiting both writes keeps a later skills/tools change from overtaking them.
         yield* Effect.forEach(keys, (key) => kv.set(key, value), { discard: true })
       })
@@ -928,7 +936,7 @@ export const layer = (options?: Options) =>
                       ? McpResilience.nextColdStartRetry(previous, now)
                       : undefined
                 if (gone)
-                  yield* Effect.forEach(savedKeys(entry, entry.credentialID ?? undefined), kv.remove, {
+                  yield* Effect.forEach(yield* savedKeys(entry, entry.credentialID ?? undefined), kv.remove, {
                     discard: true,
                   })
                 const toolsChanged = advance(entry, fail(failure, kept, nextRetry))
@@ -976,11 +984,13 @@ export const layer = (options?: Options) =>
                     }
                   }
                   // Resolved exactly as the spawn resolves it, `~` included, so the key matches where the server runs.
+                  const configuredCwd = spec.target.config.cwd
+                  const cwd = yield* Effect.promise(() => resolveCwd(spec.directory, configuredCwd))
                   return {
                     key: McpPool.key({
                       ...spec,
                       config: spec.target.config,
-                      cwd: McpTarget.resolveCwd(spec.directory, spec.target.config.cwd),
+                      cwd,
                     }),
                     authProvider: base.authProvider,
                   }

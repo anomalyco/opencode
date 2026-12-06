@@ -78,23 +78,25 @@ export const loggedFetch = (fields: { readonly server: string; readonly director
       const operation = grant === "refresh_token" ? "refresh" : grant === "authorization_code" ? "exchange" : undefined
       const started = Date.now()
       if (!operation) {
-        return send(url, init).then(
-          async (response) => {
-            if (response.status === 401 || response.status === 403) {
-              await run(
-                Effect.logWarning("mcp http authentication rejected", {
-                  status: response.status,
-                  durationMs: Date.now() - started,
-                }).pipe(Effect.annotateLogs(annotations(url, init))),
-              )
-            }
-            return response
-          },
-          async (error: unknown) => {
-            await run(logFailure(error, started, init).pipe(Effect.annotateLogs(annotations(url, init))))
-            throw error
-          },
-        )
+        return Promise.resolve()
+          .then(() => send(url, init))
+          .then(
+            async (response) => {
+              if (response.status === 401 || response.status === 403) {
+                await run(
+                  Effect.logWarning("mcp http authentication rejected", {
+                    status: response.status,
+                    durationMs: Date.now() - started,
+                  }).pipe(Effect.annotateLogs(annotations(url, init))),
+                )
+              }
+              return response
+            },
+            async (error: unknown) => {
+              await run(logFailure(error, started, init).pipe(Effect.annotateLogs(annotations(url, init))))
+              throw error
+            },
+          )
       }
       return run(
         Effect.gen(function* () {
