@@ -6,7 +6,6 @@ import { pathToFileURL } from "node:url"
 import {
   MAX_LOCAL_ATTACHMENT_BYTES,
   normalizePastedFilepath,
-  MAX_LOCAL_VIDEO_BYTES,
   oversizedPastedVideo,
   parsePastedFilepaths,
   promptFilesForServer,
@@ -198,7 +197,7 @@ describe("prompt local attachments", () => {
         for (const file of files) if (file.exists) await sized(file.path, file.size)
         const text = files.map((file) => `'${file.path}'`).join(" ")
         let total = 0
-        const breaking = files.find((file) => (total += file.size) > LIMIT || (isVideo(file) && file.size > CAP))
+        const breaking = files.find((file) => (total += file.size) > LIMIT)
         const attachable = files.every((file) => file.exists && file.type !== ".txt")
         const attachments = await resolvePastedAttachments(text, process.platform, video)
         // A video stays its path, read when the prompt is sent; an image or a PDF carries its bytes, an SVG its text.
@@ -340,14 +339,13 @@ const OTHER = "https://other.example"
 // Rich media is off when the server is undefined.
 const servers = FastCheck.constantFrom(undefined, "", SERVER, OTHER)
 const LIMIT = MAX_LOCAL_ATTACHMENT_BYTES
-const CAP = MAX_LOCAL_VIDEO_BYTES
 const sized = (file: string, size: number) => Bun.write(file, "").then(() => truncate(file, size))
 const bytes = (uri: string) => (uri.startsWith("data:") ? Buffer.from(uri.split(",")[1]!, "base64").length : uri)
 const near = (size: number) => FastCheck.integer({ min: size - 1, max: size + 1 })
 const isVideo = (file?: { type: string }) => !!file && /^\.(mp4|mov|m4v)$/i.test(file.type)
 
-// A pasted file: its type, and its size within a byte of a few bytes, of the video cap (more often), of the rest of
-// the limit beside a video at the cap, or of the limit. Only a video is that large within the limit, which keeps reads
+// A pasted file: its type, and its size within a byte of a few bytes, of half the limit (more often, so two videos cross
+// it), of the limit beside a few bytes, or of the limit. Only a video is that large within the limit, which keeps reads
 // short. A name the filesystem rejects never exists.
 const pasted = FastCheck.record({
   name: FastCheck.oneof(
@@ -355,9 +353,9 @@ const pasted = FastCheck.record({
     FastCheck.constantFrom("a".repeat(8192), "clip\0"),
   ),
   type: FastCheck.constantFrom(".png", ".svg", ".pdf", ".mp4", ".MOV", ".m4v", ".png", ".mp4", ".txt"),
-  size: FastCheck.oneof(...[2, CAP, CAP, LIMIT - CAP, LIMIT].map(near)),
+  size: FastCheck.oneof(...[2, LIMIT / 2, LIMIT / 2, LIMIT - 2, LIMIT].map(near)),
 }).map((file) => ({
   ...file,
   exists: file.name.length < 8 && !file.name.includes("\0"),
-  size: isVideo(file) || file.size <= LIMIT - CAP + 1 ? file.size : LIMIT + 1,
+  size: isVideo(file) || file.size <= 3 ? file.size : LIMIT + 1,
 }))

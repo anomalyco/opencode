@@ -5,9 +5,6 @@ import { pathToFileURL } from "node:url"
 // Bound filesystem work per terminal paste; the byte budget also bounds staged data.
 const MAX_PASTED_FILEPATHS = 32
 export const MAX_LOCAL_ATTACHMENT_BYTES = 20 * 1024 * 1024
-// Core sends a video only up to 18 MiB of base64 (VIDEO_BYTES_MAX in packages/core/src/session/model-request.ts), which
-// is 13.5 MiB of file. A larger clip would be attached and stored, then dropped on the first model turn.
-export const MAX_LOCAL_VIDEO_BYTES = (18 * 1024 * 1024 * 3) / 4
 
 export type LocalFiles = Readonly<{
   readText(path: string, maxBytes: number): Promise<string>
@@ -73,7 +70,7 @@ async function readPastedAttachment(file: string, maxBytes: number, video: boole
   const mime = mimeTypes[path.extname(file).toLowerCase()]
   if (!video || !mime?.startsWith("video/")) return readLocalAttachment(file, maxBytes)
   const info = await stat(file).catch(() => undefined)
-  if (!info?.isFile() || info.size > Math.min(maxBytes, MAX_LOCAL_VIDEO_BYTES)) return undefined
+  if (!info?.isFile() || info.size > maxBytes) return undefined
   return { type: "video" as const, size: info.size }
 }
 
@@ -91,11 +88,7 @@ export async function oversizedPastedVideo(text: string, platform: string) {
     if (files.length === 0 || sizes.includes(undefined)) continue
     const isVideo = (file: string) => mimeTypes[path.extname(file).toLowerCase()]!.startsWith("video/")
     let total = 0
-    const file = files.find(
-      (file, index) =>
-        (total += sizes[index]!) > MAX_LOCAL_ATTACHMENT_BYTES ||
-        (isVideo(file) && sizes[index]! > MAX_LOCAL_VIDEO_BYTES),
-    )
+    const file = files.find((_, index) => (total += sizes[index]!) > MAX_LOCAL_ATTACHMENT_BYTES)
     return file && isVideo(file) ? file : undefined
   }
 }
@@ -114,7 +107,6 @@ export function isKeptAttachment(file: KeptFile, localServer: boolean, server: s
 }
 
 // Reads again the files a draft, history, or the stash kept as local paths. `unreadable` names the ones left out.
-// The paste cap for videos does not apply: a restored video may be as large as core accepts.
 export async function readKeptAttachments<T extends KeptFile>(
   files: readonly T[],
   localServer: boolean,
