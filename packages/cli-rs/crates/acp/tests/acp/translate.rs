@@ -14,6 +14,7 @@ fn ctx(child_updates: bool) -> TurnContext {
         cwd: "/workspace".to_owned(),
         start: Some(TurnStart { kind: StartKind::Input, id: "msg_input".to_owned() }),
         child_updates,
+        subagents: false,
         compaction: false,
     }
 }
@@ -28,11 +29,18 @@ struct Run {
     state: TurnState,
     updates: Vec<Value>,
     children: Vec<Value>,
+    subagents: Vec<Value>,
     terminal: Option<Terminal>,
 }
 
 fn run(events: &[Value], ctx: &TurnContext) -> Run {
-    let mut result = Run { state: TurnState::default(), updates: Vec::new(), children: Vec::new(), terminal: None };
+    let mut result = Run {
+        state: TurnState::default(),
+        updates: Vec::new(),
+        children: Vec::new(),
+        subagents: Vec::new(),
+        terminal: None,
+    };
     for (index, event) in events.iter().enumerate() {
         let mut event = event.clone();
         event["id"] = json!(format!("evt_{}", index + 1));
@@ -41,6 +49,9 @@ fn run(events: &[Value], ctx: &TurnContext) -> Run {
         for output in folded.outputs {
             match output {
                 Output::SessionUpdate { update, .. } => result.updates.push(json!(update)),
+                Output::SubagentUpdate { session, update } => {
+                    result.subagents.push(json!({ "sessionId": session, "update": update }));
+                }
                 Output::ChildUpdate { update, .. } => result.children.push(json!(update)),
                 _ => {}
             }
@@ -732,6 +743,7 @@ fn replay_rows() {
     for (name, compaction, messages, expected) in rows {
         let capabilities = opencode_acp::capabilities::Capabilities {
             child_session_updates: false,
+            subagents: false,
             form_elicitation: false,
             compaction,
         };
