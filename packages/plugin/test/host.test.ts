@@ -257,4 +257,15 @@ describe("Host.resolve", () => {
       gui: undefined,
     })
   })
+
+  it("leaves a named plugin whose install directory is missing unresolved", async () => {
+    // No files: neither the install directory nor any node_modules above it exists.
+    await using plugin = await fixture({}, true)
+    assert.deepEqual(Host.resolve({ name: "is-number", directory: plugin.target.directory }), {
+      server: undefined,
+      tui: undefined,
+      rpc: undefined,
+      gui: undefined,
+    })
+  })
 })
