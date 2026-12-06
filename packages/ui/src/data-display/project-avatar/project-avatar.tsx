@@ -14,6 +14,7 @@ import { motionTuning } from "../../motion-tuning"
 import { attachGeneratedAvatar } from "./animation"
 import { generateProjectIcon, GENERATED_PROJECT_ICON_STYLE, type GeneratedProjectIcon } from "./generated"
 import "./project-avatar.css"
+import opencodeLogo from "../../assets/favicon/favicon.svg"
 
 export { generateProjectIcon, GENERATED_PROJECT_ICON_STYLE, type GeneratedProjectIcon } from "./generated"
 
@@ -80,7 +81,7 @@ export function getProjectAvatarSource(id?: string, icon?: { color?: string; url
 
   if (icon?.color) return undefined
 
-  if (id && OPENCODE_PROJECT_IDS.has(id)) return "https://opencode.ai/favicon.svg"
+  if (id && OPENCODE_PROJECT_IDS.has(id)) return opencodeLogo
 
   return icon?.url
 }
