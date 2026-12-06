@@ -16,6 +16,7 @@ export function Sidebar(props: { sessionID: string }) {
   const config = useConfig().data
   const session = createMemo(() => data.session.get(props.sessionID))
   const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
+  const empty = createMemo(() => config.session?.sidebar_content === "empty")
 
   return (
     <Show when={session()}>
@@ -29,24 +30,26 @@ export function Sidebar(props: { sessionID: string }) {
         paddingRight={2}
         position="relative"
       >
-        <box flexShrink={0} paddingRight={2} paddingBottom={1}>
-          <title_shimmer
-            fg={theme.text.base}
-            rename={{
-              pending: data.session.title.pending(props.sessionID),
-              title: withTimestampedFallback(session()),
-            }}
-            enabled={config.animations ?? true}
-            backdrop={theme.background.raised.base}
-            attributes={
-              data.session.title.pending(props.sessionID) && config.animations === false
-                ? TextAttributes.DIM
-                : TextAttributes.BOLD
-            }
-          >
-            {withTimestampedFallback(session())}
-          </title_shimmer>
-        </box>
+        <Show when={!empty()}>
+          <box flexShrink={0} paddingRight={2} paddingBottom={1}>
+            <title_shimmer
+              fg={theme.text.base}
+              rename={{
+                pending: data.session.title.pending(props.sessionID),
+                title: withTimestampedFallback(session()),
+              }}
+              enabled={config.animations ?? true}
+              backdrop={theme.background.raised.base}
+              attributes={
+                data.session.title.pending(props.sessionID) && config.animations === false
+                  ? TextAttributes.DIM
+                  : TextAttributes.BOLD
+              }
+            >
+              {withTimestampedFallback(session())}
+            </title_shimmer>
+          </box>
+        </Show>
         <scrollbox
           flexGrow={1}
           minHeight={0}
