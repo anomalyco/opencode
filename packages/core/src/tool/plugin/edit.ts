@@ -8,6 +8,7 @@ export * as EditTool from "./edit.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
+import { Bom } from "@opencode/util/bom"
 import { Effect, Schema } from "effect"
 import { Flag } from "../../flag.js"
 import { toolFailure } from "../runtime.js"
@@ -95,13 +96,39 @@ const findLineOccurrences = (content: string, search: string) => {
   }, [])
 }
 
+const countLineEndings = (text: string) => {
+  let crlfCount = 0
+  let lfCount = 0
+  let index = -1
+  while ((index = text.indexOf("\n", index + 1)) !== -1) {
+    if (index > 0 && text.charCodeAt(index - 1) === 13) {
+      crlfCount++
+      continue
+    }
+    lfCount++
+  }
+  return { crlfCount, lfCount }
+}
+
 /** The dominant line ending in text, or fallback when there is none. */
 const lineEnding = (text: string, fallback: string) => {
-  const crlfCount = text.split(crlf).length - 1
-  const lfCount = text.split("\n").length - 1 - crlfCount
-  if (crlfCount === lfCount) return fallback
-  return crlfCount > lfCount ? crlf : "\n"
+  const counts = countLineEndings(text)
+  if (counts.crlfCount === counts.lfCount) return fallback
+  return counts.crlfCount > counts.lfCount ? crlf : "\n"
 }
+
+const crlfOffsets = (source: string) => {
+  const offsets: number[] = []
+  let pos = 0
+  while ((pos = source.indexOf(crlf, pos)) !== -1) {
+    offsets.push(pos - offsets.length)
+    pos += 2
+  }
+  return offsets
+}
+
+// Cap exact LCS DP table at 1M cells (~4 MB Uint32Array) for huge mixed-ending diffs after prefix/suffix trimming.
+const maxAlignCells = 1_000_000
 
 /**
  * Joins the replacement's lines with line endings taken from the matched source region. A replacement line that
@@ -110,6 +137,12 @@ const lineEnding = (text: string, fallback: string) => {
  * `fallback`. Unchanged context inside a match therefore keeps its bytes even in a mixed-ending file.
  */
 const withRegionEndings = (region: string, replacement: string, fallback: string) => {
+  const counts = countLineEndings(region)
+  if (counts.crlfCount === 0 && counts.lfCount === 0) {
+    return fallback === "\n" ? replacement : replacement.replaceAll("\n", fallback)
+  }
+  if (counts.crlfCount === 0 && fallback === "\n") return replacement
+  if (counts.lfCount === 0 && fallback === crlf) return replacement.replaceAll("\n", crlf)
   const before = region.split(/\r?\n/)
   const endings = [...region.matchAll(/\r?\n/g)].map((match) => match[0])
   const after = replacement.split("\n")
@@ -125,15 +158,42 @@ const withRegionEndings = (region: string, replacement: string, fallback: string
  * lines, the line it takes the place of; undefined for lines with no counterpart.
  */
 const alignLines = (before: string[], after: string[]) => {
-  const width = after.length + 1
-  const table = new Uint32Array((before.length + 1) * width)
-  for (let i = before.length - 1; i >= 0; i--)
-    for (let j = after.length - 1; j >= 0; j--)
-      table[i * width + j] =
-        before[i] === after[j]
-          ? table[(i + 1) * width + j + 1] + 1
-          : Math.max(table[(i + 1) * width + j], table[i * width + j + 1])
-  const result: (number | undefined)[] = []
+  const result: (number | undefined)[] = new Array(after.length)
+  let start = 0
+  while (start < before.length && start < after.length && before[start] === after[start]) {
+    result[start] = start
+    start++
+  }
+  let endBefore = before.length
+  let endAfter = after.length
+  while (endBefore > start && endAfter > start && before[endBefore - 1] === after[endAfter - 1]) {
+    endBefore--
+    endAfter--
+    result[endAfter] = endBefore
+  }
+  const beforeMid = endBefore - start
+  const afterMid = endAfter - start
+  if (beforeMid === 0 || afterMid === 0) return result
+
+  if ((beforeMid + 1) * (afterMid + 1) > maxAlignCells) {
+    const paired = Math.min(beforeMid, afterMid)
+    for (let k = 0; k < paired; k++) result[start + k] = start + k
+    return result
+  }
+
+  const width = afterMid + 1
+  const table = new Uint32Array((beforeMid + 1) * width)
+  for (let i = beforeMid - 1; i >= 0; i--) {
+    const row = i * width
+    const nextRow = row + width
+    const line = before[start + i]
+    for (let j = afterMid - 1; j >= 0; j--) {
+      table[row + j] =
+        line === after[start + j]
+          ? table[nextRow + j + 1]! + 1
+          : Math.max(table[nextRow + j]!, table[row + j + 1]!)
+    }
+  }
   const gap = { before: [] as number[], after: [] as number[] }
   const flush = () => {
     gap.after.forEach((j, k) => (result[j] = gap.before[k]))
@@ -142,17 +202,20 @@ const alignLines = (before: string[], after: string[]) => {
   }
   let i = 0
   let j = 0
-  while (i < before.length && j < after.length) {
-    if (before[i] === after[j]) {
+  while (i < beforeMid && j < afterMid) {
+    if (before[start + i] === after[start + j]) {
       flush()
-      result[j++] = i++
+      result[start + j++] = start + i++
       continue
     }
-    if (table[(i + 1) * width + j] >= table[i * width + j + 1]) gap.before.push(i++)
-    else gap.after.push(j++)
+    if (table[(i + 1) * width + j]! >= table[i * width + j + 1]!) {
+      gap.before.push(start + i++)
+      continue
+    }
+    gap.after.push(start + j++)
   }
-  while (i < before.length) gap.before.push(i++)
-  while (j < after.length) gap.after.push(j++)
+  while (i < beforeMid) gap.before.push(start + i++)
+  while (j < afterMid) gap.after.push(start + j++)
   flush()
   return result
 }
@@ -162,21 +225,27 @@ const alignLines = (before: string[], after: string[]) => {
  * endings neither block matches nor leak into untouched regions.
  */
 const matchView = (source: string, oldString: string, newString: string) => {
-  const view = source.replaceAll(crlf, "\n")
-  const removed = [...source.matchAll(/\r\n/g)].map((match, index) => match.index - index)
-  const fileEnding = lineEnding(source, "\n")
-  const search = oldString.replaceAll(crlf, "\n")
-  const replacement = newString.replaceAll(crlf, "\n")
+  const hasCrlf = source.includes(crlf)
+  const view = hasCrlf ? source.replaceAll(crlf, "\n") : source
+  const removed = hasCrlf ? crlfOffsets(source) : []
+  const fileEnding = hasCrlf ? lineEnding(source, "\n") : "\n"
+  const search = oldString.includes(crlf) ? oldString.replaceAll(crlf, "\n") : oldString
+  const replacement = newString.includes(crlf) ? newString.replaceAll(crlf, "\n") : newString
   const exact = findOccurrences(view, search)
   // These one-to-one mappings preserve offsets into the LF view.
   const unicode = exact.length > 0 ? [] : findOccurrences(normalizeForMatch(view), normalizeForMatch(search))
   const trailing = exact.length > 0 || unicode.length > 0 ? [] : findLineOccurrences(view, search)
+  const raw = exact.length > 0 ? exact : unicode.length > 0 ? unicode : trailing
   return {
-    matches: (exact.length > 0 ? exact : unicode.length > 0 ? unicode : trailing).map((match) => ({
-      start: match.start + countBefore(removed, match.start),
-      end: match.end + countBefore(removed, match.end),
-    })),
+    matches:
+      removed.length === 0
+        ? raw
+        : raw.map((match) => ({
+            start: match.start + countBefore(removed, match.start),
+            end: match.end + countBefore(removed, match.end),
+          })),
     replace: (match: Match) => {
+      if (!hasCrlf) return replacement
       const region = source.slice(match.start, match.end)
       return withRegionEndings(region, replacement, lineEnding(region, fileEnding))
     },
@@ -311,22 +380,25 @@ export const Plugin = {
               // Strings that differ only in \r ask to change line endings themselves, so they apply to the exact
               // bytes. Every other edit matches the LF view Read shows the model and keeps the file's endings.
               const endingsOnly = input.oldString.replaceAll("\r", "") === input.newString.replaceAll("\r", "")
-              const { matches, replace } = endingsOnly
+              const matched = endingsOnly
                 ? { matches: findOccurrences(source, input.oldString), replace: () => input.newString }
                 : matchView(source, input.oldString, input.newString)
-              const replacements = matches.length
-              const selected = input.replaceAll === true ? matches : matches.slice(0, 1)
-              const replaced = [
-                ...selected.flatMap((match, index) => [
-                  source.slice(selected[index - 1]?.end ?? 0, match.start),
-                  replace(match),
-                ]),
-                source.slice(selected.at(-1)?.end ?? 0),
-              ].join("")
-              const preview =
-                replacements > 0 && (replacements === 1 || input.replaceAll === true)
-                  ? fileDiff(target.resource, source, replaced)
-                  : undefined
+              const replacements = matched.matches.length
+              const applicable = replacements === 1 || (replacements > 1 && input.replaceAll === true)
+              const replaced = !applicable
+                ? source
+                : replacements === 1
+                  ? source.slice(0, matched.matches[0]!.start) +
+                    matched.replace(matched.matches[0]!) +
+                    source.slice(matched.matches[0]!.end)
+                  : [
+                      ...matched.matches.flatMap((match, index) => [
+                        source.slice(matched.matches[index - 1]?.end ?? 0, match.start),
+                        matched.replace(match),
+                      ]),
+                      source.slice(matched.matches.at(-1)!.end),
+                    ].join("")
+              const preview = applicable ? fileDiff(target.resource, source, replaced) : undefined
               yield* fileWrite.authorize(target, context, preview)
               if (replacements === 0) {
                 // The hint shows file contents, so only when reading this file is already allowed.
@@ -354,11 +426,14 @@ export const Plugin = {
                 })
               }
               const result = yield* fileWrite.commit(target, replaced)
-              const formatted =
-                result.formatted ?? (yield* FileMutation.readText(target.environment.files, target.absolute)).text
+              const finalText = result.formatted ?? Bom.split(replaced).text
+              const diff =
+                preview !== undefined && finalText === replaced && result.resource === target.resource
+                  ? { ...preview }
+                  : fileDiff(result.resource, source, finalText)
               return {
                 output: `Edited ${result.resource} (${replacements} replacement${replacements === 1 ? "" : "s"})`,
-                metadata: { files: [fileDiff(result.resource, source, formatted)] },
+                metadata: { files: [diff] },
               }
             }).pipe(fileMutation.withLock([input.path]), Effect.mapError(toolFailure(`Unable to edit ${input.path}`)))
           },
