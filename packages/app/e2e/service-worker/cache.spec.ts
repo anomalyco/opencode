@@ -45,14 +45,19 @@ const fixture = test.extend<{ site: Site }, { builds: Record<string, Record<stri
             if (location.search.includes("updater")) import(${JSON.stringify(updaterDriver)}).then(({ startWebUpdater }) => {
               const state = Object.assign(document.createElement("p"), { ariaLabel: "Update state" });
               const announced = Object.assign(document.createElement("p"), { ariaLabel: "Update offered" });
+              const offline = Object.assign(document.createElement("input"), { type: "checkbox", ariaLabel: "Server unreachable" });
               const updater = startWebUpdater({
-                changed: (next) => (state.textContent = next.status),
+                changed: (next) => {
+                  state.textContent = next.status;
+                  updater.rememberRefreshReset(offline.checked && next.status === "ready");
+                },
                 announce: () => (announced.textContent = "yes"),
                 report: () => {},
               });
               state.textContent = updater.state().status;
+              offline.onchange = () => updater.rememberRefreshReset(offline.checked && updater.state().status === "ready");
               const action = (name, run) => Object.assign(document.createElement("button"), { textContent: name, onclick: run });
-              document.body.append(state, announced, action("Check for updates", updater.check), action("Update now", updater.apply), action("Reload from server", updater.reset));
+              document.body.append(state, announced, offline, action("Check for updates", updater.check), action("Update now", updater.apply), action("Reload from server", updater.reset));
             });`,
               "lazy.js": `export async function load() { return (await import("./nested.js")).value }`,
               "nested.js": `export const value = "${version} nested lazy loaded"`,
@@ -353,6 +358,28 @@ fixture(
     await expect(page.getByRole("status")).toHaveText("new nested lazy loaded")
   },
 )
+
+fixture("refresh reloads the server copy only when disconnected with an update ready", async ({ page, site }) => {
+  const url = `${site.url}/?updater`
+  await install(page, url)
+  await page.getByRole("checkbox", { name: "Server unreachable" }).check()
+  await page.reload()
+  await expect(page.getByRole("heading")).toHaveText("old")
+
+  site.deploy()
+  await page.getByRole("button", { name: "Check for updates" }).click()
+  await expect(page.getByLabel("Update state")).toHaveText("ready")
+  await page.reload()
+  await expect(page.getByRole("heading")).toHaveText("old")
+  await expect(page.getByLabel("Update state")).toHaveText("ready")
+
+  await page.getByRole("checkbox", { name: "Server unreachable" }).check()
+  await expect(page.getByRole("heading")).toHaveText("old")
+  await page.reload()
+  await expect(page.getByRole("heading")).toHaveText("new")
+  await expect(page).toHaveURL(url)
+  expect(await page.evaluate(() => navigator.serviceWorker.controller)).toBeNull()
+})
 
 fixture(
   "reload from server replaces a saved build that cannot update, in every open tab",
