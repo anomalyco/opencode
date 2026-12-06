@@ -606,6 +606,15 @@ impl ReviewPane {
         }
     }
 
+    /// Whether `prune_cache` would remove any cached diff, VCS record, or orphaned `waiting` key.
+    pub fn has_prunable_cache(&self, keep_sessions: &HashSet<&str>, keep_dirs: &HashSet<String>) -> bool {
+        self.cache.keys().any(|k| match k {
+            ReviewCacheKey::Turn { session_id, .. } => !keep_sessions.contains(session_id.as_str()),
+            ReviewCacheKey::Vcs { directory, .. } => !keep_dirs.contains(directory),
+        }) || self.vcs_cache.keys().any(|(_, dir)| !keep_dirs.contains(dir))
+            || self.waiting.iter().any(|sid| !self.sessions.contains_key(sid))
+    }
+
     /// Drops cached diffs and VCS records for sessions and directories no open tab or route keeps
     /// (`App::rest`), keeping memory bounded when windows rest.
     pub fn prune_cache(&mut self, keep_sessions: &HashSet<&str>, keep_dirs: &HashSet<String>) {

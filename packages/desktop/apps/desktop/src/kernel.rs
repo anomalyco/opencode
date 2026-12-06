@@ -281,6 +281,7 @@ pub fn build() -> Kernel<App> {
         .register_slot(&crate::key_sequence::SEQUENCE)
         .register_slot(&crate::servers::dialog::DIALOG)
         .register_slot(&crate::shell::memory_reclaim::SWEEP)
+        .register_slot(&crate::shell::tab_hibernate::HIBERNATE)
         .register_slot(&crate::servers::health::HEALTH_WAKE)
         .register_slot(&crate::plugin_host::native::embeds::EMBEDS)
         .register_slot(&crate::plugin_host::aux_windows::AUX_MANAGER)
@@ -638,4 +639,6 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         false
     })
     .after("restore.persist");
+    b.schedule(stage::PERSIST_FLUSH, "tab_hibernate.poll", crate::shell::tab_hibernate::poll)
+        .after("windows.persist");
 }

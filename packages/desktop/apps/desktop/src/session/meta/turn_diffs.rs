@@ -49,6 +49,10 @@ impl TurnDiffs {
         self.states.remove(&(session.to_owned(), from.to_owned()));
     }
 
+    pub fn has_any(&self, pred: &dyn Fn(&str) -> bool) -> bool {
+        self.states.keys().any(|(session, _)| pred(session))
+    }
+
     pub fn retain(&mut self, keep: &dyn Fn(&str) -> bool) {
         self.states.retain(|(session, _), _| keep(session));
     }

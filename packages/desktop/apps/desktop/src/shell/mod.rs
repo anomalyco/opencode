@@ -12,5 +12,6 @@ pub mod navigation;
 pub mod overlays;
 pub mod panels;
 pub mod perf;
+pub mod tab_hibernate;
 pub mod tabs;
 pub mod view;

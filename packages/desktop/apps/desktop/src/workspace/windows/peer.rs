@@ -313,6 +313,26 @@ impl Link {
         }
     }
 
+    /// Untracked activity stamp for parked-server hibernation (omits `transcripts` version so
+    /// token deltas never trigger scans; tracks whole-transcript count and busy cells).
+    pub(crate) fn hibernate_data_stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let hash_data = |d: &ServerData| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (
+                Tracked::version(&d.running), Tracked::version(&d.stops),
+                Tracked::version(&d.requests), Tracked::version(&d.pending),
+                Tracked::version(&d.inboxes), Tracked::version(&d.unsent),
+                Tracked::untracked(&d.transcripts).len(),
+            ).hash(&mut h);
+            h.finish()
+        };
+        match &self.peer {
+            Some(peer) => { let v = peer.vault.borrow(); if v.at == At::Home { hash_data(&v.data) } else { 0 } }
+            None => hash_data(&self.local.borrow()),
+        }
+    }
+
     /// Whether this server's known session list contains `sid`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has_session(&self, sid: &str) -> bool {

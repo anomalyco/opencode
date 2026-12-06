@@ -246,4 +246,18 @@ impl Checkout {
         parked_xor.hash(&mut h);
         h.finish()
     }
+
+    /// Order-independent untracked stamp of every parked server's hibernation inputs (`0` when no
+    /// parked servers exist). Eliminates periodic 60 s busy-recheck wakeups for parked servers.
+    pub(crate) fn parked_hibernate_stamp(&self) -> u64 {
+        if self.slot.parked.is_empty() { return 0; }
+        use std::hash::{Hash, Hasher};
+        let mut xor = 0u64;
+        for (key, _, half) in &self.slot.parked {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (key, Tracked::untracked(&half.opening).is_some(), Tracked::untracked(&half.store).hibernate_data_stamp()).hash(&mut h);
+            xor ^= h.finish();
+        }
+        xor
+    }
 }

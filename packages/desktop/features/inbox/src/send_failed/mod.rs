@@ -275,6 +275,11 @@ impl Log {
         self.sent.iter().rev().find(|s| s.session == session).map(|s| s.id.as_str())
     }
 
+    /// True while `session` has any unresolved, failed, or recoverable outbox entry (excludes `Accepted`).
+    pub fn has_unresolved_for_session(&self, session: &str) -> bool {
+        self.sent.iter().any(|s| s.session == session && s.phase != Phase::Accepted)
+    }
+
     /// True while the outbox holds a live create write (`Start` or `Worktree`) for `session`.
     pub fn has_pending_start(&self, session: &str) -> bool {
         self.sent.iter().any(|s| {

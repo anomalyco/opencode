@@ -94,6 +94,14 @@ impl ForkState {
         self.machine.pending()
     }
 
+    /// Session currently running an in-flight fork request, if any.
+    pub fn forking_session(&self) -> Option<&str> {
+        match &self.machine.state {
+            machine::State::Forking { session, .. } => Some(session.as_str()),
+            machine::State::Idle => None,
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         matches!(self.modal, ForkModal::Open { .. })
     }

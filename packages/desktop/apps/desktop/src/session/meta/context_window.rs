@@ -183,6 +183,10 @@ impl Windows {
         }
     }
 
+    pub fn contains(&self, server: &str, id: &str) -> bool {
+        self.map.get(server).is_some_and(|by_id| by_id.contains_key(id))
+    }
+
     pub fn forget(&mut self, server: &str, id: &str) {
         if let Some(by_id) = self.map.get_mut(server) {
             by_id.remove(id);

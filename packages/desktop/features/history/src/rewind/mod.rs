@@ -75,6 +75,11 @@ impl RewindState {
         self.sessions.get(session).is_some_and(SessionRevert::running)
     }
 
+    /// True while a stop-induced prompt take-back is active for `session`.
+    pub fn taking_back(&self, session: &str) -> bool {
+        self.taking.get(session).is_some_and(|tb| !matches!(tb.state, opencode_runtime::machines::take_back::State::Idle))
+    }
+
     pub fn menu_is(&self, session: &str, message_id: &str) -> bool {
         self.menu.as_ref().is_some_and(|(s, m)| s == session && m == message_id)
     }

@@ -520,6 +520,7 @@ impl crate::App {
 
     pub fn open_page(&mut self, id: &str, tx: &mut rune::Tx) {
         if self.queue.starts.has(id) { return; }
+        if !self.transcripts.contains_key(id) { let srv = self.pages.server().to_owned(); self.pages.histories.forget(&srv, id); self.pages.gaps.remove(id); self.pages.bridges.remove(id); }
         let Some(pages) = &self.pages.pool else { return };
         let ready = pages.peek(id);
         let key = self.page_key(id);
@@ -604,6 +605,7 @@ impl crate::App {
             let dirty = if echo_dropped { 0 } else { dirty };
             ((dirty != usize::MAX).then_some(dirty), (first, delivered))
         });
+        if first && !page.history { let srv = self.pages.server().to_owned(); self.pages.histories.forget(&srv, id); self.pages.gaps.remove(id); self.pages.bridges.remove(id); }
         self.settle_inbox(id, &delivered);
         if cold { self.launch.cold_transcript = None; }
         // A timeline read up from its end (a place kept from the last run) isn't carried to it.
