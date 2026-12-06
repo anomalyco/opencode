@@ -2,26 +2,26 @@
   "generated_at": "2026-12-06",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "7afed493a932f476bf2553974c077aa152fe594a",
+  "upstream_head": "9b7738775eed3fe3a676cca30ed145fdc72d5eac",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "3abddc3145",
-  "post_1114_commit_count": 1398,
-  "post_1114_in_ledger": 472,
-  "post_1114_skipped": 926,
+  "rune_desktop_head": "d6e239a9c3",
+  "post_1114_commit_count": 1405,
+  "post_1114_in_ledger": 473,
+  "post_1114_skipped": 932,
   "post_1114_skipped_breakdown": {
     "test-only": 64,
     "ci-bench-deps": 47,
     "docs-site-data": 136,
     "tui-only": 48,
     "cli-acp-only": 61,
-    "server-core-ai-codemode-internal": 570
+    "server-core-ai-codemode-internal": 576
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 493,
+  "total_ledger_rows": 494,
   "status_counts": {
     "have it": 366,
-    "not applicable": 125,
+    "not applicable": 126,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -12937,6 +12937,42 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-473",
+      "window": "post-1120",
+      "pr": 68428,
+      "sha": "a444549c11",
+      "title": "refactor: cut CI test time by eliminating waits and redundant permutations",
+      "merged": "2026-12-05",
+      "packages": [
+        "app",
+        "cli",
+        "client",
+        "core",
+        "gui-plugins",
+        "merman",
+        "sdk",
+        "server",
+        "session-ui",
+        "tui",
+        "util"
+      ],
+      "main_files": [
+        "packages/app/package.json",
+        "packages/app/playwright.config.ts",
+        "packages/client/src/solid/connection.ts",
+        "packages/gui-plugins/package.json",
+        "packages/merman/src/flowchart/drawing.ts"
+      ],
+      "summary": "Refactors Bun/Playwright test scripts, removes redundant test permutations and sleeps, and adds test-only timing/constructor hooks (e.g. optional reconnectDelay defaulting to 1000ms) with zero runtime behavior changes.",
+      "size": "L",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "CI/test harness optimization and test-only timing injection (optional reconnectDelay keeping default 1000ms in solid/connection.ts, bun/playwright test scripts, test helper extraction); zero desktop runtime behavior changed.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
