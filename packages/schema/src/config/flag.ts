@@ -35,6 +35,8 @@ export const registry = {
     "Build an SQLite full-text index of session titles and message text in the background, and enable the opencode.session.search and opencode.session.read tools. The index covers every session in the database and starts while any loaded location enables it; SQLite keeps it current from then on, also after this is turned off.",
   google_ai_plan:
     "Offer Sign in with Google (AI Ultra), which runs Gemini models on the user's Google AI plan instead of an API key.",
+  go_notices:
+    "Show OpenCode Go refusals and usage limits as notices with the next step OpenCode Console offers, such as renewing Go, paying for next month, updating the payment method, resuming Go, turning on Extra Usage or upgrading to Go Plus.",
   browser_stream_tunnel:
     "Stream remote desktop browser TCP traffic over one prewarmed, ticket-authenticated binary WebSocket per live browser attachment instead of per-chunk RPC.",
   rich_media:
@@ -43,7 +45,7 @@ export const registry = {
 export type Key = keyof typeof registry
 
 /** Flags the server reports to clients at `GET /api/experimental/flag`, so they can adapt their UI. */
-export const ui: readonly Key[] = ["full_codemode"]
+export const ui: readonly Key[] = ["full_codemode", "go_notices"]
 
 export const optInOnly: ReadonlySet<Key> = new Set(["todo", "codemode_repl"])
 
