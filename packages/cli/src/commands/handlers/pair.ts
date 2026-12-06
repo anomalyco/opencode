@@ -22,13 +22,19 @@ export default Runtime.handler(
       return yield* Effect.fail(new Error("--remote cannot be combined with --url"))
     if (input.remote && config.remote === undefined) {
       if (!(yield* remoteConsent(config, input))) return
+      // Asking for a code first means a policy that turns pairing off fails here, before remote access is turned on.
+      const local = yield* Service.ensure(yield* ServiceConfig.options())
+      yield* Effect.tryPromise({
+        try: () => OpenCode.make({ baseUrl: local.url, headers: Service.headers(local) }).server.pair(),
+        catch: (cause) => cause,
+      })
       // Changing the setting restarts the service, and the ensure below starts it again with the tunnel.
       yield* ServiceConfig.set("remote", "true")
     }
     const endpoint = yield* Service.ensure(yield* ServiceConfig.options())
     const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
     const urls = yield* pairingURLs(client, input)
-    const pairing = yield* Effect.tryPromise(() => client.server.pair())
+    const pairing = yield* Effect.tryPromise({ try: () => client.server.pair(), catch: (cause) => cause })
     const links = urls.map((url) => new URL(`/auth/connect/${pairing.code}`, url).href)
     // Loopback URLs are useless to the scanning device, so the QR code only carries reachable addresses.
     const remote = urls.filter((url) => !isLoopback(new URL(url).hostname))
