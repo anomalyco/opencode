@@ -21,6 +21,7 @@ import { useData } from "../context/data"
 import { useClient } from "../context/client"
 import { Keymap } from "../context/keymap"
 import { useLocation } from "../context/location"
+import { useTuiTerminalEnvironment } from "../context/runtime"
 import { useTheme } from "../context/theme"
 import {
   DIALOG_INSET,
@@ -674,6 +675,9 @@ function OAuthAuto(props: {
   const clipboard = useClipboard()
   const newDesigns = useNewDesigns()
   const theme = useTheme().surface("dialog")
+  // A local server's redirect reaches this machine, so the browser opens right away and pasting stays optional.
+  const local = useTuiTerminalEnvironment().localServer === true
+  const [pasting, setPasting] = createSignal(!!props.attempt.paste && !local)
   let timer: ReturnType<typeof setTimeout> | undefined
   let settled = false
 
@@ -711,10 +715,13 @@ function OAuthAuto(props: {
   Keymap.createLayer(() => ({
     mode: "modal",
     // The paste prompt owns typing and Enter.
-    enabled: !props.attempt.paste,
+    enabled: !pasting(),
     commands: [
       { bind: newDesigns() ? "return" : "o", title: "Open authorization URL", group: "Dialog", run: open },
       { bind: "c", title: "Copy authorization details", group: "Dialog", run: copy },
+      ...(props.attempt.paste
+        ? [{ bind: "p", title: "Paste redirect URL", group: "Dialog", run: () => setPasting(true) }]
+        : []),
     ],
   }))
 
@@ -746,7 +753,10 @@ function OAuthAuto(props: {
       })
   }
 
-  onMount(poll)
+  onMount(() => {
+    if (local) open()
+    poll()
+  })
   onCleanup(() => {
     if (timer) clearTimeout(timer)
     if (settled) return
@@ -759,15 +769,17 @@ function OAuthAuto(props: {
 
   return (
     <Show
-      when={props.attempt.paste}
+      when={pasting()}
       fallback={
         <OAuthView
           title={props.title}
           url={props.attempt.url}
+          label={linkLabel(props.attempt.url)}
           instructions={props.attempt.instructions}
           message="Waiting for authorization…"
           onCopy={copy}
           onOpen={open}
+          onPaste={props.attempt.paste ? () => setPasting(true) : undefined}
         />
       }
     >
@@ -786,7 +798,9 @@ function OAuthAuto(props: {
         description={() => (
           <box gap={1}>
             <text fg={theme.text.muted}>{props.attempt.instructions}</text>
-            <Link href={props.attempt.url} fg={theme.markdown.link} />
+            <Link href={props.attempt.url} fg={theme.markdown.link}>
+              {linkLabel(props.attempt.url)}
+            </Link>
             <text fg={theme.text.muted}>
               Waiting for authorization… Press enter to open the link. If the browser can't reach this machine, paste
               the URL it was redirected to.
@@ -856,10 +870,12 @@ function OAuthCode(props: {
 function OAuthView(props: {
   title: string
   url?: string
+  label?: string
   instructions?: string
   message: string
   onCopy?: () => void
   onOpen?: () => void
+  onPaste?: () => void
 }) {
   const theme = useTheme().surface("dialog")
   return (
@@ -878,6 +894,7 @@ function OAuthView(props: {
                 ]
               : []),
             ...(props.onOpen ? [{ title: "open link", key: "enter", onTrigger: props.onOpen }] : []),
+            ...(props.onPaste ? [{ title: "paste redirect URL", key: "p", onTrigger: props.onPaste }] : []),
           ],
         },
       }}
@@ -887,6 +904,7 @@ function OAuthView(props: {
             secondary: [
               ...(props.onOpen ? [{ title: "open", key: "o" }] : []),
               ...(props.onCopy ? [{ title: "copy", key: "c" }] : []),
+              ...(props.onPaste ? [{ title: "paste", key: "p" }] : []),
             ],
           }}
         />
@@ -896,7 +914,9 @@ function OAuthView(props: {
         <Show when={props.url}>
           {(url) => (
             <box gap={1}>
-              <Link href={url()} fg={theme.markdown.link} />
+              <Link href={url()} fg={theme.markdown.link}>
+                {props.label ?? url()}
+              </Link>
               <Show when={props.instructions}>
                 {(instructions) => <text fg={theme.text.muted}>{instructions()}</text>}
               </Show>
@@ -907,6 +927,14 @@ function OAuthView(props: {
       </box>
     </DialogLayout>
   )
+}
+
+// The link stays clickable with its full address; only the origin and path are printed, since the query of an
+// authorize URL (client_id, state, code_challenge…) would wrap over many rows.
+function linkLabel(url: string) {
+  if (!URL.canParse(url)) return url
+  const parsed = new URL(url)
+  return parsed.search || parsed.hash ? `${parsed.origin}${parsed.pathname}…` : url
 }
 
 async function formAnswer(dialog: ReturnType<typeof useDialog>, title: string, fields: FormFields) {

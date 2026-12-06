@@ -2,7 +2,8 @@
 import { InputRenderable, TextareaRenderable } from "@opentui/core"
 import type { FormFields, LocationRef } from "@opencode/client"
 import { testRender } from "@opentui/solid"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
+import * as Open from "@opencode/util/open"
 import { onMount } from "solid-js"
 import { DialogIntegration } from "../../../src/component/dialog-integration"
 import { ConfigProvider } from "../../../src/config"
@@ -10,6 +11,7 @@ import { ClientProvider } from "../../../src/context/client"
 import { DataProvider, useData } from "../../../src/context/data"
 import { Keymap } from "../../../src/context/keymap"
 import { LocationProvider, useLocation } from "../../../src/context/location"
+import { TuiTerminalEnvironmentProvider } from "../../../src/context/runtime"
 import { ThemeProvider } from "../../../src/context/theme"
 import { DialogProvider, useDialog } from "../../../src/ui/dialog"
 import { ToastProvider } from "../../../src/ui/toast"
@@ -528,7 +530,36 @@ test("keeps the OAuth paste prompt layout without new designs", async () => {
   expect(frame.split("Authorize opensend in your browser.").length).toBe(2)
 })
 
-async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
+test("prints an OAuth authorize link without its query", async () => {
+  await using fixture = await renderOAuth({ paste: true, newDesigns: true })
+  const frame = await fixture.app.waitForFrame((frame) => frame.includes("Redirect URL"))
+
+  expect(frame).toContain("authorize…")
+  expect(frame).not.toContain("response_type=code")
+})
+
+test("opens the browser and keeps the paste prompt behind p for a local server", async () => {
+  using openSpy = spyOn(Open, "openUrl").mockResolvedValue(undefined as never)
+  await using fixture = await renderOAuth({ paste: true, newDesigns: true, localServer: true })
+  const frame = await fixture.app.waitForFrame((frame) => frame.includes("Waiting for authorization"))
+
+  expect(openSpy).toHaveBeenCalledTimes(1)
+  expect(openSpy).toHaveBeenCalledWith("https://opensend.example.com/api/auth/oauth2/authorize?response_type=code")
+  expect(frame).not.toContain("Redirect URL")
+
+  fixture.app.mockInput.pressKey("p")
+  await fixture.app.waitForFrame((frame) => frame.includes("Redirect URL"))
+})
+
+test("shows the paste prompt without opening the browser for a remote server", async () => {
+  using openSpy = spyOn(Open, "openUrl").mockResolvedValue(undefined as never)
+  await using fixture = await renderOAuth({ paste: true, newDesigns: true })
+  await fixture.app.waitForFrame((frame) => frame.includes("Redirect URL"))
+
+  expect(openSpy).not.toHaveBeenCalled()
+})
+
+async function renderOAuth(input: { paste?: true; newDesigns: boolean; localServer?: boolean }) {
   const calls = createFetch(async (url, request) => {
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
     const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
@@ -578,23 +609,25 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
   const app = await testRender(
     () => (
       <TestTuiContexts>
-        <ConfigProvider config={createTuiResolvedConfig({ experimental: { "new-designs": input.newDesigns } })}>
-          <Keymap.Provider>
-            <ToastProvider>
-              <ClientProvider api={createApi(calls.fetch)}>
-                <DataProvider directory={process.cwd()}>
-                  <LocationProvider>
-                    <ThemeProvider mode="dark" source={emptyThemeSource}>
-                      <DialogProvider>
-                        <Probe />
-                      </DialogProvider>
-                    </ThemeProvider>
-                  </LocationProvider>
-                </DataProvider>
-              </ClientProvider>
-            </ToastProvider>
-          </Keymap.Provider>
-        </ConfigProvider>
+        <TuiTerminalEnvironmentProvider value={{ platform: "linux", localServer: input.localServer }}>
+          <ConfigProvider config={createTuiResolvedConfig({ experimental: { "new-designs": input.newDesigns } })}>
+            <Keymap.Provider>
+              <ToastProvider>
+                <ClientProvider api={createApi(calls.fetch)}>
+                  <DataProvider directory={process.cwd()}>
+                    <LocationProvider>
+                      <ThemeProvider mode="dark" source={emptyThemeSource}>
+                        <DialogProvider>
+                          <Probe />
+                        </DialogProvider>
+                      </ThemeProvider>
+                    </LocationProvider>
+                  </DataProvider>
+                </ClientProvider>
+              </ToastProvider>
+            </Keymap.Provider>
+          </ConfigProvider>
+        </TuiTerminalEnvironmentProvider>
       </TestTuiContexts>
     ),
     { width: 100, height: 30, kittyKeyboard: true, targetFps: 60 },
