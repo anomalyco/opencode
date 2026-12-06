@@ -125,7 +125,7 @@ describe("CodeModeRepl", () => {
       CodeModeRepl.forget(sid)
       const afterRestart = yield* run("r_after", "await fn()")
       expect(afterRestart.outcome).toMatchObject({ ok: true, value: 20005 })
-      expect(afterRestart.footer).toContain("[repl:")
+      expect(afterRestart.footer).toBeUndefined()
 
       // Inventory change (new tool added on a new Runtime) keeps all REPL bindings alive!
       const rt2 = makeToolRuntime({
@@ -138,7 +138,7 @@ describe("CodeModeRepl", () => {
       })
       const swapped = yield* run("r_swap", "[old.length, (await tools.pong({})).ok]", mid1, rt2)
       expect(swapped.outcome).toMatchObject({ ok: true, value: [20000, true] })
-      expect(swapped.footer).not.toContain("[repl reset:")
+      expect(swapped.footer).toBeUndefined()
 
       // Fork shares blobs zero-copy and isolates subsequent mutations.
       const forkID = Session.ID.make("ses_repl_fork")

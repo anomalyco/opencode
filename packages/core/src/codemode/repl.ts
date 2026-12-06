@@ -598,8 +598,7 @@ export function program<R>(input: {
                     })
             }
             touchWarm(input.sessionID, entry)
-            const footer = formatFooter(liveBindings, resetNotice)
-            if (footer.length > 0) input.onFooter?.(footer)
+            if (resetNotice !== undefined) input.onFooter?.(resetNotice)
             yield* evictIfNeeded(input.db, input.sessionID)
           }
 
