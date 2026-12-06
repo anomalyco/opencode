@@ -10803,6 +10803,20 @@
             },
             "required": false,
             "description": "Only send events of these types, plus the initial server.connected event. When omitted, all events are sent."
+          },
+          {
+            "name": "progress",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["full", "patch"]
+                }
+              ]
+            },
+            "required": false,
+            "description": "How session.tool.progress metadata is encoded: \"full\" (default) sends full snapshots; \"patch\" sends row-level toolCallsPatch deltas after the initial snapshot."
           }
         ],
         "security": [],

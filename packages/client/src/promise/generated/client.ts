@@ -2794,7 +2794,7 @@ export function make(options: ClientOptions) {
           {
             method: "GET",
             path: `/api/event`,
-            query: { types: input?.["types"] },
+            query: { types: input?.["types"], progress: input?.["progress"] },
             successStatus: 200,
             declaredStatuses: [400, 401],
             empty: false,

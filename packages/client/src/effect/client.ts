@@ -27,7 +27,7 @@ export const make = Effect.fn("OpenCode.make")(function* (options?: { readonly b
     ),
   )
   const context = yield* Effect.context()
-  const native = raw.event.subscribe()
+  const native = raw.event.subscribe({ progress: "patch" })
   // Async iterators throw a squashed cause; retain the native typed failures and defects intact.
   class EventFailure {
     constructor(readonly cause: Cause.Cause<Stream.Error<typeof native>>) {}

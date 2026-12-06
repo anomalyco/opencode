@@ -4884,6 +4884,7 @@ export type EventSubscribeInput = {
         | `${"rpc."}${string}`
       >
     | undefined
+  readonly progress?: "full" | "patch" | undefined
 }
 
 export type EventSubscribeOutput = V2Event
