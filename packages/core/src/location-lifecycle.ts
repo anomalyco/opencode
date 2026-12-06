@@ -1,6 +1,6 @@
 export * as LocationLifecycle from "./location-lifecycle.js"
 
-import { Context, Deferred, Effect, Layer, Schema, Scope, Stream } from "effect"
+import { Context, Deferred, Effect, Layer, Scope, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LocationEvent } from "@opencode/schema/location-event"
 import { Bus } from "./bus.js"
@@ -13,10 +13,64 @@ import { Rpc } from "./rpc.js"
 import { SessionEvent } from "./session/event.js"
 import { InteractionSettlement } from "./session/interaction-settlement.js"
 
-const isSessionEvent = Schema.is(SessionEvent.Durable)
 const durableSessionEventTypes: ReadonlySet<string> = new Set(
   SessionEvent.DurableDefinitions.map((definition) => definition.type),
 )
+const locationKey = (ref: Location.Ref) => `${ref.directory}\0${ref.workspaceID ?? ""}`
+
+interface DurableDispatcher {
+  readonly listeners: Map<string, Set<() => Effect.Effect<void>>>
+  unsubscribe: Bus.Unsubscribe | undefined
+}
+
+// One bus listener per Bus instance routes durable session events by canonical Location key in O(1),
+// avoiding L listener invocations and L canonicalizations when L Locations are loaded.
+const dispatchers = new WeakMap<Bus.Interface, DurableDispatcher>()
+
+function subscribeDurable(bus: Bus.Interface, id: string, handler: () => Effect.Effect<void>) {
+  return Effect.acquireRelease(
+    Effect.gen(function* () {
+      const existing = dispatchers.get(bus)
+      const dispatcher: DurableDispatcher = existing ?? { listeners: new Map(), unsubscribe: undefined }
+      if (!existing) dispatchers.set(bus, dispatcher)
+      while (!dispatcher.unsubscribe) {
+        const unsubscribe = yield* bus.listen((event) => {
+          if (!event.location || !event.durable || !durableSessionEventTypes.has(event.type)) return Effect.void
+          const handlers =
+            dispatcher.listeners.get(locationKey(event.location)) ??
+            dispatcher.listeners.get(locationKey(LocationServiceMap.canonical(event.location)))
+          if (!handlers || handlers.size === 0) return Effect.void
+          if (handlers.size === 1) {
+            const first = handlers.values().next()
+            return first.done ? Effect.void : first.value()
+          }
+          return Effect.forEach(Array.from(handlers), (run) => run(), { discard: true })
+        })
+        if (!dispatcher.unsubscribe) {
+          dispatcher.unsubscribe = unsubscribe
+          break
+        }
+        yield* unsubscribe
+      }
+      const bucket = dispatcher.listeners.get(id) ?? new Set()
+      bucket.add(handler)
+      dispatcher.listeners.set(id, bucket)
+      return dispatcher
+    }),
+    (dispatcher) =>
+      Effect.suspend(() => {
+        const bucket = dispatcher.listeners.get(id)
+        if (bucket) {
+          bucket.delete(handler)
+          if (bucket.size === 0) dispatcher.listeners.delete(id)
+        }
+        if (dispatcher.listeners.size > 0 || !dispatcher.unsubscribe) return Effect.void
+        const unsubscribe = dispatcher.unsubscribe
+        dispatcher.unsubscribe = undefined
+        return unsubscribe
+      }),
+  )
+}
 
 export class Service extends Context.Service<
   Service,
@@ -45,15 +99,9 @@ const layer = Layer.effect(
       Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
     )
     yield* project.activate(location.project.id)
-    const unsubscribe = yield* bus.listen((event) => {
-      if (!event.location || !durableSessionEventTypes.has(event.type)) return Effect.void
-      const ref = LocationServiceMap.canonical(event.location)
-      if (ref.directory !== self.directory || ref.workspaceID !== self.workspaceID) return Effect.void
-      if (!isSessionEvent(event)) return Effect.void
-      // Listeners run inside publish; keep the write and its Project event off that path.
-      return project.activate(location.project.id, { forkIn: scope })
-    })
-    yield* Effect.addFinalizer(() => unsubscribe)
+    // Listeners run inside publish; keep the write and its Project event off that path.
+    const activate = project.activate(location.project.id, { forkIn: scope })
+    yield* subscribeDurable(bus, locationKey(self), () => activate)
     // A Session that moves away must not leave its forms and permission requests behind in this
     // Location: the session-scoped routes resolve the new Location and cannot settle them. The Bus
     // routes session.moved to both the source and the destination, so the destination skips its
