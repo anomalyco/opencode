@@ -101,12 +101,18 @@ export type FileSearchControl = {
   register: (handle: FileSearchHandle | null) => void
 }
 
+export type FileLinePosition = (line: number) => { top: number; measured: boolean } | undefined
+
 export type TextFileProps<T = {}> = FileOptions<T, undefined> &
   SharedProps<T> & {
     mode: "text"
     file: FileContents
     annotations?: LineAnnotation<T>[]
     preloadedDiff?: PreloadMultiFileDiffResult<T, undefined>
+    /** Registers the line's offset in the file's scroll container, once the viewer has laid it out. */
+    registerLinePosition?: (position: FileLinePosition | undefined) => void
+    /** Reports newly mounted rows after the virtualizer scrolls. */
+    onLineLayout?: () => void
   }
 
 type DiffPreload<T> = PreloadMultiFileDiffResult<T, undefined> | PreloadFileDiffResult<T, undefined>
@@ -152,7 +158,7 @@ const sharedKeys = [
   "preloadedDiff",
 ] as const
 
-const textKeys = ["file", ...sharedKeys] as const
+const textKeys = ["file", "registerLinePosition", "onLineLayout", ...sharedKeys] as const
 
 const diffKeys = ["fileDiff", "before", "after", "virtualize", ...sharedKeys] as const
 
@@ -1006,10 +1012,17 @@ function TextViewer<T>(props: TextFileProps<T>) {
     applySelection,
   })
 
-  const options = createMemo(() => ({
+  const options = createMemo<FileOptions<T, undefined>>(() => ({
     ...createDefaultOptions<T>("unified"),
     ...others,
     ...viewer.lineCallbacks,
+    onPostRender: local.onLineLayout
+      ? (node, file, phase) => {
+          others.onPostRender?.(node, file, phase)
+
+          if (phase !== "unmount") local.onLineLayout?.()
+        }
+      : others.onPostRender,
   }))
 
   useSearchHandle({
@@ -1067,6 +1080,44 @@ function TextViewer<T>(props: TextFileProps<T>) {
     commentedLines: () => local.commentedLines ?? [],
     markCommented: markCommentedFileLines,
     onRendered: () => local.onRendered?.(),
+  })
+
+  onMount(() => {
+    const register = local.registerLinePosition
+
+    if (!register) return
+
+    register((line) => {
+      const scroller = scrollParent(viewer.wrapper)
+      const root = viewer.getRoot()
+
+      if (!scroller || !root?.querySelector("[data-line]")) return
+
+      const target = Math.min(line, lineCount())
+      const row = root.querySelector(`[data-line="${target}"]`)
+      const margin = 3 * codeMetrics.lineHeight
+
+      if (row)
+        return {
+          top: Math.max(0, scroller.scrollTop + row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - margin),
+          measured: true,
+        }
+
+      const instance = render.instance()
+      const virtualizer = virtuals.get()
+
+      if (!(instance instanceof VirtualizedFile) || !virtualizer) return
+
+      // Offscreen rows need a virtual seek before their actual offset can be measured and saved.
+      const position = instance.getLinePosition(target)
+
+      if (position)
+        return {
+          top: Math.max(0, virtualizer.getOffsetInScrollContainer(viewer.container) + position.top - margin),
+          measured: false,
+        }
+    })
+    onCleanup(() => register(undefined))
   })
 
   return (
