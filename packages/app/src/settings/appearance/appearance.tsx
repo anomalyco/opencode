@@ -7,6 +7,7 @@ import { ExternalLink } from "@/runtime/platform/external-link"
 import { SettingsList } from "@/settings/list"
 import { SettingsRow } from "@/settings/row"
 import { createAppearanceSettingsController, type AppearanceSettingsController } from "@/settings/general/controllers"
+import { FontPicker } from "./font-picker"
 import { ThemePicker } from "./theme-picker"
 import "@/settings/settings.css"
 
@@ -72,22 +73,15 @@ const FontSetting: Component<{
             />
           }
         >
-          <Select
-            data-action={config().action}
+          <FontPicker
+            action={config().action}
+            title={language.t(config().title)}
+            searchPlaceholder={language.t("settings.appearance.font.search")}
             options={props.fonts[config().font]().options}
             current={props.fonts[config().font]().current}
-            value={props.fonts[config().font]().key}
-            label={props.fonts[config().font]().label}
-            placement="bottom-end"
-            gutter={6}
-            appearance="base"
-            sameWidth
-            searchable
-            searchPlaceholder={language.t("settings.appearance.font.search")}
-            aria-label={language.t(config().title)}
-            onSelect={(option) =>
-              option && props.fonts[config().input](option.kind === "default" ? "" : option.name)
-            }
+            optionKey={props.fonts[config().font]().key}
+            optionLabel={props.fonts[config().font]().label}
+            onSelect={(option) => props.fonts[config().input](option.kind === "default" ? "" : option.name)}
           />
         </Show>
       </div>

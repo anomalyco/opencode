@@ -1467,6 +1467,8 @@ export const dict = {
   "settings.general.row.uiFont.description": "Customise the font used throughout the interface",
   "settings.appearance.font.default": "Default ({{font}})",
   "settings.appearance.font.search": "Search fonts",
+  "settings.appearance.font.clear": "Clear filter",
+  "settings.appearance.font.empty": "No fonts match",
   "settings.general.row.mobileTitlebarBottom.title": "Bottom navigation",
   "settings.general.row.mobileTitlebarBottom.description": "Place the title bar at the bottom of the screen on mobile",
   "settings.general.row.showCustomAgents.title": "Show agent",

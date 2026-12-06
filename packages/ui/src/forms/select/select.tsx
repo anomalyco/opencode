@@ -14,7 +14,6 @@ import {
   Show,
   createComputed,
   createMemo,
-  createSignal,
   on,
   onCleanup,
   splitProps,
@@ -84,9 +83,6 @@ export type SelectProps<T> = Omit<
   onHighlight?: (value: T | undefined) => void | (() => void)
   invalid?: boolean
   numeric?: boolean
-  /** Adds a filter field above the list so typing narrows the options. */
-  searchable?: boolean
-  searchPlaceholder?: string
   /** `inline` is the borderless settings trigger; `small`, `base` and `large` are 24px, 28px and 32px input fields. */
   appearance?: "inline" | "small" | "base" | "large"
   /** Background surface of an input field; invisible gains a fill on hover. */
@@ -112,8 +108,6 @@ export function Select<T>(props: SelectProps<T>) {
     "children",
     "invalid",
     "numeric",
-    "searchable",
-    "searchPlaceholder",
     "appearance",
     "surface",
     "disabled",
@@ -135,8 +129,6 @@ export function Select<T>(props: SelectProps<T>) {
   let scroller: HTMLDivElement | undefined
 
   let trigger: HTMLDivElement | undefined
-
-  const [search, setSearch] = createSignal("")
 
   const overlayFocus = createOverlayFocus()
 
@@ -174,28 +166,7 @@ export function Select<T>(props: SelectProps<T>) {
 
   onCleanup(() => dispatch({ type: "disposed" }))
 
-  const filtered = createMemo(() => {
-    const query = search().trim().toLowerCase()
-
-    if (!local.searchable || !query) return local.options
-
-    const matches = local.options.filter((option) => {
-      const text = local.label ? local.label(option) : local.value ? local.value(option) : String(option)
-
-      return text.toLowerCase().includes(query)
-    })
-
-    // Keep the selected option visible even when it does not match the query, so the trigger never blanks.
-    const current = local.current
-
-    if (current !== undefined && !matches.some((option) => keyFor(option) === keyFor(current))) {
-      return [current, ...matches]
-    }
-
-    return matches
-  })
-
-  const grouped = createMemo(() => groupOptions(filtered(), local.groupBy))
+  const grouped = createMemo(() => groupOptions(local.options, local.groupBy))
 
   return (
     <Root<T, { category: string; options: T[] }>
@@ -256,9 +227,6 @@ export function Select<T>(props: SelectProps<T>) {
         overlayFocus.openChanged(open)
 
         if (others.open === undefined) dispatch({ type: "open.changed", open })
-
-        if (!open) setSearch("")
-
         local.onOpenChange?.(open)
       }}
     >
@@ -303,22 +271,6 @@ export function Select<T>(props: SelectProps<T>) {
           data-slot="select-v2-content"
           onCloseAutoFocus={(event) => overlayFocus.restore(event, trigger)}
         >
-          <Show when={local.searchable}>
-            <div data-slot="select-v2-search">
-              <input
-                ref={(el) => {
-                  // Focus after the listbox mounts, so the filter field is ready to type in as soon as the menu opens.
-                  if (el) requestAnimationFrame(() => el.focus({ preventScroll: true }))
-                }}
-                type="text"
-                value={search()}
-                placeholder={local.searchPlaceholder}
-                spellcheck={false}
-                autocomplete="off"
-                onInput={(event) => setSearch(event.currentTarget.value)}
-              />
-            </div>
-          </Show>
           <MenuScroll viewportRef={(element) => (scroller = element)}>
             <Listbox data-slot="select-v2-listbox" scrollRef={() => scroller} />
           </MenuScroll>
