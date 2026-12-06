@@ -103,29 +103,159 @@ function rewriteInbox(row: InboxRow, file: (file: SessionStored.File) => Session
   return { ...row, payload: { ...payload, files: payload.files.map(file) } }
 }
 
-const load = Effect.fnUntraced(function* (db: DatabaseService, hashes: ReadonlySet<string>) {
-  const blobs = new Map<string, string>()
-  for (const batch of DatabaseBatch.batches([...hashes], 1)) {
+const MAX_BASE64_CACHE_BYTES = 64 * 1024 * 1024
+
+class Base64Lru {
+  private readonly entries = new Map<string, string>()
+  private bytes = 0
+
+  get(hash: string) {
+    const value = this.entries.get(hash)
+    if (value === undefined) return undefined
+    this.entries.delete(hash)
+    this.entries.set(hash, value)
+    return value
+  }
+
+  set(hash: string, value: string) {
+    this.delete(hash)
+    if (value.length > MAX_BASE64_CACHE_BYTES) return
+    while (this.bytes + value.length > MAX_BASE64_CACHE_BYTES) {
+      const oldest = this.entries.keys().next()
+      if (oldest.done) break
+      this.delete(oldest.value)
+    }
+    this.entries.set(hash, value)
+    this.bytes += value.length
+  }
+
+  delete(hash: string) {
+    const existing = this.entries.get(hash)
+    if (existing === undefined) return
+    this.entries.delete(hash)
+    this.bytes -= existing.length
+  }
+}
+
+const blobCaches = new WeakMap<object, Base64Lru>()
+
+function base64Cache(db: DatabaseService) {
+  const existing = blobCaches.get(db.session)
+  if (existing) return existing
+  const created = new Base64Lru()
+  blobCaches.set(db.session, created)
+  return created
+}
+
+/** Raw blob rows read inside a snapshot before base64 encoding runs outside the transaction. */
+export interface PendingMessageBlobs {
+  readonly cached: Map<string, string>
+  readonly raw: ReadonlyArray<{ readonly hash: string; readonly data: Uint8Array }>
+}
+
+const fetchBlobs = Effect.fnUntraced(function* (db: DatabaseService, hashes: ReadonlySet<string>) {
+  const cache = base64Cache(db)
+  const cachedHits = new Map<string, string>()
+  const missing: Array<string> = []
+  for (const hash of hashes) {
+    const hit = cache.get(hash)
+    if (hit !== undefined) {
+      cachedHits.set(hash, hit)
+      continue
+    }
+    missing.push(hash)
+  }
+
+  const cached = new Map<string, string>()
+  if (cachedHits.size > 0) {
+    // Primary-key covering check confirms cached hashes still exist in this database without reading payload pages.
+    for (const batch of DatabaseBatch.batches([...cachedHits.keys()], 1)) {
+      const present = yield* db
+        .select({ hash: BlobTable.hash })
+        .from(BlobTable)
+        .where(inArray(BlobTable.hash, batch))
+        .all()
+        .pipe(Effect.orDie)
+      const presentSet = new Set(present.map((row) => row.hash))
+      for (const hash of batch) {
+        if (presentSet.has(hash)) {
+          const hit = cachedHits.get(hash)
+          if (hit !== undefined) cached.set(hash, hit)
+          continue
+        }
+        cache.delete(hash)
+      }
+    }
+  }
+
+  const raw: Array<{ readonly hash: string; readonly data: Uint8Array }> = []
+  for (const batch of DatabaseBatch.batches(missing, 1)) {
     const found = yield* db
       .select({ hash: BlobTable.hash, data: BlobTable.data })
       .from(BlobTable)
       .where(inArray(BlobTable.hash, batch))
       .all()
       .pipe(Effect.orDie)
-    for (const blob of found) blobs.set(blob.hash, view(blob.data).toString("base64"))
+    for (const blob of found) raw.push(blob)
   }
-  return blobs
+
+  return { cached, raw } satisfies PendingMessageBlobs
 })
+
+function resolveBlobs(db: DatabaseService, pending: PendingMessageBlobs, cacheable = true): Blobs {
+  if (pending.raw.length === 0) return pending.cached
+  const cache = cacheable ? base64Cache(db) : undefined
+  for (const blob of pending.raw) {
+    const base64 = view(blob.data).toString("base64")
+    cache?.set(blob.hash, base64)
+    pending.cached.set(blob.hash, base64)
+  }
+  return pending.cached
+}
 
 const view = (data: Uint8Array) =>
   Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength)
 
-/** Restores inline media for the refs in `session_message` rows. Rows without refs are returned untouched. */
-export const hydrate = Effect.fnUntraced(function* (db: DatabaseService, rows: ReadonlyArray<MessageRow>) {
+/** Collects blob hashes referenced by a single message row. */
+export function rowHashes(row: MessageRow): ReadonlySet<string> {
+  const hashes = new Set<string>()
+  collect(row.data, hashes)
+  return hashes
+}
+
+/** Counts how many of the given blob hashes currently exist in `blob`. */
+export const countExisting = Effect.fnUntraced(function* (db: DatabaseService, hashes: ReadonlyArray<string>) {
+  if (hashes.length === 0) return 0
+  let total = 0
+  for (const batch of DatabaseBatch.batches(hashes, 1)) {
+    const row = yield* db
+      .select({ count: sql<number>`count(*)` })
+      .from(BlobTable)
+      .where(inArray(BlobTable.hash, batch))
+      .get()
+      .pipe(Effect.orDie)
+    total += row?.count ?? 0
+  }
+  return total
+})
+
+/** Reads raw uncached blobs and verifies cached blob existence for `session_message` rows. */
+export const fetchMessageBlobs = Effect.fnUntraced(function* (db: DatabaseService, rows: ReadonlyArray<MessageRow>) {
   const hashes = new Set<string>()
   for (const row of rows) collect(row.data, hashes)
-  if (hashes.size === 0) return rows
-  const blobs = yield* load(db, hashes)
+  if (hashes.size === 0) return undefined
+  return yield* fetchBlobs(db, hashes)
+})
+
+/** Base64-encodes pending blobs (populating the per-database LRU cache) and rewrites refs in `rows`. */
+export function applyMessageBlobs(
+  db: DatabaseService,
+  rows: ReadonlyArray<MessageRow>,
+  pending: PendingMessageBlobs | undefined,
+  cacheable = true,
+) {
+  if (!pending) return rows
+  const blobs = resolveBlobs(db, pending, cacheable)
   return rows.map((row) =>
     rewriteMessage(
       row,
@@ -133,6 +263,11 @@ export const hydrate = Effect.fnUntraced(function* (db: DatabaseService, rows: R
       (item) => inlineToolItem(item, blobs),
     ),
   )
+}
+
+/** Restores inline media for the refs in `session_message` rows. Rows without refs are returned untouched. */
+export const hydrate = Effect.fnUntraced(function* (db: DatabaseService, rows: ReadonlyArray<MessageRow>) {
+  return applyMessageBlobs(db, rows, yield* fetchMessageBlobs(db, rows))
 })
 
 /** Restores inline media for the refs in `session_inbox` rows. Rows without refs are returned untouched. */
@@ -140,7 +275,7 @@ export const hydrateInbox = Effect.fnUntraced(function* (db: DatabaseService, ro
   const hashes = new Set<string>()
   for (const row of rows) collect(row.payload, hashes)
   if (hashes.size === 0) return rows
-  const blobs = yield* load(db, hashes)
+  const blobs = resolveBlobs(db, yield* fetchBlobs(db, hashes))
   return rows.map((row) => rewriteInbox(row, (file) => inlineFile(file, blobs)))
 })
 
@@ -158,6 +293,7 @@ export interface Meta {
 export const keepRefs = Effect.fnUntraced(function* (db: DatabaseService, rows: ReadonlyArray<MessageRow>) {
   const hashes = new Set<string>()
   for (const row of rows) collect(row.data, hashes)
+  if (hashes.size === 0) return { rows, meta: new Map<string, Meta>() }
   const meta = yield* loadMeta(db, hashes)
   return { rows: rows.map((row) => rewriteMessage(row, keepFile(meta), keepToolItem(meta))), meta }
 })
@@ -166,6 +302,7 @@ export const keepRefs = Effect.fnUntraced(function* (db: DatabaseService, rows: 
 export const keepInboxRefs = Effect.fnUntraced(function* (db: DatabaseService, rows: ReadonlyArray<InboxRow>) {
   const hashes = new Set<string>()
   for (const row of rows) collect(row.payload, hashes)
+  if (hashes.size === 0) return { rows, meta: new Map<string, Meta>() }
   const meta = yield* loadMeta(db, hashes)
   return { rows: rows.map((row) => rewriteInbox(row, keepFile(meta))), meta }
 })
@@ -418,6 +555,7 @@ export const recordHashes = Effect.fnUntraced(function* (
   owner: Owner,
   hashes: ReadonlySet<string>,
 ) {
+  if (hashes.size === 0) return
   // A ref whose blob is already gone keeps nothing alive; reads render it as unavailable.
   const found: Array<{ hash: string }> = []
   for (const batch of DatabaseBatch.batches([...hashes], 1))
@@ -472,8 +610,10 @@ const release = Effect.fnUntraced(function* (db: DatabaseService, ...where: read
     .returning({ hash: BlobRefTable.hash })
     .all()
     .pipe(Effect.orDie)
-  for (const batch of DatabaseBatch.batches([...new Set(released.map((ref) => ref.hash))], 1))
-    yield* db
+  if (released.length === 0) return
+  const cache = blobCaches.get(db.session)
+  for (const batch of DatabaseBatch.batches([...new Set(released.map((ref) => ref.hash))], 1)) {
+    const deleted = yield* db
       .delete(BlobTable)
       .where(
         and(
@@ -486,8 +626,11 @@ const release = Effect.fnUntraced(function* (db: DatabaseService, ...where: read
           ),
         ),
       )
-      .run()
+      .returning({ hash: BlobTable.hash })
+      .all()
       .pipe(Effect.orDie)
+    if (cache) for (const row of deleted) cache.delete(row.hash)
+  }
 })
 
 /** Releases the blobs a removed message or cancelled inbox row referenced. */
