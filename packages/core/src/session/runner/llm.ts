@@ -342,13 +342,12 @@ const layer = Layer.effect(
                 retry: proposed,
               }),
             recoverContinuation,
-            recoverOverflow: Effect.suspend(() =>
+            recoverOverflow: (reason) =>
               recoverOverflow
                 ? compaction
-                    .compact({ reason: "overflow", context: loaded, estimate })
+                    .compact({ reason, context: loaded, estimate })
                     .pipe(Effect.map((result) => result.status === "completed"))
                 : Effect.succeed(false),
-            ),
             recoverSignature: Effect.sync(() => {
               if (!recoverSignature) return false
               signatures.reject(loaded.model)
