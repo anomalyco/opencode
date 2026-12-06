@@ -3,7 +3,6 @@ export * as SessionModelRequest from "./model-request.js"
 import {
   ai,
   AssistantMessage,
-  type ContentPart,
   GenerationOptions,
   type GenerationOptionsFields,
   LanguageModel,
@@ -184,23 +183,27 @@ const mediaBytes = (media: Media.Asset) => {
   return 0
 }
 
-const hasMedia = (messages: LLMRequest["messages"]) =>
-  messages.some((message) =>
-    message.content.some(
-      (part) =>
-        part.type === "media" ||
-        (part.type === "tool-result" &&
-          part.result.type === "content" &&
-          part.result.value.some((item) => item.type === "file")),
-    ),
-  )
+const mapChanged = <T>(items: ReadonlyArray<T>, map: (item: T) => T): ReadonlyArray<T> => {
+  let out: Array<T> | undefined
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!
+    const next = map(item)
+    if (out) {
+      out.push(next)
+      continue
+    }
+    if (next === item) continue
+    out = items.slice(0, i)
+    out.push(next)
+  }
+  return out ?? items
+}
 
 /** Replaces media with the returned text; messages without replacements are returned unchanged. */
 const replaceMedia = (
   messages: LLMRequest["messages"],
   replace: (media: { mime: string; name: string | undefined; bytes: () => number }) => string | undefined,
 ) => {
-  if (!hasMedia(messages)) return messages
   const media = (part: MediaPart) => {
     const text = replace({ mime: part.media.mediaType, name: part.filename, bytes: () => mediaBytes(part.media) })
     return text === undefined ? part : TextPart.make(text)
@@ -208,38 +211,35 @@ const replaceMedia = (
   const toolResult = (part: ToolResultPart) => {
     if (part.result.type !== "content") return part
     const result = part.result
-    const value = result.value.map((item): Content => {
+    const value = mapChanged(result.value, (item): Content => {
       if (item.type !== "file") return item
       const text = replace({ mime: item.mime, name: item.name, bytes: () => item.uri.length })
       return text === undefined ? item : { type: "text", text }
     })
-    return value.every((item, index) => item === result.value[index]) ? part : { ...part, result: { ...result, value } }
+    return value === result.value ? part : { ...part, result: { ...result, value } }
   }
-  return messages.map((message) => {
+  return mapChanged(messages, (message) => {
     switch (message.role) {
       case "system":
         return message
       case "user": {
-        const content = message.content.map((part) => (part.type === "media" ? media(part) : part))
-        return sameParts(content, message.content) ? message : new UserMessage({ ...message, content })
+        const content = mapChanged(message.content, (part) => (part.type === "media" ? media(part) : part))
+        return content === message.content ? message : new UserMessage({ ...message, content })
       }
       case "assistant": {
-        const content = message.content.map((part) => {
+        const content = mapChanged(message.content, (part) => {
           if (part.type === "media") return media(part)
           return part.type === "tool-result" ? toolResult(part) : part
         })
-        return sameParts(content, message.content) ? message : new AssistantMessage({ ...message, content })
+        return content === message.content ? message : new AssistantMessage({ ...message, content })
       }
       case "tool": {
-        const content = message.content.map(toolResult)
-        return sameParts(content, message.content) ? message : new ToolMessage({ ...message, content })
+        const content = mapChanged(message.content, toolResult)
+        return content === message.content ? message : new ToolMessage({ ...message, content })
       }
     }
   })
 }
-
-const sameParts = (next: ReadonlyArray<ContentPart>, previous: ReadonlyArray<ContentPart>) =>
-  next.every((part, index) => part === previous[index])
 
 export const unsupportedParts = (
   messages: LLMRequest["messages"],
@@ -250,9 +250,37 @@ export const unsupportedParts = (
 
 /** Keeps the newest images, audio and video within their budgets and replaces older ones with a note to read them again. */
 export const boundMedia = (messages: LLMRequest["messages"]) => {
-  if (!hasMedia(messages)) return messages
+  const imageSizes: Array<number> = []
+  const avSizes: Array<number> = []
+  const push = (mime: string, size: number) => {
+    if (isImage(mime)) {
+      imageSizes.push(size)
+      return
+    }
+    if (isAudioVideo(mime)) avSizes.push(size)
+  }
+  for (const message of messages) {
+    for (const part of message.content) {
+      if (part.type === "media") {
+        push(part.media.mediaType, mediaBytes(part.media))
+        continue
+      }
+      if (part.type !== "tool-result" || part.result.type !== "content") continue
+      for (const item of part.result.value) {
+        if (item.type === "file") push(item.mime, item.uri.length)
+      }
+    }
+  }
   return bound(
-    bound(messages, isImage, { bytes: IMAGE_BYTES_TRIGGER }, { bytes: IMAGE_BYTES_TARGET }, () => IMAGE_REMOVED),
+    bound(
+      messages,
+      imageSizes,
+      isImage,
+      { bytes: IMAGE_BYTES_TRIGGER },
+      { bytes: IMAGE_BYTES_TARGET },
+      () => IMAGE_REMOVED,
+    ),
+    avSizes,
     isAudioVideo,
     AUDIO_VIDEO_TRIGGER,
     AUDIO_VIDEO_TARGET,
@@ -268,27 +296,20 @@ type Budget = { readonly bytes: number; readonly count?: number }
 
 const bound = (
   messages: LLMRequest["messages"],
+  sizes: ReadonlyArray<number>,
   matches: (mime: string) => boolean,
   trigger: Budget,
   target: Budget,
   removed: (media: { mime: string; name: string | undefined }) => string,
 ) => {
-  const sizes = messages.flatMap((message) =>
-    message.content.flatMap((part) => {
-      if (part.type === "media") return matches(part.media.mediaType) ? [mediaBytes(part.media)] : []
-      if (part.type !== "tool-result" || part.result.type !== "content") return []
-      return part.result.value.flatMap((item: Content) =>
-        item.type === "file" && matches(item.mime) ? [item.uri.length] : [],
-      )
-    }),
-  )
+  if (sizes.length === 0) return messages
   // Replay the media in order, dropping the oldest down to the target whenever the kept payload passes the trigger.
   // A new item then moves the cut only every (trigger - target) instead of on every request, so the replaced prefix,
   // and with it the provider's prompt cache, stays the same between cuts.
   let cut = 0
   let kept = 0
-  for (const [index, size] of sizes.entries()) {
-    kept += size
+  for (let index = 0; index < sizes.length; index++) {
+    kept += sizes[index]!
     if (kept <= trigger.bytes && index + 1 - cut <= (trigger.count ?? Infinity)) continue
     while (kept > target.bytes || index + 1 - cut > (target.count ?? Infinity)) kept -= sizes[cut++]!
   }
@@ -329,24 +350,17 @@ export const layer = Layer.effect(
         definitions: [],
         execute: () => new Tool.Error({ message: "Tools are not available for this request" }),
       }
-      // Hooks see messages in hook shape and deep-copied tool schemas; with none to run, skip both.
-      const converted = yield* hooks.has("session", kind === "primary" ? "context" : kind, model.ref.providerID)
       // Remember which tool each definition object came from. Hooks rename a tool by moving
       // its definition to a new key, so after the hook we find the tool by object identity.
       // Definitions are shared across steps and sessions, and hooks may edit schemas in place,
-      // so each hook gets a deep copy when a hook is registered.
+      // so each hook gets a deep copy.
       const given = new Map(
         tools.definitions.map(
-          (t) =>
-            [
-              {
-                description: t.description,
-                input: converted ? JSON.parse(JSON.stringify(t.inputSchema)) : t.inputSchema,
-              },
-              t,
-            ] as const,
+          (t) => [{ description: t.description, input: JSON.parse(JSON.stringify(t.inputSchema)) }, t] as const,
         ),
       )
+      // Hooks see messages in hook shape; with none to run, the history isn't converted at all.
+      const converted = yield* hooks.has("session", kind === "primary" ? "context" : kind, model.ref.providerID)
       // Hooks see the default output limit and may change or remove it. Titles and generate keep the provider default,
       // because their reasoning is hard to budget.
       const shaped = yield* shape(
@@ -465,47 +479,31 @@ export const layer = Layer.effect(
         : undefined
       // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides
       // which transport actually carries the request, so both hook families are always offered.
-      const wsInterceptor: SessionModelTransport.Interceptor | undefined =
-        input.webSocket === "session" && model.transport === "websocket"
-          ? {
-              ...((yield* hooks.has("session", "experimental.ws.handshake", model.ref.providerID))
-                ? {
-                    handshake: (connect) =>
-                      hooks
-                        .trigger("session", "experimental.ws.handshake", {
-                          ...scope,
-                          url: connect.url,
-                          headers: connect.headers,
-                        })
-                        .pipe(Effect.map((event) => ({ url: event.url, headers: event.headers }))),
-                  }
-                : {}),
-              ...((yield* hooks.has("session", "experimental.ws.send", model.ref.providerID))
-                ? {
-                    send: (frame) =>
-                      hooks
-                        .trigger("session", "experimental.ws.send", { ...scope, frame })
-                        .pipe(Effect.map((event) => event.frame)),
-                  }
-                : {}),
-              ...((yield* hooks.has("session", "experimental.ws.receive", model.ref.providerID))
-                ? {
-                    receive: (frame) =>
-                      hooks
-                        .trigger("session", "experimental.ws.receive", { ...scope, frame })
-                        .pipe(Effect.map((event) => event.frame)),
-                  }
-                : {}),
-            }
-          : undefined
       const webSocket =
-        wsInterceptor === undefined
-          ? undefined
-          : transport.bind(
+        input.webSocket === "session" && model.transport === "websocket"
+          ? transport.bind(
               session.id,
-              wsInterceptor.handshake || wsInterceptor.send || wsInterceptor.receive ? wsInterceptor : undefined,
+              {
+                handshake: (connect) =>
+                  hooks
+                    .trigger("session", "experimental.ws.handshake", {
+                      ...scope,
+                      url: connect.url,
+                      headers: connect.headers,
+                    })
+                    .pipe(Effect.map((event) => ({ url: event.url, headers: event.headers }))),
+                send: (frame) =>
+                  hooks
+                    .trigger("session", "experimental.ws.send", { ...scope, frame })
+                    .pipe(Effect.map((event) => event.frame)),
+                receive: (frame) =>
+                  hooks
+                    .trigger("session", "experimental.ws.receive", { ...scope, frame })
+                    .pipe(Effect.map((event) => event.frame)),
+              },
               model.chunkTimeout,
             )
+          : undefined
 
       return {
         event: shaped,

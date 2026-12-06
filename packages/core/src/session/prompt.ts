@@ -39,24 +39,18 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
   const fs = yield* FSUtil.Service
   yield* Plugin.awaitActivation
   const hooks = yield* PluginHooks.Service
-  const event = (yield* hooks.has("session", "prompt"))
-    ? yield* hooks.trigger("session", "prompt", {
-        sessionID: request.session.id,
-        messageID: request.messageID,
-        prompt: structuredClone({
-          text: request.input.text,
-          files: request.input.files,
-          agents: request.input.agents,
-          skills: request.input.skills,
-        }) as PluginHooks.Domains["session"]["prompt"]["prompt"],
-        metadata: structuredClone(request.input.metadata),
-        delivery: request.input.delivery ?? "steer",
-      })
-    : {
-        prompt: request.input,
-        metadata: request.input.metadata,
-        delivery: request.input.delivery ?? ("steer" as const),
-      }
+  const event = yield* hooks.trigger("session", "prompt", {
+    sessionID: request.session.id,
+    messageID: request.messageID,
+    prompt: structuredClone({
+      text: request.input.text,
+      files: request.input.files?.slice(),
+      agents: request.input.agents?.slice(),
+      skills: request.input.skills?.slice(),
+    }),
+    metadata: structuredClone(request.input.metadata),
+    delivery: request.input.delivery ?? "steer",
+  })
   const input = event.prompt
   const files = input.files ? yield* Effect.forEach(input.files, materializeAttachment, { concurrency: 8 }) : undefined
   const requested = input.skills
