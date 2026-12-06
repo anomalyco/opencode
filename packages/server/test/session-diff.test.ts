@@ -30,6 +30,7 @@ it.live("serves turn diffs by user message with range validation", () =>
           isActive: () => Effect.succeed(false),
           resume: () => Effect.void,
           wakeIfIdle: () => Effect.succeed(false),
+          serialized: (_sessionID, effect) => effect,
           wake: (sessionID) =>
             Effect.gen(function* () {
               yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: ids.user })

@@ -77,6 +77,7 @@ const execution = Layer.succeed(
         wakeCalls.push(sessionID)
       }),
     awaitIdle: () => Effect.void,
+    serialized: (_sessionID, effect) => effect,
   }),
 )
 const mediaDirectory = "/media"

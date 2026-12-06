@@ -110,6 +110,7 @@ const executionNode = makeGlobalNode({
         wake: () => Effect.void,
         interrupt: () => Effect.succeed(false),
         awaitIdle: (sessionID) => complete(sessionID).pipe(Effect.exit, Effect.asVoid),
+        serialized: (_sessionID, effect) => effect,
       })
     }),
   ),
@@ -1015,6 +1016,7 @@ describe("SubagentJob cancellation", () => {
             return true
           }),
         awaitIdle: () => Effect.void,
+        serialized: (_sessionID, effect) => effect,
       })
       const jobs = yield* Job.make.pipe(Scope.provide(scope), Effect.provideService(Database.Service, database))
       const context = yield* Layer.buildWithScope(

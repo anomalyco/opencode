@@ -149,6 +149,7 @@ const executionNode = makeGlobalNode({
         isActive: () => Effect.succeed(false),
         resume: complete,
         wakeIfIdle: () => Effect.succeed(false),
+        serialized: (_sessionID, effect) => effect,
         wake: () => Effect.void,
         interrupt: () => Effect.succeed(false),
         awaitIdle: (id) => complete(id).pipe(Effect.exit, Effect.asVoid),
