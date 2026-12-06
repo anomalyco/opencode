@@ -330,6 +330,17 @@ test("adding a new server sets its own inbox cutoff so its older sessions do not
   await expect(rows.filter({ hasText: "Old remote settled session" })).toHaveCount(1)
 })
 
+test("a session route for an unknown server can return to Home", async ({ page }) => {
+  const server = "wsl:Ubuntu"
+  await setup(page, { tabs: [{ server, session: sessionB.id }] })
+  await page.goto(sessionHref(sessionB.id, server))
+
+  await expect(page.getByText("Can't reach this server", { exact: true })).toBeVisible()
+  await expect(page.getByText(/wsl:Ubuntu isn't responding/)).toBeVisible()
+  await page.getByRole("main").getByRole("button", { name: "Home", exact: true }).click()
+  await expectPath(page, "/")
+})
+
 test("an open session stays visible while its server stops answering", async ({ page }) => {
   const late = session({ id: "ses_server_a_late", directory: directoryA, title: "Late session" })
   await setup(page, { tabs: [sessionA.id, late.id], a: { sessions: [sessionA] } })
