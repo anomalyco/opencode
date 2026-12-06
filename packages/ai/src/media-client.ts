@@ -49,9 +49,10 @@ export const operations = <Req extends ModelRequest, Event, Response>(
   execute: MediaRoute.Execute,
   input: Input<Event, Response>,
 ): Interface<Req, Event, Response> => {
-  const routeFor = (model: Req["model"]) => routeOf<Req, Event, Response>(model, input.collect)
+  const routeFor = (model: Req["model"], apiKey?: Req["apiKey"]) =>
+    routeOf<Req, Event, Response>(model, input.collect, apiKey)
   const start = (request: Req) => {
-    const route = routeFor(request.model)
+    const route = routeFor(request.model, request.apiKey)
     if (route.kind !== "queued") return Effect.fail(notQueued(input.modality, route, "start"))
     return route.start(request, execute)
   }
@@ -63,12 +64,12 @@ export const operations = <Req extends ModelRequest, Event, Response>(
   }
   return {
     generate: (request, options) => {
-      const route = routeFor(request.model)
+      const route = routeFor(request.model, request.apiKey)
       if (route.kind !== "queued") return route.generate(request, execute)
       return start(request).pipe(Effect.flatMap((started) => wait(started, options)))
     },
     stream: (request, options) => {
-      const route = routeFor(request.model)
+      const route = routeFor(request.model, request.apiKey)
       if (route.kind === "stream") return route.stream(request, execute)
       if (route.kind === "queued")
         return Stream.unwrap(

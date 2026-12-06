@@ -1,3 +1,4 @@
+import { resolve } from "../../src/route/credential.js"
 import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
@@ -137,7 +138,7 @@ it.effect("Meta resolves environment credentials and accepts explicit auth overr
         },
       ]) {
         const model = scenario.model()
-        const headers = yield* internal(model.api).auth.apply({
+        const headers = yield* resolve(internal(model.api).auth, model.auth).apply({
           request: ai.request({ model, prompt: "Hello" }),
           method: "POST",
           url: "https://api.meta.ai/v1/responses",

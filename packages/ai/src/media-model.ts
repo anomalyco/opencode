@@ -3,11 +3,12 @@ import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "./api.js"
 import type { Model } from "./model.js"
-import { Auth } from "./route/auth.js"
+import { resolve } from "./route/credential.js"
 import { Endpoint } from "./route/endpoint.js"
 import { MediaProtocol } from "./route/media-protocol.js"
 import { MediaRoute } from "./route/media.js"
 import { AIError, InvalidRequestError, type RequestHttpOptions } from "./schema/index.js"
+import { Secret } from "./secret.js"
 
 /**
  * The route a media model runs on: its API's protocol at the API's path and host, with its auth. The API's name and the
@@ -16,11 +17,12 @@ import { AIError, InvalidRequestError, type RequestHttpOptions } from "./schema/
 export const routeOf = <Request extends MediaRoute.MediaRequest, Event, Response>(
   model: Model<Api.MediaKind>,
   collect: (events: ReadonlyArray<Event>) => Effect.Effect<Response, AIError>,
+  apiKey?: MediaRoute.MediaRequest["apiKey"],
 ): MediaRoute.AnyRoute<Request, Event, Response> => {
   const api = internal(model.api)
   const composition = {
     endpoint: Endpoint.path(api.path, { baseURL: Api.baseURL(api.baseURL, model.id) }),
-    auth: Auth.fromAuthentication(api.auth),
+    auth: resolve(api.auth, model.auth, apiKey),
     headers: api.headers,
     query: api.query,
   }
@@ -38,7 +40,7 @@ export const routeOf = <Request extends MediaRoute.MediaRequest, Event, Response
  * with its auth. The HTTP plumbing (URL, query, auth, headers, `http` overlays, surrogate sanitizing) is the media one.
  */
 export const jsonRouteOf = <Request extends MediaRoute.MediaRequest, Response>(
-  model: MediaRoute.MediaRequest["model"],
+  request: Pick<MediaRoute.MediaRequest, "apiKey"> & { readonly model: Model<"decision" | "embedding"> },
   api: Api.Connection & {
     readonly name: string
     readonly path: Endpoint.EndpointPart<MediaProtocol.Body, Request>
@@ -54,8 +56,9 @@ export const jsonRouteOf = <Request extends MediaRoute.MediaRequest, Response>(
       }
     }
   },
-) =>
-  MediaRoute.inline({
+) => {
+  const model = request.model
+  return MediaRoute.inline({
     protocol: MediaProtocol.inline<Request, Response>(
       MediaProtocol.identity({ id: api.name, name: api.protocol.name, provider: model.provider }),
       {
@@ -72,9 +75,10 @@ export const jsonRouteOf = <Request extends MediaRoute.MediaRequest, Response>(
       },
     ),
     endpoint: Endpoint.path(api.path, { baseURL: Api.baseURL(api.baseURL, model.id), query: api.query }),
-    auth: Auth.fromAuthentication(api.auth),
+    auth: resolve(api.auth, model.auth, request.apiKey),
     headers: api.headers,
   })
+}
 
 /** Lift a synchronous Schema-class constructor into a typed `InvalidRequest` failure. */
 export const tryRequest = <A>(make: () => A): Effect.Effect<A, AIError> =>
@@ -94,10 +98,17 @@ export const tryRequest = <A>(make: () => A): Effect.Effect<A, AIError> =>
 // `http` can carry `fetch`, so it passes through unchecked.
 const RequestHttp = Schema.declare((_: unknown): _ is RequestHttpOptions => true)
 
+// A secret is kept as the instance it is, so its value stays hidden.
+const RequestApiKey = Schema.declare(
+  (value: unknown): value is string | Secret => typeof value === "string" || value instanceof Secret,
+)
+
 /** Parse a normalized request on its schema's type side; models and assets are checked as instances and kept as is. */
 export const requestParser = <Fields extends Schema.Struct.Fields>(schema: Schema.Struct<Fields>) => {
   const parse = Schema.decodeUnknownSync(
-    Schema.toType(Schema.Struct({ ...schema.fields, http: Schema.optional(RequestHttp) })),
+    Schema.toType(
+      Schema.Struct({ ...schema.fields, http: Schema.optional(RequestHttp), apiKey: Schema.optional(RequestApiKey) }),
+    ),
   )
   return (normalize: () => unknown) => tryRequest(() => parse(normalize()))
 }

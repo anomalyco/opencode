@@ -25,7 +25,7 @@ export interface Interface {
 
 export const make = (execute: Execute): Interface => ({
   generate: Effect.fnUntraced(function* (request) {
-    const route = jsonRouteOf<DecisionRequest, DecisionResponse>(request.model, internal(request.model.api))
+    const route = jsonRouteOf<DecisionRequest, DecisionResponse>(request, internal(request.model.api))
     const input = internal(request.model.api).protocol.inlineMedia
       ? yield* Effect.forEach(request.input, (part) =>
           materialize(

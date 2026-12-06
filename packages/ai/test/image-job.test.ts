@@ -5,6 +5,7 @@ import { Api } from "../src/api.js"
 import { AI, ai, ImageResponse, Media, ModelID, ProviderID, type ImageModel, type ImageRequest } from "../src/effect.js"
 import { Google } from "../src/providers/google.js"
 import { Auth } from "../src/route/auth.js"
+import { custom } from "../src/auth-source.js"
 import { MediaProtocol } from "../src/route/media-protocol.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, settle, type Call } from "./lib/http.js"
@@ -69,9 +70,9 @@ const queued = (cancel = true): ImageModel => ({
   kind: "image",
   id: ModelID.make("queued-image"),
   provider: ProviderID.make("test"),
+  auth: custom(Auth.bearer("test")),
   api: Api.http({ name: "test-queued-image", kind: "image", protocol: protocol(cancel), path: "/jobs" }).with({
     baseURL: "https://queued.test",
-    auth: Auth.bearer("test"),
   }),
 })
 

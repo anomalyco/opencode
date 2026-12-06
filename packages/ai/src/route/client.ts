@@ -1,7 +1,7 @@
 import { internal } from "../api-internal.js"
 import { Cause, Effect, Option, Schema, Stream } from "effect"
 import { Api } from "../api.js"
-import { Auth } from "./auth.js"
+import { resolve } from "./credential.js"
 import { Endpoint } from "./endpoint.js"
 import { RequestExecutor } from "./executor.js"
 import type { HttpMiddleware, TransportRuntime, WebSocketChannelExecutor } from "./transport/index.js"
@@ -241,7 +241,7 @@ export const prepareTransport = <Body>(
     body,
     request,
     endpoint: endpoint(api),
-    auth: Auth.fromAuthentication(api.auth),
+    auth: resolve(api.auth, request.model.auth, request.apiKey),
     encodeBody: ProviderShared.encodeJson,
     middleware: RequestExecutor.withFetch(request.http?.fetch, options?.http),
     webSocket: options?.webSocket,

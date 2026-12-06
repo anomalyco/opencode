@@ -42,6 +42,7 @@ const image: ImageModel<OpenAIImageOptions> = {
   id: ModelID.make("gpt-image-1"),
   provider: ProviderID.make("p"),
   api: OpenAIImagesApi,
+  auth: { type: "none" },
 }
 // @ts-expect-error a model's kind is its API's
 const misfiled: ImageModel = { ...image, kind: "video" }
