@@ -1,3 +1,4 @@
+import { resolve } from "../../src/route/credential.js"
 import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
@@ -50,7 +51,7 @@ it.effect("ZAI owns standard and Coding Plan endpoints and bearer credentials", 
       expect(compiled.body.reasoning_effort).toBeUndefined()
       expect(compiled.body.reasoning).toBeUndefined()
       expect(compiled.body.output_config).toBeUndefined()
-      const headers = yield* internal(item.model.api).auth.apply({
+      const headers = yield* resolve(internal(item.model.api).auth, item.model.auth).apply({
         request,
         method: "POST",
         url,

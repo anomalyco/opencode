@@ -197,7 +197,9 @@ export type {
 export { Media } from "./media.js"
 export type { Model } from "./model.js"
 export type { CompactionCapability } from "./api.js"
-export type { Reason as GenerationReason, Status as GenerationStatus } from "./generation.js"
+export type { AuthSource } from "./auth-source.js"
+export { Secret } from "./secret.js"
+export type { JobOptions, Reason as GenerationReason, Status as GenerationStatus } from "./generation.js"
 export type {
   ExecutableTool,
   Tool,

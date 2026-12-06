@@ -1,4 +1,5 @@
 import { internal } from "../../api-internal.js"
+import { resolve } from "../../route/credential.js"
 import { Effect, Schema } from "effect"
 import {
   AIError,
@@ -12,7 +13,6 @@ import {
   mergeJsonRecords,
 } from "../../schema/index.js"
 import { endpoint, type CompactOperation } from "../../route/client.js"
-import { Auth } from "../../route/auth.js"
 import { stripEffortUpdates } from "../../effort-updates.js"
 import { foldToolUpdates } from "../../tool-updates.js"
 import { Endpoint } from "../../route/endpoint.js"
@@ -125,7 +125,7 @@ export const make = (
       },
       body,
       endpoint: Endpoint.path(url.toString()),
-      auth: Auth.fromAuthentication(api.auth),
+      auth: resolve(api.auth, request.model.auth, request.apiKey),
       encodeBody: Schema.encodeSync(Schema.fromJsonString(Body)),
     })
     const post = yield* ProviderShared.jsonPostEffect({

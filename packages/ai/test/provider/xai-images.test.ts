@@ -5,6 +5,7 @@ import { AI, ai, ModelID, ProviderID } from "../../src/effect.js"
 import { XAIImages } from "../../src/protocols/xai-images.js"
 import { XAI } from "../../src/providers/xai.js"
 import { Auth } from "../../src/route/auth.js"
+import { custom } from "../../src/auth-source.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 
@@ -84,12 +85,12 @@ describe("xAI Images", () => {
           kind: "image",
           id: ModelID.make("grok-imagine-image"),
           provider: ProviderID.make("xai"),
-          api: XAIImages.api.with({
-            baseURL: "https://api.xai.test/v1",
-            auth: Auth.custom((input) =>
+          api: XAIImages.api.with({ baseURL: "https://api.xai.test/v1" }),
+          auth: custom(
+            Auth.custom((input) =>
               Effect.succeed(Headers.set(input.headers, "x-custom-auth", new URL(input.url).hostname)),
             ),
-          }),
+          ),
         },
         prompt: "A robot tending a rooftop garden",
       })

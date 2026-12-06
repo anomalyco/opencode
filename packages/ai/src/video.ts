@@ -1,5 +1,5 @@
 import { Effect, Schema, Stream } from "effect"
-import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./generation.js"
+import { ProgressEvent, type AwaitOptions, type Job, type JobOptions, type Status } from "./generation.js"
 import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
@@ -150,16 +150,22 @@ export function start(input: VideoRequestInput) {
 }
 
 /** One status read for a job ID. */
-export const status = (model: VideoModel, id: string): Effect.Effect<VideoStatus, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.video.status(model, id))
+export const status = (
+  model: VideoModel,
+  id: string,
+  options?: JobOptions,
+): Effect.Effect<VideoStatus, AIError, AI.Service> => AI.Service.use((ai) => ai.video.status(model, id, options))
 
-/** The finished videos; fails while the job is still running, or with the provider's reason when it failed. */
-export const result = (model: VideoModel, id: string): Effect.Effect<VideoResponse, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.video.result(model, id))
+/** The finished result; fails while the job is still running, or with the provider's reason when it failed. */
+export const result = (
+  model: VideoModel,
+  id: string,
+  options?: JobOptions,
+): Effect.Effect<VideoResponse, AIError, AI.Service> => AI.Service.use((ai) => ai.video.result(model, id, options))
 
 /** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
-export const cancel = (model: VideoModel, id: string): Effect.Effect<void, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.video.cancel(model, id))
+export const cancel = (model: VideoModel, id: string, options?: JobOptions): Effect.Effect<void, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.video.cancel(model, id, options))
 
 export const Video = {
   request,

@@ -1,5 +1,5 @@
 import { Effect, Schema, Stream } from "effect"
-import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./generation.js"
+import { ProgressEvent, type AwaitOptions, type Job, type JobOptions, type Status } from "./generation.js"
 import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
@@ -13,11 +13,17 @@ import { AI } from "./ai.js"
 export type TranscriptionOptions = NativeOptions
 
 /** A model on a transcription API: the plain `Model` record of kind `transcription`. */
-export type TranscriptionModel<Options extends TranscriptionOptions = TranscriptionOptions> = Model<"transcription", Options>
+export type TranscriptionModel<Options extends TranscriptionOptions = TranscriptionOptions> = Model<
+  "transcription",
+  Options
+>
 
-export const TranscriptionModelSchema = Schema.declare((value): value is TranscriptionModel => isModel(value, "transcription"), {
-  expected: "Transcription.Model",
-})
+export const TranscriptionModelSchema = Schema.declare(
+  (value): value is TranscriptionModel => isModel(value, "transcription"),
+  {
+    expected: "Transcription.Model",
+  },
+)
 
 // ---------------------------------------------------------------------------
 // Request
@@ -124,7 +130,9 @@ export const TranscriptionEvent = Schema.Union([
 export type TranscriptionEvent = Schema.Schema.Type<typeof TranscriptionEvent>
 
 /** Folds a finished transcription stream into its response. */
-export const collectTranscriptionResponse = (events: ReadonlyArray<TranscriptionEvent>): Effect.Effect<TranscriptionResponse> => {
+export const collectTranscriptionResponse = (
+  events: ReadonlyArray<TranscriptionEvent>,
+): Effect.Effect<TranscriptionResponse> => {
   const finish = events.find((event) => event.type === "finish")
   // Every transcription protocol's `finish` emits the terminal event or fails, so a completed stream always has one.
   if (finish === undefined) return Effect.die(new Error("The transcription stream completed without a finish event"))
@@ -182,18 +190,24 @@ export function start(input: TranscriptionRequestInput) {
 export const status = (
   model: TranscriptionModel,
   id: string,
-): Effect.Effect<TranscriptionStatus, AIError, AI.Service> => AI.Service.use((ai) => ai.transcription.status(model, id))
+  options?: JobOptions,
+): Effect.Effect<TranscriptionStatus, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.transcription.status(model, id, options))
 
-/** The finished transcript; fails while the job is still running, or with the provider's reason when it failed. */
+/** The finished result; fails while the job is still running, or with the provider's reason when it failed. */
 export const result = (
   model: TranscriptionModel,
   id: string,
+  options?: JobOptions,
 ): Effect.Effect<TranscriptionResponse, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.transcription.result(model, id))
+  AI.Service.use((ai) => ai.transcription.result(model, id, options))
 
 /** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
-export const cancel = (model: TranscriptionModel, id: string): Effect.Effect<void, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.transcription.cancel(model, id))
+export const cancel = (
+  model: TranscriptionModel,
+  id: string,
+  options?: JobOptions,
+): Effect.Effect<void, AIError, AI.Service> => AI.Service.use((ai) => ai.transcription.cancel(model, id, options))
 
 export const Transcription = {
   request,

@@ -69,6 +69,12 @@ const program = Effect.gen(function* () {
 await Effect.runPromise(program.pipe(Effect.provide(AI.fetchLayer)))
 ```
 
+Credentials belong to the provider: `openai({ apiKey })` makes one credential that every model from that provider
+shares as `model.auth`, and the model's API decides how it is sent (header and prefix). Without `apiKey`, the
+provider's environment variables (`OPENAI_API_KEY`) are read when each request is sent; `apiKey: false` sends none. A
+request's own `apiKey` wins over the provider's. Keys are kept as a `Secret`, which prints as `"<redacted>"` from
+`String`, `JSON.stringify` and `console.log`; `Secret.value(secret)` reads one.
+
 Run `ai.stream(...)` instead of `generate` when you want incremental `StreamEvent`s. Both accept input or a prebuilt
 `ai.request(...)`. Input takes either `prompt`, a single user message, or `messages`, the whole conversation, never
 both; `system` goes with either. The event stream is provider-neutral — same shape across OpenAI Chat, OpenAI Responses,

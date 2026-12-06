@@ -2,6 +2,8 @@ import { Schema } from "effect"
 import { ModelID, ProviderID } from "./ids.js"
 import type { Api } from "../api.js"
 import { internal, view } from "../api-internal.js"
+import { sourceOf, type AuthSource } from "../auth-source.js"
+import type { Secret } from "../secret.js"
 import { isModel, type Model } from "../model.js"
 import { isRecord } from "../utils/record.js"
 
@@ -117,6 +119,8 @@ export interface BaseRequest<Model, Options = NativeOptions> {
   readonly model: Model
   readonly native?: Options
   readonly http?: RequestHttpOptions
+  /** This call's API key, sent the way the model's API sends one; it wins over the provider's credential. */
+  readonly apiKey?: string | Secret
 }
 
 export const timeoutConfig = (timeout: RequestTimeout | undefined): TimeoutConfig =>
@@ -446,6 +450,7 @@ const make = <
     id: ModelID.make(input.id),
     provider: ProviderID.make(input.provider),
     api: view(api, input.id),
+    auth: input.auth ?? sourceOf(api.auth),
     // The API's options are a preset under the model's own.
     options: mergeRequestOptions(
       typeof api.options === "function" ? api.options(input.id) : api.options,
@@ -465,6 +470,7 @@ const input = <Options extends NativeOptions, Compact extends Api.CompactionCapa
   id: model.id,
   provider: model.provider,
   api: model.api,
+  auth: model.auth,
   options: model.options,
   capabilities: model.capabilities,
   compatibility: model.compatibility,
@@ -487,7 +493,15 @@ function update<Options extends NativeOptions>(
 ): LanguageModel<Options>
 function update<Options extends NativeOptions>(model: LanguageModel<Options>, patch: Partial<LanguageModel.Input>) {
   if (Object.keys(patch).length === 0) return model
-  return make<Options>({ ...input(model), ...patch, api: patch.api ?? model.api })
+  // A new API that brings its own auth replaces the model's credential, as building the model on it would.
+  const api = patch.api ?? model.api
+  const changed = internal(api).auth !== internal(model.api).auth
+  return make<Options>({
+    ...input(model),
+    ...patch,
+    api,
+    auth: patch.auth ?? (changed ? sourceOf(internal(api).auth) : model.auth),
+  })
 }
 
 /** Builds and changes language model records; a spread works as well. */
@@ -500,6 +514,8 @@ export declare namespace LanguageModel {
     readonly id: ModelID
     readonly provider: ProviderID
     readonly api: Api.LanguageApi<string, NativeOptions, Compact>
+    /** The provider's credential; the one the API's own auth implies when omitted. */
+    readonly auth?: AuthSource
     readonly options?: RequestOptions
     readonly capabilities?: Capabilities
     readonly compatibility?: LanguageModelCompatibility

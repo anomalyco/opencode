@@ -17,7 +17,7 @@ export interface Interface {
 
 export const make = (execute: Execute): Interface => ({
   generate: Effect.fnUntraced(function* (request) {
-    const route = jsonRouteOf<EmbeddingRequest, EmbeddingResponse>(request.model, internal(request.model.api))
+    const route = jsonRouteOf<EmbeddingRequest, EmbeddingResponse>(request, internal(request.model.api))
     const response = yield* split(Api.maxValues(internal(request.model.api).maxValues, request.model.id), (part) =>
       route.generate(part, execute),
     )(request)

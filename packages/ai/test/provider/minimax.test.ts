@@ -1,3 +1,4 @@
+import { resolve } from "../../src/route/credential.js"
 import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
@@ -34,7 +35,7 @@ describe("MiniMax provider", () => {
         expect(item.model.api.metadataKey).toBe("minimax")
         expect(item.model.api.baseURL).toBe(`https://api.minimax.io${item.base}`)
         const url = `${item.model.api.baseURL}${item.path}`
-        const headers = yield* internal(item.model.api).auth.apply({
+        const headers = yield* resolve(internal(item.model.api).auth, item.model.auth).apply({
           request,
           method: "POST",
           url,
@@ -57,7 +58,7 @@ describe("MiniMax provider", () => {
       yield* compileRequest(request)
       expect(model.api.baseURL).toBe("https://gateway.example/anthropic/v1")
       expect(internal(model.api).headers?.({ request })).toEqual({ "anthropic-version": "2023-06-01" })
-      const headers = yield* internal(model.api).auth.apply({
+      const headers = yield* resolve(internal(model.api).auth, model.auth).apply({
         request,
         method: "POST",
         url: "https://gateway.example/anthropic/v1/messages",

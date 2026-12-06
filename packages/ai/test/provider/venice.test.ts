@@ -1,3 +1,4 @@
+import { resolve } from "../../src/route/credential.js"
 import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
@@ -31,7 +32,7 @@ it.effect("Venice owns its endpoint, environment auth, aliases, and SDK-compatib
     expect(compiled.body.prompt_cache_key).toBe("session-123")
     expect(compiled.body.store).toBeUndefined()
     expect(compiled.body.stream_options).toEqual({ include_usage: true })
-    const headers = yield* internal(selected.api).auth.apply({
+    const headers = yield* resolve(internal(selected.api).auth, selected.auth).apply({
       request,
       method: "POST",
       url,

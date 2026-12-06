@@ -483,6 +483,7 @@ export const request = <
     ...mergeGeneration(input),
     native: input.native,
     http: input.http,
+    apiKey: input.apiKey,
     cache: input.cache,
     affinity: input.affinity,
     includeRaw: input.includeRaw,

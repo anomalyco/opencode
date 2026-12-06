@@ -1,4 +1,5 @@
 import type { Api } from "./api.js"
+import type { AuthSource } from "./auth-source.js"
 import type { DecisionModelCompatibility } from "./decision.js"
 import type {
   Capabilities,
@@ -26,6 +27,8 @@ export type Model<
       readonly kind: K
       readonly id: ModelID
       readonly provider: ProviderID
+      /** The provider's credential, shared by every model it builds. A request's own `apiKey` wins. */
+      readonly auth: AuthSource
       /** Type only: the provider options requests on this model take. */
       readonly "~options"?: Options
     } & Fields<Compact>[K]

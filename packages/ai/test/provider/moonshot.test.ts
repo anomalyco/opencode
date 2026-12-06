@@ -1,3 +1,4 @@
+import { resolve } from "../../src/route/credential.js"
 import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
@@ -34,7 +35,7 @@ it.effect("Moonshot composes shared protocols with explicit endpoints and bearer
       expect(url).toBe(`https://api.moonshot.ai${item.path}`)
       expect(item.model.provider).toBe("moonshotai")
       expect(item.model.api.metadataKey).toBe("moonshot")
-      const headers = yield* internal(item.model.api).auth.apply({
+      const headers = yield* resolve(internal(item.model.api).auth, item.model.auth).apply({
         request,
         method: "POST",
         url,
@@ -66,7 +67,7 @@ it.effect("Moonshot preserves default reasoning across model IDs on custom endpo
       expect(compiled.body.thinking).toBeUndefined()
       expect(compiled.body.reasoning_effort).toBeUndefined()
       expect(model.api.baseURL).toBe("https://gateway.example/v1")
-      const headers = yield* internal(model.api).auth.apply({
+      const headers = yield* resolve(internal(model.api).auth, model.auth).apply({
         request,
         method: "POST",
         url: "https://gateway.example/v1/chat/completions",
