@@ -19,13 +19,16 @@ import { location } from "../fixture/location"
 import { tmpdir } from "../fixture/tmpdir"
 import { it } from "../lib/effect"
 
-const ripgrepStub = (entry: string, onFind: (input: Ripgrep.FindInput) => void) =>
+const ripgrepStub = (
+  entry: string,
+  onFind: (input: Ripgrep.FindInput) => Effect.Effect<void, Ripgrep.Error> | void,
+) =>
   Layer.succeed(
     Ripgrep.Service,
     Ripgrep.Service.of({
       find: (input) =>
         Effect.gen(function* () {
-          onFind(input)
+          yield* (onFind(input) ?? Effect.void)
           if (input.onEntry)
             yield* input.onEntry(FileSystem.Entry.make({ path: RelativePath.make(entry), type: "file" }))
           return []
@@ -224,7 +227,11 @@ describe("FileSystemSearch", () => {
             ),
           ),
         ),
-        Ripgrep.node.replace(ripgrepStub("remote.ts", (input) => (observed = input))),
+        Ripgrep.node.replace(
+          ripgrepStub("remote.ts", (input) => {
+            observed = input
+          }),
+        ),
       ])
 
       yield* Effect.gen(function* () {
@@ -272,6 +279,36 @@ describe("FileSystemSearch", () => {
     }),
   )
 
+  it.effect("returns the launch diagnostic from an initial ripgrep scan and can retry", () =>
+    Effect.gen(function* () {
+      const message = "Unable to start ripgrep at C:\\tools\\rg.exe (EUNKNOWN)."
+      let scans = 0
+      const layer = AppNodeBuilder.build(FileSystemSearch.node, [
+        Location.node.replace(
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of(
+              location({ directory: AbsolutePath.make(path.join(os.tmpdir(), "opencode-search-launch")) }),
+            ),
+          ),
+        ),
+        Ripgrep.node.replace(
+          ripgrepStub("src/main.ts", () => {
+            if (++scans === 1) return Effect.fail(new Ripgrep.StartError({ message }))
+          }),
+        ),
+      ])
+
+      yield* Effect.gen(function* () {
+        const search = yield* FileSystemSearch.Service
+        expect(yield* search.find({ query: "src" }).pipe(Effect.flip)).toEqual(
+          new FileSystem.UnavailableError({ message }),
+        )
+        expect(yield* findFiles(search)).toEqual([RelativePath.make("src/main.ts")])
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
   it.live("bounds a home scan even when home is detected as a repository", () =>
     Effect.gen(function* () {
       let observed: Ripgrep.FindInput | undefined
@@ -288,7 +325,11 @@ describe("FileSystemSearch", () => {
             ),
           ),
         ),
-        Ripgrep.node.replace(ripgrepStub("src/index.ts", (input) => (observed = input))),
+        Ripgrep.node.replace(
+          ripgrepStub("src/index.ts", (input) => {
+            observed = input
+          }),
+        ),
       ])
       yield* Effect.gen(function* () {
         const search = yield* FileSystemSearch.Service

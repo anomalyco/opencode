@@ -64,7 +64,7 @@ const ripgrepLayer = Layer.effect(
     let index = emptyIndex()
     let initialized = false
     let settledAt = Number.NEGATIVE_INFINITY
-    let refreshing: Deferred.Deferred<void> | undefined
+    let refreshing: Deferred.Deferred<void, UnavailableError> | undefined
     const scan = Effect.gen(function* () {
       const next = emptyIndex()
       const previous = index
@@ -89,12 +89,18 @@ const ripgrepLayer = Layer.effect(
       })
       index = next
       initialized = true
-    }).pipe(Effect.orDie)
+    }).pipe(
+      Effect.catch((error) =>
+        error instanceof Ripgrep.StartError
+          ? Effect.fail(new UnavailableError({ message: error.message }))
+          : Effect.die(error),
+      ),
+    )
     const refresh = Effect.suspend(() => {
       if (refreshing) return initialized ? Effect.void : Deferred.await(refreshing)
       if (initialized && clock.currentTimeMillisUnsafe() < settledAt + REFRESH_INTERVAL) return Effect.void
 
-      const attempt = Deferred.makeUnsafe<void>()
+      const attempt = Deferred.makeUnsafe<void, UnavailableError>()
       refreshing = attempt
       return scan.pipe(
         Effect.onExit((exit) =>
