@@ -4,6 +4,7 @@ import path from "node:path"
 import { InMemoryTransport } from "@modelcontextprotocol/client"
 import { Mcp } from "@opencode/core/mcp/index"
 import { McpEvent } from "@opencode/schema/mcp-event"
+import { Form } from "@opencode/core/form"
 import { Session } from "@opencode/core/session"
 import { Skill } from "@opencode/core/skill"
 import { absurd, Effect, Fiber, Layer } from "effect"
@@ -240,8 +241,18 @@ const elicitations = (a: Place, b: Place) =>
     yield* a.forms.reply({ id: form.id, answer })
     expect((yield* Fiber.join(ask)).structured).toEqual({ action: "accept", content: answer })
 
-    // A form with no fields is accepted without asking anyone.
-    const before = (yield* a.forms.list()).length
-    expect((yield* a.mcp.callTool({ server: "fixture", name: "agree" })).structured).toEqual({ action: "accept" })
-    expect(yield* a.forms.list()).toHaveLength(before)
+    // A form with no fields asks the user to confirm the message, and their answer settles it.
+    const settle = [
+      [(id: Form.ID) => a.forms.reply({ id, answer: { confirm: true } }), "accept"],
+      [(id: Form.ID) => a.forms.reply({ id, answer: { confirm: false } }), "decline"],
+      [(id: Form.ID) => a.forms.cancel(id), "cancel"],
+    ] as const
+    for (const [answer, action] of settle) {
+      const agree = yield* a.mcp.callTool({ server: "fixture", name: "agree" }).pipe(Effect.forkScoped)
+      const confirm = yield* first("the confirmation form", a.forms.list())
+      expect(confirm.fields).toEqual([{ key: "confirm", type: "boolean", title: "Confirm", required: true }])
+      expect(confirm.metadata).toMatchObject({ kind: "mcp-elicitation", server: "fixture", message: "Agree" })
+      yield* answer(confirm.id)
+      expect((yield* Fiber.join(agree)).structured).toEqual({ action })
+    }
   })
