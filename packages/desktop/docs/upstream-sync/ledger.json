@@ -2,12 +2,12 @@
   "generated_at": "2026-12-06",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "dcfd08d49eb1daf150f1216ad2834b1abd94749f",
+  "upstream_head": "68e00d8ca84940237aeed073969a071ca47ba3ee",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "47d073ddb5",
-  "post_1114_commit_count": 1413,
-  "post_1114_in_ledger": 475,
+  "rune_desktop_head": "9516561ebf",
+  "post_1114_commit_count": 1414,
+  "post_1114_in_ledger": 476,
   "post_1114_skipped": 938,
   "post_1114_skipped_breakdown": {
     "test-only": 65,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 579
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 496,
+  "total_ledger_rows": 497,
   "status_counts": {
     "have it": 366,
-    "not applicable": 128,
+    "not applicable": 129,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -13030,6 +13030,35 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "Server-side core/server machine transport and relay governor only; packages/client/src/{effect/api/api.ts,promise/generated/types.ts} add only generated TypeScript type fields with zero desktop UI impact.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-476",
+      "window": "post-1120",
+      "pr": 63056,
+      "sha": "68e00d8ca8",
+      "title": "feat(tui): play videos inline, in a media viewer and in picture-in-picture",
+      "merged": "2026-12-06",
+      "packages": [
+        "tui",
+        "cli-rs",
+        "schema",
+        "protocol",
+        "client"
+      ],
+      "main_files": [
+        "packages/tui/src/component/media/viewer.tsx",
+        "packages/cli-rs/crates/tui/src/media/viewer.rs",
+        "packages/schema/src/config/flag.ts",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Adds terminal inline video playback, fullscreen media viewer, and picture-in-picture behind the TUI-only rich_media flag in packages/tui and packages/cli-rs, plus the 1-line generated ConfigEntry type.",
+      "size": "L",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "TUI / cli-rs terminal video viewer only (rich_media flag is explicitly TUI-scoped); packages/client/src/promise/generated/types.ts adds only the 1-line generated ConfigEntry.rich_media field. Rune desktop already plays videos natively via rune::Player.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
