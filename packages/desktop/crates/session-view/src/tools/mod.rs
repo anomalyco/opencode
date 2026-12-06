@@ -39,7 +39,7 @@ use crate::palette::Pal;
 use crate::style::{HOVER_FADE, TOOL_CODE, UI, arrow, readable};
 
 pub use console::{console_open, follow as shell_follow};
-pub use details::overlay as details_overlay;
+pub use details::{on_key as details_key, overlay as details_overlay};
 pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_files, shut_group};
 pub use execute::script_output_text;
 pub use lists::{read_group, skill_group, skill_name};
@@ -318,6 +318,9 @@ fn cached_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], after_c
             fingerprint_execute_metadata(c, shown, flat, &mut h);
         } else {
             fingerprint(c.metadata, &mut h);
+            if flatten && let Some(sid) = c.metadata["sourceCallID"].as_str() {
+                s.with_transcript(cx.session, |t| details::can_view_code(t, sid)).hash(&mut h);
+            }
         }
         // The output the host read from the call's shell (`console::follow`). Include
         // `shell_output_version` so rolling tails capped at 64 KiB still invalidate inner memos.
@@ -513,8 +516,8 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
         return line.child(button.grow(1.0));
     }
     // The buttons' glyphs rest hidden (`group_opacity`), the buttons themselves still pressable,
-    // as Desktop's `basic-tool-action` is.
-    line.child(button).child(row().key("actions").gap(2.0).center_y().children(actions))
+    // as Desktop's `basic-tool-action` is, pinned to the trailing edge (`timeline-next.css`).
+    line.justify_between().child(button).child(row().key("actions").gap(2.0).center_y().children(actions))
 }
 
 fn title<S: TimelineHost>(s: &S, p: &Pal, t: &str, font: rune::TextStyle, d: Display) -> El {

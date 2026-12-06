@@ -5,7 +5,7 @@
 use rune::{El, col, el, row};
 
 use super::labels::{activity_words, used_words};
-use super::{Calls, Loc, Step, call, file_like, file_tool, grouped_read, label, named_skill, script_change};
+use super::{Calls, Loc, Step, call, file_like, file_tool, grouped_read, label, named_skill, script_change, source_call_id};
 use crate::TimelineHost;
 use crate::activity::{event_row, events, label as activity};
 use crate::detail::Category;
@@ -201,7 +201,18 @@ pub fn group<S: TimelineHost>(
                     let messages = t.messages.get(span.clone())?;
                     let steps: Vec<Step> = at.get(i..i + n)?.iter().map(|l| l.step(messages, flat)).collect::<Option<_>>()?;
                     let cx = crate::tools::Ctx { session: &session, live, sticky: top + 28.0 + HEADER_PAD };
-                    Some((step_item(s, &p, cx, &group_key, &steps, live, fade, &after_ids, &output_after), closing_step(s, &group_key, &steps, &output_after)))
+                    let step_fade = if matches!(steps.first(), Some(Step::Text { .. })) {
+                        let text_live = live
+                            && j + 1 == count
+                            && at.get(i).and_then(|l| match messages.get(l.entry as usize) {
+                                Some(opencode_kit::model::Message::Assistant(a)) => Some((l.part as usize, a)),
+                                _ => None,
+                            }).is_some_and(|(pi, a)| a.completed.is_none() && pi + 1 == a.parts.len());
+                        if text_live { fade } else { 0.0 }
+                    } else {
+                        fade
+                    };
+                    Some((step_item(s, &p, cx, &group_key, &steps, live, step_fade, &after_ids, &output_after), closing_step(s, &group_key, &steps, &output_after)))
                 }).flatten().unwrap_or_else(|| (col(), false));
                 // The gap is the row's own, so the list holds rows alone. Each step is the
                 // innermost owner of the row it opens, so it feathers its own moving edge, and
@@ -259,12 +270,16 @@ fn plan(steps: &[Step]) -> Vec<(usize, usize)> {
     let mut i = 0;
     while i < steps.len() {
         let run = |f: fn(&Step) -> bool| steps[i..].iter().take_while(|st| f(st)).count();
+        let src = source_call_id(&steps[i]);
+        let same_src_run = |f: fn(&Step) -> bool| {
+            steps[i..].iter().take_while(|st| f(st) && source_call_id(st) == src).count()
+        };
         let n = match &steps[i] {
             st if is_work(st) => run(is_work),
             Step::Thought { .. } => run(|st| matches!(st, Step::Thought { .. })),
-            st if grouped_read(st) => run(grouped_read),
+            st if grouped_read(st) => same_src_run(grouped_read),
             st if file_like(st) => run(file_like),
-            st if named_skill(st) => run(named_skill),
+            st if named_skill(st) => same_src_run(named_skill),
             _ => 1,
         };
         out.push((i, n));
@@ -493,7 +508,7 @@ fn step_item<S: TimelineHost>(
         // No vertical padding on grouped notices (`timeline-next/row.tsx:1066`, `opencode#67760`).
         Step::Notice(n) => col().key(format!("notice-{}", n.id)).w_full().child(crate::turn_errors::notice(s, p, n, crate::compaction::Run::default())),
         // Commentary is keyed by its place among the group's steps, as it has no id.
-        Step::Text { body } => col().w_full().child(crate::timeline::markdown_view::<S>(p, body, fade, false)),
+        Step::Text { body } => col().w_full().child(crate::timeline::markdown_view::<S>(p, body, if live { fade } else { 0.0 }, false)),
         st if grouped_read(st) => {
             let calls: Vec<crate::tools::Call> = steps.iter().filter_map(call).collect();
             crate::tools::cached(s, p, cx, &calls, || crate::tools::read_group(s, p, cx, &calls)).key(format!("reads-{}", calls[0].id))

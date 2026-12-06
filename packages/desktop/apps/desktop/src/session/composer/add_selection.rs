@@ -35,6 +35,7 @@ impl App {
         let file = ContextFile { path, start, end };
         // One card per file and range (`contextItemKey`).
         if !self.composer_ext.attach.context.contains(&file) {
+            tx.follow_edge();
             self.composer_ext.attach.context.push(file);
         }
     }

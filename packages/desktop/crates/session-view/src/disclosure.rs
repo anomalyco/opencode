@@ -482,14 +482,14 @@ pub fn anchor<S: TimelineHost>(s: &mut S, tx: &mut Tx, opening: bool, row: &str,
 /// as it always does.
 pub fn anchor_grow<S: TimelineHost>(s: &mut S, tx: &mut Tx, opening: bool, row: &str, header: &str) {
     let id = s.active_session_id().map(str::to_owned);
-    let at_end = id.as_deref().is_some_and(|id| s.ends().at_end(id));
-    if at_end && !opening {
+    if id.as_deref().is_some_and(|id| s.ends().at_end(id)) {
+        if opening {
+            // Hold `row`'s top across the fold; if growing pushes the transcript's end below the
+            // viewport, Rune's `keep_on_screen` detaches `stick_bottom` and emits `AtBottom(false)`.
+            // If it still fits at the end, `Ends` stays `Following` in sync with `at_bottom`.
+            tx.keep_on_screen(row.to_owned());
+        }
         return;
-    }
-    if at_end {
-        // Leave the end before the fold grows: Rune rides a fold pinned to its end from its
-        // bottom, which is what scrolls the prompt's start away.
-        let _ = s.ends_mut().step(id.as_deref(), crate::follow::Event::AtEnd(false));
     }
     if let Some(crate::follow::Effect::Keep(key)) = s.ends_mut().step(id.as_deref(), crate::follow::Event::Disclosure { opening, row, header }) {
         tx.keep_on_screen(key);

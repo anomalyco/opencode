@@ -178,7 +178,9 @@ pub fn reply<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f3
             Seg::Md(r) => {
                 let marks = hits_in(hits, &r).into_iter().map(|(i, m, on)| (m, markdown_mark(p, i, on))).collect();
                 let seg_scope = format!("{row_key}-md-{}", r.start);
-                let el = crate::style::markdown_styled_wrap::<S, _>(p, &src[r.clone()], fade, streaming && i + 1 == count, markdown_style(p, p.text, width), marks, crate::copied::current(s), Some(crate::images::md_media(s)), chips, None, links.clone(), crate::style::CodeWrap::of(s, &seg_scope));
+                let seg_live = streaming && i + 1 == count;
+                let seg_fade = if !streaming || seg_live { fade } else { 0.0 };
+                let el = crate::style::markdown_styled_wrap::<S, _>(p, &src[r.clone()], seg_fade, seg_live, markdown_style(p, p.text, width), marks, crate::copied::current(s), Some(crate::images::md_media(s)), chips, None, links.clone(), crate::style::CodeWrap::of(s, &seg_scope));
                 // The first run is the root and keeps its blocks' keys from before any fence.
                 let el = if i == 0 { el } else { el.key(format!("md-{}", r.start)) };
                 (el, md_edges(&src[r]))
@@ -186,16 +188,17 @@ pub fn reply<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f3
             Seg::Ui { at, src_at, line, nodes, code, open } => {
                 let marks: Vec<inline::Mark> = hits_in(hits, &at).into_iter().map(|(i, m, on)| (i, shift(m, at.start), on)).collect();
                 let lines: Vec<(usize, u64)> = nodes_lines(&nodes);
-                let ver = (lines, src_at, width.to_bits(), fade.to_bits(), p.dark, (p.theme, p.generation), &marks);
+                let ui_fade = if !streaming || (open && i + 1 == count) { fade } else { 0.0 };
+                let ver = (lines, src_at, width.to_bits(), ui_fade.to_bits(), p.dark, (p.theme, p.generation), &marks);
                 let version = {
                     use std::hash::{Hash, Hasher};
                     let mut h = std::hash::DefaultHasher::new();
                     ver.hash(&mut h);
                     h.finish()
                 };
-                let outline = rune::memo(format!("outline-{line}"), ver, || inline::outline::<S>(p, src, src_at, &nodes, width, fade, marks.clone()));
+                let outline = rune::memo(format!("outline-{line}"), ver, || inline::outline::<S>(p, src, src_at, &nodes, width, ui_fade, marks.clone()));
                 // The plugin that renders `ui` blocks places the outline (`ui.genUi`), or keeps the code.
-                let outline = s.code_block(p, "ui", &format!("outline-{line}"), &src[code], streaming && open, version, outline).unwrap_or_else(|| markdown_styled::<S, _>(p, &src[at.clone()], fade, false, markdown_style(p, p.text, width), Vec::<(Vec<Range<usize>>, rune_kit::Highlight)>::new(), crate::copied::current(s), None, chips, None, links.clone()));
+                let outline = s.code_block(p, "ui", &format!("outline-{line}"), &src[code], streaming && open, version, outline).unwrap_or_else(|| markdown_styled::<S, _>(p, &src[at.clone()], ui_fade, false, markdown_style(p, p.text, width), Vec::<(Vec<Range<usize>>, rune_kit::Highlight)>::new(), crate::copied::current(s), None, chips, None, links.clone()));
                 // A pane that gains a sibling while it streams springs to its new width.
                 (col().key(format!("ui-{line}")).w_full().animate_layout().child(outline), UI_EDGES)
             }

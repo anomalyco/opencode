@@ -125,9 +125,9 @@ pub fn show_outbox(host: &mut dyn SendFailedHost) {
         if already_in_inbox {
             continue;
         }
+        let delivery = s.prompt.as_ref().and_then(|p| p.delivery).unwrap_or(Delivery::Steer);
         let has_steering = host.inboxes().get(&s.session).is_some_and(|i| i.steering().next().is_some());
-        if s.inbox && has_steering {
-            let delivery = s.prompt.as_ref().and_then(|p| p.delivery).unwrap_or(Delivery::Steer);
+        if s.inbox && (delivery == Delivery::Queue || has_steering || host.is_session_busy(&s.session)) {
             let item = InboxItem { id: s.id.clone(), text: s.draft.text.clone(), files: s.files.clone(), delivery };
             let later_pos = (delivery == Delivery::Queue)
                 .then(|| {

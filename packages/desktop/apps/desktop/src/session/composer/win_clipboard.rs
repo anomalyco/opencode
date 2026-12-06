@@ -122,6 +122,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if let Some(png) = png {
             if attachments::attach_pasted_image(s, "image/png", "png", png) {
                 tx.instant();
+                tx.follow_edge();
                 changed = true;
             }
         } else if let Some(fb) = fallback {

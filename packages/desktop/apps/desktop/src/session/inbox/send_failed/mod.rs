@@ -171,6 +171,10 @@ impl SendFailedHost for App {
         crate::quote::send_result(self, id, result);
     }
 
+    fn is_session_busy(&self, session: &str) -> bool {
+        self.busy(session)
+    }
+
     fn is_queue_busy(&self, session: &str) -> bool {
         self.kernel.slots.get(&crate::queue::QUEUE_OPS).get(session).is_some_and(crate::queue::machine::Queue::busy)
     }

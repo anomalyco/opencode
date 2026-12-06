@@ -34,11 +34,14 @@ pub const SHELL_PROMPT: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(20.0).
 /// the timeline cuts to its end, where the message already stands.
 pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
     if s.ends().at_end(session) {
-        tx.motion(opencode_ui::roll::SLIDE);
-        tx.follow_edge();
-        if s.smooth_timeline() {
+        if s.smooth_timeline() && !s.reduced_motion() {
+            // Clear any earlier `tx.instant()` (e.g. closing an open suggestion/history popover)
+            // and opt poll-driven sends (dictation, held-submit) into `SLIDE` motion.
+            tx.animated();
             tx.unclipped_flights();
         }
+        tx.motion(opencode_ui::roll::SLIDE);
+        tx.follow_edge();
         let gate = s.working_state().fades.launch(local);
         tx.launch_gated(from, format!("u-{local}/bubble"), gate);
     } else {
@@ -54,11 +57,12 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
 /// Like [`land`], but keeps a scrolled-up timeline where it is instead of jumping to the end.
 pub fn land_in_place<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
     if s.ends().at_end(session) {
-        tx.motion(opencode_ui::roll::SLIDE);
-        tx.follow_edge();
-        if s.smooth_timeline() {
+        if s.smooth_timeline() && !s.reduced_motion() {
+            tx.animated();
             tx.unclipped_flights();
         }
+        tx.motion(opencode_ui::roll::SLIDE);
+        tx.follow_edge();
         let gate = s.working_state().fades.launch(local);
         tx.launch_gated(from, format!("u-{local}/bubble"), gate);
     }
@@ -357,7 +361,9 @@ pub trait ComposerHost: TimelineHost {
     fn composer_held_height(&self) -> Option<f32> {
         None
     }
-    fn composer_on_change(&mut self, _tx: &mut Tx) {}
+    fn composer_on_change(&mut self, tx: &mut Tx) {
+        tx.follow_edge();
+    }
     fn composer_set_hovered(&mut self, _hovered: bool) {}
     fn composer_on_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
         false
@@ -586,9 +592,11 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
         .min_h(if docked && s.composer_shell_mode() { 44.0 } else { 88.0 })
         // `rounded-xl` (`editor.tsx:254`): the app's `--radius-xl` is 0.625rem (`theme.css:50`).
         .corners([RADIUS; 4])
-        .on_hover_change(|s: &mut S, inside, tx: &mut Tx| {
+        // Never call window-wide `tx.instant()` here: when a multi-line composer shrinks on
+        // submit out from under a still pointer, `on_hover_change(false)` would wipe scroll
+        // `Slack` and snap the in-flight `SLIDE` launch; `effort-slot` already sets `INSTANT`.
+        .on_hover_change(|s: &mut S, inside, _: &mut Tx| {
             s.composer_set_hovered(inside);
-            tx.instant();
         });
     // A face with surfaces of its own keeps its shadows: no card under it and no clip over it.
     // Otherwise `--v2-elevation-raised` (`editor.tsx:248-251`): two drops, a 0.5 pt ring and

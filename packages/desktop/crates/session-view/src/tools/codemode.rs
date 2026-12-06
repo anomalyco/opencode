@@ -382,7 +382,7 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let line = if actions.is_empty() {
         row().key("line").w_full().h(28.0).gap(2.0).center_y().animate_layout().child(button.grow(1.0))
     } else {
-        row().key("line").w_full().h(28.0).gap(2.0).center_y().animate_layout().child(button).child(row().key("actions").gap(2.0).center_y().children(actions))
+        row().key("line").w_full().h(28.0).gap(2.0).center_y().justify_between().animate_layout().child(button).child(row().key("actions").gap(2.0).center_y().children(actions))
     };
     if !expandable {
         return still(line);
@@ -509,19 +509,15 @@ pub fn codemode_search_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) 
         let template = opencode_i18n::t!("ui.timeline.codemode.loadedTools", name = marker);
         let (before, after) = template.split_once(marker).unwrap_or(("Loaded", "tools"));
         let item = loaded_item(s, p, before.trim(), &[(ns.to_owned(), d.busy())], Some(after.trim()).filter(|a| !a.is_empty()));
-        let row_el = if repeat.is_some() || code_act.is_some() {
-            let mut r = row().key(format!("tool-{}", c.id)).w_full().min_h(28.0).gap(6.0).center_y().child(item.shrink().min_w(0.0));
-            if let Some(b) = repeat {
-                r = r.child(b);
-            }
-            if let Some(act) = code_act {
-                r = r.child(row().key("actions").gap(2.0).center_y().child(act));
-            }
-            r
-        } else {
-            item.key(format!("tool-{}", c.id))
-        };
-        return still(row_el);
+        let mut left = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(item);
+        if let Some(b) = repeat {
+            left = left.child(b);
+        }
+        let mut r = row().key(format!("tool-{}", c.id)).w_full().min_h(28.0).gap(6.0).center_y().child(left);
+        if let Some(act) = code_act {
+            r = r.justify_between().child(row().key("actions").gap(2.0).center_y().child(act));
+        }
+        return still(r);
     }
     let query = field(c.input, "query").map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     let label = opencode_i18n::t!("ui.timeline.codemode.searchedTools");
@@ -530,15 +526,16 @@ pub fn codemode_search_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) 
     } else {
         text(label).key("title").font(UI).color(p.muted)
     };
-    let mut r = row().key(format!("tool-{}", c.id)).w_full().min_h(28.0).gap(6.0).center_y().child(title);
+    let mut left = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(title);
     if let Some(q) = query {
-        r = r.child(readable(p, text(q).key("value").font(UI).color(p.text).truncate_fade()).shrink().min_w(0.0));
+        left = left.child(readable(p, text(q).key("value").font(UI).color(p.text).truncate_fade()).shrink().min_w(0.0));
     }
     if let Some(b) = repeat {
-        r = r.child(b);
+        left = left.child(b);
     }
+    let mut r = row().key(format!("tool-{}", c.id)).w_full().min_h(28.0).gap(6.0).center_y().child(left);
     if let Some(act) = code_act {
-        r = r.child(row().key("actions").gap(2.0).center_y().child(act));
+        r = r.justify_between().child(row().key("actions").gap(2.0).center_y().child(act));
     }
     still(r)
 }

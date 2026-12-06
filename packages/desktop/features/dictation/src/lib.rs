@@ -243,6 +243,7 @@ pub fn cancel(host: &mut dyn DictationHost) {
 /// Toggles dictation from a toolbar press (non-generic handler for the mic/stop button).
 pub fn toggle(host: &mut dyn DictationHost, tx: &mut Tx) {
     tx.instant();
+    tx.follow_edge();
     let now = tx.clock();
     run(host, Event::Toggle { now, held: false }, Some(tx));
 }
@@ -309,8 +310,12 @@ fn run(host: &mut dyn DictationHost, event: Event, tx: Option<&mut Tx>) -> bool 
         }
         Some(Effect::Words { words, send }) => {
             insert(host, &words);
-            if let (Some(kind), Some(tx)) = (send, tx) {
-                host.submit_prompt(kind, tx);
+            if let Some(tx) = tx {
+                if let Some(kind) = send {
+                    host.submit_prompt(kind, tx);
+                } else {
+                    tx.follow_edge();
+                }
             }
         }
         Some(Effect::TimedOut { words, cancel }) => {
@@ -340,6 +345,7 @@ pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if host.is_dictate_bind(ev, tx) {
         if !tx.key_repeat() {
             tx.instant();
+            tx.follow_edge();
             let now = tx.clock();
             run(host, Event::Toggle { now, held: true }, Some(tx));
         }
@@ -347,6 +353,7 @@ pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.key == Key::Escape && host.dictation().active() {
         tx.instant();
+        tx.follow_edge();
         cancel(host);
         return true;
     }
@@ -370,6 +377,7 @@ pub fn key_up(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool 
     }
     let now = tx.clock();
     let was = host.dictation().recording();
+    tx.follow_edge();
     run(host, Event::Release { now }, Some(tx));
     if was && !host.dictation().recording() {
         tx.instant();
@@ -394,6 +402,9 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
             changed |= dismiss_error(host);
         } else {
             tx.wake_at(t.max(now + 0.001));
+        }
+        if changed {
+            tx.follow_edge();
         }
         return changed;
     }
@@ -461,6 +472,9 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
     }
     if let Phase::Failed { until: Some(t), .. } = host.dictation().phase {
         tx.wake_at(t.max(now + 0.001));
+    }
+    if changed {
+        tx.follow_edge();
     }
     changed
 }

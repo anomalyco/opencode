@@ -197,6 +197,24 @@ impl<'a> TurnBuild<'a> {
         }
     }
 
+    fn has_step_since_idle(&self, messages: &[Message]) -> bool {
+        for e in self.steps().iter().rev() {
+            match e {
+                Entry::Step(_) => return true,
+                Entry::Idle => return false,
+                Entry::Notice(_) | Entry::Skip => {}
+            }
+        }
+        for m in messages[self.prefix_range()].iter().rev() {
+            match m {
+                Message::Assistant(_) | Message::Note { .. } => return true,
+                Message::Notice(n) if n.kind == model::NoticeKind::Idle => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn push(&mut self, start_if_idle: usize, entry: Entry<'a>) {
         match self {
             Self::Idle => {
@@ -526,7 +544,8 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
         return out.finish(t);
     }
     let had_open_turn = turn_build.is_open();
-    turn_build.flush(s, t, &mut out, shown, inp.busy && inp.revert.is_none(), detail, script_diffs, flatten_cm, turn_diffs);
+    let trailing_live = inp.busy && inp.revert.is_none() && turn_build.has_step_since_idle(messages);
+    turn_build.flush(s, t, &mut out, shown, trailing_live, detail, script_diffs, flatten_cm, turn_diffs);
     // Background shells and subagents that came back wait, each a notice of its own, in the
     // order the server admitted them (`visibleTimelineMessages`): above the run's tail, where
     // each lands as it is delivered, under the same key.

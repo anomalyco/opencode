@@ -129,6 +129,7 @@ fn paste(s: &mut App, content: &ClipboardContent, draft: Option<String>, require
     }
     if attachments::paste_immediate(s, content) {
         tx.instant();
+        tx.follow_edge();
         return;
     }
     let fallback = FallbackText::from_content(content);
@@ -187,6 +188,7 @@ fn read_named_image(
         if let Some(bytes) = data.filter(|b| attachments::valid_image_bytes(mime, b)) {
             if attachments::attach_pasted_image(s, mime, ext, bytes) {
                 tx.instant();
+                tx.follow_edge();
             }
             return;
         }

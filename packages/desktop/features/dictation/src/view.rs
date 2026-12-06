@@ -129,6 +129,7 @@ pub fn status<H: DictationHost + 'static>(host: &H, p: &Pal) -> Option<El> {
             .child(dismiss.on_press_tx(|s: &mut H, tx: &mut Tx| {
                 if dismiss_error(s) {
                     tx.instant();
+                    tx.follow_edge();
                 }
             }));
     }

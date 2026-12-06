@@ -183,6 +183,7 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
             if let Some(entry) = host.prompts().entries(shell).get(index).cloned() {
                 let caret = caret.unwrap_or(entry.text.len());
                 entry.put(host.composer_mut(), caret);
+                tx.follow_edge();
                 host.suggest_mut().search.focused = false;
                 if host.auto_focus_composer(tx) {
                     host.composer_mut().focused = true;
@@ -191,6 +192,7 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
         }
         Effect::Restore { saved, focus } => {
             saved.entry.put(host.composer_mut(), saved.caret);
+            tx.follow_edge();
             if focus {
                 host.suggest_mut().search.focused = false;
                 if host.auto_focus_composer(tx) {
@@ -329,7 +331,11 @@ pub fn history_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -
         let composer = host.composer();
         (composer.text.len(), composer.focus, Saved { entry: Entry::of(composer), caret: composer.focus })
     };
-    suggest(host, Event::HistoryStep { up, len, caret, entries, draft }, tx)
+    let stepped = suggest(host, Event::HistoryStep { up, len, caret, entries, draft }, tx);
+    if stepped {
+        tx.follow_edge();
+    }
+    stepped
 }
 
 /// Shift+↑: the history list over an empty draft, its newest entry previewed.

@@ -445,6 +445,9 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
         changed |= !effects.is_empty();
         upload_effects(host, effects, None, tx);
     }
+    if changed {
+        tx.follow_edge();
+    }
     changed
 }
 
@@ -516,6 +519,7 @@ pub fn handle_picked_attachment(host: &mut dyn AttachmentsHost, result: Result<O
     match result {
         Ok(Some(path)) => {
             tx.instant();
+            tx.follow_edge();
             attach_path(host, &path);
             if host.auto_focus_composer(tx) {
                 host.focus_composer();

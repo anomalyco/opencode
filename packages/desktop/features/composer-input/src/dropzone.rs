@@ -134,6 +134,9 @@ pub fn hover(host: &mut dyn DropzoneHost, over: bool, tx: &mut Tx) {
 /// showing through it and fades from [`poll`].
 pub fn drop(host: &mut dyn DropzoneHost, paths: &[PathBuf], tx: &mut Tx) {
     apply(step(host.dropzone_mut(), Event::Dropped), tx);
+    if !paths.is_empty() {
+        tx.follow_edge();
+    }
     for p in paths {
         host.attach_path(p);
     }

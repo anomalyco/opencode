@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use opencode_kit::model::{Message, Part, ToolStatus};
 use rune::{
-    Color, Cx, Direction, El, GrowthSpec, Shadow, Span, TextStyle, Transition, Tx, col, el, icon,
-    row, text,
+    Color, Cx, Direction, El, GrowthSpec, Key, KeyEvent, Shadow, Span, Spring, SpringPair,
+    TextStyle, Transition, Tx, col, el, icon, row, text,
 };
 
 use super::Call;
@@ -47,6 +47,18 @@ const GUTTER_FONT: TextStyle = TextStyle::new(12.0, 440.0).mono().lh(LINE_H);
 /// The key in [`TimelineHost::expanded`] that holds the dialog open on call `id` of `session`.
 pub fn key(session: &str, id: &str) -> String {
     format!("execute-details:{session}:{id}")
+}
+
+/// Closes the open Execute sheet on unmodified Escape before session-level Escape handlers run.
+pub fn on_key<S: TimelineHost>(s: &mut S, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    if ev.key != Key::Escape || ev.mods.shift || ev.mods.ctrl || ev.mods.alt || ev.mods.cmd {
+        return false;
+    }
+    if !s.expanded().iter().any(|k| k.starts_with("execute-details:")) {
+        return false;
+    }
+    s.expanded_mut().retain(|k| !k.starts_with("execute-details:"));
+    true
 }
 
 /// What the dialog shows, read from the call.
@@ -172,7 +184,7 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
     let Some(open) = s.expanded().iter().find(|k| k.starts_with("execute-details:")).cloned() else { return Vec::new() };
     let Some((session, id)) = open.trim_start_matches("execute-details:").split_once(':') else { return Vec::new() };
     let Some(d) = s.with_transcript(session, |t| find(t, id)).flatten() else { return Vec::new() };
-    let [win_w, win_h] = cx.layout_size("window").unwrap_or([1280.0, 820.0]);
+    let [win_w, win_h] = cx.layout_size("zoomed").or_else(|| cx.layout_size("window")).unwrap_or([1280.0, 820.0]);
     let size = crate::dialog::DialogSize::Large;
     let (w, max_dialog_h) = (size.width(win_w), size.height(win_h));
     let (sp, hairline) = (SheetPal::new(p), border_width(0.5));
@@ -275,22 +287,32 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         ));
     }
 
+    let fade = SpringPair::new(Spring::new(0.15, 0.0), Spring::new(0.12, 0.0));
+    let scrim_t = Transition::opacity().springs(fade);
+    let sheet_t = if s.reduced_motion() {
+        Transition::opacity().springs(fade)
+    } else {
+        Transition::scale(0.96).springs(fade)
+    };
+
     let sheet = col()
         .key("execute-dialog")
         .role("dialog")
         .label_static(opencode_i18n::t!("ui.tool.execute"))
+        .absolute(((win_w - w) * 0.5).max(0.0), size.top(win_h))
         .w(w)
         .max_h(max_dialog_h)
         .radius(RADIUS)
         .fill(sp.bg)
         .elevate(sp.elevation)
-        .transition(Transition::none())
+        .motion(Spring::NONE)
+        .transition(sheet_t)
         .modal(true, close)
+        .raise()
         .child(body);
 
-    let scrim = el().key("execute-scrim").absolute(0.0, 0.0).w_full().h_full().fill(sp.scrim).transition(Transition::none());
-    let modal = col().key("execute-modal").absolute(0.0, 0.0).w_full().h_full().items_center().pt(size.top(win_h)).transition(Transition::none()).child(sheet).raise();
-    vec![scrim, modal]
+    let scrim = el().key("execute-scrim").absolute(0.0, 0.0).w_full().h_full().fill(sp.scrim).transition(scrim_t);
+    vec![scrim, sheet]
 }
 
 fn build_header<S: TimelineHost>(p: &Pal, sp: &SheetPal, d: &Details, close: impl Fn(&mut S) + 'static) -> El {
@@ -320,8 +342,7 @@ fn build_header<S: TimelineHost>(p: &Pal, sp: &SheetPal, d: &Details, close: imp
                 .key("close").role("button").label_static(opencode_i18n::t!("ui.common.close"))
                 .help(opencode_i18n::t!("ui.common.close")).size(20.0, 20.0).center().radius(4.0)
                 .focus_default(p).hover_group_focus().hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| {
-                    tx.instant();
+                .on_press_tx(move |s: &mut S, _: &mut Tx| {
                     close(s);
                 })
                 .child(icon(&rune_theme_opencode::icons::CLOSE, 16.0).color(p.icon_muted).group_color(p.icon)),
@@ -393,7 +414,7 @@ fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpec<'_>, cont
             let inside = (0.0..=pe.w).contains(&pe.x) && (0.0..=pe.h).contains(&pe.y);
             let on_copy_btn = pe.x >= pe.w - (copy_right + 26.0) && pe.y <= 32.0;
             let on_v_bar = overflows_y && pe.x >= pe.w - BAR_GUTTER;
-            let on_h_bar = overflows_x && pe.y >= pe.h - BAR_GUTTER;
+            let on_h_bar = overflows_x && pe.x >= spec.gutter_w && pe.y >= pe.h - BAR_GUTTER;
             if !inside || on_copy_btn || on_v_bar || on_h_bar {
                 tx.live_only();
                 return;
@@ -403,7 +424,11 @@ fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpec<'_>, cont
     }
 
     let scroll_key = format!("execute-scroll-{}-{}", spec.id, spec.part);
-    let scrolled = scroller(scroll_key).scroll_xy().bar(Bar::Styled(native_bar(p))).build::<S>(p, viewport, scroll_body);
+    let scrolled = scroller(scroll_key)
+        .scroll_xy()
+        .horizontal_track_offset(spec.gutter_w, 0.0)
+        .bar(Bar::Styled(native_bar(p)))
+        .build::<S>(p, viewport, scroll_body);
 
     let copied = spec.copy_text.to_owned();
     let button = row()
@@ -525,7 +550,7 @@ fn shape_visual_row(
     let (shown, spans) = expand_tabs(slice, spans);
     let base_ink = ink.unwrap_or(p.syntax.parameter);
     row()
-        .key(format!("l-{idx}")).h(LINE_H).items_start()
+        .key(format!("l-{idx}")).w_full().h(LINE_H).items_start()
         .child(gutter_cell(layout, vrow.mark))
         .child(row().key("c").h(LINE_H).pl(CODE_PL).pr(CODE_PR).center_y().child(readable(p, text(shown).font(CODE_FONT).color(base_ink).spans(spans).nowrap())))
 }
@@ -546,7 +571,7 @@ fn build_lines<S: TimelineHost>(
     let (vrows, max_cols) = expand_visual_rows(raw, layout.lead_glyph);
     let code_ch = rune::text::measure("0", &[], CODE_FONT, None).0;
     let min_w = layout.dialog_w.max(layout.gutter_w + CODE_PL + code_ch * max_cols as f32 + CODE_PR);
-    let list = col().key("rows").dir(Direction::Ltr).min_w(min_w).py(PAD_Y).selection_group(true);
+    let list = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
 
     if vrows.len() <= VIRTUAL_LINES {
         let mut list = list;
@@ -594,7 +619,7 @@ fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: LineLayout)
     }
     let code_ch = rune::text::measure("0", &[], CODE_FONT, None).0;
     let min_w = layout.dialog_w.max(layout.gutter_w + CODE_PL + code_ch * c1.max(c2).max(1) as f32 + CODE_PR);
-    let mut rows = col().key("rows").dir(Direction::Ltr).min_w(min_w).py(PAD_Y).selection_group(true);
+    let mut rows = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
     let mut idx = 0usize;
     for r in first_rows {
         rows = rows.child(shape_visual_row(p, first, r, None, None, layout, idx));

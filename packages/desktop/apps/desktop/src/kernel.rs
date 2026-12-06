@@ -157,7 +157,8 @@ pub fn build() -> Kernel<App> {
                 crate::diagram::view(s, p, cx)
             })
             .above("overlay.attachments.viewer")
-            .with_key(crate::diagram::key),
+            .with_key(crate::diagram::key)
+            .after_key("overlay.tool_details"),
     );
     b.register_overlay(
         OverlayRegistration::<App>::new("overlay.tool_details")
@@ -165,7 +166,8 @@ pub fn build() -> Kernel<App> {
                 let p = crate::palette::pal(s.dark(cx));
                 session_view::tools::details_overlay(s, p, cx)
             })
-            .above("overlay.diagram"),
+            .above("overlay.diagram")
+            .with_key(session_view::tools::details_key),
     );
     b.register_overlay(
         OverlayRegistration::<App>::new("overlay.tab_preview")

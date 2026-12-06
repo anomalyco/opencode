@@ -312,7 +312,6 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
     let mut md = Markdown::new(md_src)
         .style(style)
         .highlights(highlights)
-        .reveal(fade)
         .streaming(streaming)
         .selectable(true)
         .scroll_wide(true)
@@ -360,6 +359,11 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
                 false => tips.iter().find(|(l, _)| l == url).map(|(_, t)| t.clone()).or_else(|| S::reply_link_help(url)),
             }
         });
+    // Leave `Markdown::new`'s `-1.0` sentinel untouched when `fade <= 0.0` so settled
+    // replies never register word-reveal state (`rune-kit/src/markdown/render/inline.rs:247`).
+    if fade > 0.0 {
+        md = md.reveal(fade);
+    }
     if let Some(overrides) = code_wrap.overrides {
         let scope = code_wrap.scope;
         let mut scoped: Vec<(&str, bool)> = overrides

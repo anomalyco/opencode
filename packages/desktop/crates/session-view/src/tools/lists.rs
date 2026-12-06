@@ -28,7 +28,7 @@ pub fn read<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     if *c.status == opencode_kit::model::ToolStatus::Completed {
         let loaded: Vec<&str> = c.metadata["loaded"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|x| super::session_relative(s, cx.session, x)).collect();
         if !loaded.is_empty() {
-            out = out.child(loaded_item(s, p, opencode_i18n::t!("ui.tool.loaded"), &[(loaded.join(", "), false)], None));
+            out = out.child(loaded_item(s, p, opencode_i18n::t!("ui.tool.loaded"), &[(loaded.join(", "), false)], None).w_full());
         }
     }
     out
@@ -57,10 +57,12 @@ pub fn read_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> E
             list.push(',');
         }
     }
+    let code_act = shared_execute_code_action(s, p, cx.session, calls);
+    let action_w = if code_act.is_some() { 26.0 } else { 0.0 };
     let pending = calls.iter().any(|c| busy(c.status, cx.live));
     let title_w = rune::text::measure(opencode_i18n::t!("ui.tool.read"), &[], UI, None).0;
     // Wider than the row shows it in one line: Desktop measures the clip, this measures the words.
-    let long = rune::text::measure(&list, &[], UI, None).0 > column(cx.session) - 24.0 - 24.0 - title_w - 8.0;
+    let long = rune::text::measure(&list, &[], UI, None).0 > column(cx.session) - 24.0 - 24.0 - title_w - 8.0 - action_w;
     let k = super::key(first.id);
     let open = long && s.expanded().contains(&k);
     let title = if pending { crate::working::shimmer(s, p, opencode_i18n::t!("ui.tool.read"), UI).key("title") } else { text(opencode_i18n::t!("ui.tool.read")).key("title").font(UI).color(p.muted) };
@@ -68,7 +70,6 @@ pub fn read_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> E
     let words = if open { words.wrap() } else { words.truncate_fade() };
     let mut r = row()
         .key(format!("tool-{}", first.id))
-        .w_full()
         .min_h(28.0)
         .gap(8.0)
         .hover_group_focus()
@@ -89,7 +90,20 @@ pub fn read_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> E
             .focus_default(p)
             .on_press_tx(crate::disclosure::toggle::<S>(k, format!("tool-{}", first.id)));
     }
-    r
+    match code_act {
+        Some(act) => {
+            let line = row()
+                .key("line")
+                .w_full()
+                .min_h(28.0)
+                .gap(2.0)
+                .justify_between()
+                .child(r.shrink().min_w(0.0))
+                .child(row().key("actions").h(28.0).gap(2.0).center_y().child(act));
+            still(if open { line.items_start() } else { line.center_y() })
+        }
+        None => r.w_full(),
+    }
 }
 
 pub(super) fn read_args(input: &Value) -> Vec<String> {
@@ -230,13 +244,29 @@ pub fn websearch<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
 
 /// Skills in a row of the group: "Loaded release-notes skill", or "Loaded a, b skills" for named
 /// skills one after another, each name shimmering while it loads; "Skill" until its name is known.
+fn shared_execute_code_action<S: TimelineHost>(s: &S, p: &Pal, session: &str, calls: &[Call]) -> Option<El> {
+    let first = calls.first()?;
+    let id = first.metadata["sourceCallID"].as_str().filter(|s| !s.is_empty())?;
+    calls
+        .iter()
+        .all(|c| c.metadata["fromExecute"].as_bool() == Some(true) && c.metadata["sourceCallID"].as_str() == Some(id))
+        .then(|| super::source_execute_code_action(s, p, session, first))
+        .flatten()
+}
+
 pub fn skill_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> El {
     let Some(first) = calls.first() else { return col() };
+    let code_act = shared_execute_code_action(s, p, cx.session, calls);
     let names: Vec<(String, bool)> = calls.iter().filter_map(|c| skill_name(c).map(|n| (n.to_owned(), busy(c.status, cx.live)))).collect();
     if names.is_empty() {
         let d = Display::of(s, cx, first, false);
         let title = if d.busy() { crate::working::shimmer(s, p, opencode_i18n::t!("ui.tool.skill"), UI) } else { text(opencode_i18n::t!("ui.tool.skill")).font(UI).color(p.muted) };
-        return row().key(format!("tool-{}", first.id)).w_full().h(28.0).center_y().child(title.key("title"));
+        let mut r = row().key(format!("tool-{}", first.id)).w_full().h(28.0).center_y().child(title.key("title"));
+        if let Some(act) = code_act {
+            r = r.justify_between().child(row().key("actions").gap(2.0).center_y().child(act));
+            return still(r);
+        }
+        return r;
     }
     // `ui.tool.loadedSkills` around its name: "Loaded" before it and "skill" or "skills" after.
     let template = opencode_i18n::plural_text(opencode_i18n::plural_key!("ui.tool.loadedSkills"), names.len() as u64);
@@ -244,10 +274,20 @@ pub fn skill_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> 
     let after = after.replace("{{count}}", &names.len().to_string());
     let item = loaded_item(s, p, before.trim(), &names, Some(after.trim()).filter(|a| !a.is_empty()));
     let repeat = (calls.len() == 1).then(|| crate::turns::codemode::repeat_count_of(first.metadata)).flatten();
-    match super::codemode::repeat_badge(p, repeat) {
-        Some(badge) => row().key(format!("tool-{}", first.id)).w_full().min_h(28.0).gap(6.0).center_y().child(item.shrink().min_w(0.0)).child(badge),
-        None => item.key(format!("tool-{}", first.id)),
+    let badge = super::codemode::repeat_badge(p, repeat);
+    if badge.is_none() && code_act.is_none() {
+        return item.w_full().key(format!("tool-{}", first.id));
     }
+    let mut left = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(item);
+    if let Some(b) = badge {
+        left = left.child(b);
+    }
+    let mut r = row().key(format!("tool-{}", first.id)).w_full().min_h(28.0).gap(6.0).center_y().child(left);
+    if let Some(act) = code_act {
+        r = r.justify_between().child(row().key("actions").gap(2.0).center_y().child(act));
+        return still(r);
+    }
+    r
 }
 
 /// A skill call's name: its metadata's, else what the model asked for.
@@ -273,7 +313,8 @@ pub(super) fn loaded_item<S: TimelineHost>(s: &S, p: &Pal, label: &str, values: 
     };
     row()
         .key("loaded")
-        .w_full()
+        .shrink()
+        .min_w(0.0)
         .min_h(28.0)
         .gap(6.0)
         .center_y()

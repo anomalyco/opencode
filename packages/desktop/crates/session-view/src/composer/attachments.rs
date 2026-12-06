@@ -196,6 +196,7 @@ pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, tx: &mut Tx
         return false;
     }
     if paste_immediate(s, content) {
+        tx.follow_edge();
         return true;
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -205,6 +206,7 @@ pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, tx: &mut Tx
             if let Some(bytes) = data.filter(|b| valid_image_bytes(mime, b)) {
                 if attach_pasted_image(s, mime, ext, bytes) {
                     tx.instant();
+                    tx.follow_edge();
                 }
             } else if let Some(fb) = fallback {
                 fb.apply(s, tx);
@@ -422,6 +424,7 @@ pub fn remove_button<S: 'static>(
         .group_opacity(if crate::style::hover_none() { 1.0 } else { 0.0 }, 1.0)
         .on_press_tx(move |s: &mut S, tx: &mut Tx| {
             tx.instant();
+            tx.follow_edge();
             on(s);
         })
         .child(icon(&ic::XMARK_SMALL, 12.0).color(p.icon_contrast))

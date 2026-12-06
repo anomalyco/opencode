@@ -165,6 +165,12 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
         let _ = (id, result);
     }
 
+    /// Whether `session` currently has a live run under way (`App::busy`).
+    fn is_session_busy(&self, session: &str) -> bool {
+        let _ = session;
+        false
+    }
+
     /// Whether `session`'s queue state machine currently has a rewrite/mutation in flight.
     /// While true, [`pump_outbox`] waits before sending another prompt for `session` so new
     /// admissions cannot race with an active `rewrite_queue`.
@@ -478,10 +484,6 @@ impl Sent {
             _ => None,
         }
     }
-
-    fn phase_is(&self, state: State) -> bool {
-        self.state() == state
-    }
 }
 
 /// Steps prompt `id`'s machine and carries out what it says.
@@ -752,7 +754,7 @@ fn fail_send(host: &mut dyn SendFailedHost, id: &str) {
 
 /// Retry on a local prompt that failed: the same request, under its own id.
 pub fn retry_send(host: &mut dyn SendFailedHost, id: &str) {
-    let Some(sent) = host.unsent().get(id).filter(|s| s.phase_is(State::Failed)).cloned() else { return };
+    let Some(sent) = host.unsent().get(id).filter(|s| s.state() == State::Failed).cloned() else { return };
     let Some(prompt) = sent.prompt.clone() else { return };
     let write = host.send_write(&sent.session, prompt);
     if !host.is_fixture() && !host.write(write) {
@@ -775,7 +777,7 @@ pub fn retry_send(host: &mut dyn SendFailedHost, id: &str) {
 
 /// Moves a local failed prompt back into an empty composer for editing.
 pub fn edit_failed_send(host: &mut dyn SendFailedHost, id: &str) {
-    let Some(sent) = host.unsent().get(id).filter(|s| s.phase_is(State::Failed)).cloned() else { return };
+    let Some(sent) = host.unsent().get(id).filter(|s| s.state() == State::Failed).cloned() else { return };
     if !host.is_session_here(&sent.session) || !host.composer().text.is_empty() || host.composer_has_attachments() {
         return;
     }

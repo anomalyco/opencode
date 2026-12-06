@@ -4,7 +4,7 @@
 //! (`cursor <= arrived`), Markdown-safe (never flashes unclosed `*`, `` ` ``, `[label](url`, or
 //! dangling block markers), strictly monotonic, and draining over 80 ms when a turn ends.
 
-use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet, VecDeque}};
 
 use rune::Tx;
 
@@ -32,9 +32,10 @@ pub struct Hold {
     last_poll: Cell<f64>,
     /// Last armed `tx.wake_after` deadline on the app clock (deduplicates sub-frame polls).
     wake_due: Cell<Option<f64>>,
-    /// Keys that already completed a drip so switching tabs back to a live session never replays
-    /// an already-settled short preamble from 0.
+    /// Keys that already completed or displayed so switching tabs or starting a follow-up turn
+    /// never replays an already-settled reply from 0.
     seen: RefCell<HashSet<PartKey>>,
+    seen_order: RefCell<VecDeque<PartKey>>,
 }
 
 /// A caught-up turn has no timer work. Revisit it only when its inputs change; keep the
@@ -43,7 +44,7 @@ pub struct Hold {
 enum Poll {
     #[default]
     Unversioned,
-    Current { session: String, version: u64, live: bool, instant: bool, len: usize },
+    Current { session: String, version: Option<u64>, live: bool, instant: bool, len: usize },
 }
 
 /// Explicit lifecycle phase for one dripping text part.
@@ -170,7 +171,20 @@ impl Drip {
     }
 }
 
+const SEEN_CAP: usize = 1024;
+
 impl Hold {
+    fn mark_seen(seen: &mut HashSet<PartKey>, order: &mut VecDeque<PartKey>, key: PartKey) {
+        if seen.insert(key.clone()) {
+            if order.len() >= SEEN_CAP
+                && let Some(oldest) = order.pop_front()
+            {
+                seen.remove(&oldest);
+            }
+            order.push_back(key);
+        }
+    }
+
     /// Bytes of part `part` of `message` in `session` revealed so far while Adaptive Drip runs.
     pub fn paced(&self, session: &str, message: &str, part: usize) -> Option<usize> {
         let drip = self.drip.borrow();
@@ -216,22 +230,61 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
         return false;
     };
     let live = s.is_session_live(sid);
-    if !live && s.line_hold().is_empty() {
-        s.line_hold().wake_due.set(None);
-        return false;
-    }
     let reduced = s.reduced_motion();
     let stopped = s.is_session_stopped(sid);
     let instant = reduced || (!live && stopped);
     let version = s.transcript_version(sid);
     let hold = s.line_hold();
+    let prior_len = match &*hold.poll.borrow() {
+        Poll::Current { session, len, .. } if session == sid => Some(*len),
+        _ => None,
+    };
     let prior = match &*hold.poll.borrow() {
-        Poll::Current { session, version, live: l, instant: i, len } if session == sid && *l == live && *i == instant => Some((*version, *len)),
+        Poll::Current { session, version: Some(v), live: l, instant: i, len }
+            if session == sid && *l == live && *i == instant =>
+        {
+            Some((*v, *len))
+        }
         _ => None,
     };
     if prior.is_some_and(|(v, _)| Some(v) == version) && hold.pending.borrow().is_empty() {
         hold.last_poll.set(now);
         hold.wake_due.set(None);
+        return false;
+    }
+    let turn_boundary = |m: &opencode_kit::model::Message| {
+        matches!(m, opencode_kit::model::Message::User { .. })
+            || matches!(m, opencode_kit::model::Message::Notice(n) if n.kind == opencode_kit::model::NoticeKind::Idle)
+    };
+    if !live && hold.is_empty() {
+        s.line_hold().wake_due.set(None);
+        let same_poll = |len: usize, p: &Poll| {
+            matches!(p, Poll::Current { session, version: v, live: l, instant: i, len: n }
+                if session == sid && *v == version && *l == live && *i == instant && *n == len)
+        };
+        if let Some(len) = s.with_transcript(sid, |t| t.messages.len()) {
+            if !same_poll(len, &hold.poll.borrow()) || !hold.pending.borrow().is_empty() {
+                let mut seen = hold.seen.borrow_mut();
+                let mut seen_order = hold.seen_order.borrow_mut();
+                s.with_transcript(sid, |t| {
+                    for m in t.messages.iter().rev().take_while(|m| !turn_boundary(m)) {
+                        let opencode_kit::model::Message::Assistant(a) = m else { continue };
+                        for (pi, p) in a.parts.iter().enumerate() {
+                            if let opencode_kit::model::Part::Text { text } = p
+                                && !text.trim().is_empty()
+                            {
+                                Hold::mark_seen(&mut seen, &mut seen_order, PartKey { session: sid.to_owned(), message: a.id.clone(), part: pi });
+                            }
+                        }
+                    }
+                });
+                *hold.poll.borrow_mut() = Poll::Current { session: sid.to_owned(), version, live, instant, len };
+                hold.pending.borrow_mut().clear();
+                hold.last_poll.set(now);
+            } else {
+                s.line_hold().last_poll.set(now);
+            }
+        }
         return false;
     }
     let from = prior.map_or(0, |(v, _)| {
@@ -249,18 +302,36 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
         { 0 } else { from };
         let mut pending = hold.pending.borrow_mut();
         if from == 0 { pending.clear(); }
-        // Only edited/new messages need discovery. A caught-up old part is revisited if its
-        // message changes; a part still dripping stays in `pending` until it catches up.
-        for (mi, m) in t.messages.iter().enumerate().skip(from).rev()
-            .take_while(|(_, m)| !matches!(**m, opencode_kit::model::Message::User { .. }))
-        {
+        let mut drip = hold.drip.borrow_mut();
+        // Keep already-active drips in the current turn alive across an appended `Idle` notice or
+        // `live` flip so buffered text drains smoothly over 80 ms instead of snapping at turn end.
+        let mut last_idle = None;
+        for (mi, m) in t.messages.iter().enumerate().rev() {
+            match m {
+                opencode_kit::model::Message::User { .. } => break,
+                opencode_kit::model::Message::Notice(n) if n.kind == opencode_kit::model::NoticeKind::Idle => {
+                    if last_idle.is_none() {
+                        last_idle = Some(mi);
+                    }
+                }
+                opencode_kit::model::Message::Assistant(a) => {
+                    if let Some(parts) = drip.get(sid).and_then(|s| s.get(&a.id)) {
+                        pending.extend(parts.keys().copied().map(|pi| (mi, pi)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Only edited/new messages need discovery. Stop at any user prompt or `Idle` notice so a
+        // previous run's reply is never re-dripped while a follow-up prompt sits in `inboxes`.
+        for (mi, m) in t.messages.iter().enumerate().skip(from).rev().take_while(|(_, m)| !turn_boundary(m)) {
             let opencode_kit::model::Message::Assistant(a) = m else { continue };
             pending.extend(a.parts.iter().enumerate().filter_map(|(pi, p)| matches!(p, opencode_kit::model::Part::Text { .. }).then_some((mi, pi))));
         }
         pending.sort_unstable();
         pending.dedup();
-        let mut drip = hold.drip.borrow_mut();
         let mut seen = hold.seen.borrow_mut();
+        let mut seen_order = hold.seen_order.borrow_mut();
         let mut keep_len = 0usize;
         let mut live_keys = Vec::with_capacity(pending.len());
         for idx in 0..pending.len() {
@@ -269,7 +340,11 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
             let Some(opencode_kit::model::Part::Text { text }) = a.parts.get(i) else { continue };
             if text.trim().is_empty() { continue; }
             let existing = drip.get(sid).and_then(|s| s.get(&a.id)).is_some_and(|p| p.contains_key(&i));
-            if !live && !existing { continue; }
+            let part_live = live && a.completed.is_none() && last_idle.is_none_or(|idle_mi| mi > idle_mi);
+            if !part_live && !existing {
+                Hold::mark_seen(&mut seen, &mut seen_order, PartKey { session: sid.to_owned(), message: a.id.clone(), part: i });
+                continue;
+            }
             let d = if let Some(d) = drip.get_mut(sid).and_then(|s| s.get_mut(&a.id)).and_then(|p| p.get_mut(&i)) {
                 // Skipped settled parts still experience the same per-frame dt on their next delta.
                 d.last_tick = last_poll;
@@ -277,7 +352,12 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
             } else {
                 visible_changed = true;
                 let key = PartKey { session: sid.to_owned(), message: a.id.clone(), part: i };
-                let already_seen = seen.contains(&key);
+                // Entering a session, completed assistant steps, and non-trailing parts start
+                // at full length so only bytes arriving while viewing this session animate.
+                let already_seen = seen.contains(&key)
+                    || prior_len.is_none()
+                    || a.completed.is_some()
+                    || i + 1 < a.parts.len();
                 let sess_map = match drip.get_mut(sid) {
                     Some(m) => m,
                     None => drip.entry(sid.to_owned()).or_default(),
@@ -286,11 +366,11 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
                     Some(m) => m,
                     None => sess_map.entry(a.id.clone()).or_default(),
                 };
-                msg_map.entry(i).or_insert_with(|| Drip::new(text.len(), live, already_seen, instant, now))
+                msg_map.entry(i).or_insert_with(|| Drip::new(text.len(), part_live, already_seen, instant, now))
             };
             let was_draining = d.shown < d.last_len;
             d.message = mi;
-            let (c, wake) = d.step(text, live, instant, now, step_dt);
+            let (c, wake) = d.step(text, part_live, instant, now, step_dt);
             changed |= c;
             visible_changed |= c || (d.shown < d.last_len) != was_draining;
             if let Some(w) = wake {
@@ -301,8 +381,7 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
             if d.shown >= d.last_len && d.last_len > 0
                 && !seen.iter().any(|k| k.part == i && k.message == a.id && k.session == sid)
             {
-                if seen.len() > 256 { seen.clear(); }
-                seen.insert(PartKey { session: sid.to_owned(), message: a.id.clone(), part: i });
+                Hold::mark_seen(&mut seen, &mut seen_order, PartKey { session: sid.to_owned(), message: a.id.clone(), part: i });
             }
             live_keys.push((mi, i));
         }
@@ -315,8 +394,10 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
                         && !matches!(d.phase, DripPhase::Done)
                 });
                 let removed = parts.len() != before;
-                changed |= removed;
-                visible_changed |= removed;
+                if session == sid && prior_len.is_some() {
+                    changed |= removed;
+                    visible_changed |= removed;
+                }
                 !parts.is_empty()
             });
             !messages.is_empty()
@@ -325,15 +406,15 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     });
     {
         let mut poll = hold.poll.borrow_mut();
-        match (version, checked) {
-            (Some(v), Some(len)) => match &mut *poll {
-                Poll::Current { session, version, live: l, instant: i, len: plen } if session == sid => {
-                    *version = v;
+        match checked {
+            Some(len) => match &mut *poll {
+                Poll::Current { session, version: v, live: l, instant: i, len: plen } if session == sid => {
+                    *v = version;
                     *l = live;
                     *i = instant;
                     *plen = len;
                 }
-                slot => *slot = Poll::Current { session: sid.to_owned(), version: v, live, instant, len },
+                slot => *slot = Poll::Current { session: sid.to_owned(), version, live, instant, len },
             },
             _ => *poll = Poll::Unversioned,
         }

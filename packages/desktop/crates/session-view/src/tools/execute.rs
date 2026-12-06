@@ -293,8 +293,7 @@ pub(super) fn view_code_button<S: TimelineHost>(p: &Pal, session: &str, id: &str
             .hover(p.hover)
             .press(p.pressed)
             .hover_motion(INSTANT, INSTANT)
-            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
-                tx.instant();
+            .on_press_tx(move |s: &mut S, _: &mut Tx| {
                 s.expanded_mut().insert(open.clone());
             })
             .child(icon(&rune_theme_opencode::icons::CODE_SLASH, 14.0).color(p.text)),

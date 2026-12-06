@@ -196,8 +196,11 @@ impl App {
             self.admit_with(&id, prompt, if queue { Delivery::Queue } else { Delivery::Steer }, queue_first);
             if queue {
                 // Sent in place, the reader stays where they are.
-                if session_view::TimelineHost::smooth_timeline(self) && !stay_in_place {
-                    tx.follow_edge();
+                if session_view::TimelineHost::smooth_timeline(self) {
+                    tx.animated();
+                    if !stay_in_place {
+                        tx.follow_edge();
+                    }
                 }
                 tx.motion(opencode_ui::roll::SLIDE);
                 tx.launch(from.as_str(), format!("queued-{local}"));
