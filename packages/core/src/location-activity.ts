@@ -1,6 +1,6 @@
 export * as LocationActivity from "./location-activity.js"
 
-import { Clock, Context, Duration, Effect, Layer, Option, Queue, Schema } from "effect"
+import { Clock, Context, Duration, Effect, Layer, Option, Queue } from "effect"
 import type { Document } from "@opencode/schema/config"
 import { Bus } from "./bus.js"
 import { Config } from "./config.js"
@@ -13,7 +13,10 @@ import { SessionExecution } from "./session/execution.js"
 import { SessionStore } from "./session/store.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 
-const isSessionEvent = Schema.is(SessionEvent.Durable)
+const durableSessionEventTypes: ReadonlySet<string> = new Set(
+  SessionEvent.DurableDefinitions.map((definition) => definition.type),
+)
+const canonicalKey = (ref: Location.Ref) => `${ref.directory}\0${ref.workspaceID ?? ""}`
 
 export class Service extends Context.Service<Service, {}>()("@opencode/LocationActivity") {}
 
@@ -30,12 +33,18 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
       const timeToLive = Duration.fromInputUnsafe(options.timeToLive ?? "60 minutes")
       const entries = new Map<string, { readonly ref: Location.Ref; touchedAt: number }>()
       const wake = yield* Queue.sliding<void>(1)
-      const key = (ref: Location.Ref) => `${LocationServiceMap.canonical(ref).directory}\0${ref.workspaceID ?? ""}`
-      const touchSync = (ref: Location.Ref) => {
-        entries.set(key(ref), { ref, touchedAt: clock.currentTimeMillisUnsafe() })
+      const key = (ref: Location.Ref) => canonicalKey(LocationServiceMap.canonical(ref))
+      const touchCanonical = (ref: Location.Ref, id = canonicalKey(ref)) => {
+        const now = clock.currentTimeMillisUnsafe()
+        const existing = entries.get(id)
+        if (existing) {
+          existing.touchedAt = now
+          return
+        }
+        entries.set(id, { ref, touchedAt: now })
         Queue.offerUnsafe(wake, undefined)
       }
-      const touch = (ref: Location.Ref) => Effect.sync(() => touchSync(ref))
+      const touch = (ref: Location.Ref) => Effect.sync(() => touchCanonical(LocationServiceMap.canonical(ref)))
 
       // Read across every instance cached at the Location (default and private): any opt-out disables eviction,
       // otherwise keep the longest configured timeout so no instance is swept before its own deadline.
@@ -83,13 +92,27 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
         )
 
       const unsubscribe = yield* bus.listen((event) => {
-        if (!isSessionEvent(event) || !event.location) return Effect.void
+        if (!event.location || !event.durable || !durableSessionEventTypes.has(event.type)) return Effect.void
+        const rawID = canonicalKey(event.location)
+        const existing = entries.get(rawID)
+        if (existing) {
+          return Effect.flatMap(locations.has(existing.ref), (active) => {
+            if (active) touchCanonical(existing.ref, rawID)
+            return Effect.void
+          })
+        }
         const location = LocationServiceMap.canonical(event.location)
-        return locations.has(location).pipe(Effect.flatMap((active) => (active ? touch(location) : Effect.void)))
+        return Effect.flatMap(locations.has(location), (active) => {
+          if (active) touchCanonical(location)
+          return Effect.void
+        })
       })
       yield* Effect.addFinalizer(() => unsubscribe)
       if (locations.onBoot) {
-        const unwatch = locations.onBoot((ref) => touchSync(LocationServiceMap.canonical(ref)))
+        const unwatch = locations.onBoot((ref) => {
+          touchCanonical(LocationServiceMap.canonical(ref))
+          Queue.offerUnsafe(wake, undefined)
+        })
         yield* Effect.addFinalizer(() => Effect.sync(unwatch))
       }
       const sweep = Effect.gen(function* () {
