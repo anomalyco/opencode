@@ -15,6 +15,7 @@ export type Selection = {
   readonly agent?: string
   readonly choice?: ModelChoice
   readonly choices: AgentChoices
+  readonly baseline?: ModelBaseline
 }
 
 /** The agent, model and variant a submission asks the server to commit. */
@@ -25,9 +26,17 @@ export type CommitTarget = {
 }
 
 /** The Session's committed selection, as the server reports it. */
+type DurableModel = { readonly providerID: string; readonly id: string; readonly variant?: string }
+
+/** The server model at the time of an unsent pick, plus any earlier local send that can still be echoed. */
+type ModelBaseline = {
+  readonly model: DurableModel | null
+  readonly submitted?: DurableModel
+}
+
 export type DurableSelection = {
   readonly agent?: string
-  readonly model?: { readonly providerID: string; readonly id: string; readonly variant?: string }
+  readonly model?: DurableModel
 }
 
 export type SelectionEdit =
@@ -63,7 +72,12 @@ export type ModelSelectionState =
 
 export type ModelSelectionEvent =
   | { readonly type: "hydrated"; readonly sessions: Readonly<Record<string, Selection | undefined>> }
-  | { readonly type: "edited"; readonly sessionID: string; readonly edit: SelectionEdit }
+  | {
+      readonly type: "edited"
+      readonly sessionID: string
+      readonly edit: SelectionEdit
+      readonly durable?: DurableSelection
+    }
   | {
       readonly type: "session.promoted"
       readonly sessionID: string
@@ -129,7 +143,7 @@ export function createModelSelectionState(
 export function storedSessions(stored: Readonly<Record<string, Selection | undefined>>): Sessions {
   return Object.fromEntries(
     Object.entries(stored).flatMap(([sessionID, selection]) => {
-      const entry = selection && normalize(selection.agent, selection.choice, selection.choices)
+      const entry = selection && normalize(selection.agent, selection.choice, selection.choices, selection.baseline)
 
       return entry ? [[sessionID, entry]] : []
     }),
@@ -153,8 +167,17 @@ export function transitionModelSelection(
   if (event.type === "edited") {
     if (event.edit.type === "agent" && event.edit.previous.agent === event.edit.agent) return same
     const next = editSelection(prev, event.edit) ?? { choices: {} }
+    const previous = local(prev).baseline
+    const model = event.durable?.model
 
-    return settle(state, event.sessionID, normalize(next.agent, next.choice, next.choices))
+    const baseline = event.durable
+      ? {
+          model: model ? { ...model } : null,
+          submitted: prev?.phase === "awaiting-ack" ? committedModel(prev.target) : previous?.submitted,
+        }
+      : previous
+
+    return settle(state, event.sessionID, normalize(next.agent, next.choice, next.choices, baseline))
   }
 
   if (event.type === "session.promoted") {
@@ -197,15 +220,26 @@ export function transitionModelSelection(
   }
 
   if (event.type === "commit.reconciled") {
-    if (prev?.phase !== "awaiting-ack" || !matchesDurable(prev.target, event.durable)) return same
+    if (prev?.phase === "awaiting-ack" && matchesDurable(prev.target, event.durable))
+      return settle(state, event.sessionID, release(prev, prev.target, event.visible))
 
-    return settle(state, event.sessionID, release(prev, prev.target, event.visible))
+    if (prev?.phase !== "override" || !prev.baseline || !event.durable) return same
+
+    const model = event.durable.model ?? null
+
+    if (sameModel(prev.baseline.model, model)) return same
+
+    // An acknowledgement for an earlier send may arrive after a new pick. Move the baseline and keep that pick.
+    if (model && sameModel(prev.baseline.submitted, model))
+      return settle(state, event.sessionID, { ...prev, baseline: { model: { ...model } } })
+
+    return settle(state, event.sessionID, normalize(undefined, undefined, prev.choices))
   }
 
   if (event.type === "commit.cancelled" || event.type === "commit.timed-out") {
     if (prev?.phase !== "awaiting-ack" || prev.attempt !== event.attempt) return same
 
-    return settle(state, event.sessionID, normalize(prev.agent, prev.choice, prev.choices))
+    return settle(state, event.sessionID, normalize(prev.agent, prev.choice, prev.choices, prev.baseline))
   }
 
   if (prev === undefined && (state.status === "ready" || state.deleted.includes(event.sessionID))) return same
@@ -288,7 +322,7 @@ export function persistedSelection(entry: SessionSelectionEntry | undefined): Se
 
   if (entry.phase === "committed") return { choices: entry.choices }
 
-  return { agent: entry.agent, choice: entry.choice, choices: entry.choices }
+  return local(entry)
 }
 
 function hydrate(state: Active, stored: Readonly<Record<string, Selection | undefined>>): ModelSelectionTransition {
@@ -352,7 +386,9 @@ function release(entry: SessionSelectionEntry, target: CommitTarget, visible: bo
 
   if (visible && matchesTarget(current, target)) return normalize(undefined, undefined, current.choices)
 
-  return normalize(current.agent, current.choice, current.choices)
+  const baseline = current.baseline && { model: committedModel(target) }
+
+  return normalize(current.agent, current.choice, current.choices, baseline)
 }
 
 function local(entry: SessionSelectionEntry | undefined): Selection {
@@ -360,17 +396,28 @@ function local(entry: SessionSelectionEntry | undefined): Selection {
 
   if (entry.phase === "committed") return { choices: entry.choices }
 
-  return { agent: entry.agent, choice: entry.choice, choices: entry.choices }
+  return { agent: entry.agent, choice: entry.choice, choices: entry.choices, baseline: entry.baseline }
 }
 
 function normalize(
   agent: string | undefined,
   choice: ModelChoice | undefined,
   choices: AgentChoices,
+  baseline?: ModelBaseline,
 ): SessionSelectionEntry | undefined {
-  if (agent !== undefined || choice !== undefined) return { phase: "override", agent, choice, choices }
+  if (agent !== undefined || choice !== undefined) return { phase: "override", agent, choice, choices, baseline }
 
   if (Object.keys(choices).length > 0) return { phase: "committed", choices }
+}
+
+function committedModel(target: CommitTarget): DurableModel {
+  return { providerID: target.model.providerID, id: target.model.modelID, variant: target.variant }
+}
+
+function sameModel(left: DurableModel | null | undefined, right: DurableModel | null) {
+  if (!left || !right) return left === right
+
+  return left.providerID === right.providerID && left.id === right.id && left.variant === right.variant
 }
 
 function variantName(variant: VariantSelection) {

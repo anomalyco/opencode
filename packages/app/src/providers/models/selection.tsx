@@ -65,9 +65,21 @@ const ModelChoiceSchema = Schema.Struct({
   variant: VariantSelectionSchema,
 })
 
+const DurableModelSchema = Schema.Struct({
+  providerID: Schema.String,
+  id: Schema.String,
+  variant: Persistence.optional(Schema.String),
+})
+
+const ModelBaselineSchema = Schema.Struct({
+  model: Schema.NullOr(DurableModelSchema),
+  submitted: Persistence.optional(DurableModelSchema),
+})
+
 const SessionSchema = Schema.Struct({
   agent: Persistence.optional(Schema.String),
   choice: Persistence.optional(ModelChoiceSchema),
+  baseline: Persistence.optional(ModelBaselineSchema),
   choices: Persistence.optional(
     Schema.Record(
       Schema.String,
@@ -287,6 +299,7 @@ function readStored(entry: StoredSession | undefined): Selection | undefined {
   return {
     agent: entry.agent,
     choice: entry.choice && copyChoice(entry.choice),
+    baseline: copyBaseline(entry.baseline),
     choices: Object.fromEntries(
       Object.entries(entry.choices ?? {}).flatMap(([agent, choice]) => (choice ? [[agent, copyChoice(choice)]] : [])),
     ),
@@ -297,6 +310,7 @@ function writeStored(selection: Selection): StoredSession {
   return {
     agent: selection.agent,
     choice: selection.choice && copyChoice(selection.choice),
+    baseline: copyBaseline(selection.baseline),
     choices: Object.fromEntries(
       Object.entries(selection.choices).map(([agent, choice]) => [agent, copyChoice(choice)]),
     ),
@@ -305,6 +319,15 @@ function writeStored(selection: Selection): StoredSession {
 
 function copyChoice(choice: ModelChoice): ModelChoice {
   return { providerID: choice.providerID, modelID: choice.modelID, variant: { ...choice.variant } }
+}
+
+function copyBaseline(baseline: Selection["baseline"]) {
+  if (!baseline) return
+
+  return {
+    model: baseline.model && { ...baseline.model },
+    submitted: baseline.submitted && { ...baseline.submitted },
+  }
 }
 
 export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
@@ -420,7 +443,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       const session = id()
 
       if (session) {
-        workspace().dispatch({ type: "edited", sessionID: session, edit: change })
+        workspace().dispatch({ type: "edited", sessionID: session, edit: change, durable: durable() })
 
         return
       }
@@ -558,6 +581,18 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
     onCleanup(serverSDK.event.on("session.model.selected", (event) => reconcile(event.data.sessionID)))
     onCleanup(serverSDK.event.on("session.agent.selected", (event) => reconcile(event.data.sessionID)))
+
+    // A reload or tab switch can read the new model without receiving the event that selected it.
+    createEffect(() => {
+      const sessionID = id()
+
+      if (!sessionID) return
+
+      const entry = selectSession(workspace().state(), sessionID)
+
+      if (entry?.phase === "override" && entry.baseline) reconcile(sessionID)
+    })
+
     onCleanup(
       serverSDK.event.on("session.deleted", (event) =>
         workspace().dispatch({ type: "session.deleted", sessionID: event.data.sessionID }),
