@@ -59,7 +59,10 @@ const isAcpInstructionKey = (key: string) => ACP_INSTRUCTION_KEYS.has(key) || ke
 
 const renderAcpSkills = (skills: ReadonlyArray<Skill.Info>) => {
   const available = skills
-    .filter((skill) => skill.description !== undefined && skill.autoinvoke !== false && skill.path)
+    .filter(
+      (skill) =>
+        skill.description !== undefined && skill.autoinvoke !== false && skill.path && !Skill.isUri(skill.path),
+    )
     .toSorted((a, b) => a.id.localeCompare(b.id))
   if (available.length === 0) return undefined
   return [
@@ -218,13 +221,13 @@ const layer = Layer.effect(
                     yield* plugins.awaitActivation
                     const selected = yield* context.select(sessionID)
                     const model = selected.session.model
-                    const backend = model ? yield* backends.get(model.providerID, Option.some(flags)) : undefined
+                    const backend = yield* acpBackend(model)
                     if (model && backend) {
-                      const target = yield* resolveAcp(selected, sessionID, model, backend)
+                      const target = yield* resolveAcp(selected, sessionID, model, backend, "compaction")
                       const history = transcript(yield* store.context(sessionID, "local"))
                       return yield* acp.compact({
                         sessionID,
-                        model,
+                        model: target.model,
                         backend,
                         modelID: target.modelID,
                         cwd: target.cwd,
@@ -295,7 +298,7 @@ const layer = Layer.effect(
                 Effect.gen(function* () {
                   const selected = yield* prepareContext(sessionID)
                   const model = selected.session.model
-                  const backend = model ? yield* backends.get(model.providerID, Option.some(flags)) : undefined
+                  const backend = yield* acpBackend(model)
                   if (
                     model &&
                     backend &&
@@ -304,11 +307,11 @@ const layer = Layer.effect(
                   ) {
                     const priorMessages = transcript(yield* store.context(sessionID, "local"))
                     if (shouldAutoCompactAcp(priorMessages, backend.id, compaction.autoCeiling)) {
-                      const target = yield* resolveAcp(selected, sessionID, model, backend)
+                      const target = yield* resolveAcp(selected, sessionID, model, backend, "compaction")
                       if (!target.unavailable) {
                         const compacted = yield* acp.compact({
                           sessionID,
-                          model,
+                          model: target.model,
                           backend,
                           modelID: target.modelID,
                           cwd: target.cwd,
@@ -320,6 +323,8 @@ const layer = Layer.effect(
                         // fall back to promoting the user prompt onto a fresh peer with bounded history.
                         if (compacted.status === "failed" && !compacted.recoverable)
                           return yield* new StepFailedError({ error: compacted.error })
+                        // Re-enter the outer loop so lifecycle closure, controls, and model changes are re-checked.
+                        return undefined
                       }
                     }
                   }
@@ -341,8 +346,10 @@ const layer = Layer.effect(
                       if (at._tag !== "BetweenTurns") at = { _tag: "Fresh", forced: false }
                       return undefined
                     }
-                    const target = yield* resolveAcp(selected, sessionID, model, backend)
-                    const acpInstructions = target.unavailable ? undefined : yield* loadAcpInstructions(selected, sessionID)
+                    const target = yield* resolveAcp(selected, sessionID, model, backend, "primary")
+                    const acpInstructions = target.unavailable
+                      ? undefined
+                      : yield* loadAcpInstructions(selected, sessionID)
                     if (
                       promoted > 0 &&
                       !selected.session.parentID &&
@@ -371,7 +378,7 @@ const layer = Layer.effect(
                       input: {
                         sessionID,
                         agent: selected.agent.id,
-                        model,
+                        model: target.model,
                         modelID: target.modelID,
                         backend,
                         cwd: target.cwd,
@@ -412,29 +419,51 @@ const layer = Layer.effect(
       }
     })
 
+    const acpBackend = Effect.fnUntraced(function* (model: Model.Ref | undefined) {
+      if (!model) return
+      const info = yield* models.get(model.providerID, model.id)
+      return yield* backends.get(model.providerID, Option.some(flags), info?.package)
+    })
+
     const resolveAcp = Effect.fnUntraced(function* (
       selected: Effect.Success<ReturnType<typeof context.select>>,
       sessionID: SessionSchema.ID,
       model: Model.Ref,
       backend: AcpBackend.Descriptor,
+      kind: "primary" | "compaction",
     ) {
+      const resolved = (yield* hooks.trigger("session", "experimental.model.resolve", {
+        sessionID,
+        agent: selected.agent.id,
+        kind,
+        model,
+      })).model
       const active = yield* cwd.current(sessionID)
       const enabled =
         !selected.session.parentID &&
         environment.local &&
         (!active || active.environment.local) &&
         (!backend.flag || (yield* flags.enabled(backend.flag)))
-      const target = enabled
-        ? backend.resolve(yield* models.available(), model, selected.session.location.directory)
-        : undefined
+      const sameProvider = resolved.providerID === model.providerID
+      const target =
+        enabled && sameProvider
+          ? backend.resolve(
+              (resolved.id === model.id ? yield* models.available() : yield* models.all()).filter(
+                (info) => !info.package,
+              ),
+              resolved,
+              selected.session.location.directory,
+            )
+          : undefined
       return {
         ...target,
+        model: resolved,
         active,
         cwd: active?.absolute ?? selected.session.location.directory,
         unavailable: target
           ? undefined
           : enabled
-            ? (backend.unavailable?.(model) ?? `Model ${model.id} is unavailable for ${backend.name}`)
+            ? (backend.unavailable?.(resolved) ?? `Model ${resolved.id} is unavailable for ${backend.name}`)
             : "ACP is only available for enabled, local, top-level Sessions",
       }
     })

@@ -35,6 +35,35 @@ function required<T>(value: T | undefined): T {
 const decode = Schema.decodeUnknownSync(Info)
 
 describe("ConfigProviderPlugin.Plugin", () => {
+  it.effect("does not inherit discovered ACP routes when Antigravity is replaced by an API provider", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const id = Provider.ID.antigravity
+      const discovered = Model.ID.make("discovered")
+      const customPackage = "@opencode/ai/providers/openai/chat"
+      yield* providers.transform((editor) =>
+        editor.add({
+          info: { id, name: "Antigravity", activation: "auto", package: "" },
+          models: [Model.Info.default(id, discovered)],
+        }),
+      )
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({ providers: { antigravity: { models: { "configured-first": {} } } } }),
+        }),
+        new Document({
+          type: "document",
+          info: decode({ providers: { antigravity: { package: customPackage, models: { explicit: {} } } } }),
+        }),
+      ])
+      expect(yield* models.get(id, discovered)).toBeUndefined()
+      expect(yield* models.get(id, Model.ID.make("configured-first"))).toMatchObject({ package: customPackage })
+      expect(yield* models.get(id, Model.ID.make("explicit"))).toMatchObject({ package: customPackage })
+    }),
+  )
+
   it.effect("inherits the provider compaction setting with model overrides and rejects unsupported routes", () =>
     Effect.gen(function* () {
       const models = yield* Model.Service

@@ -93,6 +93,7 @@ test("switches providers through the session API and preserves ACP context", () 
         ),
         (server) => Effect.promise(() => server.stop(true)),
       )
+      yield* Effect.promise(() => Bun.write(path.join(tmp.path, "AGENTS.md"), "Follow ACP_AGENTS_RULE in this repo.\n"))
       yield* Effect.promise(() =>
         Bun.write(
           path.join(tmp.path, "opencode.json"),
@@ -100,9 +101,14 @@ test("switches providers through the session API and preserves ACP context", () 
             experimental: { antigravity: true, machines: true },
             providers: {
               [fixedAgent.providerID]: {
-                package: "aisdk:@ai-sdk/openai-compatible",
-                settings: { apiKey: "fixture", baseURL: regular.url.href },
-                models: { fixed: {} },
+                package: "",
+                models: {
+                  fixed: {},
+                  "native-override": {
+                    package: "aisdk:@ai-sdk/openai-compatible",
+                    settings: { apiKey: "fixture", baseURL: regular.url.href },
+                  },
+                },
               },
               regular: {
                 package: "aisdk:@ai-sdk/openai-compatible",
@@ -212,6 +218,8 @@ test("switches providers through the session API and preserves ACP context", () 
       yield* call(`${root}/synthetic`, { text: "background notice in a mixed batch" })
       yield* wait()
       const mixed = yield* last()
+      expect(mixed).toContain("ACP_AGENTS_RULE")
+      expect(mixed).not.toContain("skill://")
       expect(mixed).toContain("user input in a mixed batch")
       expect(mixed).toContain("OpenCode background context")
       expect(mixed).toContain("background notice in a mixed batch")
@@ -633,6 +641,7 @@ test("switches providers through the session API and preserves ACP context", () 
         error: { type: "unknown", message: expect.stringContaining("gemini-4-neon#xhigh") },
         content: [],
       })
+      expect(unavailableAssistant?.type === "assistant" ? unavailableAssistant.time.streamed : undefined).toBeUndefined()
       const compactSession = yield* call<{ id: string }>("/api/session", { location: { directory: tmp.path } })
       const compactRoot = `/api/session/${compactSession.id}`
       const compactWait = () => call(`/api/experimental/session/${compactSession.id}/wait`, {})
@@ -860,6 +869,17 @@ test("switches providers through the session API and preserves ACP context", () 
       expect(deleted.status).toBe(204)
       expect(yield* savedMapping).toBeUndefined()
       expect(yield* fixedMapping).toBeUndefined()
+
+      const override = yield* call<{ id: string }>("/api/session", {
+        location: { directory: tmp.path },
+        title: "Native model override on an ACP provider",
+        model: { providerID: fixedAgent.providerID, id: "native-override" },
+      })
+      yield* call(`/api/session/${override.id}/prompt`, { text: "route through the model's own package" })
+      yield* call(`/api/experimental/session/${override.id}/wait`, {})
+      const overrideMessages = yield* call<SessionMessage.Info[]>(`/api/session/${override.id}/message`)
+      expect(JSON.stringify(overrideMessages)).toContain("ORDINARY_REPLY")
+      expect(regularPrompts.at(-1)).toContain("route through the model's own package")
     }),
   ).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })), Effect.scoped)
 })

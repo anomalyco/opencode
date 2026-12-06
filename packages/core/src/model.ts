@@ -315,13 +315,7 @@ const layer = Layer.effect(
       ),
       default: Effect.fn("Model.default")(function* () {
         const value = yield* read()
-        const isAcpModel = Effect.fnUntraced(function* (model: Info) {
-          const backend = yield* backends.get(model.providerID)
-          if (!backend) return false
-          // Built-in ACP providers register with an empty package; custom providers with the same ID keep their package.
-          const provider = yield* providers.get(model.providerID)
-          return provider?.package === ""
-        })
+        const isAcpModel = (model: Info) => backends.has(model.providerID, undefined, model.package)
         const enabled = Effect.fnUntraced(function* (selected: { providerID: string; modelID: string } | undefined) {
           const model =
             selected && value.byProvider.get(Provider.ID.make(selected.providerID))?.get(ID.make(selected.modelID))

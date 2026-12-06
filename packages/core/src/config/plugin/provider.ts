@@ -56,7 +56,13 @@ export const Plugin = define({
     }
     yield* ctx.provider.transform((providers) => {
       const next: typeof sources.models = new Map()
-      for (const [id, item] of configuredProviders(loaded.entries)) {
+      const configured = configuredProviders(loaded.entries)
+      const antigravity = providers.get(Provider.ID.antigravity)
+      const override = configured.findLast(([id, item]) => id === Provider.ID.antigravity && item.package !== undefined)
+      // ACP discoveries are not part of the catalog of a same-ID API provider.
+      if (antigravity?.provider.package === "" && override?.[1].package)
+        for (const id of antigravity.models.keys()) providers.models.remove(Provider.ID.antigravity, id)
+      for (const [id, item] of configured) {
         const providerID = id
         const { current, source, changed } = overlayProvider(providers, providerID, item)
         const definitions = new Map<string, { readonly inherit: boolean; readonly base?: Model.Info }>()

@@ -544,7 +544,7 @@ const resolverLayer = Layer.effect(
       return { provider, credential, runtimeInfo }
     })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
-      const backend = yield* backends.get(selected.providerID, flags)
+      const backend = yield* backends.get(selected.providerID, flags, selected.package)
       if (backend)
         return yield* new ModelConfigurationError({
           providerID: selected.providerID,
