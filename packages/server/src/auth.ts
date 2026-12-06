@@ -26,58 +26,99 @@ export class Config extends Context.Service<Config, Info>()("@opencode/ServerAut
   }
 }
 
+type Derived = {
+  readonly username: string
+  readonly password: string
+  readonly fingerprint: string
+  readonly digest: Buffer
+  readonly basicDigest: Buffer
+  readonly sessionKey: Buffer
+  readonly fileTicketKey: Buffer
+}
+
+const derivedCache = new WeakMap<Info, Derived>()
+
 function passwordOf(config: Info) {
   if (Option.isNone(config.password) || config.password.value === "") return undefined
   return config.password.value
 }
 
-function equalSecret(actual: string, expected: string) {
-  return timingSafeEqual(createHash("sha256").update(actual).digest(), createHash("sha256").update(expected).digest())
+function derivedOf(config: Info) {
+  const password = passwordOf(config)
+  if (password === undefined) return undefined
+  const cached = derivedCache.get(config)
+  if (cached !== undefined && cached.password === password && cached.username === config.username) return cached
+  const basic = `Basic ${Buffer.from(`${config.username}:${password}`).toString("base64")}`
+  const next: Derived = {
+    username: config.username,
+    password,
+    fingerprint: createHash("sha256").update(`${config.username.length}:${config.username}:${password}`).digest("hex"),
+    digest: createHash("sha256").update(password).digest(),
+    basicDigest: createHash("sha256").update(basic).digest(),
+    sessionKey: createHmac("sha256", password).update(SESSION_KEY).digest(),
+    fileTicketKey: createHmac("sha256", password).update(FILE_TICKET_KEY).digest(),
+  }
+  derivedCache.set(config, next)
+  return next
 }
 
 export function required(config: Info) {
   return passwordOf(config) !== undefined
 }
 
+export function fingerprint(config: Info) {
+  return derivedOf(config)?.fingerprint
+}
+
+// Fast constant-time check for standard `Basic <base64(user:pass)>` headers without regex or base64 decoding.
+export function authorizedBasicHeader(header: string, config: Info) {
+  const derived = derivedOf(config)
+  if (derived === undefined) return false
+  return timingSafeEqual(createHash("sha256").update(header).digest(), derived.basicDigest)
+}
+
 // Session tokens issued by pairing links are accepted anywhere the password is.
 export function authorized(credentials: DecodedCredentials, config: Info) {
-  const expected = passwordOf(config)
-  if (expected === undefined || credentials.username !== config.username) return false
+  const derived = derivedOf(config)
+  if (derived === undefined || credentials.username !== config.username) return false
   const password = Redacted.value(credentials.password)
-  return equalSecret(password, expected) || verifySession(password, config)
+  return (
+    timingSafeEqual(createHash("sha256").update(password).digest(), derived.digest) ||
+    verify(password, Date.now(), (expires) => sign(derived.sessionKey, expires))
+  )
 }
 
 // Sessions are signed with a key derived from the server password, so rotating the password revokes every session.
 export function issueSession(config: Info, now = Date.now()) {
-  const password = passwordOf(config)
-  if (password === undefined) return
+  const derived = derivedOf(config)
+  if (derived === undefined) return
   const expires = String(Math.floor(now / 1000) + SESSION_TTL_SECONDS)
-  return `${expires}.${sign(password, expires)}`
+  return `${expires}.${sign(derived.sessionKey, expires)}`
 }
 
 export function verifySession(token: string, config: Info, now = Date.now()) {
-  const password = passwordOf(config)
-  if (password === undefined) return false
-  return verify(token, now, (expires) => sign(password, expires))
+  const derived = derivedOf(config)
+  if (derived === undefined) return false
+  return verify(token, now, (expires) => sign(derived.sessionKey, expires))
 }
 
 // File tickets stand in for credentials on media URLs, which cannot carry a header. Each is signed with its own key
 // over its expiry and the exact machine path, so it reads that one file, can't pass as a session or the reverse, and
 // is revoked with the password like a session. `expires` is in milliseconds, as the API reports times.
 export function issueFileTicket(config: Info, path: string, now = Date.now()) {
-  const password = passwordOf(config)
-  if (password === undefined) return
+  const derived = derivedOf(config)
+  if (derived === undefined) return
   const expires = String(Math.floor(now / 1000) + FILE_TICKET_TTL_SECONDS)
   return {
-    ticket: `${expires}.${sign(password, `${expires}\n${path}`, FILE_TICKET_KEY)}`,
+    ticket: `${expires}.${sign(derived.fileTicketKey, `${expires}\n${path}`)}`,
     expires: Number(expires) * 1000,
   }
 }
 
 export function verifyFileTicket(ticket: string, path: string, config: Info, now = Date.now()) {
-  const password = passwordOf(config)
-  if (password === undefined) return false
-  return verify(ticket, now, (expires) => sign(password, `${expires}\n${path}`, FILE_TICKET_KEY))
+  const derived = derivedOf(config)
+  if (derived === undefined) return false
+  return verify(ticket, now, (expires) => sign(derived.fileTicketKey, `${expires}\n${path}`))
 }
 
 function verify(token: string, now: number, mac: (expires: string) => string) {
@@ -99,7 +140,6 @@ export function sessionCookieName(host: string | undefined) {
 const SESSION_KEY = "opencode-session-v1"
 const FILE_TICKET_KEY = "opencode-machine-file-v1"
 
-function sign(password: string, payload: string, label = SESSION_KEY) {
-  const key = createHmac("sha256", password).update(label).digest()
+function sign(key: Buffer, payload: string) {
   return createHmac("sha256", key).update(payload).digest("base64url")
 }
