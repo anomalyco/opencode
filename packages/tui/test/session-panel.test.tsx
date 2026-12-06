@@ -642,6 +642,9 @@ async function createSessionFixture(
           cursor: {},
         })
       if (url.pathname === `/api/session/${session.id}/inbox`) return json({ data: [] })
+      if (url.pathname === "/api/permission/request")
+        return json({ location, data: input.permission ? [permission] : [] })
+      if (url.pathname === "/api/form") return json({ location, data: input.form ? [form] : [] })
       if (url.pathname === `/api/session/${session.id}/permission`)
         return json({ data: input.permission ? [permission] : [] })
       if (url.pathname === `/api/session/${session.id}/form`) return json({ data: input.form ? [form] : [] })

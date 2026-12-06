@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import type { OpenCodeEvent } from "@opencode/client"
 import { testRender } from "@opentui/solid"
 import { mkdirSync, watch } from "fs"
@@ -182,7 +182,7 @@ async function renderSessionTabs(
         </StorageProvider>
       </TuiAppProvider>
     </TestTuiContexts>
-  ), { targetFps: 240, maxFps: 1000 })
+  ), { width: 100, height: 30, targetFps: 240, maxFps: 1000 })
 
   await wait(() => client.connection.status() === "connected")
   return {
@@ -576,11 +576,27 @@ test("distinguishes family questions and permissions without clearing them on se
   const setup = await renderSessionTabs("root", {
     home: true,
     persisted: ["root"],
-    sessionParents: { child: "root" },
+    sessionParents: { child: "root", grandchild: "child" },
   })
   try {
     await wait(() => setup.data.session.get("child") !== undefined)
+    await setup.data.session.sync("child", { children: true })
     expect(setup.tabs.status("root").attention).toBe(false)
+    setup.data.session.setStatus("grandchild", "running")
+    expect(setup.tabs.status("root").busy).toBe(true)
+    setup.data.session.setStatus("grandchild", "idle")
+    expect(setup.tabs.status("root").busy).toBe(false)
+    const pending = admitted("grandchild", "msg_1")
+    setup.emit(pending)
+    await wait(() => setup.tabs.status("root").busy)
+    setup.emit({
+      id: "evt_cancelled",
+      created: 2,
+      type: "session.inbox.cancelled",
+      durable: { aggregateID: "grandchild", seq: 2, version: 1 },
+      data: { sessionID: "grandchild", inboxID: "msg_1" },
+    })
+    await wait(() => !setup.tabs.status("root").busy)
 
     setup.emit({
       id: "evt_question",
@@ -605,7 +621,7 @@ test("distinguishes family questions and permissions without clearing them on se
       id: "evt_permission",
       created: 2,
       type: "permission.asked",
-      data: { id: "per_command", sessionID: "root", action: "shell", resources: ["bun run test"] },
+      data: { id: "per_command", sessionID: "grandchild", action: "shell", resources: ["bun run test"] },
     })
     await wait(() => setup.tabs.status("root").attention === "permission")
     expect(setup.tabs.status("child").attention).toBe("permission")
@@ -614,7 +630,7 @@ test("distinguishes family questions and permissions without clearing them on se
       id: "evt_permission_reply",
       created: 3,
       type: "permission.replied",
-      data: { sessionID: "root", requestID: "per_command", reply: "once" },
+      data: { sessionID: "grandchild", requestID: "per_command", reply: "once" },
     })
     await wait(() => setup.tabs.status("root").attention === "question")
 
@@ -626,6 +642,25 @@ test("distinguishes family questions and permissions without clearing them on se
     })
     await wait(() => setup.tabs.status("root").attention === false)
   } finally {
+    await setup.destroy()
+  }
+})
+
+test("empty child snapshots do not repeatedly scan a large family across open tabs", async () => {
+  const children = Array.from({ length: 900 }, (_, index) => `ses_child_${index}`)
+  const setup = await renderSessionTabs("root", { home: true, persisted: ["root", "one", "two", "three"] })
+  const list = spyOn(setup.data.session.permission, "list")
+  try {
+    await wait(() => setup.tabs.tabs().length === 4)
+    const root = await setup.data.session.sync("root").then(() => setup.data.session.get("root"))
+    if (!root) throw new Error("Missing root fixture")
+    for (const id of children) setup.data.session.remember({ ...root, id, parentID: root.id })
+    setup.route.navigate({ type: "session", sessionID: root.id })
+    list.mockClear()
+    for (const id of children) await setup.data.session.permission.sync(id)
+    expect(list.mock.calls.length).toBe(0)
+  } finally {
+    list.mockRestore()
     await setup.destroy()
   }
 })

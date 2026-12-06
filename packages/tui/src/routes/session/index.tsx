@@ -217,15 +217,18 @@ export function Session(props: {
     epilogue.session({ title, sessionID: session()?.id })
   })
   onCleanup(() => epilogue.session())
-  const descendantSessionIDs = createMemo(() => {
-    if (session()?.parentID) return []
-    return data.session.family(route.sessionID).filter((id) => id !== route.sessionID)
+  const familyOrder = createMemo(() => {
+    const id = route.sessionID
+    const family = session()?.parentID ? [] : data.session.family(id)
+    return new Map([id, ...family.filter((member) => member !== id)].map((member, index) => [member, index]))
   })
-  const permissions = createMemo(() => {
-    return [route.sessionID, ...descendantSessionIDs()].flatMap(
-      (sessionID) => data.session.permission.list(sessionID) ?? [],
-    )
-  })
+  const inFamilyOrder = (ids: string[]) => {
+    const order = familyOrder()
+    return ids.filter((id) => order.has(id)).sort((a, b) => order.get(a)! - order.get(b)!)
+  }
+  const permissions = createMemo(() =>
+    inFamilyOrder(data.session.permission.sessions()).flatMap((id) => data.session.permission.list(id) ?? []),
+  )
   const promptedPermissions = createMemo(() =>
     local.permission.mode === "autoaccept" ? permissions().filter((request) => request.metadata?.required === true) : permissions(),
   )
@@ -237,8 +240,8 @@ export function Session(props: {
   const forms = createMemo(() => {
     const global = data.session.form.list("global", location()) ?? []
     if (session()?.parentID) return global
-    return [route.sessionID, ...descendantSessionIDs()]
-      .flatMap((sessionID) => data.session.form.list(sessionID) ?? [])
+    return inFamilyOrder(data.session.form.sessions())
+      .flatMap((id) => data.session.form.list(id) ?? [])
       .concat(global)
   })
   const pendingUsers = createMemo(() =>
@@ -364,25 +367,30 @@ export function Session(props: {
     ),
   )
 
-  createEffect(
-    on([descendantSessionIDs, () => client.connection.status()], ([sessionIDs, status]) => {
-      if (status !== "connected") return
-      void Promise.allSettled(
-        sessionIDs.flatMap((sessionID) => [data.session.permission.sync(sessionID), data.session.form.sync(sessionID)]),
-      )
-    }),
-  )
+  createEffect(() => {
+    if (client.connection.status() !== "connected") return
+    const locations = new Map<string, SessionInfo["location"]>()
+    for (const id of familyOrder().keys()) {
+      const ref = data.session.get(id)?.location
+      if (ref) locations.set(ref.directory, ref)
+    }
+    let stale = false
+    onCleanup(() => (stale = true))
+    // Each Location lists requests for all its sessions. Read one Location at a time to bound concurrent requests.
+    void (async () => {
+      for (const ref of locations.values()) {
+        if (stale) return
+        await data.session.syncAttention(ref).catch(() => undefined)
+      }
+    })()
+  })
 
   createEffect(() => {
     if (client.connection.status() !== "connected") return
     setSynced(false)
     const sessionID = route.sessionID
     void (async () => {
-      await Promise.all([
-        data.session.sync(sessionID, { children: true }),
-        data.session.permission.sync(sessionID).catch(() => undefined),
-        data.session.form.sync(sessionID).catch(() => undefined),
-      ])
+      await data.session.sync(sessionID, { children: true })
       const info = data.session.get(sessionID)
       if (!info) {
         toast.show({
@@ -393,6 +401,7 @@ export function Session(props: {
         sessionTabs.enabled() ? sessionTabs.close(sessionID) : navigate({ type: "home" })
         return
       }
+      await data.session.syncAttention(info.location).catch(() => undefined)
       editor.reconnect(info.location.directory)
       void data.job.sync(data.session.root(sessionID)).catch(() => undefined)
       setSynced(true)
