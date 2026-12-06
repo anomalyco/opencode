@@ -20816,6 +20816,9 @@
           "package": {
             "type": "string"
           },
+          "realtime": {
+            "$ref": "#/components/schemas/Model.Realtime"
+          },
           "settings": {
             "$ref": "#/components/schemas/Config.Model.Settings"
           },
@@ -25090,6 +25093,9 @@
           "package": {
             "type": "string"
           },
+          "realtime": {
+            "$ref": "#/components/schemas/Model.Realtime"
+          },
           "settings": {
             "$ref": "#/components/schemas/Model.Settings"
           },
@@ -25188,6 +25194,30 @@
       "Model.MediaInput": {
         "type": "string",
         "enum": ["assets", "state", "root"]
+      },
+      "Model.Realtime": {
+        "type": "object",
+        "properties": {
+          "protocol": {
+            "type": "string"
+          },
+          "transports": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["webrtc", "websocket"]
+            }
+          },
+          "auth": {
+            "$ref": "#/components/schemas/Model.RealtimeAuth"
+          }
+        },
+        "required": ["protocol"],
+        "additionalProperties": false
+      },
+      "Model.RealtimeAuth": {
+        "type": "string",
+        "enum": ["ephemeral", "none", "direct"]
       },
       "Model.ReasoningField": {
         "anyOf": [

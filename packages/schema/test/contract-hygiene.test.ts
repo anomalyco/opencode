@@ -193,6 +193,8 @@ describe("contract hygiene", () => {
       Model.Ref,
       Model.Capabilities,
       Model.Cost,
+      Model.RealtimeAuth,
+      Model.Realtime,
       Model.Settings,
       Model.Variant,
       Project.Current,

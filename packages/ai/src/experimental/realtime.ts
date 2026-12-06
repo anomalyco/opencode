@@ -20,14 +20,19 @@ export type RealtimeTransport =
 
 export type RealtimeSession = Readonly<Record<string, unknown>>
 
+export type RealtimeAuth = "ephemeral" | "none" | "direct"
+
 export interface RealtimeConnectInput {
   readonly engine: RealtimeEngine
   readonly model: string
-  readonly apiKey: Redacted.Redacted
-  /** Where a GPT-Live session starts, OpenAI by default: another host of its API, such as OpenCode's. */
+  /** Provider API key. Optional for keyless local endpoints (`auth: "none"` or unauthenticated WebRTC/HTTP servers). */
+  readonly apiKey?: Redacted.Redacted
+  /** Base URL for the realtime API, overriding the engine's default upstream host. */
   readonly baseURL?: string
-  /** Headers that host needs besides the API key, such as OpenCode's workspace. */
+  /** Extra HTTP headers sent on session negotiation requests. */
   readonly headers?: Readonly<Record<string, string>>
+  /** WebSocket auth mode: mint an ephemeral token (`"ephemeral"`, default), send no key (`"none"`), or pass `apiKey` directly (`"direct"`). */
+  readonly auth?: RealtimeAuth
   readonly timeout?: RequestTimeout
   readonly session?: RealtimeSession
   readonly transport: RealtimeTransportInput
@@ -48,12 +53,14 @@ export const connect = Effect.fn("Realtime.connect")(function* (input: RealtimeC
   if (!resolved.transports.some((type) => type === input.transport.type))
     return yield* invalidRequest(`${input.model} only supports ${resolved.transports.join(", ")} transport`)
   const session = { ...input.session, model: input.model }
+  const auth = input.auth ?? "ephemeral"
 
   switch (resolved.id) {
     case "openai-live": {
+      const baseURL = normalizeBaseURL(input.baseURL ?? OPENAI_BASE_URL)
       const data = yield* post(
         resolved.id,
-        `${input.baseURL ?? OPENAI_BASE_URL}/live/sessions`,
+        `${baseURL}/live/sessions`,
         input.apiKey,
         { session, transport: input.transport },
         LiveSessionResponse,
@@ -62,49 +69,62 @@ export const connect = Effect.fn("Realtime.connect")(function* (input: RealtimeC
       return { type: "webrtc" as const, sdp: data.transport.sdp }
     }
     case "openai-realtime": {
-      if (input.transport.type === "websocket")
+      const baseURL = normalizeBaseURL(input.baseURL ?? OPENAI_BASE_URL)
+      if (input.transport.type === "websocket") {
+        if (auth !== "ephemeral")
+          return yield* directWebSocket(resolved.id, realtimeWebSocketURL(baseURL, input.model), auth, input.apiKey)
         return yield* clientSecret(
           resolved.id,
-          OPENAI_BASE_URL,
+          baseURL,
           input.model,
           input.apiKey,
           {
             expires_after: { anchor: "created_at", seconds: 60 },
             session,
           },
-          input.timeout,
+          { headers: input.headers, timeout: input.timeout },
         )
+      }
       const form = new FormData()
       form.append("sdp", input.transport.sdp)
       form.append("session", encodeJson(session))
       const query = input.transport.dcid === undefined ? "" : `?dcid=${input.transport.dcid}`
-      const sdp = yield* post(
-        resolved.id,
-        `${OPENAI_BASE_URL}/realtime/calls${query}`,
-        input.apiKey,
-        form,
-        Schema.String,
-        { timeout: input.timeout },
-      )
+      const sdp = yield* post(resolved.id, `${baseURL}/realtime/calls${query}`, input.apiKey, form, Schema.String, {
+        headers: input.headers,
+        timeout: input.timeout,
+      })
       return { type: "webrtc" as const, sdp }
     }
-    case "xai-realtime":
+    case "xai-realtime": {
+      const baseURL = normalizeBaseURL(input.baseURL ?? XAI_BASE_URL)
+      if (auth !== "ephemeral")
+        return yield* directWebSocket(resolved.id, realtimeWebSocketURL(baseURL, input.model), auth, input.apiKey)
       return yield* clientSecret(
         resolved.id,
-        XAI_BASE_URL,
+        baseURL,
         input.model,
         input.apiKey,
         {
           expires_after: { seconds: 60 },
         },
-        input.timeout,
+        { headers: input.headers, timeout: input.timeout },
       )
+    }
     case "gemini-live": {
+      const baseURL = normalizeBaseURL(input.baseURL ?? GOOGLE_BASE_URL)
+      const wsBase = toWebSocketURL(baseURL).replace(/\/v1(?:alpha|beta)$/, "")
+      if (auth !== "ephemeral")
+        return yield* directWebSocket(
+          resolved.id,
+          `${wsBase}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`,
+          auth,
+          input.apiKey,
+        )
       const now = yield* Clock.currentTimeMillis
       const expiresAt = now + 60_000
       const data = yield* post(
         resolved.id,
-        `${GOOGLE_BASE_URL}/auth_tokens`,
+        `${baseURL}/auth_tokens`,
         input.apiKey,
         {
           uses: 1,
@@ -113,11 +133,11 @@ export const connect = Effect.fn("Realtime.connect")(function* (input: RealtimeC
           bidiGenerateContentSetup: { ...input.session, model: `models/${input.model}` },
         },
         AuthTokenResponse,
-        { authHeader: "x-goog-api-key", timeout: input.timeout },
+        { authHeader: "x-goog-api-key", headers: input.headers, timeout: input.timeout },
       )
       return {
         type: "websocket" as const,
-        url: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained",
+        url: `${wsBase}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained`,
         token: data.name,
         expiresAt: Math.floor(expiresAt / 1000),
       }
@@ -129,6 +149,15 @@ export const Realtime = {
   engines,
   connect,
 } as const
+
+const DIRECT_WEBSOCKET_TTL_MS = 3600_000
+
+const normalizeBaseURL = (url: string) => url.replace(/\/+$/, "")
+
+const toWebSocketURL = (url: string) => normalizeBaseURL(url).replace(/^http/i, "ws")
+
+const realtimeWebSocketURL = (baseURL: string, model: string) =>
+  `${toWebSocketURL(baseURL)}/realtime?model=${encodeURIComponent(model)}`
 
 const LiveSessionResponse = Schema.fromJsonString(
   Schema.Struct({
@@ -154,10 +183,27 @@ const AuthTokenResponse = Schema.fromJsonString(
 
 const invalidRequest = (message: string) => new AIError({ reason: new InvalidRequestError({ message }) })
 
+const directWebSocket = Effect.fnUntraced(function* (
+  route: string,
+  url: string,
+  auth: Exclude<RealtimeAuth, "ephemeral">,
+  apiKey: Redacted.Redacted | undefined,
+) {
+  const token = auth === "none" ? "" : apiKey ? Redacted.value(apiKey) : ""
+  if (auth === "direct" && token === "") return yield* invalidRequest(`${route} direct auth requires an API key`)
+  const now = yield* Clock.currentTimeMillis
+  return {
+    type: "websocket" as const,
+    url,
+    token,
+    expiresAt: Math.floor((now + DIRECT_WEBSOCKET_TTL_MS) / 1000),
+  }
+})
+
 const post = <A>(
   route: string,
   url: string,
-  apiKey: Redacted.Redacted,
+  apiKey: Redacted.Redacted | undefined,
   body: Record<string, unknown> | FormData,
   response: Schema.Codec<A, string>,
   options: {
@@ -168,15 +214,18 @@ const post = <A>(
 ) =>
   Effect.gen(function* () {
     const executor = yield* RequestExecutor.Service
+    const auth = apiKey && Redacted.value(apiKey) !== "" ? apiKey : undefined
     const res = yield* RequestExecutor.withTimeout(
       executor.execute,
       options.timeout,
     )(
       HttpClientRequest.post(url).pipe(
         HttpClientRequest.setHeaders(options.headers ?? {}),
-        options.authHeader
-          ? HttpClientRequest.setHeader(options.authHeader, Redacted.value(apiKey))
-          : HttpClientRequest.bearerToken(apiKey),
+        auth
+          ? options.authHeader
+            ? HttpClientRequest.setHeader(options.authHeader, Redacted.value(auth))
+            : HttpClientRequest.bearerToken(auth)
+          : (request) => request,
         body instanceof FormData
           ? HttpClientRequest.bodyFormData(body)
           : HttpClientRequest.bodyText(encodeJson(body), "application/json"),
@@ -195,15 +244,18 @@ const clientSecret = (
   route: string,
   baseURL: string,
   model: string,
-  apiKey: Redacted.Redacted,
+  apiKey: Redacted.Redacted | undefined,
   body: Record<string, unknown>,
-  timeout?: RequestTimeout,
+  options: {
+    readonly headers?: Readonly<Record<string, string>>
+    readonly timeout?: RequestTimeout
+  } = {},
 ) =>
-  post(route, `${baseURL}/realtime/client_secrets`, apiKey, body, ClientSecretResponse, { timeout }).pipe(
+  post(route, `${baseURL}/realtime/client_secrets`, apiKey, body, ClientSecretResponse, options).pipe(
     Effect.map(
       (data): RealtimeTransport => ({
         type: "websocket",
-        url: `${baseURL.replace(/^http/, "ws")}/realtime?model=${encodeURIComponent(model)}`,
+        url: realtimeWebSocketURL(baseURL, model),
         token: data.value,
         expiresAt: data.expires_at,
       }),

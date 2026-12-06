@@ -227,6 +227,12 @@ function overlay(
     if (config.releaseDate !== undefined) model.time = { released: Date.parse(config.releaseDate) }
     if (config.compatibility !== undefined) model.compatibility = { ...model.compatibility, ...config.compatibility }
     if (config.package !== undefined) model.package = config.package
+    if (config.realtime !== undefined)
+      model.realtime = {
+        protocol: config.realtime.protocol,
+        ...(config.realtime.transports === undefined ? {} : { transports: [...config.realtime.transports] }),
+        ...(config.realtime.auth === undefined ? {} : { auth: config.realtime.auth }),
+      }
     if (config.settings !== undefined) model.settings = Provider.mergeOverlay(model.settings, config.settings)
     if (config.headers !== undefined) model.headers = Provider.mergeHeaders(model.headers, config.headers)
     if (config.body !== undefined) model.body = Provider.mergeOverlay(model.body, config.body)
