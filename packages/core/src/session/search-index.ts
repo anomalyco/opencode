@@ -74,7 +74,9 @@ export const ensure = Effect.fn("SessionSearchIndex.ensure")(function* (
   const objects = yield* db
     .all<{
       name: string
-    }>(sql`SELECT name FROM sqlite_master WHERE name GLOB 'session_search*' AND type IN ('table', 'view', 'trigger')`)
+    }>(
+      sql`SELECT name FROM sqlite_master WHERE name GLOB 'session_search*' AND type IN ('table', 'view', 'trigger')`,
+    )
     .pipe(Effect.orDie)
   const names = new Set(objects.map((object) => object.name))
   const unsupported = yield* probe(db, names.has("session_search"))
@@ -237,19 +239,13 @@ const Folds = [
   ["Œ", "OE"],
   ["þ", "th"],
   ["Þ", "TH"],
-] as const
-const FoldMap = new Map<string, string>(Folds)
-const FoldPattern = new RegExp(`[${Folds.map(([from]) => from).join("")}]`, "g")
+]
 const fold = (column: string) =>
   `${Folds.reduce((text, [from, to]) => `replace(${text}, '${from}', '${to}')`, column)} AS ${column}`
 
 /** Applies the same extra-letter ASCII folds that {@link SourceView} indexes into `session_search`. */
-export const foldText = (value: string) => {
-  for (let i = 0; i < value.length; i++) {
-    if (value.charCodeAt(i) >= 128) return value.replace(FoldPattern, (char) => FoldMap.get(char) ?? char)
-  }
-  return value
-}
+export const foldText = (value: string) =>
+  Folds.reduce((text, [from, to]) => text.replaceAll(from, to), value)
 
 /**
  * One row per title or message with text to index: user text, a finished assistant's text (part rows, then inline
