@@ -475,7 +475,7 @@ export function program<R>(input: {
   readonly bindings: Readonly<Record<string, CodeMode.DataValue>> | undefined
   readonly onFooter?: (footer: string) => void
   readonly onParseError?: (error: CodeMode.Diagnostic) => CodeMode.Diagnostic
-}): CodeMode.Program<R> {
+}): CodeMode.Program<R, CodeMode.SnapshotError> {
   const lock = lockFor(input.sessionID)
   return {
     run: () =>

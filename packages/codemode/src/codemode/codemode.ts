@@ -115,7 +115,7 @@ export type Session<R = never> = {
     code: string,
     bindings?: Readonly<Record<string, DataValue>>,
     options?: { readonly runId?: string },
-  ) => Effect.Effect<Result, never, R>
+  ) => Effect.Effect<Result, SnapshotError, R>
   readonly unload: (names?: ReadonlyArray<string>) => Effect.Effect<UnloadResult, SuspendError>
   readonly save: (options?: SuspendOptions) => Effect.Effect<Snapshot, SuspendError>
   readonly bindings: () => ReadonlyArray<SessionBinding>
