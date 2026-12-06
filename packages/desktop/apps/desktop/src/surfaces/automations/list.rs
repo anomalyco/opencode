@@ -21,7 +21,7 @@ const ROW_SUB: TextStyle = TextStyle::new(11.0, 440.0).lh(14.0).tracking(-0.02);
 
 const STATUSES: [AutomationStatus; 3] = [AutomationStatus::Active, AutomationStatus::Paused, AutomationStatus::Done];
 
-pub(super) fn pane(s: &App, p: &Pal, viewport: El, filtered: &[Entry], selected: Option<&Entry>) -> El {
+pub(super) fn pane(s: &App, p: &Pal, viewport: El, filtered: &[&Entry], selected: Option<&Entry>) -> El {
     let st = s.kernel.slots.get(&AUTOMATIONS);
     let has_query = !st.query.text.trim().is_empty();
     let mut content = col().key("automations-list").w_full().gap(16.0);
@@ -37,7 +37,7 @@ pub(super) fn pane(s: &App, p: &Pal, viewport: El, filtered: &[Entry], selected:
         );
     }
     for status in STATUSES {
-        let items: Vec<&Entry> = filtered.iter().filter(|e| e.row.status == status).collect();
+        let items: Vec<&Entry> = filtered.iter().copied().filter(|e| e.row.status == status).collect();
         if items.is_empty() {
             continue;
         }

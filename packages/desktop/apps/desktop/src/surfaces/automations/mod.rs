@@ -65,8 +65,8 @@ pub struct State {
     /// Armed refresh timer for background/open polling (interior mutability avoids dirtying the
     /// tracked slot on idle polls).
     pub wake: std::cell::Cell<source::PollWake>,
-    /// Last checked input version stamp while the Automations surface is closed.
-    pub bg_stamp: std::cell::Cell<Option<source::BgPollStamp>>,
+    /// Last checked input version stamp gating open and background Automations polling.
+    pub poll_stamp: std::cell::Cell<Option<source::PollStamp>>,
 }
 
 impl Default for State {
@@ -83,7 +83,7 @@ impl Default for State {
             results: Arc::new(Mutex::new(Vec::new())),
             has_results: Arc::new(AtomicBool::new(false)),
             wake: std::cell::Cell::new(source::PollWake::Idle),
-            bg_stamp: std::cell::Cell::new(None),
+            poll_stamp: std::cell::Cell::new(None),
         }
     }
 }
@@ -138,7 +138,7 @@ pub fn open_new_automation(s: &mut App, prompt: Option<&str>, tx: &mut Tx) {
     let all = source::entries(s);
     let filtered = source::filtered_entries(s, &all);
     let selected = source::selected_entry(s, &filtered);
-    let Some((server, directory)) = source::draft_target(s, selected.as_ref()) else { return };
+    let Some((server, directory)) = source::draft_target(s, selected) else { return };
     if server != *crate::servers::runtime::active(s) {
         crate::servers::runtime::switch(s, &server);
     }

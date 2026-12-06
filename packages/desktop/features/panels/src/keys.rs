@@ -94,9 +94,10 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
     let mut changed = adopt.is_some_and(|routed| adopt_child_strip(host, &routed));
     if host.shared_side_panel()
         && host.side().shared_open == Some(true)
-        && let Some(sid) = host.panel_session_id().map(str::to_owned)
-        && !host.side().shared_mounted.contains(&sid)
+        && let Some(sid) = host.panel_session_id()
+        && !host.side().shared_mounted.contains(sid)
     {
+        let sid = sid.to_owned();
         host.side_mut().shared_mounted.insert(sid);
     }
     if host.side().edge_flight.is_flying() {
@@ -117,11 +118,11 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
         .panel_session_id()
         .and_then(|sid| host.side().sessions.get(sid))
         .is_some_and(|st| !st.tab_state.tabs.all.is_empty());
-    if has_stored_tabs
-        && let Some(sid) = host.panel_session_id().map(str::to_owned)
-    {
+    if has_stored_tabs {
         let stamp = tabs_check_stamp(host);
-        if host.side().tabs_stamp.get() != Some(stamp) {
+        if host.side().tabs_stamp.get() != Some(stamp)
+            && let Some(sid) = host.panel_session_id().map(str::to_owned)
+        {
             let panels = all_panels(host);
             let needs_rekey = host.side().sessions.get(&sid).is_some_and(|st| {
                 panels

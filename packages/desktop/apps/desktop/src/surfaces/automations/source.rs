@@ -19,16 +19,21 @@ const RUNNING_INTERVAL_SECS: f64 = 1.0;
 const OPEN_INTERVAL_SECS: f64 = 5.0;
 const BG_INTERVAL_SECS: f64 = 30.0;
 
-/// Input version stamp gating background Automations polling when the surface is closed.
+/// Input version stamp gating open and background Automations polling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BgPollStamp {
+pub struct PollStamp {
+    open: bool,
     runtime: u64,
     sidecar: u64,
     route: u64,
+    settings_screen: u64,
     tabs: u64,
-    sessions: u64,
+    home_return: u64,
+    projects: (u32, u64),
+    sessions: (u32, u64),
     checkout: u64,
     default_dir: u64,
+    locale: usize,
     slot: u64,
 }
 
@@ -124,6 +129,14 @@ pub fn entry_key(server: &ServerKey, id: &str) -> String {
     format!("{}\0{id}", server.as_str())
 }
 
+fn matches_entry_key(server: &ServerKey, id: &str, key: &str) -> bool {
+    let base = server.as_str();
+    key.len() == base.len().saturating_add(1).saturating_add(id.len())
+        && key.as_bytes().get(base.len()) == Some(&0)
+        && key.starts_with(base)
+        && key.ends_with(id)
+}
+
 /// The title of session `id` on `server`, when the app knows it: from the server the window works
 /// against, or from an open tab.
 pub fn session_title(s: &App, server: &ServerKey, id: &str) -> Option<String> {
@@ -182,14 +195,16 @@ pub fn entries(s: &App) -> Vec<Entry> {
     out
 }
 
-pub fn filtered_entries(s: &App, all: &[Entry]) -> Vec<Entry> {
-    let needle = s.kernel.slots.get(&AUTOMATIONS).query.text.trim().to_lowercase();
-    if needle.is_empty() {
-        return all.to_vec();
+pub fn filtered_entries<'a>(s: &App, all: &'a [Entry]) -> Vec<&'a Entry> {
+    let raw = s.kernel.slots.get(&AUTOMATIONS).query.text.trim();
+    if raw.is_empty() {
+        return all.iter().collect();
     }
+    let needle = raw.to_lowercase();
+    let mut hay = String::new();
     all.iter()
         .filter(|e| {
-            let mut hay = String::new();
+            hay.clear();
             let mut push = |part: &str| {
                 if !part.is_empty() {
                     hay.push(' ');
@@ -215,14 +230,13 @@ pub fn filtered_entries(s: &App, all: &[Entry]) -> Vec<Entry> {
             }
             hay.to_lowercase().contains(&needle)
         })
-        .cloned()
         .collect()
 }
 
-pub fn selected_entry(s: &App, filtered: &[Entry]) -> Option<Entry> {
+pub fn selected_entry<'a>(s: &App, filtered: &[&'a Entry]) -> Option<&'a Entry> {
     let sel = s.kernel.slots.get(&AUTOMATIONS).selected.as_deref();
-    sel.and_then(|k| filtered.iter().find(|e| e.key == k).cloned())
-        .or_else(|| filtered.first().cloned())
+    sel.and_then(|k| filtered.iter().copied().find(|e| e.key == k))
+        .or_else(|| filtered.first().copied())
 }
 
 pub fn multi_project(all: &[Entry]) -> bool {
@@ -479,16 +493,37 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
 
     let open = *s.route == Route::Automations && !s.settings_open();
-    let (any_rows, has_sel, fixture_mode) = {
-        let st = s.kernel.slots.untracked(&AUTOMATIONS);
-        (st.servers.values().any(|srv| !srv.rows.is_empty()), st.selected.is_some(), st.fixture_mode)
+    let stamp_now = |s: &App| PollStamp {
+        open,
+        runtime: crate::servers::runtime::version(),
+        sidecar: crate::servers::runtime::sidecar_stamp(),
+        route: rune::Tracked::version(&s.route),
+        settings_screen: s.kernel.slots.version(&crate::settings::SETTINGS_SCREEN),
+        tabs: rune::Tracked::version(&s.tabs),
+        home_return: rune::Tracked::version(&s.gestures.home_return_tab),
+        projects: (rune::Tracked::id(&s.projects), rune::Tracked::version(&s.projects)),
+        sessions: (rune::Tracked::id(&s.sessions), rune::Tracked::version(&s.sessions)),
+        checkout: s.checkout.version(),
+        default_dir: rune::Tracked::version(&s.default_dir),
+        locale: opencode_i18n::I18N.locale(),
+        slot: s.kernel.slots.version(&AUTOMATIONS),
     };
-    if any_rows && (open || changed) {
+    let stamp = stamp_now(s);
+    let (stamp_changed, any_rows, has_sel, fixture_mode) = {
+        let st = s.kernel.slots.untracked(&AUTOMATIONS);
+        let stamp_changed = st.poll_stamp.get() != Some(stamp);
+        let due_passed = matches!(st.wake.get(), PollWake::Armed { due } if now + 1e-6 >= due);
+        if !changed && !any_landed && !stamp_changed && !due_passed {
+            return false;
+        }
+        (stamp_changed, st.servers.values().any(|srv| !srv.rows.is_empty()), st.selected.is_some(), st.fixture_mode)
+    };
+    if any_rows && ((open && stamp_changed) || changed) {
         let all = entries(s);
         let filtered = filtered_entries(s, &all);
-        let want_sel = selected_entry(s, &filtered).map(|e| e.key);
-        if s.kernel.slots.untracked(&AUTOMATIONS).selected != want_sel {
-            s.kernel.slots.get_mut(&AUTOMATIONS).selected = want_sel;
+        let want_sel = selected_entry(s, &filtered).map(|e| e.key.as_str());
+        if s.kernel.slots.untracked(&AUTOMATIONS).selected.as_deref() != want_sel {
+            s.kernel.slots.get_mut(&AUTOMATIONS).selected = want_sel.map(str::to_owned);
             changed = true;
         }
     } else if !any_rows && has_sel {
@@ -499,26 +534,8 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if fixture_mode {
         let st = s.kernel.slots.untracked(&AUTOMATIONS);
         st.wake.set(PollWake::Idle);
-        st.bg_stamp.set(None);
+        st.poll_stamp.set(Some(stamp_now(s)));
         return changed;
-    }
-    let bg_stamp_now = |s: &App| BgPollStamp {
-        runtime: crate::servers::runtime::version(),
-        sidecar: crate::servers::runtime::sidecar_stamp(),
-        route: rune::Tracked::version(&s.route),
-        tabs: rune::Tracked::version(&s.tabs),
-        sessions: rune::Tracked::version(&s.sessions),
-        checkout: s.checkout.version(),
-        default_dir: rune::Tracked::version(&s.default_dir),
-        slot: s.kernel.slots.version(&AUTOMATIONS),
-    };
-    let bg_stamp = bg_stamp_now(s);
-    if !open && !changed && !any_landed {
-        let st = s.kernel.slots.untracked(&AUTOMATIONS);
-        let due_passed = matches!(st.wake.get(), PollWake::Armed { due } if now + 1e-6 >= due);
-        if !due_passed && st.bg_stamp.get() == Some(bg_stamp) {
-            return false;
-        }
     }
     let listed = crate::servers::runtime::listed();
     // Poll faster while a run is in progress so its output appears soon after it finishes (`opencode#68521`).
@@ -548,7 +565,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             st.servers.iter().find_map(|(k, srv)| {
                 srv.rows
                     .iter()
-                    .find(|r| entry_key(k, &r.id) == sel_key)
+                    .find(|r| matches_entry_key(k, &r.id, sel_key))
                     .filter(|r| !r.directory.is_empty())
                     .map(|r| (k.clone(), r.directory.clone()))
             })
@@ -717,7 +734,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         tx.wake_at(due);
     }
     st.wake.set(wake);
-    st.bg_stamp.set((!open && !spawn_failed).then(|| bg_stamp_now(s)));
+    st.poll_stamp.set((!spawn_failed).then(|| stamp_now(s)));
 
     changed
 }

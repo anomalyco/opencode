@@ -36,11 +36,22 @@ pub fn reconcile(
     next
 }
 
+thread_local! {
+    /// Last `(restore_cell_id, runtime_version, restore_version)` reconciled once hydrated.
+    static RECONCILE_STAMP: std::cell::Cell<Option<(u32, u64, u64)>> = const { std::cell::Cell::new(None) };
+}
+
 /// Reconciles `App`'s persisted per-server cutoffs once restore has hydrated.
 /// Returns `true` when any cutoff was added or initialized.
 pub fn reconcile_app(s: &mut App) -> bool {
-    let hydrated = s.kernel.slots.get(&crate::restore::RESTORE).hydrated();
-    if !hydrated {
+    let slots = &s.kernel.slots;
+    if !slots.untracked(&crate::restore::RESTORE).hydrated() {
+        return false;
+    }
+    let cell_id = slots.cell_id(&crate::restore::RESTORE);
+    let runtime_ver = crate::servers::runtime::version();
+    let stamp = (cell_id, runtime_ver, slots.version(&crate::restore::RESTORE));
+    if RECONCILE_STAMP.get() == Some(stamp) {
         return false;
     }
 
@@ -51,15 +62,21 @@ pub fn reconcile_app(s: &mut App) -> bool {
 
     let now_ms = *s.now_ms;
     let next = {
-        let restore = s.kernel.slots.get(&crate::restore::RESTORE);
+        let restore = s.kernel.slots.untracked(&crate::restore::RESTORE);
         reconcile(restore.inbox_server_cutoffs.as_ref(), &scopes, now_ms)
     };
 
     let Some(next) = next else {
+        RECONCILE_STAMP.set(Some(stamp));
         return false;
     };
 
     s.kernel.slots.get_mut(&crate::restore::RESTORE).inbox_server_cutoffs = Some(next);
+    RECONCILE_STAMP.set(Some((
+        cell_id,
+        runtime_ver,
+        s.kernel.slots.version(&crate::restore::RESTORE),
+    )));
     true
 }
 

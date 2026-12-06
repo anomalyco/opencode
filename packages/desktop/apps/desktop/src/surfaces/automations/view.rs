@@ -29,7 +29,7 @@ pub fn page(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
     let all = source::entries(s);
     let filtered = source::filtered_entries(s, &all);
     let selected = source::selected_entry(s, &filtered);
-    let target = source::draft_target(s, selected.as_ref());
+    let target = source::draft_target(s, selected);
 
     if all.is_empty() {
         return col()
@@ -55,7 +55,7 @@ pub fn page(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
             Vec::new()
         }
     };
-    let inspector = match selected.as_ref() {
+    let inspector = match selected {
         Some(entry) => detail::inspector(s, p, entry, &context(entry)),
         None => el(),
     };
@@ -63,7 +63,7 @@ pub fn page(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
     let fade = || rune::ScrollFade::strength(16.0);
     let sidebar_head = sidebar_header(s, p, has_draft, !wide || medium);
     let list_vp = col().w_full().grow(1.0).shrink().min_h(0.0).scroll_fade(fade());
-    let list_el = list::pane(s, p, list_vp, &filtered, selected.as_ref());
+    let list_el = list::pane(s, p, list_vp, &filtered, selected);
 
     if wide {
         let side_w = if medium { 240.0 } else { 256.0 };

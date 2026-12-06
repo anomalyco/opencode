@@ -140,7 +140,8 @@ impl PanelsHost for App {
         let slots = &self.kernel.slots;
         let mut h = DefaultHasher::new();
         // The strip's session and the routed one, which its panels list for.
-        (self.panel_session_id(), self.active_session_id()).hash(&mut h);
+        let panel_sid = self.panel_session_id();
+        (panel_sid, self.active_session_id()).hash(&mut h);
         crate::servers::runtime::active(self).hash(&mut h);
         let server_base = match Tracked::untracked(&self.source) {
             crate::Source::Live { server, allow_send, .. } => {
@@ -152,9 +153,12 @@ impl PanelsHost for App {
                 "fixture"
             }
         };
-        if let Some(sid) = self.panel_session_id() {
-            let wk = crate::terminal::workspace_key(server_base, sid);
-            match slots.untracked(&crate::terminal::TERMINAL).workspaces.get(&wk) {
+        if let Some(sid) = panel_sid {
+            let key_len = server_base.len().saturating_add(1).saturating_add(sid.len());
+            let ws = slots.untracked(&crate::terminal::TERMINAL).workspaces.iter().find_map(|(k, ws)| {
+                (k.len() == key_len && k.as_bytes().get(server_base.len()) == Some(&0) && k.starts_with(server_base) && k.ends_with(sid)).then_some(ws)
+            });
+            match ws {
                 Some(ws) => {
                     (1u8, &ws.active, &ws.failure, ws.tabs.len()).hash(&mut h);
                     ws.tabs.iter().for_each(|t| (&t.id, &t.title, t.title_number).hash(&mut h));

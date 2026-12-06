@@ -51,8 +51,8 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     }
     changed |= video::poll(host, tx);
     // A session that comes on screen reads what changed while it was off.
-    let session = host.active_session_id().map(str::to_owned);
-    if session != host.files().shown_session {
+    if host.active_session_id() != host.files().shown_session.as_deref() {
+        let session = host.active_session_id().map(str::to_owned);
         host.files_mut().shown_session = session.clone();
         if let Some(sid) = session {
             watch::shown(host, &sid);
@@ -77,18 +77,18 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         }
     }
     // A file tab that comes to show arms its watch again (Desktop's tab `focus` syncs it).
-    let shown = host.active_file_tab().and_then(|(sid, path)| Some((sid, path?)));
+    let active_file = host.active_file_tab().and_then(|(sid, path)| Some((sid, path?)));
     // It counts as shown once its watch could be asked (its session's folder may come later).
-    if shown != host.files().shown {
-        let armed = shown
+    if active_file != host.files().shown {
+        let armed = active_file
             .as_ref()
             .is_none_or(|(sid, path)| watch::watch(host, sid, path) || !host.is_live());
         if armed {
-            host.files_mut().shown = shown;
+            host.files_mut().shown = active_file.clone();
         }
     }
     // Sync active file's live find query if open.
-    if let Some((sid, Some(path))) = host.active_file_tab()
+    if let Some((sid, path)) = active_file
         && host
             .files()
             .sessions

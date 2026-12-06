@@ -244,15 +244,19 @@ pub fn routed_unlisted(host: &dyn PanelsHost) -> bool {
 }
 
 pub fn sync_empty_side(host: &mut dyn PanelsHost) -> bool {
-    let Some(id) = host.panel_session_id().map(str::to_owned) else { return false };
-    let stored_empty = host.side().sessions.get(&id).is_none_or(|st| st.tab_state.tabs.all.is_empty());
+    let Some(id) = host.panel_session_id() else { return false };
+    let stored_empty = host.side().sessions.get(id).is_none_or(|st| st.tab_state.tabs.all.is_empty());
     let candidate = side_stored_open(host) && stored_empty;
-    if candidate && host.side().empty_span.within(&id) {
+    if candidate && host.side().empty_span.within(id) {
         return false;
     }
     // Pinned tabs fill the strip without being stored.
     let open_empty = candidate && resolve_side_region(host).is_none_or(|r| r.strip.is_empty());
-    if !host.side().empty_span.moves(&id, open_empty) || !host.side_mut().empty_span.step(&id, open_empty) {
+    if !host.side().empty_span.moves(id, open_empty) {
+        return false;
+    }
+    let id = id.to_owned();
+    if !host.side_mut().empty_span.step(&id, open_empty) {
         return false;
     }
     let woke = host.wake_panel_launchers();

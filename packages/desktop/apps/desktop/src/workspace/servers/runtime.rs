@@ -58,8 +58,13 @@ struct Runtime {
     peers: HashMap<ServerKey, Rc<ServerPeer>>,
     /// The app's own server, as launch found it.
     sidecar: Option<Server>,
+    /// Monotonic counter bumped whenever `sidecar`'s endpoint or credentials change.
+    sidecar_gen: u64,
     /// What the last sync listed, to step the controllers only on a change.
     inputs: Vec<(ServerConn, String)>,
+    /// Last `(servers::version, server_sources::version, sidecar_gen)` synced (safe across windows:
+    /// `sync` returns early when `sidecar` is `None`, so `registry::list` never reads `App::source`).
+    registry_stamp: Option<(u64, u64, u64)>,
     version: u64,
     #[cfg(not(target_arch = "wasm32"))]
     sidecar_published: u64,
@@ -90,6 +95,8 @@ pub fn set_sidecar(server: &Server) {
         let changed = r.sidecar.as_ref().is_none_or(|s| s.base != server.base || s.auth_header() != server.auth_header());
         if changed {
             r.sidecar = Some(server.clone());
+            r.sidecar_gen = r.sidecar_gen.wrapping_add(1);
+            r.registry_stamp = None;
         }
     });
 }
@@ -111,12 +118,7 @@ pub fn version() -> u64 {
 
 /// Changes whenever the sidecar's endpoint or credentials do, even before `sync` runs.
 pub(crate) fn sidecar_stamp() -> u64 {
-    use std::hash::{Hash, Hasher};
-    RUNTIME.with_borrow(|r| {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        r.sidecar.as_ref().map(|s| (&s.base, s.auth_header())).hash(&mut h);
-        h.finish()
-    })
+    RUNTIME.with_borrow(|r| r.sidecar_gen)
 }
 
 pub(crate) fn peer(key: &ServerKey) -> Option<Rc<ServerPeer>> {
@@ -223,10 +225,20 @@ pub fn signed_out(key: &ServerKey) -> bool {
 /// Lists the app's servers anew (`servers.synced`): the controllers start a connection for each
 /// new server, end the ones gone, and start again for an HTTP server with new credentials.
 fn sync(s: &App) {
-    let Some(own) = own_server() else { return };
+    let srv_ver = super::version();
+    let src_ver = crate::plugin_host::server_sources::version();
+    let Some((reg_stamp, own)) = RUNTIME.with_borrow(|r| {
+        let stamp = (srv_ver, src_ver, r.sidecar_gen);
+        (r.registry_stamp != Some(stamp)).then(|| r.sidecar.clone().map(|own| (stamp, own))).flatten()
+    }) else {
+        return;
+    };
     // The servers with an endpoint: a plugin's server that isn't ready has nothing to connect to.
     let inputs: Vec<(ServerConn, String)> = super::registry::list(s).into_iter().filter(|e| e.conn.http().is_some()).map(|e| (e.conn, e.name)).collect();
     RUNTIME.with_borrow_mut(|r| {
+        if r.sidecar_gen == reg_stamp.2 {
+            r.registry_stamp = Some(reg_stamp);
+        }
         if r.inputs == inputs {
             return;
         }
@@ -513,7 +525,10 @@ fn swap_to(s: &mut App, key: &ServerKey, touch_old: bool) {
     let slot = &mut s.checkout.slot;
     let old_meta = std::mem::replace(&mut slot.meta, meta);
     let old = std::mem::replace(&mut slot.active, key.clone());
-    slot.parked.push((old, old_meta, half));
+    match pos {
+        Some(at) if at <= slot.parked.len() => slot.parked.insert(at, (old, old_meta, half)),
+        _ => slot.parked.push((old, old_meta, half)),
+    }
     if touch_old || created {
         s.checkout.touch();
     }
@@ -570,16 +585,30 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         s.checkout.state.synced = version();
         refit(s);
     }
+    if s.checkout.state_untracked().boot == Boot::Ready
+        && Tracked::untracked(&s.launch)
+            .phase(s.checkout.slot.active.as_str())
+            .is_some_and(|p| matches!(p, crate::launch::Phase::Waiting { .. }))
+    {
+        s.open_outbox();
+        crate::launch::start(s, tx);
+    }
     let mut changed = false;
-    for key in s.checkout.keys_untracked() {
-        if s.checkout.state_untracked().boot == Boot::Ready && Tracked::untracked(&s.launch).phase(key.as_str()).is_some_and(|p| matches!(p, crate::launch::Phase::Waiting { .. })) {
+    let parked_len = s.checkout.slot.parked.len();
+    for i in 0..parked_len {
+        let Some(key) = s.checkout.slot.parked.get(i).map(|(k, ..)| k.clone()) else { break };
+        if s.checkout.state_untracked().boot == Boot::Ready
+            && Tracked::untracked(&s.launch)
+                .phase(key.as_str())
+                .is_some_and(|p| matches!(p, crate::launch::Phase::Waiting { .. }))
+        {
             with_server(s, &key, |s| {
                 s.open_outbox();
                 crate::launch::start(s, tx);
             });
         }
         if key != s.checkout.slot.active {
-            changed |= with_server_inner(s, &key, false, |s| background(s, tx)).unwrap_or(false);
+            changed |= with_server_inner(s, &key, false, |s| background(s, &key, tx)).unwrap_or(false);
         }
     }
     // Another server's inbox rows, as `snap` took them.
@@ -589,8 +618,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// A server the window isn't checked out on: runs every system marked `.per_server(...)` in the
 /// global resolved schedule order, and snapshots only when tracked inputs changed or no snapshot
 /// exists yet. True when its tabs' marks, titles, or inbox branches changed.
-fn background(s: &mut App, tx: &mut Tx) -> bool {
-    let key = s.checkout.slot.active.clone();
+fn background(s: &mut App, key: &ServerKey, tx: &mut Tx) -> bool {
     let before_tab = snap::tab_stamp(s);
     let before_inbox = (snap::cell(s.sidebar_inbox.state_tracked()), snap::cell(&s.sidebar_inbox.branches));
     let scheduler = s.kernel.scheduler.clone();
@@ -605,7 +633,7 @@ fn background(s: &mut App, tx: &mut Tx) -> bool {
         }),
         None => scheduler.run_per_server(s, *s.clock, tx),
     };
-    snap::snap_background(s, &key, before_tab, before_inbox, redraw) || redraw
+    snap::snap_background(s, key, before_tab, before_inbox, redraw) || redraw
 }
 
 /// The listing changed: halves of servers no longer listed, or listed anew, go (their tabs stay,
