@@ -17,9 +17,17 @@ export function parseClientSlashCommand(options: readonly ClientSlashCommand[], 
   const command = parseSlashCommand(text)
 
   if (!command) return
-  const option = options.find((item) => item.type === "builtin" && item.arguments && item.trigger === command.name)
+  const option = options.find((item) => item.type === "builtin" && item.trigger === command.name)
 
   if (!option) return
+
+  // A built-in without arguments runs only as the exact `/<name>`, like selecting it from the list. Text after it stays
+  // a prompt, and a custom command with the same name keeps the submit.
+  if (!option.arguments) {
+    if (command.input) return
+
+    if (options.some((item) => item.type === "custom" && item.trigger === command.name)) return
+  }
 
   return {
     id: option.id,
