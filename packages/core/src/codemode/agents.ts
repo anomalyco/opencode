@@ -149,7 +149,7 @@ export interface StartInput {
   readonly agent?: string
   readonly model?: string
   readonly label?: string
-  readonly gate?: TurnGate
+  readonly gate: TurnGate
   readonly onStart?: (worker: Worker) => Effect.Effect<void>
 }
 

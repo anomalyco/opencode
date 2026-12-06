@@ -473,9 +473,7 @@ export const Plugin = {
           const worker = yield* CodeModeWorker.make({
             id: child.id,
             scope: workerScope,
-            gate:
-              input.gate ??
-              ((effect, retries = 0) => effect.pipe(Effect.retry({ times: retries, while: (error) => !error.limit }))),
+            gate: input.gate,
             runAsk,
             listJobs,
             onStop: () =>
