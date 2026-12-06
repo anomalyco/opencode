@@ -2,56 +2,37 @@ export * as DecideTool from "./decide.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { DecisionAnswer, DecisionJsonPart, DecisionTextPart } from "@opencode/schema/generate"
+import {
+  ChoiceAnswer,
+  DecisionAnswer,
+  DecisionJsonPart,
+  DecisionQuestion,
+  DecisionTextPart,
+  ErrorAnswer,
+  PredicateAnswer,
+  ScoreAnswer,
+} from "@opencode/schema/generate"
 import { Model } from "@opencode/schema/model"
-import { Effect, Schema, Stream } from "effect"
-import { toolFailure } from "../runtime.js"
+import { Effect, Schema, Stream, Struct } from "effect"
+import { toolFailure, withoutDescriptions } from "../runtime.js"
 import { SessionSchema } from "../../session/schema.js"
 
 export const name = "decide"
 
 export const description = [
   "Asks a small, fast decision model questions about some content and returns probabilities, not text. It can't reason or write.",
+  "Use it instead of judging items yourself when you'd label, filter or rate many of them, or need a calibrated yes/no.",
   '"predicate": how likely a statement is true. "choice": one value from a fixed set. "score": ordered levels, lowest first.',
-  "Ask atomic questions and combine the answers in code. Ask every question about one input in one call; run inputs in parallel.",
+  'Split vague judgments into small checkable ones and combine them in code: instead of "Is this review negative?", ask "The reviewer asks for a refund.", "The reviewer mentions a defect." and score their tone.',
+  "Ask every question about one input in one call; run inputs in parallel.",
 ].join("\n")
-
-// Local copies of the shared decision schemas without their API docs, which a model doesn't need to call this.
-const ChoiceValue = Schema.Union([Schema.String, Schema.Boolean])
 
 export const Input = Schema.Struct({
   input: Schema.Union([
     Schema.String,
     Schema.Array(Schema.Union([DecisionTextPart, DecisionJsonPart])).check(Schema.isMinLength(1)),
   ]).annotate({ description: "The content the questions are about." }),
-  questions: Schema.Array(
-    Schema.Union([
-      Schema.Struct({
-        type: Schema.Literal("predicate"),
-        name: Schema.String,
-        instructions: Schema.String,
-        criteria: Schema.optionalKey(
-          Schema.Struct({ true: Schema.optionalKey(Schema.String), false: Schema.optionalKey(Schema.String) }),
-        ),
-      }),
-      Schema.Struct({
-        type: Schema.Literal("choice"),
-        name: Schema.String,
-        instructions: Schema.String,
-        choices: Schema.Array(
-          Schema.Struct({ value: ChoiceValue, description: Schema.optionalKey(Schema.String) }),
-        ).check(Schema.isMinLength(1)),
-      }),
-      Schema.Struct({
-        type: Schema.Literal("score"),
-        name: Schema.String,
-        instructions: Schema.String,
-        levels: Schema.Array(
-          Schema.Struct({ label: Schema.String, description: Schema.optionalKey(Schema.String) }),
-        ).check(Schema.isMinLength(1)),
-      }),
-    ]),
-  )
+  questions: Schema.Array(withoutDescriptions(DecisionQuestion))
     .check(Schema.isMinLength(1))
     .annotate({ description: "Unique names; answers are keyed by name." }),
   model: Schema.optionalKey(Schema.String).annotate({
@@ -59,27 +40,19 @@ export const Input = Schema.Struct({
   }),
 })
 
+// Answers are keyed by question name, so each drops its own.
 export const Output = Schema.Record(
   Schema.String,
-  Schema.Union([
-    Schema.Struct({ type: Schema.Literal("predicate"), probability: Schema.Finite }),
-    Schema.Struct({
-      type: Schema.Literal("choice"),
-      choice: ChoiceValue,
-      probabilities: Schema.Array(Schema.Struct({ value: ChoiceValue, probability: Schema.Finite })),
-      confidence: Schema.Finite,
-    }),
-    Schema.Struct({
-      type: Schema.Literal("score"),
-      score: Schema.Finite.annotate({ description: "Weighted level index from 0" }),
-      probabilities: Schema.Array(
-        Schema.Struct({ value: Schema.Finite, label: Schema.String, probability: Schema.Finite }),
-      ),
-      confidence: Schema.Finite,
-    }),
-    Schema.Struct({ type: Schema.Literal("error"), reason: Schema.String, message: Schema.optionalKey(Schema.String) }),
-  ]),
+  withoutDescriptions(
+    Schema.Union([
+      PredicateAnswer.mapFields(Struct.omit(["name"])),
+      ChoiceAnswer.mapFields(Struct.omit(["name"])),
+      ScoreAnswer.mapFields(Struct.omit(["name"])),
+      ErrorAnswer.mapFields(Struct.omit(["name"])),
+    ]),
+  ),
 )
+
 export const Plugin = {
   id: "opencode.tool.decide",
   effect: Effect.fn("DecideTool.Plugin")(function* (ctx: Context) {
