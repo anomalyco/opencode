@@ -24,6 +24,12 @@ export function WorkspaceHeader(props: {
   onAdd: () => void
   onManage: () => void
   onViewUsage: () => void
+  /** Whether this provider's model list is folded; its trigger leads the header. */
+  expanded?: boolean
+  /** Folds or unfolds this provider's model list; no trigger when absent. */
+  onExpandedChange?: () => void
+  /** Search expands every section, so its fold trigger has nothing to do until the query clears. */
+  foldDisabled?: boolean
 }) {
   const language = useLanguage()
   const provider = () => props.provider
@@ -45,6 +51,21 @@ export function WorkspaceHeader(props: {
         })
       }}
     >
+      <Show when={props.onExpandedChange}>
+        {(onExpandedChange) => (
+          <button
+            type="button"
+            data-slot="model-dialog-fold"
+            class="model-dialog-fold-trigger shrink-0"
+            aria-expanded={props.expanded}
+            aria-label={language.t("dialog.model.provider.toggle", { name: provider() })}
+            disabled={props.foldDisabled}
+            onClick={() => onExpandedChange()()}
+          >
+            <Icon name="chevron-down" size="small" classList={{ collapsed: !(props.expanded ?? true) }} />
+          </button>
+        )}
+      </Show>
       <span class="shrink-0">{provider()}</span>
       <Show when={active()}>
         {(current) => (

@@ -70,6 +70,9 @@ import { providerAccounts } from "@/settings/providers/accounts"
 import { useProviderAccountActions } from "@/settings/providers/account-actions"
 import { accountSection, pickerSections, signInAccounts, splitFreeModels, type PickerSection } from "./picker-sections"
 import { WorkspaceHeader } from "./picker-header"
+import { Persist, persisted } from "@/runtime/persistence/storage"
+import { Persistence } from "@/runtime/persistence/schema"
+import { Schema } from "effect"
 import "@/settings/settings.css"
 import "@/shell/commands/dialog.css"
 import "./select-dialog.css"
@@ -606,6 +609,17 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
 
   // `navigated`: the arrows have moved through the results since the query last changed.
   const [query, setQuery] = createStore({ search: "", navigated: false })
+
+  // Provider sections fold per user; a search lists every match anyway.
+  const [folds, setFolds] = persisted(
+    Persist.global("model-picker.collapsed-providers"),
+    Schema.Struct({ collapsed: Persistence.record(Persistence.fallback(Schema.Boolean, () => false)) }),
+    { collapsed: {} },
+  )
+
+  const searching = () => query.search.trim().length > 0
+  const folded = (key: string) => !searching() && !!folds.collapsed[key]
+
   const [flyout, setFlyout] = createSignal(createDialogFlyoutState())
   const [flyoutEl, setFlyoutEl] = createSignal<HTMLDivElement>()
 
@@ -623,7 +637,7 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
       groups: controller.groups(controller.models(query.search)),
       favorites: controller.favorites(),
       recent: controller.recent(),
-      searching: query.search.trim().length > 0,
+      searching: searching(),
     }),
   )
 
@@ -634,15 +648,18 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
   const rows = createMemo((previous: ModelRow[]) => {
     const kept = new Map(previous.map((row) => [row.id, row]))
 
-    return sections().flatMap((section) =>
-      section.items.map((item): ModelRow => {
-        const row = kept.get(modelKey(item))
+    return sections().flatMap((section) => {
+      // A section's header renders with its first row, so a folded section keeps one row to stay reopenable.
+      const shown = folded(section.key) ? section.items.slice(0, 1) : section.items
 
-        return row?.item === item && row.section === section.key && row.list === section.list
-          ? row
+      return shown.map((item): ModelRow => {
+        const keptRow = kept.get(modelKey(item))
+
+        return keptRow?.item === item && keptRow.section === section.key && keptRow.list === section.list
+          ? keptRow
           : { id: modelKey(item), item, section: section.key, list: section.list }
-      }),
-    )
+      })
+    })
   }, [])
 
   const rowItem = (id: string) => rows().find((row) => row.id === id)?.item
@@ -1228,9 +1245,27 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
                   when={!row.list && row.section === headed()}
                   fallback={
                     <span data-slot="model-dialog-header-line" class="flex min-w-0 items-center gap-1.5">
-                      <span class="min-w-0 truncate">
-                        {row.list ? language.t(listTitles[row.list]) : row.item.provider.name}
-                      </span>
+                      <Show
+                        when={!row.list}
+                        fallback={
+                          <span class="min-w-0 truncate">
+                            {row.list ? language.t(listTitles[row.list]) : row.item.provider.name}
+                          </span>
+                        }
+                      >
+                        <button
+                          type="button"
+                          data-slot="model-dialog-fold"
+                          class="model-dialog-fold-trigger shrink-0"
+                          aria-expanded={!folded(row.section)}
+                          aria-label={language.t("dialog.model.provider.toggle", { name: row.item.provider.name })}
+                          disabled={searching()}
+                          onClick={() => setFolds("collapsed", row.section, !folds.collapsed[row.section])}
+                        >
+                          <Icon name="chevron-down" size="small" classList={{ collapsed: folded(row.section) }} />
+                        </button>
+                        <span class="min-w-0 truncate">{row.item.provider.name}</span>
+                      </Show>
                     </span>
                   }
                 >
@@ -1239,6 +1274,9 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
                     accounts={accounts()}
                     go={go()}
                     usage={goUsage()}
+                    expanded={!folded(row.section)}
+                    onExpandedChange={() => setFolds("collapsed", row.section, !folds.collapsed[row.section])}
+                    foldDisabled={searching()}
                     onActivate={(account) =>
                       void accountActions.activate({
                         integrationID: CONSOLE_INTEGRATION,

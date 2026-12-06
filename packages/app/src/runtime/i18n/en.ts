@@ -240,6 +240,7 @@ export const dict = {
   "dialog.model.unavailable": "{{model}} (unavailable)",
   "dialog.model.manage": "Manage models",
   "dialog.model.manage.description": "Customize which models appear in the model selector.",
+  "dialog.model.provider.toggle": "Collapse or expand {{name}}",
   "dialog.model.chatgptPlan": "Using ChatGPT plan",
   "dialog.model.chatgptManageUsage": "Manage usage",
   "dialog.model.favorites": "Favorites",
