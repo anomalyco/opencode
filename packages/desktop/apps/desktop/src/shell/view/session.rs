@@ -95,7 +95,9 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page: El, with_header: bo
             session_view::jump::over_scroll(s, p, shown, scroll_fade, pill_list, top)
                 .scroll_bar_hover(&format!("scroll-{shown}"))
                 .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-                s.kernel.slots.get_mut(&crate::message_nav::MESSAGE_NAV).view = Some(r);
+                if s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV).view != Some(r) {
+                    s.kernel.slots.get_mut(&crate::message_nav::MESSAGE_NAV).view = Some(r);
+                }
                 if let Some((id, row, place_y)) = s.layout.narrow.reading.borrow_mut().take()
                     && s.narrow() && s.active_session_id() == Some(id.as_str()) && !s.timeline_fx.ends.due(&id)
                 {
@@ -120,7 +122,9 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page: El, with_header: bo
     };
     let mut page = page
         .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-            s.kernel.slots.get_mut(&crate::message_nav::MESSAGE_NAV).page = Some(r);
+            if s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV).page != Some(r) {
+                s.kernel.slots.get_mut(&crate::message_nav::MESSAGE_NAV).page = Some(r);
+            }
             tx.live_only();
         })
         // Only held content belongs to the tab we left. In particular a completed size
@@ -142,7 +146,12 @@ fn pills(s: &App, p: &Pal, id: &str) -> Vec<El> {
     let own: Vec<El> = capsule.into_iter().chain(crate::todos::pill(s, p, id).map(|t| t.ml(gap))).collect();
     // Plugins' pills follow the app's (`SessionPluginPills`), 8 apart.
     let gap = if own.is_empty() { 0.0 } else { 8.0 };
-    let plugins = crate::plugin_host::pill_views(s, p, id).into_iter().enumerate().map(|(k, pill)| pill.ml(if k == 0 { gap } else { 8.0 }));
+    // Keep each plugin pill's `region_with` placeholder unmodified for Rune's `same_root_el`
+    // flattened-node reuse by applying margin and enter transition to a thin keyed wrapper.
+    let plugins = crate::plugin_host::pill_views(s, p, id).into_iter().enumerate().map(|(k, pill)| {
+        let wrap_key = pill.key_ref().map_or_else(|| format!("plugin-pill-wrap-{k}"), |name| format!("{name}-wrap"));
+        el().key(wrap_key).shrink().min_w(0.0).ml(if k == 0 { gap } else { 8.0 }).child(pill)
+    });
     own.into_iter().chain(plugins).map(enter).collect()
 }
 

@@ -90,11 +90,14 @@ fn col_bucket(r: [f32; 4]) -> u32 {
 pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str) -> u64 {
     let max_w = crate::style::content_w();
     let sides = crate::style::sides();
-    // Track the host frame even while this tab's scroll is mounted. A lazy fallback drops
-    // that layout dependency until remount and causes extra region/layout passes on switches.
-    // Clamp inside `layout_with` so only effective column-bucket changes invalidate `timeline-fade`.
-    let frame_w = s.timeline_frame().and_then(|k| rune::memo::layout_with(k, col_bucket));
-    let col_w = rune::memo::layout_with(scroll_key, col_bucket).or(frame_w);
+    // Read the persistent host frame when provided (e.g. `"session"`, which matches
+    // `scroll-{id}`'s width via full-width ancestors and overlay scrollbars) so switching tabs
+    // never registers an uncached per-session `scroll-{id}` key that forces a second view pass.
+    // Fall back to `scroll_key` only for embedders with no `timeline_frame`.
+    let col_w = match s.timeline_frame() {
+        Some(frame) => rune::memo::layout_with(frame, col_bucket),
+        None => rune::memo::layout_with(scroll_key, col_bucket),
+    };
     let mut h = DefaultHasher::new();
     (
         s.transcript_source_id(),

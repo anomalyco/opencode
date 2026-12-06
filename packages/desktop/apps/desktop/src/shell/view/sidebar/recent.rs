@@ -27,43 +27,63 @@ use opencode_i18n::t;
 const WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub(crate) const VISIBLE: usize = 30;
 
+type CellVer = (u32, u64);
+type StampKey = (CellVer, CellVer, CellVer, u64, i64);
+struct PartitionCached { server: String, key: StampKey, pinned: Vec<usize>, visible: Vec<usize>, more: bool }
+struct ConsolidatedCached { server: String, key: StampKey, pins: Option<CellVer>, all: Vec<usize>, limit: usize, more: bool }
+
+thread_local! {
+    static PARTITION_CACHE: std::cell::RefCell<Option<PartitionCached>> = const { std::cell::RefCell::new(None) };
+    static CONSOLIDATED_CACHE: std::cell::RefCell<Option<ConsolidatedCached>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Touches every `Tracked` dependency up front so cache hits keep enclosing regions subscribed.
+fn stamp_key(s: &App) -> StampKey {
+    let _ = (&*s.sessions, &*s.recent_page, &s.project_state.recent);
+    ((rune::Tracked::id(&s.sessions), rune::Tracked::version(&s.sessions)), (rune::Tracked::id(&s.recent_page), rune::Tracked::version(&s.recent_page)),
+        (s.project_state.state_id(), s.project_state.state_version()), preferences::current_generation(), s.now_minute_ms())
+}
+
+fn sort_and_window(s: &App, sessions: &[SessionInfo], indices: &mut [usize], now_min: i64) -> (usize, bool) {
+    indices.sort_by_key(|&i| (std::cmp::Reverse(s.recent_page.time(&sessions[i])), sessions[i].id.as_str()));
+    let cutoff = now_min - WINDOW_MS;
+    let in_window = indices.iter().position(|&i| s.recent_page.time(&sessions[i]) < cutoff).unwrap_or(indices.len());
+    let limit = in_window.min(VISIBLE) + s.project_state.recent.revealed;
+    (limit, indices.len() > limit)
+}
 
 /// The pinned and recent sessions (`partitionRecentSessions`, `windowRecentSessions`), and
-/// whether Show more has more to show.
+/// whether Show more has more to show. Cached across session switches by input stamps.
 fn partition(s: &App) -> (Vec<&SessionInfo>, Vec<&SessionInfo>, bool) {
     let here = crate::servers::runtime::active(s);
     if crate::servers::registry::is_hidden(s, here) {
         return (Vec::new(), Vec::new(), false);
     }
-    let st = &s.project_state.recent;
-    let shown = |i: &&SessionInfo| !preferences::hidden(here, &i.id);
-    let pinned: Vec<&SessionInfo> = st
-        .pins
-        .iter()
-        .filter_map(|k| super::state::split(k))
-        .filter(|(server, _)| *server == here.as_str())
-        .filter_map(|(_, id)| s.session(id))
-        .filter(|i| i.archived.is_none())
-        .filter(shown)
-        .collect();
-    let mut recent: Vec<&SessionInfo> = s
-        .sessions
-        .iter()
-        .filter(|i| i.parent.is_none() && i.archived.is_none() && !crate::view::is_automation(&i.title) && !pinned.iter().any(|p| p.id == i.id))
-        .filter(shown)
-        .collect();
-    recent.sort_by_key(|sesh| (std::cmp::Reverse(s.recent_page.time(sesh)), &sesh.id));
-    let (visible, more) = window_recent(s, recent);
-    (pinned, visible, more)
-}
-
-fn window_recent<'a>(s: &App, mut recent: Vec<&'a SessionInfo>) -> (Vec<&'a SessionInfo>, bool) {
-    let cutoff = s.now_minute_ms() - WINDOW_MS;
-    let in_window = recent.iter().position(|i| s.recent_page.time(i) < cutoff).unwrap_or(recent.len());
-    let limit = in_window.min(VISIBLE) + s.project_state.recent.revealed;
-    let more = recent.len() > limit;
-    recent.truncate(limit);
-    (recent, more)
+    let stamp = stamp_key(s);
+    let sessions: &[SessionInfo] = &s.sessions;
+    PARTITION_CACHE.with_borrow_mut(|slot| {
+        if !slot.as_ref().is_some_and(|c| c.key == stamp && c.server == here.as_str()) {
+            let shown = |i: &SessionInfo| !preferences::hidden(here, &i.id);
+            let pinned: Vec<usize> = s.project_state.recent.pins.iter()
+                .filter_map(|k| super::state::split(k))
+                .filter(|(server, _)| *server == here.as_str())
+                .filter_map(|(_, id)| if sessions.len() >= crate::session_catalog::THRESHOLD {
+                    s.kernel.slots.untracked(&crate::session_catalog::CATALOG).lookup(&s.sessions, id).map(|(i, _)| i)
+                } else { sessions.iter().position(|x| x.id == id) })
+                .filter(|&i| sessions[i].archived.is_none() && shown(&sessions[i]))
+                .collect();
+            let mut visible: Vec<usize> = sessions.iter().enumerate()
+                .filter(|(_, i)| i.parent.is_none() && i.archived.is_none() && !crate::view::is_automation(&i.title)
+                    && !pinned.iter().any(|&p| sessions[p].id == i.id) && shown(i))
+                .map(|(idx, _)| idx)
+                .collect();
+            let (limit, more) = sort_and_window(s, sessions, &mut visible, stamp.4);
+            visible.truncate(limit);
+            *slot = Some(PartitionCached { server: here.as_str().to_owned(), key: stamp, pinned, visible, more });
+        }
+        let c = slot.as_ref().expect("populated above");
+        (c.pinned.iter().map(|&i| &sessions[i]).collect(), c.visible.iter().map(|&i| &sessions[i]).collect(), c.more)
+    })
 }
 
 /// Visible UIDs for `Organize::Recent` in exact top-to-bottom order (Drafts -> Pinned -> Recent),
@@ -181,31 +201,38 @@ fn consolidated_groups(s: &App) -> (Vec<ViewGroup<&SessionInfo>>, bool) {
         return (Vec::new(), false);
     }
     let view = recent_view::current(s);
-    let mut all: Vec<&SessionInfo> = s
-        .sessions
-        .iter()
-        .filter(|i| {
-            i.parent.is_none()
-                && i.archived.is_none()
-                && !crate::view::is_automation(&i.title)
-                && !preferences::hidden(here, &i.id)
-                && !crate::tabs::pins::holds_session(s, here, &i.id)
-        })
-        .collect();
-    all.sort_by_key(|sesh| (std::cmp::Reverse(s.recent_page.time(sesh)), &sesh.id));
-    let (mut visible, more) = window_recent(s, all.clone());
-    // Status grouping includes older sessions that need attention or are running (the old Inbox).
-    if view.group_by == GroupBy::Status {
-        let shown: HashSet<&str> = visible.iter().map(|i| i.id.as_str()).collect();
-        for ses in all {
-            if shown.contains(ses.id.as_str()) {
-                continue;
-            }
-            if matches!(recent_status(s, here, &ses.id), RecentStatus::Attention | RecentStatus::Working) {
-                visible.push(ses);
+    let stamp = stamp_key(s);
+    let pins_on = s.settings.navigation_prototype() || s.settings.new_navigation_enabled();
+    let pins = pins_on.then(|| {
+        let _ = s.kernel.slots.get(&crate::tabs::pins::PINS);
+        (s.kernel.slots.cell_id(&crate::tabs::pins::PINS), s.kernel.slots.version(&crate::tabs::pins::PINS))
+    });
+    let sessions: &[SessionInfo] = &s.sessions;
+    let (visible, more) = CONSOLIDATED_CACHE.with_borrow_mut(|slot| {
+        if !slot.as_ref().is_some_and(|c| c.key == stamp && c.pins == pins && c.server == here.as_str()) {
+            let mut all: Vec<usize> = sessions.iter().enumerate()
+                .filter(|(_, i)| i.parent.is_none() && i.archived.is_none() && !crate::view::is_automation(&i.title)
+                    && !preferences::hidden(here, &i.id) && !crate::tabs::pins::holds_session(s, here, &i.id))
+                .map(|(idx, _)| idx)
+                .collect();
+            let (limit, more) = sort_and_window(s, sessions, &mut all, stamp.4);
+            *slot = Some(ConsolidatedCached { server: here.as_str().to_owned(), key: stamp, pins, all, limit, more });
+        }
+        let c = slot.as_ref().expect("populated above");
+        let end = c.limit.min(c.all.len());
+        let mut visible: Vec<&SessionInfo> = c.all[..end].iter().map(|&i| &sessions[i]).collect();
+        // Status grouping includes older sessions that need attention or are running (the old Inbox).
+        if view.group_by == GroupBy::Status {
+            let shown: HashSet<&str> = visible.iter().map(|i| i.id.as_str()).collect();
+            for &idx in &c.all[end..] {
+                let ses = &sessions[idx];
+                if !shown.contains(ses.id.as_str()) && matches!(recent_status(s, here, &ses.id), RecentStatus::Attention | RecentStatus::Working) {
+                    visible.push(ses);
+                }
             }
         }
-    }
+        (visible, c.more)
+    });
     let servers: Vec<(String, String)> = crate::servers::registry::visible(s)
         .into_iter()
         .map(|e| (e.key().as_str().to_owned(), crate::servers::registry::label(&e.conn)))

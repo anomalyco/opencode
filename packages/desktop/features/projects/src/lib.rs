@@ -85,6 +85,10 @@ impl DerefMut for ProjectsState {
 }
 
 impl ProjectsState {
+    /// Per-window cell ID of the sidebar/organize/Home project state.
+    #[inline]
+    pub fn state_id(&self) -> u32 { Tracked::id(&self.state) }
+
     /// Monotonic write version of the window-scoped sidebar/organize/Home project state.
     #[inline]
     pub fn state_version(&self) -> u64 {
