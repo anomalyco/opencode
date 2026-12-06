@@ -144,34 +144,178 @@ pub(super) fn deps_may_reenter(deps: &[cx::Dep]) -> bool {
     deps.iter().any(|d| matches!(d, cx::Dep::SideWidth | cx::Dep::Sidebar))
 }
 
-/// Hashes cached `panel_answers` and `panel_listed` deps into `h`, scoping `panel_listed` to
-/// `sessions` (`[active_sid, shown_sid, panel_sid, shown_panel_sid]`; all entries are hashed when
-/// `sessions[0]` is `None`). Defers `Dep::SideWidth` (`defer.0`) and `Dep::Sidebar` (`defer.1`)
-/// so callers invoke `app.side_width` only after every `RefCell` borrow guard drops.
+/// Extracts the session ID suffix from a session-scoped `panels::answer` key
+/// (`when|opened|detail|enabled|title:<...>:<sid>`), returning `None` for global/non-session keys
+/// (such as `wide:<id>`) or empty session IDs.
+pub(crate) fn answer_key_session(key: &str) -> Option<&str> {
+    let (kind, tail) = key.split_once(':')?;
+    if matches!(kind, "when" | "opened" | "detail" | "enabled" | "title")
+        && let Some((_, sid)) = tail.rsplit_once(':')
+        && !sid.is_empty()
+    {
+        return Some(sid);
+    }
+    None
+}
+
+/// Zero-allocation exact dep deduplicator for a single `surfaces_version_for` pass.
+///
+/// Tracks unit `cx::Dep` variants in a `u64` bitmask and single-session-keyed variants for
+/// `sessions[0..4]` (plus `""` at slot 4) in `[u16; 5]`, with zero hash-collision false skips.
+/// Defers `Dep::SideWidth` and `Dep::Sidebar` so callers flush them only after every `RefCell`
+/// borrow guard (`contribs`, `reads`, `panel_answers`, `panel_listed`, `titlebar_answers`) drops.
+pub(crate) struct DepDeduper<'a> {
+    sessions: [Option<&'a str>; 4],
+    units: u64,
+    session_deps: [u16; 5],
+    defer_side_width: bool,
+    defer_sidebar: bool,
+}
+
+impl<'a> DepDeduper<'a> {
+    pub(crate) fn new(sessions: [Option<&'a str>; 4]) -> Self {
+        Self { sessions, units: 0, session_deps: [0; 5], defer_side_width: false, defer_sidebar: false }
+    }
+
+    #[inline]
+    fn unit_bit(dep: &cx::Dep) -> Option<u8> {
+        Some(match dep {
+            cx::Dep::Routed => 0,
+            cx::Dep::Sessions => 1,
+            cx::Dep::Models => 2,
+            cx::Dep::AnyDialog => 3,
+            cx::Dep::Narrow => 4,
+            cx::Dep::Locale => 5,
+            cx::Dep::ReducedMotion => 6,
+            cx::Dep::HostWindowCount => 7,
+            cx::Dep::Server => 8,
+            cx::Dep::Servers => 9,
+            cx::Dep::Console => 10,
+            cx::Dep::Perf => 11,
+            cx::Dep::DiffMode => 12,
+            cx::Dep::Updater => 13,
+            cx::Dep::Browser => 14,
+            cx::Dep::EmbedEngine => 15,
+            cx::Dep::Composer => 16,
+            cx::Dep::ComposerText => 17,
+            cx::Dep::Tabs => 18,
+            cx::Dep::AllSessions => 19,
+            cx::Dep::TimelineActive => 20,
+            cx::Dep::ComposerFocus => 21,
+            _ => return None,
+        })
+    }
+
+    #[inline]
+    fn session_dep(dep: &cx::Dep) -> Option<(u8, &str)> {
+        Some(match dep {
+            cx::Dep::Session(s) => (0, s),
+            cx::Dep::StoredPanels(s) => (1, s),
+            cx::Dep::Diff(s) => (2, s),
+            cx::Dep::DiffTotals(s) => (3, s),
+            cx::Dep::DiffTree(s) => (4, s),
+            cx::Dep::DiffMeta(s) => (5, s),
+            cx::Dep::NarrowReview(s) => (6, s),
+            cx::Dep::Files(s) => (7, s),
+            cx::Dep::FilesTree(s) => (8, s),
+            cx::Dep::Terminals(s) => (9, s),
+            cx::Dep::TerminalScreen(s) => (10, s),
+            cx::Dep::TimelineTurns(s) => (11, s),
+            cx::Dep::Comments(s) => (12, s),
+            _ => return None,
+        })
+    }
+
+    #[inline]
+    pub(crate) fn hash_dep(
+        &mut self,
+        app: &App,
+        plugins: &crate::plugin_host::PluginHost,
+        dep: &cx::Dep,
+        h: &mut impl Hasher,
+    ) {
+        match dep {
+            cx::Dep::SideWidth => self.defer_side_width = true,
+            cx::Dep::Sidebar => self.defer_sidebar = true,
+            _ => {
+                if let Some(idx) = Self::unit_bit(dep) {
+                    let bit = 1u64 << idx;
+                    if self.units & bit != 0 {
+                        return;
+                    }
+                    self.units |= bit;
+                    (0u8, idx).hash(h);
+                } else if let Some((idx, sid)) = Self::session_dep(dep) {
+                    let slot = if sid.is_empty() {
+                        Some(4)
+                    } else {
+                        self.sessions.iter().position(|s| *s == Some(sid))
+                    };
+                    if let Some(slot) = slot {
+                        let bit = 1u16 << idx;
+                        if self.session_deps[slot] & bit != 0 {
+                            return;
+                        }
+                        self.session_deps[slot] |= bit;
+                        (1u8, idx, slot as u8).hash(h);
+                    } else {
+                        2u8.hash(h);
+                    }
+                } else {
+                    2u8.hash(h);
+                }
+                hash_dep_scoped(app, plugins, dep, h);
+            }
+        }
+    }
+
+    /// Flushes deferred `Dep::SideWidth` and `Dep::Sidebar` reads after all `RefCell` borrows drop.
+    pub(crate) fn flush_deferred(
+        &self,
+        app: &App,
+        plugins: &crate::plugin_host::PluginHost,
+        h: &mut impl Hasher,
+    ) {
+        if self.defer_side_width {
+            (0u8, 22u8).hash(h);
+            hash_dep_scoped(app, plugins, &cx::Dep::SideWidth, h);
+        }
+        if self.defer_sidebar {
+            (0u8, 23u8).hash(h);
+            hash_dep_scoped(app, plugins, &cx::Dep::Sidebar, h);
+        }
+    }
+}
+
+/// Hashes cached `panel_answers` and `panel_listed` deps into `h`, scoping both session-keyed
+/// caches to `dedup.sessions` (`[active_sid, shown_sid, panel_sid, shown_panel_sid]`; global keys
+/// like `wide:{id}`, empty session IDs, and all entries when `sessions[0]` is `None` are always
+/// hashed). Defers `Dep::SideWidth` and `Dep::Sidebar` inside `dedup` until all `RefCell` guards drop.
 pub(crate) fn hash_cached_deps(
     app: &App,
     plugins: &crate::plugin_host::PluginHost,
-    sessions: [Option<&str>; 4],
-    defer: &mut (bool, bool),
+    dedup: &mut DepDeduper<'_>,
     h: &mut impl Hasher,
 ) {
-    let mut hash_deps = |deps: &[cx::Dep]| {
-        for dep in deps {
-            match dep {
-                cx::Dep::SideWidth => defer.0 = true,
-                cx::Dep::Sidebar => defer.1 = true,
-                _ => hash_dep_scoped(app, plugins, dep, h),
-            }
+    let scoped = dedup.sessions[0].is_some();
+    for (key, (_, _, deps)) in plugins.panel_answers.borrow().iter() {
+        if scoped
+            && let Some(sid) = answer_key_session(key.key())
+            && !dedup.sessions.contains(&Some(sid))
+        {
+            continue;
         }
-    };
-    for (_, _, deps) in plugins.panel_answers.borrow().values() {
-        hash_deps(deps);
+        for dep in deps {
+            dedup.hash_dep(app, plugins, dep, h);
+        }
     }
     for (key, entry) in plugins.panel_listed.borrow().iter() {
         let sid = key.session();
-        if sessions[0].is_some() && !sid.is_empty() && !sessions.contains(&Some(sid)) {
+        if scoped && !sid.is_empty() && !dedup.sessions.contains(&Some(sid)) {
             continue;
         }
-        hash_deps(&entry.reads);
+        for dep in &entry.reads {
+            dedup.hash_dep(app, plugins, dep, h);
+        }
     }
 }

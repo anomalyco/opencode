@@ -158,9 +158,10 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
         .then(|| shown_sid.filter(|&id| Some(id) != active_sid).map(|id| app.panel_root(id)))
         .flatten();
     let mut has_titlebar = false;
-    // Defer `SideWidth` / `Sidebar` past all borrow guards (`contribs`, `reads`, `panel_answers`, `panel_listed`):
-    // both can call `app.side_width` -> `panels::wide` -> `panels::answer` (`borrow_mut()`s `panel_answers`).
-    let mut defer = (false, false);
+    // Deduplicate repeated unit/session deps and defer `SideWidth` / `Sidebar` past all borrow guards
+    // (`contribs`, `reads`, `panel_answers`, `panel_listed`, `titlebar_answers`): both can call
+    // `app.side_width` -> `panels::wide` -> `panels::answer` (`borrow_mut()`s `panel_answers`).
+    let mut dedup = panels::DepDeduper::new([active_sid, shown_sid, panel_sid, shown_panel_sid]);
     for p in plugins.list.iter() {
         let c = p.half.contribs.borrow();
         if !plugin_in_scope(&c, scope) {
@@ -182,22 +183,12 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
                 continue;
             }
             for dep in deps {
-                match dep {
-                    cx::Dep::SideWidth => defer.0 = true,
-                    cx::Dep::Sidebar => defer.1 = true,
-                    _ => surfaces::hash_dep_scoped(app, plugins, dep, &mut h),
-                }
+                dedup.hash_dep(app, plugins, dep, &mut h);
             }
         }
     }
     if scope == SurfaceScope::Panels {
-        panels::hash_cached_deps(app, plugins, [active_sid, shown_sid, panel_sid, shown_panel_sid], &mut defer, &mut h);
-    }
-    if defer.0 {
-        surfaces::hash_dep_scoped(app, plugins, &cx::Dep::SideWidth, &mut h);
-    }
-    if defer.1 {
-        surfaces::hash_dep_scoped(app, plugins, &cx::Dep::Sidebar, &mut h);
+        panels::hash_cached_deps(app, plugins, &mut dedup, &mut h);
     }
     if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) && has_titlebar {
         let answers = plugins.titlebar_answers.borrow();
@@ -206,11 +197,12 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
         } else {
             for (_, entry) in answers.iter() {
                 for dep in &entry.deps {
-                    surfaces::hash_dep_scoped(app, plugins, dep, &mut h);
+                    dedup.hash_dep(app, plugins, dep, &mut h);
                 }
             }
         }
     }
+    dedup.flush_deferred(app, plugins, &mut h);
     h.finish()
 }
 

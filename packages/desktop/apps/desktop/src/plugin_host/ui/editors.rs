@@ -197,7 +197,7 @@ pub fn any_focused(app: &App) -> bool {
 
 /// Whether one of `plugin`'s fields has the keyboard.
 pub fn plugin_focused(app: &App, plugin: &str) -> bool {
-    app.plugins.editors.borrow().iter().any(|((p, _), t)| p == plugin && t.focused)
+    rune::Tracked::untracked(&app.plugins).editors.borrow().iter().any(|((p, _), t)| p == plugin && t.focused)
 }
 
 /// What an edit of field `index` of `plugin` changes.

@@ -406,7 +406,7 @@ fn retry_timed_out_settings(app: &mut App) -> bool {
 
 /// Whether dormant plugin `id`'s recorded contribution `key` of `kind` handed over function `name`.
 pub fn recorded_fn(app: &App, id: &str, kind: &str, key: &str, name: &str) -> bool {
-    app.plugins.dormant.asleep.get(id).and_then(|a| a.record.window.get(kind)).is_some_and(|es| es.iter().any(|e| e.key == key && e.fns.iter().any(|f| f == name)))
+    rune::Tracked::untracked(&app.plugins).dormant.asleep.get(id).and_then(|a| a.record.window.get(kind)).is_some_and(|es| es.iter().any(|e| e.key == key && e.fns.iter().any(|f| f == name)))
 }
 
 /// The side region's New tab view or its `+` menu is opening: any queued or dormant plugins with

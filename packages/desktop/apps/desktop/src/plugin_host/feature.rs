@@ -133,18 +133,9 @@ const MAX_COMMAND_ANSWERS: usize = 512;
 
 fn keep_panel_answer(key: &crate::plugin_host::panels::AnswerKey, plugins: &[crate::plugin_host::Plugin], keep: &dyn Fn(&str) -> bool) -> bool {
     plugins.iter().any(|p| {
-        if p.adopted_script().is_none() || key.plugin() != &*p.half.id {
-            return false;
-        }
-        let Some((kind, tail)) = key.key().split_once(':') else {
-            return true;
-        };
-        if matches!(kind, "when" | "opened" | "detail" | "enabled" | "title")
-            && let Some((_, sid)) = tail.rsplit_once(':')
-        {
-            return sid.is_empty() || keep(sid);
-        }
-        true
+        p.adopted_script().is_some()
+            && key.plugin() == &*p.half.id
+            && crate::plugin_host::panels::answer_key_session(key.key()).is_none_or(keep)
     })
 }
 

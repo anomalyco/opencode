@@ -249,7 +249,7 @@ fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, sid: &str) -> JsResult<Val> {
     let id = sid.to_owned();
     method(ctx, obj, "Sources", move |ctx, _| {
         let modes = read_meta(&id, "DiffDocument.Sources", |app| Ok(sources(app, &id)))?;
-        let list: Vec<Data> = modes.into_iter().map(|m| Data::String(m.name().into())).collect();
+        let list: Vec<Data> = modes.iter().map(|m| Data::String(m.name().into())).collect();
         Ok(data_to_val(ctx, &Data::List(list)))
     });
 
@@ -358,13 +358,21 @@ fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, sid: &str) -> JsResult<Val> {
 /// server to list the session: its saved source can't be read yet, and naming the default would
 /// name a source it may not be in (Desktop's `canReview`: "the mode picker waits for the stored
 /// mode", `packages/gui-plugins/src/review/model.ts`).
-fn sources(app: &App, id: &str) -> Vec<ChangeMode> {
+fn sources(app: &App, id: &str) -> &'static [ChangeMode] {
+    const GIT_TURN: &[ChangeMode] = &[ChangeMode::Git, ChangeMode::Turn];
+    const GIT_BRANCH_TURN: &[ChangeMode] = &[ChangeMode::Git, ChangeMode::Branch, ChangeMode::Turn];
     let review = app.kernel.slots.get(&crate::review::REVIEW);
     // Not listed yet: also before the engine was first asked about it (the frame the panel opens in).
     if review.waits(id) || (app.live() && app.session(id).is_none_or(|s| s.directory.is_empty())) {
-        return Vec::new();
+        return &[];
     }
-    review.sessions.get(id).map_or_else(|| vec![ChangeMode::Git, ChangeMode::Turn], SessionReview::available_modes)
+    let has_branch = review.sessions.get(id).is_some_and(|sr| {
+        matches!(
+            (&sr.branch_current, &sr.branch_default),
+            (Some(cur), Some(def)) if !cur.is_empty() && !def.is_empty() && cur != def
+        )
+    });
+    if has_branch { GIT_BRANCH_TURN } else { GIT_TURN }
 }
 
 /// How session `sr`'s read went (`DiffStatus`).

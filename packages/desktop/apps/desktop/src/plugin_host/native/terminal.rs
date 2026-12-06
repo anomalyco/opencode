@@ -231,23 +231,44 @@ fn session(ctx: &mut HostCtx<'_>, sid: &str, id: &str) -> Val {
     obj
 }
 
+/// Looks up `session`'s terminal workspace by byte-matching `"{server_base}\0{panel_root}"`
+/// without allocating a workspace key string (`MAX_TERMINAL_WORKSPACES == 20`).
+fn workspace_for_session<'a>(
+    app: &'a App,
+    workspaces: &'a std::collections::HashMap<String, crate::terminal::TerminalWorkspace>,
+    session: &str,
+) -> Option<&'a crate::terminal::TerminalWorkspace> {
+    let server_base = match &*app.source {
+        crate::Source::Live { server, .. } => server.base.as_str(),
+        crate::Source::Fixture => "fixture",
+    };
+    let root = app.panel_root(session);
+    let key_len = server_base.len().checked_add(1)?.checked_add(root.len())?;
+    workspaces.iter().find_map(|(k, ws)| {
+        (k.len() == key_len
+            && k.as_bytes().get(server_base.len()) == Some(&0)
+            && k.starts_with(server_base)
+            && k.ends_with(root))
+            .then_some(ws)
+    })
+}
+
+fn hash_workspace_meta(ws: Option<&crate::terminal::TerminalWorkspace>, h: &mut impl Hasher) {
+    match ws {
+        Some(ws) => {
+            (1u8, &ws.active, &ws.failure, ws.call == crate::terminal::calls::Call::Listing).hash(h);
+            ws.tabs.iter().for_each(|t| (&t.id, &t.title, t.title_number).hash(h));
+        }
+        None => 0u8.hash(h),
+    }
+}
+
 /// The version of what `Dep::Terminals(session)` reads: its terminals, their titles, the active
 /// one and why a list failed.
 pub fn version(app: &App, session: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
-    match app
-        .kernel
-        .slots
-        .get(&crate::terminal::TERMINAL)
-        .workspaces
-        .get(&app.terminal_workspace_key_for_session(session))
-    {
-        Some(ws) => {
-            (&ws.active, &ws.failure, ws.call == crate::terminal::calls::Call::Listing).hash(&mut h);
-            ws.tabs.iter().for_each(|t| (&t.id, &t.title, t.title_number).hash(&mut h));
-        }
-        None => 0u8.hash(&mut h),
-    }
+    let term = app.kernel.slots.get(&crate::terminal::TERMINAL);
+    hash_workspace_meta(workspace_for_session(app, &term.workspaces, session), &mut h);
     h.finish()
 }
 
@@ -257,14 +278,10 @@ pub fn version(app: &App, session: &str) -> u64 {
 /// taken (its mark), where the keyboard is, and a rename.
 pub fn screen_version(app: &App, session: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
-    version(app, session).hash(&mut h);
-    if let Some(ws) = app
-        .kernel
-        .slots
-        .get(&crate::terminal::TERMINAL)
-        .workspaces
-        .get(&app.terminal_workspace_key_for_session(session))
-    {
+    let term = app.kernel.slots.get(&crate::terminal::TERMINAL);
+    let ws = workspace_for_session(app, &term.workspaces, session);
+    hash_workspace_meta(ws, &mut h);
+    if let Some(ws) = ws {
         ws.tabs.iter().for_each(|t| {
             (
                 t.session.generation(),
@@ -279,13 +296,16 @@ pub fn screen_version(app: &App, session: &str) -> u64 {
             (t.find.is_some(), t.hover, t.quote_source()).hash(&mut h);
         });
     }
-    let now = *app.clock;
+    // Untracked clock: `terminal_surface::poll` mutates `TERMINAL` on every bell expiry and
+    // 0.5 s cursor blink edge (tracked above), avoiding a 165 Hz `app.clock` subscription.
+    let now = *rune::Tracked::untracked(&app.clock);
+    let side = app.kernel.slots.get(&crate::panels::SIDE);
     (
-        app.kernel.slots.get(&crate::terminal::TERMINAL).bell.is_ringing(now),
-        app.kernel.slots.get(&crate::terminal::TERMINAL).cursor_lit(now),
+        term.bell.is_ringing(now),
+        term.cursor_lit(now),
         app.composer.focused,
-        app.kernel.slots.get(&crate::panels::SIDE).focus.is_focused(),
-        format!("{:?}", app.kernel.slots.get(&crate::panels::SIDE).active_pane_focus),
+        side.focus.is_focused(),
+        side.active_pane_focus,
     )
         .hash(&mut h);
     crate::terminal::rename_stamp(app, &mut h);

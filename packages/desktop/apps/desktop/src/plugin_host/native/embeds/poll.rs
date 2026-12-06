@@ -389,7 +389,7 @@ pub fn engine_version(app: &App) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
         app.use_mock_browser().hash(&mut h);
-        format!("{:?}", app.workspace_panes.browser.host.status()).hash(&mut h);
+        super::super::browser::hash_engine_status(&app.workspace_panes.browser.host.status(), &mut h);
         h.finish()
     }
     #[cfg(target_arch = "wasm32")]

@@ -462,25 +462,76 @@ fn engine(app: &App) -> (&'static str, Option<String>) {
     (state, detail)
 }
 
+/// Zero-allocation structural hash of `EngineStatus` (replaces `format!("{:?}", status)`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn hash_engine_status(status: &EngineStatus, h: &mut impl Hasher) {
+    use browser_pane::{Distrust, Ended, Fault};
+    match status {
+        EngineStatus::Unsupported => 0u8.hash(h),
+        EngineStatus::Unchecked => 1u8.hash(h),
+        EngineStatus::NotInstalled => 2u8.hash(h),
+        EngineStatus::Downloading { downloaded_bytes, total_bytes } => (3u8, downloaded_bytes, total_bytes).hash(h),
+        EngineStatus::Verifying => 4u8.hash(h),
+        EngineStatus::Paused(reason) => (5u8, *reason as u8).hash(h),
+        EngineStatus::Installed => 6u8.hash(h),
+        EngineStatus::Connecting => 7u8.hash(h),
+        EngineStatus::Ready => 8u8.hash(h),
+        EngineStatus::Failed(f) => {
+            (9u8, f.retry_at).hash(h);
+            match &f.fault {
+                Fault::NotPublished => 0u8.hash(h),
+                Fault::Incompatible { expected, served } => (1u8, expected, served.cef, served.revision).hash(h),
+                Fault::Unreachable { host, why } => (2u8, host, *why as u8).hash(h),
+                Fault::Blocked { host, status } => (3u8, host, status).hash(h),
+                Fault::Server { host, status } => (4u8, host, status).hash(h),
+                Fault::Unexpected { host } => (5u8, host).hash(h),
+                Fault::Interrupted { have, total } => (6u8, have, total).hash(h),
+                Fault::Corrupt => 7u8.hash(h),
+                Fault::Untrusted(Distrust::Signer { file, signer }) => (8u8, 0u8, file, signer).hash(h),
+                Fault::Untrusted(Distrust::Unsigned { file }) => (8u8, 1u8, file).hash(h),
+                Fault::Untrusted(Distrust::Rule) => (8u8, 2u8).hash(h),
+                Fault::NoSpace { need, free } => (9u8, need, free).hash(h),
+                Fault::DiskFull => 10u8.hash(h),
+                Fault::NoMemory => 11u8.hash(h),
+                Fault::Write(why) => (12u8, why).hash(h),
+                Fault::Dirs(what) => (13u8, what).hash(h),
+                Fault::Busy => 14u8.hash(h),
+                Fault::Launch(why) => (15u8, why).hash(h),
+                Fault::Prevented(why) => (16u8, why).hash(h),
+                Fault::Damaged(code) => (17u8, code).hash(h),
+                Fault::Exited(code) => (18u8, code).hash(h),
+                Fault::Stopped { ended, stderr } => {
+                    let ended = ended.map(|e| match e {
+                        Ended::Code(c) => (0u8, i64::from(c)),
+                        Ended::Signal(s) => (1u8, i64::from(s)),
+                    });
+                    (19u8, ended, stderr).hash(h);
+                }
+                Fault::OutOfMemory => 20u8.hash(h),
+                Fault::Hung => 21u8.hash(h),
+            }
+        }
+    }
+}
+
 /// What `Dep::Browser` reads now, as a number that changes with it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn version(app: &App) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
-    format!("{:?}", app.workspace_panes.browser.host.status()).hash(&mut h);
-    app.workspace_panes.browser.host.engine_downloads().hash(&mut h);
-    app.workspace_panes.browser.host.engine_policy().hash(&mut h);
-    app.workspace_panes.browser.host.engine_permission_sync().hash(&mut h);
-    app.workspace_panes.browser.host.engine_caps_known().hash(&mut h);
-    app.workspace_panes.browser.host.engine_cookies().hash(&mut h);
-    app.workspace_panes.browser.host.share_sign_ins().hash(&mut h);
-    app.workspace_panes.browser.host.engine_preview().hash(&mut h);
-    app.workspace_panes.browser.app_icons.finished().hash(&mut h);
-    app.workspace_panes.browser.app_icons.sources.generation().hash(&mut h);
-    app.workspace_panes.browser.cookies.counted().hash(&mut h);
+    let browser = &**app.workspace_panes.browser;
+    hash_engine_status(&browser.host.status(), &mut h);
+    browser.host.engine_downloads().hash(&mut h);
+    browser.host.engine_policy().hash(&mut h);
+    browser.host.engine_permission_sync().hash(&mut h);
+    browser.host.engine_caps_known().hash(&mut h);
+    browser.host.engine_cookies().hash(&mut h);
+    browser.host.share_sign_ins().hash(&mut h);
+    browser.host.engine_preview().hash(&mut h);
+    browser.app_icons.finished().hash(&mut h);
+    browser.app_icons.sources.generation().hash(&mut h);
+    browser.cookies.counted().hash(&mut h);
     github_pr::generation().hash(&mut h);
-    for t in app
-        .workspace_panes
-        .browser
+    for t in browser
         .host
         .tabs()
         .iter()
@@ -504,7 +555,7 @@ pub fn version(app: &App) -> u64 {
             t.rejected,
         )
             .hash(&mut h);
-        (t.cursor as u8).hash(&mut h);
+        (browser.openers.is_unnamed(t.id), t.cursor as u8).hash(&mut h);
         t.preview.map(|p| p as u8).hash(&mut h);
         t.prompts.hash_state(&mut h);
         t.find.hash_state(&mut h);
@@ -513,36 +564,43 @@ pub fn version(app: &App) -> u64 {
             .iter()
             .for_each(|f| (&f.id, f.bytes, f.state as u8, &f.error).hash(&mut h));
     }
-    app.workspace_panes
-        .browser
+    browser
         .host
         .focused_tab_id()
         .filter(|&id| !super::embeds::is_embed_tab(app, id))
         .hash(&mut h);
-    app.workspace_panes.browser.overlay.hash_state(&mut h);
-    app.workspace_panes.browser.openers.unnamed_ids_sorted().hash(&mut h);
+    browser.overlay.hash_state(&mut h);
     {
-        let reviews = app.workspace_panes.browser.active_app_reviews.borrow();
-        let mut keys: Vec<_> = reviews
-            .iter()
-            .map(|(&id, r)| (id, r.token.as_str(), r.target_fits, r.action as u8))
-            .collect();
-        keys.sort_unstable();
-        keys.hash(&mut h);
+        let reviews = browser.active_app_reviews.borrow();
+        let mut acc = super::UnorderedHash::default();
+        for (&id, r) in reviews.iter() {
+            acc.insert((id, r.token.as_str(), r.target_fits, r.action as u8));
+        }
+        acc.finish_into(&mut h);
     }
-    let mut unseen: Vec<u64> = app.workspace_panes.browser.unseen_tabs.iter().copied().collect();
-    unseen.sort_unstable();
-    unseen.hash(&mut h);
-    let mut sessions: Vec<_> = app.workspace_panes.browser.session_tabs.iter().collect();
-    sessions.sort();
-    sessions.hash(&mut h);
+    let mut unseen = super::UnorderedHash::default();
+    for &id in &browser.unseen_tabs {
+        unseen.insert_hash(id);
+    }
+    unseen.finish_into(&mut h);
+    let mut sessions = super::UnorderedHash::default();
+    for (sid, ids) in &browser.session_tabs {
+        let mut sh = std::hash::DefaultHasher::new();
+        sid.hash(&mut sh);
+        ids.len().hash(&mut sh);
+        for &id in ids {
+            (id, browser.openers.is_unnamed(id)).hash(&mut sh);
+        }
+        sessions.insert_hash(sh.finish());
+    }
+    sessions.finish_into(&mut h);
     // Only the composer's focus: a region reading the composer would build again per keystroke.
     // The side region passes it in (`panels::view::side_region`).
     let side = app.kernel.slots.get(&crate::panels::SIDE);
     (
         rune::Tracked::untracked(&app.composer).focused,
         side.focus.is_focused(),
-        format!("{:?}", side.active_pane_focus),
+        side.active_pane_focus,
         app.active_browser_tab_id(),
         super::super::editors::plugin_focused(app, "browser"),
     )

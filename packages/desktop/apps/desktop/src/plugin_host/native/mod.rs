@@ -57,6 +57,48 @@ pub fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     terminal::key(app, ev, tx) || sidebar::key(app, ev, tx) || diff::key(app, ev, tx) || files::key(app, ev, tx)
 }
 
+/// Order-independent multiset accumulator combining count, XOR, and `wrapping_add` over
+/// `splitmix64`-mixed per-entry hashes so identical pairs cannot cancel (`x ^ x == 0` still shifts
+/// `sum` and `len`).
+#[derive(Default)]
+pub(super) struct UnorderedHash {
+    len: usize,
+    xor: u64,
+    sum: u64,
+}
+
+impl UnorderedHash {
+    #[inline]
+    fn mix(mut x: u64) -> u64 {
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    }
+
+    #[inline]
+    pub(super) fn insert_hash(&mut self, entry_hash: u64) {
+        let m = Self::mix(entry_hash);
+        self.len += 1;
+        self.xor ^= m;
+        self.sum = self.sum.wrapping_add(m);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn insert(&mut self, value: impl std::hash::Hash) {
+        use std::hash::Hasher as _;
+        let mut eh = std::hash::DefaultHasher::new();
+        value.hash(&mut eh);
+        self.insert_hash(eh.finish());
+    }
+
+    #[inline]
+    pub(super) fn finish_into(self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash as _;
+        (self.len, self.xor, self.sum).hash(h);
+    }
+}
+
 /// The palette a node draws in.
 pub(crate) fn p(a: &NodeArgs) -> Pal {
     *pal(a.dark())

@@ -203,7 +203,7 @@ pub(crate) fn stamp_surface_deps(app: &App, plugins: &crate::plugin_host::Plugin
 }
 
 /// Zero-allocation structural hash of a `Data` payload (replaces `format!("{props:?}")`).
-fn hash_data(d: &Data, h: &mut impl Hasher) {
+pub(crate) fn hash_data(d: &Data, h: &mut impl Hasher) {
     match d {
         Data::Nil => 0u8.hash(h),
         Data::Bool(b) => (1u8, b).hash(h),

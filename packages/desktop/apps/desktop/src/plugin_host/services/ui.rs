@@ -26,7 +26,7 @@ pub(crate) static LAYOUT_SCROLL: opencode_kernel::Slot<LayoutScrollSlot> =
 
 #[derive(Default)]
 pub(crate) struct LayoutScrollSlot {
-    pub offsets: HashMap<(Rc<str>, String), f64>,
+    pub offsets: HashMap<Rc<str>, HashMap<String, f64>>,
 }
 
 /// Resolves a plugin's panel argument into a canonical `"<plugin>:<tab>"` key, supporting both
@@ -53,27 +53,24 @@ pub(crate) fn set_scroll_offset(app: &mut App, plugin: &Rc<str>, key: String, of
     }
     let clamped = offset.max(0.0);
     let slot = app.kernel.slots.get_mut(&LAYOUT_SCROLL);
-    let full = (plugin.clone(), key);
-    if !slot.offsets.contains_key(&full) {
-        let count = slot.offsets.keys().filter(|(p, _)| p == plugin).count();
-        if count >= MAX_SCROLL_KEYS_PER_PLUGIN {
-            return;
-        }
+    let map = slot.offsets.entry(Rc::clone(plugin)).or_default();
+    if !map.contains_key(&key) && map.len() >= MAX_SCROLL_KEYS_PER_PLUGIN {
+        return;
     }
-    slot.offsets.insert(full, clamped);
+    map.insert(key, clamped);
 }
 
 /// Dependency version for `Dep::LayoutScroll`.
 pub(crate) fn scroll_version(app: &App, plugin: &Rc<str>, key: &str) -> u64 {
     let mut h = DefaultHasher::new();
-    app.kernel.slots.untracked(&LAYOUT_SCROLL).offsets.get(&(plugin.clone(), key.to_owned())).map(|v| v.to_bits()).hash(&mut h);
+    app.kernel.slots.untracked(&LAYOUT_SCROLL).offsets.get(plugin.as_ref()).and_then(|m| m.get(key)).map(|v| v.to_bits()).hash(&mut h);
     h.finish()
 }
 
 /// Clears persisted scroll offsets for `plugin` when that plugin stops.
 pub(crate) fn clear_plugin_scroll(app: &mut App, plugin: &str) {
-    if app.kernel.slots.untracked(&LAYOUT_SCROLL).offsets.keys().any(|(p, _)| p.as_ref() == plugin) {
-        app.kernel.slots.get_mut(&LAYOUT_SCROLL).offsets.retain(|(p, _), _| p.as_ref() != plugin);
+    if app.kernel.slots.untracked(&LAYOUT_SCROLL).offsets.contains_key(plugin) {
+        app.kernel.slots.get_mut(&LAYOUT_SCROLL).offsets.remove(plugin);
     }
 }
 
@@ -478,7 +475,7 @@ fn layout(ctx: &mut HostCtx<'_>, p: &Rc<str>, obj: Val) -> JsResult<()> {
         let key = arg_str(ctx, args, 0)?;
         cx::read(Dep::LayoutScroll(q.clone(), key.clone()));
         with_app("Layout.ScrollGet", |app| {
-            let off = app.kernel.slots.untracked(&LAYOUT_SCROLL).offsets.get(&(q.clone(), key)).copied();
+            let off = app.kernel.slots.untracked(&LAYOUT_SCROLL).offsets.get(q.as_ref()).and_then(|m| m.get(&key)).copied();
             Ok(off.map_or(Val::NULL, Val::num))
         })
     });
@@ -600,6 +597,14 @@ fn layout(ctx: &mut HostCtx<'_>, p: &Rc<str>, obj: Val) -> JsResult<()> {
 
 /// Where a plugin's panel is in a session: 0 closed, 1 listed, 2 selected, 3 on screen.
 pub fn panel_state(app: &App, plugin: &str, panel: &str, session: &str) -> u64 {
+    if panel.contains(':') { return app.tab_state(session, panel); }
+    let mut buf = [0u8; 128];
+    if let Some(need) = plugin.len().checked_add(1).and_then(|n| n.checked_add(panel.len())) && need <= buf.len() {
+        buf[..plugin.len()].copy_from_slice(plugin.as_bytes());
+        buf[plugin.len()] = b':';
+        buf[plugin.len() + 1..need].copy_from_slice(panel.as_bytes());
+        if let Ok(key) = std::str::from_utf8(&buf[..need]) { return app.tab_state(session, key); }
+    }
     app.tab_state(session, &resolve_tab_key(plugin, panel, None))
 }
 

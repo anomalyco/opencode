@@ -386,11 +386,27 @@ fn session_for(app: &App, directory: &str) -> Option<String> {
         .map(|s| s.id.clone())
 }
 
+/// Streams `StageZoom`'s `Debug` output directly into `h` without heap allocation (its `zoom`,
+/// `pan`, `gesture`, and `geom` fields are private inside `rune_kit`).
+fn hash_stage_zoom(zoom: &rune_kit::StageZoom, h: &mut impl Hasher) {
+    use std::fmt::Write as _;
+    struct HashFmt<'a, H>(&'a mut H);
+    impl<H: Hasher> std::fmt::Write for HashFmt<'_, H> {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0.write(s.as_bytes());
+            Ok(())
+        }
+    }
+    let ok = write!(HashFmt(h), "{zoom:?}").is_ok();
+    h.write_u8(if ok { 0xff } else { 0xfe });
+}
+
 /// The version of what `Dep::Files(session)` reads: the tree, the finds and every open file's
 /// state, with where its code is scrolled (a scroll asks for the rows it brings into view).
 pub fn version(app: &App, session: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
-    if let Some(w) = app.kernel.slots.get(&crate::files::FILES).sessions.get(session) {
+    let files = app.kernel.slots.get(&crate::files::FILES);
+    if let Some(w) = files.sessions.get(session) {
         (
             w.tree_load.is_ready(),
             w.tree_rev,
@@ -402,9 +418,9 @@ pub fn version(app: &App, session: &str) -> u64 {
             &w.highlighted_filter_path,
         )
             .hash(&mut h);
-        let mut docs: Vec<_> = w.docs.iter().collect();
-        docs.sort_by(|a, b| a.0.cmp(b.0));
-        for (path, d) in docs {
+        let mut docs = super::UnorderedHash::default();
+        for (path, d) in &w.docs {
+            let mut eh = std::hash::DefaultHasher::new();
             (
                 path,
                 d.rev,
@@ -416,36 +432,36 @@ pub fn version(app: &App, session: &str) -> u64 {
                 d.active_match_index(),
                 d.text().len(),
             )
-                .hash(&mut h);
-            (&d.find_input.text, d.find_input.focused).hash(&mut h);
+                .hash(&mut eh);
+            (&d.find_input.text, d.find_input.focused).hash(&mut eh);
             if d.find_open() {
-                w.file_matches(path, d).hash(&mut h);
+                w.file_matches(path, d).hash(&mut eh);
             }
-            w.md.get(path).map(|v| (v.mode, v.matches.len(), v.active)).hash(&mut h);
-            w.code_paths.get(path).map(|c| c.rev).hash(&mut h);
+            w.md.get(path).map(|v| (v.mode, v.matches.len(), v.active)).hash(&mut eh);
+            w.code_paths.get(path).map(|c| c.rev).hash(&mut eh);
+            docs.insert_hash(eh.finish());
         }
+        docs.finish_into(&mut h);
         // A picture's decode, its zoom and pan, and the stage it fits.
-        let mut images: Vec<_> = w.images.iter().collect();
-        images.sort_by(|a, b| a.0.cmp(b.0));
-        for (path, img) in images {
+        let mut images = super::UnorderedHash::default();
+        for (path, img) in &w.images {
+            let mut eh = std::hash::DefaultHasher::new();
             let shown = img.shown();
-            (path, shown.id(), shown.is_ready(), shown.size(), img.shows(), format!("{:?}", img.zoom))
-                .hash(&mut h);
+            (path, shown.id(), shown.is_ready(), shown.size(), img.shows()).hash(&mut eh);
+            hash_stage_zoom(&img.zoom, &mut eh);
+            images.insert_hash(eh.finish());
         }
+        images.finish_into(&mut h);
         // A video's state and controls, and its time at Chromium's `timeupdate` step (0.25 s).
-        let mut videos: Vec<_> = w.videos.iter().collect();
-        videos.sort_by(|a, b| a.0.cmp(b.0));
-        for (path, v) in videos {
-            path.hash(&mut h);
-            v.version_hash(&mut h);
+        let mut videos = super::UnorderedHash::default();
+        for (path, v) in &w.videos {
+            let mut eh = std::hash::DefaultHasher::new();
+            path.hash(&mut eh);
+            v.version_hash(&mut eh);
+            videos.insert_hash(eh.finish());
         }
-        app.kernel
-            .slots
-            .get(&crate::files::FILES)
-            .stage_size
-            .get()
-            .map(f32::to_bits)
-            .hash(&mut h);
+        videos.finish_into(&mut h);
+        files.stage_size.get().map(f32::to_bits).hash(&mut h);
     }
     h.finish()
 }
@@ -476,13 +492,13 @@ pub fn tree_version(app: &App, session: &str) -> u64 {
             &w.highlighted_filter_path,
         )
             .hash(&mut h);
-        let mut expanded_xor = 0u64;
+        let mut expanded = super::UnorderedHash::default();
         for dir in &w.expanded_dirs {
             let mut dh = std::hash::DefaultHasher::new();
             dir.hash(&mut dh);
-            expanded_xor ^= dh.finish();
+            expanded.insert_hash(dh.finish());
         }
-        expanded_xor.hash(&mut h);
+        expanded.finish_into(&mut h);
     }
     crate::files::view::tree_width_bits("files-tree", session).hash(&mut h);
     h.finish()
@@ -513,8 +529,8 @@ pub fn doc_version(app: &App, session: &str, path: &str) -> u64 {
         w.code_paths.get(path).map(|c| c.rev).hash(&mut h);
         if let Some(img) = w.images.get(path) {
             let shown = img.shown();
-            (shown.id(), shown.is_ready(), shown.size(), img.shows(), format!("{:?}", img.zoom))
-                .hash(&mut h);
+            (shown.id(), shown.is_ready(), shown.size(), img.shows()).hash(&mut h);
+            hash_stage_zoom(&img.zoom, &mut h);
         }
         if let Some(v) = w.videos.get(path) {
             v.version_hash(&mut h);

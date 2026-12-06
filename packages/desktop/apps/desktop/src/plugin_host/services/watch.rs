@@ -456,12 +456,12 @@ pub(super) fn running_ancestors(app: &App) -> std::collections::HashSet<&str> {
 
 pub(super) fn sessions_dep_hash(app: &App) -> u64 {
     let inputs = SessionInputs::read(app);
-    let mut slot = app.plugins.session_sweep.borrow_mut();
+    let mut slot = rune::Tracked::untracked(&app.plugins).session_sweep.borrow_mut();
     ensure_sweep(&mut slot, app, &inputs).list_hash
 }
 
 fn with_session_sweep<R>(app: &App, inputs: &SessionInputs, f: impl FnOnce(&[(String, u64)]) -> R) -> R {
-    let mut slot = app.plugins.session_sweep.borrow_mut();
+    let mut slot = rune::Tracked::untracked(&app.plugins).session_sweep.borrow_mut();
     let sweep = ensure_sweep(&mut slot, app, inputs);
     f(&sweep.rows)
 }

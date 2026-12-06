@@ -13,7 +13,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use super::panel_cache::{AnswerKeyRef, ListedKeyRef, deps_may_reenter};
-pub(crate) use super::panel_cache::{AnswerEntry, AnswerKey, Listed, ListedKey, hash_cached_deps};
+pub(crate) use super::panel_cache::{AnswerEntry, AnswerKey, DepDeduper, Listed, ListedKey, answer_key_session, hash_cached_deps};
 use super::surfaces::{render_lazy, stamp_surface_deps};
 use crate::App;
 use crate::palette::Pal;

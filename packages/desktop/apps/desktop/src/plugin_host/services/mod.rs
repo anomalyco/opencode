@@ -395,7 +395,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Server => (app.server_key(), app.can_write()).hash(&mut h),
         Dep::Servers => servers_version(app).hash(&mut h),
         Dep::Contract(id) => store::contract_generation(id).hash(&mut h),
-        Dep::Dev(name) => format!("{:?}", diag::get(app, name)).hash(&mut h),
+        Dep::Dev(name) => super::ui::surfaces::hash_data(&diag::get(app, name), &mut h),
         Dep::Console => super::console::version().hash(&mut h),
         Dep::Perf => crate::shell::perf::dep_version(app).hash(&mut h),
         Dep::Diff(session) => super::native::diff::version(app, session).hash(&mut h),
@@ -516,7 +516,7 @@ pub fn servers_version(app: &App) -> u64 {
     crate::servers::version().hash(&mut h);
     crate::servers::runtime::version().hash(&mut h);
     crate::servers::health::version().hash(&mut h);
-    app.plugins.shared.facts.health_version.hash(&mut h);
+    rune::Tracked::untracked(&app.plugins).shared.facts.health_version.hash(&mut h);
     h.finish()
 }
 

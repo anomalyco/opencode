@@ -427,7 +427,7 @@ pub fn menu_items(app: &App, menu: &str) -> Vec<MenuItem> {
 /// Plugin `i`'s `session.panel` items for session `session`: those whose `when` takes it, each
 /// `opened` and with its `detail` as that session answers them.
 pub fn panel_menu_items(app: &App, i: usize, session: &str) -> Vec<crate::panels::PanelLauncherDesc> {
-    let p = &app.plugins.list[i];
+    let p = &rune::Tracked::untracked(&app.plugins).list[i];
     // A dormant plugin's item that answers `when` waits for it to start; the rest show from its record.
     let asleep = |key: &str| dormant::recorded_fn(app, &p.manifest.id, "menu_items", key, "when");
     let items: Vec<_> = p.half.contribs.borrow().menu_items.iter().filter(|c| c.spec.menu == opencode_plugin_spec::MenuName::SessionPanel && !asleep(c.key)).map(|c| (c.key, c.spec.clone(), c.f("when").cloned(), c.f("opened").cloned(), c.f("detail").cloned())).collect();

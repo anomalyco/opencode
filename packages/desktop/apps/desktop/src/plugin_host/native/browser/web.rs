@@ -168,7 +168,7 @@ pub fn version(app: &App) -> u64 {
     (
         rune::Tracked::untracked(&app.composer).focused,
         side.focus.is_focused(),
-        format!("{:?}", side.active_pane_focus),
+        side.active_pane_focus,
     )
         .hash(&mut h);
     app.panel_session_id()
