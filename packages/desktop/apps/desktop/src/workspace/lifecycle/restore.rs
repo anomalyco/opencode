@@ -498,6 +498,11 @@ impl RestoreHost for App {
     }
 
     fn side_stamp(&self) -> u64 { self.kernel.slots.version(&crate::panels::SIDE) }
+    fn side_resizing(&self) -> bool { self.kernel.slots.untracked(&crate::panels::SIDE).is_resizing() }
+    fn take_side_resize_only(&self, is_hot: &dyn Fn(&str) -> bool) -> Option<(u64, u64, bool)> {
+        let (bumps, ok) = self.kernel.slots.untracked(&crate::panels::SIDE).take_resize_only(is_hot);
+        Some((self.kernel.slots.version(&crate::panels::SIDE), bumps, ok))
+    }
 
     fn load_persisted_terminals(&mut self, server: &str) {
         App::load_persisted_terminals(self, server);
@@ -692,11 +697,8 @@ impl App {
         draft_document_of(self, k)
     }
 
-    pub fn poll_restore(&mut self) {
-        if self.window.is_settings() {
-            return;
-        }
-        poll_restore(self);
+    pub fn poll_restore(&mut self, now: bool) {
+        if !self.window.is_settings() { if now { poll_restore_now(self); } else { poll_restore(self); } }
     }
 
     pub(crate) fn composer_holds(&self, key: &str) -> bool {
@@ -785,7 +787,7 @@ impl Feature<App> for RestoreFeature {
             changed |= s.tell_storage_notice();
             changed |= s.hydrate_restore();
             changed |= crate::crash_notice::poll(s);
-            s.poll_restore();
+            s.poll_restore(false);
             s.poll_preview(false);
             changed |= s.poll_copies(tx);
             changed

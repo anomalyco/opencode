@@ -277,6 +277,11 @@ pub struct Restore {
     /// Last verified 128-bit stamp of `side.rest`'s persisted non-hot sessions + `shared_open`
     /// while hydrated (`None` before first hydrated diff or after invalidation).
     pub(crate) side_rest_stamp: Cell<Option<(u64, u64)>>,
+    /// `(side_version, resize_only_bumps)` baseline as of the last verified `side.rest` stamp.
+    pub(crate) side_rest_ver: Cell<Option<(u64, u64)>>,
+    /// `true` when a scheduled poll deferred `side` / `side.rest` persistence during an active
+    /// resize drag, cleared on the first flush after drag end/cancel or on `poll_restore_now`.
+    pub(crate) side_deferred: Cell<bool>,
     /// Last verified 128-bit canonical stamp of all non-empty drafts and their resolved tab keys
     /// (`None` before first full sync, after an active-draft write, or after invalidation).
     pub(crate) drafts_stamp: Cell<Option<(u64, u64)>>,
@@ -314,6 +319,8 @@ impl Restore {
         self.versions.set(None);
         self.hot_side_hash.set(None);
         self.side_rest_stamp.set(None);
+        self.side_rest_ver.set(None);
+        self.side_deferred.set(false);
         self.drafts_stamp.set(None);
     }
 

@@ -293,6 +293,14 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn side_stamp_where(&self, _pred: &dyn Fn(&str) -> bool) -> Option<(u64, u64)> { None }
     /// Hash/stamp of side panel state for change detection in `poll_restore`.
     fn side_stamp(&self) -> u64 { 0 }
+    /// Whether any side/split/bottom panel resize handle is actively being dragged.
+    /// Scheduled polls defer `side` / `side.rest` persistence while `true`; forced flushes
+    /// (`poll_restore_now`, hide, close, quit) still persist unconditionally.
+    fn side_resizing(&self) -> bool { false }
+    /// Returns `(side_version, resize_only_bumps, all_targets_hot)` and resets the accumulated
+    /// resize-target tracker so `side.rest` can skip re-hashing non-hot sessions when every
+    /// `SideState` write since the last verified baseline was a resize-only write on a hot session.
+    fn take_side_resize_only(&self, _is_hot: &dyn Fn(&str) -> bool) -> Option<(u64, u64, bool)> { None }
 
     /// Loads persisted terminal workspaces for `server` during `restore_ui`.
     fn load_persisted_terminals(&mut self, _server: &str) {}

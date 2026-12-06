@@ -517,6 +517,7 @@ pub struct SideState {
     pub split_resize: Resize,
     /// The bottom dock's top edge's gesture, over its height.
     pub bottom_resize: Resize,
+    pub(crate) resize_only: crate::resize::ResizeOnlyTrack,
     /// The open, empty side region that already opened its New tab.
     pub empty_span: EmptySpan,
     /// The window's width at the last layout, for sizes estimated outside the view.
@@ -568,9 +569,8 @@ pub struct SideState {
 impl Default for SideState {
     fn default() -> Self {
         Self {
-            chat_resize: Default::default(),
-            split_resize: Default::default(),
-            bottom_resize: Default::default(),
+            chat_resize: Default::default(), split_resize: Default::default(),
+            bottom_resize: Default::default(), resize_only: Default::default(),
             empty_span: EmptySpan::Outside,
             laid_w: Cell::new(1280.0),
             edge_flight: EdgeFlight::Idle,

@@ -12,7 +12,7 @@ use crate::SessionPane;
 use crate::drag::note_zones;
 use crate::host::PanelsHost;
 use crate::keys::closing_side_entry;
-use crate::resize::{ResizeEffect, ResizeEvent};
+use crate::resize::{ResizeEvent, step_resize_drag};
 use crate::state::{
     CloseTabGuardEvent, ResolvedRegion, SPLIT_MIN_H, resolve_side_region, session_side_mut, side_mounted, side_open,
     toggle_side_region,
@@ -423,45 +423,63 @@ fn focus_side_body(host: &mut dyn PanelsHost) {
 
 fn on_split_resize_drag(host: &mut dyn PanelsHost, col_h: f32, split_h: f32, d: &Drag, tx: &mut Tx) {
     tx.instant();
-    let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
-    let stored = host.side().sessions.get(&sid).and_then(|st| st.split_ratio);
+    let stored = match host.panel_session_id() {
+        Some(sid) => host.side().sessions.get(host.panel_root(sid)).and_then(|st| st.split_ratio),
+        None if matches!(d.phase, Phase::Up) => None,
+        None => return,
+    };
     let event = match d.phase {
         Phase::Down => ResizeEvent::Down { size: split_h, stored, clicks: d.clicks },
         Phase::Move => ResizeEvent::Move { by: -d.dy },
         Phase::Up => ResizeEvent::Up { cancelled: d.cancelled() },
     };
-    match host.side_mut().split_resize.step(event) {
-        ResizeEffect::Size(h) if col_h > 1.0 => {
-            let h = h.clamp(SPLIT_MIN_H, SPLIT_MIN_H.max(col_h - SPLIT_MIN_H));
-            session_side_mut(host, &sid).split_ratio = Some(1.0 - h / col_h);
-        }
-        ResizeEffect::Restore(stored) => session_side_mut(host, &sid).split_ratio = stored,
-        ResizeEffect::Size(_) | ResizeEffect::None => {}
-    }
+    step_resize_drag(
+        host,
+        event,
+        |s| s.split_resize,
+        |s, r| s.split_resize = r,
+        stored,
+        |h| (col_h > 1.0).then(|| 1.0 - h.clamp(SPLIT_MIN_H, SPLIT_MIN_H.max(col_h - SPLIT_MIN_H)) / col_h),
+        |st, v| st.split_ratio = v,
+    );
 }
 
 fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag, tx: &mut Tx) {
-    use crate::width::{CompactDragEffect, CompactDragEvent, active_compact_in_pane, set_panel_compact};
+    use crate::width::{CompactDrag, CompactDragEffect, CompactDragEvent, active_compact_in_pane, set_panel_compact};
     tx.instant();
-    let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
-    let stored = host.side().sessions.get(&sid).and_then(|st| st.session_width);
+    let mut stored = match host.panel_session_id() {
+        Some(sid) => host.side().sessions.get(host.panel_root(sid)).and_then(|st| st.session_width),
+        None if matches!(d.phase, Phase::Up) => None,
+        None => return,
+    };
     let hi_w = max.max(SESSION_MIN_W);
     match d.phase {
         Phase::Down => {
             let active_compact = active_compact_in_pane(host, SessionPane::Side);
-            host.side_mut().compact.chat_drag.step(CompactDragEvent::Down { active_compact, clicks: d.clicks });
+            if (active_compact.is_some() && d.clicks <= 1) || !matches!(host.side().compact.chat_drag, CompactDrag::Idle) {
+                host.side_mut().compact.chat_drag.step(CompactDragEvent::Down { active_compact, clicks: d.clicks });
+            }
         }
         Phase::Move => {
-            if let CompactDragEffect::Promote(ps, pk) = host.side_mut().compact.chat_drag.step(CompactDragEvent::Move) {
+            if matches!(host.side().compact.chat_drag, CompactDrag::Armed { .. })
+                && let CompactDragEffect::Promote(ps, pk) = host.side_mut().compact.chat_drag.step(CompactDragEvent::Move)
+            {
                 set_panel_compact(host, &ps, &pk, false);
                 // Seed anchor and initial size at the promoted full-mode side minimum (`hi_w`) so
                 // dragging immediately widens the side pane with zero dead zone or 1-frame flash.
                 host.side_mut().chat_resize.step(ResizeEvent::Reanchor { size: hi_w });
-                session_side_mut(host, &sid).session_width = Some(hi_w);
+                if stored.map(f32::to_bits) != Some(hi_w.to_bits()) {
+                    if let Some(sid) = host.panel_session_id().map(str::to_owned) {
+                        session_side_mut(host, &sid).session_width = Some(hi_w);
+                    }
+                    stored = Some(hi_w);
+                }
             }
         }
         Phase::Up => {
-            if let CompactDragEffect::Restore(ps, pk) = host.side_mut().compact.chat_drag.step(CompactDragEvent::Up { cancelled: d.cancelled() }) {
+            if !matches!(host.side().compact.chat_drag, CompactDrag::Idle)
+                && let CompactDragEffect::Restore(ps, pk) = host.side_mut().compact.chat_drag.step(CompactDragEvent::Up { cancelled: d.cancelled() })
+            {
                 set_panel_compact(host, &ps, &pk, true);
             }
         }
@@ -474,11 +492,13 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
         },
         Phase::Up => ResizeEvent::Up { cancelled: d.cancelled() },
     };
-    match host.side_mut().chat_resize.step(event) {
-        ResizeEffect::Size(w) => {
-            session_side_mut(host, &sid).session_width = Some(w.clamp(SESSION_MIN_W, hi_w));
-        }
-        ResizeEffect::Restore(stored) => session_side_mut(host, &sid).session_width = stored,
-        ResizeEffect::None => {}
-    }
+    step_resize_drag(
+        host,
+        event,
+        |s| s.chat_resize,
+        |s, r| s.chat_resize = r,
+        stored,
+        |w| Some(w.clamp(SESSION_MIN_W, hi_w)),
+        |st, v| st.session_width = v,
+    );
 }

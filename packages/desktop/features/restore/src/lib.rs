@@ -43,7 +43,7 @@ pub use parked::{
     ContextFile, Parked, composer_holds, composer_parked, draft_has_content, draft_parked, drop_shown_draft,
     land_upload, park_draft, park_shown_draft,
 };
-pub use persist::{draft_document_of, draft_documents, draft_tab_key, poll_restore};
+pub use persist::{draft_document_of, draft_documents, draft_tab_key, poll_restore, poll_restore_now};
 pub use places::{Kept as KeptPlaces, land_place, poll_places, restore_places};
 pub use preview::{Previews, encode as encode_preview, poll_preview, preview_place, stamp as preview_stamp};
 pub use state::{
@@ -369,7 +369,7 @@ pub fn save_on_close(host: &mut dyn RestoreHost) {
     if host.persists() {
         let _ = show_draft(host);
         hydrate_restore(host);
-        poll_restore(host);
+        poll_restore_now(host);
         preview::poll_preview(host, true);
         host.flush_persisted_terminals();
     }
@@ -386,7 +386,7 @@ pub fn save_on_quit(host: &mut dyn RestoreHost) {
     if host.persists() {
         let _ = show_draft(host);
         hydrate_restore(host);
-        poll_restore(host);
+        poll_restore_now(host);
         preview::poll_preview(host, true);
         host.flush_persisted_terminals();
     }

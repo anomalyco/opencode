@@ -155,6 +155,8 @@ pub(crate) fn note_written(host: &mut dyn RestoreHost) {
     r.written.keys = keys;
     r.written.drafts.extend(drafts);
     r.side_rest_stamp.set(None);
+    r.side_rest_ver.set(None);
+    r.side_deferred.set(false);
     r.drafts_stamp.set(None);
 }
 
@@ -584,9 +586,10 @@ fn sync_active_draft(host: &mut dyn RestoreHost) {
     }
 }
 
-fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions) {
+fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions, now: bool) {
     let prev = host.restore().versions.get();
-    if prev == Some(v) {
+    let deferred = host.restore().side_deferred.get();
+    if prev == Some(v) && (!deferred || (!now && host.side_resizing())) {
         return;
     }
     if prev.is_none_or(|p| p.route != v.route) {
@@ -616,35 +619,60 @@ fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions) {
     }
     let side_or_hydration = prev.is_none_or(|p| p.side != v.side || p.hydrated != v.hydrated);
     let hot_inputs_changed = prev.is_none_or(|p| p.tabs != v.tabs || p.route != v.route);
-    if side_or_hydration || hot_inputs_changed {
-        let tabs = host.tabs();
-        let route = host.route();
-        let ids = hot_side_ids(&tabs, &route);
-        let hash = hash_hot_ids(&ids);
-        let hot_changed = host.restore().hot_side_hash.get() != Some(hash);
-        if side_or_hydration || hot_changed {
-            let is_hot = |k: &str| ids.binary_search(&k).is_ok();
-            let side = host.side_json_where(&is_hot);
-            save_window_if_changed(host, "side", side);
-            if v.hydrated {
-                // `side_stamp_where(&is_rest)` filters `sessions` by `!is_hot(k)`, so any session
-                // with persisted panel state moving into or out of `hot` alters the kept count and
-                // digest; sessions absent from `sessions` do not affect `to_json_where(&is_rest)`.
-                let is_rest = |k: &str| !is_hot(k);
-                let rest_stamp = host.side_stamp_where(&is_rest);
-                let newly_hydrated = prev.is_none_or(|p| !p.hydrated);
-                let rest_matches = !newly_hydrated
-                    && rest_stamp.is_some()
-                    && host.restore().side_rest_stamp.get() == rest_stamp;
-                if !rest_matches {
-                    let side_rest = host.side_json_where(&is_rest);
-                    save_window_if_changed(host, "side.rest", side_rest);
-                    host.restore().side_rest_stamp.set(rest_stamp);
-                }
-            } else {
-                host.restore().side_rest_stamp.set(None);
+    if deferred || side_or_hydration || hot_inputs_changed {
+        if !now && host.side_resizing() {
+            let r = host.restore();
+            r.side_deferred.set(true);
+            if !v.hydrated || prev.is_none_or(|p| !p.hydrated) {
+                r.side_rest_stamp.set(None);
+                r.side_rest_ver.set(None);
             }
-            host.restore().hot_side_hash.set(Some(hash));
+        } else {
+            let tabs = host.tabs();
+            let route = host.route();
+            let ids = hot_side_ids(&tabs, &route);
+            let hash = hash_hot_ids(&ids);
+            let hot_changed = host.restore().hot_side_hash.get() != Some(hash);
+            if deferred || side_or_hydration || hot_changed {
+                let is_hot = |k: &str| ids.binary_search(&k).is_ok();
+                let side = host.side_json_where(&is_hot);
+                save_window_if_changed(host, "side", side);
+                if v.hydrated {
+                    let is_rest = |k: &str| !is_hot(k);
+                    let newly_hydrated = prev.is_none_or(|p| !p.hydrated);
+                    let snap = host.take_side_resize_only(&is_hot);
+                    let resize_only_ok = !newly_hydrated
+                        && !hot_changed
+                        && host.restore().side_rest_stamp.get().is_some()
+                        && snap.zip(host.restore().side_rest_ver.get()).is_some_and(|((cv, cb, all_hot), (pv, pb))| {
+                            all_hot && cv.checked_sub(pv).is_some_and(|dv| cb.checked_sub(pb) == Some(dv))
+                        });
+                    if resize_only_ok {
+                        if let Some((cv, cb, _)) = snap {
+                            host.restore().side_rest_ver.set(Some((cv, cb)));
+                        }
+                    } else {
+                        // `side_stamp_where(&is_rest)` filters `sessions` by `!is_hot(k)`, so any session
+                        // with persisted panel state moving into or out of `hot` alters the kept count and
+                        // digest; sessions absent from `sessions` do not affect `to_json_where(&is_rest)`.
+                        let rest_stamp = host.side_stamp_where(&is_rest);
+                        let rest_matches = !newly_hydrated
+                            && rest_stamp.is_some()
+                            && host.restore().side_rest_stamp.get() == rest_stamp;
+                        if !rest_matches {
+                            let side_rest = host.side_json_where(&is_rest);
+                            save_window_if_changed(host, "side.rest", side_rest);
+                            host.restore().side_rest_stamp.set(rest_stamp);
+                        }
+                        host.restore().side_rest_ver.set(rest_stamp.and(snap.map(|(cv, cb, _)| (cv, cb))));
+                    }
+                } else {
+                    host.restore().side_rest_stamp.set(None);
+                    host.restore().side_rest_ver.set(None);
+                }
+                host.restore().hot_side_hash.set(Some(hash));
+            }
+            host.restore().side_deferred.set(false);
         }
     }
     // `unread_closed` only changes during `restore_ui` / `hydrate_restore`, both of which
@@ -706,11 +734,21 @@ fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions) {
 /// visibility hide) run `show_draft` and `hydrate_restore` first; the per-frame schedule already
 /// runs them before `poll_restore`.
 pub fn poll_restore(host: &mut dyn RestoreHost) {
+    poll_restore_mode(host, false);
+}
+
+/// Like [`poll_restore`], but flushes `side` / `side.rest` unconditionally even while a panel
+/// resize drag is active (used on visibility hide, window close, and app quit).
+pub fn poll_restore_now(host: &mut dyn RestoreHost) {
+    poll_restore_mode(host, true);
+}
+
+fn poll_restore_mode(host: &mut dyn RestoreHost, now: bool) {
     if host.persists() {
         draft_doc::poll_draft_files(host);
     }
     if let Some(v) = host.restore_versions() {
-        poll_restore_versioned(host, v);
+        poll_restore_versioned(host, v, now);
         return;
     }
     let route = host.route();
