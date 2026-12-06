@@ -2,7 +2,7 @@ export * as Snapshot from "./snapshot.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import path from "path"
-import { Clock, Context, Effect, Fiber, Layer, Schema, Scope } from "effect"
+import { Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Schema, Scope } from "effect"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Environment } from "./environment/index.js"
@@ -15,6 +15,28 @@ import { Hash } from "@opencode/util/hash"
 import { State } from "./state.js"
 
 export { ID }
+
+const DIFF_CACHE_MAX_BYTES = 32 * 1024 * 1024
+const DIFF_CACHE_MAX_ENTRY_BYTES = 16 * 1024 * 1024
+const DIFF_CACHE_MAX_ENTRIES = 128
+const IGNORE_CACHE_TTL_MS = 5_000
+
+interface CachedDiff {
+  readonly diffs: readonly FileDiff.Info[]
+  readonly paths: readonly RelativePath[]
+  readonly ignoreFiles: readonly string[]
+  readonly bytes: number
+  ignoreStamp: string
+  ignoreExpiresAt: number
+  filtered: readonly FileDiff.Info[]
+}
+
+interface InflightDiff {
+  readonly deferred: Deferred.Deferred<CachedDiff, Error>
+  waiters: number
+  done: boolean
+  fiber?: Fiber.Fiber<void>
+}
 
 export class Error extends Schema.TaggedError<Error>()("Snapshot.Error", {
   operation: Schema.Literals(["capture", "files", "diff", "restore"]),
@@ -77,6 +99,29 @@ const noop: Interface = {
   files: () => Effect.succeed([]),
   diff: () => Effect.succeed([]),
   restore: () => Effect.void,
+}
+
+const estimateDiffBytes = (diffs: readonly FileDiff.Info[]) =>
+  diffs.reduce((sum, item) => sum + item.file.length * 2 + item.patch.length * 2 + 128, 64)
+
+const collectIgnoreFiles = (source: Git.Repository, paths: readonly RelativePath[]) => {
+  const dirs = new Set<string>()
+  for (const file of paths) {
+    let idx = file.lastIndexOf("/")
+    while (idx > 0) {
+      const dir = file.slice(0, idx)
+      if (dirs.has(dir)) break
+      dirs.add(dir)
+      idx = dir.lastIndexOf("/")
+    }
+  }
+  const files = [
+    path.join(source.commonDirectory, "info", "exclude"),
+    path.join(source.commonDirectory, "config"),
+    path.join(source.worktree, ".gitignore"),
+  ]
+  for (const dir of dirs) files.push(path.join(source.worktree, dir, ".gitignore"))
+  return files
 }
 
 const layer = Layer.effect(
@@ -142,6 +187,51 @@ const layer = Layer.effect(
       )
     })
 
+    const statToken = (file: string) =>
+      fs.stat(file).pipe(
+        Effect.map(
+          (info) =>
+            `${Option.getOrUndefined(info.ino) ?? ""}:${info.size}:${Option.getOrUndefined(info.mtime)?.getTime() ?? ""}`,
+        ),
+        Effect.orElseSucceed(() => ""),
+      )
+
+    const readIgnoreStamp = (files: readonly string[]) =>
+      files.length === 0
+        ? Effect.succeed("")
+        : Effect.forEach(files, statToken, { concurrency: "unbounded" }).pipe(Effect.map((tokens) => tokens.join("|")))
+
+    // Tree OIDs are content-addressed and immutable; cache raw tree diffs in a byte-bounded LRU
+    // and re-check ignore rules only when local ignore files change or the ignore TTL expires.
+    const diffCache = new Map<string, CachedDiff>()
+    const inflightDiffs = new Map<string, InflightDiff>()
+    let diffCacheBytes = 0
+
+    const storeDiffCache = (key: string, entry: CachedDiff) => {
+      if (entry.bytes > DIFF_CACHE_MAX_ENTRY_BYTES) return
+      const previous = diffCache.get(key)
+      if (previous) {
+        diffCacheBytes -= previous.bytes
+        diffCache.delete(key)
+      }
+      diffCache.set(key, entry)
+      diffCacheBytes += entry.bytes
+      while (diffCacheBytes > DIFF_CACHE_MAX_BYTES || diffCache.size > DIFF_CACHE_MAX_ENTRIES) {
+        const oldestKey = diffCache.keys().next().value
+        if (oldestKey === undefined) break
+        const oldest = diffCache.get(oldestKey)
+        diffCache.delete(oldestKey)
+        if (oldest) diffCacheBytes -= oldest.bytes
+      }
+    }
+
+    const releaseInflight = (key: string, entry: InflightDiff) => {
+      entry.waiters--
+      if (entry.waiters > 0 || entry.done) return Effect.void
+      if (inflightDiffs.get(key) === entry) inflightDiffs.delete(key)
+      return entry.fiber ? Fiber.interrupt(entry.fiber) : Effect.void
+    }
+
     const capture = Effect.fn("Snapshot.capture")(function* () {
       if (!enabled()) return undefined
       return yield* Effect.gen(function* () {
@@ -190,23 +280,97 @@ const layer = Layer.effect(
       return changed.filter((file) => !skipped.has(file))
     })
 
+    const applyIgnores = Effect.fnUntraced(function* (source: Git.Repository, entry: CachedDiff) {
+      if (entry.diffs.length === 0) return entry.filtered
+      const [now, stamp] = yield* Effect.all([Clock.currentTimeMillis, readIgnoreStamp(entry.ignoreFiles)], {
+        concurrency: 2,
+      })
+      if (now < entry.ignoreExpiresAt && entry.ignoreStamp === stamp) return entry.filtered
+      const skipped = yield* ignored("diff", source, entry.paths)
+      const filtered = entry.diffs.filter((_, index) => !skipped.has(entry.paths[index]!))
+      entry.filtered = filtered
+      entry.ignoreStamp = stamp
+      entry.ignoreExpiresAt = now + IGNORE_CACHE_TTL_MS
+      return filtered
+    })
+
     const diff = Effect.fn("Snapshot.diff")(function* (input: DiffInput) {
       if (input.paths?.length === 0) return []
       const compared = yield* comparison("diff", input)
-      // Only an explicit selection becomes a pathspec; ignored paths are dropped from the result instead.
-      const diffs = yield* git.tree
-        .diff({
-          repository: compared.repository,
-          from: compared.from,
-          to: compared.to,
-          context: input.context,
-          paths: input.paths,
-        })
-        .pipe(Effect.mapError((cause) => failure("diff", cause)))
-      if (diffs.length === 0) return []
-      const paths = diffs.map((file) => RelativePath.make(file.file))
-      const skipped = yield* ignored("diff", compared.source, paths)
-      return diffs.filter((_, index) => !skipped.has(paths[index]!))
+      const key = `${compared.repository.gitDirectory}\0${compared.from}\0${compared.to}\0${input.context ?? 3}${input.paths ? `\x01${input.paths.join("\0")}` : ""}`
+      const cached = diffCache.get(key)
+      if (cached) {
+        diffCache.delete(key)
+        diffCache.set(key, cached)
+        return yield* applyIgnores(compared.source, cached)
+      }
+      const entry = yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const existing = inflightDiffs.get(key)
+          if (existing) {
+            existing.waiters++
+            return yield* restore(Deferred.await(existing.deferred)).pipe(
+              Effect.onExit(() => releaseInflight(key, existing)),
+            )
+          }
+          const deferred = Deferred.makeUnsafe<CachedDiff, Error>()
+          const pending: InflightDiff = { deferred, waiters: 1, done: false }
+          inflightDiffs.set(key, pending)
+          const compute = Effect.gen(function* () {
+            // Only an explicit selection becomes a pathspec; ignored paths are dropped from the result instead.
+            const diffs = yield* git.tree
+              .diff({
+                repository: compared.repository,
+                from: compared.from,
+                to: compared.to,
+                context: input.context,
+                paths: input.paths,
+              })
+              .pipe(Effect.mapError((cause) => failure("diff", cause)))
+            if (diffs.length === 0) {
+              return {
+                diffs: [],
+                paths: [],
+                ignoreFiles: [],
+                bytes: 64,
+                ignoreStamp: "",
+                ignoreExpiresAt: Number.POSITIVE_INFINITY,
+                filtered: [],
+              } satisfies CachedDiff
+            }
+            const paths = diffs.map((file) => RelativePath.make(file.file))
+            const ignoreFiles = collectIgnoreFiles(compared.source, paths)
+            const [now, ignoreStamp] = yield* Effect.all([Clock.currentTimeMillis, readIgnoreStamp(ignoreFiles)], {
+              concurrency: 2,
+            })
+            const skipped = yield* ignored("diff", compared.source, paths)
+            return {
+              diffs,
+              paths,
+              ignoreFiles,
+              bytes: estimateDiffBytes(diffs),
+              ignoreStamp,
+              ignoreExpiresAt: now + IGNORE_CACHE_TTL_MS,
+              filtered: diffs.filter((_, index) => !skipped.has(paths[index]!)),
+            } satisfies CachedDiff
+          })
+          const fiber = yield* compute.pipe(
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                pending.done = true
+                if (inflightDiffs.get(key) === pending) inflightDiffs.delete(key)
+                if (Exit.isSuccess(exit)) storeDiffCache(key, exit.value)
+                Deferred.doneUnsafe(deferred, exit)
+              }),
+            ),
+            Effect.ignoreCause,
+            Effect.forkIn(lifetime, { startImmediately: true }),
+          )
+          pending.fiber = fiber
+          return yield* restore(Deferred.await(deferred)).pipe(Effect.onExit(() => releaseInflight(key, pending)))
+        }),
+      )
+      return entry.filtered
     })
 
     const plan = Effect.fnUntraced(function* (worktree: AbsolutePath, input: RestoreInput) {
