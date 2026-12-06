@@ -324,12 +324,18 @@ export const outputTypeScript = <R>(tool: Tool<R>, pretty = false): string =>
       ? toTypeScript(tool.output, true, pretty)
       : jsonSchemaToTypeScript(tool.output, pretty)
 
+const decoders = new WeakMap<object, (value: unknown) => unknown>()
+
+const decodeWith = (schema: Schema.Decoder<unknown> & Schema.Top, value: unknown): unknown => {
+  const cached = decoders.get(schema)
+  if (cached !== undefined) return cached(value)
+  const decoder = Schema.decodeUnknownSync(schema)
+  decoders.set(schema, decoder)
+  return decoder(value)
+}
+
 export const decodeInput = <R>(tool: Tool<R>, value: unknown): unknown =>
-  isEffectSchema(tool.input) ? Schema.decodeUnknownSync(tool.input)(value) : value
+  isEffectSchema(tool.input) ? decodeWith(tool.input, value) : value
 
 export const decodeOutput = <R>(tool: Tool<R>, value: unknown): unknown =>
-  tool.output === undefined
-    ? undefined
-    : isEffectSchema(tool.output)
-      ? Schema.decodeUnknownSync(tool.output)(value)
-      : value
+  tool.output === undefined ? undefined : isEffectSchema(tool.output) ? decodeWith(tool.output, value) : value

@@ -729,7 +729,7 @@ export const globals = <R>(
     const input = normalized[0]
     const field = typeof input === "string" ? stringParameter(tool)?.name : undefined
     try {
-      return cachedDecodeInput(tool, field === undefined ? input : { [field]: input })
+      return decodeToolInput(tool, field === undefined ? input : { [field]: input })
     } catch (cause) {
       throw toolRuntimeError(
         "InvalidToolInput",
@@ -762,7 +762,7 @@ export const globals = <R>(
   const output = (name: string, tool: Tool<R>, raw: unknown) =>
     Effect.try({
       try: (): Json | undefined => {
-        const decoded = cachedDecodeOutput(tool, raw)
+        const decoded = decodeToolOutput(tool, raw)
         if (decoded === null || typeof decoded === "string" || typeof decoded === "boolean") return decoded
         if (typeof decoded === "number") return Number.isFinite(decoded) ? (decoded === 0 ? 0 : decoded) : null
         if (decoded === undefined || typeof decoded === "function" || typeof decoded === "symbol") return undefined
@@ -982,28 +982,6 @@ const toJson = (value: unknown): Json | undefined => {
     if (json !== undefined) out[key] = json
   }
   return out
-}
-
-const inputDecoders = new WeakMap<object, (value: unknown) => unknown>()
-const outputDecoders = new WeakMap<object, (value: unknown) => unknown>()
-
-const cachedDecodeInput = <R>(tool: Tool<R>, value: unknown): unknown => {
-  if (!Schema.isSchema(tool.input)) return decodeToolInput(tool, value)
-  const cached = inputDecoders.get(tool.input)
-  if (cached !== undefined) return cached(value)
-  const decoder = Schema.decodeUnknownSync(tool.input as Schema.Decoder<unknown> & Schema.Top)
-  inputDecoders.set(tool.input, decoder)
-  return decoder(value)
-}
-
-const cachedDecodeOutput = <R>(tool: Tool<R>, value: unknown): unknown => {
-  if (tool.output === undefined) return undefined
-  if (!Schema.isSchema(tool.output)) return decodeToolOutput(tool, value)
-  const cached = outputDecoders.get(tool.output)
-  if (cached !== undefined) return cached(value)
-  const decoder = Schema.decodeUnknownSync(tool.output as Schema.Decoder<unknown> & Schema.Top)
-  outputDecoders.set(tool.output, decoder)
-  return decoder(value)
 }
 
 export * as ToolRuntime from "./tool-runtime.js"
