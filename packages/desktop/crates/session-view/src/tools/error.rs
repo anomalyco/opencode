@@ -35,7 +35,7 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
     let tag = rune::text::measure(opencode_i18n::t!("ui.toolErrorCard.failed"), &[], UI_MED, None).0 + 12.0;
     // Measured as the shut row lays it out: a subtitle it can't show whole moves into the body.
     let clipped = sub.as_deref().is_some_and(|t| {
-        let room = super::lists::column(session) - 14.0 - 16.0 - rune::text::measure(&title, &[], UI, None).0 - 16.0 - 20.0;
+        let room = super::lists::column(s, session) - 14.0 - 16.0 - rune::text::measure(&title, &[], UI, None).0 - 16.0 - 20.0;
         t.contains('\n') || rune::text::measure(t, &[], sub_font, None).0 + tag > room
     });
     // A failed call reads like the other rows (`timeline-next/tools/error-card.tsx`,

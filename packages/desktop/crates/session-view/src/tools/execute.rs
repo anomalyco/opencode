@@ -8,7 +8,7 @@ use rune::{El, Tx, col, el, icon, row, text};
 use serde_json::Value;
 
 use super::console::{capped, console};
-use super::plain::{linked, one_line, strip_ansi};
+use super::plain::{linked, one_line_prefix, strip_ansi};
 use super::{Call, Ctx, Display, Fold, Press, Trigger, body, field, output, sub_key, trigger};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -19,21 +19,45 @@ use crate::style::{INSTANT, TOOL_CODE, UI, readable};
 /// = `(20 - 16) / 2 = 2 pt` (`timeline-next.css:74-77`, `opencode#67434`).
 const LINE_TRIM: f32 = 2.0;
 
+/// Borrowed counterpart of [`script_output_text`]: skips allocating when output has no ANSI
+/// escapes or `\r` line endings, avoiding multi-megabyte transient copies for collapsed rows.
+fn script_output_cow<'a>(c: &Call<'a>) -> std::borrow::Cow<'a, str> {
+    if has_error(c) {
+        return std::borrow::Cow::Borrowed("");
+    }
+    let raw = output(c);
+    if raw.trim().is_empty() {
+        return std::borrow::Cow::Borrowed("");
+    }
+    match super::plain::clean(raw) {
+        std::borrow::Cow::Borrowed(s) => {
+            let trimmed = s.trim();
+            if trimmed == "undefined" { std::borrow::Cow::Borrowed("") } else { std::borrow::Cow::Borrowed(trimmed) }
+        }
+        std::borrow::Cow::Owned(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed == "undefined" {
+                std::borrow::Cow::Borrowed("")
+            } else if trimmed.len() == s.len() {
+                std::borrow::Cow::Owned(s)
+            } else {
+                std::borrow::Cow::Owned(trimmed.to_owned())
+            }
+        }
+    }
+}
+
 /// What a script returned, shown as its Output row (`scriptOutputText`, `tool-renderer.tsx:1071`).
 /// A failure shows on its failing row instead.
 pub fn script_output_text(c: &Call) -> String {
-    if error(c).is_some() {
-        return String::new();
-    }
-    let clean = strip_ansi(output(c)).replace("\r\n", "\n").replace('\r', "\n").trim().to_owned();
-    if clean == "undefined" { String::new() } else { clean }
+    script_output_cow(c).into_owned()
 }
 
 /// Whether a flat `execute` block under `full_codemode` renders rows below its title line.
 pub(super) fn shows_flat_body(c: &Call, after_changes: bool) -> bool {
     let any_calls = c.metadata["toolCalls"].as_array().is_some_and(|a| a.iter().any(|v| v["tool"].is_string()));
-    let has_err = error(c).is_some();
-    let has_out = !has_err && !after_changes && !script_output_text(c).is_empty();
+    let has_err = has_error(c);
+    let has_out = !has_err && !after_changes && !script_output_cow(c).is_empty();
     any_calls || has_err || has_out
 }
 
@@ -45,7 +69,7 @@ pub fn execute<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_changes
     let raw_calls = c.metadata["toolCalls"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let any_calls = raw_calls.iter().any(|v| v["tool"].is_string());
     let error = error(c);
-    let out = if error.is_some() || after_changes { String::new() } else { script_output_text(c) };
+    let out = if error.is_some() || after_changes { std::borrow::Cow::Borrowed("") } else { script_output_cow(c) };
     let output_here = !out.is_empty();
     let opens = any_calls || error.is_some() || output_here;
     let mut d = Display::of(s, cx, c, opens);
@@ -140,21 +164,46 @@ pub fn error(c: &Call) -> Option<String> {
     })
 }
 
-fn call_args(call: &Value) -> Vec<String> {
-    call["input"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(k, v)| {
-            let v = match v {
-                Value::String(s) => one_line(s),
-                Value::Number(n) => n.to_string(),
-                Value::Bool(b) => b.to_string(),
-                _ => return None,
-            };
-            Some(format!("{k}={v}"))
-        })
-        .collect()
+/// Single-line non-selectable `[k=v, ...]` preview cap (512 chars > 4× the widest timeline column),
+/// preventing huge inline arguments (e.g. `write.content`) from being copied and Parley-shaped on
+/// a `.truncate_fade()` trigger line.
+const CALL_ARGS_MAX_CHARS: usize = 512;
+
+fn call_args_summary(call: &Value) -> Option<String> {
+    let obj = call["input"].as_object()?;
+    let mut out = String::new();
+    let mut used = 0usize;
+    for (k, v) in obj {
+        let val = match v {
+            Value::String(s) => {
+                let rem = CALL_ARGS_MAX_CHARS.saturating_sub(used + k.len() + 4).max(16);
+                let (p, _) = one_line_prefix(s, rem.min(256));
+                p
+            }
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            _ => continue,
+        };
+        if out.is_empty() {
+            out.push('[');
+        } else {
+            out.push_str(", ");
+            used += 2;
+        }
+        out.push_str(k);
+        out.push('=');
+        out.push_str(&val);
+        used += k.len() + 1 + val.chars().count();
+        if used >= CALL_ARGS_MAX_CHARS {
+            break;
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        out.push(']');
+        Some(out)
+    }
 }
 
 fn chevron(p: &Pal, open: bool) -> El {
@@ -185,7 +234,7 @@ fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, id: &str, n: usize, call: 
         line = line.child(el().key("warn").w(14.0).center().child(warn_icon()));
     }
     let summary = match call {
-        Some(c) => Some(call_args(c).join(", ")).filter(|a| !a.is_empty()).map(|a| format!("[{a}]")),
+        Some(c) => call_args_summary(c),
         None => error.and_then(|e| e.lines().next()).map(str::to_owned),
     };
     if let Some(sum) = summary.filter(|_| !open) {

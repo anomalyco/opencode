@@ -101,6 +101,31 @@ pub fn one_line(s: &str) -> String {
     out
 }
 
+/// Like [`one_line`], collapsing runs of whitespace to single spaces, but stops as soon as more
+/// than `max_chars` characters would be emitted. Returns `(prefix, truncated)` without scanning
+/// or allocating for the remainder of multi-hundred-kilobyte tool arguments.
+pub fn one_line_prefix(s: &str, max_chars: usize) -> (String, bool) {
+    let mut out = String::with_capacity(s.len().min(max_chars.saturating_mul(4)));
+    let mut count = 0usize;
+    for word in s.split_whitespace() {
+        if !out.is_empty() {
+            if count >= max_chars {
+                return (out, true);
+            }
+            out.push(' ');
+            count += 1;
+        }
+        for ch in word.chars() {
+            if count >= max_chars {
+                return (out, true);
+            }
+            out.push(ch);
+            count += 1;
+        }
+    }
+    (out, false)
+}
+
 /// Like [`one_line`], reusing `s` without allocating when it is already a single normalized line.
 pub fn one_line_owned(s: String) -> String {
     let trimmed = s.trim();

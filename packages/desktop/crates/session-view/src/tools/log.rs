@@ -105,4 +105,5 @@ pub fn visible<S: TimelineHost>(
             },
         )
         .virtual_rows_version(0)
+        .virtual_overscan(0.5, 0.25)
 }

@@ -15,7 +15,7 @@ use rune::{El, TextStyle, Tx, col, el, row, text};
 use serde_json::Value;
 
 use super::lists::{loaded_item, read_args};
-use super::plain::one_line;
+use super::plain::one_line_prefix;
 use super::{Call, Ctx, Display, Press, Trigger, body, disclosure, field, file_name, path, still, trigger};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -57,12 +57,37 @@ fn badge_optical_offset(label: &str, style: TextStyle) -> (f32, f32) {
     (snap(snap(w) / 2.0 - cx), snap(snap(h) / 2.0 - cy))
 }
 
+type BadgeOffsetCache = (u64, std::collections::HashMap<(u64, u32, &'static str), (f32, f32)>);
+
+fn cached_badge_offset(n: u64, label: &str) -> (f32, f32) {
+    thread_local! {
+        static OFFSETS: std::cell::RefCell<BadgeOffsetCache> =
+            std::cell::RefCell::new((0, std::collections::HashMap::new()));
+    }
+    let epoch = rune::text::font_epoch();
+    let key = (n, crate::scroller::device_scale().max(1.0).to_bits(), opencode_i18n::locale().id());
+    OFFSETS.with_borrow_mut(|(cached_epoch, map)| {
+        if *cached_epoch != epoch {
+            map.clear();
+            *cached_epoch = epoch;
+        } else if let Some(&off) = map.get(&key) {
+            return off;
+        }
+        if map.len() >= 64 {
+            map.clear();
+        }
+        let off = badge_optical_offset(label, BADGE_FONT);
+        map.insert(key, off);
+        off
+    })
+}
+
 /// Compact borderless whisper-tint `×N` count badge for consecutive identical calls collapsed
 /// from a Code Mode loop (`RepeatBadge`, `codemode-tools.tsx:12-22`).
 pub fn repeat_badge(p: &Pal, count: Option<u64>) -> Option<El> {
     let n = count.filter(|&n| n > 1)?;
     let label = opencode_i18n::t!("ui.timeline.codemode.repeatCount", count = n.to_string());
-    let (dx, dy) = badge_optical_offset(&label, BADGE_FONT);
+    let (dx, dy) = cached_badge_offset(n, &label);
     Some(
         micro_badge(
             p,
@@ -244,16 +269,13 @@ fn inline_value_preview(value: &Value) -> (String, bool) {
         Value::Bool(b) => (b.to_string(), false),
         Value::Number(n) => (n.to_string(), false),
         Value::String(s) => {
-            let multiline = s.contains('\n');
-            let single = one_line(s);
-            let len = single.chars().count();
-            let clipped = if len > 32 {
-                let p: String = single.chars().take(31).collect();
-                format!("{p}\u{2026}")
-            } else {
-                single
-            };
-            (serde_json::to_string(&clipped).unwrap_or(clipped), multiline || len > 32)
+            let (mut clipped, over) = one_line_prefix(s, 32);
+            if over {
+                clipped.pop();
+                clipped.push('\u{2026}');
+            }
+            let expand = over || s.contains('\n');
+            (serde_json::to_string(&clipped).unwrap_or(clipped), expand)
         }
         Value::Array(items) => {
             if items.is_empty() {
@@ -298,7 +320,7 @@ fn is_primitive_array(v: &Value) -> Option<&[Value]> {
 pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let entries: Vec<(&String, &Value)> = c.input.as_object().map(|m| m.iter().collect()).unwrap_or_default();
     let repeat = repeat_count_of(c.metadata);
-    let expandable = mcp_expandable_in(c.input, c.name, repeat, super::lists::column(cx.session));
+    let expandable = mcp_expandable_in(c.input, c.name, repeat, super::lists::column(s, cx.session));
     let d = Display::of(s, cx, c, expandable);
     let id = format!("tool-{}", c.id);
     let called = opencode_i18n::t!("ui.timeline.codemode.called");
@@ -449,7 +471,12 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
                 key_el = key_el.pt(6.0);
                 let pretty = serde_json::to_string_pretty(v).unwrap_or_default();
                 let vp = col().w_full().max_h(180.0);
-                let inner = col().w_full().px(8.0).py(6.0).child(readable(p, text(pretty).font(CHIP_FONT).color(p.text).wrap()));
+                let body_el = if pretty.len() >= 2048 {
+                    super::log::visible::<S>(p, &pretty, CHIP_FONT, p.text, false, 16.0)
+                } else {
+                    readable(p, text(pretty).font(CHIP_FONT).color(p.text).wrap())
+                };
+                let inner = col().w_full().px(8.0).py(6.0).child(body_el);
                 col()
                     .grow(1.0)
                     .shrink()

@@ -134,7 +134,7 @@ pub fn group<S: TimelineHost>(
         };
     }
     trigger = match named {
-        Some(a) => trigger.child(activity_words(s, p, key, &a)),
+        Some(a) => trigger.child(activity_words(s, p, session, key, &a)),
         None => trigger.child(used_words(s, p, key, &label(steps))),
     };
     // The arrow shows while the pointer is over the label, and always while open.
@@ -221,7 +221,8 @@ pub fn group<S: TimelineHost>(
                 let row = col().w_full().pt(row_gaps[j]).child(built).fold_glide(crate::disclosure::fold(s.knobs())).fold_feather(feather);
                 if closing { row.clip_soft(0.0) } else { row }
             })
-            .virtual_rows_version(version);
+            .virtual_rows_version(version)
+            .virtual_overscan(0.5, 0.25);
         // The rail only collapses open groups: while shutting it stays a plain line, so a click
         // mid-fold never re-opens the group (`nested-rail.ts`, #460).
         let rail = if open {

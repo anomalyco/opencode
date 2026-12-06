@@ -13,9 +13,18 @@ use crate::style::{HOVER_FADE, INSTANT, UI, arrow, readable};
 /// Web Search lists this many links, then "+N more".
 const LINKS: usize = 10;
 
-/// The width of session `session`'s timeline column, as laid out.
-pub fn column(session: &str) -> f32 {
-    rune::memo::layout_with(&format!("scroll-{session}"), |r| (r[2] - crate::style::sides()).clamp(0.0, crate::style::content_w())).unwrap_or(crate::style::content_w())
+fn clamped_column_bits(r: [f32; 4]) -> u32 {
+    (r[2] - crate::style::sides()).clamp(0.0, crate::style::content_w().max(0.0)).to_bits()
+}
+
+/// The width of session `session`'s timeline column, preferring the persistent host
+/// `timeline_frame` so cold tab switches never record an uncached `scroll-{session}` read.
+pub fn column<S: TimelineHost>(s: &S, session: &str) -> f32 {
+    let bits = match s.timeline_frame() {
+        Some(frame) => rune::memo::layout_with(frame, clamped_column_bits),
+        None => rune::memo::layout_with(&format!("scroll-{session}"), clamped_column_bits),
+    };
+    bits.map_or_else(crate::style::content_w, f32::from_bits)
 }
 
 /// A read that doesn't share a line with others (an image, a failed one, or one that loaded
@@ -62,7 +71,7 @@ pub fn read_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> E
     let pending = calls.iter().any(|c| busy(c.status, cx.live));
     let title_w = rune::text::measure(opencode_i18n::t!("ui.tool.read"), &[], UI, None).0;
     // Wider than the row shows it in one line: Desktop measures the clip, this measures the words.
-    let long = rune::text::measure(&list, &[], UI, None).0 > column(cx.session) - 24.0 - 24.0 - title_w - 8.0 - action_w;
+    let long = rune::text::measure(&list, &[], UI, None).0 > column(s, cx.session) - 24.0 - 24.0 - title_w - 8.0 - action_w;
     let k = super::key(first.id);
     let open = long && s.expanded().contains(&k);
     let title = if pending { crate::working::shimmer(s, p, opencode_i18n::t!("ui.tool.read"), UI).key("title") } else { text(opencode_i18n::t!("ui.tool.read")).key("title").font(UI).color(p.muted) };

@@ -21,8 +21,8 @@ const ROW: f32 = 24.0;
 const TAB: &str = "  ";
 
 /// Above this many rows a change draws its lines as virtual rows: a patch of thousands of lines
-/// builds, highlights and lays out the ones in view, not all of them.
-const VIRTUAL: usize = 120;
+/// builds, highlights and lays out the ones in view, not all of them (64 × 24 pt = 1,536 pt).
+const VIRTUAL: usize = 64;
 
 /// What every line of a change draws with.
 #[derive(Clone)]
@@ -155,6 +155,7 @@ fn virtual_view<S: 'static>(look: Look, lang: Option<String>, fd: FileDiff, out:
             }
         })
         .virtual_rows_version(version)
+        .virtual_overscan(0.5, 0.25)
 }
 
 /// The theme a file's code colours by: Desktop's `syntax-*` tokens in every theme, as Pierre's
@@ -175,10 +176,16 @@ pub(super) struct Side(pub(super) Rc<[Highlight]>);
 
 impl Side {
     /// The highlights inside `range` of the joined side, moved to start at 0.
+    /// Built-in `rune_kit::syntax::highlight` emits strictly forward, non-overlapping ranges
+    /// ordered by `start`/`end`, so binary search locates the slice in `O(log H + k)`.
     pub(super) fn within(&self, range: Range<usize>) -> Vec<Highlight> {
-        self.0
+        if range.is_empty() {
+            return Vec::new();
+        }
+        let start = self.0.partition_point(|(r, _)| r.end <= range.start);
+        self.0[start..]
             .iter()
-            .filter(|(r, _)| r.end > range.start && r.start < range.end)
+            .take_while(|(r, _)| r.start < range.end)
             .map(|(r, paint)| (r.start.max(range.start) - range.start..r.end.min(range.end) - range.start, *paint))
             .collect()
     }

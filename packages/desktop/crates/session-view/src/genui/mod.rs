@@ -251,14 +251,26 @@ fn md_edges(src: &str) -> (f32, f32) {
     (edge(blocks.first()).0, edge(blocks.last()).1)
 }
 
+fn clamped_column_bits(r: [f32; 4]) -> u32 {
+    let max_w = crate::style::content_w().max(0.0);
+    (r[2] - crate::style::sides()).clamp(0.0, max_w).to_bits()
+}
+
 /// The width an outline lays out in: the timeline's content column, narrower in a narrow window.
-/// Layout rects are in the zoomed shell's points already.
+/// Prefers the persistent host frame (`timeline_frame`, e.g. `"session"`) and clamps inside
+/// `layout_with` so switching tabs never registers an uncached per-session `scroll-{id}` key
+/// (which forces `settle_layout_reads` to discard Pass 1 and run a second full view pass) and
+/// side-pane resizes while the chat pane stays wider than `content_w + sides` invalidate zero
+/// row memos. Layout rects are in the zoomed shell's points already.
 pub fn width<S: TimelineHost>(s: &S) -> f32 {
     let max_w = crate::style::content_w();
-    let Some(id) = s.active_session_id() else { return max_w };
-    rune::memo::layout_with(&format!("scroll-{id}"), |r| r[2])
-        .or_else(|| s.timeline_frame().and_then(|k| rune::memo::layout_with(k, |r| r[2])))
-        .map_or(max_w, |w| (w - crate::style::sides()).clamp(0.0, max_w))
+    let bits = match s.timeline_frame() {
+        Some(frame) => rune::memo::layout_with(frame, clamped_column_bits),
+        None => s.active_session_id().and_then(|id| {
+            rune::memo::layout_with(&format!("scroll-{id}"), clamped_column_bits)
+        }),
+    };
+    bits.map_or(max_w, f32::from_bits)
 }
 
 /// Parts in the timeline's colours: status tones from the theme's diff and state colours, frames

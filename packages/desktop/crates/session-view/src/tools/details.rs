@@ -590,7 +590,8 @@ fn build_lines<S: TimelineHost>(
             let paint_ref = paint.as_ref().map(|(side, limit)| (side, &theme, *limit));
             shape_visual_row(&pal, &raw_rc, vrows[idx], paint_ref, ink, layout, idx)
         })
-        .virtual_rows_version(version);
+        .virtual_rows_version(version)
+        .virtual_overscan(0.5, 0.25);
     (el, min_w)
 }
 
@@ -664,22 +665,84 @@ fn format_execute_output(output: &str) -> (String, Option<usize>) {
     (text, json_len)
 }
 
+fn is_viewable_execute(part: &Part) -> Option<&str> {
+    match part {
+        Part::Tool { id, name, status, input, .. }
+            if name == "execute"
+                && *status != ToolStatus::Pending
+                && !input["code"].as_str().unwrap_or("").trim_end().is_empty() =>
+        {
+            Some(id.as_str())
+        }
+        _ => None,
+    }
+}
+
 /// Whether parent `execute` call `id` has finished streaming non-empty code (`canViewExecuteCode`,
 /// `packages/session-ui/src/timeline-next/tools/script.tsx:52-56`, `opencode#67515`).
-pub(super) fn can_view_code(t: &opencode_kit::model::Transcript, id: &str) -> bool {
-    t.messages.iter().any(|m| {
-        let a = match m {
-            Message::Assistant(a) => a,
-            Message::Note { step, .. } => step,
-            _ => return false,
-        };
-        a.parts.iter().any(|part| match part {
-            Part::Tool { id: i, name, status, input, .. } if i == id && name == "execute" => {
-                *status != ToolStatus::Pending && !input["code"].as_str().unwrap_or("").trim_end().is_empty()
+/// Indexed once per `(source_id, session, transcript_version)` so groups with dozens of flattened
+/// Code Mode calls pay `O(1)` per lookup instead of `O(calls × messages)`.
+pub(super) fn can_view_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> bool {
+    type Entry = ((u64, String), u64, std::collections::HashSet<String>);
+    const KEPT: usize = 4;
+    thread_local! {
+        static VIEWABLE: std::cell::RefCell<Vec<Entry>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let source = s.transcript_source_id();
+    let Some(ver) = s.transcript_version(session).filter(|_| source != 0) else {
+        return s.with_transcript(session, |t| {
+            t.messages.iter().rev().any(|m| {
+                let a = match m {
+                    Message::Assistant(a) => a,
+                    Message::Note { step, .. } => step,
+                    _ => return false,
+                };
+                a.parts.iter().any(|part| is_viewable_execute(part) == Some(id))
+            })
+        }).unwrap_or(false);
+    };
+    if let Some(hit) = VIEWABLE.with_borrow_mut(|cache| {
+        let pos = cache.iter().position(|((src, sid), _, _)| *src == source && sid == session)?;
+        if cache[pos].1 == ver {
+            let hit = cache[pos].2.contains(id);
+            if pos + 1 < cache.len() {
+                let entry = cache.remove(pos);
+                cache.push(entry);
             }
-            _ => false,
-        })
-    })
+            return Some(hit);
+        }
+        cache.remove(pos);
+        None
+    }) {
+        return hit;
+    }
+    let Some(ids) = s.with_transcript(session, |t| {
+        let mut set = std::collections::HashSet::new();
+        for m in &t.messages {
+            let a = match m {
+                Message::Assistant(a) => a,
+                Message::Note { step, .. } => step,
+                _ => continue,
+            };
+            for part in &a.parts {
+                if let Some(exec_id) = is_viewable_execute(part) {
+                    set.insert(exec_id.to_owned());
+                }
+            }
+        }
+        set
+    }) else {
+        return false;
+    };
+    let hit = ids.contains(id);
+    VIEWABLE.with_borrow_mut(|cache| {
+        cache.retain(|((src, sid), _, _)| !(*src == source && sid == session));
+        if cache.len() >= KEPT {
+            cache.remove(0);
+        }
+        cache.push(((source, session.to_owned()), ver, ids));
+    });
+    hit
 }
 
 /// Call `id` of the transcript, as the dialog shows it.

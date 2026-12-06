@@ -52,17 +52,18 @@ enum Kind {
     Delete,
 }
 
-/// One change a call made to a file: its patch, or the texts before and after.
+/// One change a call made to a file: its patch, or the texts before and after (optionally carrying
+/// the `FileDiff` already computed to read line counts when `metadata.files` was absent).
 enum Source<'a> {
     Patch(&'a str),
-    Texts(&'a str, &'a str),
+    Texts(&'a str, &'a str, std::cell::Cell<Option<FileDiff>>),
 }
 
 impl Source<'_> {
     fn diff(&self, path: &str) -> FileDiff {
         match self {
             Source::Patch(p) => parse(p).into_iter().next().unwrap_or_else(|| FileDiff::from_texts_with_context(path, "", "", TEXT_CONTEXT)),
-            Source::Texts(old, new) => FileDiff::from_texts_with_context(path, old, new, TEXT_CONTEXT),
+            Source::Texts(old, new, cached) => cached.take().unwrap_or_else(|| FileDiff::from_texts_with_context(path, old, new, TEXT_CONTEXT)),
         }
     }
 
@@ -116,15 +117,15 @@ impl Item<'_> {
         contents.windows(2).all(|w| w[0].1 == w[1].0).then(|| FileDiff::from_texts_with_context(self.path, &contents[0].0, &contents[contents.len() - 1].1, TEXT_CONTEXT))
     }
 
-    fn counts(&self) -> (u64, u64) {
-        match self.chained() {
+    fn counts(&self, chained: Option<&FileDiff>) -> (u64, u64) {
+        match chained {
             Some(fd) => (fd.additions() as u64, fd.deletions() as u64),
             None => self.entries.iter().fold((0u64, 0u64), |(a, d), e| (a.saturating_add(e.additions), d.saturating_add(e.deletions))),
         }
     }
 
-    fn diffs(&self) -> Vec<FileDiff> {
-        match self.chained() {
+    fn diffs(&self, chained: Option<FileDiff>) -> Vec<FileDiff> {
+        match chained {
             Some(fd) => vec![fd],
             None => self.entries.iter().map(|e| e.source.diff(e.path)).collect(),
         }
@@ -132,7 +133,9 @@ impl Item<'_> {
 }
 
 /// The changes call `c` made: its `metadata.files`, else the edit or write its input describes.
-fn entries<'a>(c: &Call<'a>) -> Vec<Entry<'a>> {
+/// Only retains the fallback `FileDiff` when `keep_diff(path)` is true (the file card is open),
+/// so closed file groups never hold all computed diffs live simultaneously.
+fn entries<'a>(c: &Call<'a>, keep_diff: &impl Fn(&str) -> bool) -> Vec<Entry<'a>> {
     if let Some(files) = c.metadata["files"].as_array().filter(|f| !f.is_empty()) {
         // Entries that aren't changes show nothing, and still replace what the input says.
         return files.iter().filter_map(|f| changed(c, f)).collect();
@@ -144,10 +147,11 @@ fn entries<'a>(c: &Call<'a>) -> Vec<Entry<'a>> {
             let (Some(old), Some(new)) = (c.input["oldString"].as_str(), c.input["newString"].as_str()) else { return Vec::new() };
             let fd = FileDiff::from_texts_with_context(path, old, new, TEXT_CONTEXT);
             let (a, d) = (fd.additions() as u64, fd.deletions() as u64);
-            if a + d == 0 { Vec::new() } else { vec![entry(Source::Texts(old, new), a, d)] }
+            let cached = keep_diff(path).then_some(fd);
+            if a + d == 0 { Vec::new() } else { vec![entry(Source::Texts(old, new, std::cell::Cell::new(cached)), a, d)] }
         }
         "write" => match field(c.input, "content") {
-            Some(content) => vec![entry(Source::Texts("", content), (content.split('\n').count() - usize::from(content.ends_with('\n'))) as u64, 0)],
+            Some(content) => vec![entry(Source::Texts("", content, std::cell::Cell::new(None)), (content.split('\n').count() - usize::from(content.ends_with('\n'))) as u64, 0)],
             None => Vec::new(),
         },
         _ => Vec::new(),
@@ -200,7 +204,15 @@ pub fn shut_files<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, call_id: &str, files
 
 fn group_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], open: bool, split: (usize, bool)) -> El {
     let Some(first) = calls.first() else { return col() };
-    group_entries(s, p, cx, first, calls, calls.iter().flat_map(entries), open, split)
+    let keep_diff = |file_path: &str| {
+        if !open && s.expanded().none_touched() {
+            return false;
+        }
+        let shown = super::session_relative(s, cx.session, file_path);
+        let k = sub_key(first.id, format!("file:{shown}"));
+        crate::disclosure::is_open(s, &k, open)
+    };
+    group_entries(s, p, cx, first, calls, calls.iter().flat_map(|c| entries(c, &keep_diff)), open, split)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -285,7 +297,11 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
         words = words.child(text(dir.to_owned()).key("dir").font(PATH).color(p.muted).truncate_head().shrink().min_w(0.0));
     }
     words = words.child(text(name.to_owned()).key("file").font(PATH).color(p.text).truncate_fade().shrink().min_w(0.0));
-    let change = change(p, item);
+    let mut chained = if open || item.kind() == Kind::Update { item.chained() } else { None };
+    let change = change(p, item, chained.as_ref());
+    if !open {
+        chained = None;
+    }
     // File diffs open and close without animating their parent group's fold glide
     // (`packages/session-ui/src/timeline-next/tools/patch.tsx` `FileAccordionItem`,
     // `packages/ui/src/data-display/accordion/accordion.css`).
@@ -343,7 +359,7 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
     let mut out = col().key(format!("item-{}", shown.replace(['/', '\\'], ":"))).w_full().child(header);
     if open {
         let corner = if end { RADIUS } else { 0.0 };
-        let diffs = item.diffs();
+        let diffs = item.diffs(chained);
         let plain_add = item.kind() == Kind::Add;
         let views = col().key("views").w_full().children(diffs.into_iter().map(|fd| super::diff::view::<S>(p, fd, plain_add)));
         // Flush under the row, a hairline over the change (`edit-content`); the row's bottom
@@ -388,13 +404,13 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
 
 /// "Created", "Deleted" (13 px medium) or `+N` / `-M`, showing only the side that changed
 /// (`[data-component="diff-changes"] [data-empty] { display: none }`, `timeline-next.css:99-101`).
-fn change(p: &Pal, item: &Item) -> Option<El> {
+fn change(p: &Pal, item: &Item, chained: Option<&FileDiff>) -> Option<El> {
     let word = |w: &'static str, c| Some(text(w).key("change").font(UI_MED.lh(19.5)).color(c));
     match item.kind() {
         Kind::Add => word(opencode_i18n::t!("ui.patch.action.created"), p.diff.add_icon),
         Kind::Delete => word(opencode_i18n::t!("ui.patch.action.deleted"), p.diff.del_icon),
         Kind::Update => {
-            let (a, d) = item.counts();
+            let (a, d) = item.counts(chained);
             (a > 0 || d > 0).then(|| {
                 row()
                     .key("change")
