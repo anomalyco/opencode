@@ -1,5 +1,4 @@
 import { Component, Show } from "solid-js"
-import { Combobox } from "@opencode/ui/combobox"
 import { Select } from "@opencode/ui/select"
 import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -73,16 +72,17 @@ const FontSetting: Component<{
             />
           }
         >
-          <Combobox
+          <Select
             data-action={config().action}
             options={props.fonts[config().font]().options}
             current={props.fonts[config().font]().current}
             value={props.fonts[config().font]().key}
             label={props.fonts[config().font]().label}
-            placeholder={props.fonts[config().font]().placeholder}
             placement="bottom-end"
             gutter={6}
             appearance="base"
+            searchable
+            searchPlaceholder={language.t("settings.appearance.font.search")}
             aria-label={language.t(config().title)}
             onSelect={(option) =>
               option && props.fonts[config().input](option.kind === "default" ? "" : option.name)
