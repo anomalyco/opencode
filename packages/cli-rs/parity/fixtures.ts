@@ -1,10 +1,11 @@
+import { scriptPath } from "../script/path.ts"
 // Regenerates the committed parity fixtures after a TypeScript change: runs every P-ORACLE script in
 // parity/oracle, every P-COMP script in parity/component, and every P-APP scenario in parity/app, in name
 // order. Each writes its own parity/fixtures/<step>/.
 //
 // Oracle scripts whose first line names them a "helper" (E.2-history.ts, F.4-local.ts, and others) write no
 // fixture: Rust tests run them with arguments, so they are skipped here.
-const parity = new URL(".", import.meta.url).pathname
+const parity = scriptPath(import.meta.url, ".")
 const scripts = Array.from(new Bun.Glob("oracle/*.ts").scanSync({ cwd: parity })).sort()
 const helpers = await Promise.all(
   scripts.map(async (script) => /\bhelper\b/.test((await Bun.file(`${parity}${script}`).text()).split("\n", 1)[0])),

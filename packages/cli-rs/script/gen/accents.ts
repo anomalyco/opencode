@@ -1,3 +1,5 @@
+import { scriptPath } from "../path.ts"
+
 // Writes crates/ui/src/fuzzy/accents.rs: what fuzzysort's `remove_accents` makes of each character it changes, from
 // this runtime's Unicode data. It decomposes Latin letters (NFD) and drops the marks U+0300 to U+036F. Marks are not
 // Latin, so a run of Latin letters decomposes letter by letter. Sorted by character for a binary search.
@@ -22,6 +24,6 @@ const lines = [
   "",
 ]
 
-const file = new URL("../../crates/ui/src/fuzzy/accents.rs", import.meta.url).pathname
+const file = scriptPath(import.meta.url, "../../crates/ui/src/fuzzy/accents.rs")
 await Bun.write(file, lines.join("\n"))
 console.log(`accents: ${entries.length} characters`)
