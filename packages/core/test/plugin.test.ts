@@ -707,6 +707,46 @@ it.effect("activates a saved credential through the context", () =>
   }),
 )
 
+it.effect("a rejected Promise plugin OAuth code callback fails with its authorization error", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const integrations = yield* Integration.Service
+    const integrationID = Integration.ID.make("code-fixture")
+    const methodID = Integration.MethodID.make("oauth")
+
+    yield* plugins.activate([
+      {
+        ...fromPromise({
+          id: "oauth-code",
+          async setup(ctx) {
+            await ctx.integration.transform((editor) =>
+              editor.method.update({
+                integrationID,
+                method: { id: methodID, type: "oauth", label: "Fixture" },
+                authorize: async () => ({
+                  mode: "code",
+                  url: "https://example.com/device",
+                  instructions: "Paste the code",
+                  callback: () => Promise.reject(new Error("Invalid code")),
+                }),
+              }),
+            )
+          },
+        }),
+        revision: "1",
+      },
+    ])
+    yield* plugins.awaitActivation
+
+    const attempt = yield* integrations.oauth.connect({ integrationID, methodID })
+    const error = yield* integrations.oauth
+      .complete({ integrationID, attemptID: attempt.attemptID, code: "wrong" })
+      .pipe(Effect.flip)
+    expect(error).toBeInstanceOf(Integration.AuthorizationError)
+    expect(error.message).toBe("Invalid code")
+  }),
+)
+
 it.effect("host event subscriptions deliver requested rpc types and ignore unknown types", () =>
   Effect.gen(function* () {
     const bus = yield* Bus.Service
