@@ -61,7 +61,7 @@ import {
 import { formatKeybindParts, matchKeybind, parseKeybind } from "@/shell/commands/command"
 import { createEventListener } from "@solid-primitives/event-listener"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
-import { matchesModelSearch } from "./search"
+import { compareModelNames, matchesModelSearch } from "./search"
 import { SettingsList } from "@/settings/list"
 import { ProviderModelIcon, ProviderModelSections } from "@/providers/models/provider-group"
 import { useIntegrations } from "@/providers/catalog/integrations"
@@ -480,7 +480,7 @@ function createModelSelectorController(input: {
     model
       .list()
       .filter((item) => visible(item) && inProvider(item))
-      .toSorted((a, b) => a.name.localeCompare(b.name)),
+      .toSorted((a, b) => compareModelNames(a.name, b.name)),
   )
 
   return {
