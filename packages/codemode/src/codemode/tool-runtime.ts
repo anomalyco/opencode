@@ -618,15 +618,27 @@ type State = {
   before?: Array<string>
 }
 
-const syncRun = (state: State, runId: string) => {
+const beforeKeys = new WeakMap<State, Set<string>>()
+
+const beforeSet = (state: State): Set<string> => {
+  const cached = beforeKeys.get(state)
+  if (cached !== undefined) return cached
+  const set = new Set(state.before)
+  beforeKeys.set(state, set)
+  return set
+}
+
+const syncRun = (state: State, runId: string): boolean => {
   if (state.runId === undefined) {
     state.runId = runId
-    return
+    return false
   }
-  if (state.runId === runId) return
+  if (state.runId === runId) return false
   state.runId = runId
   state.calls.length = 0
   delete state.before
+  beforeKeys.delete(state)
+  return true
 }
 
 /**
@@ -644,12 +656,15 @@ export const beforeOnce = <Call, R>(
     Effect.suspend(() => {
       const state = run.metadata as unknown as State | null
       if (state !== null) syncRun(state, run.id)
-      if (state?.before?.includes(key)) return Effect.void
+      if (state !== null && state.before !== undefined && beforeSet(state).has(key)) return Effect.void
       return Effect.tap(before(call), () =>
         Effect.sync(() => {
           const saved = run.metadata as unknown as State | null
           if (saved === null) return
           syncRun(saved, run.id)
+          const set = beforeSet(saved)
+          if (set.has(key)) return
+          set.add(key)
           ;(saved.before ??= []).push(key)
         }),
       )
@@ -676,15 +691,25 @@ export const globals = <R>(
   maxToolCalls: number | undefined,
 ): { readonly tools: Host.Namespace<R>; readonly search: Host.Fn<R> } => {
   const state = (run.metadata ??= { runId: run.id, maxToolCalls: maxToolCalls ?? null, calls: [] }) as unknown as State
+  const callKeys = new Set(state.calls.map((call) => call.key))
+  let syncedRunId = state.runId
   const runState = run
+  // Keeps local `callKeys` aligned with `state.calls` across REPL run transitions, including when `beforeOnce`
+  // ran `syncRun` first for an extension call.
+  const sync = (): void => {
+    if (!syncRun(state, runState.id) && syncedRunId === state.runId) return
+    syncedRunId = state.runId
+    callKeys.clear()
+    for (const call of state.calls) callKeys.add(call.key)
+  }
   // The input of each durable call started in this runtime, for `tool.after` once it ends.
   const invocations = new Map<string, ToolInvocation>()
   const root = prepared.root
 
   // Counts a call against `maxToolCalls`. An idempotent call run again on resume was counted when it first ran.
   const admit = (name: string, key: string, idempotent: boolean): void => {
-    syncRun(state, runState.id)
-    if (idempotent && state.calls.some((call) => call.key === key)) return
+    sync()
+    if (idempotent && callKeys.has(key)) return
     if (state.maxToolCalls !== null && state.calls.length >= state.maxToolCalls) {
       throw toolRuntimeError(
         "ToolCallLimitExceeded",
@@ -692,6 +717,7 @@ export const globals = <R>(
       )
     }
     state.calls.push({ name, key })
+    callKeys.add(key)
   }
 
   // A call's arguments as the tool's decoded input; throws the failure the call fails with.
@@ -703,7 +729,7 @@ export const globals = <R>(
     const input = normalized[0]
     const field = typeof input === "string" ? stringParameter(tool)?.name : undefined
     try {
-      return decodeToolInput(tool, field === undefined ? input : { [field]: input })
+      return cachedDecodeInput(tool, field === undefined ? input : { [field]: input })
     } catch (cause) {
       throw toolRuntimeError(
         "InvalidToolInput",
@@ -731,10 +757,16 @@ export const globals = <R>(
     )
 
   // The same round trip a tool result would take through text: exact JSON.stringify semantics.
+  // Primitives bypass stringify/parse while preserving -0 -> 0, non-finite -> null, undefined/function/symbol -> undefined,
+  // and letting bigint/objects/cycles fall through to JSON.stringify.
   const output = (name: string, tool: Tool<R>, raw: unknown) =>
     Effect.try({
       try: (): Json | undefined => {
-        const text = JSON.stringify(decodeToolOutput(tool, raw))
+        const decoded = cachedDecodeOutput(tool, raw)
+        if (decoded === null || typeof decoded === "string" || typeof decoded === "boolean") return decoded
+        if (typeof decoded === "number") return Number.isFinite(decoded) ? (decoded === 0 ? 0 : decoded) : null
+        if (decoded === undefined || typeof decoded === "function" || typeof decoded === "symbol") return undefined
+        const text = JSON.stringify(decoded)
         return text === undefined ? undefined : JSON.parse(text)
       },
       catch: (cause) => toolRuntimeError("InvalidToolOutput", `Invalid output from tool '${name}': ${cause}`),
@@ -750,9 +782,10 @@ export const globals = <R>(
   ) =>
     diagnosed(
       Effect.suspend(() => {
+        sync()
         const key = call.key
         // An idempotent call the run admitted before a suspend is the same call running again.
-        const again = idempotent && state.calls.some((candidate) => candidate.key === key)
+        const again = idempotent && callKeys.has(key)
         let input: unknown
         try {
           input = decode(name, tool, args)
@@ -949,6 +982,28 @@ const toJson = (value: unknown): Json | undefined => {
     if (json !== undefined) out[key] = json
   }
   return out
+}
+
+const inputDecoders = new WeakMap<object, (value: unknown) => unknown>()
+const outputDecoders = new WeakMap<object, (value: unknown) => unknown>()
+
+const cachedDecodeInput = <R>(tool: Tool<R>, value: unknown): unknown => {
+  if (!Schema.isSchema(tool.input)) return decodeToolInput(tool, value)
+  const cached = inputDecoders.get(tool.input)
+  if (cached !== undefined) return cached(value)
+  const decoder = Schema.decodeUnknownSync(tool.input as Schema.Decoder<unknown> & Schema.Top)
+  inputDecoders.set(tool.input, decoder)
+  return decoder(value)
+}
+
+const cachedDecodeOutput = <R>(tool: Tool<R>, value: unknown): unknown => {
+  if (tool.output === undefined) return undefined
+  if (!Schema.isSchema(tool.output)) return decodeToolOutput(tool, value)
+  const cached = outputDecoders.get(tool.output)
+  if (cached !== undefined) return cached(value)
+  const decoder = Schema.decodeUnknownSync(tool.output as Schema.Decoder<unknown> & Schema.Top)
+  outputDecoders.set(tool.output, decoder)
+  return decoder(value)
 }
 
 export * as ToolRuntime from "./tool-runtime.js"
