@@ -20,6 +20,46 @@ const model = Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.
 const build = Agent.defaultID
 
 describe("toLLMMessages", () => {
+  test("keeps ACP output portable without the originating backend registered", () => {
+    const portable = [
+      SessionMessage.AssistantText.make({ type: "text", text: "Partial reply" }),
+      SessionMessage.AssistantTool.make({
+        type: "tool",
+        id: "foreign-tool",
+        name: "read",
+        executed: true,
+        state: SessionMessage.ToolStateCompleted.make({
+          status: "completed",
+          input: { path: "README.md" },
+          content: [{ type: "text", text: "Already read" }],
+        }),
+        time: { created, completed: created },
+      }),
+    ]
+    const running = SessionMessage.Assistant.make({
+      id: id("acp"),
+      type: "assistant",
+      agent: build,
+      model,
+      metadata: { acpBackend: "unregistered-backend" },
+      time: { created },
+      content: portable,
+    })
+    const ended = { ...running, metadata: undefined, native: { acpBackend: "unregistered-backend" } }
+    for (const message of [
+      running,
+      { ...ended, finish: "stop" as const },
+      { ...ended, error: { type: "unknown" as const, message: "Disconnected" } },
+      { ...ended, error: { type: "aborted" as const, message: "Interrupted" } },
+    ]) {
+      const [reply] = toLLMMessages([message], model)
+      expect(reply?.content).toEqual([
+        expect.objectContaining({ type: "text", text: "Partial reply" }),
+        expect.objectContaining({ type: "text", text: expect.stringContaining("Already read") }),
+      ])
+    }
+  })
+
   test("background user shells enter model context only through their completion notification", () => {
     const shell = SessionMessage.Shell.make({
       id: id("background-shell"),

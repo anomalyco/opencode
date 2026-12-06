@@ -797,6 +797,38 @@ describe("Bus", () => {
     }),
   )
 
+  it.effect("persists envelope metadata and restores it before projecting a replay", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const published = Session.ID.create()
+      const replayed = Session.ID.create()
+      const metadata = { acpBackend: "fixed-agent" }
+      yield* bus.publish(DurableMessage, durableData(published, "hello"), { metadata })
+      const row = yield* db.select().from(EventTable).where(eq(EventTable.aggregate_id, published)).get()
+      if (!row) throw new Error("Expected stored durable event")
+      const events = yield* bus.log({ aggregateID: published, follow: false }).pipe(Stream.runCollect)
+      expect(events[0]).toMatchObject({ data: durableData(published, "hello"), metadata })
+
+      const received = new Array<Event.Payload>()
+      yield* bus.project(DurableMessage, (event) =>
+        Effect.sync(() => {
+          received.push(event)
+        }),
+      )
+      yield* bus.replay({
+        id: Event.ID.create(),
+        type: row.type,
+        created: row.created,
+        seq: row.seq,
+        aggregateID: replayed,
+        data: { ...row.data, sessionID: replayed },
+      })
+      expect(received[0]?.metadata).toEqual(metadata)
+      expect(received[0]?.data).toEqual(durableData(replayed, "hello"))
+    }),
+  )
+
   it.effect("replays compaction events stored before v2.1 with recent, reading them without it", () =>
     Effect.gen(function* () {
       const bus = yield* Bus.Service
