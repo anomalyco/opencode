@@ -1,6 +1,6 @@
 //! `Sidebar/Project icons`: the sidebar's tabs in each icon finish (⌘⇧K, Project icons), with
-//! a full-bleed image, a mark on its tile, a chosen colour and gray letter tiles, as Kit's own
-//! sidebar mixes them.
+//! a full-bleed image, a mark on its tile, a chosen colour and gray letter tiles, as a real
+//! sidebar mixes them. Every one sits on the same squircle, at rest and with ⌘ held (H).
 
 use rune::{El, Play, col};
 
@@ -9,7 +9,15 @@ use crate::palette::Pal;
 use crate::stories::{Story, Trigger, replay, stage};
 use crate::{App, view};
 
-pub const VARIANTS: &[(&str, usize)] = &[("Candy", 0), ("Glass", 1), ("Flat (before)", 2)];
+/// The finish is the variant mod 3; 3 to 5 hold ⌘, 6 and up are light.
+pub const VARIANTS: &[(&str, usize)] = &[
+    ("Candy", 0),
+    ("Glass", 1),
+    ("Flat", 2),
+    ("Flat, ⌘ held", 5),
+    ("Flat, light", 8),
+    ("Flat, light, ⌘ held", 11),
+];
 
 const KEYS: &[Trigger] = &[
     replay(setup),
@@ -21,6 +29,7 @@ const KEYS: &[Trigger] = &[
             s.diag.knobs.set(&FINISH, next as f32);
         },
     },
+    Trigger { key: 'h', label: "Hold ⌘", run: |s, _| crate::tab_hints::force(s, !crate::tab_hints::shown(s)) },
 ];
 
 /// A drop on a dark tile, like a project's own app icon.
@@ -32,7 +41,10 @@ const GLYPH: &str = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
 
 fn setup(s: &mut App, _: &mut Play<App>) {
     s.finish_stream();
-    s.diag.knobs.set(&FINISH, *s.fixture_run.variant as f32);
+    let v = *s.fixture_run.variant;
+    s.diag.knobs.set(&FINISH, (v % 3) as f32);
+    crate::tab_hints::force(s, v / 3 % 2 == 1);
+    s.settings.scheme = if v >= 6 { crate::settings::Scheme::Light } else { crate::settings::Scheme::Dark };
     for p in &mut s.projects {
         match opencode_kit::path::basename(&p.directory) {
             "lumen" => p.icon.override_url = DROP.into(),

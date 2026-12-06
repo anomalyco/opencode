@@ -301,7 +301,7 @@ pub(crate) fn draw(p: &Palette, seed: &str, variant: usize, look: &Look, size_pt
         return crate::sprites::draw(p, seed, variant, look, px);
     }
     if look.style == Style::Desktop {
-        return desktop(p, variant, size_pt, px);
+        return desktop(p, variant, size_pt, px, true);
     }
     let h = hash(seed);
     let dir = if h >> 8 & 1 == 0 { 1 } else { -1 };
@@ -461,11 +461,11 @@ pub(crate) fn draw(p: &Palette, seed: &str, variant: usize, look: &Look, size_pt
 /// Desktop's letter tile (`project-avatar.css`): the avatar colour under a white sheen fading
 /// from `alpha-light-16` at the top to nothing at the bottom, inside a half-point inset ring of
 /// its border colour. Mixed and antialiased in sRGB, as the browser composites them.
-fn desktop(p: &Palette, variant: usize, size_pt: f32, px: u32) -> Vec<u8> {
+fn desktop(p: &Palette, variant: usize, size_pt: f32, px: u32, ringed: bool) -> Vec<u8> {
     let srgb = |c: Color| [c.r, c.g, c.b].map(crate::pixels::enc);
     let (bg, border) = (srgb(p.avatars[variant].0), srgb(p.avatars[variant].1));
     let sheen = 0x29 as f32 / 255.0;
-    let ring = 0.5 / size_pt;
+    let ring = if ringed { 0.5 / size_pt } else { 0.0 };
     let n = 4;
     let q = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
     let mut out = Vec::with_capacity((px * px * 4) as usize);
@@ -492,6 +492,12 @@ fn desktop(p: &Palette, variant: usize, size_pt: f32, px: u32) -> Vec<u8> {
         }
     }
     out
+}
+
+/// Desktop's letter tile without its ring, for a tile whose ring is drawn over what it holds,
+/// so the ring is drawn once.
+pub(crate) fn desktop_body(p: &Palette, variant: usize, size_pt: f32, px: u32) -> Vec<u8> {
+    desktop(p, variant, size_pt, px, false)
 }
 
 /// One of eight small shapes, centred, in 16 pt tile points: 1 inside, 0 outside.

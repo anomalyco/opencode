@@ -45,8 +45,13 @@ impl Icons {
         if cache.0.len() >= 128 && !cache.0.contains_key(&key) { cache.0.clear(); }
         let face = cache.0.entry(key).or_insert_with(|| {
             let pixels = Pixels::new();
-            let mut rgba = if src.is_none() && finish.lit() {
+            // Every face starts as the letter tile's surface, so a logo's transparent margin
+            // shows the same squircle a letter sits on; under a logo it leaves the ring off,
+            // since the ring is drawn once, over the logo.
+            let mut rgba = if finish.lit() {
                 finish::body(pal, variant, finish, size)
+            } else if src.is_some() {
+                styles::desktop_body(pal, variant, PT, size)
             } else { styles::draw(pal, "", variant, &Look::style(Style::Desktop), PT, size) };
             if let Some(src) = src {
                 let side = if mark { (size as f32 * 0.75).round().max(1.0) as u32 } else { size };
@@ -58,12 +63,15 @@ impl Icons {
                     let (x, y) = (i as u32 % size, i as u32 / size);
                     let (u, v) = ((x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32);
                     let inset = -styles::round_box(u - 0.5, v - 0.5, 0.5, styles::RADIUS) * PT;
-                    let ring = ((0.5 - inset) * size as f32 / PT + 0.5).clamp(0.0, 1.0) * border.a;
+                    // Desktop's ring lies over the logo, as `Icons::picture` draws it; a lit
+                    // finish's light draws the edge instead.
+                    let ring = if finish.ringed() { ((0.5 - inset) * size as f32 / PT + 0.5).clamp(0.0, 1.0) * border.a } else { 0.0 };
                     let sample = (x >= offset && y >= offset && x < offset + side && y < offset + side)
                         .then(|| &logo[(((y-offset)*side+x-offset)*4) as usize..]);
                     for k in 0..3 {
-                        let base = rgb[k] + (edge[k] - rgb[k]) * ring;
-                        dest[k] = sample.map_or(base, |s| base + (f32::from(s[k])-base)*f32::from(s[3])/255.0).round() as u8;
+                        let base = if mark { rgb[k] } else { f32::from(dest[k]) };
+                        let over = sample.map_or(base, |s| base + (f32::from(s[k])-base)*f32::from(s[3])/255.0);
+                        dest[k] = (over + (edge[k] - over) * ring).round() as u8;
                     }
                 }
             }
