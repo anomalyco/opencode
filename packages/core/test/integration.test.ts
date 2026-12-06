@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import path from "path"
-import { Cause, Clock, Duration, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect"
+import { Cause, Clock, Context, Duration, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { Credential } from "@opencode/core/credential"
+import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -757,6 +758,44 @@ describe("Integration", () => {
       }),
     )
   })
+
+  it.effect("revalidates cached list when another database connection writes a credential", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const file = path.join(dir.path, "integrations.db")
+      const makeLayer = () =>
+        AppNodeBuilder.build(LayerNode.group([Integration.node, Credential.node]), [
+          Database.node.replace(Database.configured({ path: file })),
+        ])
+      const first = yield* Layer.build(makeLayer())
+      const second = yield* Layer.build(makeLayer())
+      const firstCredentials = Context.get(first, Credential.Service)
+      const secondIntegrations = Context.get(second, Integration.Service)
+      const integrationID = Integration.ID.make("acme")
+
+      yield* secondIntegrations.transform((editor) => {
+        editor.update(integrationID, (entry) => {
+          entry.name = "Acme"
+        })
+      })
+
+      const before = yield* secondIntegrations.list()
+      expect(before.find((item) => item.id === integrationID)?.connections).toEqual([])
+      expect(yield* secondIntegrations.list()).toBe(before)
+
+      const created = yield* firstCredentials.create({
+        integrationID,
+        label: "External",
+        value: Credential.Key.make({ type: "key", key: "secret" }),
+      })
+
+      const after = yield* secondIntegrations.list()
+      expect(after.find((item) => item.id === integrationID)?.connections).toEqual([
+        { type: "credential", id: created.id, label: "External", method: "key" },
+      ])
+      expect(yield* secondIntegrations.list()).toBe(after)
+    }),
+  )
 })
 
 describe("AuthorizationError", () => {

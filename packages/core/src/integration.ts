@@ -306,6 +306,7 @@ const layer = Layer.effect(
     const commandAttempts = SynchronizedRef.makeUnsafe(new Map<AttemptID, CommandAttemptEntry>())
     // Runtime-only: statuses describe the current process's view of a connection and are not persisted.
     const statuses = new Map<string, IntegrationConnection.Status>()
+    let statusVersion = 0
     const statusKey = (integrationID: ID, connection: IntegrationConnection.Info) =>
       `${integrationID}:${IntegrationConnection.key(connection)}`
     const state = State.create<Data, Editor>({
@@ -360,15 +361,69 @@ const layer = Layer.effect(
       ),
     })
 
-    const sorted = new WeakMap<Map<ID, Entry>, Entry[]>()
-    const sortedEntries = () => {
-      const integrations = state.get().integrations
-      const cached = sorted.get(integrations)
+    type EntryIndex = {
+      readonly entries: Entry[]
+      readonly envSet: ReadonlySet<string>
+      readonly entryEnv: ReadonlyMap<ID, readonly string[]>
+      readonly emptyInfo: ReadonlyMap<ID, Info>
+    }
+    const indexed = new WeakMap<Map<ID, Entry>, EntryIndex>()
+    const emptyConnections: IntegrationConnection.Info[] = []
+    const indexEntries = (integrations: Map<ID, Entry>): EntryIndex => {
+      const cached = indexed.get(integrations)
       if (cached) return cached
       const entries = Array.from(integrations.values()).toSorted((a, b) => a.ref.name.localeCompare(b.ref.name))
-      sorted.set(integrations, entries)
-      return entries
+      const envSet = new Set<string>()
+      const entryEnv = new Map<ID, readonly string[]>()
+      const emptyInfo = new Map<ID, Info>()
+      for (const entry of entries) {
+        const names: string[] = []
+        for (const method of entry.methods) {
+          if (method.type !== "env") continue
+          for (const name of method.names) {
+            names.push(name)
+            envSet.add(name)
+          }
+        }
+        if (names.length > 0) entryEnv.set(entry.ref.id, names)
+        emptyInfo.set(entry.ref.id, {
+          id: entry.ref.id,
+          name: entry.ref.name,
+          ...(entry.ref.metadata === undefined ? {} : { metadata: entry.ref.metadata }),
+          methods: entry.methods,
+          connections: emptyConnections,
+        })
+      }
+      const result: EntryIndex = { entries, envSet, entryEnv, emptyInfo }
+      indexed.set(integrations, result)
+      return result
     }
+    const readActiveEnv = (envSet: ReadonlySet<string>): ReadonlySet<string> => {
+      const active = new Set<string>()
+      for (const name of envSet) {
+        if (process.env[name]) active.add(name)
+      }
+      return active
+    }
+    const sameActiveEnv = (envSet: ReadonlySet<string>, active: ReadonlySet<string>): boolean => {
+      let matched = 0
+      for (const name of envSet) {
+        if (!process.env[name]) continue
+        if (!active.has(name)) return false
+        matched++
+      }
+      return matched === active.size
+    }
+    let listCache:
+      | {
+          readonly integrations: Map<ID, Entry>
+          readonly credRev: number | undefined
+          readonly creds: readonly Credential.Info[]
+          readonly statusRev: number
+          readonly activeEnv: ReadonlySet<string>
+          readonly result: Info[]
+        }
+      | undefined
 
     const createCredential = Effect.fnUntraced(function* (input: Parameters<Credential.Interface["create"]>[0]) {
       if (input.label !== undefined) return yield* credentials.create(input)
@@ -397,17 +452,19 @@ const layer = Layer.effect(
       return [...credentials, ...env]
     }
 
-    const project = (entry: Entry, connections: IntegrationConnection.Info[]): Info =>
-      Info.make({
-        id: entry.ref.id,
-        name: entry.ref.name,
-        ...(entry.ref.metadata === undefined ? {} : { metadata: entry.ref.metadata }),
-        methods: entry.methods,
-        connections: connections.map((connection) => {
-          const status = statuses.get(statusKey(entry.ref.id, connection))
-          return status ? { ...connection, status } : connection
-        }),
-      })
+    const project = (entry: Entry, connections: IntegrationConnection.Info[]): Info => ({
+      id: entry.ref.id,
+      name: entry.ref.name,
+      ...(entry.ref.metadata === undefined ? {} : { metadata: entry.ref.metadata }),
+      methods: entry.methods,
+      connections:
+        statuses.size === 0 || connections.length === 0
+          ? connections
+          : connections.map((connection) => {
+              const status = statuses.get(statusKey(entry.ref.id, connection))
+              return status ? { ...connection, status } : connection
+            }),
+    })
 
     const authorize = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       effect.pipe(Effect.mapError((cause) => new AuthorizationError({ cause })))
@@ -704,8 +761,52 @@ const layer = Layer.effect(
         return project(entry, resolveConnections(entry, yield* credentials.list(id)))
       }),
       list: Effect.fn("Integration.list")(function* () {
-        const saved = Map.groupBy(yield* credentials.all(), (credential) => credential.integrationID)
-        return sortedEntries().map((entry) => project(entry, resolveConnections(entry, saved.get(entry.ref.id) ?? [])))
+        const allCreds = yield* credentials.all()
+        const credRev = credentials.revision?.()
+        const statusRev = statusVersion
+        const integrations = state.get().integrations
+        const meta = indexEntries(integrations)
+        if (
+          listCache &&
+          listCache.integrations === integrations &&
+          listCache.credRev === credRev &&
+          listCache.creds === allCreds &&
+          listCache.statusRev === statusRev &&
+          sameActiveEnv(meta.envSet, listCache.activeEnv)
+        ) {
+          return listCache.result
+        }
+        const activeEnv = readActiveEnv(meta.envSet)
+        const saved = allCreds.length > 0 ? Map.groupBy(allCreds, (credential) => credential.integrationID) : undefined
+        const result = meta.entries.map((entry) => {
+          const entryCreds = saved?.get(entry.ref.id)
+          const envNames = activeEnv.size > 0 ? meta.entryEnv.get(entry.ref.id) : undefined
+          const hasEnv = envNames !== undefined && envNames.some((name) => activeEnv.has(name))
+          if (!entryCreds && !hasEnv) return meta.emptyInfo.get(entry.ref.id)!
+          const credConns = entryCreds
+            ? entryCreds
+                .map((credential) => ({
+                  type: "credential" as const,
+                  id: credential.id,
+                  label: credential.label,
+                  method: credential.value.type,
+                }))
+                .toReversed()
+            : []
+          const envConns = hasEnv
+            ? envNames.filter((name) => activeEnv.has(name)).map((name) => ({ type: "env" as const, name }))
+            : []
+          return project(entry, [...credConns, ...envConns])
+        })
+        listCache = {
+          integrations,
+          credRev,
+          creds: allCreds,
+          statusRev,
+          activeEnv,
+          result,
+        }
+        return result
       }),
       connection: {
         active: Effect.fn("Integration.connection.active")(function* (id) {
@@ -791,6 +892,7 @@ const layer = Layer.effect(
           if (Equal.equals(statuses.get(key), input.status)) return
           if (input.status) statuses.set(key, input.status)
           if (!input.status) statuses.delete(key)
+          statusVersion++
           yield* bus.publish(Integration.Event.Updated, {})
         }),
       },
