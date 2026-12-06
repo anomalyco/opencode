@@ -757,6 +757,82 @@ describe("Integration", () => {
       }),
     )
   })
+
+  it.effect("memoizes list() until credentials, statuses, env vars, or definitions change", () => {
+    const integrationID = Integration.ID.make("memo-test")
+    return withEnv({ INTEGRATION_MEMO_TEST_KEY: undefined }, () =>
+      Effect.gen(function* () {
+        const integrations = yield* Integration.Service
+        const credentials = yield* Credential.Service
+        yield* integrations.transform((editor) => {
+          editor.update(integrationID, (item) => {
+            item.name = "Memo"
+          })
+          editor.method.update({
+            integrationID,
+            method: { type: "env", names: ["INTEGRATION_MEMO_TEST_KEY"] },
+          })
+        })
+
+        const initial = yield* integrations.list()
+        expect(yield* integrations.list()).toBe(initial)
+
+        const first = yield* credentials.create({
+          integrationID,
+          label: "First",
+          value: Credential.Key.make({ type: "key", key: "k1" }),
+        })
+        const afterAdd = yield* integrations.list()
+        expect(afterAdd).not.toBe(initial)
+        expect(yield* integrations.list()).toBe(afterAdd)
+
+        const second = yield* credentials.create({
+          integrationID,
+          label: "Second",
+          value: Credential.Key.make({ type: "key", key: "k2" }),
+        })
+        const afterSecond = yield* integrations.list()
+        expect(afterSecond[0]?.connections[0]).toMatchObject({ id: second.id })
+
+        yield* credentials.activate(first.id)
+        const afterSwitch = yield* integrations.list()
+        expect(afterSwitch).not.toBe(afterSecond)
+        expect(afterSwitch[0]?.connections[0]).toMatchObject({ id: first.id })
+
+        const active = afterSwitch[0]!.connections[0]!
+        yield* integrations.connection.status({
+          integrationID,
+          connection: active,
+          status: { status: "needs_auth", message: "Sign in again" },
+        })
+        const afterStatus = yield* integrations.list()
+        expect(afterStatus).not.toBe(afterSwitch)
+        expect(afterStatus[0]?.connections[0]?.status).toEqual({ status: "needs_auth", message: "Sign in again" })
+        expect(yield* integrations.list()).toBe(afterStatus)
+
+        yield* integrations.connection.status({ integrationID, connection: active, status: undefined })
+        const afterClear = yield* integrations.list()
+        expect(afterClear).not.toBe(afterStatus)
+        expect(afterClear[0]?.connections[0]?.status).toBeUndefined()
+
+        yield* withEnv({ INTEGRATION_MEMO_TEST_KEY: "present" }, () =>
+          Effect.gen(function* () {
+            const withEnvVar = yield* integrations.list()
+            expect(withEnvVar).not.toBe(afterClear)
+            expect(withEnvVar[0]?.connections.some((item) => item.type === "env")).toBe(true)
+            expect(yield* integrations.list()).toBe(withEnvVar)
+          }),
+        )
+        const withoutEnvVar = yield* integrations.list()
+        expect(withoutEnvVar[0]?.connections.some((item) => item.type === "env")).toBe(false)
+
+        yield* credentials.remove(first.id)
+        yield* credentials.remove(second.id)
+        const afterRemove = yield* integrations.list()
+        expect(afterRemove[0]?.connections).toEqual([])
+      }),
+    )
+  })
 })
 
 describe("AuthorizationError", () => {

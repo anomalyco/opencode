@@ -1,8 +1,33 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
-import { Effect } from "effect"
+import { Effect, Layer } from "effect"
+import { Bus } from "@opencode/core/bus"
+import { Credential } from "@opencode/core/credential"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Integration } from "@opencode/core/integration"
+import { Location } from "@opencode/core/location"
 import { ModelsDev } from "@opencode/core/models-dev"
 import { Provider } from "@opencode/core/provider"
+import { AbsolutePath } from "@opencode/core/schema"
+import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { location } from "./fixture/location"
+import { testEffect } from "./lib/effect"
+
+const snapshotLocation = makeLocationNode({
+  service: Location.Service,
+  layer: Layer.succeed(
+    Location.Service,
+    Location.Service.of(location(Location.Ref.make({ directory: AbsolutePath.make("/tmp/provider-snapshot-test") }))),
+  ),
+  deps: [],
+})
+
+const it = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Provider.node, Integration.node, Credential.node, Bus.node]), [
+    Location.node.replace(snapshotLocation),
+  ]),
+)
 
 describe("Provider", () => {
   test("bundles every native provider entrypoint that exports model()", async () => {
@@ -113,4 +138,79 @@ describe("Provider", () => {
       reasoningEffort: "high",
     })
   })
+
+  it.effect("memoizes snapshot() and invalidates on credential add, switch, status, and remove", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const integrations = yield* Integration.Service
+      const credentials = yield* Credential.Service
+      const integrationID = Integration.ID.make("acme")
+      const providerID = Provider.ID.make("acme")
+
+      yield* integrations.transform((editor) => {
+        editor.update(integrationID, (item) => {
+          item.name = "Acme"
+        })
+      })
+      yield* providers.transform((editor) => {
+        editor.update(providerID, (item) => {
+          item.name = "Acme"
+          item.integrationID = integrationID
+        })
+      })
+
+      const empty = yield* providers.snapshot()
+      expect(empty.available).toHaveLength(0)
+      expect(yield* providers.snapshot()).toBe(empty)
+
+      const first = yield* credentials.create({
+        integrationID,
+        label: "First",
+        value: Credential.Key.make({ type: "key", key: "k1" }),
+      })
+      const connected = yield* providers.snapshot()
+      expect(connected).not.toBe(empty)
+      expect(connected.available.map((item) => item.provider.id)).toEqual([providerID])
+      expect(yield* providers.snapshot()).toBe(connected)
+
+      // Status updates change Integration.list() without changing Provider availability.
+      const list = yield* integrations.list()
+      yield* integrations.connection.status({
+        integrationID,
+        connection: list[0]!.connections[0]!,
+        status: { status: "needs_auth", message: "Sign in again" },
+      })
+      expect(yield* providers.snapshot()).toBe(connected)
+
+      // Switching credentials hides a provider bound to the previous sourceConnection.
+      yield* providers.transform((editor) => {
+        const current = editor.get(providerID)!
+        editor.add({
+          info: current.provider,
+          models: [],
+          sourceConnection: { type: "credential", id: first.id, label: "First", method: "key" },
+        })
+      })
+      const bound = yield* providers.snapshot()
+      expect(bound.available.map((item) => item.provider.id)).toEqual([providerID])
+
+      const second = yield* credentials.create({
+        integrationID,
+        label: "Second",
+        value: Credential.Key.make({ type: "key", key: "k2" }),
+      })
+      const switched = yield* providers.snapshot()
+      expect(switched).not.toBe(bound)
+      expect(switched.available).toHaveLength(0)
+
+      yield* credentials.activate(first.id)
+      const restored = yield* providers.snapshot()
+      expect(restored.available.map((item) => item.provider.id)).toEqual([providerID])
+
+      yield* credentials.remove(first.id)
+      yield* credentials.remove(second.id)
+      const removed = yield* providers.snapshot()
+      expect(removed.available).toHaveLength(0)
+    }),
+  )
 })

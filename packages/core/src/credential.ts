@@ -6,6 +6,7 @@ import { Credential } from "@opencode/schema/credential"
 import { CredentialLegacy } from "@opencode/schema/credential-legacy"
 import { Integration } from "@opencode/schema/integration"
 import { Database } from "./database/database.js"
+import { EffectDrizzleSqlite } from "./database/drizzle.js"
 import { Bus } from "./bus.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { EffectFlock } from "@opencode/util/effect-flock"
@@ -90,6 +91,22 @@ const layer = Layer.effect(
     const flock = yield* EffectFlock.Service
     const scope = yield* Effect.scope
     const pending = new Map<ID, Fiber.Fiber<OAuth | undefined, unknown>>()
+    const nativeTransactions = EffectDrizzleSqlite.managesTransactionsNatively(db.$client)
+    let revision = 0
+    let cachedAll: { readonly revision: number; readonly dataVersion: number; readonly rows: Info[] } | undefined
+    const invalidate = () => {
+      revision++
+      cachedAll = undefined
+    }
+    // PRAGMA data_version increments on commits from other SQLite connections/processes;
+    // Durable Object SQLite rejects pragmas and serves one connection per isolate.
+    const readDataVersion = (): Effect.Effect<number | undefined> => {
+      if (nativeTransactions) return Effect.succeed(0)
+      return db.$client.unsafe<{ readonly data_version: number }>("PRAGMA data_version").pipe(
+        Effect.map((result) => result[0]?.data_version),
+        Effect.orDie,
+      )
+    }
     // Rows written before v2.1 may carry the old key credential shape.
     const decode = Schema.decodeUnknownSync(CredentialLegacy.Value)
     const stored = (row: typeof CredentialTable.$inferSelect) => {
@@ -182,7 +199,23 @@ const layer = Layer.effect(
           }),
         ),
       ),
-      all: () => rows(),
+      all: () =>
+        Effect.gen(function* () {
+          const currentRevision = revision
+          const dataVersion = yield* readDataVersion()
+          if (
+            cachedAll &&
+            cachedAll.revision === currentRevision &&
+            dataVersion !== undefined &&
+            cachedAll.dataVersion === dataVersion
+          )
+            return cachedAll.rows
+          const result = yield* rows()
+          if (dataVersion !== undefined && revision === currentRevision) {
+            cachedAll = { revision: currentRevision, dataVersion, rows: result }
+          }
+          return result
+        }),
       list: Effect.fn("Credential.list")((integrationID) => rows(eq(CredentialTable.integration_id, integrationID))),
       get: Effect.fn("Credential.get")(function* (id) {
         const row = yield* db.select().from(CredentialTable).where(eq(CredentialTable.id, id)).get().pipe(Effect.orDie)
@@ -223,6 +256,7 @@ const layer = Layer.effect(
               integrationID: credential.integrationID,
             }),
           )
+        invalidate()
         yield* Effect.logInfo("credential created", {
           credentialID: credential.id,
           integrationID: credential.integrationID,
@@ -256,6 +290,7 @@ const layer = Layer.effect(
           )
           .pipe(logFailure("credential activate failed", { credentialID: id }))
         if (integrationID) {
+          invalidate()
           yield* Effect.logInfo("credential activated", { integrationID, credentialID: id })
           yield* bus.publish(Event.Switched, { integrationID, credentialID: id }, { global: true })
         }
@@ -284,6 +319,7 @@ const layer = Layer.effect(
           yield* Effect.logWarning("credential update skipped", { credentialID: id, reason: "credential_removed" })
           return
         }
+        invalidate()
         yield* Effect.logInfo("credential updated", {
           credentialID: id,
           integrationID: credential.integrationID,
@@ -323,6 +359,7 @@ const layer = Layer.effect(
           )
           .pipe(logFailure("credential remove failed", { credentialID: id }))
         if (!removed) return
+        invalidate()
         yield* Effect.logInfo("credential removed", {
           credentialID: id,
           integrationID: removed.integrationID,

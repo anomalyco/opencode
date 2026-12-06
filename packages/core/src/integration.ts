@@ -306,6 +306,16 @@ const layer = Layer.effect(
     const commandAttempts = SynchronizedRef.makeUnsafe(new Map<AttemptID, CommandAttemptEntry>())
     // Runtime-only: statuses describe the current process's view of a connection and are not persisted.
     const statuses = new Map<string, IntegrationConnection.Status>()
+    let statusRevision = 0
+    let cachedList:
+      | {
+          readonly entries: Entry[]
+          readonly credentials: readonly Credential.Info[]
+          readonly status: number
+          readonly env: readonly boolean[]
+          readonly value: Info[]
+        }
+      | undefined
     const statusKey = (integrationID: ID, connection: IntegrationConnection.Info) =>
       `${integrationID}:${IntegrationConnection.key(connection)}`
     const state = State.create<Data, Editor>({
@@ -360,14 +370,20 @@ const layer = Layer.effect(
       ),
     })
 
-    const sorted = new WeakMap<Map<ID, Entry>, Entry[]>()
-    const sortedEntries = () => {
+    const sorted = new WeakMap<Map<ID, Entry>, { readonly entries: Entry[]; readonly envNames: string[] }>()
+    const entryIndex = () => {
       const integrations = state.get().integrations
       const cached = sorted.get(integrations)
       if (cached) return cached
       const entries = Array.from(integrations.values()).toSorted((a, b) => a.ref.name.localeCompare(b.ref.name))
-      sorted.set(integrations, entries)
-      return entries
+      const envNames = Array.from(
+        new Set(
+          entries.flatMap((entry) => entry.methods.flatMap((method) => (method.type === "env" ? method.names : []))),
+        ),
+      )
+      const index = { entries, envNames }
+      sorted.set(integrations, index)
+      return index
     }
 
     const createCredential = Effect.fnUntraced(function* (input: Parameters<Credential.Interface["create"]>[0]) {
@@ -704,8 +720,24 @@ const layer = Layer.effect(
         return project(entry, resolveConnections(entry, yield* credentials.list(id)))
       }),
       list: Effect.fn("Integration.list")(function* () {
-        const saved = Map.groupBy(yield* credentials.all(), (credential) => credential.integrationID)
-        return sortedEntries().map((entry) => project(entry, resolveConnections(entry, saved.get(entry.ref.id) ?? [])))
+        const savedList = yield* credentials.all()
+        const current = entryIndex()
+        const status = statusRevision
+        if (
+          cachedList &&
+          cachedList.entries === current.entries &&
+          cachedList.credentials === savedList &&
+          cachedList.status === status &&
+          current.envNames.every((name, index) => Boolean(process.env[name]) === cachedList?.env[index])
+        )
+          return cachedList.value
+        const env = current.envNames.map((name) => Boolean(process.env[name]))
+        const saved = Map.groupBy(savedList, (credential) => credential.integrationID)
+        const value = current.entries.map((entry) =>
+          project(entry, resolveConnections(entry, saved.get(entry.ref.id) ?? [])),
+        )
+        cachedList = { entries: current.entries, credentials: savedList, status, env, value }
+        return value
       }),
       connection: {
         active: Effect.fn("Integration.connection.active")(function* (id) {
@@ -791,6 +823,8 @@ const layer = Layer.effect(
           if (Equal.equals(statuses.get(key), input.status)) return
           if (input.status) statuses.set(key, input.status)
           if (!input.status) statuses.delete(key)
+          statusRevision++
+          cachedList = undefined
           yield* bus.publish(Integration.Event.Updated, {})
         }),
       },
