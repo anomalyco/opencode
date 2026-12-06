@@ -100,4 +100,5 @@ export const api: ElectronAPI = {
   setKeepServiceRunning: (enabled) => invoke("AppSetKeepServiceRunning", { enabled }),
   recordFatalRendererError: (error) => invoke("AppRecordFatalRendererError", { error }),
   setNativeTranslations: (bundle) => invoke("AppSetNativeTranslations", { value: bundle }),
+  listFonts: () => invoke("AppListFonts"),
 }

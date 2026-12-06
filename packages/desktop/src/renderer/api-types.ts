@@ -93,4 +93,6 @@ export type ElectronAPI = {
   setKeepServiceRunning(enabled: boolean): Promise<void>
   recordFatalRendererError(error: FatalRendererError): Promise<void>
   setNativeTranslations(bundle: DesktopNativeBundle): Promise<void>
+  /** The sorted, de-duplicated family names of the fonts installed on this system. */
+  listFonts(): Promise<readonly string[]>
 }

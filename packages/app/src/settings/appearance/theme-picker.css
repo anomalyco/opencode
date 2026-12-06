@@ -47,14 +47,11 @@
   white-space: nowrap;
 }
 
-[data-slot="theme-picker-chevron"] {
-  color: var(--v2-icon-icon-muted);
-  flex-shrink: 0;
+[data-slot="theme-picker-trigger"] [data-slot="picker-chevron"] {
   margin-inline-start: -2px;
-  transition: transform 120ms ease;
 }
 
-[data-slot="theme-picker-trigger"][data-expanded] [data-slot="theme-picker-chevron"] {
+[data-slot="theme-picker-trigger"][data-expanded] [data-slot="picker-chevron"] {
   transform: rotate(180deg);
 }
 
@@ -97,103 +94,9 @@
   height: 100%;
 }
 
-/* Floating Typeahead Popover (matches packages/ui/src/forms/typeahead/typeahead.tsx) */
-[data-popper-positioner]:has([data-component="theme-picker-popover"]) {
-  z-index: 60;
-}
-
+/* The font picker matches its trigger width; the theme picker is a fixed-width popover. */
 [data-component="theme-picker-popover"] {
-  display: flex;
   width: min(304px, calc(100vw - 32px));
-  flex-direction: column;
-  overflow: hidden;
-  border-radius: 8px;
-  background: var(--v2-background-bg-layer-01);
-  box-shadow: var(--v2-elevation-floating);
-  color: var(--v2-text-text-base);
-  font-size: 13px;
-  font-weight: 440;
-  line-height: var(--line-height-compact);
-  letter-spacing: -0.04px;
-  outline: none;
-}
-
-[data-slot="theme-picker-search"] {
-  display: flex;
-  height: 32px;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 8px;
-  padding-inline: 12px 8px;
-  color: var(--v2-icon-icon-muted);
-}
-
-[data-slot="theme-picker-input"] {
-  height: 32px;
-  min-width: 0;
-  flex: 1;
-  border: 0;
-  background: transparent;
-  color: var(--v2-text-text-base);
-  font: inherit;
-  outline: none;
-}
-
-[data-slot="theme-picker-input"]::placeholder {
-  color: var(--v2-text-text-faint);
-}
-
-[data-slot="theme-picker-clear"] {
-  display: inline-flex;
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--v2-icon-icon-faint);
-  cursor: pointer;
-}
-
-[data-slot="theme-picker-clear"]:hover,
-[data-slot="theme-picker-clear"]:focus-visible {
-  color: var(--v2-icon-icon-base);
-}
-
-[data-slot="theme-picker-divider"] {
-  height: 0.5px;
-  width: 100%;
-  flex-shrink: 0;
-  background: var(--v2-border-border-base);
-}
-
-[data-slot="theme-picker-scroll"] {
-  max-height: min(312px, 44vh);
-}
-
-[data-slot="theme-picker-scroll"][data-empty="true"] {
-  display: none;
-}
-
-[data-slot="theme-picker-option"] {
-  display: flex;
-  width: 100%;
-  height: 28px;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-inline: 8px;
-  border-radius: 4px;
-  color: var(--v2-text-text-base);
-  user-select: none;
-  cursor: default;
-}
-
-[data-slot="theme-picker-option"][data-active="true"] {
-  background: var(--v2-overlay-simple-overlay-hover);
 }
 
 [data-slot="theme-picker-option-lead"] {
@@ -201,44 +104,4 @@
   min-width: 0;
   align-items: center;
   gap: 10px;
-}
-
-[data-slot="theme-picker-option-name"] {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-[data-slot="theme-picker-option-check"] {
-  display: inline-flex;
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  color: var(--v2-icon-icon-muted);
-}
-
-[data-slot="theme-picker-empty"] {
-  display: flex;
-  height: 36px;
-  margin-inline: 4px;
-  align-items: center;
-  padding: 4px 8px;
-  color: var(--v2-text-text-faint);
-}
-
-:root[data-motion="reduce"] {
-  [data-slot="theme-picker-trigger"],
-  [data-slot="theme-picker-chevron"] {
-    transition: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  [data-slot="theme-picker-trigger"],
-  [data-slot="theme-picker-chevron"] {
-    transition: none;
-  }
 }
