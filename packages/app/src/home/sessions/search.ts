@@ -87,7 +87,7 @@ export function createHomeSessionSearchController(
 
     const records = sessions.data
       .searchRecords()
-      .filter((record) => `${sessionLabel(record.session)} ${record.projectName}`.toLowerCase().includes(value))
+      .filter((record) => `${sessionLabel(record.session, language)} ${record.projectName}`.toLowerCase().includes(value))
 
     const exact = selectSearchExact(searchState())
 
