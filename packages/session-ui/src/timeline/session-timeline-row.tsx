@@ -57,6 +57,7 @@ import {
   type ScriptOutputPlacement,
 } from "../tools/tool-renderer"
 import { GenericTool } from "../components/basic-tool"
+import { SyntheticMessageNotice } from "../components/synthetic-message-notice"
 import { SessionRetry } from "../components/session-retry"
 import { SessionError } from "../components/session-error"
 import type { TimelineDetail } from "./detail"
@@ -793,7 +794,13 @@ export function createSessionTimelineRowRenderer(input: {
       }
     }
 
-    return { label: message.description ?? message.text }
+    return {
+      label: message.description ?? message.text,
+      body:
+        source !== "goal" && message.description && message.text && message.description !== message.text
+          ? message.text
+          : undefined,
+    }
   }
 
   const Frame = (props: { row: FramedTimelineRow; grow?: boolean; children: JSX.Element }) => (
@@ -966,8 +973,7 @@ export function createSessionTimelineRowRenderer(input: {
               fallback={
                 <Show when={content()}>
                   {(content) => (
-                    <Show
-                      when={content().items?.length}
+                    <Switch
                       fallback={
                         <Dynamic
                           component={href() ? "a" : "div"}
@@ -1008,27 +1014,44 @@ export function createSessionTimelineRowRenderer(input: {
                         </Dynamic>
                       }
                     >
-                      <div data-slot="session-timeline-notice" class={`w-full py-1 ${inset()}`}>
-                        <div class="flex min-h-5 min-w-0 items-center gap-2 overflow-hidden">
-                          <bdi
-                            dir="auto"
-                            class="shrink-0 text-[13px] font-[530] leading-text-compact tracking-[-0.04px] text-v2-text-text-faint"
+                      <Match when={content().body}>
+                        {(body) => (
+                          <div
+                            data-slot="session-timeline-notice"
+                            class={`w-full ${props.grouped ? "" : "pt-3"} ${inset()}`}
                           >
-                            {content().label}
-                          </bdi>
-                          <For each={content().items}>
-                            {(item) => (
-                              <bdi
-                                dir="auto"
-                                class="min-w-0 truncate text-[13px] font-[440] leading-text-compact tracking-[-0.04px] text-v2-text-text-faint"
-                              >
-                                {item}
-                              </bdi>
-                            )}
-                          </For>
+                            <SyntheticMessageNotice
+                              label={content().label}
+                              body={body()}
+                              open={input.disclosure.value(props.messageID) ?? false}
+                              onOpenChange={(open) => input.disclosure.set(props.messageID, open)}
+                            />
+                          </div>
+                        )}
+                      </Match>
+                      <Match when={content().items?.length}>
+                        <div data-slot="session-timeline-notice" class={`w-full py-1 ${inset()}`}>
+                          <div class="flex min-h-5 min-w-0 items-center gap-2 overflow-hidden">
+                            <bdi
+                              dir="auto"
+                              class="shrink-0 text-[13px] font-[530] leading-text-compact tracking-[-0.04px] text-v2-text-text-faint"
+                            >
+                              {content().label}
+                            </bdi>
+                            <For each={content().items}>
+                              {(item) => (
+                                <bdi
+                                  dir="auto"
+                                  class="min-w-0 truncate text-[13px] font-[440] leading-text-compact tracking-[-0.04px] text-v2-text-text-faint"
+                                >
+                                  {item}
+                                </bdi>
+                              )}
+                            </For>
+                          </div>
                         </div>
-                      </div>
-                    </Show>
+                      </Match>
+                    </Switch>
                   )}
                 </Show>
               }

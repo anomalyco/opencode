@@ -43,6 +43,7 @@ import {
 } from "../tools/tool-renderer"
 import { SessionRetry } from "../components/session-retry"
 import { SessionError } from "../components/session-error"
+import { SyntheticMessageNotice } from "../components/synthetic-message-notice"
 import type { TimelineDetail } from "../timeline/detail"
 import { changesAfter, scriptOutputLayout } from "../timeline/script-output"
 import { TimelineRow, type PartRef } from "../timeline/timeline-row"
@@ -812,7 +813,10 @@ export function createNextTimelineRowRenderer(input: {
       }
     }
 
-    return { label: message.description ?? message.text }
+    return {
+      label: message.description ?? message.text,
+      body: message.description && message.text && message.description !== message.text ? message.text : undefined,
+    }
   }
 
   const gaps = createMemo(() => timelineGaps(input.projection.rows(), input.projection.messageByID()))
@@ -1056,8 +1060,7 @@ export function createNextTimelineRowRenderer(input: {
               fallback={
                 <Show when={content()}>
                   {(content) => (
-                    <Show
-                      when={content().items?.length}
+                    <Switch
                       fallback={
                         <Dynamic
                           component={href() ? "a" : "div"}
@@ -1094,27 +1097,41 @@ export function createNextTimelineRowRenderer(input: {
                         </Dynamic>
                       }
                     >
-                      <div data-slot="session-timeline-notice" class={`w-full ${inset()}`}>
-                        <div class="flex min-h-4 min-w-0 items-center gap-2 overflow-hidden">
-                          <bdi
-                            dir="auto"
-                            class="shrink-0 text-[13px] font-[530] leading-text-compact tracking-[-0.04px] text-v2-text-text-faint"
-                          >
-                            {content().label}
-                          </bdi>
-                          <For each={content().items}>
-                            {(item) => (
-                              <bdi
-                                dir="auto"
-                                class="min-w-0 truncate text-[13px] font-[440] leading-text-compact tracking-[-0.04px] text-v2-text-text-faint"
-                              >
-                                {item}
-                              </bdi>
-                            )}
-                          </For>
+                      <Match when={content().body}>
+                        {(body) => (
+                          <div data-slot="session-timeline-notice" class={`w-full ${inset()}`}>
+                            <SyntheticMessageNotice
+                              label={content().label}
+                              body={body()}
+                              open={input.disclosure.value(props.messageID) ?? false}
+                              onOpenChange={(open) => input.disclosure.set(props.messageID, open)}
+                            />
+                          </div>
+                        )}
+                      </Match>
+                      <Match when={content().items?.length}>
+                        <div data-slot="session-timeline-notice" class={`w-full ${inset()}`}>
+                          <div class="flex min-h-4 min-w-0 items-center gap-2 overflow-hidden">
+                            <bdi
+                              dir="auto"
+                              class="shrink-0 text-[13px] font-[530] leading-text-compact tracking-[-0.04px] text-v2-text-text-faint"
+                            >
+                              {content().label}
+                            </bdi>
+                            <For each={content().items}>
+                              {(item) => (
+                                <bdi
+                                  dir="auto"
+                                  class="min-w-0 truncate text-[13px] font-[440] leading-text-compact tracking-[-0.04px] text-v2-text-text-faint"
+                                >
+                                  {item}
+                                </bdi>
+                              )}
+                            </For>
+                          </div>
                         </div>
-                      </div>
-                    </Show>
+                      </Match>
+                    </Switch>
                   )}
                 </Show>
               }
