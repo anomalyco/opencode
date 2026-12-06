@@ -59,7 +59,7 @@ export const ModelsInput = Schema.Struct({
       '"chat": a language model (LLM). Powers sessions, agents and subagents, and can call tools.',
       '"image": generates or edits images from a prompt. It can\'t chat or call tools.',
       '"video": generates videos from a prompt. It can\'t chat or call tools.',
-      '"decision": answers questions about content with probabilities, for the decide tool. It can\'t chat or call tools.',
+      '"decision": a classifier that answers questions with probabilities, for the classify tool. It can\'t chat or call tools.',
     ].join("\n"),
   }),
   all: Schema.optionalKey(Schema.Boolean).annotate({

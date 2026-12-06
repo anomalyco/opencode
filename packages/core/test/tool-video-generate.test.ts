@@ -20,7 +20,7 @@ import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { Tool } from "@opencode/core/tool"
 import { OpenCodeTools } from "@opencode/core/tool/plugin/opencode"
-import { DecideTool } from "@opencode/core/tool/plugin/decide"
+import { ClassifyTool } from "@opencode/core/tool/plugin/classify"
 import { VideoGenerateTool } from "@opencode/core/tool/plugin/video-generate"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
@@ -372,22 +372,22 @@ describe("generate_video", () => {
   )
 })
 
-describe("decide", () => {
+describe("classify", () => {
   it.live("registers once a decision model is available and returns answers by name", () =>
     Effect.gen(function* () {
       const { session } = yield* setup()
-      yield* DecideTool.Plugin.effect(yield* PluginHost.make(yield* Plugin.Service, "test"))
-      const decide = Tool.Service.use((registry) => registry.list()).pipe(
-        Effect.map((tools) => tools.some((tool) => tool.name === DecideTool.name && tool.options?.codemode === true)),
+      yield* ClassifyTool.Plugin.effect(yield* PluginHost.make(yield* Plugin.Service, "test"))
+      const classify = Tool.Service.use((registry) => registry.list()).pipe(
+        Effect.map((tools) => tools.some((tool) => tool.name === ClassifyTool.name && tool.options?.codemode === true)),
       )
-      expect(yield* decide).toBe(false)
+      expect(yield* classify).toBe(false)
       const catalog = yield* Provider.Service
       yield* catalog.transform((editor) =>
         editor.models.update(Provider.ID.make("test"), Model.ID.make("judge"), (model) => {
           model.type = "decision"
         }),
       )
-      yield* decide.pipe(
+      yield* classify.pipe(
         Effect.repeat({ until: (value) => value, schedule: Schedule.spaced("5 millis") }),
         Effect.timeout("10 seconds"),
       )
@@ -397,8 +397,8 @@ describe("decide", () => {
         ...toolIdentity,
         call: {
           type: "tool-call",
-          id: "call-decide",
-          name: DecideTool.name,
+          id: "call-classify",
+          name: ClassifyTool.name,
           input: {
             input: "Sorry about that, refunding you now.",
             questions: [{ type: "predicate", name: "apology", instructions: "The reply apologizes." }],

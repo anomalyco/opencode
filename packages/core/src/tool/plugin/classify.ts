@@ -1,4 +1,4 @@
-export * as DecideTool from "./decide.js"
+export * as ClassifyTool from "./classify.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
@@ -17,11 +17,11 @@ import { Effect, Schema, Stream, Struct } from "effect"
 import { toolFailure, withoutDescriptions } from "../runtime.js"
 import { SessionSchema } from "../../session/schema.js"
 
-export const name = "decide"
+export const name = "classify"
 
 export const description = [
-  "Asks a small, fast decision model questions about some content and returns probabilities, not text. It can't reason or write.",
-  "Use it instead of judging items yourself when you'd label, filter or rate many of them, or need a calibrated yes/no.",
+  "A fast classifier: labels content, answers yes/no and rates on a scale, with probabilities instead of text. It can't reason or write.",
+  "Use it instead of judging items yourself to label, filter or rate many of them, or for a calibrated yes/no.",
   '"predicate": how likely a statement is true. "choice": one value from a fixed set. "score": ordered levels, lowest first.',
   'Split vague judgments into small checkable ones and combine them in code: instead of "Is this review negative?", ask "The reviewer asks for a refund.", "The reviewer mentions a defect." and score their tone.',
   "Ask every question about one input in one call; run inputs in parallel.",
@@ -31,7 +31,7 @@ export const Input = Schema.Struct({
   input: Schema.Union([
     Schema.String,
     Schema.Array(Schema.Union([DecisionTextPart, DecisionJsonPart])).check(Schema.isMinLength(1)),
-  ]).annotate({ description: "The content the questions are about." }),
+  ]).annotate({ description: "The content to classify." }),
   questions: Schema.Array(withoutDescriptions(DecisionQuestion))
     .check(Schema.isMinLength(1))
     .annotate({ description: "Unique names; answers are keyed by name." }),
@@ -54,11 +54,11 @@ export const Output = Schema.Record(
 )
 
 export const Plugin = {
-  id: "opencode.tool.decide",
-  effect: Effect.fn("DecideTool.Plugin")(function* (ctx: Context) {
+  id: "opencode.tool.classify",
+  effect: Effect.fn("ClassifyTool.Plugin")(function* (ctx: Context) {
     const available = ctx.model.list({ types: ["decision"] }).pipe(Effect.map((response) => response.data))
 
-    const resolveModel = Effect.fn("DecideTool.resolveModel")(function* (
+    const resolveModel = Effect.fn("ClassifyTool.resolveModel")(function* (
       input: string | undefined,
       sessionID: SessionSchema.ID,
     ) {
@@ -129,7 +129,7 @@ export const Plugin = {
                   ...(result.tokens ? { tokens: result.tokens } : {}),
                 },
               }
-            }).pipe(Effect.mapError(toolFailure("Unable to decide"))),
+            }).pipe(Effect.mapError(toolFailure("Unable to classify"))),
         })
       })
       .pipe(Effect.orDie)
