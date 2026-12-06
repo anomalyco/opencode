@@ -103,6 +103,8 @@ import type {
   ExperimentalSessionInstructionsEntryRemoveOutput,
   ExperimentalSessionLogInput,
   ExperimentalSessionLogOutput,
+  ExperimentalSessionRetryInput,
+  ExperimentalSessionRetryOutput,
   MessageListInput,
   MessageListOutput,
   ModelListInput,
@@ -1232,6 +1234,18 @@ export function make(options: ClientOptions) {
               query: { after: input["after"], follow: input["follow"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        retry: (input: ExperimentalSessionRetryInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionRetryOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/retry`,
+              body: { assistantMessageID: input["assistantMessageID"], attempt: input["attempt"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
               empty: false,
             },
             requestOptions,

@@ -1172,7 +1172,41 @@ export function Session(props: {
     },
   ]
 
+  const retrying = createMemo(() =>
+    messages().findLast(
+      (message): message is SessionMessageAssistant => message.type === "assistant" && message.retry !== undefined,
+    ),
+  )
+  const [retryPending, setRetryPending] = createSignal(false)
+  const retryEnabled = () => data.location.flag("retry_now", location())
+
   const baseCommands = createMemo(() => [
+    ...(retryEnabled()
+      ? [
+          {
+            title: "Retry now",
+            id: "session.retry",
+            group: "Session",
+            slash: { name: "retry-now" },
+            enabled: !!retrying() && !retryPending(),
+            run: () => {
+              const message = retrying()
+              if (!retryEnabled() || !message?.retry || retryPending()) return
+              dialog.clear()
+              setRetryPending(true)
+              void client.api.experimental.session
+                .retry({ sessionID, assistantMessageID: message.id, attempt: message.retry.attempt })
+                .then((result) => {
+                  if (!result.retried) toast.show({ message: "This retry is no longer waiting", variant: "info" })
+                })
+                .catch((error) =>
+                  toast.show({ title: "Failed to retry now", message: errorMessage(error), variant: "error" }),
+                )
+                .finally(() => setRetryPending(false))
+            },
+          },
+        ]
+      : []),
     {
       title: "Rename session",
       id: "session.rename",
@@ -2733,6 +2767,10 @@ function FreeLimitNotice(props: { message: Pick<SessionMessageAssistant, "error"
 
 function AssistantRetry(props: { retry: SessionMessageAssistant["retry"] }) {
   const theme = useTheme()
+  const keymap = Keymap.use()
+  const renderer = useRenderer()
+  const data = useData()
+  const location = useLocation()
   const [seconds, setSeconds] = createSignal(0)
   createEffect(() => {
     const at = props.retry?.at
@@ -2752,6 +2790,17 @@ function AssistantRetry(props: { retry: SessionMessageAssistant["retry"] }) {
             ⚠ {seconds() > 0 ? `Retrying in ${seconds()}s` : "Retry due"} · attempt {retry().attempt} ·{" "}
             {retry().error.message}
           </text>
+          <Show when={data.location.flag("retry_now", location.ref)}>
+            <text
+              fg={theme.text.action.primary.base}
+              onMouseUp={() => {
+                if (renderer.getSelection()?.getSelectedText()) return
+                keymap.dispatch("session.retry")
+              }}
+            >
+              Retry now (/retry-now)
+            </text>
+          </Show>
         </box>
       )}
     </Show>

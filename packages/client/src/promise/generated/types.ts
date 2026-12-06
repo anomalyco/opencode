@@ -180,6 +180,8 @@ export type SessionMessageToolStateRunning1 = {
   data?: JsonValue
 }
 
+export type SessionRetryResponse = { retried: boolean }
+
 export type ModelType =
   | "chat"
   | "decision"
@@ -2866,6 +2868,7 @@ export type ConfigEntry =
           console_watches?: boolean
           model_speeds?: boolean
           full_codemode?: boolean
+          retry_now?: boolean
           codemode_repl?: boolean
           codemode_agents?: boolean
           machines?: boolean
@@ -4299,6 +4302,14 @@ export type ExperimentalSessionLogInput = {
 }
 
 export type ExperimentalSessionLogOutput = SessionLogItem
+
+export type ExperimentalSessionRetryInput = {
+  readonly sessionID: string
+  readonly assistantMessageID: string
+  readonly attempt: number
+}
+
+export type ExperimentalSessionRetryOutput = SessionRetryResponse
 
 export type MessageListInput = {
   readonly sessionID: string
