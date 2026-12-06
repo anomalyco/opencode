@@ -227,7 +227,7 @@ describe("PatchTool", () => {
                   },
                 },
               ])
-              expect(readsBeforeEditApproval).toBe(2)
+              expect(readsBeforeEditApproval).toBe(3)
               expect(yield* Effect.promise(() => fs.readFile(path.join(tmp.path, "nested/new.txt"), "utf8"))).toBe(
                 "created\n",
               )
@@ -464,7 +464,10 @@ describe("PatchTool", () => {
         expect(yield* Effect.promise(() => fs.readFile(latin1))).toEqual(bytes)
         // Deleting does not rewrite the bytes, so it stays allowed.
         expect(
-          yield* executeTool(registry, call("*** Begin Patch\n*** Delete File: Old.java\n*** End Patch", "call-delete")),
+          yield* executeTool(
+            registry,
+            call("*** Begin Patch\n*** Delete File: Old.java\n*** End Patch", "call-delete"),
+          ),
         ).toMatchObject({ status: "completed" })
         expect(yield* exists(doomed)).toBe(false)
       }),
@@ -478,7 +481,9 @@ describe("PatchTool", () => {
         expect(
           yield* executeTool(
             registry,
-            call("*** Begin Patch\n*** Update File: same.txt\n*** Move to: Same.txt\n@@\n-before\n+after\n*** End Patch"),
+            call(
+              "*** Begin Patch\n*** Update File: same.txt\n*** Move to: Same.txt\n@@\n-before\n+after\n*** End Patch",
+            ),
           ),
         ).toMatchObject({ status: "completed" })
         expect(yield* Effect.promise(() => fs.readdir(directory))).toEqual(["Same.txt"])
@@ -497,7 +502,9 @@ describe("PatchTool", () => {
         expect(
           yield* executeTool(
             registry,
-            call("*** Begin Patch\n*** Update File: Foo/a.txt\n*** Move to: foo/a.txt\n@@\n-before\n+after\n*** End Patch"),
+            call(
+              "*** Begin Patch\n*** Update File: Foo/a.txt\n*** Move to: foo/a.txt\n@@\n-before\n+after\n*** End Patch",
+            ),
           ),
         ).toMatchObject({ status: "completed" })
         expect(yield* Effect.promise(() => fs.readFile(path.join(directory, "foo", "a.txt"), "utf8"))).toBe("after\n")
@@ -1203,12 +1210,24 @@ describe("PatchTool", () => {
         Effect.andThen(
           withTool(tmp.path, (registry) =>
             Effect.gen(function* () {
+              const replaced = {
+                file: "existing.txt",
+                status: "modified",
+                additions: 1,
+                deletions: 1,
+                patch: expect.stringContaining("-sentinel\n+replacement"),
+              }
               expect(
                 yield* executeTool(
                   registry,
                   call("*** Begin Patch\n*** Add File: existing.txt\n+replacement\n*** End Patch"),
                 ),
-              ).toMatchObject({ status: "completed" })
+              ).toMatchObject({
+                status: "completed",
+                content: [{ type: "text", text: "Success. Updated the following files:\nM existing.txt" }],
+                metadata: { files: [replaced] },
+              })
+              expect(assertions).toMatchObject([{ action: "edit", metadata: { files: [replaced] } }])
               expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("replacement\n")
             }),
           ),

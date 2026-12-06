@@ -31,6 +31,7 @@ type Prepared =
   | (Extract<Patch.Hunk, { readonly type: "add" }> & {
       readonly target: FileAccess.Target
       readonly content: string
+      readonly existed: boolean
       readonly before: string
       readonly after: string
     })
@@ -114,11 +115,22 @@ export const Plugin = {
                   const target = yield* resolveTarget(hunk.path)
                   const file = FileAccess.key(target)
                   if (hunk.type === "add") {
+                    // Adding over an existing file overwrites it, so the approval diff shows what it replaces.
+                    const previous = updates.get(file)?.content
+                    const existing =
+                      previous === undefined
+                        ? (yield* FileMutation.readOptionalText(target.environment.files, target.absolute).pipe(
+                            Effect.orElseSucceed(() => undefined),
+                          ))?.text
+                        : previous === null
+                          ? undefined
+                          : Bom.split(previous).text
                     prepared.push({
                       ...hunk,
                       target,
                       content: hunk.contents,
-                      before: "",
+                      existed: existing !== undefined,
+                      before: existing ?? "",
                       after: Bom.split(hunk.contents).text,
                     })
                     updates.set(file, { target, content: hunk.contents })
@@ -315,7 +327,7 @@ function patchFile(change: Prepared, after = change.after): typeof FileDiff.Info
     change.target.absolute,
     change.before,
     after,
-    change.type === "add" ? "added" : change.type === "delete" ? "deleted" : "modified",
+    change.type === "add" && !change.existed ? "added" : change.type === "delete" ? "deleted" : "modified",
   )
   return {
     ...diff,
