@@ -271,27 +271,54 @@ const signIns: ReadonlyArray<{
       }),
   },
   {
-    // A denial replayed from an earlier attempt fails this sign-in but isn't shown as the user cancelling.
-    name: "shows a cancelled page only for a denial carrying this sign-in's state",
+    name: "completes with the browser's code after a replayed denial and a callback for another sign-in (#64846)",
     run: (server) =>
       Effect.gen(function* () {
-        const deny = (state?: string) =>
+        const { authorization, redirect } = yield* signIn(server.url, { client_id: "client" })
+        const replayed = redirect()
+        replayed.searchParams.delete("code")
+        replayed.searchParams.set("error", "access_denied")
+        replayed.searchParams.set("error_description", "The consent verifier has already been used.")
+        expect((yield* Effect.promise(() => fetch(replayed))).status).toBe(400)
+        expect((yield* Effect.promise(() => fetch(redirect("other", "another-sign-in")))).status).toBe(400)
+        expect((yield* Effect.promise(() => fetch(redirect()))).status).toBe(200)
+        expect((yield* authorization.callback).access).toBe("a2")
+        expect(server.state.tokens.map((body) => body.get("code"))).toEqual(["accepted"])
+      }),
+  },
+  {
+    // A denial replayed from an earlier attempt isn't shown as the user cancelling.
+    name: "shows a cancelled page only for a denial carrying this sign-in's state, failing after the grace period",
+    run: (server) =>
+      Effect.gen(function* () {
+        const deny = (state?: string | null) =>
           Effect.gen(function* () {
             const { authorization, redirect } = yield* signIn(server.url, { client_id: "client" })
             const back = redirect()
             back.searchParams.delete("code")
             back.searchParams.set("error", "access_denied")
-            if (state !== undefined) back.searchParams.set("state", state)
+            if (state === null) back.searchParams.delete("state")
+            else if (state !== undefined) back.searchParams.set("state", state)
             const response = yield* Effect.promise(() => fetch(back))
             expect(response.status).toBe(400)
-            expect((yield* Effect.flip(authorization.callback)).message).toBe("access_denied")
-            return yield* Effect.promise(() => response.text())
+            return { authorization, page: yield* Effect.promise(() => response.text()) }
           })
-        expect(yield* deny()).toContain("Authorization cancelled")
+        const graceEnds = Effect.gen(function* () {
+          yield* TestClock.withLive(Effect.sleep("10 millis"))
+          yield* TestClock.adjust("10 seconds")
+        })
+        const cancelled = yield* deny()
+        expect(cancelled.page).toContain("Authorization cancelled")
+        yield* graceEnds
+        expect((yield* Effect.flip(cancelled.authorization.callback)).message).toBe("access_denied")
+        const stateless = yield* deny(null)
+        expect(stateless.page).toContain("Authorization failed")
+        yield* graceEnds
+        expect((yield* Effect.flip(stateless.authorization.callback)).message).toBe("access_denied")
         const stale = yield* deny("another-sign-in")
-        expect(stale).toContain("Authorization failed")
-        expect(stale).not.toContain("Authorization cancelled")
-      }),
+        expect(stale.page).toContain("Authorization failed")
+        expect(stale.page).not.toContain("Authorization cancelled")
+      }).pipe(Effect.provide(TestClock.layer())),
   },
   {
     name: "shows a rejected token exchange on the callback page",
