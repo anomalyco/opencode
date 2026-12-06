@@ -53,7 +53,12 @@ pub fn sync(app: &App) {
     if !app.plugins.boot.is_started() {
         return;
     }
-    let all: Vec<CodeAction> = app.plugins.listed().flat_map(|(_, p)| p.half.contribs.borrow().code_block_actions.iter().map(|c| CodeAction { key: c.key, label: c.spec.title.clone(), icon: resolve(&p.manifest.id, &c.spec.icon), languages: c.spec.languages.clone() }).collect::<Vec<_>>()).collect();
+    let mut all = Vec::new();
+    for (_, p) in app.plugins.listed() {
+        for c in &p.half.contribs.borrow().code_block_actions {
+            all.push(CodeAction { key: c.key, label: c.spec.title.clone(), icon: resolve(&p.manifest.id, &c.spec.icon), languages: c.spec.languages.clone() });
+        }
+    }
     CODE_ACTIONS.with(|a| *a.borrow_mut() = all);
     let mut plugin_themes = Vec::new();
     for (_, p) in app.plugins.listed() {

@@ -11,6 +11,8 @@ use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{Receiver, channel};
 #[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -44,6 +46,9 @@ pub struct Watcher {
     _watcher: notify::RecommendedWatcher,
     #[cfg(not(target_arch = "wasm32"))]
     ready: Ready,
+    /// Lock-free hint set under `ready` on push and cleared under `ready` when drained empty.
+    #[cfg(not(target_arch = "wasm32"))]
+    has_ready: Arc<AtomicBool>,
     #[cfg(target_arch = "wasm32")]
     _private: (),
 }
@@ -62,6 +67,7 @@ impl Watcher {
                 return None;
             }
             let ready: Ready = Arc::default();
+            let has_ready = Arc::new(AtomicBool::new(false));
             let (saves, saved) = channel::<(usize, PathBuf)>();
             let watched = dirs.clone();
             let mut watcher =
@@ -81,10 +87,11 @@ impl Watcher {
                 })
                 .ok()?;
             let slot = ready.clone();
+            let flag = has_ready.clone();
             let folders = dirs.clone();
             std::thread::Builder::new()
                 .name("js-hot".to_owned())
-                .spawn(move || compile_saves(&folders, &saved, &slot, waker.as_ref()))
+                .spawn(move || compile_saves(&folders, &saved, &slot, &flag, waker.as_ref()))
                 .ok()?;
             for (_, dir) in &dirs {
                 watcher.watch(dir, RecursiveMode::Recursive).ok();
@@ -92,6 +99,7 @@ impl Watcher {
             Some(Watcher {
                 _watcher: watcher,
                 ready,
+                has_ready,
             })
         }
     }
@@ -104,10 +112,13 @@ impl Watcher {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.ready
-                .lock()
-                .map(|mut r| std::mem::take(&mut *r))
-                .unwrap_or_default()
+            if !self.has_ready.load(Ordering::Acquire) {
+                return Vec::new();
+            }
+            let mut r = self.ready.lock().unwrap_or_else(|e| e.into_inner());
+            let out = std::mem::take(&mut *r);
+            self.has_ready.store(false, Ordering::Release);
+            out
         }
     }
 }
@@ -120,6 +131,7 @@ fn compile_saves(
     folders: &[(usize, PathBuf)],
     saved: &Receiver<(usize, PathBuf)>,
     slot: &Ready,
+    has_ready: &AtomicBool,
     waker: Option<&rune::Waker>,
 ) {
     let mut files: HashMap<usize, BTreeMap<String, String>> = folders
@@ -141,8 +153,12 @@ fn compile_saves(
         })
         .collect();
     let push = |events: Vec<(usize, HotEvent)>| {
-        if let Ok(mut r) = slot.lock() {
+        {
+            let mut r = slot.lock().unwrap_or_else(|e| e.into_inner());
             r.extend(events);
+            if !r.is_empty() {
+                has_ready.store(true, Ordering::Release);
+            }
         }
         if let Some(w) = waker {
             w();

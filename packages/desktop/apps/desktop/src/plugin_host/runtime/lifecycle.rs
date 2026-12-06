@@ -71,7 +71,8 @@ pub(super) fn start_app_half(app: &mut App, id: &str) -> bool {
     let manifest = p.manifest.clone();
     let folder = plugin_folder(&p.origin, &manifest.id);
     let sources = p.origin.own_scripts(&folder, &entry);
-    app_half::ensure(app, p.tier, &manifest, catalogs, &p.origin, sources, None);
+    let compiled = p.precompiled.clone().or_else(|| dormant::peek_precompiled(app, id, &p.origin)).and_then(|c| c.with_entry(&entry).ok());
+    app_half::ensure(app, p.tier, &manifest, catalogs, &p.origin, sources, compiled);
     true
 }
 
@@ -98,13 +99,16 @@ fn start_loaded(app: &mut App, i: usize) {
     sources::intern_origin_icons(&id, &origin);
     let folder = plugin_folder(&origin, &id);
     let sources = origin.own_scripts(&folder, &manifest.entry);
-    // Reuse a batch-precompiled bundle (from `boot::adopt`) or the running app half's cached
-    // bundle so two-half plugins (and second windows) compile each module at most once.
+    // Reuse a precompiled bundle (from `boot::adopt` or `dormant` off-thread precompile) or the
+    // running app half's bundle. Embedded plugins are already `.psbc`-validated at build time, so
+    // synchronous fallback decodes lazily without eager unused-module work or worker-thread spawns.
     let compiled = match precompiled {
         Some(c) => Ok(c),
-        None => match app_half::compiled_for(&id, &origin) {
-            Some(prev) => sources.compile_from(&prev),
-            None => sources.compile(),
+        None => match (&origin, app_half::compiled_for(&id, &origin)) {
+            (Origin::Embedded { .. }, Some(prev)) => sources.compile_lazy_from(&prev),
+            (Origin::Embedded { .. }, None) => sources.compile_lazy(),
+            (_, Some(prev)) => sources.compile_from(&prev),
+            (_, None) => sources.compile(),
         },
     };
     if let Some(entry) = &manifest.app {
@@ -454,13 +458,13 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
         app.plugins.titlebar_focus = focused_pill.map(str::to_owned);
         changed = true;
     }
-    let dormant_woke = dormant::poll(app, tx);
-    changed |= dormant_woke;
-    changed |= poll_restarts(app, tx);
-    if app.plugins.boot.later().is_empty() {
-        dormant::save(app);
-    }
     let perf_spans = crate::shell::perf::active_span_handle(app);
+    let dormant_woke = dormant::has_work(app) && crate::shell::perf::spans::record_opt(
+        perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.dormant"),
+        || dormant::poll(app, tx),
+    );
+    changed |= dormant_woke | poll_restarts(app, tx);
+    if app.plugins.boot.later().is_empty() { dormant::save(app); }
     changed |= crate::shell::perf::spans::record_opt(
         perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_VM, Some("plugin:app_half"),
         || app_half::poll(app, now, tx),
@@ -634,12 +638,14 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
     if services::store::generation() != loop_entry_store_gen {
         tx.wake_after(std::time::Duration::ZERO);
     }
-    crate::shell::perf::spans::record_opt(
-        perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.requests"),
-        || requests::carry_out(app, tx),
-    );
-    let sync_changed = crate::shell::perf::spans::record_opt(
-        perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_MEDIA_REQ, None,
+    if !app.plugins.pending_requests.borrow().is_empty() {
+        crate::shell::perf::spans::record_opt(
+            perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.requests"),
+            || requests::carry_out_bounded(app, tx, proc_limit),
+        );
+    }
+    let sync_changed = crate::plugin_host::aux_windows::has_open(app) && crate::shell::perf::spans::record_opt(
+        perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.aux_windows"),
         || crate::plugin_host::aux_windows::sync_renders(app, tx),
     );
     let slept = !dormant_woke && dormant::poll_active_sleep(app, tx);

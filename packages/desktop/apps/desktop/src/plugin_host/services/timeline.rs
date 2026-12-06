@@ -678,6 +678,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
+    if matches!(app.kernel.slots.untracked(&TIMELINE_NAV).state, TimelineNavState::Idle) { return changed; }
     let current = app.kernel.slots.untracked(&TIMELINE_NAV).state.clone();
     match current {
         TimelineNavState::Idle => changed,

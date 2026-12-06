@@ -190,20 +190,30 @@ pub fn take_asked(app: &mut App) -> Vec<(Rc<str>, Request)> {
 /// Drops queued requests for `plugin` when its VM stops or reloads, resolving any pending
 /// `PromptDialog` completers so coroutines do not hang or open modals after stop/reload.
 pub fn cancel_plugin_requests(app: &mut App, plugin: &str, only_prompts: bool) {
-    let mut queue = app.plugins.pending_requests.borrow_mut();
-    let drained = std::mem::take(&mut *queue);
-    for (owner, req) in drained {
-        let drop_it = owner.as_ref() == plugin
-            && (!only_prompts || matches!(req, Request::PromptDialog(_)));
-        if drop_it {
-            match req {
-                Request::PromptDialog(dialog_req) => dialog_req.cancel(),
-                Request::SaveFileAs { done, .. } => done.complete(rune_psychoscript::Data::Bool(false)),
-                _ => {}
-            }
-        } else {
-            queue.push((owner, req));
+    let emptied = {
+        let mut queue = app.plugins.pending_requests.borrow_mut();
+        if queue.is_empty() {
+            return;
         }
+        let drained = std::mem::take(&mut *queue);
+        for (owner, req) in drained {
+            let drop_it = owner.as_ref() == plugin
+                && (!only_prompts || matches!(req, Request::PromptDialog(_)));
+            if drop_it {
+                match req {
+                    Request::PromptDialog(dialog_req) => dialog_req.cancel(),
+                    Request::SaveFileAs { done, .. } => done.complete(rune_psychoscript::Data::Bool(false)),
+                    _ => {}
+                }
+            } else {
+                queue.push((owner, req));
+            }
+        }
+        queue.is_empty()
+    };
+    if emptied && !super::requests::is_draining() {
+        crate::plugin_host::services::composer_state::clear_in_flight(app);
+        crate::plugin_host::services::comments::clear_in_flight(app);
     }
 }
 

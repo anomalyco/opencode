@@ -20,7 +20,7 @@ use crate::plugin_host::{Catalogs, Origin, Tier, console, cx, services};
 /// Identity of the immutable source snapshot an [`AppHalf`]'s cached [`Compiled`] bundle came from,
 /// so a window half only reuses bytecode matching the exact same embedded table or disk snapshot.
 #[derive(Clone)]
-enum OriginKey {
+pub(super) enum OriginKey {
     Embedded {
         files: &'static [(&'static str, &'static str)],
         psbc: &'static [(&'static str, &'static [u8])],
@@ -29,14 +29,14 @@ enum OriginKey {
 }
 
 impl OriginKey {
-    fn from_origin(origin: &Origin) -> Self {
+    pub(super) fn from_origin(origin: &Origin) -> Self {
         match origin {
             Origin::Embedded { files, psbc, .. } => Self::Embedded { files, psbc },
             Origin::Dir { files, .. } => Self::Dir(files.clone()),
         }
     }
 
-    fn matches(&self, origin: &Origin) -> bool {
+    pub(super) fn matches(&self, origin: &Origin) -> bool {
         match (self, origin) {
             (
                 Self::Embedded { files: a, psbc: ap },

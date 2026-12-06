@@ -19,6 +19,9 @@ mod native {
 
     /// Four: a long job (the SSH plugin's sign-in listener) leaves the others free.
     const WORKERS: usize = 4;
+    /// Match the main thread's 8 MiB stack (`apps/desktop/build.rs`) so off-thread plugin
+    /// compilation never overflows the Windows 1 MiB default (reserved virtually, committed lazily).
+    const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 
     /// Grace period a worker waits with an empty queue before calling the idle heap-collection
     /// callback so spaced-out tiny jobs (such as `tasks::log`) do not each trigger a process-wide
@@ -136,6 +139,7 @@ mod native {
                 let worker_shared = Arc::clone(&shared);
                 match std::thread::Builder::new()
                     .name(format!("plugin-worker-{i}"))
+                    .stack_size(WORKER_STACK_BYTES)
                     .spawn(move || work(&worker_shared))
                 {
                     Ok(_) => inner.live_workers += 1,

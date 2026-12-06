@@ -204,9 +204,8 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if app.kernel.slots.get(&EMBEDS).entries.is_empty()
-            && app.kernel.slots.get(&EMBEDS).pending_cdp.is_empty()
-        {
+        let embeds = app.kernel.slots.untracked(&EMBEDS);
+        if embeds.entries.is_empty() && embeds.pending_cdp.is_empty() {
             return false;
         }
         let mut changed = false;

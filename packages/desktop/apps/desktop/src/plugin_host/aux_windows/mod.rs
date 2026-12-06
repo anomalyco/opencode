@@ -654,20 +654,25 @@ pub(super) fn force_rerender(app: &mut App, plugin: &str, id: &str, mailbox_key:
     }
 }
 
+/// Fast untracked check for whether any plugin auxiliary window is currently open.
+pub fn has_open(app: &App) -> bool {
+    app.kernel.slots.try_untracked(&AUX_MANAGER).is_some_and(|m| m.entries.values().any(|e| e.phase.is_open()))
+}
+
 /// Re-renders every open auxiliary window whose plugin state, theme, or props moved.
 pub fn sync_renders(app: &mut App, _tx: &mut Tx) -> bool {
+    if !has_open(app) {
+        return false;
+    }
     let open_keys: Vec<(Rc<str>, String)> = app
         .kernel
         .slots
-        .get(&AUX_MANAGER)
+        .untracked(&AUX_MANAGER)
         .entries
         .iter()
         .filter(|(_, e)| e.phase.is_open())
         .map(|(k, _)| k.clone())
         .collect();
-    if open_keys.is_empty() {
-        return false;
-    }
     let mut changed = false;
     for (plugin, id) in open_keys {
         changed |= render_entry(app, &plugin, &id, false);

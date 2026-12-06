@@ -9,6 +9,7 @@ pub(crate) mod hot;
 pub(crate) mod lifecycle;
 pub(crate) mod memory;
 pub(crate) mod plugin;
+mod precompile;
 mod redraw;
 pub mod sources;
 pub mod trust;

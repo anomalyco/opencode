@@ -42,6 +42,12 @@ struct File {
     plugins: BTreeMap<String, Record>,
 }
 
+#[derive(Serialize)]
+struct FileRef<'a> {
+    version: u32,
+    plugins: &'a BTreeMap<String, Record>,
+}
+
 pub const VERSION: u32 = 2;
 
 /// Why a dormant plugin starts: its first use, the next turn after it was asked for, or idle time.
@@ -145,7 +151,7 @@ impl Records {
                 *self = Self::Dirty { records, old_file };
                 None
             }
-            (Self::Dirty { records, old_file }, RecordsEvent::Save) => match serde_json::to_string(&File { version: VERSION, plugins: records.clone() }) {
+            (Self::Dirty { records, old_file }, RecordsEvent::Save) => match serde_json::to_string(&FileRef { version: VERSION, plugins: &records }) {
                 Ok(json) => {
                     *self = Self::Clean { records, old_file: false };
                     Some(RecordsEffect::Write { json, forget_old_file: old_file })

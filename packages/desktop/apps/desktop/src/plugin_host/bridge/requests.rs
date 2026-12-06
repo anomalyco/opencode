@@ -1,55 +1,104 @@
-//! Carrying out what plugins asked for ([`cx::ask`]) with `&mut App` and the transaction, right
+//! Carrying out what plugins asked for ([`super::cx::ask`]) with `&mut App` and the transaction, right
 //! after the entry that asked.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use opencode_kernel::AppFeedback;
 use rune::Tx;
 use opencode_plugin_runtime::js::{Data, map};
 
-use super::cx::{self, Request};
+use super::cx::Request;
 use crate::App;
 use crate::plugin_host::services::ui::resolve_tab_key;
 use crate::plugin_host::{FlyoutEvent, OpenDialog, Overlay, bump, services};
 
+/// Upper bound on nested re-entrant drain passes for unbounded (`limit == None`) calls so a
+/// request ping-pong loop cannot stall the UI thread indefinitely; leftovers wake next frame.
+const MAX_UNBOUNDED_ROUNDS: usize = 16;
+
+thread_local! {
+    /// Active outer `carry_out_bounded` guard: nested calls (e.g. from `EditorChanged` or
+    /// `RunCommand`) return immediately so queued tail items never jump ahead of the active batch
+    /// and optimistic `in_flight` sets are never cleared early.
+    static DRAINING: Cell<bool> = const { Cell::new(false) };
+}
+
+struct DrainGuard;
+impl Drop for DrainGuard {
+    fn drop(&mut self) {
+        DRAINING.set(false);
+    }
+}
+
+/// Whether an outer `carry_out_bounded` batch is currently executing on this thread.
+pub(super) fn is_draining() -> bool {
+    DRAINING.get()
+}
+
 pub fn carry_out(app: &mut App, tx: &mut Tx) {
-    let asked = cx::take_asked(app);
-    if asked.is_empty() {
+    carry_out_bounded(app, tx, None);
+}
+
+/// Drains queued plugin requests in strict FIFO order, optionally capped at `limit` per poll pass.
+/// Nested re-entrant calls return immediately; unbounded outer calls drain nested follow-ups up to
+/// [`MAX_UNBOUNDED_ROUNDS`]. Whenever any request remains queued on exit, arms
+/// `tx.wake_after(Duration::ZERO)` and retains optimistic `in_flight` sets until empty.
+pub fn carry_out_bounded(app: &mut App, tx: &mut Tx, limit: Option<usize>) {
+    if DRAINING.get() || app.plugins.pending_requests.borrow().is_empty() {
         return;
     }
-    let dismiss_msg_popup = asked.iter().any(|(_, request)| {
-        matches!(
-            request,
-            Request::ClosePopover
-                | Request::CopyText(_)
-                | Request::OpenDraft { .. }
-                | Request::NewDraft { .. }
-                | Request::OpenProject { .. }
-                | Request::Toast { .. }
-                | Request::OpenDialog { .. }
-                | Request::OpenPopover { .. }
-                | Request::PromptDialog(_)
-                | Request::OpenIn { .. }
-                | Request::RunCommand { .. }
-                | Request::OpenPanel { .. }
-                | Request::TogglePanel { .. }
-                | Request::HidePanel { .. }
-                | Request::OpenExternal(_)
-                | Request::Reveal(_)
-                | Request::OpenLink { .. }
-                | Request::OpenSettings(_)
-        )
-    });
-    if dismiss_msg_popup
-        && app.popup.tag_str().is_some_and(|t| t.starts_with("session.message\0"))
-    {
-        crate::popup::dismiss(app, tx);
+    DRAINING.set(true);
+    let _guard = DrainGuard;
+    let max_rounds = if limit.is_some() { 1 } else { MAX_UNBOUNDED_ROUNDS };
+    for _ in 0..max_rounds {
+        let asked = {
+            let mut q = app.plugins.pending_requests.borrow_mut();
+            if q.is_empty() {
+                break;
+            }
+            match limit {
+                Some(max) if max > 0 && q.len() > max => q.drain(..max).collect(),
+                _ => std::mem::take(&mut *q),
+            }
+        };
+        let dismiss_msg_popup = asked.iter().any(|(_, request)| {
+            matches!(
+                request,
+                Request::ClosePopover
+                    | Request::CopyText(_)
+                    | Request::OpenDraft { .. }
+                    | Request::NewDraft { .. }
+                    | Request::OpenProject { .. }
+                    | Request::Toast { .. }
+                    | Request::OpenDialog { .. }
+                    | Request::OpenPopover { .. }
+                    | Request::PromptDialog(_)
+                    | Request::OpenIn { .. }
+                    | Request::RunCommand { .. }
+                    | Request::OpenPanel { .. }
+                    | Request::TogglePanel { .. }
+                    | Request::HidePanel { .. }
+                    | Request::OpenExternal(_)
+                    | Request::Reveal(_)
+                    | Request::OpenLink { .. }
+                    | Request::OpenSettings(_)
+            )
+        });
+        if dismiss_msg_popup
+            && app.popup.tag_str().is_some_and(|t| t.starts_with("session.message\0"))
+        {
+            crate::popup::dismiss(app, tx);
+        }
+        for (plugin, request) in asked {
+            apply(app, &plugin, request, tx);
+        }
     }
-    for (plugin, request) in asked {
-        apply(app, &plugin, request, tx);
+    if app.plugins.pending_requests.borrow().is_empty() {
+        services::composer_state::clear_in_flight(app);
+        services::comments::clear_in_flight(app);
+    } else {
+        tx.wake_after(std::time::Duration::ZERO);
     }
-    services::composer_state::clear_in_flight(app);
-    services::comments::clear_in_flight(app);
     bump();
 }
 

@@ -365,6 +365,9 @@ pub fn build_message_signal(
 
 /// Drains all inbound `Embeds.Message` payloads queued for delivery to plugin VMs.
 pub fn take_messages(app: &mut App) -> Vec<(std::rc::Rc<str>, Option<u64>, String, Data)> {
+    if app.kernel.slots.untracked(&super::machine::EMBEDS).inbound_messages.is_empty() {
+        return Vec::new();
+    }
     std::mem::take(&mut app.kernel.slots.get_mut(&super::machine::EMBEDS).inbound_messages)
 }
 
@@ -426,6 +429,28 @@ pub fn capture_async(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Complete
     }
 }
 
+/// Ensures a `CaptureAsync` completer resolves to `Nil` if the worker or callback drops early.
+#[cfg(not(target_arch = "wasm32"))]
+struct CaptureCompleter(Option<Completer>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CaptureCompleter {
+    fn complete(mut self, value: Data) {
+        if let Some(done) = self.0.take() {
+            done.complete(value);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for CaptureCompleter {
+    fn drop(&mut self) {
+        if let Some(done) = self.0.take() {
+            done.complete(Data::Nil);
+        }
+    }
+}
+
 /// Finishes an in-flight `Embeds:CaptureAsync` CDP screenshot reply, validating liveness and
 /// decoded pixel bounds before storing in the plugin's `Images` store.
 #[cfg(not(target_arch = "wasm32"))]
@@ -445,11 +470,11 @@ pub fn finish_capture(
         done.complete(Data::Nil);
         return;
     }
-    let Ok(val) = reply else {
+    let Ok(mut val) = reply else {
         done.complete(Data::Nil);
         return;
     };
-    let Some(b64) = val.get("data").and_then(serde_json::Value::as_str) else {
+    let Some(serde_json::Value::String(b64)) = val.as_object_mut().and_then(|m| m.remove("data")) else {
         done.complete(Data::Nil);
         return;
     };
@@ -457,20 +482,30 @@ pub fn finish_capture(
         done.complete(Data::Nil);
         return;
     }
-    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()) else {
-        done.complete(Data::Nil);
-        return;
-    };
-    if bytes.is_empty() || bytes.len() > MAX_CAPTURE_DECODED_BYTES || !has_valid_png_dimensions(&bytes) {
-        done.complete(Data::Nil);
-        return;
-    }
-    let img_id = app.plugins.shared.images.borrow_mut().add_with_vm(plugin_id, vm_id, &bytes, 0, 0);
-    if img_id != 0 {
-        done.complete(Data::Integer(i64::from(img_id)));
-    } else {
-        done.complete(Data::Nil);
-    }
+    let plugin_id = plugin_id.to_string();
+    let deliver = app.deliverer();
+    let mut done = CaptureCompleter(Some(done));
+    crate::plugin_host::tasks::run(move || {
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()) else {
+            return;
+        };
+        if bytes.is_empty() || bytes.len() > MAX_CAPTURE_DECODED_BYTES || !has_valid_png_dimensions(&bytes) {
+            return;
+        }
+        let handoff = CaptureCompleter(done.0.take());
+        deliver(Box::new(move |app: &mut App, _tx: &mut Tx| {
+            let live = app.plugins.list.iter().any(|pl| {
+                &*pl.half.id == plugin_id.as_str()
+                    && pl.running()
+                    && pl.script().and_then(|sc| sc.vm_id()) == vm_id
+            });
+            if !live {
+                return;
+            }
+            let img_id = app.plugins.shared.images.borrow_mut().add_with_vm(&plugin_id, vm_id, &bytes, 0, 0);
+            handoff.complete(if img_id != 0 { Data::Integer(i64::from(img_id)) } else { Data::Nil });
+        }));
+    });
 }
 
 /// Inspects a PNG IHDR header to ensure dimensions stay within atlas and pixel-byte caps.
