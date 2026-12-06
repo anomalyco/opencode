@@ -27,7 +27,8 @@
   padding-block: 0;
   padding-inline: 0 6px;
   gap: 8px;
-  width: 280px;
+  width: 100%;
+  min-width: 0;
   height: 28px;
   border: 0;
   border-radius: 6px;
