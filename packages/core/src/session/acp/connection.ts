@@ -32,11 +32,13 @@ export async function connect(
     child.stdout.destroy()
     if (!child.pid) return
     if (process.platform === "win32") {
+      if (child.exitCode !== null || child.signalCode !== null) return
       execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, (error) => {
         if (error && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
       })
       return
     }
+    // The detached group can still contain descendants after its leader exits.
     try {
       process.kill(-child.pid, "SIGKILL")
     } catch (error) {

@@ -235,11 +235,14 @@ const assistant = (
           ? [{ type: "reasoning", text: item.text }]
           : []
     }
-    // ACP tools already ran in the external agent. Portable text preserves their outcome without
+    // ACP tools already ran in the external agent. Portable text preserves their input and outcome without
     // sending another provider foreign tool-call IDs or asking it to execute the same tools.
     if (acpBackend !== undefined && acpBackend !== backendID && item.executed === true) {
       const result = toolResult(item, undefined)
-      return result ? [TextPart.make(`ACP tool ${item.name} result:\n${JSON.stringify(result.result.value)}`)] : []
+      if (!result) return []
+      const input = JSON.stringify(toolInput(item))
+      const header = input && input !== "{}" ? `ACP tool ${item.name} (${input})` : `ACP tool ${item.name}`
+      return [TextPart.make(`${header} result:\n${JSON.stringify(result.result.value)}`)]
     }
     // Call-side metadata is model-scoped proof of generation (Gemini thought
     // signatures, OpenAI encrypted reasoning): only the producing model may

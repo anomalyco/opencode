@@ -240,4 +240,58 @@ describe("ACP history handoff", () => {
       { type: "text", text: 'Attached file: config.json\n\n{"ok":true}' },
     ])
   })
+
+  test("retains the latest compaction checkpoint when recent messages exceed the remaining budget", () => {
+    const summary = `CHECKPOINT_MARKER ${"summary detail ".repeat(900)}` // ~13.5 KB
+    const checkpointMessage: SessionMessage.Info = {
+      type: "compaction",
+      id: SessionMessage.ID.create(),
+      time: { created: DateTime.makeUnsafe(1) },
+      reason: "manual",
+      status: "completed",
+      summary,
+      model,
+    }
+    const recent = Array.from({ length: 8 }, (_, index) => userMessage(`recent-${index} ${"x".repeat(2_800)}`))
+    const ordinary = userMessage("<conversation-checkpoint>Ordinary user message")
+    const result = content([checkpointMessage, ordinary, ...recent], [userMessage("latest")], model, false)
+    const payload = result.blocks[1]
+    expect(payload?.type).toBe("text")
+    if (payload?.type !== "text") throw new Error("expected text history payload")
+    expect(Buffer.byteLength(payload.text, "utf8")).toBeLessThanOrEqual(32_000)
+    expect(payload.text).toContain("<conversation-checkpoint>")
+    expect(payload.text).toContain("CHECKPOINT_MARKER")
+    expect(payload.text).toContain("recent-7")
+  })
+
+  test("preserves ACP tool inputs when handing off to another backend", async () => {
+    const { toLLMMessages } = await import("../src/session/runner/to-llm-message.js")
+    const acpAssistant: SessionMessage.Info = {
+      type: "assistant",
+      id: SessionMessage.ID.create(),
+      time: { created: DateTime.makeUnsafe(1) },
+      model,
+      agent: "build" as never,
+      finish: "stop",
+      native: { acpBackend: "antigravity" },
+      content: [
+        {
+          type: "tool",
+          id: "call_1" as never,
+          name: "shell",
+          executed: true,
+          time: { created: DateTime.makeUnsafe(1), completed: DateTime.makeUnsafe(2) },
+          state: {
+            status: "completed",
+            input: { command: "git status" },
+            content: [{ type: "text", text: "On branch dev" }],
+          },
+        },
+      ],
+    }
+    const handedOff = toLLMMessages([acpAssistant], { providerID: "openai" as never, id: "gpt-5" as never }, "openai")
+    const serialized = JSON.stringify(handedOff)
+    expect(serialized).toContain("git status")
+    expect(serialized).toContain("On branch dev")
+  })
 })

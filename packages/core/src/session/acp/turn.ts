@@ -9,6 +9,7 @@ import { Cause, Clock, Effect, Exit, Option, Schema, Stream } from "effect"
 import { createHash } from "node:crypto"
 import { TextBoundary } from "@opencode/util/text-boundary"
 import { Bus } from "../../bus.js"
+import { Database } from "../../database/database.js"
 import { Snapshot } from "../../snapshot.js"
 import { buildPrompt } from "../compaction.js"
 import { SessionEvent } from "../event.js"
@@ -141,8 +142,11 @@ const invalidSession = (error: unknown) =>
     error.message,
   )
 
+class TitleChanged extends Schema.TaggedError<TitleChanged>()("SessionAcpTurn.TitleChanged", {}) {}
+
 export const make = Effect.gen(function* () {
   const bus = yield* Bus.Service
+  const db = (yield* Database.Service).db
   const snapshots = yield* Snapshot.Service
   const authorize = yield* SessionAcpPermission.make
   const store = yield* SessionStore.Service
@@ -264,7 +268,7 @@ export const make = Effect.gen(function* () {
     return { owner, offset }
   }
   yield* Effect.addFinalizer(() => Effect.promise(() => Promise.all([...sessions.keys()].map((id) => remove(id)))))
-  yield* bus.subscribe(SessionEvent.Deleted).pipe(
+  yield* bus.subscribe([SessionEvent.Deleted, SessionEvent.Moved]).pipe(
     Stream.runForEach((event) => Effect.promise(() => remove(event.data.sessionID))),
     Effect.forkScoped({ startImmediately: true }),
   )
@@ -303,6 +307,7 @@ export const make = Effect.gen(function* () {
     let task:
       | Promise<{ peer: Peer; response: Awaited<ReturnType<Peer["prompt"]>>; usageUpdate?: UsageSnapshot }>
       | undefined
+    let produced = false
 
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
@@ -336,7 +341,6 @@ export const make = Effect.gen(function* () {
                 const reported = new Set<string>()
                 let usageUpdate: UsageSnapshot | undefined
                 let dispatched = false
-                let produced = false
                 const permissionLifetime = new AbortController()
                 const permissionSignal = AbortSignal.any([signal, permissionLifetime.signal])
                 const pendingPermissions = new Set<ReturnType<Client["requestPermission"]>>()
@@ -390,7 +394,7 @@ export const make = Effect.gen(function* () {
                     usageUpdate = { used: update.used, size: update.size }
                     return
                   }
-                  if (turnOutput.has(kind)) produced = true
+                  if (dispatched && turnOutput.has(kind)) produced = true
                   if (
                     trace &&
                     !reported.has(kind) &&
@@ -406,6 +410,7 @@ export const make = Effect.gen(function* () {
                 }
                 selectedOwner.client.requestPermission = (request) => {
                   if (request.sessionId !== peer.sessionId) return cancelled()
+                  if (dispatched) produced = true
                   if (trace && !reported.has("permission")) {
                     reported.add("permission")
                     trace("peer.permission")
@@ -472,7 +477,7 @@ export const make = Effect.gen(function* () {
           })
         }
         yield* publisher.flush()
-        yield* publisher.streamed()
+        if (Exit.isSuccess(result) || produced) yield* publisher.streamed()
         const end = yield* snapshots.capture()
         const files =
           start && end
@@ -500,6 +505,7 @@ export const make = Effect.gen(function* () {
         const usage = response.usage
         const tokens = contextTokens(usage, usageUpdate)
         if (response.stopReason === "refusal") {
+          yield* Effect.promise(() => remove(input.sessionID))
           const error = contentFilterError(`${input.backend.name} refused the response`, undefined)
           yield* publisher.failAssistant(error)
           yield* bus.publish(SessionEvent.Step.Failed, {
@@ -678,18 +684,20 @@ export const make = Effect.gen(function* () {
             type: "compaction.failed" as const,
             message: `${input.backend.name}: ${causeMessage(result.cause)}`,
           }
+          const tokens = compactionUsage != null ? contextTokens(compactionUsage, undefined) : undefined
           yield* bus.publish(SessionEvent.Compaction.Failed, {
             sessionID: input.sessionID,
             reason: input.reason,
             inputID: input.inputID,
             error,
+            ...(tokens ? { cost: Money.USD.zero, tokens } : {}),
           })
-          if (compactionUsage != null) {
+          if (tokens) {
             yield* bus.publish(SessionEvent.UsageRecorded, {
               sessionID: input.sessionID,
               source: "compaction",
               cost: Money.USD.zero,
-              tokens: contextTokens(compactionUsage, undefined),
+              tokens,
             })
           }
           return { status: "failed" as const, error, recoverable }
@@ -719,11 +727,21 @@ export const make = Effect.gen(function* () {
   const title = Effect.fn("SessionAcpTurn.title")(function* (input: TitleInput) {
     const generated = yield* generateTitle(input)
     if (!generated) return
+    const expectedSequence = (yield* Bus.latestSequence(db, input.sessionID)) + 1
     const current = yield* store.get(input.sessionID)
     if (!current || !SessionTitle.isUntitled(current)) return
     const next =
       generated.length <= TITLE_MAX_LENGTH ? generated : `${TextBoundary.head(generated, TITLE_MAX_LENGTH - 3)}...`
-    yield* bus.publish(SessionEvent.Renamed, { sessionID: input.sessionID, title: next }).pipe(Effect.ignore)
+    yield* bus
+      .publish(
+        SessionEvent.Renamed,
+        { sessionID: input.sessionID, title: next },
+        { commit: (sequence) => (sequence === expectedSequence ? Effect.void : Effect.fail(new TitleChanged())) },
+      )
+      .pipe(
+        Effect.catchTag("SessionAcpTurn.TitleChanged", () => Effect.void),
+        Effect.ignore,
+      )
   })
 
   return { run, compact, title }

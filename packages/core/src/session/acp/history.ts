@@ -144,22 +144,62 @@ function fitEntry(entry: { role: string; content: unknown[] }, budget: number) {
   return { role: entry.role, content: parts }
 }
 
-function boundHistory(prior: { role: string; content: unknown[] }[], maxBytes: number) {
+function fitCheckpointHistory(
+  prior: { role: string; content: unknown[] }[],
+  checkpointIndex: number,
+  maxBytes: number,
+) {
+  const summary = prior[checkpointIndex]!
+  const after = prior.slice(checkpointIndex + 1)
+  const summaryBytes = Buffer.byteLength(JSON.stringify(summary), "utf8")
+  const totalBudget = maxBytes - 2
+  const reserved =
+    after.length > 0 && summaryBytes > Math.floor(totalBudget * 0.6) ? Math.floor(totalBudget * 0.6) : totalBudget
+  const fittedSummary = summaryBytes <= reserved ? summary : fitEntry(summary, reserved)
+  if (!fittedSummary) return undefined
+  const keptSummaryBytes = Buffer.byteLength(JSON.stringify(fittedSummary), "utf8")
+  const recent: { role: string; content: unknown[] }[] = []
+  let used = 2 + keptSummaryBytes
+  for (let index = after.length - 1; index >= 0; index--) {
+    const entry = after[index]!
+    const bytes = Buffer.byteLength(JSON.stringify(entry), "utf8") + 1
+    if (used + bytes <= maxBytes) {
+      recent.push(entry)
+      used += bytes
+      continue
+    }
+    break
+  }
+  recent.reverse()
+  const kept = [fittedSummary, ...recent]
+  return { kept, omitted: prior.length - kept.length }
+}
+
+function boundHistory(prior: { role: string; content: unknown[] }[], maxBytes: number, checkpointIndex: number) {
   const kept: { role: string; content: unknown[] }[] = []
   let used = 2
+  let oldestKept = prior.length
   for (let index = prior.length - 1; index >= 0; index--) {
     const entry = prior[index]!
     const bytes = Buffer.byteLength(JSON.stringify(entry), "utf8") + (kept.length > 0 ? 1 : 0)
     if (used + bytes <= maxBytes) {
       kept.push(entry)
       used += bytes
+      oldestKept = index
       continue
     }
     if (!kept.length) {
       const fitted = fitEntry(entry, maxBytes - used)
-      if (fitted) kept.push(fitted)
+      if (fitted) {
+        kept.push(fitted)
+        oldestKept = index
+      }
     }
     break
+  }
+  if (checkpointIndex >= 0 && checkpointIndex < oldestKept) {
+    const withCheckpoint = fitCheckpointHistory(prior, checkpointIndex, maxBytes)
+    if (withCheckpoint) return withCheckpoint
   }
   kept.reverse()
   return { kept, omitted: prior.length - kept.length }
@@ -176,7 +216,7 @@ function historyEntry(
   if (message.type === "user") {
     const parts: unknown[] = []
     for (const skill of message.skills ?? []) parts.push({ type: "skill", name: skill.name })
-    if (message.text !== "") parts.push(trimText(message.text, textLimit(message.text)))
+    if (message.text !== "") parts.push(trimText(message.text, MAX_TEXT_CHARS))
     for (const file of message.files ?? []) {
       parts.push({ type: "attachment", name: file.name ?? attachmentLocation(file), mime: file.mime })
     }
@@ -214,9 +254,17 @@ export function content(
       `The following OpenCode project instructions and available skills apply to this session. Follow them alongside your own capabilities.\n\n${instructions}`,
     )
   }
-  const prior = history.flatMap((message) => historyEntry(message, model, options?.backendID))
+  const entries = history.map((message) => ({
+    checkpoint:
+      message.type === "compaction" && message.status === "completed" && message.native?.messages === undefined,
+    messages: historyEntry(message, model, options?.backendID),
+  }))
+  const checkpoint = entries.findLastIndex((entry) => entry.checkpoint && entry.messages.length > 0)
+  const prior = entries.flatMap((entry) => entry.messages)
+  const checkpointIndex =
+    checkpoint < 0 ? -1 : entries.slice(0, checkpoint).reduce((count, entry) => count + entry.messages.length, 0)
   if (prior.length) {
-    const { kept, omitted } = boundHistory(prior, options?.maxHistoryBytes ?? MAX_HISTORY_BYTES)
+    const { kept, omitted } = boundHistory(prior, options?.maxHistoryBytes ?? MAX_HISTORY_BYTES, checkpointIndex)
     const note =
       omitted > 0
         ? ` (${omitted} earlier ${omitted === 1 ? "message" : "messages"} omitted to fit ACP prompt size limit.)`

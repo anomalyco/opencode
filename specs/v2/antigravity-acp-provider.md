@@ -107,6 +107,13 @@ The plugin skips registration where opencode cannot start local processes
 - The same opencode session ID, working directory, and transcript are kept. The reply,
   reasoning, ACP tool calls/results, permission requests, usage, and cancellation are
   recorded through the normal Message, Part, Tool, Permission, and Event mechanisms.
+- **Step semantics (intentional exception to native one-LLM-call-per-Step):** Because an
+  ACP agent owns its internal multi-step tool loop, OpenCode records one `Step` per
+  completed ACP turn rather than per internal model call. For ACP turns, step count
+  reflects ACP turns dispatched, step duration spans the full external turn (including
+  internal tool calls and permission waits), and recorded `tokens` reflect the turn's
+  reported usage (with `usage_update.used` capping prompt occupancy to current context
+  window size when available).
 - ACP tools are stored with `executed: true` (provider-executed), so opencode shows
   them and does not try to run them again. Common file/shell/search/web ACP tools are
   translated into opencode's native tool names and input fields (`read`, `shell`,
