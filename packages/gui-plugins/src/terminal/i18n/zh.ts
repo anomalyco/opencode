@@ -25,4 +25,6 @@ export default {
   "quote.addWithoutComment": "仅引用",
   "quote.tooLong": "所选内容过长",
   "quote.label": "终端",
+  "link.confirm": "要打开终端中的此链接吗？",
+  "link.open": "打开链接",
 }
