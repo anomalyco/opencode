@@ -1118,6 +1118,17 @@ const progressCodeMode = (started: Deferred.Deferred<void>, wait: Effect.Effect<
 
 const row = (tool: string, status: string) => ({ tool, status })
 
+it.effect("execute stops a script at its tool-call limit", () =>
+  Effect.gen(function* () {
+    const result = yield* progressCodeMode(yield* Deferred.make<void>(), Effect.void).execute(
+      { code: "for (let i = 0; i < 1001; i++) await tools.step({})" },
+      context,
+    )
+    expect(result.output.output).toContain("tool-call limit of 1000")
+    expect(result.metadata.toolCalls).toHaveLength(1000)
+  }),
+)
+
 it.effect("execute sends at most one progress update per 100 ms with the latest rows", () =>
   Effect.gen(function* () {
     const started = yield* Deferred.make<void>()
