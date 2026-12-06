@@ -685,8 +685,8 @@ export const layer = (options?: Options) =>
 
       const resolveCwd = async (directory: string, cwd: string | undefined) => {
         if (!cwd) return directory
-        const { FileAccess } = await import("../file-access.js")
-        return FileAccess.resolvePath(directory, cwd)
+        const { McpStdio } = await import("./stdio.js")
+        return McpStdio.resolveCwd(directory, cwd)
       }
 
       const savedKeys = Effect.fnUntraced(function* (entry: ServerEntry, credentialID?: string) {
