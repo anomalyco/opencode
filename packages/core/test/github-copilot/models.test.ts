@@ -124,6 +124,41 @@ test("defensively syncs advertised Copilot models", async () => {
   }
 })
 
+test("gives each Copilot API only the reasoning settings it takes", () => {
+  const remote = (id: string, endpoint: string, supports: Record<string, unknown>) => ({
+    model_picker_enabled: true,
+    id,
+    name: id,
+    version: id,
+    supported_endpoints: [endpoint],
+    capabilities: {
+      family: id,
+      limits: { max_output_tokens: 16384, max_prompt_tokens: 180000 },
+      supports: { tool_calls: true, ...supports },
+    },
+  })
+  const models = CopilotModels.derive(
+    "https://copilot.test",
+    new Map([
+      ["chat", remote("chat", "/chat/completions", { reasoning_effort: ["low"] })],
+      ["chat-budget", remote("chat-budget", "/chat/completions", { max_thinking_budget: 32768 })],
+      ["responses", remote("responses", "/responses", { reasoning_effort: ["low"] })],
+      ["messages-budget", remote("messages-budget", "/v1/messages", { max_thinking_budget: 32768 })],
+    ]),
+    [],
+  )
+  const settings = (id: string) => models.get(Model.ID.make(id))?.variants.map((variant) => variant.settings)
+  expect(settings("chat")).toEqual([{ reasoningEffort: "low" }])
+  expect(settings("chat-budget")).toEqual([])
+  expect(settings("responses")).toEqual([
+    { reasoningEffort: "low", reasoningSummary: "auto", include: ["reasoning.encrypted_content"] },
+  ])
+  expect(settings("messages-budget")).toEqual([
+    { thinking: { type: "enabled", budgetTokens: 32767 } },
+    { thinking: { type: "enabled", budgetTokens: 16384 } },
+  ])
+})
+
 test("prices cache reads from either token price spelling", async () => {
   // API version 2026-08-01 renamed cache_price to cache_read_price; older payloads still use cache_price.
   const item = (id: string, prices: Record<string, number>) => ({

@@ -835,7 +835,7 @@ describe("ConfigNormalize", () => {
     expect(result.encoded.providers).not.toHaveProperty(["untouched", "compatibility"])
   })
 
-  test("drops v1 SDK-only provider options and disabled variants", () => {
+  test("drops v1 SDK-only provider options and disabled variants, keeping the stream usage opt-out", () => {
     const sdkOnly = { includeUsage: true, name: "Proxy", supportsStructuredOutputs: true, strictJsonSchema: false }
     const cases = [
       {
@@ -879,6 +879,10 @@ describe("ConfigNormalize", () => {
           models: { chat: { options: { strictJsonSchema: true, disabled: false, thinking: { type: "enabled" } } } },
         },
         expected: { settings: {}, models: { chat: { settings: { thinking: { type: "enabled" } } } } },
+      },
+      {
+        legacy: { options: { includeUsage: false } },
+        expected: { settings: {}, compatibility: { streamUsage: false } },
       },
     ]
     for (const item of cases)

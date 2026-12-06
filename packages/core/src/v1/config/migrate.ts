@@ -127,11 +127,16 @@ function migrateStandardProvider(info: ConfigProviderV1.Info) {
   // V1 `setCacheKey` toggled `prompt_cache_key` for the whole provider; it is not a provider package setting.
   const { setCacheKey, ...rest } = info.options ?? {}
   const options = ConfigProviderOptionsV1.provider(rest)
+  // V1 `includeUsage: false` turned off `stream_options` for hosts that reject it.
+  const compatibility = {
+    ...(setCacheKey === undefined ? {} : { supportsPromptCacheKey: setCacheKey }),
+    ...(rest.includeUsage === false ? { streamUsage: false } : {}),
+  }
   return {
     name: info.name,
     env: info.env,
     package: info.npm ? packageSpecifier(info.npm) : undefined,
-    compatibility: setCacheKey === undefined ? undefined : { supportsPromptCacheKey: setCacheKey },
+    compatibility: Object.keys(compatibility).length ? compatibility : undefined,
     settings: info.api
       ? { ...options.settings, baseURL: options.settings.baseURL || info.api }
       : info.options
