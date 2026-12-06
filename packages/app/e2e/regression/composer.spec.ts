@@ -619,6 +619,49 @@ test("a catalog refresh cannot replace an existing session's model", async ({ pa
   expect(switches).toEqual([{ model: { id: "beta", providerID: "opencode" } }])
 })
 
+test("a server model speed selected after a browser pick survives reload and the next send", async ({ page }) => {
+  const sessionID = "ses_external_model_selection"
+  const prompts: string[] = []
+  const switches: unknown[] = []
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === `/api/session/${sessionID}/model`)
+      switches.push(request.postDataJSON())
+  })
+
+  const view = await openSession(page, {
+    name: "ExternalModelSelection",
+    sessions: [{ id: sessionID, agent: "build", model: { id: "alpha", providerID: "opencode" } }],
+    provider: provider(
+      { id: "alpha", name: "Alpha" },
+      { id: "beta", name: "Beta" },
+      {
+        id: "alpha-fast",
+        name: "Alpha Fast",
+        experimental: { speed: { base: "alpha", id: "fast", faster: true } },
+      },
+    ),
+    onPrompt: (input) => void prompts.push(input.body.text),
+  })
+
+  const control = page.locator('[data-action="composer-model"]')
+  const speed = page.getByRole("button", { name: "Choose model speed", exact: true })
+
+  await expect(control).toHaveText("AlphaFree")
+  await control.click()
+  await page.getByRole("dialog", { name: "Select model" }).getByRole("button", { name: "Beta Free", exact: true }).click()
+  await expect(control).toHaveText("BetaFree")
+
+  // The browser never receives an event for this change, as when another client changes the model while it is away.
+  Object.assign(view.session, { model: { id: "alpha-fast", providerID: "opencode" } })
+  await page.reload()
+  await expect(control).toHaveText("AlphaFree")
+  await expect(speed).toHaveText(/fast/i)
+  await view.editor.fill("Send with the server model")
+  await view.editor.press("Enter")
+  await expect.poll(() => prompts).toEqual(["Send with the server model"])
+  expect(switches).toEqual([])
+})
+
 test("an existing session's model never shows a fallback while its agent loads", async ({ page }) => {
   const sessionID = "ses_agent_pending"
   await mockWorkspace(page, {

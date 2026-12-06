@@ -3,6 +3,7 @@ import {
   COMMIT_ACK_TIMEOUT_MS,
   createModelSelectionState,
   editSelection,
+  persistedSelection,
   selectPreview,
   selectSession,
   selectVariant,
@@ -53,6 +54,65 @@ function replay(state: ModelSelectionState, events: ModelSelectionEvent[]): Mode
 const ready = () => createModelSelectionState({ status: "ready", sessions: {} })
 
 describe("model selection machine", () => {
+  test("a newer server model supersedes an unsent pick after the browser reloads", () => {
+    const sessionID = "ses_a"
+    const initial = durable("standard")
+    const fast = durable("fast")
+
+    const pickedBeforeSwitch = transitionModelSelection(ready(), {
+      type: "edited",
+      sessionID,
+      edit: { type: "model", agent: "build", choice: choice("other") },
+      durable: initial,
+    }).state
+
+    const reloaded = transitionModelSelection(createModelSelectionState({ status: "hydrating" }), {
+      type: "hydrated",
+      sessions: { [sessionID]: persistedSelection(selectSession(pickedBeforeSwitch, sessionID)) },
+    }).state
+
+    const model = (state: ModelSelectionState) => selectPreview(selectSession(state, sessionID), fast)?.model.modelID
+
+    const afterSwitch = transitionModelSelection(reloaded, {
+      type: "commit.reconciled",
+      sessionID,
+      visible: true,
+      durable: fast,
+    }).state
+
+    expect(model(afterSwitch)).toBe("fast")
+
+    const pickedAfterSwitch = replay(afterSwitch, [
+      { type: "edited", sessionID, edit: { type: "model", agent: "build", choice: choice("other") }, durable: fast },
+      { type: "commit.reconciled", sessionID, visible: true, durable: fast },
+    ]).state
+
+    expect(model(pickedAfterSwitch)).toBe("other")
+  })
+
+  test("the browser keeps a newer picker edit when an earlier local send is acknowledged", () => {
+    const sessionID = "ses_a"
+    const before = durable("standard")
+    const sent = durable("sent")
+
+    const updated = replay(ready(), [
+      { type: "commit.tracked", sessionID, target: target("sent"), visible: true, durable: before },
+      { type: "edited", sessionID, edit: { type: "model", agent: "build", choice: choice("new") }, durable: before },
+      { type: "commit.reconciled", sessionID, visible: true, durable: sent },
+    ]).state
+
+    expect(selectSession(updated, sessionID)).toMatchObject({ phase: "override", choice: choice("new") })
+
+    const later = transitionModelSelection(updated, {
+      type: "commit.reconciled",
+      sessionID,
+      visible: true,
+      durable: durable("outside"),
+    }).state
+
+    expect(selectSession(later, sessionID)).toBeUndefined()
+  })
+
   test("a promoted Session is written to its workspace at once, with no visit, and deletion removes it", () => {
     const promoted = replay(ready(), [
       {
