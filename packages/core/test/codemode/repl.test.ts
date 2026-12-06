@@ -420,6 +420,37 @@ describe("CodeModeRepl", () => {
       } as unknown as SessionMessage.Info
       const again = yield* CodeModeRepl.consumeNotice(db, sid, "full:plain", [checkpoint, emitted, priorExecute])
       expect(again).toContain("starts empty")
+
+      // Fallback reset during acquire() (e.g. host mismatch or mode flip after pre-step check) survives saveRow().
+      const rt = makeToolRuntime()
+      yield* CodeModeRepl.program({
+        db,
+        sessionID: sid,
+        messageID: undefined,
+        runID: "ms_1",
+        runtime: rt,
+        extensions: [],
+        modeKey: "full:plain",
+        code: "const keep = 1; keep",
+        bindings: undefined,
+      }).run()
+      CodeModeRepl.forget(sid)
+      yield* CodeModeRepl.program({
+        db,
+        sessionID: sid,
+        messageID: undefined,
+        runID: "ms_2",
+        runtime: rt,
+        extensions: [],
+        modeKey: "full:agents",
+        code: "const next = 2; next",
+        bindings: undefined,
+      }).run()
+      const deferred = yield* CodeModeRepl.consumeNotice(db, sid, "full:agents", [])
+      expect(deferred).toContain("runtime configuration changed")
+      expect(deferred).toContain("keep")
+      expect(yield* CodeModeRepl.consumeNotice(db, sid, "full:agents", [])).toBeUndefined()
+      yield* CodeModeRepl.releaseSession(db, sid)
     }).pipe(Effect.scoped),
   )
 })

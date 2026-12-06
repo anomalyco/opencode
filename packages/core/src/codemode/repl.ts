@@ -72,6 +72,8 @@ interface SessionLock {
 
 const warm = new Map<SessionSchema.ID, WarmEntry>()
 const locks = new Map<SessionSchema.ID, SessionLock>()
+// Holds a reset notice produced inside acquire() (e.g. hostsId mismatch) so saveRow() doesn't overwrite it before the next step.
+const pendingNotices = new Map<SessionSchema.ID, string>()
 
 function lockFor(sessionID: SessionSchema.ID): SessionLock {
   const existing = locks.get(sessionID)
@@ -106,6 +108,7 @@ function maxLastCell(bindings: ReadonlyArray<CodeMode.SessionBinding>): number {
 /** Drops any live in-memory interpreter for `sessionID` without touching persisted SQLite state. */
 export function forget(sessionID: SessionSchema.ID) {
   warm.delete(sessionID)
+  pendingNotices.delete(sessionID)
   const lock = locks.get(sessionID)
   if (lock === undefined) return
   lock.epoch++
@@ -163,6 +166,11 @@ export const consumeNotice = Effect.fnUntraced(function* (
   expectedModeKey: string,
   messages: ReadonlyArray<SessionMessage.Info>,
 ) {
+  const deferred = pendingNotices.get(sessionID)
+  if (deferred !== undefined) {
+    pendingNotices.delete(sessionID)
+    return deferred
+  }
   const cached = warm.get(sessionID)
   if (cached !== undefined && cached.modeKey === expectedModeKey) return undefined
 
@@ -795,6 +803,7 @@ export function program<R>(input: {
           const cached = warm.get(input.sessionID)
           if (cached !== undefined && cached.epoch === startEpoch) {
             if (cached.runtime === input.runtime && cached.modeKey === input.modeKey) return cached
+            const priorNames = cached.session.bindings().map((item) => item.name)
             if (cached.modeKey === input.modeKey) {
               // Tool inventory changed (e.g. MCP added/removed): transfer state onto the new runtime.
               yield* cached.session.unload().pipe(Effect.ignore)
@@ -820,6 +829,7 @@ export function program<R>(input: {
             }
             warm.delete(input.sessionID)
             if (input.db !== undefined) yield* deletePersisted(input.db, input.sessionID)
+            pendingNotices.set(input.sessionID, formatNotice("runtime configuration changed", priorNames))
           }
 
           if (input.db !== undefined) {
@@ -832,6 +842,10 @@ export function program<R>(input: {
             if (row !== undefined) {
               if (row.mode_key.startsWith(RESET_PREFIX)) {
                 yield* deletePersisted(input.db, input.sessionID)
+                pendingNotices.set(
+                  input.sessionID,
+                  formatNotice(row.mode_key.slice(RESET_PREFIX.length), row.binding_names),
+                )
               } else {
                 const tracked = makeStore(input.db, undefined)
                 const raw = yield* Effect.try(() => decompress(row.root_blob)).pipe(Effect.option)
@@ -856,6 +870,13 @@ export function program<R>(input: {
                   return next
                 }
                 yield* deletePersisted(input.db, input.sessionID)
+                const reason =
+                  raw._tag !== "Some"
+                    ? "saved state unreadable"
+                    : row.mode_key === input.modeKey
+                      ? "runtime updated"
+                      : "runtime configuration changed"
+                pendingNotices.set(input.sessionID, formatNotice(reason, row.binding_names))
               }
             }
           }
