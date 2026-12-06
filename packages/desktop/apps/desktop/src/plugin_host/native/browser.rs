@@ -518,7 +518,7 @@ pub(super) fn hash_engine_status(status: &EngineStatus, h: &mut impl Hasher) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn version(app: &App) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
-    let browser = &**app.workspace_panes.browser;
+    let browser = rune::Tracked::untracked(&app.workspace_panes.browser);
     hash_engine_status(&browser.host.status(), &mut h);
     browser.host.engine_downloads().hash(&mut h);
     browser.host.engine_policy().hash(&mut h);

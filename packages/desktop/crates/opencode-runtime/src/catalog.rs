@@ -10,8 +10,11 @@ use rune::Tracked;
 /// Minimum session count that builds the indexed snapshot (below the 500-row root index page).
 pub const THRESHOLD: usize = 128;
 
+/// Maximum per-server snapshots retained in LRU order (most recently used at the tail).
+const MAX_SERVERS: usize = 8;
+
 #[derive(Default)]
-pub struct Catalog(RefCell<Option<Snapshot>>);
+pub struct Catalog(RefCell<Vec<Snapshot>>);
 
 #[derive(Default)]
 struct Snapshot {
@@ -26,14 +29,27 @@ impl Catalog {
     pub fn lookup(&self, sessions: &Tracked<Vec<SessionInfo>>, id: &str) -> Option<(usize, f64)> {
         // Small lists stay linear; once the 500-row index lands, lookups and family costs are O(1).
         // A tracked read is intentional: a memo that uses this result must depend on the sessions.
+        let cell_id = Tracked::id(sessions);
         if sessions.len() < THRESHOLD {
-            self.0.borrow_mut().take();
+            self.0.borrow_mut().retain(|s| s.key.0 != cell_id);
             return None;
         }
-        let key = (Tracked::id(sessions), Tracked::version(sessions));
-        let mut slot = self.0.borrow_mut();
-        let snap = slot.get_or_insert_with(Snapshot::default);
-        if snap.key != key {
+        let key = (cell_id, Tracked::version(sessions));
+        let mut slots = self.0.borrow_mut();
+        let is_new = if let Some(pos) = slots.iter().rposition(|s| s.key.0 == cell_id) {
+            if pos + 1 != slots.len() {
+                slots[pos..].rotate_left(1);
+            }
+            false
+        } else {
+            if slots.len() >= MAX_SERVERS {
+                slots.remove(0);
+            }
+            slots.push(Snapshot::default());
+            true
+        };
+        let snap = slots.last_mut()?;
+        if is_new || snap.key != key {
             let same_ids = snap.row.len() == sessions.len()
                 && sessions.iter().enumerate().all(|(i, s)| snap.row.get(s.id.as_str()) == Some(&i));
             if !same_ids {

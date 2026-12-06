@@ -545,7 +545,6 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
     let loop_entry_store_gen = services::store::generation();
     let cur_closed_seq = services::app_meta::host_window_closed_seq();
     let cur_removed_seq = services::app_meta::workspace_removed_seq();
-    let mut delivered = false;
     for i in 0..app.plugins.list.len() {
         let p = &app.plugins.list[i];
         let Some(vm) = p.script().and_then(Script::vm_id) else { continue };
@@ -626,7 +625,6 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
             perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_VM, label,
             || cx::enter(app, || script.poll(now, tx)),
         );
-        delivered |= ran;
         let plugin_changed = half.epoch.get() != before || (!half.owns_redraw && ran);
         changed |= plugin_changed;
         non_perf_changed |= plugin_changed;
@@ -644,7 +642,7 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
     );
     let exit_store_gen = services::store::generation();
     let store_changed = app.plugins.last_store_gen.replace(exit_store_gen) != exit_store_gen;
-    let tail_changed = sync_changed || entry_epoch != epoch() || store_changed || delivered;
+    let tail_changed = sync_changed || entry_epoch != epoch() || store_changed;
     changed |= tail_changed;
     let only_perf_self_img = perf_img_candidate && !non_perf_changed && !tail_changed && !asked;
     if only_perf_self_img {
