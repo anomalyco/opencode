@@ -49,9 +49,10 @@ export const SkillDescription =
 export const Plugin = {
   id: "opencode.tool.codemode-agents",
   effect: Effect.fn("CodeModeAgentsPlugin")(function* (ctx: Context) {
-    if (!(yield* Flag.enabled("codemode_agents"))) return
+    const flags = yield* Flag.Service
+    if (!(yield* flags.enabled("codemode_agents"))) return
     // Only full Code Mode resumes a script as a background job that outlives its session's turn.
-    const fullCodemode = yield* Flag.enabled("full_codemode")
+    const fullCodemode = yield* flags.enabled("full_codemode")
     const sessions = yield* Session.Service
     const agents = yield* Agent.Service
     const config = yield* Config.Service
@@ -162,7 +163,7 @@ export const Plugin = {
     ) =>
       Effect.gen(function* () {
         const parent = yield* sessions.get(execution.sessionID)
-        const depth = yield* SubagentDepth.reached(parent, sessions, config)
+        const depth = yield* SubagentDepth.reached(parent, sessions, config, flags)
         if (depth !== undefined)
           return yield* fail(
             `agent() cannot start agents this deep (limit ${depth}). Increase "experimental.subagent_depth" to allow nested agents.`,
