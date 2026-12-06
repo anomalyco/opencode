@@ -86,6 +86,24 @@ describe("SessionBackground.outstanding", () => {
       ])
     }),
   )
+
+  it.effect("lists plugin tasks for the Session and its descendants", () =>
+    Effect.gen(function* () {
+      const tasks = {
+        active: Effect.succeed([
+          { id: "remote", sessionID: root, description: "Remote GPU benchmark" },
+          { id: "child-task", sessionID: child, description: "Child work" },
+          { id: "unrelated", sessionID: other, description: "Elsewhere" },
+        ]),
+      }
+
+      expect(yield* SessionBackground.pluginTasks(tasks, store, root)).toEqual([
+        { kind: "plugin", sessionID: root, id: "remote", description: "Remote GPU benchmark" },
+        { kind: "plugin", sessionID: child, id: "child-task", description: "Child work" },
+      ])
+      expect(yield* SessionBackground.pluginTasks({ active: Effect.succeed([]) }, store, root)).toEqual([])
+    }),
+  )
 })
 
 const info = (id: SessionSchema.ID, status: Job.Status, notificationID?: SessionMessage.ID): Job.Info => ({

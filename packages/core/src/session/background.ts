@@ -14,6 +14,20 @@ export type Lookup = {
   >
 }
 
+/** The plugin background registry, narrowed to what the idle hook needs. */
+export type TaskLookup = {
+  readonly active: Effect.Effect<
+    readonly { readonly id: string; readonly sessionID: SessionSchema.ID; readonly description: string }[]
+  >
+}
+
+export type PluginTaskItem = {
+  readonly kind: "plugin"
+  readonly sessionID: SessionSchema.ID
+  readonly id: string
+  readonly description: string
+}
+
 export type { OutstandingItem }
 
 export type ListFilter = {
@@ -81,6 +95,28 @@ export const outstanding = Effect.fnUntraced(function* (
     })
   }
   return items
+})
+
+/**
+ * Active tasks a plugin registered for the Session or one of its descendants. Unlike a background
+ * job, a task is not tied to a Job record and does not wake the Session by itself.
+ */
+export const pluginTasks = Effect.fn("SessionBackground.pluginTasks")(function* (
+  tasks: TaskLookup,
+  store: Lookup,
+  sessionID: SessionSchema.ID,
+) {
+  const parents = new Map<SessionSchema.ID, SessionSchema.ID | null>()
+  const registered = yield* tasks.active
+  const owned = yield* Effect.filter(registered, (task) => descends(store, parents, task.sessionID, sessionID))
+  return owned.map(
+    (task): PluginTaskItem => ({
+      kind: "plugin",
+      sessionID: task.sessionID,
+      id: task.id,
+      description: task.description,
+    }),
+  )
 })
 
 /** Active and unconsumed background jobs matching the requested Session, kind, status, and descendant scope. */

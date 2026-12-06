@@ -6,6 +6,7 @@ import type { App } from "../app.js"
 import type { AgentDomain } from "./agent.js"
 import type { ExperimentalArtifactDomain } from "./artifact.js"
 import type { AISDKDomain } from "./aisdk.js"
+import type { BackgroundDomain } from "./background.js"
 import type { CommandDomain } from "./command.js"
 import type { EventDomain } from "./event.js"
 import type { IntegrationDomain } from "./integration.js"
@@ -31,6 +32,8 @@ export interface Context {
   readonly options: PluginOptions
   readonly agent: AgentDomain
   readonly aisdk: AISDKDomain
+  /** Work a plugin runs outside the Session, so the host can report it while the Session is idle. */
+  readonly background: BackgroundDomain
   readonly command: CommandDomain
   readonly credential: Pick<CredentialApi, "activate">
   readonly event: EventDomain

@@ -47,6 +47,9 @@ export function host(overrides: Overrides = {}): Plugin.Context {
     aisdk: overrides.aisdk ?? {
       hook: () => Effect.die("unused aisdk.hook"),
     },
+    background: overrides.background ?? {
+      register: () => Effect.die("unused background.register"),
+    },
     provider: overrides.provider ?? {
       list: () => Effect.die("unused provider.list"),
       get: () => Effect.die("unused provider.get"),
