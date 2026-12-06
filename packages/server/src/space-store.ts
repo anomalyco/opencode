@@ -125,7 +125,6 @@ const layer = Layer.effect(
     const deliverSpace = (subscribed: ReadonlySet<Attached>, committed: Change): Effect.Effect<void> | undefined => {
       let cachedEncode: EventFeed.ExtensionChannel["encode"] | undefined
       let cachedFrame: EventFeed.EncodedFrame | undefined
-      let cachedMap: Map<EventFeed.ExtensionChannel["encode"], EventFeed.EncodedFrame | undefined> | undefined
       let pendingEffects: Array<Effect.Effect<void>> | undefined
 
       for (const stream of subscribed) {
@@ -146,32 +145,16 @@ const layer = Layer.effect(
           if (cachedFrame !== undefined) channel.offer(cachedFrame)
           continue
         }
-        if (cachedEncode === undefined) {
-          const encoded = channel.encode(committed)
-          cachedEncode = channel.encode
-          if (isEncodedFrame(encoded)) {
-            cachedFrame = encoded
-            channel.offer(encoded)
-            continue
-          }
-          cachedFrame = undefined
-          pendingEffects ??= []
-          pendingEffects.push(encoded)
-          continue
-        }
-        cachedMap ??= new Map([[cachedEncode, cachedFrame]])
-        if (cachedMap.has(channel.encode)) {
-          const frame = cachedMap.get(channel.encode)
-          if (frame !== undefined) channel.offer(frame)
-          continue
-        }
         const encoded = channel.encode(committed)
         if (isEncodedFrame(encoded)) {
-          cachedMap.set(channel.encode, encoded)
+          if (cachedEncode === undefined) {
+            cachedEncode = channel.encode
+            cachedFrame = encoded
+          }
           channel.offer(encoded)
           continue
         }
-        cachedMap.set(channel.encode, undefined)
+        if (cachedEncode === undefined) cachedEncode = channel.encode
         pendingEffects ??= []
         pendingEffects.push(encoded)
       }

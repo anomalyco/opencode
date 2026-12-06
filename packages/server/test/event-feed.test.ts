@@ -278,6 +278,38 @@ describe("EventFeed", () => {
     }),
   )
 
+  it.effect("delivers a 5 x 1 MB synchronous burst to an active reader while evicting a stalled reader", () =>
+    Effect.gen(function* () {
+      const oneMb = "x".repeat(1024 * 1024)
+      const source = makeSource()
+      const feed = yield* EventFeed.make(source.observe, {
+        encode: (payload) => `${payload.id}:${oneMb}`,
+      })
+      const stalled = (yield* feed.subscribe()).events
+      const active = (yield* feed.subscribe()).events
+      const activeFiber = yield* active.pipe(
+        Stream.take(5),
+        Stream.runCollect,
+        Effect.forkScoped({ startImmediately: true }),
+      )
+
+      const ids = ["one", "two", "three", "four", "five"]
+      yield* Effect.forEach(ids, (id) => source.publish(event(id)), { discard: true })
+
+      const received = Array.from(yield* Fiber.join(activeFiber))
+      expect(received.map((frame) => frame.slice(0, frame.indexOf(":")))).toEqual(ids.map((id) => `evt_${id}`))
+
+      const stalledResult = yield* stalled.pipe(Stream.runCollect, Effect.exit)
+      expect(Exit.isFailure(stalledResult)).toBeTrue()
+      if (Exit.isSuccess(stalledResult)) return
+      const error = Option.getOrUndefined(Exit.findErrorOption(stalledResult))
+      expect(error).toBeInstanceOf(EventFeed.SubscriberOverflowError)
+      if (!(error instanceof EventFeed.SubscriberOverflowError)) return
+      expect(error.maxBytes).toBe(EventFeed.SubscriberMaxBytes)
+      expect(error.message).toContain(`${EventFeed.SubscriberMaxBytes} bytes`)
+    }),
+  )
+
   it.effect("shares a single pre-encoded Uint8Array frame across subscribeBytes consumers", () =>
     Effect.gen(function* () {
       let encodes = 0

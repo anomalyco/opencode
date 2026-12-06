@@ -41,8 +41,16 @@ export interface ExtensionChannel {
 
 export class SubscriberOverflowError extends Schema.TaggedError<SubscriberOverflowError>()(
   "EventFeed.SubscriberOverflow",
-  { capacity: Schema.Int },
-) {}
+  {
+    capacity: Schema.Int,
+    maxBytes: Schema.optional(Schema.Int),
+  },
+) {
+  override get message() {
+    if (this.maxBytes !== undefined) return `Subscriber queue exceeded ${this.maxBytes} bytes`
+    return `Subscriber queue exceeded ${this.capacity} frames`
+  }
+}
 
 export class EncodingError extends Schema.TaggedError<EncodingError>()("EventFeed.EncodingError", {
   eventID: Event.ID,
@@ -237,8 +245,8 @@ export const make = Effect.fn("EventFeed.make")(function* (
     byteLength: number,
   ) => {
     if (sub.closed !== undefined) return
-    if (sub.items.length > 0 && sub.bytes + byteLength > maxBytes) {
-      close(owner, Exit.fail(new SubscriberOverflowError({ capacity })))
+    if (sub.waiter === undefined && sub.items.length > 0 && sub.bytes + byteLength > maxBytes) {
+      close(owner, Exit.fail(new SubscriberOverflowError({ capacity, maxBytes })))
       return
     }
     if (sub.items.length >= capacity) {
