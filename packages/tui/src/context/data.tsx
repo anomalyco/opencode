@@ -43,7 +43,20 @@ export const { use: useData, provider: DataProvider, context: DataContext } = cr
         ...data.location,
         async sync(ref?: LocationRef) {
           await data.location.syncInfo(ref)
-          await Promise.all([data.location.sync(ref), data.location.config.sync(ref)])
+          const generation = data.location.catalogGeneration(ref)
+          // Read plugin inventory before catalog lists so a cold Location with [] plugins
+          // cannot interleave a pre-activation model.list response with a post-activation
+          // plugin.list response in the same generation.
+          await data.location.plugin.sync(ref)
+          const warm = (data.location.plugin.list(ref)?.length ?? 0) > 0
+          const settled = Promise.all([
+            data.location.model.sync(ref),
+            data.location.agent.sync(ref),
+            data.location.config.sync(ref),
+          ]).then(() => {
+            if (warm) data.location.settleCatalog(ref, generation)
+          })
+          await Promise.all([data.location.sync(ref), settled])
         },
       },
       session: {
