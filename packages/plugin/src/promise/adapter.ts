@@ -506,7 +506,12 @@ export function fromPromise(plugin: Plugin) {
                                 if (authorization.mode === "code")
                                   return {
                                     ...authorization,
-                                    callback: (code: string) => Effect.promise(() => authorization.callback(code)),
+                                    // A rejected code keeps its own error, which the client shows as is.
+                                    callback: (code: string) =>
+                                      Effect.tryPromise({
+                                        try: () => authorization.callback(code),
+                                        catch: (error) => error,
+                                      }),
                                   }
                                 const submit = authorization.submit
                                 return {
