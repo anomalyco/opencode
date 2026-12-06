@@ -612,7 +612,11 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
 /// (only those: `rune_kit::math::version`) swap from the code fallback to the rendered equation
 /// without waiting for user input.
 pub fn poll_math<S: TimelineHost>(s: &S) -> bool {
-    s.math_client().is_some_and(rune_kit::math::Client::changed)
+    let changed = s.math_client().is_some_and(rune_kit::math::Client::changed);
+    if changed {
+        timeline::note_math_changed();
+    }
+    changed
 }
 
 /// All ⌘⇧K knob groups owned by `session-view`.

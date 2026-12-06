@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_MARK_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_MARKS_ID: AtomicU64 = AtomicU64::new(1);
 
 use rune::{El, Live};
 
@@ -39,6 +40,7 @@ struct RowMark {
 
 /// One timeline's last drawn frame.
 pub struct Marks {
+    id: u64,
     view: Live<[f32; 4]>,
     stack: Live<[f32; 4]>,
     header_h: Cell<f32>,
@@ -47,18 +49,24 @@ pub struct Marks {
     /// virtual list still mounts above and below the viewport keep theirs.
     rows: RefCell<RowMarks>,
     touched: Cell<u64>,
+    /// Monotonic counter bumped whenever any shaped row mark is rotated/cleared, changes target
+    /// width/height, or is evicted from the LRU. Paired with `id` so `forget`/`retain` followed
+    /// by recreation produces a distinct stamp.
+    resting_gen: Rc<Cell<u64>>,
     visible: RefCell<Vec<String>>,
 }
 
 impl Recall {
     pub fn marks(&self, session: &str) -> Rc<Marks> {
         self.marks.borrow_mut().entry(session.to_owned()).or_insert_with(|| Rc::new(Marks {
+            id: NEXT_MARKS_ID.fetch_add(1, Ordering::Relaxed),
             view: Live::new([0.0; 4]),
             stack: Live::new([0.0; 4]),
             header_h: Cell::new(0.0),
             at_top: Cell::new(false),
             rows: RefCell::default(),
             touched: Cell::new(0),
+            resting_gen: Rc::new(Cell::new(0)),
             visible: RefCell::default(),
         })).clone()
     }
@@ -178,9 +186,23 @@ impl Marks {
         }
         let mark = rows.get_mut(key).unwrap();
         mark.touched = at;
-        if mark.shape != shape { mark.target.set([0.0; 4]); }
-        mark.shape = shape;
+        if mark.shape != shape {
+            mark.target.set([0.0; 4]);
+            mark.shape = shape;
+            self.bump_resting();
+        }
         mark.id
+    }
+
+    /// Unique identity and monotonic resting-height mark generation for this session's `Marks`.
+    #[inline]
+    pub fn resting_stamp(&self) -> (u64, u64) {
+        (self.id, self.resting_gen.get())
+    }
+
+    #[inline]
+    fn bump_resting(&self) {
+        self.resting_gen.set(self.resting_gen.get().wrapping_add(1));
     }
 
     /// Attaches `drawn_rect_into` (and `on_layout_any` when `shaped`) for a mark prepared via
@@ -191,7 +213,16 @@ impl Marks {
         let el = el.drawn_rect_into(&mark.drawn);
         if !shaped { return el; }
         let target = mark.target.clone();
-        el.on_layout_any(move |rect, tx| { target.set(rect); tx.live_only(); })
+        let resting = self.resting_gen.clone();
+        el.on_layout_any(move |rect, tx| {
+            let prev = target.get();
+            if target.set(rect)
+                && (prev[2].to_bits() != rect[2].to_bits() || prev[3].to_bits() != rect[3].to_bits())
+            {
+                resting.set(resting.get().wrapping_add(1));
+            }
+            tx.live_only();
+        })
     }
 
     /// Last-drawn geometry and reusable layout measurements have different lifetimes.
@@ -232,7 +263,17 @@ impl Marks {
             let cut = whens.len() - ROWS_KEPT;
             let (_, oldest_kept, _) = whens.select_nth_unstable(cut);
             let oldest_kept = *oldest_kept;
-            rows.retain(|_, mark| mark.touched >= oldest_kept);
+            let mut dropped_shaped = false;
+            rows.retain(|_, mark| {
+                let keep = mark.touched >= oldest_kept;
+                if !keep && mark.shape.is_some() {
+                    dropped_shaped = true;
+                }
+                keep
+            });
+            if dropped_shaped {
+                self.bump_resting();
+            }
         }
     }
 }

@@ -29,6 +29,7 @@ pub use dividers::divider_runs;
 pub use parts::*;
 pub use tail::*;
 pub use projection::{Projection, TurnMeta, poll as projection_poll, rows, wanted as projection_wanted};
+pub(crate) use row_height::note_math_changed;
 
 thread_local! {
     pub static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -250,6 +251,13 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
         // A projection kept from the last build has the keys it had: the list needn't ask each
         // row's again.
         let version = specs.generation;
+        // Skip scanning `0..specs.len()` in `sync_known_heights_checked` on steady-state commits
+        // (composer typing, `plugin:perf` ticks, unchanged warm tab returns) for hosts that expose
+        // a transcript version. Unversioned hosts (e.g. storyboards) omit the stamp and keep
+        // per-commit scanning.
+        let heights_ver = s
+            .transcript_version(&id)
+            .map(|tv| row_height::heights_version(s, &id, tv, &specs, &marks, layout));
         stack = stack.virtual_rows(
             n,
             80.0,
@@ -292,6 +300,9 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
                 let r = height_keys.get(i)?;
                 height_marks.height_for(&r.key, || row_height::shape(s, t, r, layout))
             }).flatten());
+        if let Some(hv) = heights_ver {
+            stack = stack.virtual_row_heights_version(hv);
+        }
     }
     if t.is_none() {
         if let Some(head)=s.partial_output(id) {

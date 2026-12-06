@@ -50,6 +50,11 @@ pub struct Projection {
     /// Which projection made the rows: a virtual list keeps the keys of the last commit given
     /// the same one (`El::virtual_rows_version`).
     pub generation: u64,
+    /// Monotonic counter incremented on every newly constructed `Projection`, even when
+    /// `same_keys` reuses `generation`, so `El::virtual_row_heights_version` invalidates when
+    /// per-row fields (`live`, `streaming`, `pt`, `under`, `divider`, `above`, `below`, `top`)
+    /// change under identical keys.
+    pub content_generation: u64,
 }
 
 impl Projection {
@@ -74,7 +79,9 @@ impl Projection {
             GENERATION.set(g);
             g
         });
-        let mut p = Projection { spans, starts, len, seams: Vec::new(), turns, older, generation };
+        let content_generation = CONTENT_GENERATION.get().wrapping_add(1);
+        CONTENT_GENERATION.set(content_generation);
+        let mut p = Projection { spans, starts, len, seams: Vec::new(), turns, older, generation, content_generation };
         p.seams = p.space_seams(t, prev);
         // The first row with messages still to land above takes no room over it: the row that
         // lands above it brings the room between them (`rhythm::space_at`), so the first row is
@@ -293,6 +300,8 @@ thread_local! {
     static SESSIONS: RefCell<SessionLru<OwnedSessionKey, Session, KEPT>> = RefCell::new(SessionLru::new());
     /// Each projection's number; 0 is the empty one.
     static GENERATION: Cell<u64> = const { Cell::new(0) };
+    /// Each constructed projection's content number; 0 is the empty default.
+    static CONTENT_GENERATION: Cell<u64> = const { Cell::new(0) };
     /// Moves when a partial projection was filled in, so the timeline's region builds again.
     static WANTED: Cell<u64> = const { Cell::new(0) };
 }

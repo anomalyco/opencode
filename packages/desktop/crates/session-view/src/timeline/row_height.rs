@@ -118,6 +118,132 @@ pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str) -> u64 {
     h.finish()
 }
 
+thread_local! {
+    /// UI-thread `Tracked` cell touched when `crate::poll_math` reports a finished LaTeX render,
+    /// so `VirtualList::sync_known_heights_checked` invalidates cached scans for timelines with
+    /// resting math rows even while the enclosing `timeline-fade` region is reused.
+    static MATH_GEN: rune::Tracked<()> = rune::Tracked::new(());
+}
+
+/// Records that at least one background display-math render finished on this thread.
+pub(crate) fn note_math_changed() {
+    MATH_GEN.with(rune::Tracked::touch);
+}
+
+#[inline]
+fn record_math_read() {
+    MATH_GEN.with(|m| rune::Tracked::token(m).record());
+}
+
+#[inline]
+fn math_version() -> u64 {
+    MATH_GEN.with(rune::Tracked::version)
+}
+
+/// Version stamp for `El::virtual_row_heights_version`.
+///
+/// Pauses `Tracked` recording so reading version inputs never subscribes the enclosing
+/// `timeline-fade` region to extra cells (`media_store`, `speech`, etc.). Covers every
+/// non-`Tracked` / session-wide input read inside `.virtual_row_heights(...)`,
+/// `Marks::height_for`, `layout`, and `shape` so steady-state commits (composer keystrokes,
+/// `plugin:perf` ticks, warm tab returns) skip scanning `0..specs.len()`.
+///
+/// `Tracked` cells read by `shape` (`expanded`, `code_wrap_overrides`, `working_state`,
+/// `line_hold`, `diagrams`, `media_store`, `user_status_version`, `model_name`, `user_glow_at`,
+/// and `MATH_GEN`) are captured per-scan by Rune's `tracked_reads` inside
+/// `sync_known_heights_checked` (including across warm `RecentVirtuals` restores), avoiding both
+/// `timeline-fade` over-invalidation and `O(disclosures)` scans on streaming deltas.
+pub(super) fn heights_version<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    transcript_ver: u64,
+    specs: &super::Projection,
+    marks: &crate::recall::Marks,
+    layout: u64,
+) -> u64 {
+    let _paused = rune::tracked::Paused::new();
+    let media = s.media_store();
+    let mut h = DefaultHasher::new();
+    (
+        (session, transcript_ver, specs.generation, specs.content_generation, specs.len()),
+        (layout, marks.resting_stamp(), [crate::style::narrow(), s.fold_user_messages(), s.assistive()]),
+        (opencode_kit::model::prompt_extras_generation(), crate::diagram::shown_id()),
+        (media.markdown.version(), media.videos.version(), math_version()),
+    )
+        .hash(&mut h);
+    h.finish()
+}
+
+/// Stack-buffered lookup for `user-expanded:{id}` (`crate::fold::key`) without heap allocation
+/// for typical message IDs.
+fn with_fold_key<R>(id: &str, f: impl FnOnce(&str) -> R) -> R {
+    const PREFIX: &str = "user-expanded:";
+    let mut buf = [0u8; 96];
+    if id.len() <= buf.len() - PREFIX.len() {
+        let len = PREFIX.len() + id.len();
+        buf[..PREFIX.len()].copy_from_slice(PREFIX.as_bytes());
+        buf[PREFIX.len()..len].copy_from_slice(id.as_bytes());
+        if let Ok(key) = std::str::from_utf8(&buf[..len]) {
+            return f(key);
+        }
+    }
+    f(&crate::fold::key(id))
+}
+
+/// Zero-alloc order-independent stamp of `quote-open:{id}:*` disclosures; `None` while any
+/// matching quote card is still springing shut.
+fn quote_open_stamp(expanded: &crate::disclosure::Disclosures, id: &str) -> Option<u64> {
+    let mut sum = 0u64;
+    for (k, _) in expanded.touched() {
+        let matched = k
+            .strip_prefix("quote-open:")
+            .and_then(|rest| rest.strip_prefix(id))
+            .is_some_and(|rest| rest.starts_with(':'));
+        if !matched {
+            continue;
+        }
+        let Some(state) = expanded.get(k) else { continue };
+        if matches!(state, crate::disclosure::Disclosure::Shutting { .. }) {
+            return None;
+        }
+        let mut h = DefaultHasher::new();
+        (k, std::mem::discriminant(&state)).hash(&mut h);
+        sum = sum.wrapping_add(h.finish());
+    }
+    Some(sum)
+}
+
+/// Hashes the same inputs as `super::prompt_meta(s, t, Some(message))` without allocating a `Vec`,
+/// cloning `ModelRef`s, or scanning earlier messages when the turn already carries a model.
+fn hash_prompt_meta<S: TimelineHost>(s: &S, t: &Transcript, message: usize, h: &mut DefaultHasher) {
+    fn model_of(m: &Message) -> Option<&opencode_kit::model::ModelRef> {
+        match m {
+            Message::Assistant(a) => a.model.as_ref().filter(|m| !m.id.is_empty() || !m.provider.is_empty()),
+            _ => None,
+        }
+    }
+    if crate::style::narrow() {
+        false.hash(h);
+        return;
+    }
+    let end = t.messages[message + 1..]
+        .iter()
+        .position(|m| matches!(m, Message::User { .. } | Message::Note { .. }))
+        .map_or(t.messages.len(), |n| message + 1 + n);
+    let found = t.messages[message + 1..end]
+        .iter()
+        .rev()
+        .find_map(model_of)
+        .or_else(|| t.messages[..message].iter().rev().find_map(model_of));
+    match found {
+        Some(m) => {
+            let variant = (!m.variant.is_empty() && m.variant != "default").then_some(m.variant.as_str());
+            (true, s.model_name(m), variant).hash(h);
+        }
+        None => false.hash(h),
+    }
+}
+
 pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64) -> Option<u64> {
     if let RowContent::User { message, above, below, top } = &r.content {
         let Message::User { id, text, .. } = t.messages.get(*message)? else { return None };
@@ -128,30 +254,30 @@ pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout:
         {
             return None;
         }
-        let prompt = crate::fold::key(id);
-        if crate::disclosure::is_shutting(s, &prompt) { return None; }
-        let open = s.expanded().contains(&prompt);
+        let expanded = s.expanded();
+        let prompt_state = with_fold_key(id, |k| expanded.get(k));
+        if matches!(prompt_state, Some(crate::disclosure::Disclosure::Shutting { .. })) {
+            return None;
+        }
+        let open = prompt_state == Some(crate::disclosure::Disclosure::Open);
         let fold_user = s.fold_user_messages();
-        let past = fold_user && open && crate::fold::is_past(&t.session, id);
+        // `fold::is_past` only selects the click-to-collapse scroll anchor (`fold::toggle`),
+        // never rendered height; `row_build` still keys its row memo on it.
         let viewport = if fold_user && crate::fold::needs_viewport(text) {
             crate::fold::viewport(s, &t.session)
         } else {
             crate::fold::default_viewport()
         };
-        let quote_prefix = format!("quote-open:{id}:");
-        let quotes = s.expanded().stamp(&quote_prefix);
-        if s.expanded().touched().any(|(k, _)| k.starts_with(&quote_prefix) && crate::disclosure::is_shutting(s, k)) {
-            return None;
-        }
-        let meta = super::prompt_meta(s, t, Some(*message));
+        let quotes = quote_open_stamp(expanded, id)?;
         let mut h = DefaultHasher::new();
         (
             layout, &t.session, &r.key, id.as_str(), text.as_str(),
-            [*above, *below, fold_user, open, past, s.assistive()],
+            [*above, *below, fold_user, open, s.assistive()],
             [top.to_bits(), viewport.to_bits(), r.room_under(s).to_bits()],
-            quotes, s.user_status_version(id), &meta,
+            quotes, s.user_status_version(id),
         )
             .hash(&mut h);
+        hash_prompt_meta(s, t, *message, &mut h);
         return Some(h.finish());
     }
     let RowContent::TurnText { message, part, live: false, pt } = &r.content else { return None };
@@ -179,7 +305,12 @@ pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout:
     });
     overrides.hash(&mut h);
     // Async media/math can resize text without a transcript edit.
-    (s.media_store().markdown.version(), s.media_store().videos.version(),
-        rune_kit::math::version(&r.key)).hash(&mut h);
+    let math_ver = if scan.has(FLAG_MATH) {
+        record_math_read();
+        rune_kit::math::version(&r.key)
+    } else {
+        0
+    };
+    (s.media_store().markdown.version(), s.media_store().videos.version(), math_ver).hash(&mut h);
     Some(h.finish())
 }
