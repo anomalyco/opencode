@@ -6,7 +6,6 @@ pub const FLAGS: &[&str] = &[
     "media_blob",
     "artifacts",
     "console_watches",
-    "model_speeds",
     "full_codemode",
     "codemode_repl",
     "codemode_agents",
