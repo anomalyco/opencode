@@ -53,6 +53,25 @@ const unsupportedExperimental = [
 const unsupportedProvider = ["id", "whitelist", "blacklist"] as const
 const unsupportedModel = ["release_date", "attachment", "reasoning", "temperature", "experimental"] as const
 const LegacyAutoupdate = Schema.Literals([true, false, "notify"])
+const nativeAtomic = Object.entries({
+  $schema: Info.fields.$schema,
+  shell: Info.fields.shell,
+  default_agent: Info.fields.default_agent,
+  share: Info.fields.share,
+  enterprise: Info.fields.enterprise,
+  username: Info.fields.username,
+  timezone: Info.fields.timezone,
+  automations: Info.fields.automations,
+  snapshots: Info.fields.snapshots,
+  media: Info.fields.media,
+  tool_output: Info.fields.tool_output,
+  websearch: Info.fields.websearch,
+  worktree: Info.fields.worktree,
+  warming: Info.fields.warming,
+})
+type CodecRunner = (value: unknown) => Option.Option<unknown>
+const decoders = new WeakMap<object, CodecRunner>()
+const encoders = new WeakMap<object, CodecRunner>()
 
 export function normalize(input: unknown): Result {
   if (!isRecord(input))
@@ -221,23 +240,7 @@ export function normalize(input: unknown): Result {
     : undefined
   if (model) encoded.model = { ...model, providerID: ConfigMigrateV1.providerID(model.providerID) }
 
-  const nativeAtomic = {
-    $schema: Info.fields.$schema,
-    shell: Info.fields.shell,
-    default_agent: Info.fields.default_agent,
-    share: Info.fields.share,
-    enterprise: Info.fields.enterprise,
-    username: Info.fields.username,
-    timezone: Info.fields.timezone,
-    automations: Info.fields.automations,
-    snapshots: Info.fields.snapshots,
-    media: Info.fields.media,
-    tool_output: Info.fields.tool_output,
-    websearch: Info.fields.websearch,
-    worktree: Info.fields.worktree,
-    warming: Info.fields.warming,
-  }
-  Object.entries(nativeAtomic).forEach(([key, schema]) => {
+  nativeAtomic.forEach(([key, schema]) => {
     if (!own(input, key)) return
     const value = decodeEncoded(schema, input[key], [key], diagnostics)
     if (value === undefined) return
@@ -753,15 +756,33 @@ function decodeList<S extends Schema.Codec<unknown, unknown, never>, A>(
   })
 }
 
+function getDecoder<S extends Schema.Codec<unknown, unknown, never, never>>(
+  schema: S,
+): (value: unknown) => Option.Option<S["Type"]> {
+  const cached = decoders.get(schema)
+  if (cached) return cached as (value: unknown) => Option.Option<S["Type"]>
+  const runner = Schema.decodeUnknownOption(schema, options)
+  decoders.set(schema, runner)
+  return runner
+}
+
+function getEncoder<S extends Schema.Codec<unknown, unknown, never, never>>(
+  schema: S,
+): (value: unknown) => Option.Option<S["Encoded"]> {
+  const cached = encoders.get(schema)
+  if (cached) return cached as (value: unknown) => Option.Option<S["Encoded"]>
+  const runner = Schema.encodeUnknownOption(schema, options)
+  encoders.set(schema, runner)
+  return runner
+}
+
 function decodeOption<S extends Schema.Codec<unknown, unknown, never, never>>(schema: S, value: unknown) {
-  return Schema.decodeUnknownOption(schema, options)(value)
+  return getDecoder(schema)(value)
 }
 
 /** Decode and re-encode so downstream config sees the canonical shape. */
 function roundTrip<S extends Schema.Codec<unknown, unknown, never, never>>(schema: S, value: unknown) {
-  return decodeOption(schema, value).pipe(
-    Option.flatMap((decoded) => Schema.encodeUnknownOption(schema, options)(decoded)),
-  )
+  return getDecoder(schema)(value).pipe(Option.flatMap(getEncoder(schema)))
 }
 
 function decodeValue<S extends Schema.Codec<unknown, unknown, never, never>>(
