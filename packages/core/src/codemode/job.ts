@@ -6,6 +6,7 @@ import { extension } from "mime-types"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { CodeModeAgents } from "./agents.js"
+import { CodeModeRepl } from "./repl.js"
 import { CodeModeTool } from "./tool.js"
 import { BackgroundResult } from "../session/background-result.js"
 import type { Session } from "../session.js"
@@ -308,6 +309,7 @@ export const make = Effect.fnUntraced(function* (
         }
         const job = yield* jobs.background(id)
         if (!job?.notificationID) return yield* Effect.interrupt
+        CodeModeRepl.markBackground(sessionID, id)
         // Drain the last progress publication before the tool row becomes terminal.
         yield* progress.withPermit(Deferred.succeed(detached, undefined))
         yield* deliver({

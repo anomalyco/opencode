@@ -92,6 +92,35 @@ export type SuspendOptions = {
   readonly maxBytes?: number
 }
 
+export type SessionStore = Language.SessionStore
+export type SessionBinding = Language.SessionBinding
+export type SessionBindingKind = Language.SessionBindingKind
+export type UnloadResult = Language.UnloadResult
+
+/** Options for `runtime.experimental.session`. */
+export type SessionOptions = ProgramOptions & {
+  /** Optional blob store enabling `session.unload()` and lazy loading of unloaded bindings. */
+  readonly store?: SessionStore
+}
+
+/** Options for `runtime.experimental.restore`. */
+export type RestoreSessionOptions = RunOptions & {
+  /** Required when restoring a session that contains unloaded bindings. */
+  readonly store?: SessionStore
+}
+
+/** A persistent interpreter session whose top-level bindings survive across sequential `eval` calls. */
+export type Session<R = never> = {
+  readonly eval: (
+    code: string,
+    bindings?: Readonly<Record<string, DataValue>>,
+    options?: { readonly runId?: string },
+  ) => Effect.Effect<Result, never, R>
+  readonly unload: (names?: ReadonlyArray<string>) => Effect.Effect<UnloadResult, SuspendError>
+  readonly save: (options?: SuspendOptions) => Effect.Effect<Snapshot, SuspendError>
+  readonly bindings: () => ReadonlyArray<SessionBinding>
+}
+
 /** Configuration shared by `CodeMode.make` and `CodeMode.execute`. */
 export type Options<Provided extends Record<string, unknown> = {}, Extensions extends ReadonlyArray<Extension> = []> = {
   /** Explicit tools exposed to the program as `tools`. */
@@ -208,6 +237,17 @@ export type Runtime<R = never> = {
    * it can't be resumed here.
    */
   readonly resume: (state: Snapshot | Uint8Array, options?: RunOptions) => Program<R, SnapshotError>
+  /** Experimental APIs that may change without compatibility guarantees. */
+  readonly experimental: {
+    readonly session: (
+      bindings?: Readonly<Record<string, DataValue>>,
+      options?: SessionOptions,
+    ) => Session<R>
+    readonly restore: (
+      state: Snapshot | Uint8Array,
+      options?: RestoreSessionOptions,
+    ) => Effect.Effect<Session<R>, SnapshotError>
+  }
 }
 
 /**
@@ -319,6 +359,21 @@ export function make<
       ),
     program,
     resume: (state, runOptions) => reported(runtimeFor(runOptions?.extensions).resume(state)),
+    experimental: {
+      session: (bindings, sessionOptions) =>
+        reportedSession(
+          runtimeFor(sessionOptions?.extensions).experimental.session({
+            bindings,
+            runId: sessionOptions?.runId,
+            store: sessionOptions?.store,
+          }),
+        ),
+      restore: (state, restoreOptions) =>
+        Effect.map(
+          runtimeFor(restoreOptions?.extensions).experimental.restore(state, { store: restoreOptions?.store }),
+          reportedSession,
+        ),
+    },
   }
 }
 
@@ -456,10 +511,21 @@ const reported = <R, E>(program: Language.Program<R, E>): Program<R, E> => ({
 })
 
 // A run's outcome as Code Mode reports it: the tool calls in place of the run's metadata.
-const outcome = (ended: Language.Outcome): Outcome => {
-  if (ended.ok === "suspended") return ended
+const reportedSession = <R>(session: Language.Session<R>): Session<R> => ({
+  eval: (code, bindings, evalOptions) => {
+    const runId = evalOptions?.runId ?? crypto.randomUUID()
+    return Effect.map(session.eval(code, { bindings, runId }), (ended) => resultOf(ended, runId)).pipe(Effect.scoped)
+  },
+  unload: (names) => session.unload(names),
+  save: (options) => session.save(options),
+  bindings: () => session.bindings(),
+})
+
+const outcome = (ended: Language.Outcome): Outcome => (ended.ok === "suspended" ? ended : resultOf(ended))
+
+const resultOf = (ended: Language.Result, runId?: string): Result => {
   const { metadata, ...result } = ended
-  const toolCalls = ToolRuntime.toolCalls(metadata)
+  const toolCalls = ToolRuntime.toolCalls(metadata, runId)
   if (!result.ok) return { ...result, error: diagnostic(result.error), toolCalls }
   const { warnings, ...value } = result
   return { ...value, ...(warnings && { warnings: warnings.map(diagnostic) }), toolCalls }
