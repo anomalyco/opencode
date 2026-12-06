@@ -60,9 +60,12 @@ export const RunID = Context.Reference<string | undefined>("@opencode/CodeModeJo
   defaultValue: () => undefined,
 })
 
+const textOf = (content: ReadonlyArray<Tool.Content>) =>
+  content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+
 const truncate = Effect.fnUntraced(function* (output: ToolOutput.Interface, text: string) {
   const bounded = yield* output.truncate({ content: [{ type: "text", text }] })
-  return bounded.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+  return textOf(bounded.content)
 })
 
 // Runs an execute call and turns its exit into the job's output, bounding what the step itself would.
@@ -98,9 +101,7 @@ const finish = (
         yield* restore(CodeModeTool.parkSaved(id))
         return yield* Effect.fail(new Error("Interrupted by server restart."))
       }
-      const text = Exit.isFailure(bounded)
-        ? Cause.pretty(bounded.cause)
-        : bounded.value.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+      const text = Exit.isFailure(bounded) ? Cause.pretty(bounded.cause) : textOf(bounded.value.content)
       const body = single ? text : yield* truncate(output, text)
       if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(body))
       return body
