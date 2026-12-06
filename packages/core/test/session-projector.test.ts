@@ -2939,7 +2939,7 @@ describe("SessionProjector", () => {
         updateCompaction: fail,
         appendMessage: fail,
       }
-      expect(SessionMessageUpdater.update(adapter, event)).toBe(Effect.void)
+      expect(yield* SessionMessageUpdater.update(adapter, event)).toBeUndefined()
     }),
   )
 })
